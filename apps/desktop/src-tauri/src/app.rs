@@ -167,11 +167,14 @@ pub fn run() {
             ));
             let tray_queue = queue.clone();
             let notifier = Arc::new(TauriNotifier(app.handle().clone()));
+            // One latest-capture slot: the phone server sets it, the MCP tool reads it.
+            let latest = Arc::new(LatestCapture::default());
             let mcp_deps = McpDeps::new(
                 queue.clone(),
                 Arc::new(MacMedia),
                 presence.clone(),
                 notifier,
+                latest.clone(),
             );
             let delivery = DeliverySettings::load(&paths.delivery_file);
             // The concrete handle is kept for the debug dry-run hook; the phone server only
@@ -180,7 +183,7 @@ pub fn run() {
             let delivery_deps = DeliveryDeps {
                 delivery: delivery.clone(),
                 deliverer: mac_delivery.clone(),
-                latest: Arc::new(LatestCapture::default()),
+                latest,
                 media: Arc::new(MacMedia),
                 downloads_dir: downloads_dir(),
             };

@@ -28,6 +28,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{DEFAULT_FRAMES, DEFAULT_TIMEOUT_SECS, MCP_SERVER_NAME, PROGRESS_EVERY_SECS};
+use crate::delivery::LatestCapture;
 use crate::media::{to_agent_jpeg, MediaBackend};
 use crate::notify::Notifier;
 use crate::phone_server::Presence;
@@ -43,6 +44,9 @@ const WAITING_MESSAGE: &str = "Waiting for the person to capture…";
 
 const PHOTO_DESCRIPTION: &str = "Ask the person at the computer to take a photo with their phone, for when you need to see something in the physical world. Phrase `prompt` as an instruction to a person, e.g. \"Photo of the router's front panel with all LEDs visible\". Blocks until they send it, decline, or the wait ends.";
 const VIDEO_DESCRIPTION: &str = "Ask the person at the computer to record a short video with their phone, for when you need to see something in the physical world. Phrase `prompt` as an instruction to a person, e.g. \"Video of the router's LEDs while it restarts\". Blocks until they send it, decline, or the wait ends. You receive still frames spread across the video and the path to the video file.";
+const LATEST_DESCRIPTION: &str = "Get the most recent photo or video the person sent from their phone on their own (not one you requested). Use it when they say they just sent or showed you something.";
+const DEFAULT_LATEST_MINUTES: i64 = 15;
+const MAX_LATEST_MINUTES: i64 = 1440;
 const WAIT_DESCRIPTION: &str =
     "Keep waiting for a photo or video you already requested, using the request_id from an earlier result.";
 
@@ -52,6 +56,8 @@ pub struct McpDeps {
     pub media: Arc<dyn MediaBackend>,
     pub presence: Arc<Presence>,
     pub notifier: Arc<dyn Notifier>,
+    /// The most recent owner-sent capture; the same instance the phone server sets.
+    pub latest: Arc<LatestCapture>,
     /// How often to send a progress notification while a call waits.
     pub progress_every: Duration,
 }
@@ -62,12 +68,14 @@ impl McpDeps {
         media: Arc<dyn MediaBackend>,
         presence: Arc<Presence>,
         notifier: Arc<dyn Notifier>,
+        latest: Arc<LatestCapture>,
     ) -> McpDeps {
         McpDeps {
             queue,
             media,
             presence,
             notifier,
+            latest,
             progress_every: Duration::from_secs(PROGRESS_EVERY_SECS),
         }
     }
@@ -99,6 +107,12 @@ pub struct WaitArgs {
     pub request_id: String,
     /// How long to wait, in seconds (10 to 3600, default 300).
     pub timeout_seconds: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct LatestArgs {
+    /// How far back to look, in minutes (1 to 1440, default 15).
+    pub max_age_minutes: Option<i64>,
 }
 
 fn clean_prompt(prompt: &str) -> Option<String> {
@@ -207,6 +221,27 @@ impl SnapServer {
                 Waiter { meta, peer, ct },
             )
             .await)
+    }
+
+    #[tool(description = LATEST_DESCRIPTION)]
+    async fn get_latest_capture(
+        &self,
+        Parameters(args): Parameters<LatestArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let minutes = args
+            .max_age_minutes
+            .unwrap_or(DEFAULT_LATEST_MINUTES)
+            .clamp(1, MAX_LATEST_MINUTES);
+        match self
+            .deps
+            .latest
+            .get_since(chrono::Duration::minutes(minutes))
+        {
+            Some(rec) => Ok(self.render_capture(rec, DEFAULT_FRAMES).await),
+            None => Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+                "No photo or video from the phone in the last {minutes} minutes."
+            ))])),
+        }
     }
 }
 

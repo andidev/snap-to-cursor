@@ -17,6 +17,7 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::{ClientHandler, RoleClient, ServiceExt};
 
+use snaptocursor::delivery::LatestCapture;
 use snaptocursor::mcp_server::{self, McpDeps};
 use snaptocursor::media::MediaBackend;
 use snaptocursor::notify::Notifier;
@@ -26,13 +27,16 @@ use snaptocursor::queue::{Outcome, PendingRequest, Queue};
 use snaptocursor::store::{CaptureKind, CaptureRecord, Store};
 
 /// Delivery wiring the phone server needs; these tests never send owner captures.
-fn delivery_deps(dir: &std::path::Path) -> snaptocursor::phone_server::DeliveryDeps {
+fn delivery_deps(
+    dir: &std::path::Path,
+    latest: Arc<LatestCapture>,
+) -> snaptocursor::phone_server::DeliveryDeps {
     snaptocursor::phone_server::DeliveryDeps {
         delivery: snaptocursor::delivery::DeliverySettings::load(&dir.join("delivery.json")),
         deliverer: std::sync::Arc::new(snaptocursor::delivery::macos::MacDelivery::new(
             dir.join("paste-keys.json"),
         )),
-        latest: Default::default(),
+        latest,
         media: std::sync::Arc::new(snaptocursor::media::macos::MacMedia),
         downloads_dir: Some(dir.join("Downloads")),
     }
@@ -92,6 +96,7 @@ struct Env {
     presence: Arc<Presence>,
     media: Arc<FakeMedia>,
     notifier: Arc<FakeNotifier>,
+    latest: Arc<LatestCapture>,
     dir: tempfile::TempDir,
 }
 
@@ -102,12 +107,14 @@ fn deps(
     presence: &Arc<Presence>,
     media: &Arc<FakeMedia>,
     notifier: &Arc<FakeNotifier>,
+    latest: &Arc<LatestCapture>,
 ) -> McpDeps {
     let mut deps = McpDeps::new(
         queue.clone(),
         media.clone(),
         presence.clone(),
         notifier.clone(),
+        latest.clone(),
     );
     deps.progress_every = PROGRESS_EVERY;
     deps
@@ -118,9 +125,10 @@ async fn start() -> Env {
     let presence = Arc::new(Presence::default());
     let media = Arc::new(FakeMedia::default());
     let notifier = Arc::new(FakeNotifier::default());
+    let latest = Arc::new(LatestCapture::default());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let d = deps(&queue, &presence, &media, &notifier);
+    let d = deps(&queue, &presence, &media, &notifier, &latest);
     tokio::spawn(async move { mcp_server::serve_on(listener, d).await.unwrap() });
     Env {
         base: format!("http://{addr}"),
@@ -128,6 +136,7 @@ async fn start() -> Env {
         presence,
         media,
         notifier,
+        latest,
         dir: tempfile::tempdir().unwrap(),
     }
 }
@@ -473,7 +482,7 @@ async fn does_not_notify_when_connected() {
         pairing,
         e.queue.clone(),
         e.presence.clone(),
-        delivery_deps(e.dir.path()),
+        delivery_deps(e.dir.path(), e.latest.clone()),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let phone = listener.local_addr().unwrap();
@@ -661,6 +670,7 @@ async fn server_not_reachable_on_lan_ip() {
         &presence,
         &Arc::new(FakeMedia::default()),
         &Arc::new(FakeNotifier::default()),
+        &Arc::new(LatestCapture::default()),
     );
     let addr = mcp_server::local_addr(port);
     assert!(addr.ip().is_loopback());
@@ -753,4 +763,187 @@ async fn closed_session_leaves_capture_for_wait_for_capture() {
     // rmcp lets in-flight handlers finish for up to 5 s after a session closes,
     // then cancels them.
     assert_capture_still_collectable(&e, &req, Duration::from_secs(6)).await;
+}
+
+/// An owner capture backed by a real fixture file, as `free_capture` would record it.
+fn owner_capture(e: &Env, kind: CaptureKind, age: chrono::Duration) -> CaptureRecord {
+    let (src, name, mime) = match kind {
+        CaptureKind::Photo => ("sample.jpg", "owner.jpg", "image/jpeg"),
+        CaptureKind::Video => ("sample.mov", "owner.mov", "video/quicktime"),
+    };
+    let path = e.dir.path().join(name);
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(src),
+        &path,
+    )
+    .unwrap();
+    CaptureRecord {
+        request_id: None,
+        kind,
+        path,
+        mime: mime.into(),
+        bytes: 1,
+        captured_at: chrono::Utc::now() - age,
+        prompt: None,
+        origin: snaptocursor::store::Origin::Owner,
+    }
+}
+
+async fn call_latest(e: &Env, args: serde_json::Value) -> CallToolResult {
+    let (client, _) = connect(e).await;
+    client
+        .peer()
+        .call_tool(call("get_latest_capture", args))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn latest_returns_newest_owner_photo() {
+    let e = start().await;
+    e.latest.set(owner_capture(
+        &e,
+        CaptureKind::Photo,
+        chrono::Duration::seconds(30),
+    ));
+    let r = call_latest(&e, serde_json::json!({})).await;
+    assert!(!is_error(&r), "{r:?}");
+    assert_eq!(images(&r).len(), 1);
+    assert!(
+        texts(&r).iter().any(|t| t.contains("Photo saved at")),
+        "{:?}",
+        texts(&r)
+    );
+}
+
+#[tokio::test]
+async fn latest_returns_owner_video_frames() {
+    let e = start().await;
+    e.latest.set(owner_capture(
+        &e,
+        CaptureKind::Video,
+        chrono::Duration::seconds(30),
+    ));
+    let r = call_latest(&e, serde_json::json!({})).await;
+    assert_eq!(images(&r).len(), 6);
+    assert!(
+        texts(&r).iter().any(|t| t.contains("Video saved at")),
+        "{:?}",
+        texts(&r)
+    );
+}
+
+#[tokio::test]
+async fn latest_ignores_agent_captures() {
+    let e = start().await;
+    // The real phone server, sharing the MCP server's LatestCapture.
+    let pairing = Arc::new(Pairing::load_or_create(&e.dir.path().join("pairing-token")).unwrap());
+    let token = pairing.token();
+    let state = PhoneState::new(
+        Arc::new(Store::new(e.dir.path().join("captures"))),
+        pairing,
+        e.queue.clone(),
+        e.presence.clone(),
+        delivery_deps(e.dir.path(), e.latest.clone()),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let phone = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, phone_server::router(state))
+            .await
+            .unwrap()
+    });
+    let (client, _) = connect(&e).await;
+    let task = spawn_call(
+        &client,
+        call("request_photo", serde_json::json!({"prompt": "x"})),
+    );
+    let req = next_pending(&e.queue).await;
+    let part = reqwest::multipart::Part::bytes(b"photo bytes".to_vec())
+        .file_name("a.jpg")
+        .mime_str("image/jpeg")
+        .unwrap();
+    let res = reqwest::Client::new()
+        .post(format!("http://{phone}/api/requests/{}/capture", req.id))
+        .bearer_auth(&token)
+        .multipart(reqwest::multipart::Form::new().part("file", part))
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_success(), "{}", res.status());
+    let answered = task.await.unwrap();
+    assert_eq!(images(&answered).len(), 1);
+
+    let r = call_latest(&e, serde_json::json!({})).await;
+    assert!(!is_error(&r), "{r:?}");
+    assert!(images(&r).is_empty());
+    assert_eq!(
+        texts(&r),
+        vec!["No photo or video from the phone in the last 15 minutes."]
+    );
+}
+
+#[tokio::test]
+async fn latest_none_text() {
+    let e = start().await;
+    let r = call_latest(&e, serde_json::json!({})).await;
+    assert!(!is_error(&r));
+    assert_eq!(
+        texts(&r),
+        vec!["No photo or video from the phone in the last 15 minutes."]
+    );
+}
+
+#[tokio::test]
+async fn latest_respects_max_age() {
+    let e = start().await;
+    e.latest.set(owner_capture(
+        &e,
+        CaptureKind::Photo,
+        chrono::Duration::minutes(20),
+    ));
+    let r = call_latest(&e, serde_json::json!({})).await;
+    assert!(images(&r).is_empty());
+    let r = call_latest(&e, serde_json::json!({"max_age_minutes": 30})).await;
+    assert_eq!(images(&r).len(), 1);
+}
+
+#[tokio::test]
+async fn latest_clamps_age() {
+    let e = start().await;
+    for (asked, shown) in [(0, 1), (-5, 1), (5000, 1440)] {
+        let r = call_latest(&e, serde_json::json!({"max_age_minutes": asked})).await;
+        assert_eq!(
+            texts(&r),
+            vec![format!(
+                "No photo or video from the phone in the last {shown} minutes."
+            )]
+        );
+    }
+}
+
+#[tokio::test]
+async fn tools_list_includes_latest() {
+    let e = start().await;
+    let (client, _) = connect(&e).await;
+    let mut names: Vec<String> = client
+        .peer()
+        .list_all_tools()
+        .await
+        .unwrap()
+        .iter()
+        .map(|t| t.name.to_string())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "get_latest_capture",
+            "request_photo",
+            "request_video",
+            "wait_for_capture"
+        ]
+    );
 }

@@ -88,6 +88,7 @@ async fn start_server_on(listener: tokio::net::TcpListener) -> Server {
         Arc::new(FakeMedia),
         Arc::new(Presence::default()),
         Arc::new(FakeNotifier),
+        Default::default(),
     );
     deps.progress_every = PROGRESS_EVERY;
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
@@ -227,7 +228,12 @@ async fn proxies_tools_list() {
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
     assert_eq!(
         names,
-        vec!["request_photo", "request_video", "wait_for_capture"]
+        vec![
+            "get_latest_capture",
+            "request_photo",
+            "request_video",
+            "wait_for_capture"
+        ]
     );
     let direct = by_name(
         bounded(

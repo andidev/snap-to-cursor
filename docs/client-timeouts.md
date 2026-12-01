@@ -71,7 +71,7 @@ Add the HTTP server to `~/.cursor/mcp.json`, or to the project's `.cursor/mcp.js
 }
 ```
 
-1. Check Cursor Settings → MCP: `snaptocursor` is enabled, with three tools.
+1. Check Cursor Settings → MCP: `snaptocursor` is enabled, with four tools.
 2. Open an Agent chat and paste the prompt. Approve the tool call, or allow it to run automatically.
 
 If Cursor shows a timeout error, record the elapsed time and the error text.
