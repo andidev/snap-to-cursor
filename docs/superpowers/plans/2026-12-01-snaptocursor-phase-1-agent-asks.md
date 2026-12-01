@@ -382,3 +382,30 @@ The owner's check found two spec gaps: the phone page stayed "Connected" through
 - [ ] **Step 3:** scenarios 5–6, which need Task 11; run them on the device.
 - [ ] **Step 4:** `e2e/README.md` covers the prerequisites (Developer Mode, UI automation, Chrome camera permission, the first-run trust of the developer certificate) and the single command `e2e/run.sh`.
 - [ ] **Step 5:** commit `test: automated iPhone end-to-end checks`.
+
+### Task 13: One tap to send
+
+The owner asked for this after the Task 12 run. Sending takes two taps today: the iPhone camera's **Use Photo** / **Use Video**, then the page's **Send**. The camera's button is system UI and stays. The page's Send goes.
+
+**Files:**
+- Modify: `apps/phone/src/RequestCard.tsx` (and `api.ts` if upload cancel needs it)
+- Modify: `e2e/ios/E2EUITests/E2EUITests.swift` (photo and video scenarios no longer tap Send; one new scenario taps Cancel)
+- Test: `apps/phone/test/RequestCard.test.tsx`
+
+**Behavior:**
+- When the file input's `change` delivers a file, the upload starts at once. There is no Send button.
+- The card shows the preview (image or video), "Sending… N%" and a **Cancel** button.
+- Cancel aborts the upload. Nothing is saved: the server already discards partial `.part` files. The card returns to its start state: Take photo / Record video, and Decline.
+- Success and error copy stay as they are. On a failure, the card shows the existing error and a **Try again** button that re-sends the same file without opening the camera again.
+- The 1 GB pre-check still runs before the upload starts. An over-limit file never starts uploading, and the card shows the existing message.
+
+- [ ] **Step 1:** failing vitest tests:
+  - `picking_a_file_starts_upload` (no Send button exists; the upload is called once with the file)
+  - `cancel_aborts_and_resets` (abort called; the Take photo button is back; no confirmation shown)
+  - `failed_upload_offers_try_again` (Try again re-sends the same file)
+  - `over_limit_file_never_uploads`
+- [ ] **Step 2:** run them and see them FAIL.
+- [ ] **Step 3:** implement.
+- [ ] **Step 4:** run them and see them PASS, plus all phone vitest.
+- [ ] **Step 5:** update the e2e photo and video scenarios and add `testCancel` (pick a photo, tap Cancel within the upload, then the MCP call is still pending and can then be declined). Run `e2e/run.sh` on Chrome, then on Safari.
+- [ ] **Step 6:** commit `feat: phone sends as soon as the camera returns`.
