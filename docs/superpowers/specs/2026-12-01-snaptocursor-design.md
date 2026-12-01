@@ -1,6 +1,6 @@
 # SnapToCursor — design
 
-*Working name; the final name is open (see [Name](#name)).* Date: 2026-12-01.
+Date: 2026-12-01.
 
 ## Intent
 
@@ -302,20 +302,12 @@ platform-neutral.
 2. **v1.1 — owner-initiated captures**: free capture buttons, delivery
    setting on the phone, paste at cursor, Downloads, custom folder.
 3. **Later**: relay + trusted certificates (approach B), Windows, Android,
-   naming and distribution.
+   distribution.
 
 ## Name
 
-Open. Avoid "Proof" (crowded by authenticity-camera apps: ProofCam,
-ProofSnap, Proofy, ProofMode — and it would imply certification). Avoid
-anything that reads as "for Cursor" since Cursor is a target client. Already
-taken: LookHere (site-photo app), Peek (camera MCP server). Candidates still
-to check: Fieldeye, Witness, ShowMe. Not blocking v1.
-
-*My call:* until the name is picked, build with the working name as the
-bundle id, data folder and MCP server name, behind one constant each, and
-rename before anything is shared (renaming later changes clients' MCP
-configs and, in phase 2, resets the Accessibility grant).
+**SnapToCursor** — final (owner's call, 2026-12-01). Bundle id, data folder
+and MCP server name use it from the start; no rename is planned.
 
 ## Left to the builder
 
