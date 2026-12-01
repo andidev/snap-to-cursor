@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { decline, uploadCapture, type PendingRequest } from "./api";
 import { ApiError, describeFailure } from "./errors";
 
@@ -6,8 +6,8 @@ const MAX_UPLOAD_BYTES = 1_073_741_824;
 
 type Phase =
   | { kind: "idle" }
-  | { kind: "picked"; file: File; url: string }
   | { kind: "uploading"; file: File; url: string; percent: number }
+  | { kind: "failed"; file: File; url: string }
   | { kind: "sent" }
   | { kind: "declined" };
 
@@ -34,38 +34,61 @@ export function RequestCard({
   const [error, setError] = useState<string | null>(null);
   const [reason, setReason] = useState("");
   const isVideo = request.kind === "video";
+  /** The upload in flight; anything an older (cancelled) upload reports is ignored. */
+  const inFlight = useRef<AbortController | null>(null);
 
-  const previewUrl = phase.kind === "picked" || phase.kind === "uploading" ? phase.url : null;
+  const previewUrl = phase.kind === "uploading" || phase.kind === "failed" ? phase.url : null;
   useEffect(() => {
     return () => {
       if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
   }, [previewUrl]);
+  useEffect(() => () => inFlight.current?.abort(), []);
 
+  const send = (file: File, url: string) => {
+    const controller = new AbortController();
+    inFlight.current = controller;
+    const current = () => inFlight.current === controller;
+    setError(null);
+    setPhase({ kind: "uploading", file, url, percent: 0 });
+    uploadCapture(
+      request.id,
+      file,
+      (percent) => {
+        if (current()) setPhase({ kind: "uploading", file, url, percent });
+      },
+      controller.signal,
+    )
+      .then(() => {
+        if (!current()) return;
+        inFlight.current = null;
+        setPhase({ kind: "sent" });
+        onFinished?.();
+      })
+      .catch((err: unknown) => {
+        if (!current()) return;
+        inFlight.current = null;
+        setError(messageOf(err));
+        setPhase({ kind: "failed", file, url });
+      });
+  };
+
+  // The camera's own Use Photo / Use Video is the one tap: sending starts as soon as it returns.
   const onPick = (file: File) => {
     if (file.size > MAX_UPLOAD_BYTES) {
       setError(describeFailure({ status: 413 }));
       return;
     }
-    setError(null);
     onTouched?.();
-    setPhase({ kind: "picked", file, url: URL.createObjectURL(file) });
+    send(file, URL.createObjectURL(file));
   };
 
-  const send = () => {
-    if (phase.kind !== "picked") return;
-    const { file, url } = phase;
+  // Aborting the XHR cuts the stream; the Mac discards the partial file, the request stays pending.
+  const cancel = () => {
+    inFlight.current?.abort();
+    inFlight.current = null;
     setError(null);
-    setPhase({ kind: "uploading", file, url, percent: 0 });
-    uploadCapture(request.id, file, (percent) => setPhase({ kind: "uploading", file, url, percent }))
-      .then(() => {
-        setPhase({ kind: "sent" });
-        onFinished?.();
-      })
-      .catch((err: unknown) => {
-        setError(messageOf(err));
-        setPhase({ kind: "picked", file, url });
-      });
+    setPhase({ kind: "idle" });
   };
 
   const doDecline = () => {
@@ -137,27 +160,37 @@ export function RequestCard({
         </label>
       )}
 
-      {(phase.kind === "picked" || phase.kind === "uploading") && (
+      {phase.kind === "uploading" && (
+        <>
+          <p className="mt-3 text-center">Sending… {phase.percent}%</p>
+          <button
+            type="button"
+            onClick={cancel}
+            className="mt-3 w-full rounded-2xl bg-gray-200 px-4 py-4 text-lg font-semibold"
+          >
+            Cancel
+          </button>
+        </>
+      )}
+
+      {phase.kind === "failed" && (
         <div className="mt-4 flex gap-3">
           <button
             type="button"
-            disabled={busy}
-            onClick={send}
-            className="flex-1 rounded-2xl bg-blue-600 px-4 py-4 text-lg font-semibold text-white disabled:opacity-50"
+            onClick={() => send(phase.file, phase.url)}
+            className="flex-1 rounded-2xl bg-blue-600 px-4 py-4 text-lg font-semibold text-white"
           >
-            Send
+            Try again
           </button>
           <button
             type="button"
-            disabled={busy}
-            onClick={() => setPhase({ kind: "idle" })}
-            className="flex-1 rounded-2xl bg-gray-200 px-4 py-4 text-lg font-semibold disabled:opacity-50"
+            onClick={cancel}
+            className="flex-1 rounded-2xl bg-gray-200 px-4 py-4 text-lg font-semibold"
           >
             Retake
           </button>
         </div>
       )}
-      {phase.kind === "uploading" && <p className="mt-3 text-center">Sending… {phase.percent}%</p>}
 
       {error && (
         <p role="alert" className="mt-3 text-red-600">

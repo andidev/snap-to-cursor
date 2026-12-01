@@ -70,7 +70,8 @@ final class E2EUITests: XCTestCase {
     }
 
     /// Tap the card's capture button and drive the native camera through to "Use …".
-    private func capture(video: Bool) {
+    /// The page starts sending as soon as the camera returns: there is no Send button.
+    private func pick(video: Bool) {
         step(video ? "tap Record video" : "tap Take photo") {
             let button = browser.element(containing: video ? "Record video" : "Take photo")
             waitFor(button, "capture button", timeout: 20)
@@ -94,10 +95,13 @@ final class E2EUITests: XCTestCase {
             waitFor(use, "Use button", timeout: 30)
             use.tap()
         }
-        step("Send") {
-            let send = app.webViews.buttons["Send"]
-            waitFor(send, "Send button", timeout: 30)
-            send.tap()
+    }
+
+    /// Take a photo or video for the card; it is sent with no further tap.
+    private func capture(video: Bool) {
+        pick(video: video)
+        step("no Send button") {
+            XCTAssertFalse(browser.app.webViews.buttons["Send"].exists, "the page still shows a Send button")
         }
         step("Sent to the agent") {
             waitFor(browser.element(containing: "Sent to the agent"), "Sent confirmation", timeout: 120)
@@ -140,6 +144,12 @@ final class E2EUITests: XCTestCase {
         step("card shows prompt") {
             waitFor(browser.element(containing: env["E2E_PROMPT"] ?? "?"), "request card", timeout: 30)
         }
+        decline()
+        mark("declined")
+    }
+
+    /// Type the reason from E2E_REASON and tap Decline.
+    private func decline() {
         step("type reason") {
             let field = browser.app.webViews.textFields.firstMatch  // not the address bar
             waitFor(field, "reason field", timeout: 10)
@@ -154,6 +164,29 @@ final class E2EUITests: XCTestCase {
         step("Declined") {
             waitFor(browser.app.staticTexts["Declined"], "Declined confirmation", timeout: 20)
         }
+    }
+
+    /// Scenario: take a photo, tap Cancel while it uploads; the card is back at its start, the
+    /// orchestrator checks the request is still pending, and then the card is declined.
+    func testCancel() {
+        ensurePage()
+        step("card shows prompt") {
+            waitFor(browser.element(containing: env["E2E_PROMPT"] ?? "?"), "request card", timeout: 30)
+        }
+        pick(video: false)
+        step("tap Cancel") {
+            let cancel = browser.app.webViews.buttons["Cancel"]  // not the camera's Cancel
+            waitFor(cancel, "Cancel button", timeout: 10)
+            cancel.tap()
+        }
+        step("card back at start") {
+            waitFor(browser.element(containing: "Take photo"), "Take photo button", timeout: 10)
+            XCTAssertFalse(browser.element(containing: "Sent to the agent").exists, "the photo was sent")
+            XCTAssertFalse(browser.element(containing: "Sending…").exists, "still sending")
+        }
+        mark("cancelled")
+        sleep(UInt32(env["E2E_HOLD_SECS"].flatMap(UInt32.init) ?? 3))  // the orchestrator checks pending
+        decline()
         mark("declined")
     }
 

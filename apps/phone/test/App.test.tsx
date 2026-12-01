@@ -5,6 +5,7 @@ import type { PendingRequest } from "../src/api";
 vi.mock("../src/api", () => ({ connectEvents: vi.fn(), uploadCapture: vi.fn(), decline: vi.fn() }));
 import App from "../src/App";
 import { connectEvents, uploadCapture } from "../src/api";
+import { ApiError } from "../src/errors";
 
 const req: PendingRequest = {
   id: "abc12345",
@@ -48,16 +49,17 @@ describe("App", () => {
     render(<App />);
     act(() => push([req]));
     pick();
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
     act(() => push([]));
     act(() => finish());
     await waitFor(() => expect(screen.getByText("Sent to the agent")).toBeTruthy());
   });
 
-  it("a picked-but-unsent card dropped from pending shows the 404 copy", () => {
+  it("a card whose upload failed, dropped from pending, shows the 404 copy", async () => {
+    vi.mocked(uploadCapture).mockRejectedValue(new ApiError({ network: true }));
     render(<App />);
     act(() => push([req]));
     pick();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy());
     act(() => push([]));
     expect(screen.getByText("This request is gone — the agent may have stopped waiting.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));

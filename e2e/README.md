@@ -24,9 +24,10 @@ Every external command is bounded with `perl -e 'alarm N; exec …'`. Output goe
 | name | phone (XCUITest) | Mac (orchestrator) checks |
 |---|---|---|
 | pair | opens the pairing URL; badge "Connected" | `/debug/status` gives `phone_connected: true` |
-| photo | card shows; Take photo → shutter → Use Photo → Send | `request_photo` returns 1 JPEG, long edge ≤ 1568, and "Photo saved at" |
+| photo | card shows; Take photo → shutter → Use Photo; sending starts at once (no Send button) | `request_photo` returns 1 JPEG, long edge ≤ 1568, and "Photo saved at" |
 | decline | types a reason, then Decline | result is `The person declined: <reason>` |
-| video | Record video → about 3 s → stop → Use Video → Send | `request_video` returns 6 JPEG frames and "Video saved at … (n s)" |
+| cancel | Take photo → shutter → Use Photo → Cancel while sending; card is back at Take photo; then Decline | capture bodies are stalled (`/debug/capture-stall`) so Cancel lands mid-upload; after Cancel the call hasn't returned, the request is still pending and no `.part` file is left; result is `The person declined: <reason>` |
+| video | Record video → about 3 s → stop → Use Video; sending starts at once | `request_video` returns 6 JPEG frames and "Video saved at … (n s)" |
 | liveness | badge goes "Reconnecting…", then "Connected" again | SSE writes are paused for 25 s; presence goes false, then true |
 | unpair | not-paired message is shown | revoke (the settings command path); message within 5 s; presence drops; re-pair with the new URL |
 
@@ -45,6 +46,7 @@ Each scenario is its own UI test, `E2EUITests/test<Name>`, so it can run alone. 
   It reads the pairing token from `~/Library/Application Support/SnapToCursor/pairing-token`. It builds the URL the way the app does: `http://<LocalHostName>.local:47800/?t=…`. Set `E2E_PAIRING_HOST` to use an IP instead.
 - Debug hooks live in `apps/desktop/src-tauri/src/debug_hooks.rs` and exist only under `cfg(debug_assertions)`. They're served on the loopback MCP listener, never on the phone port. Any request with an `Origin` header is refused.
   - `POST /debug/sse-pause?secs=N`
+  - `POST /debug/capture-stall?secs=N` (0 ends it)
   - `POST /debug/revoke`
   - `GET /debug/status`
 

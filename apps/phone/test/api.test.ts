@@ -238,6 +238,7 @@ class FakeXhr {
   method = "";
   url = "";
   sent: unknown;
+  aborted = false;
   constructor() {
     FakeXhr.last = this;
   }
@@ -250,6 +251,10 @@ class FakeXhr {
   }
   send(b: unknown) {
     this.sent = b;
+  }
+  abort() {
+    this.aborted = true;
+    this.onabort?.();
   }
 }
 
@@ -285,5 +290,13 @@ describe("uploadCapture", () => {
     const p = uploadCapture("abc", new File(["x"], "a.jpg"), vi.fn());
     FakeXhr.last.onerror?.();
     await expect(p).rejects.toThrow("Can't reach your Mac");
+  });
+
+  it("aborting the signal aborts the upload and rejects with an AbortError", async () => {
+    const controller = new AbortController();
+    const p = uploadCapture("abc", new File(["x"], "a.jpg"), vi.fn(), controller.signal);
+    controller.abort();
+    expect(FakeXhr.last.aborted).toBe(true);
+    await expect(p).rejects.toMatchObject({ name: "AbortError" });
   });
 });

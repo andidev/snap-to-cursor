@@ -338,6 +338,9 @@ async fn capture(
             prompt: Some(request.prompt.clone()),
         };
         let stream = Box::pin(futures_util::stream::unfold(field, |mut f| async move {
+            // Debug builds only: an injected slow network (e2e cancel check).
+            #[cfg(debug_assertions)]
+            crate::debug_hooks::capture_gate().await;
             match f.chunk().await {
                 Ok(Some(bytes)) => Some((Ok(bytes), f)),
                 Ok(None) => None,

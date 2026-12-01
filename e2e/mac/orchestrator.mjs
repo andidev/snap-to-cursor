@@ -6,7 +6,7 @@
 // Built-ins only (fetch, child_process, fs): runs on Node 22 and 24 without installing anything.
 // The pairing token is never printed: every line that leaves this process goes through redact().
 //
-//   node e2e/mac/orchestrator.mjs [build] [smoke] [pair] [photo] [decline] [video] [liveness] [unpair]
+//   node e2e/mac/orchestrator.mjs [build] [smoke] [pair] [photo] [decline] [cancel] [video] [liveness] [unpair]
 //   (no scenario names = all of pair..unpair)
 
 import { spawn, execFileSync } from "node:child_process";
@@ -29,6 +29,8 @@ const MCP_URL = `http://127.0.0.1:${MCP_PORT}/mcp`;
 const DEBUG_URL = `http://127.0.0.1:${MCP_PORT}/debug`;
 const DATA_DIR = path.join(os.homedir(), "Library/Application Support/SnapToCursor");
 const TOKEN_FILE = path.join(DATA_DIR, "pairing-token");
+const CAPTURES_DIR = path.join(DATA_DIR, "captures");
+const partFiles = () => (fs.existsSync(CAPTURES_DIR) ? fs.readdirSync(CAPTURES_DIR).filter((f) => f.endsWith(".part")) : []);
 const LIVENESS_PAUSE_SECS = 25;
 const UNPAIR_LIMIT_MS = 5000;
 const IMAGE_LONG_EDGE = 1568;
@@ -333,13 +335,13 @@ async function scenarioPair() {
 }
 
 /** Start a tool call, wait until its card is pending, run the UI test, return the tool result. */
-async function withRequest(tool, args, test, extraEnv = {}) {
+async function withRequest(tool, args, test, extraEnv = {}, onLine = undefined) {
   const mcp = await new Mcp().init();
   const t0 = Date.now();
   const call = mcp.call(tool, { ...args, timeout_seconds: 400 }, 420000);
   call.catch(() => {});
   await until(`pending request "${args.prompt}"`, async () => (await pendingPrompts()).includes(args.prompt), 10000);
-  const r = await uiTest(test, { env: { E2E_PROMPT: args.prompt, ...extraEnv } });
+  const r = await uiTest(test, { env: { E2E_PROMPT: args.prompt, ...extraEnv }, onLine: onLine && ((l) => onLine(l, call)) });
   if (!r.ok) await declineLeftover(args.prompt);
   mustPass(r, test);
   const result = await Promise.race([call, sleep(60000).then(() => { throw new Error("step MCP result: none within 60 s after the UI test"); })]);
@@ -361,6 +363,41 @@ async function scenarioDecline() {
   const text = textOf(result);
   if (result.isError || text !== `The person declined: ${reason}`) throw new Error(`step MCP result: got "${text}"`);
   return `decline with reason, ${secs} s`;
+}
+
+async function scenarioCancel() {
+  const prompt = `E2E cancel ${tag()}: take a photo, then cancel`;
+  const reason = `e2e cancel ${tag()}`;
+  let check = null;
+  // A photo uploads over Wi-Fi faster than a UI test can tap Cancel: hold the Mac's read of
+  // capture bodies until the phone has cancelled, as a slow network would.
+  await debugPost("capture-stall?secs=90");
+  let outcome;
+  try {
+    outcome = await withRequest("request_photo", { prompt }, "testCancel", { E2E_REASON: reason }, (l, call) => {
+      if (!l.includes("E2E-MARK cancelled") || check) return;
+      let settled = false;
+      call.then(() => (settled = true), () => (settled = true));
+      // Checked while the phone holds still after Cancel, before it declines. The stall ends
+      // first, so the Mac reads the cut-off upload and must discard it.
+      check = debugPost("capture-stall?secs=0")
+        .then(() => sleep(1500))
+        .then(async () => ({ stillPending: (await pendingPrompts()).includes(prompt), settled, parts: partFiles() }))
+        .catch((error) => ({ error }));
+    });
+  } finally {
+    await debugPost("capture-stall?secs=0").catch(() => {});
+  }
+  const { result, secs } = outcome;
+  if (!check) throw new Error("step cancelled: the phone never reported the cancel");
+  const after = await check;
+  if (after.error) throw new Error(`step pending after cancel: ${after.error.message}`);
+  if (after.settled) throw new Error("step pending after cancel: the MCP call had already returned");
+  if (!after.stillPending) throw new Error("step pending after cancel: the request was no longer pending");
+  if (after.parts.length) throw new Error(`step partial file: ${after.parts.length} .part file(s) left in captures`);
+  const text = textOf(result);
+  if (result.isError || text !== `The person declined: ${reason}`) throw new Error(`step MCP result: got "${text}"`);
+  return `cancel left the request pending and no .part file, then declined, ${secs} s`;
 }
 
 async function scenarioVideo() {
@@ -453,11 +490,12 @@ const SCENARIOS = {
   pair: scenarioPair,
   photo: scenarioPhoto,
   decline: scenarioDecline,
+  cancel: scenarioCancel,
   video: scenarioVideo,
   liveness: scenarioLiveness,
   unpair: scenarioUnpair,
 };
-const DEFAULT = ["pair", "photo", "decline", "video", "liveness", "unpair"];
+const DEFAULT = ["pair", "photo", "decline", "cancel", "video", "liveness", "unpair"];
 
 async function main() {
   const args = process.argv.slice(2);

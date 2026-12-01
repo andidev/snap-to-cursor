@@ -160,11 +160,25 @@ export async function decline(id: string, reason?: string): Promise<void> {
   if (!res.ok) throw new ApiError({ status: res.status });
 }
 
-export function uploadCapture(id: string, file: File, onProgress: (pct: number) => void): Promise<void> {
+/**
+ * Uploads a capture with progress. Aborting `signal` aborts the XHR and rejects with an
+ * `AbortError` (the Mac discards the partial file).
+ */
+export function uploadCapture(
+  id: string,
+  file: File,
+  onProgress: (pct: number) => void,
+  signal?: AbortSignal,
+): Promise<void> {
   return new Promise((resolve, reject) => {
     const auth = authHeader();
     if (!auth) {
       reject(new ApiError({ status: 401 }));
+      return;
+    }
+    const cancelled = () => new DOMException("Upload cancelled", "AbortError");
+    if (signal?.aborted) {
+      reject(cancelled());
       return;
     }
     const xhr = new XMLHttpRequest();
@@ -177,10 +191,11 @@ export function uploadCapture(id: string, file: File, onProgress: (pct: number) 
       if (xhr.status >= 200 && xhr.status < 300) resolve();
       else reject(new ApiError({ status: xhr.status }));
     };
-    const network = () => reject(new ApiError({ network: true }));
+    const network = () => reject(signal?.aborted ? cancelled() : new ApiError({ network: true }));
     xhr.onerror = network;
     xhr.ontimeout = network;
     xhr.onabort = network;
+    signal?.addEventListener("abort", () => xhr.abort(), { once: true });
     const body = new FormData();
     body.append("file", file, file.name);
     xhr.send(body);
