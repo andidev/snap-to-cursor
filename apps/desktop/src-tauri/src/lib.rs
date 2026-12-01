@@ -3,6 +3,7 @@ pub mod commands;
 pub mod config;
 #[cfg(debug_assertions)]
 pub mod debug_hooks;
+pub mod delivery;
 pub mod hostname;
 pub mod mcp_server;
 pub mod media;

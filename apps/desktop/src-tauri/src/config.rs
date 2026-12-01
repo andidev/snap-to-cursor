@@ -18,6 +18,8 @@ pub struct Paths {
     pub captures_dir: PathBuf,
     pub token_file: PathBuf,
     pub settings_file: PathBuf,
+    pub delivery_file: PathBuf,
+    pub paste_keys_file: PathBuf,
 }
 
 impl Paths {
@@ -27,6 +29,8 @@ impl Paths {
             captures_dir: root.join("captures"),
             token_file: root.join("pairing-token"),
             settings_file: root.join("settings.json"),
+            delivery_file: root.join("delivery.json"),
+            paste_keys_file: root.join("paste-keys.json"),
         }
     }
 
