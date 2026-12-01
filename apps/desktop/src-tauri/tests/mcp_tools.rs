@@ -947,3 +947,64 @@ async fn tools_list_includes_latest() {
         ]
     );
 }
+
+#[tokio::test]
+async fn free_capture_through_phone_server_is_the_latest() {
+    let e = start().await;
+    // Downloads mode into a temp folder: no paste, no keystrokes.
+    let downloads = e.dir.path().join("Downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    let settings =
+        snaptocursor::delivery::DeliverySettings::load(&e.dir.path().join("delivery.json"));
+    settings
+        .set_mode(snaptocursor::delivery::DeliveryMode::Downloads)
+        .unwrap();
+    let deps = phone_server::DeliveryDeps {
+        delivery: settings,
+        deliverer: Arc::new(snaptocursor::delivery::macos::MacDelivery::new(
+            e.dir.path().join("paste-keys.json"),
+        )),
+        latest: e.latest.clone(),
+        media: e.media.clone(),
+        downloads_dir: Some(downloads),
+    };
+    let pairing = Arc::new(Pairing::load_or_create(&e.dir.path().join("pairing-token")).unwrap());
+    let token = pairing.token();
+    let state = PhoneState::new(
+        Arc::new(Store::new(e.dir.path().join("captures"))),
+        pairing,
+        e.queue.clone(),
+        e.presence.clone(),
+        deps,
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let phone = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, phone_server::router(state))
+            .await
+            .unwrap()
+    });
+    let part = reqwest::multipart::Part::bytes(b"photo bytes".to_vec())
+        .file_name("IMG_0001.JPG")
+        .mime_str("image/jpeg")
+        .unwrap();
+    let res = reqwest::Client::new()
+        .post(format!("http://{phone}/api/captures"))
+        .bearer_auth(&token)
+        .multipart(reqwest::multipart::Form::new().part("file", part))
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_success(), "{}", res.status());
+    let body: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(body["delivery"]["result"], "saved", "{body}");
+
+    let r = call_latest(&e, serde_json::json!({})).await;
+    assert!(!is_error(&r), "{r:?}");
+    assert_eq!(images(&r).len(), 1);
+    assert!(
+        texts(&r).iter().any(|t| t.contains("Photo saved at")),
+        "{:?}",
+        texts(&r)
+    );
+}

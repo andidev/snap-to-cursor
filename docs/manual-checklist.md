@@ -116,7 +116,7 @@ Steps:
 
 Expected:
 - The app runs from /Applications, with a tray icon and no Dock icon.
-- Both the HTTP and stdio configs list the three tools and return captures.
+- Both the HTTP and stdio configs list the four tools and return captures.
 
 - [ ] installed and opens  - [ ] HTTP works  - [ ] stdio works
 
