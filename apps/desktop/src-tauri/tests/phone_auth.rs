@@ -9,7 +9,7 @@ async fn serve() -> (String, String, tempfile::TempDir) {
     let store = Arc::new(Store::new(dir.path().join("captures")));
     let pairing = Arc::new(Pairing::load_or_create(&dir.path().join("pairing-token")).unwrap());
     let token = pairing.token();
-    let state = PhoneState::new(store, pairing);
+    let state = PhoneState::new(store, pairing, snaptocursor::queue::Queue::new(), Default::default());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
@@ -19,7 +19,7 @@ async fn serve() -> (String, String, tempfile::TempDir) {
 #[tokio::test]
 async fn api_without_token_is_401() {
     let (base, _t, _d) = serve().await;
-    let res = reqwest::Client::new().post(format!("{base}/api/upload")).send().await.unwrap();
+    let res = reqwest::Client::new().post(format!("{base}/api/state")).send().await.unwrap();
     assert_eq!(res.status(), 401);
     let res = reqwest::get(format!("{base}/api/anything")).await.unwrap();
     assert_eq!(res.status(), 401);

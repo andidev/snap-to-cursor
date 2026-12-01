@@ -29,3 +29,199 @@ describe("getToken", () => {
     expect(NOT_PAIRED_MESSAGE).toContain("isn't paired");
   });
 });
+
+import { afterEach, vi } from "vitest";
+import { connectEvents, decline, uploadCapture } from "../src/api";
+
+class FakeEventSource {
+  static instances: FakeEventSource[] = [];
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  listeners: Record<string, (e: { data: string }) => void> = {};
+  closed = false;
+  constructor(public url: string) {
+    FakeEventSource.instances.push(this);
+  }
+  addEventListener(name: string, fn: (e: { data: string }) => void) {
+    this.listeners[name] = fn;
+  }
+  close() {
+    this.closed = true;
+  }
+}
+
+describe("connectEvents", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal("EventSource", FakeEventSource);
+    localStorage.clear();
+    window.history.replaceState(null, "", "/?t=tok");
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("connects with the token, delivers pending lists", () => {
+    const onPending = vi.fn();
+    const onState = vi.fn();
+    connectEvents(onPending, onState);
+    const es = FakeEventSource.instances[0];
+    expect(es.url).toBe("/api/events?t=tok");
+    es.onopen?.();
+    es.listeners.pending({ data: '[{"id":"a"}]' });
+    expect(onState).toHaveBeenLastCalledWith("connected");
+    expect(onPending).toHaveBeenCalledWith([{ id: "a" }]);
+  });
+
+  it("reconnects after error and reports reconnecting then connected", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("offline")));
+    const onState = vi.fn();
+    connectEvents(vi.fn(), onState);
+    FakeEventSource.instances[0].onopen?.();
+    FakeEventSource.instances[0].onerror?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onState).toHaveBeenLastCalledWith("reconnecting");
+    expect(FakeEventSource.instances).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(FakeEventSource.instances).toHaveLength(2);
+    FakeEventSource.instances[1].onopen?.();
+    expect(onState.mock.calls.map((c) => c[0])).toEqual(["connected", "reconnecting", "connected"]);
+  });
+
+  it("backs off 1 s, 2 s, then 5 s", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("offline")));
+    connectEvents(vi.fn(), vi.fn());
+    const fail = async (waitMs: number, expected: number) => {
+      FakeEventSource.instances.at(-1)!.onerror?.();
+      await vi.advanceTimersByTimeAsync(waitMs - 1);
+      expect(FakeEventSource.instances).toHaveLength(expected - 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(FakeEventSource.instances).toHaveLength(expected);
+    };
+    await fail(1000, 2);
+    await fail(2000, 3);
+    await fail(5000, 4);
+    await fail(5000, 5);
+  });
+
+  it("401 reports unpaired and stops", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("no", { status: 401 })));
+    const onState = vi.fn();
+    connectEvents(vi.fn(), onState);
+    FakeEventSource.instances[0].onerror?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onState).toHaveBeenLastCalledWith("unpaired");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeEventSource.instances).toHaveLength(1);
+  });
+
+  it("no token reports unpaired without connecting", () => {
+    localStorage.clear();
+    window.history.replaceState(null, "", "/");
+    const onState = vi.fn();
+    connectEvents(vi.fn(), onState);
+    expect(onState).toHaveBeenCalledWith("unpaired");
+    expect(FakeEventSource.instances).toHaveLength(0);
+  });
+
+  it("the returned function closes the stream and stops reconnecting", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("offline")));
+    const stop = connectEvents(vi.fn(), vi.fn());
+    FakeEventSource.instances[0].onerror?.();
+    stop();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(FakeEventSource.instances).toHaveLength(1);
+    expect(FakeEventSource.instances[0].closed).toBe(true);
+  });
+});
+
+describe("decline", () => {
+  beforeEach(() => window.history.replaceState(null, "", "/?t=tok"));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("posts the reason with the bearer token", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await decline("abc", "not now");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/requests/abc/decline");
+    expect(init.headers.Authorization).toBe("Bearer tok");
+    expect(JSON.parse(init.body)).toEqual({ reason: "not now" });
+  });
+
+  it("rejects with the status copy", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("x", { status: 409 })));
+    await expect(decline("abc")).rejects.toThrow("This request was already answered.");
+  });
+
+  it("rejects with the network copy", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("offline")));
+    await expect(decline("abc")).rejects.toThrow("Can't reach your Mac");
+  });
+});
+
+class FakeXhr {
+  static last: FakeXhr;
+  status = 0;
+  headers: Record<string, string> = {};
+  upload: { onprogress: ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null } = {
+    onprogress: null,
+  };
+  onload: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  ontimeout: (() => void) | null = null;
+  onabort: (() => void) | null = null;
+  method = "";
+  url = "";
+  sent: unknown;
+  constructor() {
+    FakeXhr.last = this;
+  }
+  open(m: string, u: string) {
+    this.method = m;
+    this.url = u;
+  }
+  setRequestHeader(k: string, v: string) {
+    this.headers[k] = v;
+  }
+  send(b: unknown) {
+    this.sent = b;
+  }
+}
+
+describe("uploadCapture", () => {
+  beforeEach(() => {
+    vi.stubGlobal("XMLHttpRequest", FakeXhr);
+    window.history.replaceState(null, "", "/?t=tok");
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("posts to the capture route, reports progress, resolves on 201", async () => {
+    const onProgress = vi.fn();
+    const p = uploadCapture("abc", new File(["x"], "a.jpg"), onProgress);
+    const x = FakeXhr.last;
+    expect(x.method).toBe("POST");
+    expect(x.url).toBe("/api/requests/abc/capture");
+    expect(x.headers.Authorization).toBe("Bearer tok");
+    x.upload.onprogress?.({ lengthComputable: true, loaded: 1, total: 4 });
+    expect(onProgress).toHaveBeenCalledWith(25);
+    x.status = 201;
+    x.onload?.();
+    await expect(p).resolves.toBeUndefined();
+  });
+
+  it("rejects with the status copy", async () => {
+    const p = uploadCapture("abc", new File(["x"], "a.jpg"), vi.fn());
+    FakeXhr.last.status = 415;
+    FakeXhr.last.onload?.();
+    await expect(p).rejects.toThrow("That's the wrong kind of file for this request.");
+  });
+
+  it("rejects with the network copy", async () => {
+    const p = uploadCapture("abc", new File(["x"], "a.jpg"), vi.fn());
+    FakeXhr.last.onerror?.();
+    await expect(p).rejects.toThrow("Can't reach your Mac");
+  });
+});

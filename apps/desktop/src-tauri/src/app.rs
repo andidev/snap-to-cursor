@@ -9,8 +9,9 @@ use std::sync::Arc;
 
 use crate::config::{Paths, Ports, APP_NAME};
 use crate::pairing::Pairing;
-use crate::phone_server::{router, PhoneState};
-use crate::store::Store;
+use crate::phone_server::{router, PhoneState, Presence};
+use crate::queue::Queue;
+use crate::store::{CaptureKind, Store};
 
 const SETTINGS_LABEL: &str = "settings";
 
@@ -49,10 +50,16 @@ fn enable_autostart_on_first_run(app: &AppHandle, paths: &Paths) {
 }
 
 /// Bind the phone server on all interfaces and serve it in the background.
-fn start_phone_server(paths: &Paths, port: u16, pairing: Arc<Pairing>) -> std::io::Result<()> {
+fn start_phone_server(
+    paths: &Paths,
+    port: u16,
+    pairing: Arc<Pairing>,
+    queue: Arc<Queue>,
+    presence: Arc<Presence>,
+) -> std::io::Result<()> {
     let listener = std::net::TcpListener::bind(("0.0.0.0", port))?;
     listener.set_nonblocking(true)?;
-    let state = PhoneState::new(Arc::new(Store::new(paths.captures_dir.clone())), pairing);
+    let state = PhoneState::new(Arc::new(Store::new(paths.captures_dir.clone())), pairing, queue, presence);
     tauri::async_runtime::spawn(async move {
         match tokio::net::TcpListener::from_std(listener) {
             Ok(l) => {
@@ -79,11 +86,17 @@ pub fn run() {
 
             let settings = MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
             let captures = MenuItemBuilder::with_id("captures", "Open captures folder").build(app)?;
+            let test_request = MenuItemBuilder::with_id("test-request", "Send test request").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
             let ports = Ports::load(&paths.settings_file);
-            let mut menu = MenuBuilder::new(app).items(&[&settings, &captures]);
+            let mut menu = MenuBuilder::new(app).items(&[&settings, &captures, &test_request]);
             let pairing = Arc::new(Pairing::load_or_create(&paths.token_file)?);
-            if let Err(e) = start_phone_server(&paths, ports.phone, pairing) {
+            // One queue for the whole app; the MCP server will share this Arc.
+            let queue = Queue::new();
+            tauri::async_runtime::spawn(queue.clone().run_expiry());
+            let presence = Arc::new(Presence::default());
+            let tray_queue = queue.clone();
+            if let Err(e) = start_phone_server(&paths, ports.phone, pairing, queue, presence) {
                 eprintln!("phone server could not bind port {}: {e}", ports.phone);
                 let label = format!("Port {} is in use \u{2014} change it in settings.json", ports.phone);
                 let warning = MenuItemBuilder::with_id("port-in-use", label).enabled(false).build(app)?;
@@ -97,6 +110,9 @@ pub fn run() {
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "settings" => show_settings(app),
                     "captures" => open_captures_folder(&paths),
+                    "test-request" => {
+                        tray_queue.create(CaptureKind::Photo, "Test: take any photo".into(), None, 1);
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 });

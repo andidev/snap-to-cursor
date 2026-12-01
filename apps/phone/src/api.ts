@@ -1,7 +1,21 @@
+import { ApiError, describeFailure } from "./errors";
+
 const STORAGE_KEY = "stc.token";
 
-export const NOT_PAIRED_MESSAGE =
-  "This phone isn't paired. Scan the QR code in SnapToCursor's settings on your Mac.";
+export const NOT_PAIRED_MESSAGE = describeFailure({ status: 401 });
+
+export interface PendingRequest {
+  id: string;
+  kind: "photo" | "video";
+  prompt: string;
+  max_seconds: number | null;
+  frames: number;
+  created_at: string;
+}
+
+export type ConnectionState = "connected" | "reconnecting" | "unpaired";
+
+const BACKOFF_MS = [1000, 2000, 5000];
 
 /** Token from `?t=` (saved for next time), else the saved one. The URL is left untouched. */
 export function getToken(): string | null {
@@ -24,4 +38,121 @@ export function getToken(): string | null {
 export function authHeader(): string | null {
   const token = getToken();
   return token ? `Bearer ${token}` : null;
+}
+
+/**
+ * Subscribes to the Mac's pending-request stream. Reconnects with backoff 1 s, 2 s, 5 s (cap);
+ * stops for good when the Mac rejects the token. Returns a function that closes everything.
+ */
+export function connectEvents(
+  onPending: (p: PendingRequest[]) => void,
+  onState: (s: ConnectionState) => void,
+): () => void {
+  let stopped = false;
+  let es: EventSource | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let attempt = 0;
+
+  const retryLater = () => {
+    onState("reconnecting");
+    const delay = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
+    attempt += 1;
+    timer = setTimeout(open, delay);
+  };
+
+  // EventSource hides the HTTP status, so ask the Mac directly why the stream failed.
+  const onError = async () => {
+    es?.close();
+    es = null;
+    if (stopped) return;
+    const auth = authHeader();
+    try {
+      const res = await fetch("/api/state", { headers: auth ? { Authorization: auth } : {} });
+      if (res.status === 401) {
+        if (!stopped) onState("unpaired");
+        return;
+      }
+    } catch {
+      // Unreachable: fall through and retry.
+    }
+    if (!stopped) retryLater();
+  };
+
+  const open = () => {
+    if (stopped) return;
+    const token = getToken();
+    if (!token) {
+      onState("unpaired");
+      return;
+    }
+    const source = new EventSource(`/api/events?t=${encodeURIComponent(token)}`);
+    es = source;
+    source.onopen = () => {
+      attempt = 0;
+      onState("connected");
+    };
+    source.addEventListener("pending", (e) => {
+      try {
+        onPending(JSON.parse((e as MessageEvent).data) as PendingRequest[]);
+      } catch {
+        // A malformed event is ignored; the next one carries the full list again.
+      }
+    });
+    source.onerror = () => void onError();
+  };
+
+  open();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    es?.close();
+  };
+}
+
+function requireAuth(): string {
+  const auth = authHeader();
+  if (!auth) throw new ApiError({ status: 401 });
+  return auth;
+}
+
+export async function decline(id: string, reason?: string): Promise<void> {
+  const auth = requireAuth();
+  let res: Response;
+  try {
+    res = await fetch(`/api/requests/${encodeURIComponent(id)}/decline`, {
+      method: "POST",
+      headers: { Authorization: auth, "Content-Type": "application/json" },
+      body: JSON.stringify(reason ? { reason } : {}),
+    });
+  } catch {
+    throw new ApiError({ network: true });
+  }
+  if (!res.ok) throw new ApiError({ status: res.status });
+}
+
+export function uploadCapture(id: string, file: File, onProgress: (pct: number) => void): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const auth = authHeader();
+    if (!auth) {
+      reject(new ApiError({ status: 401 }));
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/requests/${encodeURIComponent(id)}/capture`);
+    xhr.setRequestHeader("Authorization", auth);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) resolve();
+      else reject(new ApiError({ status: xhr.status }));
+    };
+    const network = () => reject(new ApiError({ network: true }));
+    xhr.onerror = network;
+    xhr.ontimeout = network;
+    xhr.onabort = network;
+    const body = new FormData();
+    body.append("file", file, file.name);
+    xhr.send(body);
+  });
 }

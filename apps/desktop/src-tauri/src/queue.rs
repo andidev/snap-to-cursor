@@ -254,6 +254,25 @@ impl Queue {
         list.into_iter().map(|(_, r)| r).collect()
     }
 
+    /// The still-pending request `id`, or why it is not: `Unknown` (never existed or
+    /// expired) / `AlreadyResolved`. Lets callers fail fast before accepting a big upload.
+    pub fn lookup(&self, id: &str) -> Result<PendingRequest, QueueError> {
+        let (result, swept) = {
+            let mut inner = self.inner.lock().unwrap();
+            let swept = Self::sweep(&mut inner);
+            let result = match inner.entries.get(id) {
+                None => Err(QueueError::Unknown),
+                Some(e) if e.outcome.is_some() => Err(QueueError::AlreadyResolved),
+                Some(e) => Ok(e.request.clone()),
+            };
+            (result, swept)
+        };
+        if swept {
+            self.notify(true);
+        }
+        result
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<()> {
         self.changes.subscribe()
     }
