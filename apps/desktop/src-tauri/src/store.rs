@@ -70,6 +70,20 @@ impl From<std::io::Error> for StoreError {
     }
 }
 
+/// Removes a file on drop unless disarmed; covers the future being cancelled mid-upload.
+struct FileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl Drop for FileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 pub struct Store {
     captures_dir: PathBuf,
 }
@@ -124,6 +138,7 @@ impl Store {
         let final_path = self.captures_dir.join(&name);
         let part_path = self.captures_dir.join(format!("{name}.part"));
 
+        let mut guard = FileGuard { path: part_path.clone(), armed: true };
         let result = self.write_part(&part_path, body, max_bytes).await;
         let bytes = match result {
             Ok(n) => n,
@@ -144,6 +159,7 @@ impl Store {
         };
         let finish = async {
             tokio::fs::rename(&part_path, &final_path).await?;
+            guard.armed = false;
             let sidecar = self.captures_dir.join(format!("{name}.json"));
             let json = serde_json::to_vec_pretty(&record).map_err(std::io::Error::other)?;
             tokio::fs::write(sidecar, json).await
@@ -151,6 +167,7 @@ impl Store {
         if let Err(e) = finish.await {
             let _ = tokio::fs::remove_file(&part_path).await;
             let _ = tokio::fs::remove_file(&final_path).await;
+            guard.armed = false;
             return Err(StoreError::Io(e));
         }
         Ok(record)
@@ -248,6 +265,19 @@ mod tests {
         let r = store.save_stream(meta(), s, 100).await;
         assert!(matches!(r, Err(StoreError::Aborted)));
         assert!(entries(&caps).is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelled_save_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let caps = dir.path().join("captures");
+        let store = Store::new(caps.clone());
+        let first = stream::iter(vec![Ok::<Bytes, std::io::Error>(Bytes::from_static(b"abc"))]);
+        let s = first.chain(stream::pending());
+        let fut = store.save_stream(meta(), Box::pin(s), 100);
+        // Let it write the first chunk and stall, then drop the future (client disconnect).
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(200), fut).await;
+        assert!(entries(&caps).is_empty(), "left behind: {:?}", entries(&caps));
     }
 
     #[test]

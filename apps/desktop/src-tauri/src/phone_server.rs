@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Request, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -12,6 +12,9 @@ use rust_embed::RustEmbed;
 
 use crate::config::MAX_UPLOAD_BYTES;
 use crate::store::{CaptureKind, SaveMeta, Store, StoreError};
+
+/// Multipart framing overhead allowed on top of the file cap.
+const BODY_SLACK: u64 = 1 << 20;
 
 #[derive(RustEmbed)]
 #[folder = "../../phone/dist"]
@@ -31,7 +34,7 @@ impl PhoneState {
 
 pub fn router(state: PhoneState) -> Router {
     // Multipart framing adds a little on top of the file itself; the store enforces the exact cap.
-    let body_limit = usize::try_from(state.max_upload_bytes.saturating_add(1 << 20)).unwrap_or(usize::MAX);
+    let body_limit = usize::try_from(state.max_upload_bytes.saturating_add(BODY_SLACK)).unwrap_or(usize::MAX);
     Router::new()
         .route("/api/upload", post(upload))
         .route("/", get(static_asset))
@@ -68,11 +71,23 @@ fn bad_request(msg: &str) -> Response {
     (StatusCode::BAD_REQUEST, msg.to_string()).into_response()
 }
 
-async fn upload(State(state): State<PhoneState>, mut multipart: Multipart) -> Response {
+const TOO_LARGE_MSG: &str = "File is larger than the upload limit";
+
+async fn upload(State(state): State<PhoneState>, headers: HeaderMap, mut multipart: Multipart) -> Response {
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|n| n > state.max_upload_bytes.saturating_add(BODY_SLACK)) {
+        return (StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE_MSG).into_response();
+    }
     loop {
         let field = match multipart.next_field().await {
             Ok(Some(f)) => f,
             Ok(None) => return bad_request("Missing multipart field \"file\""),
+            Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                return (StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE_MSG).into_response()
+            }
             Err(e) => return bad_request(&format!("Malformed upload: {e}")),
         };
         if field.name() != Some("file") {
@@ -102,7 +117,7 @@ async fn upload(State(state): State<PhoneState>, mut multipart: Multipart) -> Re
         return match state.store.save_stream(meta, stream, state.max_upload_bytes).await {
             Ok(record) => (StatusCode::CREATED, Json(record)).into_response(),
             Err(StoreError::TooLarge) => {
-                (StatusCode::PAYLOAD_TOO_LARGE, "File is larger than the upload limit").into_response()
+                (StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE_MSG).into_response()
             }
             Err(StoreError::Aborted) => bad_request("Upload was interrupted"),
             Err(StoreError::Io(e)) => {

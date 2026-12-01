@@ -6,6 +6,8 @@ type Status =
   | { kind: "saved"; name: string }
   | { kind: "error"; message: string };
 
+const MAX_UPLOAD_BYTES = 1_073_741_824;
+
 function upload(file: File, onProgress: (percent: number) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -57,6 +59,10 @@ export default function App() {
   const [status, setStatus] = useState<Status>({ kind: "idle" });
 
   const send = (file: File) => {
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setStatus({ kind: "error", message: "File is larger than the 1 GB limit; nothing was sent." });
+      return;
+    }
     setStatus({ kind: "uploading", percent: 0 });
     upload(file, (percent) => setStatus({ kind: "uploading", percent }))
       .then((name) => setStatus({ kind: "saved", name }))
