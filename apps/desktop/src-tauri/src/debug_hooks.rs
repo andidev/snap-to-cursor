@@ -7,7 +7,12 @@
 //!   (max 120; 0 ends a stall), as a slow network would look to the phone (e2e cancel check).
 //! - `POST /debug/revoke`: unpair, through the same code path as the settings window's command.
 //! - `GET /debug/status`: `{"phone_connected": bool}`, as the settings window's status reports it.
+//! - `POST /debug/delivery-folder` `{"path": string|null}`: set or clear the custom delivery
+//!   folder, as the settings window's folder picker would (e2e folder mode).
+//! - `POST /debug/delivery-dry-run` `{"on": bool}`: paste delivery writes the clipboard but never
+//!   posts a keystroke, so e2e never pastes into the owner's apps.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,6 +25,8 @@ use axum::{Json, Router};
 use tokio::time::Instant;
 
 use crate::commands::SettingsState;
+use crate::delivery::macos::MacDelivery;
+use crate::delivery::DeliverySettings;
 
 const MAX_PAUSE_SECS: u64 = 120;
 
@@ -97,19 +104,121 @@ async fn no_origin(req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
-pub fn router(settings: Arc<SettingsState>) -> Router {
+#[derive(Clone)]
+struct DeliveryHooks {
+    settings: Arc<DeliverySettings>,
+    mac: Arc<MacDelivery>,
+}
+
+#[derive(serde::Deserialize)]
+struct FolderBody {
+    path: Option<PathBuf>,
+}
+
+async fn delivery_folder(State(h): State<DeliveryHooks>, Json(b): Json<FolderBody>) -> Response {
+    match h.settings.set_folder(b.path) {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct DryRunBody {
+    on: bool,
+}
+
+async fn delivery_dry_run(State(h): State<DeliveryHooks>, Json(b): Json<DryRunBody>) -> StatusCode {
+    h.mac.set_dry_run(b.on);
+    StatusCode::NO_CONTENT
+}
+
+fn delivery_router(settings: Arc<DeliverySettings>, mac: Arc<MacDelivery>) -> Router {
+    Router::new()
+        .route("/debug/delivery-folder", post(delivery_folder))
+        .route("/debug/delivery-dry-run", post(delivery_dry_run))
+        .with_state(DeliveryHooks { settings, mac })
+}
+
+pub fn router(
+    settings: Arc<SettingsState>,
+    delivery: Arc<DeliverySettings>,
+    mac: Arc<MacDelivery>,
+) -> Router {
     Router::new()
         .route("/debug/sse-pause", post(sse_pause))
         .route("/debug/capture-stall", post(capture_stall))
         .route("/debug/revoke", post(revoke))
         .route("/debug/status", get(status))
-        .layer(middleware::from_fn(no_origin))
         .with_state(settings)
+        .merge(delivery_router(delivery, mac))
+        .layer(middleware::from_fn(no_origin))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn serve_delivery_hooks() -> (String, Arc<DeliverySettings>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = DeliverySettings::load(&dir.path().join("delivery.json"));
+        let mac = Arc::new(MacDelivery::new(dir.path().join("paste-keys.json")));
+        let app = delivery_router(settings.clone(), mac).layer(middleware::from_fn(no_origin));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{addr}"), settings, dir)
+    }
+
+    #[tokio::test]
+    async fn delivery_folder_hook_sets_and_clears() {
+        let (base, settings, dir) = serve_delivery_hooks().await;
+        let post = |body: serde_json::Value| {
+            let url = format!("{base}/debug/delivery-folder");
+            async move {
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    reqwest::Client::new().post(url).json(&body).send(),
+                )
+                .await
+                .unwrap()
+                .unwrap()
+            }
+        };
+        let res = post(serde_json::json!({ "path": dir.path() })).await;
+        assert_eq!(res.status(), 204);
+        assert_eq!(settings.get().folder.as_deref(), Some(dir.path()));
+        let res = post(serde_json::json!({ "path": null })).await;
+        assert_eq!(res.status(), 204);
+        assert_eq!(settings.get().folder, None);
+    }
+
+    #[tokio::test]
+    async fn dry_run_hook_works_and_refuses_origin() {
+        let (base, _settings, _dir) = serve_delivery_hooks().await;
+        let res = tokio::time::timeout(
+            Duration::from_secs(5),
+            reqwest::Client::new()
+                .post(format!("{base}/debug/delivery-dry-run"))
+                .header("Origin", "http://evil.example")
+                .json(&serde_json::json!({ "on": true }))
+                .send(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(res.status(), 403);
+        let res = tokio::time::timeout(
+            Duration::from_secs(5),
+            reqwest::Client::new()
+                .post(format!("{base}/debug/delivery-dry-run"))
+                .json(&serde_json::json!({ "on": true }))
+                .send(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(res.status(), 204);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn gate_waits_out_the_pause() {

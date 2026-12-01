@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::path::{Path as FsPath, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -14,12 +15,18 @@ use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use bytes::Bytes;
 use rust_embed::RustEmbed;
 
 use crate::config::MAX_UPLOAD_BYTES;
+use crate::delivery::{
+    deliver, Delivery, DeliveryConfig, DeliveryMode, DeliveryResult, DeliverySettings,
+    DeliveryView, LatestCapture, PasteInput,
+};
+use crate::media::{to_agent_jpeg, MediaBackend};
 use crate::pairing::Pairing;
 use crate::queue::{Outcome, PendingRequest, Queue, QueueError};
-use crate::store::{CaptureKind, SaveMeta, Store, StoreError};
+use crate::store::{CaptureKind, CaptureRecord, Origin, SaveMeta, Store, StoreError};
 
 /// Multipart framing overhead allowed on top of the file cap.
 const BODY_SLACK: u64 = 1 << 20;
@@ -98,6 +105,17 @@ impl Drop for PresenceGuard {
     }
 }
 
+/// What the phone server needs to deliver captures the owner sends on their own.
+pub struct DeliveryDeps {
+    pub delivery: Arc<DeliverySettings>,
+    pub deliverer: Arc<dyn Delivery>,
+    pub latest: Arc<LatestCapture>,
+    /// Renders a photo's agent JPEG, the image paste puts on the clipboard.
+    pub media: Arc<dyn MediaBackend>,
+    /// `~/Downloads` in the app; tests pass a temp dir.
+    pub downloads_dir: PathBuf,
+}
+
 #[derive(Clone)]
 pub struct PhoneState {
     pub store: Arc<Store>,
@@ -107,6 +125,12 @@ pub struct PhoneState {
     pub presence: Arc<Presence>,
     /// `PING_INTERVAL` in the app; tests shorten it.
     pub ping_every: Duration,
+    pub delivery: Arc<DeliverySettings>,
+    pub deliverer: Arc<dyn Delivery>,
+    /// Set only by owner captures; agent captures never touch it.
+    pub latest: Arc<LatestCapture>,
+    pub media: Arc<dyn MediaBackend>,
+    pub downloads_dir: PathBuf,
 }
 
 impl PhoneState {
@@ -115,6 +139,7 @@ impl PhoneState {
         pairing: Arc<Pairing>,
         queue: Arc<Queue>,
         presence: Arc<Presence>,
+        deps: DeliveryDeps,
     ) -> PhoneState {
         PhoneState {
             store,
@@ -123,6 +148,11 @@ impl PhoneState {
             queue,
             presence,
             ping_every: PING_INTERVAL,
+            delivery: deps.delivery,
+            deliverer: deps.deliverer,
+            latest: deps.latest,
+            media: deps.media,
+            downloads_dir: deps.downloads_dir,
         }
     }
 }
@@ -205,6 +235,8 @@ pub fn router(state: PhoneState) -> Router {
     Router::new()
         .route("/api/state", get(state_route))
         .route("/api/events", get(events))
+        .route("/api/captures", post(free_capture))
+        .route("/api/delivery", get(get_delivery).put(put_delivery))
         .route("/api/requests/{id}/capture", post(capture))
         .route("/api/requests/{id}/decline", post(decline))
         .route("/", get(static_asset))
@@ -239,8 +271,23 @@ fn pending_event(queue: &Queue) -> Event {
         .unwrap_or_else(|_| Event::default().event("pending").data("[]"))
 }
 
+fn delivery_event(cfg: &DeliveryConfig) -> Event {
+    Event::default()
+        .event("delivery")
+        .json_data(DeliveryView::from(cfg))
+        .expect("DeliveryView serializes")
+}
+
 async fn state_route(State(state): State<PhoneState>) -> Json<serde_json::Value> {
     Json(serde_json::json!({ "pending": state.queue.pending() }))
+}
+
+/// Where an SSE stream is: its two opening snapshots, then live updates.
+#[derive(Clone, Copy)]
+enum Stage {
+    Pending,
+    Delivery,
+    Live,
 }
 
 /// What one SSE stream holds between events.
@@ -248,13 +295,15 @@ struct EventStream {
     queue: Arc<Queue>,
     changes: tokio::sync::broadcast::Receiver<()>,
     revocations: tokio::sync::watch::Receiver<u64>,
+    delivery: tokio::sync::watch::Receiver<DeliveryConfig>,
     pings: tokio::time::Interval,
     guard: PresenceGuard,
-    first: bool,
+    stage: Stage,
 }
 
-/// SSE: the full pending list on connect and after every queue change, a `ping` every
-/// `ping_every`, and the end of the stream as soon as the pairing is revoked.
+/// SSE: the full pending list on connect and after every queue change, the delivery settings
+/// right after that and on every change, a `ping` every `ping_every`, and the end of the
+/// stream as soon as the pairing is revoked.
 async fn events(State(state): State<PhoneState>, req: Request) -> Response {
     // Subscribe to revokes first, then check the token again. `Pairing::revoke` swaps the token
     // before it notifies, so a revoke that lands after the middleware's check either notifies
@@ -269,6 +318,7 @@ async fn events(State(state): State<PhoneState>, req: Request) -> Response {
     let guard = state.presence.open();
     // Subscribe before the first snapshot so a change in between is not lost.
     let changes = state.queue.subscribe();
+    let delivery = state.delivery.subscribe();
     let every = state.ping_every;
     let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
     pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -276,16 +326,23 @@ async fn events(State(state): State<PhoneState>, req: Request) -> Response {
         queue: state.queue.clone(),
         changes,
         revocations,
+        delivery,
         pings,
         guard,
-        first: true,
+        stage: Stage::Pending,
     };
     let stream = futures_util::stream::unfold(start, |mut s| async move {
         use tokio::sync::broadcast::error::RecvError;
-        let event = if std::mem::take(&mut s.first) {
-            pending_event(&s.queue)
-        } else {
-            tokio::select! {
+        let event = match s.stage {
+            Stage::Pending => {
+                s.stage = Stage::Delivery;
+                pending_event(&s.queue)
+            }
+            Stage::Delivery => {
+                s.stage = Stage::Live;
+                delivery_event(&s.delivery.borrow_and_update())
+            }
+            Stage::Live => tokio::select! {
                 // Checked first: once revoked, nothing more goes to the old token's holder.
                 biased;
                 _ = s.revocations.changed() => return None,
@@ -294,8 +351,12 @@ async fn events(State(state): State<PhoneState>, req: Request) -> Response {
                     Ok(()) | Err(RecvError::Lagged(_)) => pending_event(&s.queue),
                     Err(RecvError::Closed) => return None,
                 },
+                changed = s.delivery.changed() => match changed {
+                    Ok(()) => delivery_event(&s.delivery.borrow_and_update()),
+                    Err(_) => return None,
+                },
                 _ = s.pings.tick() => Event::default().event("ping").data("{}"),
-            }
+            },
         };
         #[cfg(debug_assertions)]
         crate::debug_hooks::sse_gate().await;
@@ -345,32 +406,44 @@ fn mime_matches(kind: CaptureKind, mime: &str) -> bool {
     }
 }
 
-async fn capture(
-    State(state): State<PhoneState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    mut multipart: Multipart,
-) -> Response {
+/// An upload refused before or while it is saved; becomes the HTTP response.
+type Refusal = (StatusCode, String);
+
+fn too_large() -> Refusal {
+    (StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE_MSG.to_string())
+}
+
+/// 413 straight away when the declared body is over the cap, before any of it is read.
+fn check_declared_length(state: &PhoneState, headers: &HeaderMap) -> Result<(), Refusal> {
     let declared = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
     if declared.is_some_and(|n| n > state.max_upload_bytes.saturating_add(BODY_SLACK)) {
-        return (StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE_MSG).into_response();
+        return Err(too_large());
     }
-    // Fail fast on a gone or answered request before accepting the body.
-    let request: PendingRequest = match state.queue.lookup(&id) {
-        Ok(r) => r,
-        Err(e) => return queue_error(e),
-    };
+    Ok(())
+}
+
+/// Finds the multipart `file` field, lets `meta_for(mime, original_name)` accept or refuse
+/// it, and streams it into the store under the size cap. A failed or interrupted upload
+/// leaves nothing behind (the store removes its `.part` file).
+async fn save_file_field(
+    state: &PhoneState,
+    multipart: &mut Multipart,
+    meta_for: impl FnOnce(String, String) -> Result<SaveMeta, Refusal>,
+) -> Result<CaptureRecord, Refusal> {
     loop {
         let field = match multipart.next_field().await {
             Ok(Some(f)) => f,
-            Ok(None) => return bad_request("Missing multipart field \"file\""),
-            Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-                return (StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE_MSG).into_response()
+            Ok(None) => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "Missing multipart field \"file\"".to_string(),
+                ))
             }
-            Err(e) => return bad_request(&format!("Malformed upload: {e}")),
+            Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return Err(too_large()),
+            Err(e) => return Err((StatusCode::BAD_REQUEST, format!("Malformed upload: {e}"))),
         };
         if field.name() != Some("file") {
             continue;
@@ -382,20 +455,7 @@ async fn capture(
                 mime = guess.essence_str().to_string();
             }
         }
-        if !mime_matches(request.kind, &mime) {
-            return (
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "Wrong kind of file for this request",
-            )
-                .into_response();
-        }
-        let meta = SaveMeta {
-            request_id: Some(request.id.clone()),
-            kind: request.kind,
-            mime,
-            original_name,
-            prompt: Some(request.prompt.clone()),
-        };
+        let meta = meta_for(mime, original_name)?;
         let stream = Box::pin(futures_util::stream::unfold(field, |mut f| async move {
             // Debug builds only: an injected slow network (e2e cancel check).
             #[cfg(debug_assertions)]
@@ -406,39 +466,192 @@ async fn capture(
                 Err(e) => Some((Err(e), f)),
             }
         }));
-        let record = match state
+        return match state
             .store
             .save_stream(meta, stream, state.max_upload_bytes)
             .await
         {
-            Ok(record) => record,
-            Err(StoreError::TooLarge) => {
-                return (StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE_MSG).into_response()
-            }
-            Err(StoreError::Aborted) => return bad_request("Upload was interrupted"),
-            Err(StoreError::Io(e)) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Could not save file: {e}"),
-                )
-                    .into_response()
-            }
+            Ok(record) => Ok(record),
+            Err(StoreError::TooLarge) => Err(too_large()),
+            Err(StoreError::Aborted) => Err((
+                StatusCode::BAD_REQUEST,
+                "Upload was interrupted".to_string(),
+            )),
+            Err(StoreError::Io(e)) => Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Could not save file: {e}"),
+            )),
         };
-        let path = record.path.clone();
-        return match state.queue.resolve(&id, Outcome::Captured(record)) {
-            Ok(()) => {
-                (StatusCode::CREATED, Json(serde_json::json!({ "ok": true }))).into_response()
-            }
-            Err(e) => {
-                // The request was answered or expired while the file uploaded: drop the orphan.
-                let _ = std::fs::remove_file(&path);
-                let _ = std::fs::remove_file(path.with_extension(format!(
-                    "{}.json",
-                    path.extension().and_then(|x| x.to_str()).unwrap_or("")
-                )));
-                queue_error(e)
-            }
+    }
+}
+
+async fn capture(
+    State(state): State<PhoneState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Response {
+    if let Err(r) = check_declared_length(&state, &headers) {
+        return r.into_response();
+    }
+    // Fail fast on a gone or answered request before accepting the body.
+    let request: PendingRequest = match state.queue.lookup(&id) {
+        Ok(r) => r,
+        Err(e) => return queue_error(e),
+    };
+    let record = match save_file_field(&state, &mut multipart, |mime, original_name| {
+        if !mime_matches(request.kind, &mime) {
+            return Err((
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Wrong kind of file for this request".to_string(),
+            ));
+        }
+        Ok(SaveMeta {
+            request_id: Some(request.id.clone()),
+            kind: request.kind,
+            mime,
+            original_name,
+            prompt: Some(request.prompt.clone()),
+            origin: Origin::Agent,
+        })
+    })
+    .await
+    {
+        Ok(record) => record,
+        Err(r) => return r.into_response(),
+    };
+    let path = record.path.clone();
+    match state.queue.resolve(&id, Outcome::Captured(record)) {
+        Ok(()) => (StatusCode::CREATED, Json(serde_json::json!({ "ok": true }))).into_response(),
+        Err(e) => {
+            // The request was answered or expired while the file uploaded: drop the orphan.
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(path.with_extension(format!(
+                "{}.json",
+                path.extension().and_then(|x| x.to_str()).unwrap_or("")
+            )));
+            queue_error(e)
+        }
+    }
+}
+
+/// `<capture-stem>.agent.jpg` next to the capture.
+fn agent_jpeg_path(capture: &FsPath) -> PathBuf {
+    let stem = capture
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    capture.with_file_name(format!("{stem}.agent.jpg"))
+}
+
+/// Writes the photo's agent-ready JPEG (what paste puts on the clipboard), off the async
+/// runtime. `None` when the photo can't be decoded or written; paste then reports it.
+async fn write_agent_jpeg(media: Arc<dyn MediaBackend>, capture: PathBuf) -> Option<PathBuf> {
+    let made = tokio::task::spawn_blocking(move || {
+        let out = agent_jpeg_path(&capture);
+        let img = media.decode(&capture)?;
+        std::fs::write(&out, to_agent_jpeg(&img))?;
+        anyhow::Ok(out)
+    })
+    .await;
+    match made {
+        Ok(Ok(path)) => Some(path),
+        Ok(Err(e)) => {
+            eprintln!("could not render the agent JPEG: {e:#}");
+            None
+        }
+        Err(e) => {
+            eprintln!("agent JPEG task failed: {e}");
+            None
+        }
+    }
+}
+
+/// `POST /api/captures`: a photo or video the owner sends on their own. It is saved like an
+/// agent capture (with `origin: owner`), becomes the latest capture, and is delivered by the
+/// mode in effect when the upload finished saving.
+async fn free_capture(
+    State(state): State<PhoneState>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Response {
+    if let Err(r) = check_declared_length(&state, &headers) {
+        return r.into_response();
+    }
+    let record = match save_file_field(&state, &mut multipart, |mime, original_name| {
+        let kind = if mime.starts_with("image/") {
+            CaptureKind::Photo
+        } else if mime.starts_with("video/") {
+            CaptureKind::Video
+        } else {
+            return Err((
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Only photos and videos can be sent".to_string(),
+            ));
         };
+        Ok(SaveMeta {
+            request_id: None,
+            kind,
+            mime,
+            original_name,
+            prompt: None,
+            origin: Origin::Owner,
+        })
+    })
+    .await
+    {
+        Ok(record) => record,
+        Err(r) => return r.into_response(),
+    };
+    // The mode at the moment the capture is saved, even if the phone changed it mid-upload.
+    let cfg = state.delivery.get();
+    let mode = cfg.mode;
+    let agent_jpeg = match record.kind {
+        CaptureKind::Photo => write_agent_jpeg(state.media.clone(), record.path.clone()).await,
+        CaptureKind::Video => None,
+    };
+    state.latest.set(record.clone());
+    let input = PasteInput {
+        kind: record.kind,
+        original: record.path.clone(),
+        agent_jpeg,
+    };
+    let deliverer = state.deliverer.clone();
+    let downloads = state.downloads_dir.clone();
+    let delivery = tokio::task::spawn_blocking(move || {
+        deliver(&cfg, &input, &*deliverer, &downloads, chrono::Local::now())
+    })
+    .await
+    .unwrap_or_else(|e| DeliveryResult::failed(mode, format!("Delivery failed: {e}")));
+    let id = record
+        .path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Json(serde_json::json!({ "id": id, "kind": record.kind, "delivery": delivery })).into_response()
+}
+
+async fn get_delivery(State(state): State<PhoneState>) -> Json<DeliveryView> {
+    Json(DeliveryView::from(&state.delivery.get()))
+}
+
+#[derive(serde::Deserialize)]
+struct ModeBody {
+    mode: DeliveryMode,
+}
+
+/// `PUT /api/delivery {"mode"}`. The phone only picks the mode; folders are chosen on the Mac.
+async fn put_delivery(State(state): State<PhoneState>, body: Bytes) -> Response {
+    let Ok(ModeBody { mode }) = serde_json::from_slice(&body) else {
+        return bad_request("Mode must be \"paste\", \"downloads\" or \"folder\"");
+    };
+    match state.delivery.set_mode(mode) {
+        Ok(cfg) => Json(DeliveryView::from(&cfg)).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Could not save the delivery setting: {e}"),
+        )
+            .into_response(),
     }
 }
 

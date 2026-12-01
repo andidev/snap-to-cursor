@@ -25,6 +25,16 @@ impl CaptureKind {
     }
 }
 
+/// Who started a capture: an agent's request, or the owner on their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Origin {
+    /// Phase 1 sidecars have no `origin`: they all answered an agent's request.
+    #[default]
+    Agent,
+    Owner,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CaptureRecord {
     pub request_id: Option<String>,
@@ -34,6 +44,8 @@ pub struct CaptureRecord {
     pub bytes: u64,
     pub captured_at: DateTime<Utc>,
     pub prompt: Option<String>,
+    #[serde(default)]
+    pub origin: Origin,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +55,7 @@ pub struct SaveMeta {
     pub mime: String,
     pub original_name: String,
     pub prompt: Option<String>,
+    pub origin: Origin,
 }
 
 #[derive(Debug)]
@@ -163,6 +176,7 @@ impl Store {
             bytes,
             captured_at: now,
             prompt: meta.prompt,
+            origin: meta.origin,
         };
         let finish = async {
             tokio::fs::rename(&part_path, &final_path).await?;
@@ -216,6 +230,7 @@ mod tests {
             mime: "image/jpeg".into(),
             original_name: "IMG_1.jpg".into(),
             prompt: None,
+            origin: Origin::Agent,
         }
     }
 
@@ -314,6 +329,19 @@ mod tests {
             "left behind: {:?}",
             entries(&caps)
         );
+    }
+
+    #[test]
+    fn sidecar_without_origin_is_agent() {
+        let json = r#"{"request_id":"r1","kind":"photo","path":"/x.jpg","mime":"image/jpeg",
+            "bytes":1,"captured_at":"2026-12-01T10:00:00Z","prompt":null}"#;
+        let rec: CaptureRecord = serde_json::from_str(json).unwrap();
+        assert_eq!(rec.origin, Origin::Agent);
+        let mut owner = rec.clone();
+        owner.origin = Origin::Owner;
+        assert!(serde_json::to_string(&owner)
+            .unwrap()
+            .contains(r#""origin":"owner""#));
     }
 
     #[test]

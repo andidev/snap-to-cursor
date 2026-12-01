@@ -25,6 +25,19 @@ use snaptocursor::phone_server::{self, PhoneState, Presence};
 use snaptocursor::queue::{Outcome, PendingRequest, Queue};
 use snaptocursor::store::{CaptureKind, CaptureRecord, Store};
 
+/// Delivery wiring the phone server needs; these tests never send owner captures.
+fn delivery_deps(dir: &std::path::Path) -> snaptocursor::phone_server::DeliveryDeps {
+    snaptocursor::phone_server::DeliveryDeps {
+        delivery: snaptocursor::delivery::DeliverySettings::load(&dir.join("delivery.json")),
+        deliverer: std::sync::Arc::new(snaptocursor::delivery::macos::MacDelivery::new(
+            dir.join("paste-keys.json"),
+        )),
+        latest: Default::default(),
+        media: std::sync::Arc::new(snaptocursor::media::macos::MacMedia),
+        downloads_dir: dir.join("Downloads"),
+    }
+}
+
 #[derive(Default)]
 struct FakeMedia {
     frames_asked: Mutex<Vec<u32>>,
@@ -168,6 +181,7 @@ fn capture(e: &Env, req: &PendingRequest) -> CaptureRecord {
         bytes: 1,
         captured_at: chrono::Utc::now(),
         prompt: Some(req.prompt.clone()),
+        origin: snaptocursor::store::Origin::Agent,
     }
 }
 
@@ -454,7 +468,13 @@ async fn does_not_notify_when_connected() {
     let pairing = Arc::new(Pairing::load_or_create(&e.dir.path().join("pairing-token")).unwrap());
     let token = pairing.token();
     let store = Arc::new(Store::new(e.dir.path().join("captures")));
-    let state = PhoneState::new(store, pairing, e.queue.clone(), e.presence.clone());
+    let state = PhoneState::new(
+        store,
+        pairing,
+        e.queue.clone(),
+        e.presence.clone(),
+        delivery_deps(e.dir.path()),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let phone = listener.local_addr().unwrap();
     tokio::spawn(async move {

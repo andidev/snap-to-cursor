@@ -5,15 +5,18 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{ActivationPolicy, AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::commands::{self, SettingsState};
 use crate::config::{Paths, Ports, APP_NAME};
+use crate::delivery::macos::MacDelivery;
+use crate::delivery::{DeliverySettings, LatestCapture};
 use crate::mcp_server::{self, McpDeps};
 use crate::media::macos::MacMedia;
 use crate::notify::TauriNotifier;
 use crate::pairing::Pairing;
-use crate::phone_server::{self, PhoneState, Presence};
+use crate::phone_server::{self, DeliveryDeps, PhoneState, Presence};
 use crate::queue::Queue;
 use crate::store::{CaptureKind, Store};
 
@@ -62,6 +65,7 @@ fn start_phone_server(
     pairing: Arc<Pairing>,
     queue: Arc<Queue>,
     presence: Arc<Presence>,
+    deps: DeliveryDeps,
 ) -> std::io::Result<()> {
     let listener = std::net::TcpListener::bind(("0.0.0.0", port))?;
     listener.set_nonblocking(true)?;
@@ -70,6 +74,7 @@ fn start_phone_server(
         pairing,
         queue,
         presence,
+        deps,
     );
     tauri::async_runtime::spawn(async move {
         match tokio::net::TcpListener::from_std(listener) {
@@ -86,14 +91,20 @@ fn start_phone_server(
 
 /// Bind the MCP server on loopback only and serve it in the background. Debug builds also
 /// serve the e2e hooks (`debug_hooks`) on this loopback listener.
-fn start_mcp_server(port: u16, deps: McpDeps, settings: Arc<SettingsState>) -> std::io::Result<()> {
+fn start_mcp_server(
+    port: u16,
+    deps: McpDeps,
+    settings: Arc<SettingsState>,
+    delivery: Arc<DeliverySettings>,
+    mac_delivery: Arc<MacDelivery>,
+) -> std::io::Result<()> {
     let listener = std::net::TcpListener::bind(mcp_server::local_addr(port))?;
     listener.set_nonblocking(true)?;
     let router = mcp_server::router(deps, port);
     #[cfg(debug_assertions)]
-    let router = router.merge(crate::debug_hooks::router(settings));
+    let router = router.merge(crate::debug_hooks::router(settings, delivery, mac_delivery));
     #[cfg(not(debug_assertions))]
-    let _ = settings;
+    let _ = (settings, delivery, mac_delivery);
     tauri::async_runtime::spawn(async move {
         match tokio::net::TcpListener::from_std(listener) {
             Ok(l) => {
@@ -105,6 +116,14 @@ fn start_mcp_server(port: u16, deps: McpDeps, settings: Arc<SettingsState>) -> s
         }
     });
     Ok(())
+}
+
+/// The owner's `~/Downloads`, for the Downloads delivery mode.
+fn downloads_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join("Downloads")
 }
 
 pub fn run() {
@@ -155,7 +174,20 @@ pub fn run() {
                 presence.clone(),
                 notifier,
             );
-            if let Err(e) = start_phone_server(&paths, ports.phone, pairing, queue, presence) {
+            let delivery = DeliverySettings::load(&paths.delivery_file);
+            // The concrete handle is kept for the debug dry-run hook; the phone server only
+            // sees the `Delivery` trait.
+            let mac_delivery = Arc::new(MacDelivery::new(paths.paste_keys_file.clone()));
+            let delivery_deps = DeliveryDeps {
+                delivery: delivery.clone(),
+                deliverer: mac_delivery.clone(),
+                latest: Arc::new(LatestCapture::default()),
+                media: Arc::new(MacMedia),
+                downloads_dir: downloads_dir(),
+            };
+            if let Err(e) =
+                start_phone_server(&paths, ports.phone, pairing, queue, presence, delivery_deps)
+            {
                 eprintln!("phone server could not bind port {}: {e}", ports.phone);
                 let label = format!(
                     "Port {} is in use \u{2014} change it in settings.json",
@@ -167,7 +199,13 @@ pub fn run() {
                     .build(app)?;
                 menu = menu.separator().item(&warning);
             }
-            if let Err(e) = start_mcp_server(ports.mcp, mcp_deps, settings_state.clone()) {
+            if let Err(e) = start_mcp_server(
+                ports.mcp,
+                mcp_deps,
+                settings_state.clone(),
+                delivery,
+                mac_delivery,
+            ) {
                 eprintln!("MCP server could not bind port {}: {e}", ports.mcp);
                 let label = format!(
                     "Agent port {} is in use \u{2014} change it in settings.json",

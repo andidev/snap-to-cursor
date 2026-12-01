@@ -1,0 +1,481 @@
+//! Captures the owner sends on their own (`POST /api/captures`) and the delivery API.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bytes::Bytes;
+use image::DynamicImage;
+use snaptocursor::delivery::{
+    CopyReason, Delivery, DeliveryMode, DeliveryOutcome, DeliveryResult, DeliverySettings,
+    LatestCapture, PasteInput,
+};
+use snaptocursor::media::MediaBackend;
+use snaptocursor::pairing::Pairing;
+use snaptocursor::phone_server::{router, DeliveryDeps, PhoneState, Presence};
+use snaptocursor::queue::{Queue, WaitResult};
+use snaptocursor::store::{CaptureKind, Store};
+
+const WAIT: Duration = Duration::from_secs(5);
+
+struct FakeMedia;
+
+impl MediaBackend for FakeMedia {
+    fn decode(&self, _path: &Path) -> anyhow::Result<DynamicImage> {
+        Ok(DynamicImage::new_rgb8(64, 48))
+    }
+    fn video_frames(&self, _path: &Path, n: u32) -> anyhow::Result<Vec<DynamicImage>> {
+        Ok((0..n).map(|_| DynamicImage::new_rgb8(16, 9)).collect())
+    }
+    fn video_duration_secs(&self, _path: &Path) -> anyhow::Result<f64> {
+        Ok(1.0)
+    }
+}
+
+/// What the fake paste backend was handed.
+#[derive(Debug, Clone)]
+struct Pasted {
+    kind: CaptureKind,
+    original: PathBuf,
+    agent_jpeg: Option<PathBuf>,
+}
+
+#[derive(Default)]
+struct FakeDelivery {
+    calls: Mutex<Vec<Pasted>>,
+}
+
+impl Delivery for FakeDelivery {
+    fn paste(&self, cap: &PasteInput) -> DeliveryResult {
+        self.calls.lock().unwrap().push(Pasted {
+            kind: cap.kind,
+            original: cap.original.clone(),
+            agent_jpeg: cap.agent_jpeg.clone(),
+        });
+        DeliveryResult {
+            mode: DeliveryMode::Paste,
+            result: DeliveryOutcome::Copied,
+            app: None,
+            folder: None,
+            message: None,
+            reason: Some(CopyReason::NoTarget),
+        }
+    }
+}
+
+struct Env {
+    base: String,
+    token: String,
+    queue: Arc<Queue>,
+    delivery: Arc<DeliverySettings>,
+    deliverer: Arc<FakeDelivery>,
+    latest: Arc<LatestCapture>,
+    downloads: PathBuf,
+    captures: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+async fn serve() -> Env {
+    let dir = tempfile::tempdir().unwrap();
+    let captures = dir.path().join("captures");
+    let downloads = dir.path().join("Downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    let store = Arc::new(Store::new(captures.clone()));
+    let pairing = Arc::new(Pairing::load_or_create(&dir.path().join("pairing-token")).unwrap());
+    let token = pairing.token();
+    let queue = Queue::new();
+    let delivery = DeliverySettings::load(&dir.path().join("delivery.json"));
+    let deliverer = Arc::new(FakeDelivery::default());
+    let latest = Arc::new(LatestCapture::default());
+    let deps = DeliveryDeps {
+        delivery: delivery.clone(),
+        deliverer: deliverer.clone(),
+        latest: latest.clone(),
+        media: Arc::new(FakeMedia),
+        downloads_dir: downloads.clone(),
+    };
+    let mut state = PhoneState::new(
+        store,
+        pairing,
+        queue.clone(),
+        Arc::new(Presence::default()),
+        deps,
+    );
+    state.ping_every = Duration::from_secs(60);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
+    Env {
+        base: format!("http://{addr}"),
+        token,
+        queue,
+        delivery,
+        deliverer,
+        latest,
+        downloads,
+        captures,
+        _dir: dir,
+    }
+}
+
+fn form(bytes: Vec<u8>, mime: &str, name: &str) -> reqwest::multipart::Form {
+    let part = reqwest::multipart::Part::bytes(bytes)
+        .file_name(name.to_string())
+        .mime_str(mime)
+        .unwrap();
+    reqwest::multipart::Form::new().part("file", part)
+}
+
+async fn send(e: &Env, mime: &str, name: &str) -> reqwest::Response {
+    tokio::time::timeout(
+        WAIT,
+        reqwest::Client::new()
+            .post(format!("{}/api/captures", e.base))
+            .bearer_auth(&e.token)
+            .multipart(form(b"photo bytes".to_vec(), mime, name))
+            .send(),
+    )
+    .await
+    .expect("upload timed out")
+    .unwrap()
+}
+
+async fn json(res: reqwest::Response) -> serde_json::Value {
+    tokio::time::timeout(WAIT, res.json())
+        .await
+        .expect("body timed out")
+        .unwrap()
+}
+
+async fn put_mode(e: &Env, body: serde_json::Value) -> reqwest::Response {
+    tokio::time::timeout(
+        WAIT,
+        reqwest::Client::new()
+            .put(format!("{}/api/delivery", e.base))
+            .bearer_auth(&e.token)
+            .json(&body)
+            .send(),
+    )
+    .await
+    .expect("PUT timed out")
+    .unwrap()
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .map(|d| {
+            d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The one sidecar in the captures folder, parsed.
+fn sidecar(e: &Env) -> serde_json::Value {
+    let jsons: Vec<String> = names(&e.captures)
+        .into_iter()
+        .filter(|n| n.ends_with(".json"))
+        .collect();
+    assert_eq!(jsons.len(), 1, "{jsons:?}");
+    serde_json::from_slice(&std::fs::read(e.captures.join(&jsons[0])).unwrap()).unwrap()
+}
+
+async fn open_events(e: &Env) -> reqwest::Response {
+    tokio::time::timeout(
+        WAIT,
+        reqwest::Client::new()
+            .get(format!("{}/api/events?t={}", e.base, e.token))
+            .send(),
+    )
+    .await
+    .expect("SSE connect timed out")
+    .unwrap()
+}
+
+/// Reads SSE chunks until the accumulated text contains `needle`, within `within`.
+async fn read_until(res: &mut reqwest::Response, acc: &mut String, needle: &str, within: Duration) {
+    tokio::time::timeout(within, async {
+        while !acc.contains(needle) {
+            let chunk = res.chunk().await.unwrap().expect("stream ended");
+            acc.push_str(&String::from_utf8_lossy(&chunk));
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {needle:?}; got {acc:?}"));
+}
+
+#[tokio::test]
+async fn free_photo_saved_with_owner_origin() {
+    let e = serve().await;
+    let res = send(&e, "image/jpeg", "IMG_0001.JPG").await;
+    assert_eq!(res.status(), 200);
+    let body = json(res).await;
+    assert_eq!(body["kind"], "photo");
+    assert!(body["id"].as_str().is_some_and(|s| !s.is_empty()), "{body}");
+    assert_eq!(sidecar(&e)["origin"], "owner");
+    let latest = e.latest.get_since(chrono::Duration::seconds(60)).unwrap();
+    assert_eq!(latest.request_id, None);
+    assert_eq!(std::fs::read(&latest.path).unwrap(), b"photo bytes");
+}
+
+#[tokio::test]
+async fn agent_capture_keeps_agent_origin_and_skips_latest() {
+    let e = serve().await;
+    let req = e.queue.create(CaptureKind::Photo, "x".into(), None, 1);
+    let res = tokio::time::timeout(
+        WAIT,
+        reqwest::Client::new()
+            .post(format!("{}/api/requests/{}/capture", e.base, req.id))
+            .bearer_auth(&e.token)
+            .multipart(form(b"agent bytes".to_vec(), "image/jpeg", "a.jpg"))
+            .send(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(res.status(), 201);
+    assert!(matches!(
+        e.queue.wait(&req.id, Duration::from_secs(1)).await,
+        Ok(WaitResult::Resolved(_))
+    ));
+    assert_eq!(sidecar(&e)["origin"], "agent");
+    assert!(e.latest.get_since(chrono::Duration::seconds(60)).is_none());
+    assert!(e.deliverer.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn free_capture_rejects_non_media() {
+    let e = serve().await;
+    let res = send(&e, "text/plain", "notes.txt").await;
+    assert_eq!(res.status(), 415);
+    assert_eq!(
+        res.text().await.unwrap(),
+        "Only photos and videos can be sent"
+    );
+    assert!(names(&e.captures).is_empty());
+}
+
+#[tokio::test]
+async fn free_capture_requires_token() {
+    let e = serve().await;
+    let res = tokio::time::timeout(
+        WAIT,
+        reqwest::Client::new()
+            .post(format!("{}/api/captures", e.base))
+            .multipart(form(b"x".to_vec(), "image/jpeg", "a.jpg"))
+            .send(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(res.status(), 401);
+    let res = tokio::time::timeout(
+        WAIT,
+        reqwest::Client::new()
+            .get(format!("{}/api/delivery", e.base))
+            .send(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(res.status(), 401);
+}
+
+fn is_timestamped(name: &str, ext: &str) -> bool {
+    // SnapToCursor 2026-12-01 at 23.20.03.jpg
+    let pat = format!("SnapToCursor dddd-dd-dd at dd.dd.dd.{ext}");
+    name.len() == pat.len()
+        && pat.bytes().zip(name.bytes()).all(|(p, c)| match p {
+            b'd' => c.is_ascii_digit(),
+            _ => p == c,
+        })
+}
+
+#[tokio::test]
+async fn free_photo_downloads_mode_saves_copy() {
+    let e = serve().await;
+    e.delivery.set_mode(DeliveryMode::Downloads).unwrap();
+    let body = json(send(&e, "image/jpeg", "IMG_0001.JPG").await).await;
+    assert_eq!(body["delivery"]["mode"], "downloads");
+    assert_eq!(body["delivery"]["result"], "saved");
+    assert_eq!(body["delivery"]["folder"], "Downloads");
+    let copies = names(&e.downloads);
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert!(is_timestamped(&copies[0], "jpg"), "{copies:?}");
+    assert_eq!(
+        std::fs::read(e.downloads.join(&copies[0])).unwrap(),
+        b"photo bytes"
+    );
+    assert!(e.deliverer.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn free_photo_paste_mode_uses_backend() {
+    let e = serve().await;
+    let body = json(send(&e, "image/jpeg", "IMG_0001.JPG").await).await;
+    assert_eq!(body["delivery"]["mode"], "paste");
+    assert_eq!(body["delivery"]["result"], "copied");
+    assert_eq!(body["delivery"]["reason"], "no_target");
+    let calls = e.deliverer.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    let call = &calls[0];
+    assert_eq!(call.kind, CaptureKind::Photo);
+    assert!(call.original.exists());
+    let jpeg = call.agent_jpeg.as_ref().expect("photo needs an agent JPEG");
+    assert!(jpeg.exists(), "{jpeg:?}");
+    let stem = call.original.file_stem().unwrap().to_string_lossy();
+    assert_eq!(
+        jpeg.file_name().unwrap().to_string_lossy(),
+        format!("{stem}.agent.jpg")
+    );
+    let img = image::open(jpeg).unwrap();
+    assert_eq!((img.width(), img.height()), (64, 48));
+}
+
+#[tokio::test]
+async fn free_video_paste_mode_has_no_agent_jpeg() {
+    let e = serve().await;
+    let body = json(send(&e, "video/quicktime", "IMG_0002.MOV").await).await;
+    assert_eq!(body["kind"], "video");
+    let calls = e.deliverer.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].kind, CaptureKind::Video);
+    assert_eq!(calls[0].agent_jpeg, None);
+}
+
+#[tokio::test]
+async fn delivery_uses_mode_at_save_time() {
+    let e = serve().await;
+    let boundary = "stcBoundary7MA4YWxkTrZu0gW";
+    let head = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"IMG_0003.JPG\"\r\nContent-Type: image/jpeg\r\n\r\n"
+    );
+    let tail = format!("\r\n--{boundary}--\r\n");
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+    let body = reqwest::Body::wrap_stream(futures_util::stream::unfold(rx, |mut rx| async {
+        rx.recv().await.map(|item| (item, rx))
+    }));
+    let upload = tokio::spawn(
+        reqwest::Client::new()
+            .post(format!("{}/api/captures", e.base))
+            .bearer_auth(&e.token)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(body)
+            .send(),
+    );
+    tx.send(Ok(Bytes::from(head))).await.unwrap();
+    tx.send(Ok(Bytes::from_static(b"first half ")))
+        .await
+        .unwrap();
+    // The upload is mid-stream once its .part file exists.
+    tokio::time::timeout(WAIT, async {
+        while !names(&e.captures).iter().any(|n| n.ends_with(".part")) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("upload never started writing");
+    let res = put_mode(&e, serde_json::json!({ "mode": "downloads" })).await;
+    assert_eq!(res.status(), 200);
+    tx.send(Ok(Bytes::from_static(b"second half")))
+        .await
+        .unwrap();
+    tx.send(Ok(Bytes::from(tail))).await.unwrap();
+    drop(tx);
+    let res = tokio::time::timeout(WAIT, upload)
+        .await
+        .expect("upload timed out")
+        .unwrap()
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let body = json(res).await;
+    assert_eq!(body["delivery"]["mode"], "downloads", "{body}");
+    assert_eq!(body["delivery"]["result"], "saved", "{body}");
+    assert!(e.deliverer.calls.lock().unwrap().is_empty());
+    let copies = names(&e.downloads);
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!(
+        std::fs::read(e.downloads.join(&copies[0])).unwrap(),
+        b"first half second half"
+    );
+}
+
+#[tokio::test]
+async fn get_delivery_reports_mode_and_folder_name() {
+    let e = serve().await;
+    e.delivery
+        .set_folder(Some(PathBuf::from("/Users/someone/Screens")))
+        .unwrap();
+    let res = tokio::time::timeout(
+        WAIT,
+        reqwest::Client::new()
+            .get(format!("{}/api/delivery", e.base))
+            .bearer_auth(&e.token)
+            .send(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(
+        json(res).await,
+        serde_json::json!({ "mode": "paste", "folder_name": "Screens" })
+    );
+}
+
+#[tokio::test]
+async fn put_delivery_changes_and_broadcasts() {
+    let e = serve().await;
+    let mut sse = open_events(&e).await;
+    let mut acc = String::new();
+    read_until(&mut sse, &mut acc, "event: delivery", WAIT).await;
+    acc.clear();
+    let res = put_mode(&e, serde_json::json!({ "mode": "folder" })).await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(
+        json(res).await,
+        serde_json::json!({ "mode": "folder", "folder_name": null })
+    );
+    assert_eq!(e.delivery.get().mode, DeliveryMode::Folder);
+    read_until(
+        &mut sse,
+        &mut acc,
+        r#"{"mode":"folder","folder_name":null}"#,
+        Duration::from_secs(2),
+    )
+    .await;
+    assert!(acc.contains("event: delivery"), "{acc}");
+}
+
+#[tokio::test]
+async fn sse_sends_delivery_on_connect() {
+    let e = serve().await;
+    let mut sse = open_events(&e).await;
+    let mut acc = String::new();
+    read_until(
+        &mut sse,
+        &mut acc,
+        r#"{"mode":"paste","folder_name":null}"#,
+        WAIT,
+    )
+    .await;
+    let pending = acc.find("event: pending").expect("no pending event");
+    let delivery = acc.find("event: delivery").expect("no delivery event");
+    assert!(pending < delivery, "{acc}");
+}
+
+#[tokio::test]
+async fn put_delivery_rejects_bad_mode() {
+    let e = serve().await;
+    assert_eq!(
+        put_mode(&e, serde_json::json!({ "mode": "elsewhere" }))
+            .await
+            .status(),
+        400
+    );
+    assert_eq!(put_mode(&e, serde_json::json!({})).await.status(), 400);
+    assert_eq!(e.delivery.get().mode, DeliveryMode::Paste);
+}

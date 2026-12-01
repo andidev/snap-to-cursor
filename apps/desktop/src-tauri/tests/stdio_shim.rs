@@ -189,6 +189,7 @@ fn photo(s: &Server, req: &PendingRequest) -> CaptureRecord {
         bytes: 1,
         captured_at: chrono::Utc::now(),
         prompt: Some(req.prompt.clone()),
+        origin: snaptocursor::store::Origin::Agent,
     }
 }
 

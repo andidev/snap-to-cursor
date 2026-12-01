@@ -6,6 +6,19 @@ use snaptocursor::phone_server::{router, PhoneState, Presence};
 use snaptocursor::queue::{Outcome, PendingRequest, Queue, WaitResult};
 use snaptocursor::store::{CaptureKind, Store};
 
+/// Delivery wiring the phone server needs; these tests never send owner captures.
+fn delivery_deps(dir: &std::path::Path) -> snaptocursor::phone_server::DeliveryDeps {
+    snaptocursor::phone_server::DeliveryDeps {
+        delivery: snaptocursor::delivery::DeliverySettings::load(&dir.join("delivery.json")),
+        deliverer: std::sync::Arc::new(snaptocursor::delivery::macos::MacDelivery::new(
+            dir.join("paste-keys.json"),
+        )),
+        latest: Default::default(),
+        media: std::sync::Arc::new(snaptocursor::media::macos::MacMedia),
+        downloads_dir: dir.join("Downloads"),
+    }
+}
+
 struct Env {
     base: String,
     token: String,
@@ -21,7 +34,13 @@ async fn serve_with_cap(cap: u64) -> Env {
     let token = pairing.token();
     let queue = Queue::new();
     let presence = Arc::new(Presence::default());
-    let mut state = PhoneState::new(store, pairing, queue.clone(), presence.clone());
+    let mut state = PhoneState::new(
+        store,
+        pairing,
+        queue.clone(),
+        presence.clone(),
+        delivery_deps(dir.path()),
+    );
     state.max_upload_bytes = cap;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

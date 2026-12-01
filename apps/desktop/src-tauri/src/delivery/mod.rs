@@ -97,6 +97,23 @@ pub fn folder_display_name(p: &Path) -> String {
         .unwrap_or_else(|| p.display().to_string())
 }
 
+/// What the phone sees of the delivery settings: the mode and the custom folder's name,
+/// never its path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeliveryView {
+    pub mode: DeliveryMode,
+    pub folder_name: Option<String>,
+}
+
+impl From<&DeliveryConfig> for DeliveryView {
+    fn from(cfg: &DeliveryConfig) -> Self {
+        DeliveryView {
+            mode: cfg.mode,
+            folder_name: cfg.folder.as_deref().map(folder_display_name),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DeliveryOutcome {
@@ -445,6 +462,7 @@ mod tests {
             bytes: 1,
             captured_at: Utc::now() - chrono::Duration::seconds(120),
             prompt: None,
+            origin: crate::store::Origin::Agent,
         };
         l.set(rec.clone());
         assert!(l.get_since(chrono::Duration::seconds(60)).is_none());
