@@ -6,8 +6,9 @@
 // Built-ins only (fetch, child_process, fs): runs on Node 22 and 24 without installing anything.
 // The pairing token is never printed: every line that leaves this process goes through redact().
 //
-//   node e2e/mac/orchestrator.mjs [build] [smoke] [pair] [photo] [decline] [cancel] [video] [liveness] [unpair]
-//   (no scenario names = all of pair..unpair)
+//   node e2e/mac/orchestrator.mjs [build] [smoke] [pair] [photo] [decline] [cancel] [video] [liveness]
+//                                 [freefolder] [latest] [freepaste] [picker] [unpair]
+//   (no scenario names = all but smoke, in that order)
 
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -34,6 +35,9 @@ const partFiles = () => (fs.existsSync(CAPTURES_DIR) ? fs.readdirSync(CAPTURES_D
 const LIVENESS_PAUSE_SECS = 25;
 const UNPAIR_LIMIT_MS = 5000;
 const IMAGE_LONG_EDGE = 1568;
+const OUT_FOLDER = path.join(DATA_DIR, "e2e-out-folder"); // freefolder's custom folder, inside the dev data folder
+const SAVED_NAME = /^SnapToCursor \d{4}-\d{2}-\d{2} at \d{2}\.\d{2}\.\d{2}\.[a-z0-9]+$/i;
+const COPIED_NO_TARGET = "Copied on your Mac. Press ⌘V to paste.";
 
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -82,6 +86,28 @@ async function debugPost(route) {
   const r = await fetch(`${DEBUG_URL}/${route}`, { method: "POST", signal: AbortSignal.timeout(5000) });
   if (!r.ok) throw new Error(`/debug/${route.split("?")[0]} ${r.status}`);
 }
+async function debugPostJson(route, body) {
+  const r = await fetch(`${DEBUG_URL}/${route}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!r.ok) throw new Error(`/debug/${route} ${r.status}`);
+}
+
+/** The "Goes to" setting through the phone API: `{mode, folder_name}`. */
+async function delivery(mode) {
+  const r = await fetch(`http://127.0.0.1:${PHONE_PORT}/api/delivery`, {
+    method: mode ? "PUT" : "GET",
+    headers: { Authorization: `Bearer ${token()}`, "Content-Type": "application/json" },
+    body: mode ? JSON.stringify({ mode }) : undefined,
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!r.ok) throw new Error(`${mode ? "PUT" : "GET"} /api/delivery ${r.status}`);
+  return r.json();
+}
+
 async function pending() {
   const r = await fetch(`http://127.0.0.1:${PHONE_PORT}/api/state`, {
     headers: { Authorization: `Bearer ${token()}` },
@@ -485,6 +511,94 @@ async function scenarioUnpair() {
   return `not-paired seen ${(macDelta / 1000).toFixed(1)} s after revoke (Mac clock, upper bound; phone clock says ${((shownAt - revokedAt) / 1000).toFixed(1)} s); presence dropped; re-pair: ${repair}`;
 }
 
+/** Free captures go nowhere unless no agent card is showing: the phone taps the section's button only. */
+async function noPendingCards() {
+  const left = await pending();
+  if (left.length) throw new Error(`step no pending cards: ${left.length} request(s) still pending`);
+}
+
+/** Saved-name files in the out folder. */
+const savedFiles = () => (fs.existsSync(OUT_FOLDER) ? fs.readdirSync(OUT_FOLDER).filter((f) => SAVED_NAME.test(f)) : []);
+
+async function scenarioFreeFolder() {
+  const before = await delivery();
+  fs.rmSync(OUT_FOLDER, { recursive: true, force: true });
+  fs.mkdirSync(OUT_FOLDER, { recursive: true }); // folder delivery never creates a missing folder
+  try {
+    await debugPostJson("delivery-folder", { path: OUT_FOLDER });
+    const now = await delivery("folder");
+    // Never send a capture unless the Mac is in folder mode on our folder (never Downloads).
+    if (now.mode !== "folder" || now.folder_name !== "e2e-out-folder") throw new Error(`step set folder mode: got ${JSON.stringify(now)}`);
+    await noPendingCards();
+    const r = await uiTest("testFreeFolder", { env: { E2E_EXPECT: "Saved to e2e-out-folder" } });
+    mustPass(r, "testFreeFolder");
+    const files = await until("a timestamped file in e2e-out-folder", async () => (savedFiles().length ? savedFiles() : null), 5000);
+    const other = fs.readdirSync(OUT_FOLDER).filter((f) => !SAVED_NAME.test(f));
+    if (other.length) throw new Error(`step saved file: unexpected file(s) ${other.join(", ")}`);
+    return `"Saved to e2e-out-folder"; ${files.join(", ")} (${fs.statSync(path.join(OUT_FOLDER, files[0])).size} bytes) (ui ${r.secs} s)`;
+  } finally {
+    fs.rmSync(OUT_FOLDER, { recursive: true, force: true });
+    await debugPostJson("delivery-folder", { path: null }).catch((e) => log(`    cleanup: delivery-folder null: ${e.message}`));
+    await delivery(before.mode).catch((e) => log(`    cleanup: restore mode ${before.mode}: ${e.message}`));
+  }
+}
+
+async function scenarioLatest() {
+  const mcp = await new Mcp().init();
+  const result = await mcp.call("get_latest_capture", {}, 30000);
+  const sizes = checkImages(result, 1);
+  return `1 JPEG ${sizes[0]}; "${textOf(result).slice(0, 60)}"`;
+}
+
+const clipboardTypes = () => execFileSync("osascript", ["-e", "clipboard info"], { timeout: 10000 }).toString().trim();
+
+async function scenarioFreePaste() {
+  const before = await delivery();
+  try {
+    // Dry-run: the Mac writes the clipboard but never posts a keystroke or reads Accessibility trust.
+    await debugPostJson("delivery-dry-run", { on: true });
+    const now = await delivery("paste");
+    if (now.mode !== "paste") throw new Error(`step set paste mode: got ${JSON.stringify(now)}`);
+    // Start from a text clipboard, so a picture on it can only come from this capture.
+    execFileSync("osascript", ["-e", 'set the clipboard to "snaptocursor e2e"'], { timeout: 10000 });
+    await noPendingCards();
+    const r = await uiTest("testFreePaste", { env: { E2E_EXPECT: COPIED_NO_TARGET } });
+    mustPass(r, "testFreePaste");
+    // Only the type list is read; the clipboard's contents are never printed.
+    const types = clipboardTypes();
+    const kinds = [...new Set([...types.matchAll(/JPEG|TIFF|PNGf/g)].map((m) => m[0]))];
+    if (!kinds.some((k) => k === "JPEG" || k === "TIFF")) throw new Error("step clipboard: no JPEG or TIFF on the clipboard");
+    return `"${COPIED_NO_TARGET}"; clipboard has ${kinds.join(", ")} (ui ${r.secs} s)`;
+  } finally {
+    await debugPostJson("delivery-dry-run", { on: false }).catch((e) => log(`    cleanup: dry-run off: ${e.message}`));
+    await delivery(before.mode).catch((e) => log(`    cleanup: restore mode ${before.mode}: ${e.message}`));
+  }
+}
+
+async function scenarioPicker() {
+  const before = await delivery();
+  try {
+    // Start from paste, so choosing Downloads is a change. Nothing is sent in this scenario.
+    await delivery("paste");
+    let seen = null;
+    const r = await uiTest("testPicker", {
+      onLine: (l) => {
+        if (l.includes("E2E-MARK picked") && !seen) {
+          seen = until("GET /api/delivery mode downloads", async () => (await delivery()).mode === "downloads", 10000).then(
+            () => true,
+            () => false,
+          );
+        }
+      },
+    });
+    mustPass(r, "testPicker");
+    if (!seen || !(await seen)) throw new Error("step GET /api/delivery: mode did not become downloads");
+    return `Goes to → Downloads; GET /api/delivery mode=downloads; restored ${before.mode} (ui ${r.secs} s)`;
+  } finally {
+    await delivery(before.mode).catch((e) => log(`    cleanup: restore mode ${before.mode}: ${e.message}`));
+  }
+}
+
 const SCENARIOS = {
   smoke: scenarioSmoke,
   pair: scenarioPair,
@@ -493,9 +607,14 @@ const SCENARIOS = {
   cancel: scenarioCancel,
   video: scenarioVideo,
   liveness: scenarioLiveness,
+  freefolder: scenarioFreeFolder,
+  latest: scenarioLatest,
+  freepaste: scenarioFreePaste,
+  picker: scenarioPicker,
   unpair: scenarioUnpair,
 };
-const DEFAULT = ["pair", "photo", "decline", "cancel", "video", "liveness", "unpair"];
+// latest runs after freefolder, so the newest owner capture is that photo; unpair stays last.
+const DEFAULT = ["pair", "photo", "decline", "cancel", "video", "liveness", "freefolder", "latest", "freepaste", "picker", "unpair"];
 
 async function main() {
   const args = process.argv.slice(2);
@@ -526,7 +645,7 @@ async function main() {
     }
   }
   log(`\nSummary (${BROWSER}):`);
-  for (const [n, s, secs, d] of results) log(`  ${s} ${n.padEnd(8)} ${secs.padStart(6)} s  ${d}`);
+  for (const [n, s, secs, d] of results) log(`  ${s} ${n.padEnd(10)} ${secs.padStart(6)} s  ${d}`);
   fs.writeFileSync(path.join(OUT, `summary-${BROWSER}.json`), redact(JSON.stringify(results, null, 2)));
   process.exitCode = results.some(([, s]) => s === "FAIL") ? 1 : 0;
 }

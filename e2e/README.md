@@ -29,7 +29,15 @@ Every external command is bounded with `perl -e 'alarm N; exec …'`. Output goe
 | cancel | Take photo → shutter → Use Photo → Cancel while sending; card is back at Take photo; then Decline | capture bodies are stalled (`/debug/capture-stall`) so Cancel lands mid-upload; after Cancel the call hasn't returned, the request is still pending and no `.part` file is left; result is `The person declined: <reason>` |
 | video | Record video → about 3 s → stop → Use Video; sending starts at once | `request_video` returns 6 JPEG frames and "Video saved at … (n s)" |
 | liveness | badge goes "Reconnecting…", then "Connected" again | SSE writes are paused for 25 s; presence goes false, then true |
-| unpair | not-paired message is shown | revoke (the settings command path); message within 5 s; presence drops; re-pair with the new URL |
+| freefolder | "Take photo" in "Send to your Mac" → shutter → Use Photo; shows "Saved to e2e-out-folder" | creates `<dev data>/e2e-out-folder`, sets it with `/debug/delivery-folder` and `PUT /api/delivery` mode `folder` (and checks both took before the phone sends); a file named `SnapToCursor YYYY-MM-DD at HH.MM.SS.<ext>` is there; cleanup removes the folder, sets the folder to null and restores the mode |
+| latest | none (runs after freefolder) | MCP `get_latest_capture` returns 1 JPEG image block |
+| freepaste | as freefolder; shows exactly "Copied on your Mac. Press ⌘V to paste." | `/debug/delivery-dry-run` on, mode `paste`; the clipboard is set to text first, then `osascript -e 'clipboard info'` lists JPEG or TIFF (only the type list is read); cleanup turns dry-run off and restores the mode |
+| picker | "Goes to" shows "Paste at cursor"; choose "Downloads"; it shows "Downloads" | sets mode `paste` first; `GET /api/delivery` gives mode `downloads`; restores the previous mode. Nothing is sent |
+| unpair | old-pairing message "This link is from an old pairing. Scan the new QR code in SnapToCursor's Settings." is shown, badge "Not paired" | revoke (the settings command path); message within 5 s; presence drops; re-pair with the new URL |
+
+Default order: pair, photo, decline, cancel, video, liveness, freefolder, latest, freepaste, picker, unpair.
+
+The free-capture scenarios tap only inside "Send to your Mac": request cards show the same "Take photo" label, so the tests take the first match below the section's heading, and the orchestrator checks no request is pending first. They never send a capture in Downloads mode, so your real `~/Downloads` is never written. Paste mode runs only in dry-run: the Mac copies to the clipboard (overwriting it) but never posts a keystroke and never asks for Accessibility. The real paste is item 8 of [`docs/manual-checklist.md`](../docs/manual-checklist.md).
 
 Each scenario is its own UI test, `E2EUITests/test<Name>`, so it can run alone. The tests print `E2E-MARK …` lines; the orchestrator reacts to them, e.g. by pausing or revoking once the page is connected.
 
@@ -40,7 +48,7 @@ Each scenario is its own UI test, `E2EUITests/test<Name>`, so it can run alone. 
   - Chrome opens the URL through `googlechrome://`. Safari has no http scheme, and the phone's default browser is Chrome, so the URL is typed into Safari's address bar.
 - `mac/orchestrator.mjs` is Node with built-ins only, and runs on Node 22 and 24. It talks to the app over:
   - MCP at `http://127.0.0.1:47801/mcp`
-  - the phone API (`/api/state`, with the token)
+  - the phone API (`/api/state` and `/api/delivery`, with the token)
   - the debug hooks (see below)
 
   It reads the pairing token from `~/Library/Application Support/SnapToCursor-dev/pairing-token`. Debug builds use `SnapToCursor-dev`; only the release app uses `SnapToCursor`, so a run never touches the owner's pairing or captures. A phone paired with the release app has to pair again with the debug app. Failure screenshots can show the token.. It builds the URL the way the app does: `http://<LocalHostName>.local:47800/?t=…`. Set `E2E_PAIRING_HOST` to use an IP instead.
@@ -49,6 +57,8 @@ Each scenario is its own UI test, `E2EUITests/test<Name>`, so it can run alone. 
   - `POST /debug/capture-stall?secs=N` (0 ends it)
   - `POST /debug/revoke`
   - `GET /debug/status`
+  - `POST /debug/delivery-folder` `{"path": string|null}`: set or clear the custom folder
+  - `POST /debug/delivery-dry-run` `{"on": bool}`: paste mode copies but never posts a keystroke
 
 ## The token
 
@@ -74,4 +84,5 @@ The camera takes real pictures of whatever is in front of it. Keep the phone unl
 ## Limits
 
 - Liveness is faked by pausing the app's SSE writes. Real Wi-Fi loss can't be tested here, because the device tunnel itself runs over Wi-Fi. So the Mac-side TCP drop (`TCP_RXT_CONNDROPTIME` 15 s) isn't exercised.
+- Videos from `<input capture>` are 360×480, iOS's quality; the page can't raise it.
 - Free Personal Team provisioning profiles expire after 7 days. `-allowProvisioningUpdates` renews them on the next build.

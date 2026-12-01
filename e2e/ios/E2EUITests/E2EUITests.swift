@@ -8,7 +8,8 @@ final class E2EUITests: XCTestCase {
     private var currentStep = "setup"
     private let env = ProcessInfo.processInfo.environment
 
-    static let notPaired = "This phone isn't paired"
+    /// A revoked token is a link from an old pairing (phase 2 copy, verbatim prefix).
+    static let notPaired = "This link is from an old pairing. Scan the new QR code"
 
     override func setUp() {
         continueAfterFailure = false
@@ -77,6 +78,11 @@ final class E2EUITests: XCTestCase {
             waitFor(button, "capture button", timeout: 20)
             button.tap()
         }
+        driveCamera(video: video)
+    }
+
+    /// The native camera, from its shutter through to "Use …".
+    private func driveCamera(video: Bool) {
         let app = browser.app
         step("camera opens") {
             let shutter = video ? Camera.videoShutter(app) : Camera.photoShutter(app)
@@ -212,6 +218,95 @@ final class E2EUITests: XCTestCase {
         mark(String(format: "reconnecting-after %.1f", Date().timeIntervalSince(start)))
         step("badge Connected again") { waitConnected(timeout: 90) }
         mark(String(format: "connected-after %.1f", Date().timeIntervalSince(start)))
+    }
+
+    // MARK: captures you send ("Send to your Mac")
+
+    static let sendSection = "Send to your Mac"
+
+    /// The section's heading. The section is the page's last block, below every request card.
+    private var sendHeading: XCUIElement {
+        browser.app.webViews.staticTexts.matching(NSPredicate(format: "label == %@", Self.sendSection)).firstMatch
+    }
+
+    /// An element in "Send to your Mac" whose label contains `text`: the first one below the
+    /// section's heading. Request cards show the same "Take photo" label, always above it.
+    private func inSendSection(_ text: String, timeout: TimeInterval = 20) -> XCUIElement {
+        waitFor(sendHeading, "section \(Self.sendSection)", timeout: timeout)
+        let top = sendHeading.frame.maxY
+        let matches = browser.app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text))
+        let end = Date().addingTimeInterval(timeout)
+        repeat {
+            if let el = matches.allElementsBoundByIndex.first(where: { $0.exists && $0.frame.minY >= top }) { return el }
+            usleep(300_000)
+        } while Date() < end
+        XCTFail("\(text) in \(Self.sendSection) did not appear within \(Int(timeout)) s")
+        return matches.firstMatch
+    }
+
+    /// Take a photo from "Send to your Mac" and wait for the Mac's confirmation (E2E_EXPECT, exact).
+    private func sendFreePhoto() {
+        ensurePage()
+        step("tap Take photo in \(Self.sendSection)") {
+            inSendSection("Take photo").tap()
+        }
+        driveCamera(video: false)
+        let expected = env["E2E_EXPECT"] ?? "?"
+        step("confirmation \(expected)") {
+            // Exact: the "Copied…" no-target copy is a prefix of the not-trusted one.
+            let shown = browser.app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", expected)).firstMatch
+            waitFor(shown, "confirmation \"\(expected)\"", timeout: 120)
+        }
+    }
+
+    /// The orchestrator set folder mode on <dev data>/e2e-out-folder; the Mac saves the photo there.
+    func testFreeFolder() {
+        sendFreePhoto()
+        mark("free-folder-sent")
+    }
+
+    /// The orchestrator set paste mode with delivery dry-run on; the Mac only copies.
+    func testFreePaste() {
+        sendFreePhoto()
+        mark("free-paste-sent")
+    }
+
+    /// Choose "Downloads" in "Goes to". Nothing is sent; the orchestrator checks and restores the mode.
+    func testPicker() {
+        ensurePage()
+        // WebKit exposes the native <select> as an element labelled "Goes to" whose value is the option.
+        let picker = browser.app.webViews.descendants(matching: .any).matching(NSPredicate(
+            format: "label == 'Goes to' AND elementType != %d AND (value == 'Paste at cursor' OR value == 'Downloads' OR value BEGINSWITH 'Custom folder')",
+            XCUIElement.ElementType.staticText.rawValue)).firstMatch
+        step("Goes to shows Paste at cursor") {
+            waitFor(picker, "Goes to picker", timeout: 20)
+            let end = Date().addingTimeInterval(15)
+            while (picker.value as? String) != "Paste at cursor" && Date() < end { usleep(300_000) }
+            XCTAssertEqual(picker.value as? String, "Paste at cursor", "Goes to did not show Paste at cursor")
+        }
+        step("choose Downloads") {
+            picker.tap()
+            let wheel = browser.app.pickerWheels.firstMatch
+            if wheel.waitForExistence(timeout: 3) {
+                wheel.adjust(toPickerWheelValue: "Downloads")
+                let done = browser.app.buttons["Done"]
+                if done.waitForExistence(timeout: 3) { done.tap() }
+            } else {
+                // iOS shows a menu for <select>: its rows are outside the web view.
+                let row = browser.app.descendants(matching: .any)
+                    .matching(NSPredicate(format: "label == 'Downloads' AND NOT (label == 'Goes to')"))
+                    .allElementsBoundByIndex.first { $0.isHittable }
+                XCTAssertNotNil(row, "no Downloads row in the picker")
+                row?.tap()
+            }
+        }
+        step("Goes to shows Downloads") {
+            let end = Date().addingTimeInterval(10)
+            while (picker.value as? String) != "Downloads" && Date() < end { usleep(300_000) }
+            XCTAssertEqual(picker.value as? String, "Downloads", "Goes to did not show Downloads")
+        }
+        mark("picked")
+        sleep(UInt32(env["E2E_HOLD_SECS"].flatMap(UInt32.init) ?? 3))  // the orchestrator checks GET /api/delivery
     }
 
     /// Scenario 6: the orchestrator revokes after `connected`; the not-paired message must show.

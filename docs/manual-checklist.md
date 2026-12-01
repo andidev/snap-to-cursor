@@ -1,6 +1,6 @@
-# Manual checklist (phase 1)
+# Manual checklist (phases 1 and 2)
 
-`e2e/run.sh` already automates these on a real iPhone, in Chrome and Safari: pairing, photo, decline, cancel, video, liveness and unpair. Read [`e2e/README.md`](../e2e/README.md) for setup. Run it first:
+`e2e/run.sh` already automates these on a real iPhone, in Chrome and Safari: pairing, photo, decline, cancel, video, liveness and unpair; and, for captures you send from "Send to your Mac", saving to a custom folder, copying in paste mode (dry-run: no keystroke), `get_latest_capture` and the "Goes to" picker. Read [`e2e/README.md`](../e2e/README.md) for setup. Run it first:
 
 ```sh
 E2E_BROWSERS="chrome safari" e2e/run.sh
@@ -138,3 +138,29 @@ Expected:
 - Also try an outage while a request is already pending. The card is still listed after the reconnect.
 
 - [ ] Chrome  - [ ] Safari
+
+## 8. Paste at cursor into a real app
+
+e2e runs paste mode in dry-run, so it never posts a keystroke. This item checks the real paste, with the release install or a debug build. Use your own apps, and keep a scratch window in front.
+
+Before you start:
+- In SnapToCursor's Settings → "Captures you send", "Goes to" is "Paste at cursor". The phone's "Goes to" shows the same.
+- Settings → "Permissions" shows Accessibility allowed. If it isn't, the first paste copies only and the phone says "Copied on your Mac. Press ⌘V to paste. To paste automatically, allow Accessibility in SnapToCursor's Settings." Allow it, then repeat.
+- **After updating SnapToCursor you may need to allow it again.** macOS ties the Accessibility grant to the app's signature. An unsigned or ad-hoc build that changed keeps its row in System Settings → Privacy & Security → Accessibility, switched on, but it no longer works. Remove the row with "−", then allow SnapToCursor again.
+
+Steps:
+1. **Claude Code CLI in Terminal, photo.** Put the cursor in a Claude Code prompt in Terminal. On the phone, "Send to your Mac" → "Take photo" → Use Photo.
+2. **A chat app, photo.** Put the cursor in a message field in a chat app (Messages, Slack, or similar; don't send). Send a photo from the phone.
+3. **A video into Terminal.** Put the cursor in a Claude Code prompt in Terminal. On the phone, "Record video", a few seconds, Use Video.
+
+Expected:
+- 1: The phone shows "Pasted into Terminal". Claude Code shows an attached image. SnapToCursor posted Ctrl+V, which is how Terminal apps paste an image.
+- 2: The phone shows "Pasted into <app>". The image appears in the message field. SnapToCursor posted ⌘V.
+- 3: The phone shows "Pasted into Terminal". The video's file path is pasted as text (a video always gets ⌘V).
+- The capture is also in SnapToCursor's captures folder each time.
+
+- [ ] Terminal photo (Ctrl+V)  - [ ] chat app photo (⌘V)  - [ ] Terminal video (path)
+
+## 9. Known limit: video quality
+
+Videos from the phone page are 360×480. That is the quality iOS gives `<input capture>` video, and the page can't raise it. The frames an agent gets from `request_video` or `get_latest_capture` are that size, and blurry when there's motion. This isn't a failure; note it only if it gets worse.
