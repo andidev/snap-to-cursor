@@ -1,6 +1,8 @@
 //! Platform-neutral delivery core: settings, folder copy, the latest-capture
 //! record and the traits the macOS backend implements.
 
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod paste_keys;
 
 use crate::store::{CaptureKind, CaptureRecord};
@@ -122,7 +124,7 @@ pub struct DeliveryResult {
 }
 
 impl DeliveryResult {
-    fn failed(mode: DeliveryMode, message: String) -> Self {
+    pub(crate) fn failed(mode: DeliveryMode, message: String) -> Self {
         DeliveryResult {
             mode,
             result: DeliveryOutcome::Failed,
