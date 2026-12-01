@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Request, State};
+use axum::middleware::{self, Next};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -11,6 +12,7 @@ use axum::{Json, Router};
 use rust_embed::RustEmbed;
 
 use crate::config::MAX_UPLOAD_BYTES;
+use crate::pairing::Pairing;
 use crate::store::{CaptureKind, SaveMeta, Store, StoreError};
 
 /// Multipart framing overhead allowed on top of the file cap.
@@ -24,12 +26,37 @@ struct PhoneAssets;
 pub struct PhoneState {
     pub store: Arc<Store>,
     pub max_upload_bytes: u64,
+    pub pairing: Arc<Pairing>,
 }
 
 impl PhoneState {
-    pub fn new(store: Arc<Store>) -> PhoneState {
-        PhoneState { store, max_upload_bytes: MAX_UPLOAD_BYTES }
+    pub fn new(store: Arc<Store>, pairing: Arc<Pairing>) -> PhoneState {
+        PhoneState { store, max_upload_bytes: MAX_UPLOAD_BYTES, pairing }
     }
+}
+
+/// `Authorization: Bearer <token>` or `?t=<token>` (EventSource cannot set headers).
+fn presented_token(req: &Request) -> Option<String> {
+    if let Some(v) = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+        if let Some(t) = v.strip_prefix("Bearer ") {
+            return Some(t.trim().to_string());
+        }
+    }
+    req.uri().query().and_then(|q| {
+        q.split('&').find_map(|pair| pair.strip_prefix("t=").map(str::to_string))
+    })
+}
+
+/// Every `/api/*` request needs the current pairing token; everything else (page, assets) is open.
+async fn require_token(State(state): State<PhoneState>, req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    if path == "/api" || path.starts_with("/api/") {
+        let ok = presented_token(&req).is_some_and(|t| state.pairing.matches(&t));
+        if !ok {
+            return (StatusCode::UNAUTHORIZED, "This phone isn't paired").into_response();
+        }
+    }
+    next.run(req).await
 }
 
 pub fn router(state: PhoneState) -> Router {
@@ -40,6 +67,7 @@ pub fn router(state: PhoneState) -> Router {
         .route("/", get(static_asset))
         .fallback(get(static_asset))
         .layer(DefaultBodyLimit::max(body_limit))
+        .layer(middleware::from_fn_with_state(state.clone(), require_token))
         .with_state(state)
 }
 

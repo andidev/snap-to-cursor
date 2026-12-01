@@ -1,16 +1,23 @@
 use std::sync::Arc;
 
+use snaptocursor::pairing::Pairing;
 use snaptocursor::phone_server::{router, PhoneState};
 use snaptocursor::store::{CaptureKind, CaptureRecord, Store};
 
 async fn serve(max_upload_bytes: u64) -> (String, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::new(dir.path().join("captures")));
-    let state = PhoneState { store, max_upload_bytes };
+    let pairing = Arc::new(Pairing::load_or_create(&dir.path().join("pairing-token")).unwrap());
+    let mut state = PhoneState::new(store, pairing);
+    state.max_upload_bytes = max_upload_bytes;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
     (format!("http://{addr}"), dir)
+}
+
+fn token(dir: &tempfile::TempDir) -> String {
+    std::fs::read_to_string(dir.path().join("pairing-token")).unwrap()
 }
 
 fn form(bytes: Vec<u8>, mime: &str, name: &str) -> reqwest::multipart::Form {
@@ -29,6 +36,7 @@ async fn multipart_upload_saves_file() {
     let (base, dir) = serve(1024).await;
     let res = reqwest::Client::new()
         .post(format!("{base}/api/upload"))
+        .bearer_auth(token(&dir))
         .multipart(form(b"sample bytes".to_vec(), "image/jpeg", "IMG_0001.JPG"))
         .send()
         .await
@@ -43,9 +51,10 @@ async fn multipart_upload_saves_file() {
 
 #[tokio::test]
 async fn video_upload_is_mov_video() {
-    let (base, _dir) = serve(1024).await;
+    let (base, dir) = serve(1024).await;
     let res = reqwest::Client::new()
         .post(format!("{base}/api/upload"))
+        .bearer_auth(token(&dir))
         .multipart(form(b"movie".to_vec(), "video/quicktime", "IMG_0002.MOV"))
         .send()
         .await
@@ -61,6 +70,7 @@ async fn upload_over_cap_is_413() {
     let (base, dir) = serve(10).await;
     let res = reqwest::Client::new()
         .post(format!("{base}/api/upload"))
+        .bearer_auth(token(&dir))
         .multipart(form(vec![7u8; 11], "image/jpeg", "big.jpg"))
         .send()
         .await
@@ -71,9 +81,9 @@ async fn upload_over_cap_is_413() {
 
 #[tokio::test]
 async fn missing_file_field_is_400() {
-    let (base, _dir) = serve(1024).await;
+    let (base, dir) = serve(1024).await;
     let form = reqwest::multipart::Form::new().text("other", "x");
-    let res = reqwest::Client::new().post(format!("{base}/api/upload")).multipart(form).send().await.unwrap();
+    let res = reqwest::Client::new().post(format!("{base}/api/upload")).bearer_auth(token(&dir)).multipart(form).send().await.unwrap();
     assert_eq!(res.status(), 400);
 }
 
@@ -92,7 +102,8 @@ async fn declared_content_length_over_limit_is_413_without_body() {
     let addr = base.trim_start_matches("http://");
     let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
     let req = format!(
-        "POST /api/upload HTTP/1.1\r\nHost: {addr}\r\nContent-Type: multipart/form-data; boundary=x\r\nContent-Length: 5000000\r\nConnection: close\r\n\r\n"
+        "POST /api/upload HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {}\r\nContent-Type: multipart/form-data; boundary=x\r\nContent-Length: 5000000\r\nConnection: close\r\n\r\n",
+        token(&dir)
     );
     conn.write_all(req.as_bytes()).await.unwrap();
     let mut buf = vec![0u8; 256];

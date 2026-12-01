@@ -1,0 +1,130 @@
+//! Pairing token: persisted, revocable, and the pairing URLs shown to the user.
+
+use std::io;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use rand::RngCore;
+use subtle::ConstantTimeEq;
+
+pub struct Pairing {
+    file: PathBuf,
+    token: Mutex<String>,
+}
+
+fn generate() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Write the token atomically with mode 0600 (never briefly world-readable).
+fn persist(file: &Path, token: &str) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = file.with_extension("tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    f.write_all(token.as_bytes())?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, file)
+}
+
+impl Pairing {
+    pub fn load_or_create(token_file: &Path) -> io::Result<Pairing> {
+        let existing = std::fs::read_to_string(token_file).ok().map(|s| s.trim().to_string());
+        let token = match existing {
+            Some(t) if !t.is_empty() => t,
+            _ => {
+                let t = generate();
+                persist(token_file, &t)?;
+                t
+            }
+        };
+        Ok(Pairing { file: token_file.to_path_buf(), token: Mutex::new(token) })
+    }
+
+    pub fn token(&self) -> String {
+        self.token.lock().unwrap().clone()
+    }
+
+    /// Replace the token; the old one stops working immediately.
+    pub fn revoke(&self) -> io::Result<String> {
+        let mut guard = self.token.lock().unwrap();
+        let fresh = generate();
+        persist(&self.file, &fresh)?;
+        *guard = fresh.clone();
+        Ok(fresh)
+    }
+
+    /// Constant-time comparison against the current token.
+    pub fn matches(&self, candidate: &str) -> bool {
+        let current = self.token.lock().unwrap();
+        current.as_bytes().ct_eq(candidate.as_bytes()).into()
+    }
+}
+
+/// `.local` URL first, then the IP URL.
+pub fn pairing_urls(host_local: Option<&str>, ip: Option<IpAddr>, port: u16, token: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    if let Some(h) = host_local {
+        urls.push(format!("http://{h}.local:{port}/?t={token}"));
+    }
+    if let Some(ip) = ip {
+        urls.push(format!("http://{ip}:{port}/?t={token}"));
+    }
+    urls
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn token_persists_across_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("sub/pairing-token");
+        let a = Pairing::load_or_create(&f).unwrap().token();
+        let b = Pairing::load_or_create(&f).unwrap().token();
+        assert_eq!(a, b);
+        assert_eq!(URL_SAFE_NO_PAD.decode(&a).unwrap().len(), 32);
+    }
+
+    #[test]
+    fn revoke_changes_token_and_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("pairing-token");
+        let p = Pairing::load_or_create(&f).unwrap();
+        let old = p.token();
+        let new = p.revoke().unwrap();
+        assert_ne!(old, new);
+        assert_eq!(p.token(), new);
+        assert!(!p.matches(&old));
+        assert!(p.matches(&new));
+        assert_eq!(Pairing::load_or_create(&f).unwrap().token(), new);
+    }
+
+    #[test]
+    fn token_file_is_0600() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("pairing-token");
+        let p = Pairing::load_or_create(&f).unwrap();
+        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+        p.revoke().unwrap();
+        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn pairing_urls_prefers_local_then_ip() {
+        let urls = pairing_urls(Some("Mac"), Some("192.168.1.5".parse().unwrap()), 47800, "abc");
+        assert_eq!(urls, vec!["http://Mac.local:47800/?t=abc", "http://192.168.1.5:47800/?t=abc"]);
+        assert!(pairing_urls(None, None, 1, "x").is_empty());
+    }
+}

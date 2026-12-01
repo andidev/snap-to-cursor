@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { authHeader, NOT_PAIRED_MESSAGE } from "./api";
 
 type Status =
   | { kind: "idle" }
@@ -10,13 +11,20 @@ const MAX_UPLOAD_BYTES = 1_073_741_824;
 
 function upload(file: File, onProgress: (percent: number) => void): Promise<string> {
   return new Promise((resolve, reject) => {
+    const auth = authHeader();
+    if (!auth) {
+      reject(new Error(NOT_PAIRED_MESSAGE));
+      return;
+    }
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/upload");
+    xhr.setRequestHeader("Authorization", auth);
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
     };
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) resolve(file.name);
+      else if (xhr.status === 401) reject(new Error(NOT_PAIRED_MESSAGE));
       else reject(new Error(`Upload failed: HTTP ${xhr.status} ${xhr.responseText}`.trim()));
     };
     xhr.onerror = () => reject(new Error("Upload failed: network error (is the Mac reachable?)"));
