@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use snaptocursor::pairing::Pairing;
-use snaptocursor::phone_server::{router, PhoneState, Presence};
+use snaptocursor::phone_server::{serve as serve_phone, PhoneState, Presence};
 use snaptocursor::queue::Queue;
 use snaptocursor::store::{CaptureKind, Store};
 
@@ -28,7 +28,7 @@ async fn serve(ping_every: Duration, stale_after: Duration) -> Env {
     state.ping_every = ping_every;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
+    tokio::spawn(async move { serve_phone(listener, state).await.unwrap() });
     Env { base: format!("http://{addr}"), token, pairing, queue, presence, _dir: dir }
 }
 

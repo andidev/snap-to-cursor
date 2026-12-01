@@ -124,6 +124,45 @@ async fn require_token(State(state): State<PhoneState>, req: Request, next: Next
     next.run(req).await
 }
 
+/// Seconds of unacknowledged retransmission after which macOS drops a phone connection. The
+/// 5 s pings keep data in flight, so a phone that vanishes makes the stream's write fail
+/// within about this long; the stream ends and presence drops.
+pub const DROP_UNACKED_AFTER_SECS: i32 = 15;
+
+/// Darwin `TCP_RXT_CONNDROPTIME` (netinet/tcp.h); the libc crate does not export it.
+#[cfg(target_os = "macos")]
+const TCP_RXT_CONNDROPTIME: libc::c_int = 0x80;
+
+/// Applied to every accepted phone connection. Windows would use `TCP_MAXRT` here later.
+pub fn drop_dead_connections(stream: &mut tokio::net::TcpStream) {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        let secs: libc::c_int = DROP_UNACKED_AFTER_SECS;
+        // SAFETY: valid socket fd for the lifetime of `stream`; value is a c_int of the given size.
+        let rc = unsafe {
+            libc::setsockopt(
+                stream.as_raw_fd(),
+                libc::IPPROTO_TCP,
+                TCP_RXT_CONNDROPTIME,
+                (&secs as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if rc != 0 {
+            eprintln!("could not set TCP_RXT_CONNDROPTIME: {}", std::io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = stream;
+}
+
+/// Serve the phone router on `listener`, tuning each accepted connection.
+pub async fn serve(listener: tokio::net::TcpListener, state: PhoneState) -> std::io::Result<()> {
+    use axum::serve::ListenerExt;
+    axum::serve(listener.tap_io(drop_dead_connections), router(state)).await
+}
+
 pub fn router(state: PhoneState) -> Router {
     // Multipart framing adds a little on top of the file itself; the store enforces the exact cap.
     let body_limit = usize::try_from(state.max_upload_bytes.saturating_add(BODY_SLACK)).unwrap_or(usize::MAX);
@@ -177,11 +216,17 @@ struct EventStream {
 
 /// SSE: the full pending list on connect and after every queue change, a `ping` every
 /// `ping_every`, and the end of the stream as soon as the pairing is revoked.
-async fn events(State(state): State<PhoneState>) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+async fn events(State(state): State<PhoneState>, req: Request) -> Response {
+    // Subscribe to revokes first, then check the token again. `Pairing::revoke` swaps the token
+    // before it notifies, so a revoke that lands after the middleware's check either notifies
+    // after this subscription (the stream ends) or swapped the token before this re-check (401).
+    let revocations = state.pairing.revocations();
+    if !presented_token(&req).is_some_and(|t| state.pairing.matches(&t)) {
+        return (StatusCode::UNAUTHORIZED, "This phone isn't paired").into_response();
+    }
     let guard = state.presence.open();
     // Subscribe before the first snapshot so a change in between is not lost.
     let changes = state.queue.subscribe();
-    let revocations = state.pairing.revocations();
     let every = state.ping_every;
     let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
     pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -204,9 +249,9 @@ async fn events(State(state): State<PhoneState>) -> Sse<impl futures_util::Strea
             }
         };
         s.guard.wrote();
-        Some((Ok(event), s))
+        Some((Ok::<_, Infallible>(event), s))
     });
-    Sse::new(stream)
+    Sse::new(stream).into_response()
 }
 
 fn queue_error(e: QueueError) -> Response {
@@ -315,5 +360,34 @@ async fn capture(
                 queue_error(e)
             }
         };
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::os::fd::AsRawFd;
+
+    #[tokio::test]
+    async fn accepted_socket_drops_after_unacked_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (mut accepted, _) = listener.accept().await.unwrap();
+        drop_dead_connections(&mut accepted);
+        let mut value: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: valid fd; out-params sized for a c_int.
+        let rc = unsafe {
+            libc::getsockopt(
+                accepted.as_raw_fd(),
+                libc::IPPROTO_TCP,
+                TCP_RXT_CONNDROPTIME,
+                (&mut value as *mut libc::c_int).cast(),
+                &mut len,
+            )
+        };
+        assert_eq!(rc, 0, "getsockopt: {}", std::io::Error::last_os_error());
+        assert_eq!(value, DROP_UNACKED_AFTER_SECS);
     }
 }

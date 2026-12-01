@@ -13,7 +13,7 @@ use crate::mcp_server::{self, McpDeps};
 use crate::media::macos::MacMedia;
 use crate::notify::TauriNotifier;
 use crate::pairing::Pairing;
-use crate::phone_server::{router, PhoneState, Presence};
+use crate::phone_server::{self, PhoneState, Presence};
 use crate::queue::Queue;
 use crate::store::{CaptureKind, Store};
 
@@ -67,7 +67,7 @@ fn start_phone_server(
     tauri::async_runtime::spawn(async move {
         match tokio::net::TcpListener::from_std(listener) {
             Ok(l) => {
-                if let Err(e) = axum::serve(l, router(state)).await {
+                if let Err(e) = phone_server::serve(l, state).await {
                     eprintln!("phone server stopped: {e}");
                 }
             }

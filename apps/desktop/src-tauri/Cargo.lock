@@ -3979,6 +3979,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "image",
+ "libc",
  "mime_guess",
  "objc2",
  "objc2-av-foundation",
