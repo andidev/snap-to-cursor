@@ -17,8 +17,8 @@ use base64::Engine;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, ContentBlock, Implementation, ProgressNotificationParam, RequestMetaObject, ServerCapabilities,
-    ServerConfig, Tool,
+    CallToolResult, ContentBlock, Implementation, ProgressNotificationParam, RequestMetaObject,
+    ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
@@ -63,7 +63,13 @@ impl McpDeps {
         presence: Arc<Presence>,
         notifier: Arc<dyn Notifier>,
     ) -> McpDeps {
-        McpDeps { queue, media, presence, notifier, progress_every: Duration::from_secs(PROGRESS_EVERY_SECS) }
+        McpDeps {
+            queue,
+            media,
+            presence,
+            notifier,
+            progress_every: Duration::from_secs(PROGRESS_EVERY_SECS),
+        }
     }
 }
 
@@ -101,7 +107,9 @@ fn clean_prompt(prompt: &str) -> Option<String> {
 }
 
 fn timeout(secs: Option<i64>) -> Duration {
-    let secs = secs.unwrap_or(DEFAULT_TIMEOUT_SECS as i64).clamp(MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS);
+    let secs = secs
+        .unwrap_or(DEFAULT_TIMEOUT_SECS as i64)
+        .clamp(MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS);
     Duration::from_secs(secs as u64)
 }
 
@@ -110,7 +118,10 @@ fn error_text(text: impl Into<String>) -> CallToolResult {
 }
 
 fn base64_jpeg(jpeg: &[u8]) -> ContentBlock {
-    ContentBlock::image(base64::engine::general_purpose::STANDARD.encode(jpeg), "image/jpeg")
+    ContentBlock::image(
+        base64::engine::general_purpose::STANDARD.encode(jpeg),
+        "image/jpeg",
+    )
 }
 
 #[derive(Clone)]
@@ -122,7 +133,10 @@ pub struct SnapServer {
 #[tool_router]
 impl SnapServer {
     pub fn new(deps: McpDeps) -> SnapServer {
-        SnapServer { deps, tool_router: Self::tool_router() }
+        SnapServer {
+            deps,
+            tool_router: Self::tool_router(),
+        }
     }
 
     #[tool(description = PHOTO_DESCRIPTION)]
@@ -133,7 +147,16 @@ impl SnapServer {
         peer: Peer<RoleServer>,
         ct: CancellationToken,
     ) -> Result<CallToolResult, ErrorData> {
-        Ok(self.ask(CaptureKind::Photo, &args.prompt, None, 1, args.timeout_seconds, Waiter { meta, peer, ct }).await)
+        Ok(self
+            .ask(
+                CaptureKind::Photo,
+                &args.prompt,
+                None,
+                1,
+                args.timeout_seconds,
+                Waiter { meta, peer, ct },
+            )
+            .await)
     }
 
     #[tool(description = VIDEO_DESCRIPTION)]
@@ -144,9 +167,24 @@ impl SnapServer {
         peer: Peer<RoleServer>,
         ct: CancellationToken,
     ) -> Result<CallToolResult, ErrorData> {
-        let frames = args.frames.unwrap_or(DEFAULT_FRAMES as i64).clamp(1, MAX_FRAMES) as u32;
-        let hint = args.max_seconds.filter(|s| *s > 0).map(|s| s.min(MAX_HINT_SECS) as u32);
-        Ok(self.ask(CaptureKind::Video, &args.prompt, hint, frames, args.timeout_seconds, Waiter { meta, peer, ct }).await)
+        let frames = args
+            .frames
+            .unwrap_or(DEFAULT_FRAMES as i64)
+            .clamp(1, MAX_FRAMES) as u32;
+        let hint = args
+            .max_seconds
+            .filter(|s| *s > 0)
+            .map(|s| s.min(MAX_HINT_SECS) as u32);
+        Ok(self
+            .ask(
+                CaptureKind::Video,
+                &args.prompt,
+                hint,
+                frames,
+                args.timeout_seconds,
+                Waiter { meta, peer, ct },
+            )
+            .await)
     }
 
     #[tool(description = WAIT_DESCRIPTION)]
@@ -161,7 +199,14 @@ impl SnapServer {
         let Some(request) = self.deps.queue.request(&id) else {
             return Ok(unknown(&id));
         };
-        Ok(self.wait_and_render(&id, request.frames, timeout(args.timeout_seconds), Waiter { meta, peer, ct }).await)
+        Ok(self
+            .wait_and_render(
+                &id,
+                request.frames,
+                timeout(args.timeout_seconds),
+                Waiter { meta, peer, ct },
+            )
+            .await)
     }
 }
 
@@ -194,7 +239,10 @@ impl SnapServer {
         let Some(prompt) = clean_prompt(prompt) else {
             return error_text("prompt must describe what to capture.");
         };
-        let request = self.deps.queue.create(kind, prompt.clone(), max_seconds, frames);
+        let request = self
+            .deps
+            .queue
+            .create(kind, prompt.clone(), max_seconds, frames);
         if !self.deps.presence.connected() {
             let title = match kind {
                 CaptureKind::Photo => "An agent is asking for a photo",
@@ -202,7 +250,8 @@ impl SnapServer {
             };
             self.deps.notifier.notify(title, &prompt);
         }
-        self.wait_and_render(&request.id, frames, timeout(timeout_seconds), waiter).await
+        self.wait_and_render(&request.id, frames, timeout(timeout_seconds), waiter)
+            .await
     }
 
     async fn wait_and_render(
@@ -232,7 +281,12 @@ impl SnapServer {
     /// if the caller asked for progress. If the call is cancelled (or its session
     /// ends) the wait is dropped before it can collect an outcome, so the request
     /// and any capture stay in the queue for `wait_for_capture`.
-    async fn wait_with_progress(&self, id: &str, timeout: Duration, waiter: Waiter) -> Result<WaitResult, QueueError> {
+    async fn wait_with_progress(
+        &self,
+        id: &str,
+        timeout: Duration,
+        waiter: Waiter,
+    ) -> Result<WaitResult, QueueError> {
         let Waiter { meta, peer, ct } = waiter;
         let wait = self.deps.queue.wait(id, timeout);
         tokio::pin!(wait);
@@ -263,20 +317,25 @@ impl SnapServer {
         let media = self.deps.media.clone();
         let path = rec.path.clone();
         let kind = rec.kind;
-        let work = tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<Vec<u8>>, Option<f64>)> {
-            match kind {
-                CaptureKind::Photo => Ok((vec![to_agent_jpeg(&media.decode(&path)?)], None)),
-                CaptureKind::Video => {
-                    let stills = media.video_frames(&path, frames)?;
-                    let duration = media.video_duration_secs(&path)?;
-                    Ok((stills.iter().map(to_agent_jpeg).collect(), Some(duration)))
+        let work =
+            tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<Vec<u8>>, Option<f64>)> {
+                match kind {
+                    CaptureKind::Photo => Ok((vec![to_agent_jpeg(&media.decode(&path)?)], None)),
+                    CaptureKind::Video => {
+                        let stills = media.video_frames(&path, frames)?;
+                        let duration = media.video_duration_secs(&path)?;
+                        Ok((stills.iter().map(to_agent_jpeg).collect(), Some(duration)))
+                    }
                 }
-            }
-        });
+            });
         let shown = rec.path.display();
         let (jpegs, duration) = match work.await.map_err(anyhow::Error::from).and_then(|r| r) {
             Ok(v) => v,
-            Err(e) => return error_text(format!("The capture was saved at {shown}, but it could not be read: {e}")),
+            Err(e) => {
+                return error_text(format!(
+                    "The capture was saved at {shown}, but it could not be read: {e}"
+                ))
+            }
         };
         let text = match duration {
             None => format!("Photo saved at {shown}"),
@@ -300,8 +359,9 @@ impl ServerHandler for SnapServer {
 
 /// What this server says about itself on `initialize`: name and tools capability.
 pub fn server_info() -> ServerConfig {
-    ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-        .with_server_info(Implementation::new(MCP_SERVER_NAME, env!("CARGO_PKG_VERSION")))
+    ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
+        Implementation::new(MCP_SERVER_NAME, env!("CARGO_PKG_VERSION")),
+    )
 }
 
 /// Where the MCP server listens in production: loopback only.
@@ -313,24 +373,35 @@ pub fn local_addr(port: u16) -> SocketAddr {
 fn origin_allowed(origin: Option<&[u8]>, port: u16) -> bool {
     match origin {
         None => true,
-        Some(o) => o == format!("http://127.0.0.1:{port}").as_bytes() || o == format!("http://localhost:{port}").as_bytes(),
+        Some(o) => {
+            o == format!("http://127.0.0.1:{port}").as_bytes()
+                || o == format!("http://localhost:{port}").as_bytes()
+        }
     }
 }
 
 /// The `/mcp` endpoint with the Origin check, for a server listening on `port`.
 pub fn router(deps: McpDeps, port: u16) -> Router {
-    let service: StreamableHttpService<SnapServer, LocalSessionManager> = StreamableHttpService::new(
-        move || Ok(SnapServer::new(deps.clone())),
-        Default::default(),
-        StreamableHttpServerConfig::default(),
-    );
-    Router::new().nest_service("/mcp", service).layer(middleware::from_fn(move |req: Request, next: Next| async move {
-        if origin_allowed(req.headers().get(header::ORIGIN).map(|v| v.as_bytes()), port) {
-            next.run(req).await
-        } else {
-            (StatusCode::FORBIDDEN, "Origin not allowed").into_response()
-        }
-    }))
+    let service: StreamableHttpService<SnapServer, LocalSessionManager> =
+        StreamableHttpService::new(
+            move || Ok(SnapServer::new(deps.clone())),
+            Default::default(),
+            StreamableHttpServerConfig::default(),
+        );
+    Router::new()
+        .nest_service("/mcp", service)
+        .layer(middleware::from_fn(
+            move |req: Request, next: Next| async move {
+                if origin_allowed(
+                    req.headers().get(header::ORIGIN).map(|v| v.as_bytes()),
+                    port,
+                ) {
+                    next.run(req).await
+                } else {
+                    (StatusCode::FORBIDDEN, "Origin not allowed").into_response()
+                }
+            },
+        ))
 }
 
 /// Serves on an already bound listener.

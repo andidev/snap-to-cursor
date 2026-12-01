@@ -32,7 +32,11 @@ fn persist(file: &Path, token: &str) -> io::Result<()> {
     }
     let tmp = file.with_extension("tmp");
     let _ = std::fs::remove_file(&tmp);
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
     f.write_all(token.as_bytes())?;
     f.sync_all()?;
     std::fs::rename(&tmp, file)
@@ -40,7 +44,9 @@ fn persist(file: &Path, token: &str) -> io::Result<()> {
 
 impl Pairing {
     pub fn load_or_create(token_file: &Path) -> io::Result<Pairing> {
-        let existing = std::fs::read_to_string(token_file).ok().map(|s| s.trim().to_string());
+        let existing = std::fs::read_to_string(token_file)
+            .ok()
+            .map(|s| s.trim().to_string());
         let token = match existing {
             Some(t) if !t.is_empty() => t,
             _ => {
@@ -49,7 +55,11 @@ impl Pairing {
                 t
             }
         };
-        Ok(Pairing { file: token_file.to_path_buf(), token: Mutex::new(token), revocations: tokio::sync::watch::Sender::new(0) })
+        Ok(Pairing {
+            file: token_file.to_path_buf(),
+            token: Mutex::new(token),
+            revocations: tokio::sync::watch::Sender::new(0),
+        })
     }
 
     pub fn token(&self) -> String {
@@ -80,7 +90,12 @@ impl Pairing {
 }
 
 /// `.local` URL first, then the IP URL.
-pub fn pairing_urls(host_local: Option<&str>, ip: Option<IpAddr>, port: u16, token: &str) -> Vec<String> {
+pub fn pairing_urls(
+    host_local: Option<&str>,
+    ip: Option<IpAddr>,
+    port: u16,
+    token: &str,
+) -> Vec<String> {
     let mut urls = Vec::new();
     if let Some(h) = host_local {
         urls.push(format!("http://{h}.local:{port}/?t={token}"));
@@ -135,15 +150,32 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("pairing-token");
         let p = Pairing::load_or_create(&f).unwrap();
-        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         p.revoke().unwrap();
-        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[test]
     fn pairing_urls_prefers_local_then_ip() {
-        let urls = pairing_urls(Some("Mac"), Some("192.168.1.5".parse().unwrap()), 47800, "abc");
-        assert_eq!(urls, vec!["http://Mac.local:47800/?t=abc", "http://192.168.1.5:47800/?t=abc"]);
+        let urls = pairing_urls(
+            Some("Mac"),
+            Some("192.168.1.5".parse().unwrap()),
+            47800,
+            "abc",
+        );
+        assert_eq!(
+            urls,
+            vec![
+                "http://Mac.local:47800/?t=abc",
+                "http://192.168.1.5:47800/?t=abc"
+            ]
+        );
         assert!(pairing_urls(None, None, 1, "x").is_empty());
     }
 }

@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Request, State};
-use axum::middleware::{self, Next};
 use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -50,18 +50,29 @@ impl Default for Presence {
 
 impl Presence {
     pub fn with_stale_after(stale_after: Duration) -> Presence {
-        Presence { stale_after, next_id: AtomicU64::new(0), last_write: Mutex::new(HashMap::new()) }
+        Presence {
+            stale_after,
+            next_id: AtomicU64::new(0),
+            last_write: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn connected(&self) -> bool {
         let now = Instant::now();
-        self.last_write.lock().unwrap().values().any(|t| now.duration_since(*t) < self.stale_after)
+        self.last_write
+            .lock()
+            .unwrap()
+            .values()
+            .any(|t| now.duration_since(*t) < self.stale_after)
     }
 
     fn open(self: &Arc<Self>) -> PresenceGuard {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         self.last_write.lock().unwrap().insert(id, Instant::now());
-        PresenceGuard { presence: self.clone(), id }
+        PresenceGuard {
+            presence: self.clone(),
+            id,
+        }
     }
 }
 
@@ -73,7 +84,11 @@ struct PresenceGuard {
 
 impl PresenceGuard {
     fn wrote(&self) {
-        self.presence.last_write.lock().unwrap().insert(self.id, Instant::now());
+        self.presence
+            .last_write
+            .lock()
+            .unwrap()
+            .insert(self.id, Instant::now());
     }
 }
 
@@ -95,20 +110,37 @@ pub struct PhoneState {
 }
 
 impl PhoneState {
-    pub fn new(store: Arc<Store>, pairing: Arc<Pairing>, queue: Arc<Queue>, presence: Arc<Presence>) -> PhoneState {
-        PhoneState { store, max_upload_bytes: MAX_UPLOAD_BYTES, pairing, queue, presence, ping_every: PING_INTERVAL }
+    pub fn new(
+        store: Arc<Store>,
+        pairing: Arc<Pairing>,
+        queue: Arc<Queue>,
+        presence: Arc<Presence>,
+    ) -> PhoneState {
+        PhoneState {
+            store,
+            max_upload_bytes: MAX_UPLOAD_BYTES,
+            pairing,
+            queue,
+            presence,
+            ping_every: PING_INTERVAL,
+        }
     }
 }
 
 /// `Authorization: Bearer <token>` or `?t=<token>` (EventSource cannot set headers).
 fn presented_token(req: &Request) -> Option<String> {
-    if let Some(v) = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+    if let Some(v) = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
         if let Some(t) = v.strip_prefix("Bearer ") {
             return Some(t.trim().to_string());
         }
     }
     req.uri().query().and_then(|q| {
-        q.split('&').find_map(|pair| pair.strip_prefix("t=").map(str::to_string))
+        q.split('&')
+            .find_map(|pair| pair.strip_prefix("t=").map(str::to_string))
     })
 }
 
@@ -150,7 +182,10 @@ pub fn drop_dead_connections(stream: &mut tokio::net::TcpStream) {
             )
         };
         if rc != 0 {
-            eprintln!("could not set TCP_RXT_CONNDROPTIME: {}", std::io::Error::last_os_error());
+            eprintln!(
+                "could not set TCP_RXT_CONNDROPTIME: {}",
+                std::io::Error::last_os_error()
+            );
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -165,7 +200,8 @@ pub async fn serve(listener: tokio::net::TcpListener, state: PhoneState) -> std:
 
 pub fn router(state: PhoneState) -> Router {
     // Multipart framing adds a little on top of the file itself; the store enforces the exact cap.
-    let body_limit = usize::try_from(state.max_upload_bytes.saturating_add(BODY_SLACK)).unwrap_or(usize::MAX);
+    let body_limit =
+        usize::try_from(state.max_upload_bytes.saturating_add(BODY_SLACK)).unwrap_or(usize::MAX);
     Router::new()
         .route("/api/state", get(state_route))
         .route("/api/events", get(events))
@@ -197,7 +233,10 @@ async fn static_asset(req: Request) -> Response {
 const TOO_LARGE_MSG: &str = "File is larger than the upload limit";
 
 fn pending_event(queue: &Queue) -> Event {
-    Event::default().event("pending").json_data(queue.pending()).unwrap_or_else(|_| Event::default().event("pending").data("[]"))
+    Event::default()
+        .event("pending")
+        .json_data(queue.pending())
+        .unwrap_or_else(|_| Event::default().event("pending").data("[]"))
 }
 
 async fn state_route(State(state): State<PhoneState>) -> Json<serde_json::Value> {
@@ -233,7 +272,14 @@ async fn events(State(state): State<PhoneState>, req: Request) -> Response {
     let every = state.ping_every;
     let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
     pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let start = EventStream { queue: state.queue.clone(), changes, revocations, pings, guard, first: true };
+    let start = EventStream {
+        queue: state.queue.clone(),
+        changes,
+        revocations,
+        pings,
+        guard,
+        first: true,
+    };
     let stream = futures_util::stream::unfold(start, |mut s| async move {
         use tokio::sync::broadcast::error::RecvError;
         let event = if std::mem::take(&mut s.first) {
@@ -262,7 +308,9 @@ async fn events(State(state): State<PhoneState>, req: Request) -> Response {
 fn queue_error(e: QueueError) -> Response {
     match e {
         QueueError::Unknown => (StatusCode::NOT_FOUND, "This request is gone").into_response(),
-        QueueError::AlreadyResolved => (StatusCode::CONFLICT, "This request was already answered").into_response(),
+        QueueError::AlreadyResolved => {
+            (StatusCode::CONFLICT, "This request was already answered").into_response()
+        }
     }
 }
 
@@ -271,8 +319,15 @@ struct DeclineBody {
     reason: Option<String>,
 }
 
-async fn decline(State(state): State<PhoneState>, Path(id): Path<String>, body: Option<Json<DeclineBody>>) -> Response {
-    let reason = body.and_then(|Json(b)| b.reason).map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
+async fn decline(
+    State(state): State<PhoneState>,
+    Path(id): Path<String>,
+    body: Option<Json<DeclineBody>>,
+) -> Response {
+    let reason = body
+        .and_then(|Json(b)| b.reason)
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty());
     match state.queue.resolve(&id, Outcome::Declined { reason }) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => queue_error(e),
@@ -328,7 +383,11 @@ async fn capture(
             }
         }
         if !mime_matches(request.kind, &mime) {
-            return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "Wrong kind of file for this request").into_response();
+            return (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Wrong kind of file for this request",
+            )
+                .into_response();
         }
         let meta = SaveMeta {
             request_id: Some(request.id.clone()),
@@ -347,17 +406,29 @@ async fn capture(
                 Err(e) => Some((Err(e), f)),
             }
         }));
-        let record = match state.store.save_stream(meta, stream, state.max_upload_bytes).await {
+        let record = match state
+            .store
+            .save_stream(meta, stream, state.max_upload_bytes)
+            .await
+        {
             Ok(record) => record,
-            Err(StoreError::TooLarge) => return (StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE_MSG).into_response(),
+            Err(StoreError::TooLarge) => {
+                return (StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE_MSG).into_response()
+            }
             Err(StoreError::Aborted) => return bad_request("Upload was interrupted"),
             Err(StoreError::Io(e)) => {
-                return (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not save file: {e}")).into_response()
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Could not save file: {e}"),
+                )
+                    .into_response()
             }
         };
         let path = record.path.clone();
         return match state.queue.resolve(&id, Outcome::Captured(record)) {
-            Ok(()) => (StatusCode::CREATED, Json(serde_json::json!({ "ok": true }))).into_response(),
+            Ok(()) => {
+                (StatusCode::CREATED, Json(serde_json::json!({ "ok": true }))).into_response()
+            }
             Err(e) => {
                 // The request was answered or expired while the file uploaded: drop the orphan.
                 let _ = std::fs::remove_file(&path);

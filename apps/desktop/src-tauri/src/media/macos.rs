@@ -11,7 +11,9 @@ use anyhow::{anyhow, bail, Context};
 use block2::RcBlock;
 use image::{DynamicImage, RgbImage};
 use objc2_av_foundation::{AVAssetImageGenerator, AVURLAsset};
-use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CFURL, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{
+    CFBoolean, CFDictionary, CFRetained, CFString, CGPoint, CGRect, CGSize, CFURL,
+};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo,
 };
@@ -36,7 +38,10 @@ impl MediaBackend for MacMedia {
         // returning the image already rotated per its EXIF orientation.
         let keys: [&CFString; 2] = unsafe {
             // SAFETY: ImageIO's exported constant CFStrings, valid for the process lifetime.
-            [kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform]
+            [
+                kCGImageSourceCreateThumbnailFromImageAlways,
+                kCGImageSourceCreateThumbnailWithTransform,
+            ]
         };
         let options = CFDictionary::<CFString, CFBoolean>::from_slices(
             &keys,
@@ -96,19 +101,21 @@ fn asset_duration_secs(asset: &AVURLAsset) -> anyhow::Result<f64> {
 
 fn frame_at(generator: &AVAssetImageGenerator, secs: f64) -> anyhow::Result<DynamicImage> {
     let (tx, rx) = mpsc::channel::<anyhow::Result<DynamicImage>>();
-    let handler = RcBlock::new(move |image: *mut CGImage, _actual: CMTime, error: *mut NSError| {
-        let result = match NonNull::new(image) {
-            // SAFETY: AVFoundation passes a valid CGImage that it keeps alive for
-            // the duration of this callback; we retain it before using it.
-            Some(ptr) => cg_to_dynamic(&*unsafe { CFRetained::retain(ptr) }),
-            // SAFETY: on failure `error` is either null or a valid NSError.
-            None => Err(match unsafe { error.as_ref() } {
-                Some(e) => anyhow!("{}", e.localizedDescription()),
-                None => anyhow!("no image generated"),
-            }),
-        };
-        let _ = tx.send(result);
-    });
+    let handler = RcBlock::new(
+        move |image: *mut CGImage, _actual: CMTime, error: *mut NSError| {
+            let result = match NonNull::new(image) {
+                // SAFETY: AVFoundation passes a valid CGImage that it keeps alive for
+                // the duration of this callback; we retain it before using it.
+                Some(ptr) => cg_to_dynamic(&*unsafe { CFRetained::retain(ptr) }),
+                // SAFETY: on failure `error` is either null or a valid NSError.
+                None => Err(match unsafe { error.as_ref() } {
+                    Some(e) => anyhow!("{}", e.localizedDescription()),
+                    None => anyhow!("no image generated"),
+                }),
+            };
+            let _ = tx.send(result);
+        },
+    );
     // SAFETY: the handler only touches a Sender (Send + Sync), so it may run on any queue.
     unsafe {
         generator.generateCGImageAsynchronouslyForTime_completionHandler(
@@ -116,7 +123,8 @@ fn frame_at(generator: &AVAssetImageGenerator, secs: f64) -> anyhow::Result<Dyna
             &handler,
         );
     }
-    rx.recv_timeout(FRAME_TIMEOUT).map_err(|_| anyhow!("timed out waiting for frame"))?
+    rx.recv_timeout(FRAME_TIMEOUT)
+        .map_err(|_| anyhow!("timed out waiting for frame"))?
 }
 
 /// Draws a CGImage into an sRGB RGBX bitmap and copies it out as RGB.
@@ -147,7 +155,12 @@ fn cg_to_dynamic(image: &CGImage) -> anyhow::Result<DynamicImage> {
     let rect = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w as f64, h as f64));
     CGContext::draw_image(Some(&ctx), rect, Some(image));
     drop(ctx);
-    let rgb: Vec<u8> = rgbx.as_chunks::<4>().0.iter().flat_map(|&[r, g, b, _]| [r, g, b]).collect();
+    let rgb: Vec<u8> = rgbx
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[r, g, b, _]| [r, g, b])
+        .collect();
     let buf = RgbImage::from_raw(w as u32, h as u32, rgb).context("bitmap size mismatch")?;
     Ok(DynamicImage::ImageRgb8(buf))
 }

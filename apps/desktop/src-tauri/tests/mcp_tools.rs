@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use image::{DynamicImage, GenericImageView};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, ClientRequest, ContentBlock, ProgressNotificationParam, Request,
+    CallToolRequestParams, CallToolResult, ClientRequest, ContentBlock, ProgressNotificationParam,
+    Request,
 };
 use rmcp::service::{NotificationContext, PeerRequestOptions, RunningService};
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
@@ -49,7 +50,10 @@ struct FakeNotifier {
 
 impl Notifier for FakeNotifier {
     fn notify(&self, title: &str, body: &str) {
-        self.sent.lock().unwrap().push((title.to_string(), body.to_string()));
+        self.sent
+            .lock()
+            .unwrap()
+            .push((title.to_string(), body.to_string()));
     }
 }
 
@@ -60,7 +64,11 @@ struct Client {
 }
 
 impl ClientHandler for Client {
-    async fn on_progress(&self, _params: ProgressNotificationParam, _cx: NotificationContext<RoleClient>) {
+    async fn on_progress(
+        &self,
+        _params: ProgressNotificationParam,
+        _cx: NotificationContext<RoleClient>,
+    ) {
         self.progress.fetch_add(1, Ordering::SeqCst);
     }
 }
@@ -76,8 +84,18 @@ struct Env {
 
 const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 
-fn deps(queue: &Arc<Queue>, presence: &Arc<Presence>, media: &Arc<FakeMedia>, notifier: &Arc<FakeNotifier>) -> McpDeps {
-    let mut deps = McpDeps::new(queue.clone(), media.clone(), presence.clone(), notifier.clone());
+fn deps(
+    queue: &Arc<Queue>,
+    presence: &Arc<Presence>,
+    media: &Arc<FakeMedia>,
+    notifier: &Arc<FakeNotifier>,
+) -> McpDeps {
+    let mut deps = McpDeps::new(
+        queue.clone(),
+        media.clone(),
+        presence.clone(),
+        notifier.clone(),
+    );
     deps.progress_every = PROGRESS_EVERY;
     deps
 }
@@ -91,14 +109,22 @@ async fn start() -> Env {
     let addr = listener.local_addr().unwrap();
     let d = deps(&queue, &presence, &media, &notifier);
     tokio::spawn(async move { mcp_server::serve_on(listener, d).await.unwrap() });
-    Env { base: format!("http://{addr}"), queue, presence, media, notifier, dir: tempfile::tempdir().unwrap() }
+    Env {
+        base: format!("http://{addr}"),
+        queue,
+        presence,
+        media,
+        notifier,
+        dir: tempfile::tempdir().unwrap(),
+    }
 }
 
 async fn connect(e: &Env) -> (RunningService<RoleClient, Client>, Arc<AtomicUsize>) {
     let handler = Client::default();
     let progress = handler.progress.clone();
-    let transport =
-        StreamableHttpClientTransport::from_config(StreamableHttpClientTransportConfig::with_uri(format!("{}/mcp", e.base)));
+    let transport = StreamableHttpClientTransport::from_config(
+        StreamableHttpClientTransportConfig::with_uri(format!("{}/mcp", e.base)),
+    );
     (handler.serve(transport).await.unwrap(), progress)
 }
 
@@ -161,7 +187,9 @@ fn images(r: &CallToolResult) -> Vec<DynamicImage> {
         .filter_map(|c| match c {
             ContentBlock::Image(i) => {
                 assert_eq!(i.mime_type, "image/jpeg");
-                let bytes = base64::engine::general_purpose::STANDARD.decode(&i.data).unwrap();
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(&i.data)
+                    .unwrap();
                 Some(image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).unwrap())
             }
             _ => None,
@@ -177,12 +205,20 @@ fn is_error(r: &CallToolResult) -> bool {
 async fn photo_round_trip_returns_image_and_path() {
     let e = start().await;
     let (client, _) = connect(&e).await;
-    let task = spawn_call(&client, call("request_photo", serde_json::json!({"prompt": "  Photo of the desk  "})));
+    let task = spawn_call(
+        &client,
+        call(
+            "request_photo",
+            serde_json::json!({"prompt": "  Photo of the desk  "}),
+        ),
+    );
     let req = next_pending(&e.queue).await;
     assert_eq!(req.kind, CaptureKind::Photo);
     assert_eq!(req.prompt, "Photo of the desk");
     let rec = capture(&e, &req);
-    e.queue.resolve(&req.id, Outcome::Captured(rec.clone())).unwrap();
+    e.queue
+        .resolve(&req.id, Outcome::Captured(rec.clone()))
+        .unwrap();
     let r = task.await.unwrap();
     assert!(!is_error(&r));
     let imgs = images(&r);
@@ -190,8 +226,14 @@ async fn photo_round_trip_returns_image_and_path() {
     let (w, h) = imgs[0].dimensions();
     assert!(w.max(h) <= 1568, "long edge {w}x{h}");
     assert_eq!(w.max(h), 1568);
-    assert_eq!(texts(&r), vec![format!("Photo saved at {}", rec.path.display())]);
-    assert!(matches!(r.content.last(), Some(ContentBlock::Text(_))), "image first, then path");
+    assert_eq!(
+        texts(&r),
+        vec![format!("Photo saved at {}", rec.path.display())]
+    );
+    assert!(
+        matches!(r.content.last(), Some(ContentBlock::Text(_))),
+        "image first, then path"
+    );
 }
 
 #[tokio::test]
@@ -200,12 +242,20 @@ async fn video_returns_n_frames_and_path() {
     let (client, _) = connect(&e).await;
     let task = spawn_call(
         &client,
-        call("request_video", serde_json::json!({"prompt": "Video of the fan spinning", "max_seconds": 10})),
+        call(
+            "request_video",
+            serde_json::json!({"prompt": "Video of the fan spinning", "max_seconds": 10}),
+        ),
     );
     let req = next_pending(&e.queue).await;
-    assert_eq!((req.kind, req.frames, req.max_seconds), (CaptureKind::Video, 6, Some(10)));
+    assert_eq!(
+        (req.kind, req.frames, req.max_seconds),
+        (CaptureKind::Video, 6, Some(10))
+    );
     let rec = capture(&e, &req);
-    e.queue.resolve(&req.id, Outcome::Captured(rec.clone())).unwrap();
+    e.queue
+        .resolve(&req.id, Outcome::Captured(rec.clone()))
+        .unwrap();
     let r = task.await.unwrap();
     assert!(!is_error(&r));
     assert_eq!(images(&r).len(), 6);
@@ -224,19 +274,40 @@ async fn decline_text() {
     let e = start().await;
     let (client, _) = connect(&e).await;
 
-    let task = spawn_call(&client, call("request_photo", serde_json::json!({"prompt": "x"})));
+    let task = spawn_call(
+        &client,
+        call("request_photo", serde_json::json!({"prompt": "x"})),
+    );
     let req = next_pending(&e.queue).await;
-    e.queue.resolve(&req.id, Outcome::Declined { reason: Some("Not at my desk".into()) }).unwrap();
+    e.queue
+        .resolve(
+            &req.id,
+            Outcome::Declined {
+                reason: Some("Not at my desk".into()),
+            },
+        )
+        .unwrap();
     let r = task.await.unwrap();
     assert!(!is_error(&r));
-    assert_eq!(texts(&r), vec!["The person declined: Not at my desk".to_string()]);
+    assert_eq!(
+        texts(&r),
+        vec!["The person declined: Not at my desk".to_string()]
+    );
 
-    let task = spawn_call(&client, call("request_photo", serde_json::json!({"prompt": "y"})));
+    let task = spawn_call(
+        &client,
+        call("request_photo", serde_json::json!({"prompt": "y"})),
+    );
     let req = next_pending(&e.queue).await;
-    e.queue.resolve(&req.id, Outcome::Declined { reason: None }).unwrap();
+    e.queue
+        .resolve(&req.id, Outcome::Declined { reason: None })
+        .unwrap();
     let r = task.await.unwrap();
     assert!(!is_error(&r));
-    assert_eq!(texts(&r), vec!["The person declined without giving a reason.".to_string()]);
+    assert_eq!(
+        texts(&r),
+        vec!["The person declined without giving a reason.".to_string()]
+    );
 }
 
 #[tokio::test]
@@ -246,7 +317,10 @@ async fn timeout_returns_request_id_then_wait_for_capture_gets_it() {
     let started = Instant::now();
     let task = spawn_call(
         &client,
-        call("request_video", serde_json::json!({"prompt": "x", "frames": 3, "timeout_seconds": 10})),
+        call(
+            "request_video",
+            serde_json::json!({"prompt": "x", "frames": 3, "timeout_seconds": 10}),
+        ),
     );
     let req = next_pending(&e.queue).await;
     let r = task.await.unwrap();
@@ -259,14 +333,31 @@ async fn timeout_returns_request_id_then_wait_for_capture_gets_it() {
             req.id
         )]
     );
-    assert_eq!(e.queue.pending(), vec![req.clone()], "request stays open on the phone");
+    assert_eq!(
+        e.queue.pending(),
+        vec![req.clone()],
+        "request stays open on the phone"
+    );
 
     // The capture lands between calls and is held until collected.
     let rec = capture(&e, &req);
-    e.queue.resolve(&req.id, Outcome::Captured(rec.clone())).unwrap();
-    let r = client.peer().call_tool(call("wait_for_capture", serde_json::json!({"request_id": req.id}))).await.unwrap();
+    e.queue
+        .resolve(&req.id, Outcome::Captured(rec.clone()))
+        .unwrap();
+    let r = client
+        .peer()
+        .call_tool(call(
+            "wait_for_capture",
+            serde_json::json!({"request_id": req.id}),
+        ))
+        .await
+        .unwrap();
     assert!(!is_error(&r));
-    assert_eq!(images(&r).len(), 3, "uses the frames of the original request");
+    assert_eq!(
+        images(&r).len(),
+        3,
+        "uses the frames of the original request"
+    );
     assert_eq!(
         texts(&r),
         vec![format!(
@@ -282,21 +373,32 @@ async fn wait_for_unknown_request_is_error() {
     let (client, _) = connect(&e).await;
     let r = client
         .peer()
-        .call_tool(call("wait_for_capture", serde_json::json!({"request_id": "nope1234"})))
+        .call_tool(call(
+            "wait_for_capture",
+            serde_json::json!({"request_id": "nope1234"}),
+        ))
         .await
         .unwrap();
     assert!(is_error(&r));
-    assert_eq!(texts(&r), vec!["Unknown or expired request_id \"nope1234\".".to_string()]);
+    assert_eq!(
+        texts(&r),
+        vec!["Unknown or expired request_id \"nope1234\".".to_string()]
+    );
 }
 
 #[tokio::test]
 async fn progress_sent_while_waiting() {
     let e = start().await;
     let (client, progress) = connect(&e).await;
-    let task = spawn_call(&client, call("request_photo", serde_json::json!({"prompt": "x"})));
+    let task = spawn_call(
+        &client,
+        call("request_photo", serde_json::json!({"prompt": "x"})),
+    );
     let req = next_pending(&e.queue).await;
     tokio::time::sleep(PROGRESS_EVERY * 5 / 2).await;
-    e.queue.resolve(&req.id, Outcome::Declined { reason: None }).unwrap();
+    e.queue
+        .resolve(&req.id, Outcome::Declined { reason: None })
+        .unwrap();
     task.await.unwrap();
     let n = progress.load(Ordering::SeqCst);
     assert!(n >= 2, "got {n} progress notifications");
@@ -306,19 +408,41 @@ async fn progress_sent_while_waiting() {
 async fn notifies_when_no_phone_connected() {
     let e = start().await;
     let (client, _) = connect(&e).await;
-    let task = spawn_call(&client, call("request_photo", serde_json::json!({"prompt": "Photo of the router"})));
+    let task = spawn_call(
+        &client,
+        call(
+            "request_photo",
+            serde_json::json!({"prompt": "Photo of the router"}),
+        ),
+    );
     let req = next_pending(&e.queue).await;
-    e.queue.resolve(&req.id, Outcome::Declined { reason: None }).unwrap();
+    e.queue
+        .resolve(&req.id, Outcome::Declined { reason: None })
+        .unwrap();
     task.await.unwrap();
-    let task = spawn_call(&client, call("request_video", serde_json::json!({"prompt": "Video of the fan"})));
+    let task = spawn_call(
+        &client,
+        call(
+            "request_video",
+            serde_json::json!({"prompt": "Video of the fan"}),
+        ),
+    );
     let req = next_pending(&e.queue).await;
-    e.queue.resolve(&req.id, Outcome::Declined { reason: None }).unwrap();
+    e.queue
+        .resolve(&req.id, Outcome::Declined { reason: None })
+        .unwrap();
     task.await.unwrap();
     assert_eq!(
         *e.notifier.sent.lock().unwrap(),
         vec![
-            ("An agent is asking for a photo".to_string(), "Photo of the router".to_string()),
-            ("An agent is asking for a video".to_string(), "Video of the fan".to_string()),
+            (
+                "An agent is asking for a photo".to_string(),
+                "Photo of the router".to_string()
+            ),
+            (
+                "An agent is asking for a video".to_string(),
+                "Video of the fan".to_string()
+            ),
         ]
     );
 }
@@ -333,8 +457,16 @@ async fn does_not_notify_when_connected() {
     let state = PhoneState::new(store, pairing, e.queue.clone(), e.presence.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let phone = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, phone_server::router(state)).await.unwrap() });
-    let _sse = reqwest::Client::new().get(format!("http://{phone}/api/events?t={token}")).send().await.unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, phone_server::router(state))
+            .await
+            .unwrap()
+    });
+    let _sse = reqwest::Client::new()
+        .get(format!("http://{phone}/api/events?t={token}"))
+        .send()
+        .await
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while !e.presence.connected() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -344,9 +476,14 @@ async fn does_not_notify_when_connected() {
     .unwrap();
 
     let (client, _) = connect(&e).await;
-    let task = spawn_call(&client, call("request_photo", serde_json::json!({"prompt": "x"})));
+    let task = spawn_call(
+        &client,
+        call("request_photo", serde_json::json!({"prompt": "x"})),
+    );
     let req = next_pending(&e.queue).await;
-    e.queue.resolve(&req.id, Outcome::Declined { reason: None }).unwrap();
+    e.queue
+        .resolve(&req.id, Outcome::Declined { reason: None })
+        .unwrap();
     task.await.unwrap();
     assert!(e.notifier.sent.lock().unwrap().is_empty());
 }
@@ -356,9 +493,16 @@ async fn empty_prompt_is_error() {
     let e = start().await;
     let (client, _) = connect(&e).await;
     for prompt in ["", "   \n\t "] {
-        let r = client.peer().call_tool(call("request_photo", serde_json::json!({"prompt": prompt}))).await.unwrap();
+        let r = client
+            .peer()
+            .call_tool(call("request_photo", serde_json::json!({"prompt": prompt})))
+            .await
+            .unwrap();
         assert!(is_error(&r));
-        assert_eq!(texts(&r), vec!["prompt must describe what to capture.".to_string()]);
+        assert_eq!(
+            texts(&r),
+            vec!["prompt must describe what to capture.".to_string()]
+        );
     }
     assert!(e.queue.pending().is_empty(), "no request is created");
     assert!(e.notifier.sent.lock().unwrap().is_empty());
@@ -369,10 +513,15 @@ async fn long_prompt_is_truncated_to_500_chars() {
     let e = start().await;
     let (client, _) = connect(&e).await;
     let long: String = "é".repeat(600);
-    let task = spawn_call(&client, call("request_photo", serde_json::json!({"prompt": long})));
+    let task = spawn_call(
+        &client,
+        call("request_photo", serde_json::json!({"prompt": long})),
+    );
     let req = next_pending(&e.queue).await;
     assert_eq!(req.prompt, "é".repeat(500));
-    e.queue.resolve(&req.id, Outcome::Declined { reason: None }).unwrap();
+    e.queue
+        .resolve(&req.id, Outcome::Declined { reason: None })
+        .unwrap();
     task.await.unwrap();
 }
 
@@ -381,7 +530,13 @@ async fn frames_clamped_to_12() {
     let e = start().await;
     let (client, _) = connect(&e).await;
     for (asked, expected) in [(500, 12), (0, 1)] {
-        let task = spawn_call(&client, call("request_video", serde_json::json!({"prompt": "x", "frames": asked})));
+        let task = spawn_call(
+            &client,
+            call(
+                "request_video",
+                serde_json::json!({"prompt": "x", "frames": asked}),
+            ),
+        );
         let req = next_pending(&e.queue).await;
         assert_eq!(req.frames, expected);
         let rec = capture(&e, &req);
@@ -398,11 +553,19 @@ async fn timeout_clamped_to_10() {
     let (client, _) = connect(&e).await;
     // Unclamped, a 0 s wait would return "still open" at once; clamped to 10 s it
     // is still waiting when the photo arrives a second later.
-    let task = spawn_call(&client, call("request_photo", serde_json::json!({"prompt": "x", "timeout_seconds": 0})));
+    let task = spawn_call(
+        &client,
+        call(
+            "request_photo",
+            serde_json::json!({"prompt": "x", "timeout_seconds": 0}),
+        ),
+    );
     let req = next_pending(&e.queue).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(!task.is_finished(), "a 0 s timeout must clamp up to 10 s");
-    e.queue.resolve(&req.id, Outcome::Captured(capture(&e, &req))).unwrap();
+    e.queue
+        .resolve(&req.id, Outcome::Captured(capture(&e, &req)))
+        .unwrap();
     let r = task.await.unwrap();
     assert_eq!(images(&r).len(), 1);
 }
@@ -433,10 +596,22 @@ async fn foreign_origin_is_403() {
         format!("http://127.0.0.1:{}", port.parse::<u16>().unwrap() + 1),
         format!("http://localhost.evil.example:{port}"),
     ] {
-        assert_eq!(post_with_origin(&e.base, Some(&bad)).await, reqwest::StatusCode::FORBIDDEN, "{bad}");
+        assert_eq!(
+            post_with_origin(&e.base, Some(&bad)).await,
+            reqwest::StatusCode::FORBIDDEN,
+            "{bad}"
+        );
     }
-    for good in [None, Some(format!("http://127.0.0.1:{port}")), Some(format!("http://localhost:{port}"))] {
-        assert_eq!(post_with_origin(&e.base, good.as_deref()).await, reqwest::StatusCode::OK, "{good:?}");
+    for good in [
+        None,
+        Some(format!("http://127.0.0.1:{port}")),
+        Some(format!("http://localhost:{port}")),
+    ] {
+        assert_eq!(
+            post_with_origin(&e.base, good.as_deref()).await,
+            reqwest::StatusCode::OK,
+            "{good:?}"
+        );
     }
 }
 
@@ -454,22 +629,41 @@ async fn server_not_reachable_on_lan_ip() {
         eprintln!("no LAN address on this machine; nothing to check");
         return;
     };
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let queue = Queue::new();
     let presence = Arc::new(Presence::default());
-    let d = deps(&queue, &presence, &Arc::new(FakeMedia::default()), &Arc::new(FakeNotifier::default()));
+    let d = deps(
+        &queue,
+        &presence,
+        &Arc::new(FakeMedia::default()),
+        &Arc::new(FakeNotifier::default()),
+    );
     let addr = mcp_server::local_addr(port);
     assert!(addr.ip().is_loopback());
     tokio::spawn(async move { mcp_server::serve(addr, d).await.unwrap() });
     tokio::time::timeout(Duration::from_secs(5), async {
-        while tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err() {
+        while tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_err()
+        {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .expect("server should listen on loopback");
-    let lan_connect = tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect((lan, port))).await;
-    assert!(!matches!(lan_connect, Ok(Ok(_))), "reachable on {lan}:{port}");
+    let lan_connect = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::net::TcpStream::connect((lan, port)),
+    )
+    .await;
+    assert!(
+        !matches!(lan_connect, Ok(Ok(_))),
+        "reachable on {lan}:{port}"
+    );
 }
 
 /// After the agent's call ends early, the capture must stay in the queue for
@@ -477,15 +671,31 @@ async fn server_not_reachable_on_lan_ip() {
 /// `settle` is how long the server may take to see the call end.
 async fn assert_capture_still_collectable(e: &Env, req: &PendingRequest, settle: Duration) {
     tokio::time::sleep(settle).await;
-    assert_eq!(e.queue.pending(), vec![req.clone()], "request outlives the call");
+    assert_eq!(
+        e.queue.pending(),
+        vec![req.clone()],
+        "request outlives the call"
+    );
     let rec = capture(e, req);
-    e.queue.resolve(&req.id, Outcome::Captured(rec.clone())).unwrap();
+    e.queue
+        .resolve(&req.id, Outcome::Captured(rec.clone()))
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
     let (client, _) = connect(e).await;
-    let r = client.peer().call_tool(call("wait_for_capture", serde_json::json!({"request_id": req.id}))).await.unwrap();
+    let r = client
+        .peer()
+        .call_tool(call(
+            "wait_for_capture",
+            serde_json::json!({"request_id": req.id}),
+        ))
+        .await
+        .unwrap();
     assert!(!is_error(&r), "got {:?}", texts(&r));
     assert_eq!(images(&r).len(), 1);
-    assert_eq!(texts(&r), vec![format!("Photo saved at {}", rec.path.display())]);
+    assert_eq!(
+        texts(&r),
+        vec![format!("Photo saved at {}", rec.path.display())]
+    );
 }
 
 #[tokio::test]
@@ -495,7 +705,10 @@ async fn cancelled_call_leaves_capture_for_wait_for_capture() {
     let handle = client
         .peer()
         .send_cancellable_request(
-            ClientRequest::CallToolRequest(Request::new(call("request_photo", serde_json::json!({"prompt": "x"})))),
+            ClientRequest::CallToolRequest(Request::new(call(
+                "request_photo",
+                serde_json::json!({"prompt": "x"}),
+            ))),
             PeerRequestOptions::no_options(),
         )
         .await
@@ -511,7 +724,10 @@ async fn closed_session_leaves_capture_for_wait_for_capture() {
     let (client, _) = connect(&e).await;
     let peer = client.peer().clone();
     // The call fails once the session closes; only the server side matters here.
-    let _task = tokio::spawn(async move { peer.call_tool(call("request_photo", serde_json::json!({"prompt": "x"}))).await });
+    let _task = tokio::spawn(async move {
+        peer.call_tool(call("request_photo", serde_json::json!({"prompt": "x"})))
+            .await
+    });
     let req = next_pending(&e.queue).await;
     client.cancel().await.unwrap();
     // rmcp lets in-flight handlers finish for up to 5 s after a session closes,

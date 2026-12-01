@@ -4,7 +4,9 @@ use image::{DynamicImage, GenericImageView, RgbImage};
 use snaptocursor::media::to_agent_jpeg;
 
 fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
 }
 
 fn decode_jpeg(bytes: &[u8]) -> DynamicImage {
@@ -28,7 +30,10 @@ fn average_rgb(img: &DynamicImage) -> [f64; 3] {
 fn assert_color(img: &DynamicImage, want: [f64; 3], what: &str) {
     let got = average_rgb(img);
     for c in 0..3 {
-        assert!((got[c] - want[c]).abs() < 40.0, "{what}: average {got:?}, want about {want:?}");
+        assert!(
+            (got[c] - want[c]).abs() < 40.0,
+            "{what}: average {got:?}, want about {want:?}"
+        );
     }
 }
 
@@ -69,8 +74,16 @@ mod mac {
         let img = MacMedia.decode(&fixture("rotated.jpg")).unwrap();
         assert_eq!(img.dimensions(), (200, 400));
         // The stored left half (red) ends up on top, the right half (blue) at the bottom.
-        assert_color(&img.crop_imm(0, 0, 200, 150), [255.0, 0.0, 0.0], "rotated top");
-        assert_color(&img.crop_imm(0, 250, 200, 150), [0.0, 0.0, 255.0], "rotated bottom");
+        assert_color(
+            &img.crop_imm(0, 0, 200, 150),
+            [255.0, 0.0, 0.0],
+            "rotated top",
+        );
+        assert_color(
+            &img.crop_imm(0, 250, 200, 150),
+            [0.0, 0.0, 255.0],
+            "rotated bottom",
+        );
     }
 
     #[test]
@@ -97,7 +110,9 @@ mod mac {
 
     #[test]
     fn duration_about_3s() {
-        let d = MacMedia.video_duration_secs(&fixture("sample.mov")).unwrap();
+        let d = MacMedia
+            .video_duration_secs(&fixture("sample.mov"))
+            .unwrap();
         assert!((2.9..3.1).contains(&d), "duration {d}");
     }
 }

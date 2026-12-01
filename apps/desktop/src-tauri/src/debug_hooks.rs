@@ -53,7 +53,9 @@ pub async fn capture_gate() {
     loop {
         let until = *CAPTURE_STALLED_UNTIL.lock().unwrap();
         match until {
-            Some(u) if Instant::now() < u => tokio::time::sleep(Duration::from_millis(100).min(u - Instant::now())).await,
+            Some(u) if Instant::now() < u => {
+                tokio::time::sleep(Duration::from_millis(100).min(u - Instant::now())).await
+            }
             _ => return,
         }
     }
@@ -129,6 +131,9 @@ mod tests {
         stall_capture(Duration::ZERO); // ended early
         gate.await.unwrap();
         let waited = start.elapsed();
-        assert!(waited >= Duration::from_secs(5) && waited < Duration::from_secs(6), "{waited:?}");
+        assert!(
+            waited >= Duration::from_secs(5) && waited < Duration::from_secs(6),
+            "{waited:?}"
+        );
     }
 }

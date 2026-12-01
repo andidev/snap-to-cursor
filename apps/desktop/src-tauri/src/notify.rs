@@ -13,7 +13,14 @@ pub struct TauriNotifier(pub AppHandle);
 
 impl Notifier for TauriNotifier {
     fn notify(&self, title: &str, body: &str) {
-        if let Err(e) = self.0.notification().builder().title(title).body(body).show() {
+        if let Err(e) = self
+            .0
+            .notification()
+            .builder()
+            .title(title)
+            .body(body)
+            .show()
+        {
             eprintln!("notification failed: {e}");
         }
     }

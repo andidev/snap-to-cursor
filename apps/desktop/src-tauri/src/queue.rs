@@ -252,7 +252,7 @@ impl Queue {
         if swept {
             self.notify(true);
         }
-        list.sort_by(|a, b| b.0.cmp(&a.0));
+        list.sort_by_key(|a| std::cmp::Reverse(a.0));
         list.into_iter().map(|(_, r)| r).collect()
     }
 
@@ -328,7 +328,10 @@ mod tests {
         let q = Queue::new();
         let r = photo(&q, "x");
         assert_eq!(r.id.len(), 8);
-        assert!(r.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+        assert!(r
+            .id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
     }
 
     #[tokio::test(start_paused = true)]
@@ -351,7 +354,9 @@ mod tests {
     async fn wait_returns_declined() {
         let q = Queue::new();
         let r = photo(&q, "x");
-        let out = Outcome::Declined { reason: Some("no".into()) };
+        let out = Outcome::Declined {
+            reason: Some("no".into()),
+        };
         q.resolve(&r.id, out.clone()).unwrap();
         assert_eq!(
             q.wait(&r.id, Duration::from_secs(1)).await,
@@ -424,7 +429,8 @@ mod tests {
     async fn resolve_twice_is_already_resolved() {
         let q = Queue::new();
         let r = photo(&q, "x");
-        q.resolve(&r.id, Outcome::Declined { reason: None }).unwrap();
+        q.resolve(&r.id, Outcome::Declined { reason: None })
+            .unwrap();
         assert_eq!(
             q.resolve(&r.id, Outcome::Declined { reason: None }),
             Err(QueueError::AlreadyResolved)
@@ -445,8 +451,13 @@ mod tests {
         let q = Queue::new();
         let r = photo(&q, "x");
         assert_eq!(q.request(&r.id), Some(r.clone()));
-        q.resolve(&r.id, Outcome::Declined { reason: None }).unwrap();
-        assert_eq!(q.request(&r.id), Some(r.clone()), "resolved but not yet collected");
+        q.resolve(&r.id, Outcome::Declined { reason: None })
+            .unwrap();
+        assert_eq!(
+            q.request(&r.id),
+            Some(r.clone()),
+            "resolved but not yet collected"
+        );
         q.wait(&r.id, Duration::from_secs(1)).await.unwrap();
         assert_eq!(q.request(&r.id), None);
         assert_eq!(q.request("nope1234"), None);
@@ -467,7 +478,8 @@ mod tests {
         let mut rx = q.subscribe();
         let r = photo(&q, "x");
         assert!(rx.try_recv().is_ok());
-        q.resolve(&r.id, Outcome::Declined { reason: None }).unwrap();
+        q.resolve(&r.id, Outcome::Declined { reason: None })
+            .unwrap();
         assert!(rx.try_recv().is_ok());
     }
 
@@ -487,7 +499,8 @@ mod tests {
     async fn held_outcome_expires_after_ttl() {
         let q = Queue::new();
         let r = photo(&q, "x");
-        q.resolve(&r.id, Outcome::Declined { reason: None }).unwrap();
+        q.resolve(&r.id, Outcome::Declined { reason: None })
+            .unwrap();
         tokio::time::sleep(Duration::from_secs(REQUEST_TTL_SECS + 1)).await;
         assert_eq!(
             q.wait(&r.id, Duration::from_secs(1)).await,
@@ -500,7 +513,8 @@ mod tests {
         let q = Queue::new();
         let r = photo(&q, "x");
         tokio::time::sleep(Duration::from_secs(REQUEST_TTL_SECS - 10)).await;
-        q.resolve(&r.id, Outcome::Declined { reason: None }).unwrap();
+        q.resolve(&r.id, Outcome::Declined { reason: None })
+            .unwrap();
         // Past the creation deadline, but within a TTL of the resolution.
         tokio::time::sleep(Duration::from_secs(100)).await;
         assert_eq!(
@@ -514,7 +528,8 @@ mod tests {
         let q = Queue::new();
         let r = photo(&q, "x");
         assert_eq!(
-            q.wait(&r.id, Duration::from_secs(REQUEST_TTL_SECS * 2)).await,
+            q.wait(&r.id, Duration::from_secs(REQUEST_TTL_SECS * 2))
+                .await,
             Err(QueueError::Unknown)
         );
     }
@@ -550,7 +565,8 @@ mod tests {
         photo(&q, "b"); // expires first
         tokio::time::sleep(Duration::from_secs(10)).await;
         let a = photo(&q, "a");
-        q.resolve(&a.id, Outcome::Declined { reason: None }).unwrap();
+        q.resolve(&a.id, Outcome::Declined { reason: None })
+            .unwrap();
         tokio::time::sleep(Duration::from_secs(REQUEST_TTL_SECS - 5)).await; // b expired, a alive
         let mut rx = q.subscribe();
         assert_eq!(

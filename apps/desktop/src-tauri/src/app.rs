@@ -34,7 +34,9 @@ fn show_settings(app: &AppHandle) {
 
 pub(crate) fn open_captures_folder(paths: &Paths) {
     let _ = std::fs::create_dir_all(&paths.captures_dir);
-    let _ = std::process::Command::new("open").arg(&paths.captures_dir).spawn();
+    let _ = std::process::Command::new("open")
+        .arg(&paths.captures_dir)
+        .spawn();
 }
 
 /// Enable launch-at-login once, on first run of a release build; later user choices are respected.
@@ -63,7 +65,12 @@ fn start_phone_server(
 ) -> std::io::Result<()> {
     let listener = std::net::TcpListener::bind(("0.0.0.0", port))?;
     listener.set_nonblocking(true)?;
-    let state = PhoneState::new(Arc::new(Store::new(paths.captures_dir.clone())), pairing, queue, presence);
+    let state = PhoneState::new(
+        Arc::new(Store::new(paths.captures_dir.clone())),
+        pairing,
+        queue,
+        presence,
+    );
     tauri::async_runtime::spawn(async move {
         match tokio::net::TcpListener::from_std(listener) {
             Ok(l) => {
@@ -105,7 +112,10 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_settings(app);
         }))
-        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             commands::get_status,
@@ -119,8 +129,10 @@ pub fn run() {
             enable_autostart_on_first_run(app.handle(), &paths);
 
             let settings = MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
-            let captures = MenuItemBuilder::with_id("captures", "Open captures folder").build(app)?;
-            let test_request = MenuItemBuilder::with_id("test-request", "Send test request").build(app)?;
+            let captures =
+                MenuItemBuilder::with_id("captures", "Open captures folder").build(app)?;
+            let test_request =
+                MenuItemBuilder::with_id("test-request", "Send test request").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
             let ports = Ports::load(&paths.settings_file);
             let mut menu = MenuBuilder::new(app).items(&[&settings, &captures, &test_request]);
@@ -137,19 +149,34 @@ pub fn run() {
             ));
             let tray_queue = queue.clone();
             let notifier = Arc::new(TauriNotifier(app.handle().clone()));
-            let mcp_deps = McpDeps::new(queue.clone(), Arc::new(MacMedia), presence.clone(), notifier);
+            let mcp_deps = McpDeps::new(
+                queue.clone(),
+                Arc::new(MacMedia),
+                presence.clone(),
+                notifier,
+            );
             if let Err(e) = start_phone_server(&paths, ports.phone, pairing, queue, presence) {
                 eprintln!("phone server could not bind port {}: {e}", ports.phone);
-                let label = format!("Port {} is in use \u{2014} change it in settings.json", ports.phone);
+                let label = format!(
+                    "Port {} is in use \u{2014} change it in settings.json",
+                    ports.phone
+                );
                 settings_state.add_problem(label.clone());
-                let warning = MenuItemBuilder::with_id("port-in-use", label).enabled(false).build(app)?;
+                let warning = MenuItemBuilder::with_id("port-in-use", label)
+                    .enabled(false)
+                    .build(app)?;
                 menu = menu.separator().item(&warning);
             }
             if let Err(e) = start_mcp_server(ports.mcp, mcp_deps, settings_state.clone()) {
                 eprintln!("MCP server could not bind port {}: {e}", ports.mcp);
-                let label = format!("Agent port {} is in use \u{2014} change it in settings.json", ports.mcp);
+                let label = format!(
+                    "Agent port {} is in use \u{2014} change it in settings.json",
+                    ports.mcp
+                );
                 settings_state.add_problem(label.clone());
-                let warning = MenuItemBuilder::with_id("mcp-port-in-use", label).enabled(false).build(app)?;
+                let warning = MenuItemBuilder::with_id("mcp-port-in-use", label)
+                    .enabled(false)
+                    .build(app)?;
                 menu = menu.separator().item(&warning);
             }
             app.manage(settings_state);
@@ -162,7 +189,12 @@ pub fn run() {
                     "settings" => show_settings(app),
                     "captures" => open_captures_folder(&paths),
                     "test-request" => {
-                        tray_queue.create(CaptureKind::Photo, "Test: take any photo".into(), None, 1);
+                        tray_queue.create(
+                            CaptureKind::Photo,
+                            "Test: take any photo".into(),
+                            None,
+                            1,
+                        );
                     }
                     "quit" => app.exit(0),
                     _ => {}

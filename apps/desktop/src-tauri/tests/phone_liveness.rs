@@ -29,11 +29,22 @@ async fn serve(ping_every: Duration, stale_after: Duration) -> Env {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { serve_phone(listener, state).await.unwrap() });
-    Env { base: format!("http://{addr}"), token, pairing, queue, presence, _dir: dir }
+    Env {
+        base: format!("http://{addr}"),
+        token,
+        pairing,
+        queue,
+        presence,
+        _dir: dir,
+    }
 }
 
 async fn open_events(e: &Env, token: &str) -> reqwest::Response {
-    reqwest::Client::new().get(format!("{}/api/events?t={token}", e.base)).send().await.unwrap()
+    reqwest::Client::new()
+        .get(format!("{}/api/events?t={token}", e.base))
+        .send()
+        .await
+        .unwrap()
 }
 
 /// Reads SSE chunks until one containing `needle` arrives, within `within`.
@@ -68,7 +79,10 @@ async fn events_stream_sends_ping() {
     read_until(&mut res, "event: pending", Duration::from_secs(5)).await;
     // Two pings, each well within a few intervals: the stream keeps talking with no queue change.
     let text = read_until(&mut res, "event: ping", Duration::from_secs(2)).await;
-    assert!(text.contains("event: ping\ndata:"), "a ping must carry data so EventSource dispatches it; got {text:?}");
+    assert!(
+        text.contains("event: ping\ndata:"),
+        "a ping must carry data so EventSource dispatches it; got {text:?}"
+    );
     read_until(&mut res, "event: ping", Duration::from_secs(2)).await;
 }
 
@@ -90,13 +104,21 @@ async fn revoke_ends_open_streams() {
         }
     })
     .await;
-    assert!(ended.is_ok(), "the open stream should end right after revoke");
+    assert!(
+        ended.is_ok(),
+        "the open stream should end right after revoke"
+    );
     wait_until("presence to drop after revoke", || !e.presence.connected()).await;
 
     // A queue change after revoke reaches no one, and the old token is refused.
     e.queue.create(CaptureKind::Photo, "secret".into(), None, 1);
     assert_eq!(open_events(&e, &old).await.status(), 401);
-    let state = reqwest::Client::new().get(format!("{}/api/state", e.base)).bearer_auth(&old).send().await.unwrap();
+    let state = reqwest::Client::new()
+        .get(format!("{}/api/state", e.base))
+        .bearer_auth(&old)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(state.status(), 401);
 }
 
@@ -114,5 +136,8 @@ async fn presence_drops_for_stale_stream() {
     // A new write makes it count again.
     e.queue.create(CaptureKind::Photo, "again".into(), None, 1);
     read_until(&mut res, "again", Duration::from_secs(5)).await;
-    assert!(e.presence.connected(), "a write within stale_after: connected");
+    assert!(
+        e.presence.connected(),
+        "a write within stale_after: connected"
+    );
 }

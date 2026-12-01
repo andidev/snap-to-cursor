@@ -6,7 +6,10 @@ use std::process::Command;
 /// The macOS LocalHostName (e.g. `Anders-MacBook-Pro`); reachable as `<name>.local`.
 /// Uses `scutil`, which reads the same SystemConfiguration value as `SCDynamicStoreCopyLocalHostName`.
 pub fn local_host_name() -> Option<String> {
-    let out = Command::new("/usr/sbin/scutil").args(["--get", "LocalHostName"]).output().ok()?;
+    let out = Command::new("/usr/sbin/scutil")
+        .args(["--get", "LocalHostName"])
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }

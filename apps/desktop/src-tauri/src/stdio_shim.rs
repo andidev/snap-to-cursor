@@ -13,10 +13,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ClientRequest, ContentBlock, ListToolsResult,
-    PaginatedRequestParams, ProgressNotificationParam, ProgressToken, Request, ServerConfig, ServerResult,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ClientRequest, ContentBlock,
+    ListToolsResult, PaginatedRequestParams, ProgressNotificationParam, ProgressToken, Request,
+    ServerConfig, ServerResult,
 };
-use rmcp::service::{NotificationContext, PeerRequestOptions, RequestContext, RunningService, ServiceError};
+use rmcp::service::{
+    NotificationContext, PeerRequestOptions, RequestContext, RunningService, ServiceError,
+};
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::transport::{IntoTransport, StreamableHttpClientTransport};
 use rmcp::{ClientHandler, ErrorData, Peer, RoleClient, RoleServer, ServerHandler, ServiceExt};
@@ -27,7 +30,8 @@ use url::Url;
 use crate::config::{Paths, Ports, BUNDLE_ID, MCP_PORT};
 use crate::mcp_server::{self, SnapServer};
 
-pub const NOT_RUNNING: &str = "SnapToCursor isn't running. Open it from Applications, then try again.";
+pub const NOT_RUNNING: &str =
+    "SnapToCursor isn't running. Open it from Applications, then try again.";
 /// How long to wait for the app after launching it.
 pub const LAUNCH_WAIT: Duration = Duration::from_secs(10);
 /// Overrides the endpoint (tests).
@@ -50,8 +54,17 @@ struct Forwarder {
 }
 
 impl ClientHandler for Forwarder {
-    async fn on_progress(&self, mut params: ProgressNotificationParam, _cx: NotificationContext<RoleClient>) {
-        let route = self.routes.lock().unwrap().get(&params.progress_token).cloned();
+    async fn on_progress(
+        &self,
+        mut params: ProgressNotificationParam,
+        _cx: NotificationContext<RoleClient>,
+    ) {
+        let route = self
+            .routes
+            .lock()
+            .unwrap()
+            .get(&params.progress_token)
+            .cloned();
         if let Some((token, peer)) = route {
             params.progress_token = token;
             let _ = peer.notify_progress(params).await;
@@ -85,9 +98,11 @@ struct Shim(Arc<Inner>);
 
 impl Shim {
     async fn connect(&self) -> Option<Upstream> {
-        let config = StreamableHttpClientTransportConfig::with_uri(self.0.endpoint.as_str().to_owned());
+        let config =
+            StreamableHttpClientTransportConfig::with_uri(self.0.endpoint.as_str().to_owned());
         let transport = StreamableHttpClientTransport::from_config(config);
-        match tokio::time::timeout(CONNECT_TIMEOUT, self.0.forwarder.clone().serve(transport)).await {
+        match tokio::time::timeout(CONNECT_TIMEOUT, self.0.forwarder.clone().serve(transport)).await
+        {
             Ok(Ok(service)) => Some(Arc::new(service)),
             _ => None,
         }
@@ -100,7 +115,10 @@ impl Shim {
             return;
         }
         let launcher = self.0.launcher.clone();
-        let launched = tokio::task::spawn_blocking(move || launcher()).await.map_err(io::Error::other).and_then(|r| r);
+        let launched = tokio::task::spawn_blocking(move || launcher())
+            .await
+            .map_err(io::Error::other)
+            .and_then(|r| r);
         if let Err(e) = launched {
             eprintln!("could not launch SnapToCursor: {e}");
             return;
@@ -146,7 +164,10 @@ impl Shim {
     ) -> Result<CallToolResponse, Failure> {
         let sent = u
             .peer()
-            .send_cancellable_request(ClientRequest::CallToolRequest(Request::new(request)), PeerRequestOptions::no_options())
+            .send_cancellable_request(
+                ClientRequest::CallToolRequest(Request::new(request)),
+                PeerRequestOptions::no_options(),
+            )
             .await;
         let mut handle = match sent {
             Ok(h) => h,
@@ -155,8 +176,14 @@ impl Shim {
         // rmcp gives every upstream request its own progress token; map it back.
         let _route = cx.meta.get_progress_token().map(|token| {
             let routes = self.0.forwarder.routes.clone();
-            routes.lock().unwrap().insert(handle.progress_token.clone(), (token, cx.peer.clone()));
-            Route { routes, upstream_token: handle.progress_token.clone() }
+            routes
+                .lock()
+                .unwrap()
+                .insert(handle.progress_token.clone(), (token, cx.peer.clone()));
+            Route {
+                routes,
+                upstream_token: handle.progress_token.clone(),
+            }
         });
         let response = tokio::select! {
             r = &mut handle.rx => Some(r),
@@ -170,7 +197,10 @@ impl Shim {
                 Err(Failure::Mcp(ErrorData::internal_error("cancelled", None)))
             }
             Some(Ok(Ok(ServerResult::CallToolResult(r)))) => Ok(CallToolResponse::Complete(r)),
-            Some(Ok(Ok(_))) => Err(Failure::Mcp(ErrorData::internal_error("unexpected response from SnapToCursor", None))),
+            Some(Ok(Ok(_))) => Err(Failure::Mcp(ErrorData::internal_error(
+                "unexpected response from SnapToCursor",
+                None,
+            ))),
             Some(Ok(Err(e))) => Err(Failure::from(e)),
             Some(Err(_)) => Err(Failure::Transport(ServiceError::TransportClosed)),
         }
@@ -190,7 +220,9 @@ impl Shim {
             other => return other.map_err(|f| f.into_error()),
         };
         self.forget(&u, &e).await;
-        let Some(u) = self.upstream().await else { return Ok(not_running()) };
+        let Some(u) = self.upstream().await else {
+            return Ok(not_running());
+        };
         match self.forward_call(&u, request, &cx).await {
             Err(Failure::Transport(e)) => {
                 self.forget(&u, &e).await;
@@ -248,7 +280,9 @@ impl ServerHandler for Shim {
                 Err(e) => self.forget(&u, &e).await,
             }
         }
-        Ok(ListToolsResult::with_all_items(SnapServer::tool_definitions()))
+        Ok(ListToolsResult::with_all_items(
+            SnapServer::tool_definitions(),
+        ))
     }
 
     async fn call_tool(
@@ -315,7 +349,9 @@ pub fn run_from_env() -> anyhow::Result<()> {
         Err(_) => default_endpoint(),
     };
     let no_launch = std::env::var(NO_LAUNCH_ENV).is_ok_and(|v| v == "1");
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
     if no_launch {
         runtime.block_on(run(endpoint, || Ok(()), Duration::ZERO))
     } else {
@@ -331,10 +367,16 @@ fn default_endpoint() -> Url {
 
 /// `open -b dev.andidev.snaptocursor`, keeping its output off our stdout.
 pub fn launch_app() -> io::Result<()> {
-    let status = Command::new("open").args(["-b", BUNDLE_ID]).stdin(Stdio::null()).stdout(Stdio::null()).status()?;
+    let status = Command::new("open")
+        .args(["-b", BUNDLE_ID])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()?;
     if status.success() {
         Ok(())
     } else {
-        Err(io::Error::other(format!("open -b {BUNDLE_ID} failed: {status}")))
+        Err(io::Error::other(format!(
+            "open -b {BUNDLE_ID} failed: {status}"
+        )))
     }
 }

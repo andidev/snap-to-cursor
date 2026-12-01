@@ -1,5 +1,3 @@
-#![allow(dead_code)] // constants/types are consumed by later tasks
-
 use std::path::{Path, PathBuf};
 
 pub const APP_NAME: &str = "SnapToCursor";
@@ -37,8 +35,16 @@ impl Paths {
     /// or captures.
     pub fn default_root() -> Option<Paths> {
         let home = std::env::var_os("HOME")?;
-        let dir = if cfg!(debug_assertions) { format!("{APP_NAME}-dev") } else { APP_NAME.to_string() };
-        Some(Paths::under(&PathBuf::from(home).join("Library/Application Support").join(dir)))
+        let dir = if cfg!(debug_assertions) {
+            format!("{APP_NAME}-dev")
+        } else {
+            APP_NAME.to_string()
+        };
+        Some(Paths::under(
+            &PathBuf::from(home)
+                .join("Library/Application Support")
+                .join(dir),
+        ))
     }
 }
 
@@ -62,7 +68,10 @@ impl Ports {
                 .and_then(|n| u16::try_from(n).ok())
                 .unwrap_or(default)
         };
-        Ports { phone: port("phone_port", PHONE_PORT), mcp: port("mcp_port", MCP_PORT) }
+        Ports {
+            phone: port("phone_port", PHONE_PORT),
+            mcp: port("mcp_port", MCP_PORT),
+        }
     }
 }
 
@@ -74,7 +83,11 @@ mod tests {
     #[test]
     fn debug_builds_use_their_own_data_folder() {
         let root = Paths::default_root().unwrap().data_dir;
-        let expected = if cfg!(debug_assertions) { "SnapToCursor-dev" } else { "SnapToCursor" };
+        let expected = if cfg!(debug_assertions) {
+            "SnapToCursor-dev"
+        } else {
+            "SnapToCursor"
+        };
         assert_eq!(root.file_name().unwrap(), expected);
     }
 
