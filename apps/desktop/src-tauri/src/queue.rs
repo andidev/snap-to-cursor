@@ -183,24 +183,55 @@ impl Queue {
     }
 
     pub fn resolve(&self, id: &str, outcome: Outcome) -> Result<(), QueueError> {
-        let swept;
-        {
+        let (result, swept) = {
             let mut inner = self.inner.lock().unwrap();
-            swept = Self::sweep(&mut inner);
-            match inner.entries.get_mut(id) {
-                None => {
-                    drop(inner);
-                    if swept {
-                        self.notify(true);
-                    }
-                    return Err(QueueError::Unknown);
+            let swept = Self::sweep(&mut inner);
+            let result = match inner.entries.get_mut(id) {
+                None => Err(QueueError::Unknown),
+                Some(e) if e.outcome.is_some() => Err(QueueError::AlreadyResolved),
+                Some(e) => {
+                    e.outcome = Some(outcome);
+                    Ok(())
                 }
-                Some(e) if e.outcome.is_some() => return Err(QueueError::AlreadyResolved),
-                Some(e) => e.outcome = Some(outcome),
+            };
+            (result, swept)
+        };
+        if swept || result.is_ok() {
+            self.notify(true);
+        }
+        result
+    }
+
+    /// Background task: expires entries on time and broadcasts on `subscribe`
+    /// when a pending request is dropped, even if nobody else touches the
+    /// queue. Spawn it once; it runs until the runtime shuts down.
+    pub async fn run_expiry(self: Arc<Self>) {
+        // Subscribe before each look at the entries so a `create` that lands
+        // in between is not missed.
+        let mut rx = self.wake.subscribe();
+        loop {
+            let (swept, next) = {
+                let mut inner = self.inner.lock().unwrap();
+                let swept = Self::sweep(&mut inner);
+                (swept, inner.entries.values().map(|e| e.deadline).min())
+            };
+            if swept {
+                self.notify(true);
+            }
+            match next {
+                Some(deadline) => {
+                    tokio::select! {
+                        _ = rx.changed() => {}
+                        _ = tokio::time::sleep_until(deadline) => {}
+                    }
+                }
+                None => {
+                    if rx.changed().await.is_err() {
+                        return;
+                    }
+                }
             }
         }
-        self.notify(true);
-        Ok(())
     }
 
     /// Unresolved requests, newest first.
@@ -425,5 +456,46 @@ mod tests {
             q.wait(&r.id, Duration::from_secs(REQUEST_TTL_SECS * 2)).await,
             Err(QueueError::Unknown)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expiry_fires_subscribe_without_other_calls() {
+        let q = Queue::new();
+        let mut rx = q.subscribe();
+        photo(&q, "x");
+        rx.try_recv().unwrap(); // create event
+        tokio::spawn(q.clone().run_expiry());
+        tokio::time::sleep(Duration::from_secs(REQUEST_TTL_SECS + 1)).await;
+        assert!(rx.try_recv().is_ok(), "expiry must broadcast");
+        assert!(q.pending().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expiry_task_picks_up_new_earlier_deadline() {
+        let q = Queue::new();
+        tokio::spawn(q.clone().run_expiry());
+        tokio::time::sleep(Duration::from_secs(10)).await; // task idles on empty queue
+        let mut rx = q.subscribe();
+        photo(&q, "x");
+        rx.try_recv().unwrap(); // create event
+        tokio::time::sleep(Duration::from_secs(REQUEST_TTL_SECS + 1)).await;
+        assert!(rx.try_recv().is_ok(), "expiry must broadcast");
+        assert!(q.pending().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn already_resolved_path_broadcasts_when_sweep_removed_something() {
+        let q = Queue::new();
+        photo(&q, "b"); // expires first
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let a = photo(&q, "a");
+        q.resolve(&a.id, Outcome::Declined { reason: None }).unwrap();
+        tokio::time::sleep(Duration::from_secs(REQUEST_TTL_SECS - 5)).await; // b expired, a alive
+        let mut rx = q.subscribe();
+        assert_eq!(
+            q.resolve(&a.id, Outcome::Declined { reason: None }),
+            Err(QueueError::AlreadyResolved)
+        );
+        assert!(rx.try_recv().is_ok(), "sweep removed b; must broadcast");
     }
 }
