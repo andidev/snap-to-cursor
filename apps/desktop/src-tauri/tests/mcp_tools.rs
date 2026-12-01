@@ -8,8 +8,10 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use image::{DynamicImage, GenericImageView};
-use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock, ProgressNotificationParam};
-use rmcp::service::{NotificationContext, RunningService};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResult, ClientRequest, ContentBlock, ProgressNotificationParam, Request,
+};
+use rmcp::service::{NotificationContext, PeerRequestOptions, RunningService};
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::{ClientHandler, RoleClient, ServiceExt};
@@ -468,4 +470,51 @@ async fn server_not_reachable_on_lan_ip() {
     .expect("server should listen on loopback");
     let lan_connect = tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect((lan, port))).await;
     assert!(!matches!(lan_connect, Ok(Ok(_))), "reachable on {lan}:{port}");
+}
+
+/// After the agent's call ends early, the capture must stay in the queue for
+/// `wait_for_capture`; an orphaned call must not collect and drop it.
+/// `settle` is how long the server may take to see the call end.
+async fn assert_capture_still_collectable(e: &Env, req: &PendingRequest, settle: Duration) {
+    tokio::time::sleep(settle).await;
+    assert_eq!(e.queue.pending(), vec![req.clone()], "request outlives the call");
+    let rec = capture(e, req);
+    e.queue.resolve(&req.id, Outcome::Captured(rec.clone())).unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (client, _) = connect(e).await;
+    let r = client.peer().call_tool(call("wait_for_capture", serde_json::json!({"request_id": req.id}))).await.unwrap();
+    assert!(!is_error(&r), "got {:?}", texts(&r));
+    assert_eq!(images(&r).len(), 1);
+    assert_eq!(texts(&r), vec![format!("Photo saved at {}", rec.path.display())]);
+}
+
+#[tokio::test]
+async fn cancelled_call_leaves_capture_for_wait_for_capture() {
+    let e = start().await;
+    let (client, _) = connect(&e).await;
+    let handle = client
+        .peer()
+        .send_cancellable_request(
+            ClientRequest::CallToolRequest(Request::new(call("request_photo", serde_json::json!({"prompt": "x"})))),
+            PeerRequestOptions::no_options(),
+        )
+        .await
+        .unwrap();
+    let req = next_pending(&e.queue).await;
+    handle.cancel(None).await.unwrap();
+    assert_capture_still_collectable(&e, &req, Duration::from_millis(500)).await;
+}
+
+#[tokio::test]
+async fn closed_session_leaves_capture_for_wait_for_capture() {
+    let e = start().await;
+    let (client, _) = connect(&e).await;
+    let peer = client.peer().clone();
+    // The call fails once the session closes; only the server side matters here.
+    let _task = tokio::spawn(async move { peer.call_tool(call("request_photo", serde_json::json!({"prompt": "x"}))).await });
+    let req = next_pending(&e.queue).await;
+    client.cancel().await.unwrap();
+    // rmcp lets in-flight handlers finish for up to 5 s after a session closes,
+    // then cancels them.
+    assert_capture_still_collectable(&e, &req, Duration::from_secs(6)).await;
 }

@@ -25,6 +25,7 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use rmcp::{schemars, tool, tool_handler, tool_router, ErrorData, Peer, RoleServer, ServerHandler};
 use serde::Deserialize;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use crate::config::{DEFAULT_FRAMES, DEFAULT_TIMEOUT_SECS, MCP_SERVER_NAME, PROGRESS_EVERY_SECS};
 use crate::media::{to_agent_jpeg, MediaBackend};
@@ -130,8 +131,9 @@ impl SnapServer {
         Parameters(args): Parameters<PhotoArgs>,
         meta: RequestMetaObject,
         peer: Peer<RoleServer>,
+        ct: CancellationToken,
     ) -> Result<CallToolResult, ErrorData> {
-        Ok(self.ask(CaptureKind::Photo, &args.prompt, None, 1, args.timeout_seconds, meta, peer).await)
+        Ok(self.ask(CaptureKind::Photo, &args.prompt, None, 1, args.timeout_seconds, Waiter { meta, peer, ct }).await)
     }
 
     #[tool(description = VIDEO_DESCRIPTION)]
@@ -140,10 +142,11 @@ impl SnapServer {
         Parameters(args): Parameters<VideoArgs>,
         meta: RequestMetaObject,
         peer: Peer<RoleServer>,
+        ct: CancellationToken,
     ) -> Result<CallToolResult, ErrorData> {
         let frames = args.frames.unwrap_or(DEFAULT_FRAMES as i64).clamp(1, MAX_FRAMES) as u32;
         let hint = args.max_seconds.filter(|s| *s > 0).map(|s| s.min(MAX_HINT_SECS) as u32);
-        Ok(self.ask(CaptureKind::Video, &args.prompt, hint, frames, args.timeout_seconds, meta, peer).await)
+        Ok(self.ask(CaptureKind::Video, &args.prompt, hint, frames, args.timeout_seconds, Waiter { meta, peer, ct }).await)
     }
 
     #[tool(description = WAIT_DESCRIPTION)]
@@ -152,13 +155,21 @@ impl SnapServer {
         Parameters(args): Parameters<WaitArgs>,
         meta: RequestMetaObject,
         peer: Peer<RoleServer>,
+        ct: CancellationToken,
     ) -> Result<CallToolResult, ErrorData> {
         let id = args.request_id;
         let Some(request) = self.deps.queue.request(&id) else {
             return Ok(unknown(&id));
         };
-        Ok(self.wait_and_render(&id, request.frames, timeout(args.timeout_seconds), meta, peer).await)
+        Ok(self.wait_and_render(&id, request.frames, timeout(args.timeout_seconds), Waiter { meta, peer, ct }).await)
     }
+}
+
+/// What a waiting call needs from its MCP request: progress token, peer, cancellation.
+struct Waiter {
+    meta: RequestMetaObject,
+    peer: Peer<RoleServer>,
+    ct: CancellationToken,
 }
 
 fn unknown(id: &str) -> CallToolResult {
@@ -166,7 +177,6 @@ fn unknown(id: &str) -> CallToolResult {
 }
 
 impl SnapServer {
-    #[allow(clippy::too_many_arguments)]
     async fn ask(
         &self,
         kind: CaptureKind,
@@ -174,8 +184,7 @@ impl SnapServer {
         max_seconds: Option<u32>,
         frames: u32,
         timeout_seconds: Option<i64>,
-        meta: RequestMetaObject,
-        peer: Peer<RoleServer>,
+        waiter: Waiter,
     ) -> CallToolResult {
         let Some(prompt) = clean_prompt(prompt) else {
             return error_text("prompt must describe what to capture.");
@@ -188,7 +197,7 @@ impl SnapServer {
             };
             self.deps.notifier.notify(title, &prompt);
         }
-        self.wait_and_render(&request.id, frames, timeout(timeout_seconds), meta, peer).await
+        self.wait_and_render(&request.id, frames, timeout(timeout_seconds), waiter).await
     }
 
     async fn wait_and_render(
@@ -196,10 +205,9 @@ impl SnapServer {
         id: &str,
         frames: u32,
         timeout: Duration,
-        meta: RequestMetaObject,
-        peer: Peer<RoleServer>,
+        waiter: Waiter,
     ) -> CallToolResult {
-        match self.wait_with_progress(id, timeout, meta, peer).await {
+        match self.wait_with_progress(id, timeout, waiter).await {
             Ok(WaitResult::Resolved(Outcome::Captured(rec))) => self.render_capture(rec, frames).await,
             Ok(WaitResult::Resolved(Outcome::Declined { reason })) => {
                 let text = match reason.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
@@ -216,27 +224,26 @@ impl SnapServer {
     }
 
     /// Waits on the queue, sending a progress notification every `progress_every`
-    /// if the caller asked for progress.
-    async fn wait_with_progress(
-        &self,
-        id: &str,
-        timeout: Duration,
-        meta: RequestMetaObject,
-        peer: Peer<RoleServer>,
-    ) -> Result<WaitResult, QueueError> {
+    /// if the caller asked for progress. If the call is cancelled (or its session
+    /// ends) the wait is dropped before it can collect an outcome, so the request
+    /// and any capture stay in the queue for `wait_for_capture`.
+    async fn wait_with_progress(&self, id: &str, timeout: Duration, waiter: Waiter) -> Result<WaitResult, QueueError> {
+        let Waiter { meta, peer, ct } = waiter;
         let wait = self.deps.queue.wait(id, timeout);
         tokio::pin!(wait);
-        let Some(token) = meta.get_progress_token() else {
-            return wait.await;
-        };
+        let token = meta.get_progress_token();
         let every = self.deps.progress_every;
         let start = Instant::now();
         let mut ticks = tokio::time::interval_at(start + every, every);
         loop {
             tokio::select! {
+                // Checked first: once cancelled, never collect.
+                biased;
+                _ = ct.cancelled() => return Ok(WaitResult::StillPending),
                 result = &mut wait => return result,
-                _ = ticks.tick() => {
-                    let param = ProgressNotificationParam::new(token.clone(), start.elapsed().as_secs_f64())
+                _ = ticks.tick(), if token.is_some() => {
+                    let token = token.clone().expect("guarded by the select condition");
+                    let param = ProgressNotificationParam::new(token, start.elapsed().as_secs_f64())
                         .with_total(timeout.as_secs_f64())
                         .with_message(WAITING_MESSAGE);
                     let _ = peer.notify_progress(param).await;
