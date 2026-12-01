@@ -77,14 +77,20 @@ fn start_phone_server(
     Ok(())
 }
 
-/// Bind the MCP server on loopback only and serve it in the background.
-fn start_mcp_server(port: u16, deps: McpDeps) -> std::io::Result<()> {
+/// Bind the MCP server on loopback only and serve it in the background. Debug builds also
+/// serve the e2e hooks (`debug_hooks`) on this loopback listener.
+fn start_mcp_server(port: u16, deps: McpDeps, settings: Arc<SettingsState>) -> std::io::Result<()> {
     let listener = std::net::TcpListener::bind(mcp_server::local_addr(port))?;
     listener.set_nonblocking(true)?;
+    let router = mcp_server::router(deps, port);
+    #[cfg(debug_assertions)]
+    let router = router.merge(crate::debug_hooks::router(settings));
+    #[cfg(not(debug_assertions))]
+    let _ = settings;
     tauri::async_runtime::spawn(async move {
         match tokio::net::TcpListener::from_std(listener) {
             Ok(l) => {
-                if let Err(e) = mcp_server::serve_on(l, deps).await {
+                if let Err(e) = axum::serve(l, router).await {
                     eprintln!("MCP server stopped: {e}");
                 }
             }
@@ -139,7 +145,7 @@ pub fn run() {
                 let warning = MenuItemBuilder::with_id("port-in-use", label).enabled(false).build(app)?;
                 menu = menu.separator().item(&warning);
             }
-            if let Err(e) = start_mcp_server(ports.mcp, mcp_deps) {
+            if let Err(e) = start_mcp_server(ports.mcp, mcp_deps, settings_state.clone()) {
                 eprintln!("MCP server could not bind port {}: {e}", ports.mcp);
                 let label = format!("Agent port {} is in use \u{2014} change it in settings.json", ports.mcp);
                 settings_state.add_problem(label.clone());

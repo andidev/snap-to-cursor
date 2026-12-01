@@ -1,0 +1,450 @@
+#!/usr/bin/env node
+// Mac side of the iPhone end-to-end checks. Talks to the running (debug) SnapToCursor only via
+// MCP (http://127.0.0.1:47801/mcp), the phone HTTP API, and the debug-only loopback hooks
+// (/debug/*). Runs each scenario's XCUITest on the phone with `xcodebuild test-without-building`.
+//
+// Built-ins only (fetch, child_process, fs): runs on Node 22 and 24 without installing anything.
+// The pairing token is never printed: every line that leaves this process goes through redact().
+//
+//   node e2e/mac/orchestrator.mjs [build] [smoke] [pair] [photo] [decline] [video] [liveness] [unpair]
+//   (no scenario names = all of pair..unpair)
+
+import { spawn, execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const E2E = path.resolve(HERE, "..");
+const OUT = process.env.E2E_OUT ?? path.join(E2E, "out");
+const DERIVED = path.join(OUT, "DerivedData");
+const PROJECT = path.join(E2E, "ios", "E2E.xcodeproj");
+const UDID = process.env.E2E_DEVICE ?? "00008130-001865D42ED0001C";
+const TEAM = process.env.E2E_TEAM ?? "JY279B9GCP";
+const BROWSER = process.env.E2E_BROWSER ?? "chrome";
+const PHONE_PORT = Number(process.env.E2E_PHONE_PORT ?? 47800);
+const MCP_PORT = Number(process.env.E2E_MCP_PORT ?? 47801);
+const MCP_URL = `http://127.0.0.1:${MCP_PORT}/mcp`;
+const DEBUG_URL = `http://127.0.0.1:${MCP_PORT}/debug`;
+const DATA_DIR = path.join(os.homedir(), "Library/Application Support/SnapToCursor");
+const TOKEN_FILE = path.join(DATA_DIR, "pairing-token");
+const LIVENESS_PAUSE_SECS = 25;
+const UNPAIR_LIMIT_MS = 5000;
+const IMAGE_LONG_EDGE = 1568;
+
+fs.mkdirSync(OUT, { recursive: true });
+
+// ---------- secrets ----------
+
+const knownTokens = new Set();
+function token() {
+  const t = fs.readFileSync(TOKEN_FILE, "utf8").trim();
+  knownTokens.add(t);
+  return t;
+}
+function redact(s) {
+  let r = String(s).replace(/([?&]t=)[^&\s"'<>]+/g, "$1…redacted");
+  for (const t of knownTokens) if (t) r = r.split(t).join("…redacted");
+  return r;
+}
+const log = (...a) => console.log(redact(a.join(" ")));
+
+/** Pairing URL the way the app builds it (`http://<LocalHostName>.local:<port>/?t=<token>`), or E2E_PAIRING_HOST. */
+function pairingUrl() {
+  const host =
+    process.env.E2E_PAIRING_HOST ??
+    `${execFileSync("scutil", ["--get", "LocalHostName"], { timeout: 5000 }).toString().trim()}.local`;
+  return `http://${host}:${PHONE_PORT}/?t=${token()}`;
+}
+
+// ---------- small helpers ----------
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(what, fn, timeoutMs, everyMs = 500) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const v = await fn().catch(() => undefined);
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
+    await sleep(everyMs);
+  }
+}
+
+async function debugStatus() {
+  const r = await fetch(`${DEBUG_URL}/status`, { signal: AbortSignal.timeout(5000) });
+  if (!r.ok) throw new Error(`/debug/status ${r.status}`);
+  return r.json();
+}
+async function debugPost(route) {
+  const r = await fetch(`${DEBUG_URL}/${route}`, { method: "POST", signal: AbortSignal.timeout(5000) });
+  if (!r.ok) throw new Error(`/debug/${route.split("?")[0]} ${r.status}`);
+}
+async function pending() {
+  const r = await fetch(`http://127.0.0.1:${PHONE_PORT}/api/state`, {
+    headers: { Authorization: `Bearer ${token()}` },
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!r.ok) throw new Error(`/api/state ${r.status}`);
+  return (await r.json()).pending;
+}
+const pendingPrompts = async () => (await pending()).map((p) => p.prompt);
+
+/** A failed scenario must not leave its card behind for the next one: decline it via the phone API. */
+async function declineLeftover(prompt) {
+  for (const p of (await pending().catch(() => [])).filter((p) => p.prompt === prompt)) {
+    await fetch(`http://127.0.0.1:${PHONE_PORT}/api/requests/${encodeURIComponent(p.id)}/decline`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token()}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: "e2e cleanup after a failed scenario" }),
+      signal: AbortSignal.timeout(5000),
+    }).catch(() => {});
+  }
+}
+
+// ---------- MCP (Streamable HTTP) ----------
+
+class Mcp {
+  nextId = 1;
+  session = null;
+
+  async post(body, timeoutMs) {
+    const headers = { "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
+    if (this.session) headers["Mcp-Session-Id"] = this.session;
+    const res = await fetch(MCP_URL, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok && res.status !== 202) throw new Error(`MCP HTTP ${res.status}: ${await res.text()}`);
+    this.session ??= res.headers.get("mcp-session-id");
+    if (body.id === undefined) return null;
+    const type = res.headers.get("content-type") ?? "";
+    if (type.includes("application/json")) return res.json();
+    // SSE: read events until the response with our id arrives (progress notifications come first).
+    const text = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await text.read();
+      if (done) throw new Error("MCP stream ended without a response");
+      buf += value;
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const event = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        const data = event.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("\n");
+        if (!data) continue;
+        const msg = JSON.parse(data);
+        if (msg.id === body.id) {
+          text.cancel().catch(() => {});
+          return msg;
+        }
+      }
+    }
+  }
+
+  async init() {
+    const r = await this.post(
+      { jsonrpc: "2.0", id: this.nextId++, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "snaptocursor-e2e", version: "1" } } },
+      10000,
+    );
+    if (!r.result) throw new Error(`MCP initialize failed: ${JSON.stringify(r)}`);
+    await this.post({ jsonrpc: "2.0", method: "notifications/initialized" }, 10000);
+    return this;
+  }
+
+  async call(name, args, timeoutMs) {
+    const r = await this.post({ jsonrpc: "2.0", id: this.nextId++, method: "tools/call", params: { name, arguments: args } }, timeoutMs);
+    if (r.error) throw new Error(`MCP ${name} error: ${JSON.stringify(r.error)}`);
+    return r.result;
+  }
+}
+
+// ---------- JPEG size ----------
+
+function jpegSize(buf) {
+  if (buf[0] !== 0xff || buf[1] !== 0xd8) throw new Error("not a JPEG");
+  let i = 2;
+  while (i < buf.length) {
+    if (buf[i] !== 0xff) throw new Error("bad JPEG marker");
+    const m = buf[i + 1];
+    const len = buf.readUInt16BE(i + 2);
+    if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+      return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) };
+    }
+    i += 2 + len;
+  }
+  throw new Error("no JPEG SOF");
+}
+
+function checkImages(result, expected) {
+  if (result.isError) throw new Error(`tool error: ${textOf(result)}`);
+  const images = result.content.filter((c) => c.type === "image");
+  if (images.length !== expected) throw new Error(`expected ${expected} image(s), got ${images.length}`);
+  return images.map((img) => {
+    if (img.mimeType !== "image/jpeg") throw new Error(`image mimeType ${img.mimeType}`);
+    const { width, height } = jpegSize(Buffer.from(img.data, "base64"));
+    if (Math.max(width, height) > IMAGE_LONG_EDGE) throw new Error(`image ${width}x${height} exceeds ${IMAGE_LONG_EDGE}`);
+    return `${width}x${height}`;
+  });
+}
+const textOf = (result) => result.content.filter((c) => c.type === "text").map((c) => c.text).join(" ");
+
+// ---------- xcodebuild ----------
+
+const bounded = (secs, cmd, args) => ["perl", ["-e", `alarm ${secs}; exec @ARGV`, cmd, ...args]];
+
+function runLogged(name, secs, cmd, args, { env = {}, onLine } = {}) {
+  const [bin, argv] = bounded(secs, cmd, args);
+  const logFile = fs.createWriteStream(path.join(OUT, `${name}.log`));
+  return new Promise((resolve) => {
+    const child = spawn(bin, argv, { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+    let buf = "";
+    const onData = (chunk) => {
+      buf += chunk;
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = redact(buf.slice(0, i));
+        buf = buf.slice(i + 1);
+        logFile.write(line + "\n");
+        if (/E2E-(MARK|STEP|FAIL)|Test Case|error:|\*\* TEST|Testing failed|XCTAssert|failed/.test(line)) console.log(`    [${name}] ${line.trim()}`);
+        onLine?.(line);
+      }
+    };
+    child.stdout.setEncoding("utf8").on("data", onData);
+    child.stderr.setEncoding("utf8").on("data", onData);
+    child.on("close", (code, signal) => {
+      logFile.end();
+      resolve({ ok: code === 0, code, signal });
+    });
+  });
+}
+
+async function build() {
+  const r = await runLogged("build", 900, "xcodebuild", [
+    "build-for-testing", "-project", PROJECT, "-scheme", "E2E",
+    "-destination", `id=${UDID}`, "-derivedDataPath", DERIVED,
+    "-allowProvisioningUpdates", `DEVELOPMENT_TEAM=${TEAM}`,
+  ]);
+  if (!r.ok) throw new Error(`build-for-testing failed (see ${path.join(OUT, "build.log")})`);
+}
+
+/** Runs one XCUITest on the phone. Exports failure attachments; drops the xcresult (it logs the opened URL, token included). */
+async function uiTest(test, { env = {}, onLine, timeoutSecs = 420 } = {}) {
+  const name = `${BROWSER}-${test}`;
+  const bundle = path.join(OUT, `${name}.xcresult`);
+  const attachments = path.join(OUT, `${name}-attachments`);
+  fs.rmSync(bundle, { recursive: true, force: true });
+  fs.rmSync(attachments, { recursive: true, force: true });
+  const testEnv = { TEST_RUNNER_E2E_BROWSER: BROWSER };
+  for (const [k, v] of Object.entries({ PAIRING_URL: pairingUrl(), ...env })) testEnv[`TEST_RUNNER_${k}`] = v;
+  const started = Date.now();
+  const r = await runLogged(name, timeoutSecs, "xcodebuild", [
+    "test-without-building", "-project", PROJECT, "-scheme", "E2E",
+    "-destination", `id=${UDID}`, "-derivedDataPath", DERIVED,
+    `-only-testing:E2EUITests/E2EUITests/${test}`, "-resultBundlePath", bundle,
+  ], { env: testEnv, onLine });
+  if (!r.ok && fs.existsSync(bundle)) {
+    const dir = attachments;
+    try {
+      execFileSync("xcrun", ["xcresulttool", "export", "attachments", "--path", bundle, "--output-path", dir], { timeout: 120000, stdio: "ignore" });
+      for (const f of fs.readdirSync(dir)) {
+        const p = path.join(dir, f);
+        // Screen recordings can show a URL being typed into Safari's address bar: drop them.
+        if (/\.(mp4|mov)$/.test(f)) fs.rmSync(p);
+        else if (/\.(txt|json)$/.test(f)) fs.writeFileSync(p, redact(fs.readFileSync(p, "utf8")));
+      }
+      log(`    [${name}] screenshots and element tree exported to ${dir}`);
+    } catch (e) {
+      log(`    [${name}] could not export attachments: ${e.message}`);
+    }
+  }
+  if (!process.env.E2E_KEEP_XCRESULT) fs.rmSync(bundle, { recursive: true, force: true });
+  return { ...r, secs: ((Date.now() - started) / 1000).toFixed(1) };
+}
+
+function mustPass(r, test) {
+  if (!r.ok) throw new Error(`UI test ${test} failed (exit ${r.code ?? r.signal}); see ${path.join(OUT, `${BROWSER}-${test}.log`)}`);
+}
+
+// ---------- scenarios ----------
+
+const tag = () => Math.random().toString(36).slice(2, 7);
+
+async function scenarioSmoke() {
+  mustPass(await uiTest("testSmoke"), "testSmoke");
+  return "browser launched";
+}
+
+async function scenarioPair() {
+  let statusSeen = null;
+  const r = await uiTest("testPair", {
+    env: { PAIRING_URL: pairingUrl() },
+    onLine: (l) => {
+      if (l.includes("E2E-MARK connected")) {
+        statusSeen = until("settings status phone_connected", async () => (await debugStatus()).phone_connected, 7000).then(
+          () => true,
+          () => false,
+        );
+      }
+    },
+  });
+  mustPass(r, "testPair");
+  if (!statusSeen || !(await statusSeen)) throw new Error("step settings status: phone_connected stayed false");
+  return `badge Connected, phone_connected=true (ui ${r.secs} s)`;
+}
+
+/** Start a tool call, wait until its card is pending, run the UI test, return the tool result. */
+async function withRequest(tool, args, test, extraEnv = {}) {
+  const mcp = await new Mcp().init();
+  const t0 = Date.now();
+  const call = mcp.call(tool, { ...args, timeout_seconds: 400 }, 420000);
+  call.catch(() => {});
+  await until(`pending request "${args.prompt}"`, async () => (await pendingPrompts()).includes(args.prompt), 10000);
+  const r = await uiTest(test, { env: { E2E_PROMPT: args.prompt, ...extraEnv } });
+  if (!r.ok) await declineLeftover(args.prompt);
+  mustPass(r, test);
+  const result = await Promise.race([call, sleep(60000).then(() => { throw new Error("step MCP result: none within 60 s after the UI test"); })]);
+  return { result, secs: ((Date.now() - t0) / 1000).toFixed(1), ui: r.secs };
+}
+
+async function scenarioPhoto() {
+  const prompt = `E2E photo ${tag()}: anything in front of the camera`;
+  const { result, secs } = await withRequest("request_photo", { prompt }, "testPhoto");
+  const sizes = checkImages(result, 1);
+  if (!/^Photo saved at /.test(textOf(result))) throw new Error(`step MCP result: text was "${textOf(result)}"`);
+  return `1 JPEG ${sizes[0]}, round trip ${secs} s`;
+}
+
+async function scenarioDecline() {
+  const prompt = `E2E decline ${tag()}: please decline this`;
+  const reason = `e2e reason ${tag()}`;
+  const { result, secs } = await withRequest("request_photo", { prompt }, "testDecline", { E2E_REASON: reason });
+  const text = textOf(result);
+  if (result.isError || text !== `The person declined: ${reason}`) throw new Error(`step MCP result: got "${text}"`);
+  return `decline with reason, ${secs} s`;
+}
+
+async function scenarioVideo() {
+  const prompt = `E2E video ${tag()}: record about 3 seconds`;
+  const { result, secs } = await withRequest("request_video", { prompt, max_seconds: 3 }, "testVideo");
+  const sizes = checkImages(result, 6);
+  const m = textOf(result).match(/^Video saved at .* \(([\d.]+) s\)/);
+  if (!m) throw new Error(`step MCP result: text was "${textOf(result)}"`);
+  return `6 frames ${sizes[0]}, video ${m[1]} s, round trip ${secs} s`;
+}
+
+async function scenarioLiveness() {
+  let pausedAt = 0;
+  const presence = [];
+  const marks = {};
+  let watching = null;
+  const r = await uiTest("testLiveness", {
+    onLine: (l) => {
+      const m = l.match(/E2E-MARK (\S+)(?: ([\d.]+))?/);
+      if (!m) return;
+      marks[m[1]] = { at: Date.now(), value: m[2] };
+      if (m[1] === "connected" && !pausedAt) {
+        pausedAt = Date.now();
+        log(`    pausing SSE writes for ${LIVENESS_PAUSE_SECS} s`);
+        watching = (async () => {
+          await debugPost(`sse-pause?secs=${LIVENESS_PAUSE_SECS}`);
+          const end = pausedAt + (LIVENESS_PAUSE_SECS + 25) * 1000;
+          while (Date.now() < end) {
+            const { phone_connected } = await debugStatus().catch(() => ({ phone_connected: null }));
+            presence.push([Date.now() - pausedAt, phone_connected]);
+            await sleep(1000);
+          }
+        })();
+      }
+    },
+  });
+  if (watching) await watching.catch(() => {});
+  mustPass(r, "testLiveness");
+  const wentFalse = presence.find(([, c]) => c === false);
+  const backTrue = wentFalse && presence.find(([t, c]) => t > wentFalse[0] && c === true);
+  if (!wentFalse) throw new Error("step presence: phone_connected never went false during the pause");
+  if (!backTrue) throw new Error("step presence: phone_connected did not come back after the pause");
+  return (
+    `pause ${LIVENESS_PAUSE_SECS} s; phone: Reconnecting… after ${marks["reconnecting-after"]?.value} s, Connected after ${marks["connected-after"]?.value} s; ` +
+    `Mac presence false at +${(wentFalse[0] / 1000).toFixed(1)} s, true at +${(backTrue[0] / 1000).toFixed(1)} s`
+  );
+}
+
+async function scenarioUnpair() {
+  let revokedAt = 0;
+  let revoked = null;
+  let shownAt = 0;
+  let markArrived = 0;
+  const r = await uiTest("testUnpair", {
+    env: { PAIRING_URL: pairingUrl() },
+    onLine: (l) => {
+      if (l.includes("E2E-MARK connected") && !revokedAt) {
+        revokedAt = Date.now();
+        revoked = (async () => {
+          await debugPost("revoke");
+          token(); // remember the new token for redaction
+          return until("presence false after revoke", async () => (await debugStatus()).phone_connected === false, 3000).then(() => true, () => false);
+        })();
+      }
+      const m = l.match(/E2E-MARK unpaired-at (\d+)/);
+      if (m) {
+        shownAt = Number(m[1]);
+        markArrived = Date.now();
+      }
+    },
+  });
+  mustPass(r, "testUnpair");
+  const presenceDropped = await revoked;
+  const delta = shownAt - revokedAt;
+  if (!(delta <= UNPAIR_LIMIT_MS)) throw new Error(`step not-paired within 5 s: took ${delta} ms`);
+  if (!presenceDropped) throw new Error("step presence: phone_connected still true after revoke");
+  const repair = await scenarioPair();
+  return `not-paired shown ${(delta / 1000).toFixed(1)} s after revoke (phone clock; marker reached Mac at +${((markArrived - revokedAt) / 1000).toFixed(1)} s); presence dropped; re-pair: ${repair}`;
+}
+
+const SCENARIOS = {
+  smoke: scenarioSmoke,
+  pair: scenarioPair,
+  photo: scenarioPhoto,
+  decline: scenarioDecline,
+  video: scenarioVideo,
+  liveness: scenarioLiveness,
+  unpair: scenarioUnpair,
+};
+const DEFAULT = ["pair", "photo", "decline", "video", "liveness", "unpair"];
+
+async function main() {
+  const args = process.argv.slice(2);
+  const doBuild = args.includes("build");
+  const names = args.filter((a) => a !== "build");
+  for (const n of names) if (!SCENARIOS[n]) throw new Error(`unknown scenario "${n}" (known: build, ${Object.keys(SCENARIOS).join(", ")})`);
+  const run = names.length ? names : DEFAULT;
+
+  await debugStatus().catch(() => {
+    throw new Error(`the debug SnapToCursor app is not reachable at ${DEBUG_URL} (start target/debug/snaptocursor)`);
+  });
+  log(`browser=${BROWSER} device=${UDID} pairing URL=${pairingUrl()}`);
+  if (doBuild) {
+    log("building UI tests…");
+    await build();
+  }
+  const results = [];
+  for (const n of run) {
+    const t0 = Date.now();
+    log(`▶ ${n}`);
+    try {
+      const detail = await SCENARIOS[n]();
+      results.push([n, "PASS", ((Date.now() - t0) / 1000).toFixed(1), detail]);
+      log(`✔ ${n}: ${detail}`);
+    } catch (e) {
+      results.push([n, "FAIL", ((Date.now() - t0) / 1000).toFixed(1), e.message]);
+      log(`✘ ${n}: ${e.message}`);
+    }
+  }
+  log(`\nSummary (${BROWSER}):`);
+  for (const [n, s, secs, d] of results) log(`  ${s} ${n.padEnd(8)} ${secs.padStart(6)} s  ${d}`);
+  fs.writeFileSync(path.join(OUT, `summary-${BROWSER}.json`), redact(JSON.stringify(results, null, 2)));
+  process.exitCode = results.some(([, s]) => s === "FAIL") ? 1 : 0;
+}
+
+main().catch((e) => {
+  log(`error: ${e.message}`);
+  process.exitCode = 2;
+});

@@ -43,7 +43,7 @@ pub struct Status {
     pub problems: Vec<String>,
 }
 
-fn build_status(
+pub(crate) fn build_status(
     s: &SettingsState,
     host: Option<&str>,
     ip: Option<IpAddr>,
@@ -76,11 +76,16 @@ pub fn get_status(app: AppHandle, state: State<'_, Arc<SettingsState>>) -> Statu
     build_status(&state, host.as_deref(), ip, launch, &exe)
 }
 
-#[tauri::command]
-pub fn revoke_pairing(state: State<'_, Arc<SettingsState>>) -> Result<Vec<String>, String> {
+/// Unpair: what the settings window's `revoke_pairing` does (debug builds also reach it from `debug_hooks`).
+pub(crate) fn revoke_with_lan_urls(s: &SettingsState) -> Result<Vec<String>, String> {
     let host = hostname::local_host_name();
     let ip = hostname::lan_ipv4().map(IpAddr::V4);
-    revoke_urls(&state, host.as_deref(), ip).map_err(|e| format!("Could not create a new pairing code: {e}"))
+    revoke_urls(s, host.as_deref(), ip).map_err(|e| format!("Could not create a new pairing code: {e}"))
+}
+
+#[tauri::command]
+pub fn revoke_pairing(state: State<'_, Arc<SettingsState>>) -> Result<Vec<String>, String> {
+    revoke_with_lan_urls(&state)
 }
 
 #[tauri::command]

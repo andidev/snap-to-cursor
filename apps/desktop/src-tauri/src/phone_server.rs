@@ -224,6 +224,9 @@ async fn events(State(state): State<PhoneState>, req: Request) -> Response {
     if !presented_token(&req).is_some_and(|t| state.pairing.matches(&t)) {
         return (StatusCode::UNAUTHORIZED, "This phone isn't paired").into_response();
     }
+    // Debug builds only: an injected outage holds back new streams too (e2e liveness check).
+    #[cfg(debug_assertions)]
+    crate::debug_hooks::sse_gate().await;
     let guard = state.presence.open();
     // Subscribe before the first snapshot so a change in between is not lost.
     let changes = state.queue.subscribe();
@@ -248,6 +251,8 @@ async fn events(State(state): State<PhoneState>, req: Request) -> Response {
                 _ = s.pings.tick() => Event::default().event("ping").data("{}"),
             }
         };
+        #[cfg(debug_assertions)]
+        crate::debug_hooks::sse_gate().await;
         s.guard.wrote();
         Some((Ok::<_, Infallible>(event), s))
     });
