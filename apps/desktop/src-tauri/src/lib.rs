@@ -7,4 +7,5 @@ pub mod notify;
 pub mod pairing;
 pub mod phone_server;
 pub mod queue;
+pub mod stdio_shim;
 pub mod store;

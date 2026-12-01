@@ -18,7 +18,7 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
     CallToolResult, ContentBlock, Implementation, ProgressNotificationParam, RequestMetaObject, ServerCapabilities,
-    ServerConfig,
+    ServerConfig, Tool,
 };
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
@@ -177,6 +177,11 @@ fn unknown(id: &str) -> CallToolResult {
 }
 
 impl SnapServer {
+    /// The tools this server offers, as `tools/list` returns them.
+    pub fn tool_definitions() -> Vec<Tool> {
+        Self::tool_router().list_all()
+    }
+
     async fn ask(
         &self,
         kind: CaptureKind,
@@ -289,9 +294,14 @@ impl SnapServer {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for SnapServer {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new(MCP_SERVER_NAME, env!("CARGO_PKG_VERSION")))
+        server_info()
     }
+}
+
+/// What this server says about itself on `initialize`: name and tools capability.
+pub fn server_info() -> ServerConfig {
+    ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        .with_server_info(Implementation::new(MCP_SERVER_NAME, env!("CARGO_PKG_VERSION")))
 }
 
 /// Where the MCP server listens in production: loopback only.
