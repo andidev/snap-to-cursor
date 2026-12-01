@@ -87,18 +87,18 @@ impl Delivery for MacDelivery {
         if let Err(e) = write_clipboard(cap) {
             return DeliveryResult::failed(DeliveryMode::Paste, format!("{e:#}"));
         }
-        let Some((bundle_id, name)) = decide_target(frontmost_app(), OWN_BUNDLE_ID) else {
-            return copied(CopyReason::NoTarget);
-        };
-        if !is_trusted() {
-            if !PROMPTED.swap(true, Ordering::SeqCst) {
-                MacPermissions.prompt_accessibility();
+        let target = decide_target(frontmost_app(), OWN_BUNDLE_ID);
+        let dry_run = self.dry_run.load(Ordering::SeqCst);
+        let (bundle_id, name) = match decide_paste(target, dry_run, is_trusted) {
+            PasteStep::Copy(reason) => return copied(reason),
+            PasteStep::NeedTrust => {
+                if !PROMPTED.swap(true, Ordering::SeqCst) {
+                    MacPermissions.prompt_accessibility();
+                }
+                return copied(CopyReason::NotTrusted);
             }
-            return copied(CopyReason::NotTrusted);
-        }
-        if self.dry_run.load(Ordering::SeqCst) {
-            return copied(CopyReason::NoTarget);
-        }
+            PasteStep::Post(target) => target,
+        };
         let key = paste_key(&bundle_id, cap.kind, &load_overrides(&self.overrides_file));
         if let Err(e) = post_paste(key) {
             return DeliveryResult::failed(DeliveryMode::Paste, format!("{e:#}"));
@@ -112,6 +112,36 @@ impl Delivery for MacDelivery {
             reason: None,
         }
     }
+}
+
+/// What `paste` does after the clipboard is written.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PasteStep {
+    /// Copy only, with this reason.
+    Copy(CopyReason),
+    /// Not trusted for Accessibility: prompt (once per run), copy only.
+    NeedTrust,
+    /// Post the paste keystroke into this (bundle id, name).
+    Post((String, String)),
+}
+
+/// Pure paste decision. Order: no target, then dry-run (which never reads
+/// trust, so debug e2e never shows the Accessibility prompt), then trust.
+pub fn decide_paste(
+    target: Option<(String, String)>,
+    dry_run: bool,
+    trusted: impl FnOnce() -> bool,
+) -> PasteStep {
+    let Some(target) = target else {
+        return PasteStep::Copy(CopyReason::NoTarget);
+    };
+    if dry_run {
+        return PasteStep::Copy(CopyReason::NoTarget);
+    }
+    if !trusted() {
+        return PasteStep::NeedTrust;
+    }
+    PasteStep::Post(target)
 }
 
 /// `None` when there is no front app or the front app is SnapToCursor itself.
@@ -288,6 +318,35 @@ mod tests {
             decide_target(pair("com.apple.Terminal", "Terminal"), OWN_BUNDLE_ID),
             pair("com.apple.Terminal", "Terminal")
         );
+    }
+
+    #[test]
+    fn dry_run_skips_trust_check() {
+        let step = decide_paste(pair("com.apple.Terminal", "Terminal"), true, || {
+            panic!("dry-run must not read Accessibility trust")
+        });
+        assert_eq!(step, PasteStep::Copy(CopyReason::NoTarget));
+    }
+
+    #[test]
+    fn untrusted_needs_trust() {
+        let step = decide_paste(pair("com.apple.Terminal", "Terminal"), false, || false);
+        assert_eq!(step, PasteStep::NeedTrust);
+    }
+
+    #[test]
+    fn trusted_posts_into_target() {
+        let step = decide_paste(pair("com.apple.Terminal", "Terminal"), false, || true);
+        assert_eq!(
+            step,
+            PasteStep::Post(pair("com.apple.Terminal", "Terminal").unwrap())
+        );
+    }
+
+    #[test]
+    fn no_target_copies_without_trust_check() {
+        let step = decide_paste(None, false, || panic!("no target must not read trust"));
+        assert_eq!(step, PasteStep::Copy(CopyReason::NoTarget));
     }
 
     #[test]
