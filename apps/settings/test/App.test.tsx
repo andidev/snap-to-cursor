@@ -121,6 +121,24 @@ describe("settings App", () => {
     expect(screen.getByText(NEW_URL)).toBeTruthy();
   });
 
+  it("keeps a failed revoke's error on screen across polls", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "get_status") return current;
+      if (cmd === "revoke_pairing") throw "Could not create a new pairing code: disk full";
+      return undefined;
+    });
+    await renderApp();
+    fireEvent.click(screen.getByText("Unpair phone"));
+    await act(async () => {
+      fireEvent.click(screen.getByText("Confirm"));
+    });
+    expect(screen.getByText(/disk full/)).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(screen.getByText(/disk full/)).toBeTruthy();
+  });
+
   it("Cancel leaves pairing alone", async () => {
     await renderApp();
     fireEvent.click(screen.getByText("Unpair phone"));

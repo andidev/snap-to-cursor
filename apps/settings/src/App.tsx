@@ -59,6 +59,7 @@ function PairingQr({ url }: { url: string }) {
 export default function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -77,11 +78,12 @@ export default function App() {
   }, [refresh]);
 
   const act = async (fn: () => Promise<unknown>) => {
+    setActionError(null);
     try {
       await fn();
       await refresh();
     } catch (e) {
-      setError(String(e));
+      setActionError(String(e));
     }
   };
 
@@ -98,7 +100,7 @@ export default function App() {
   return (
     <main className="p-6 font-sans text-sm">
       <h1 className="text-xl font-semibold">SnapToCursor</h1>
-      {[...status.problems, ...(error ? [error] : [])].map((p) => (
+      {[...status.problems, ...(error ? [error] : []), ...(actionError ? [actionError] : [])].map((p) => (
         <p key={p} className="mt-2 rounded bg-red-100 p-2 text-red-800">
           {p}
         </p>
