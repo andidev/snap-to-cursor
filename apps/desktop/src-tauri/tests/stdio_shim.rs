@@ -361,3 +361,66 @@ async fn app_started_later_is_picked_up() {
     s.queue.resolve(&req.id, Outcome::Declined { reason: None }).unwrap();
     assert_eq!(texts(&bounded("request_photo", task).await.unwrap().content), vec!["The person declined without giving a reason.".to_string()]);
 }
+
+/// A reverse proxy in front of `target` that can make the next `tools/call`
+/// fail at the HTTP level, as a call on a stale upstream session does.
+async fn flaky_proxy(target: String) -> (String, Arc<std::sync::atomic::AtomicBool>) {
+    use axum::body::Body;
+    use axum::extract::State;
+    use axum::http::{Request, Response, StatusCode};
+    let fail_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    #[derive(Clone)]
+    struct St {
+        target: String,
+        fail_next: Arc<std::sync::atomic::AtomicBool>,
+        http: reqwest::Client,
+    }
+    async fn forward(State(st): State<St>, req: Request<Body>) -> Response<Body> {
+        let (parts, body) = req.into_parts();
+        let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        if String::from_utf8_lossy(&bytes).contains("\"tools/call\"") && st.fail_next.swap(false, Ordering::SeqCst) {
+            return Response::builder().status(StatusCode::INTERNAL_SERVER_ERROR).body(Body::empty()).unwrap();
+        }
+        let mut out = st.http.request(parts.method, &st.target).body(bytes);
+        for (k, v) in &parts.headers {
+            if k != "host" && k != "content-length" {
+                out = out.header(k, v);
+            }
+        }
+        let resp = out.send().await.unwrap();
+        let mut builder = Response::builder().status(resp.status());
+        for (k, v) in resp.headers() {
+            builder = builder.header(k, v);
+        }
+        builder.body(Body::from_stream(resp.bytes_stream())).unwrap()
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let app = axum::Router::new()
+        .fallback(forward)
+        .with_state(St { target, fail_next: fail_next.clone(), http: reqwest::Client::new() });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, fail_next)
+}
+
+#[tokio::test]
+async fn call_failing_on_a_stale_session_is_retried_once_on_a_new_one() {
+    let s = start_server().await;
+    let (url, fail_next) = flaky_proxy(s.url.clone()).await;
+    let shim = in_process_shim(&url, || Ok(()), Duration::from_secs(5)).await;
+    // Connected and working.
+    let tools = bounded("tools/list", shim.peer().list_all_tools()).await.unwrap();
+    assert!(!tools.is_empty());
+    fail_next.store(true, Ordering::SeqCst);
+    let task = {
+        let peer = shim.peer().clone();
+        tokio::spawn(async move { peer.call_tool(call("request_photo", serde_json::json!({"prompt": "x"}))).await.unwrap() })
+    };
+    let req = next_pending(&s.queue).await;
+    s.queue.resolve(&req.id, Outcome::Declined { reason: None }).unwrap();
+    assert_eq!(
+        texts(&bounded("retried call", task).await.unwrap().content),
+        vec!["The person declined without giving a reason.".to_string()],
+        "a transport failure on the first attempt is retried on a fresh upstream"
+    );
+}

@@ -136,19 +136,21 @@ impl Shim {
         }
     }
 
+    /// One attempt at a forwarded call. A broken connection comes back as
+    /// `Err(Failure::Transport)` so the caller may reconnect and retry.
     async fn forward_call(
         &self,
         u: &Upstream,
         request: CallToolRequestParams,
-        cx: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, ErrorData> {
+        cx: &RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, Failure> {
         let sent = u
             .peer()
             .send_cancellable_request(ClientRequest::CallToolRequest(Request::new(request)), PeerRequestOptions::no_options())
             .await;
         let mut handle = match sent {
             Ok(h) => h,
-            Err(e) => return self.failed(u, e).await,
+            Err(e) => return Err(Failure::from(e)),
         };
         // rmcp gives every upstream request its own progress token; map it back.
         let _route = cx.meta.get_progress_token().map(|token| {
@@ -165,23 +167,62 @@ impl Shim {
                 // The stdio client cancelled: cancel upstream so the app's wait
                 // lets go and the capture stays queued for wait_for_capture.
                 let _ = handle.cancel(Some("cancelled by the client".into())).await;
-                Err(ErrorData::internal_error("cancelled", None))
+                Err(Failure::Mcp(ErrorData::internal_error("cancelled", None)))
             }
             Some(Ok(Ok(ServerResult::CallToolResult(r)))) => Ok(CallToolResponse::Complete(r)),
-            Some(Ok(Ok(_))) => Err(ErrorData::internal_error("unexpected response from SnapToCursor", None)),
-            Some(Ok(Err(e))) => self.failed(u, e).await,
-            Some(Err(_)) => self.failed(u, ServiceError::TransportClosed).await,
+            Some(Ok(Ok(_))) => Err(Failure::Mcp(ErrorData::internal_error("unexpected response from SnapToCursor", None))),
+            Some(Ok(Err(e))) => Err(Failure::from(e)),
+            Some(Err(_)) => Err(Failure::Transport(ServiceError::TransportClosed)),
         }
     }
 
-    /// An MCP error passes through; a broken connection means the app went away.
-    async fn failed(&self, u: &Upstream, e: ServiceError) -> Result<CallToolResponse, ErrorData> {
-        match e {
-            ServiceError::McpError(e) => Err(e),
-            e => {
-                self.forget(u, &e).await;
+    /// Forwards a call. If the connection turns out to be broken (the app
+    /// restarted, so the upstream session is stale), reconnects and tries once
+    /// more before saying the app isn't running. MCP errors pass through.
+    async fn forward_with_retry(
+        &self,
+        u: Upstream,
+        request: CallToolRequestParams,
+        cx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let e = match self.forward_call(&u, request.clone(), &cx).await {
+            Err(Failure::Transport(e)) => e,
+            other => return other.map_err(|f| f.into_error()),
+        };
+        self.forget(&u, &e).await;
+        let Some(u) = self.upstream().await else { return Ok(not_running()) };
+        match self.forward_call(&u, request, &cx).await {
+            Err(Failure::Transport(e)) => {
+                self.forget(&u, &e).await;
                 Ok(not_running())
             }
+            other => other.map_err(|f| f.into_error()),
+        }
+    }
+}
+
+/// Why a forwarded call attempt failed.
+enum Failure {
+    /// The app answered with an MCP error (or the call was cancelled): pass it on.
+    Mcp(ErrorData),
+    /// The connection to the app is broken.
+    Transport(ServiceError),
+}
+
+impl Failure {
+    fn into_error(self) -> ErrorData {
+        match self {
+            Failure::Mcp(e) => e,
+            Failure::Transport(_) => unreachable!("transport failures are handled by the caller"),
+        }
+    }
+}
+
+impl From<ServiceError> for Failure {
+    fn from(e: ServiceError) -> Self {
+        match e {
+            ServiceError::McpError(e) => Failure::Mcp(e),
+            e => Failure::Transport(e),
         }
     }
 }
@@ -216,7 +257,7 @@ impl ServerHandler for Shim {
         cx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         match self.upstream().await {
-            Some(u) => self.forward_call(&u, request, cx).await,
+            Some(u) => self.forward_with_retry(u, request, cx).await,
             None => Ok(not_running()),
         }
     }
