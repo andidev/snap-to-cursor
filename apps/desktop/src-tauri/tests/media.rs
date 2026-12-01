@@ -64,6 +64,26 @@ mod mac {
     }
 
     #[test]
+    fn exif_orientation_applied() {
+        // Stored 400x200 with Orientation=6 (rotate 90 degrees clockwise for display).
+        let img = MacMedia.decode(&fixture("rotated.jpg")).unwrap();
+        assert_eq!(img.dimensions(), (200, 400));
+        // The stored left half (red) ends up on top, the right half (blue) at the bottom.
+        assert_color(&img.crop_imm(0, 0, 200, 150), [255.0, 0.0, 0.0], "rotated top");
+        assert_color(&img.crop_imm(0, 250, 200, 150), [0.0, 0.0, 255.0], "rotated bottom");
+    }
+
+    #[test]
+    fn video_track_transform_applied() {
+        // Stored 640x360 with a 90-degree preferred track transform.
+        let frames = MacMedia.video_frames(&fixture("rotated.mov"), 2).unwrap();
+        assert_eq!(frames.len(), 2);
+        for f in &frames {
+            assert_eq!(f.dimensions(), (360, 640));
+        }
+    }
+
+    #[test]
     fn six_frames_spread_over_video() {
         let frames = MacMedia.video_frames(&fixture("sample.mov"), 6).unwrap();
         assert_eq!(frames.len(), 6);
