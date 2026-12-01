@@ -13,6 +13,8 @@ use subtle::ConstantTimeEq;
 pub struct Pairing {
     file: PathBuf,
     token: Mutex<String>,
+    /// Bumped on every revoke so open streams authorised by the old token can end.
+    revocations: tokio::sync::watch::Sender<u64>,
 }
 
 fn generate() -> String {
@@ -47,20 +49,27 @@ impl Pairing {
                 t
             }
         };
-        Ok(Pairing { file: token_file.to_path_buf(), token: Mutex::new(token) })
+        Ok(Pairing { file: token_file.to_path_buf(), token: Mutex::new(token), revocations: tokio::sync::watch::Sender::new(0) })
     }
 
     pub fn token(&self) -> String {
         self.token.lock().unwrap().clone()
     }
 
-    /// Replace the token; the old one stops working immediately.
+    /// Replace the token; the old one stops working immediately and open streams are told to end.
     pub fn revoke(&self) -> io::Result<String> {
         let mut guard = self.token.lock().unwrap();
         let fresh = generate();
         persist(&self.file, &fresh)?;
         *guard = fresh.clone();
+        drop(guard);
+        self.revocations.send_modify(|n| *n += 1);
         Ok(fresh)
+    }
+
+    /// Changes on every revoke; a stream holding one ends when it changes.
+    pub fn revocations(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.revocations.subscribe()
     }
 
     /// Constant-time comparison against the current token.
@@ -109,6 +118,16 @@ mod tests {
         assert!(!p.matches(&old));
         assert!(p.matches(&new));
         assert_eq!(Pairing::load_or_create(&f).unwrap().token(), new);
+    }
+
+    #[test]
+    fn revoke_notifies_subscribers() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Pairing::load_or_create(&dir.path().join("pairing-token")).unwrap();
+        let rx = p.revocations();
+        assert!(!rx.has_changed().unwrap());
+        p.revoke().unwrap();
+        assert!(rx.has_changed().unwrap());
     }
 
     #[test]

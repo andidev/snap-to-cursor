@@ -1,15 +1,16 @@
 //! HTTP server for the phone page: embedded static assets, request routes, SSE and presence.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Request, State};
 use axum::middleware::{self, Next};
 use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -27,29 +28,58 @@ const BODY_SLACK: u64 = 1 << 20;
 #[folder = "../../phone/dist"]
 struct PhoneAssets;
 
-/// Counts open SSE streams: the phone page is "connected" while at least one is open.
-#[derive(Default)]
+/// How often the SSE stream sends a `ping` event, so the phone can tell a dead stream from a quiet one.
+pub const PING_INTERVAL: Duration = Duration::from_secs(5);
+/// A stream counts as connected only while its most recent write is younger than this.
+pub const STALE_AFTER: Duration = Duration::from_secs(12);
+
+/// Open SSE streams and when each last wrote: the phone page is "connected" while at least one
+/// stream wrote within `stale_after`. A stream whose writes stop (the body is no longer polled,
+/// e.g. it can't flush) goes stale even before it is dropped.
 pub struct Presence {
-    streams: AtomicUsize,
+    stale_after: Duration,
+    next_id: AtomicU64,
+    last_write: Mutex<HashMap<u64, Instant>>,
+}
+
+impl Default for Presence {
+    fn default() -> Presence {
+        Presence::with_stale_after(STALE_AFTER)
+    }
 }
 
 impl Presence {
+    pub fn with_stale_after(stale_after: Duration) -> Presence {
+        Presence { stale_after, next_id: AtomicU64::new(0), last_write: Mutex::new(HashMap::new()) }
+    }
+
     pub fn connected(&self) -> bool {
-        self.streams.load(Ordering::SeqCst) > 0
+        let now = Instant::now();
+        self.last_write.lock().unwrap().values().any(|t| now.duration_since(*t) < self.stale_after)
     }
 
     fn open(self: &Arc<Self>) -> PresenceGuard {
-        self.streams.fetch_add(1, Ordering::SeqCst);
-        PresenceGuard(self.clone())
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        self.last_write.lock().unwrap().insert(id, Instant::now());
+        PresenceGuard { presence: self.clone(), id }
     }
 }
 
-/// Decrements the stream count when the SSE stream is dropped, however it ends.
-struct PresenceGuard(Arc<Presence>);
+/// One open SSE stream: records its writes, and leaves presence when dropped, however it ends.
+struct PresenceGuard {
+    presence: Arc<Presence>,
+    id: u64,
+}
+
+impl PresenceGuard {
+    fn wrote(&self) {
+        self.presence.last_write.lock().unwrap().insert(self.id, Instant::now());
+    }
+}
 
 impl Drop for PresenceGuard {
     fn drop(&mut self) {
-        self.0.streams.fetch_sub(1, Ordering::SeqCst);
+        self.presence.last_write.lock().unwrap().remove(&self.id);
     }
 }
 
@@ -60,11 +90,13 @@ pub struct PhoneState {
     pub pairing: Arc<Pairing>,
     pub queue: Arc<Queue>,
     pub presence: Arc<Presence>,
+    /// `PING_INTERVAL` in the app; tests shorten it.
+    pub ping_every: Duration,
 }
 
 impl PhoneState {
     pub fn new(store: Arc<Store>, pairing: Arc<Pairing>, queue: Arc<Queue>, presence: Arc<Presence>) -> PhoneState {
-        PhoneState { store, max_upload_bytes: MAX_UPLOAD_BYTES, pairing, queue, presence }
+        PhoneState { store, max_upload_bytes: MAX_UPLOAD_BYTES, pairing, queue, presence, ping_every: PING_INTERVAL }
     }
 }
 
@@ -133,26 +165,48 @@ async fn state_route(State(state): State<PhoneState>) -> Json<serde_json::Value>
     Json(serde_json::json!({ "pending": state.queue.pending() }))
 }
 
-/// SSE: the full pending list on connect and after every queue change.
+/// What one SSE stream holds between events.
+struct EventStream {
+    queue: Arc<Queue>,
+    changes: tokio::sync::broadcast::Receiver<()>,
+    revocations: tokio::sync::watch::Receiver<u64>,
+    pings: tokio::time::Interval,
+    guard: PresenceGuard,
+    first: bool,
+}
+
+/// SSE: the full pending list on connect and after every queue change, a `ping` every
+/// `ping_every`, and the end of the stream as soon as the pairing is revoked.
 async fn events(State(state): State<PhoneState>) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
     let guard = state.presence.open();
     // Subscribe before the first snapshot so a change in between is not lost.
-    let rx = state.queue.subscribe();
-    let stream = futures_util::stream::unfold(
-        (state.queue.clone(), rx, guard, true),
-        |(queue, mut rx, guard, first)| async move {
-            if !first {
-                match rx.recv().await {
-                    // Lagged: we missed some changes, but the snapshot below is the full state.
-                    Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-                }
+    let changes = state.queue.subscribe();
+    let revocations = state.pairing.revocations();
+    let every = state.ping_every;
+    let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let start = EventStream { queue: state.queue.clone(), changes, revocations, pings, guard, first: true };
+    let stream = futures_util::stream::unfold(start, |mut s| async move {
+        use tokio::sync::broadcast::error::RecvError;
+        let event = if std::mem::take(&mut s.first) {
+            pending_event(&s.queue)
+        } else {
+            tokio::select! {
+                // Checked first: once revoked, nothing more goes to the old token's holder.
+                biased;
+                _ = s.revocations.changed() => return None,
+                change = s.changes.recv() => match change {
+                    // Lagged: we missed some changes, but the snapshot is the full state.
+                    Ok(()) | Err(RecvError::Lagged(_)) => pending_event(&s.queue),
+                    Err(RecvError::Closed) => return None,
+                },
+                _ = s.pings.tick() => Event::default().event("ping").data("{}"),
             }
-            let event = pending_event(&queue);
-            Some((Ok(event), (queue, rx, guard, false)))
-        },
-    );
-    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+        };
+        s.guard.wrote();
+        Some((Ok(event), s))
+    });
+    Sse::new(stream)
 }
 
 fn queue_error(e: QueueError) -> Response {

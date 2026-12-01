@@ -130,6 +130,55 @@ describe("connectEvents", () => {
     expect(FakeEventSource.instances).toHaveLength(1);
   });
 
+  it("goes_reconnecting_when_stream_is_silent", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("offline")));
+    const onState = vi.fn();
+    connectEvents(vi.fn(), onState);
+    const es = FakeEventSource.instances[0];
+    es.onopen?.();
+    es.listeners.pending({ data: "[]" });
+    await vi.advanceTimersByTimeAsync(11_999);
+    expect(onState).toHaveBeenLastCalledWith("connected");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onState).toHaveBeenLastCalledWith("reconnecting");
+    expect(es.closed).toBe(true);
+    // The probe fails (Mac unreachable), so the usual 1 s backoff opens a new stream.
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(FakeEventSource.instances).toHaveLength(2);
+  });
+
+  it("ping_keeps_connected", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("offline")));
+    const onState = vi.fn();
+    connectEvents(vi.fn(), onState);
+    const es = FakeEventSource.instances[0];
+    es.onopen?.();
+    for (let t = 0; t < 60_000; t += 5000) {
+      await vi.advanceTimersByTimeAsync(5000);
+      es.listeners.ping({ data: "{}" });
+    }
+    expect(onState.mock.calls.map((c) => c[0])).toEqual(["connected"]);
+    expect(FakeEventSource.instances).toHaveLength(1);
+    expect(es.closed).toBe(false);
+  });
+
+  it("revoked_stream_shows_unpaired", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("no", { status: 401 })));
+    const onState = vi.fn();
+    connectEvents(vi.fn(), onState);
+    const es = FakeEventSource.instances[0];
+    es.onopen?.();
+    es.listeners.pending({ data: "[]" });
+    // Unpair on the Mac ends the stream; the probe gets 401.
+    es.onerror?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onState).toHaveBeenLastCalledWith("unpaired");
+    // Stays unpaired: no stale-stream timer or retry brings back "reconnecting".
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(onState).toHaveBeenLastCalledWith("unpaired");
+    expect(FakeEventSource.instances).toHaveLength(1);
+  });
+
   it("no token reports unpaired without connecting", () => {
     localStorage.clear();
     window.history.replaceState(null, "", "/");

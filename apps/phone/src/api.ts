@@ -17,6 +17,8 @@ export type ConnectionState = "connected" | "reconnecting" | "unpaired";
 
 const PROBE_TIMEOUT_MS = 3000;
 const BACKOFF_MS = [1000, 2000, 5000];
+/** The Mac pings every 5 s; this long without any event means the stream is dead. */
+const STALE_AFTER_MS = 12000;
 
 /** Token from `?t=` (saved for next time), else the saved one. The URL is left untouched. */
 export function getToken(): string | null {
@@ -42,7 +44,8 @@ export function authHeader(): string | null {
 }
 
 /**
- * Subscribes to the Mac's pending-request stream. Reconnects with backoff 1 s, 2 s, 5 s (cap);
+ * Subscribes to the Mac's pending-request stream. A stream with no event (`ping` or `pending`)
+ * for STALE_AFTER_MS counts as dead. Reconnects with backoff 1 s, 2 s, 5 s (cap);
  * stops for good when the Mac rejects the token. Returns a function that closes everything.
  */
 export function connectEvents(
@@ -52,7 +55,14 @@ export function connectEvents(
   let stopped = false;
   let es: EventSource | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let staleTimer: ReturnType<typeof setTimeout> | undefined;
   let attempt = 0;
+
+  // A short Wi-Fi outage raises no error on the EventSource, so silence is the signal.
+  const heardFromMac = () => {
+    clearTimeout(staleTimer);
+    staleTimer = setTimeout(() => void onError(), STALE_AFTER_MS);
+  };
 
   const retryLater = () => {
     const delay = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
@@ -62,6 +72,7 @@ export function connectEvents(
 
   // EventSource hides the HTTP status, so ask the Mac directly why the stream failed.
   const onError = async () => {
+    clearTimeout(staleTimer);
     es?.close();
     es = null;
     if (stopped) return;
@@ -101,11 +112,15 @@ export function connectEvents(
     }
     const source = new EventSource(`/api/events?t=${encodeURIComponent(token)}`);
     es = source;
+    heardFromMac();
     source.onopen = () => {
       attempt = 0;
+      heardFromMac();
       onState("connected");
     };
+    source.addEventListener("ping", heardFromMac);
     source.addEventListener("pending", (e) => {
+      heardFromMac();
       try {
         onPending(JSON.parse((e as MessageEvent).data) as PendingRequest[]);
       } catch {
@@ -119,6 +134,7 @@ export function connectEvents(
   return () => {
     stopped = true;
     clearTimeout(timer);
+    clearTimeout(staleTimer);
     es?.close();
   };
 }
