@@ -7,6 +7,7 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 use std::sync::Arc;
 
+use crate::commands::{self, SettingsState};
 use crate::config::{Paths, Ports, APP_NAME};
 use crate::mcp_server::{self, McpDeps};
 use crate::media::macos::MacMedia;
@@ -27,11 +28,11 @@ fn show_settings(app: &AppHandle) {
     }
     let _ = WebviewWindowBuilder::new(app, SETTINGS_LABEL, WebviewUrl::App("index.html".into()))
         .title(format!("{APP_NAME} Settings"))
-        .inner_size(480.0, 360.0)
+        .inner_size(520.0, 760.0)
         .build();
 }
 
-fn open_captures_folder(paths: &Paths) {
+pub(crate) fn open_captures_folder(paths: &Paths) {
     let _ = std::fs::create_dir_all(&paths.captures_dir);
     let _ = std::process::Command::new("open").arg(&paths.captures_dir).spawn();
 }
@@ -100,6 +101,12 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_notification::init())
+        .invoke_handler(tauri::generate_handler![
+            commands::get_status,
+            commands::revoke_pairing,
+            commands::set_launch_at_login,
+            commands::open_captures_folder,
+        ])
         .setup(|app| {
             app.set_activation_policy(ActivationPolicy::Accessory);
             let paths = Paths::default_root().expect("HOME is not set");
@@ -116,21 +123,30 @@ pub fn run() {
             let queue = Queue::new();
             tauri::async_runtime::spawn(queue.clone().run_expiry());
             let presence = Arc::new(Presence::default());
+            let settings_state = Arc::new(SettingsState::new(
+                paths.clone(),
+                ports,
+                pairing.clone(),
+                presence.clone(),
+            ));
             let tray_queue = queue.clone();
             let notifier = Arc::new(TauriNotifier(app.handle().clone()));
             let mcp_deps = McpDeps::new(queue.clone(), Arc::new(MacMedia), presence.clone(), notifier);
             if let Err(e) = start_phone_server(&paths, ports.phone, pairing, queue, presence) {
                 eprintln!("phone server could not bind port {}: {e}", ports.phone);
                 let label = format!("Port {} is in use \u{2014} change it in settings.json", ports.phone);
+                settings_state.add_problem(label.clone());
                 let warning = MenuItemBuilder::with_id("port-in-use", label).enabled(false).build(app)?;
                 menu = menu.separator().item(&warning);
             }
             if let Err(e) = start_mcp_server(ports.mcp, mcp_deps) {
                 eprintln!("MCP server could not bind port {}: {e}", ports.mcp);
                 let label = format!("Agent port {} is in use \u{2014} change it in settings.json", ports.mcp);
+                settings_state.add_problem(label.clone());
                 let warning = MenuItemBuilder::with_id("mcp-port-in-use", label).enabled(false).build(app)?;
                 menu = menu.separator().item(&warning);
             }
+            app.manage(settings_state);
             let menu = menu.separator().item(&quit).build()?;
 
             let mut tray = TrayIconBuilder::new()

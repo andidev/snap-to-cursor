@@ -1,4 +1,5 @@
 pub mod app;
+pub mod commands;
 pub mod config;
 pub mod hostname;
 pub mod mcp_server;
