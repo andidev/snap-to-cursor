@@ -1,0 +1,140 @@
+# Manual checklist (phase 1)
+
+`e2e/run.sh` already automates these on a real iPhone, in Chrome and Safari: pairing, photo, decline, cancel, video, liveness and unpair. Read [`e2e/README.md`](../e2e/README.md) for setup. Run it first:
+
+```sh
+E2E_BROWSERS="chrome safari" e2e/run.sh
+```
+
+This checklist covers only what that run can't check. Do it on the iPhone in Chrome first, then Safari where an item involves the phone page.
+
+Before you start:
+- The Mac and iPhone are on the same Wi-Fi.
+- The phone is paired. Its page is bookmarked from the pairing QR code, so the bookmark uses `http://<LocalHostName>.local:47800/?t=…`.
+- Only one SnapToCursor is running. Items 1–4 and 7 work with the debug build (`apps/desktop/src-tauri/target/debug/snaptocursor`) or the release install. Items 5 and 6 need the release install.
+- An MCP client is set up: the Claude Code CLI with `snaptocursor` → `http://127.0.0.1:47801/mcp`, for example.
+
+Mark each item `[x]` on pass. On fail, write what you saw under it.
+
+---
+
+## 1. A request while the phone page is closed shows a macOS notification
+
+Steps:
+1. On the iPhone, close the SnapToCursor tab, or quit the browser. Wait about 30 s, until Settings shows "No phone connected".
+2. From the MCP client, ask: "Call the snaptocursor request_photo tool with prompt 'notification check' and timeout_seconds 60."
+
+Expected:
+- A macOS notification appears within a few seconds, titled "An agent is asking for a photo", with the body "notification check".
+- The first time, macOS may ask to allow notifications for SnapToCursor. Allow it, then repeat. A debug build run from the terminal may not show notifications. If it doesn't, check with the release install.
+- Opening the phone bookmark shows the request card. Decline it.
+
+- [ ] Chrome  - [ ] Safari (the notification is on the Mac, so the browser only matters for the card that follows)
+
+## 2. Mac IP change, and the `.local` bookmark still works
+
+Steps:
+1. Open the phone page from the bookmark. The badge says "Connected".
+2. On the Mac, note the IP: `ipconfig getifaddr en0`.
+3. Renew the DHCP lease: System Settings → Wi-Fi → Details… → TCP/IP → Renew DHCP Lease. Or turn Wi-Fi off and on, if the router hands out a different address that way. To force a new address, give the Mac a different reserved IP in the router first.
+4. Check the IP again.
+5. Watch the phone page. Then send a request from the MCP client: `request_photo` with prompt "ip change check".
+
+Expected:
+- If the IP changed, the page shows "Reconnecting…" and then "Connected" again by itself within about 30 s. No reload is needed.
+- The request card appears in under 2 s. Decline it.
+- Closing the tab and opening the bookmark again loads the page and shows "Connected". The `.local` name resolves to the new IP.
+- Write down whether the IP really changed. If it didn't, the item is inconclusive, not a pass.
+
+- [ ] Chrome  - [ ] Safari
+
+## 3. Quit the Mac app: stdio and HTTP clients
+
+The stdio shim (`snaptocursor --mcp-stdio`) starts the app with `open -b dev.andidev.snaptocursor` when a stdio session begins and the app isn't running. So the not-running message shows when the app goes away **during** a session.
+
+Steps (stdio):
+1. Configure a stdio client with the "Copy stdio config" from Settings: `command` is the binary, `args` is `["--mcp-stdio"]`.
+2. Start a session in it, and check that the tools are listed.
+3. Quit SnapToCursor from the tray: Quit.
+4. In the same session, call `request_photo` with prompt "quit check".
+
+Expected (stdio):
+- The call returns a tool error with the text "SnapToCursor isn't running. Open it from Applications, then try again."
+- It does not hang. Expect an answer within about 5 s.
+- Optional: with `SNAPTOCURSOR_NO_LAUNCH=1` set in the client's env, a fresh session started while the app is quit gets the same message instead of launching the app.
+
+Steps (HTTP):
+1. With the app quit, start an HTTP client (`snaptocursor` → `http://127.0.0.1:47801/mcp`), or check `/mcp` in Claude Code.
+
+Expected (HTTP):
+- The client shows the server as failed or disconnected. `curl -s -m 3 http://127.0.0.1:47801/mcp` fails with "connection refused".
+- After you reopen the app, the client reconnects, or does after `/mcp` → reconnect.
+
+- [ ] stdio  - [ ] HTTP
+
+## 4. A second launch focuses Settings
+
+Steps:
+1. With SnapToCursor running and Settings closed, launch it again: `open -b dev.andidev.snaptocursor` (release), or run `target/debug/snaptocursor` a second time (debug).
+2. Repeat with Settings open but behind other windows.
+
+Expected:
+- No second tray icon appears, and the second process exits.
+- The Settings window opens or comes to the front.
+
+- [ ] closed → opens  - [ ] behind → focused
+
+## 5. Reboot: the app starts at login (release install only)
+
+Debug builds never register a login item, so this needs the release install from item 6.
+
+Steps:
+1. Install the release app (item 6), launch it once from /Applications, and check that Settings shows "Launch at login" on.
+2. Check System Settings → General → Login Items & Extensions. SnapToCursor is listed.
+3. Reboot and log in.
+
+Expected:
+- The SnapToCursor tray icon appears without a manual launch.
+- There is no Dock icon.
+- The MCP endpoint answers: `curl -s -o /dev/null -w '%{http_code}\n' -m 3 http://127.0.0.1:47801/mcp` prints an HTTP status, not a connection error.
+- Turn "Launch at login" off in Settings and reboot again. The app does not start.
+
+- [ ] starts at login  - [ ] toggle off is respected
+
+## 6. Install the release `.app` and re-point the MCP config
+
+Steps:
+1. Quit any running SnapToCursor (debug or release).
+2. Build it: `npx -y pnpm@10.29.3 build` from the repo root.
+3. Copy `apps/desktop/src-tauri/target/release/bundle/macos/SnapToCursor.app` to `/Applications`, or open the `.dmg` in `target/release/bundle/dmg/` and drag it across.
+4. The build is unsigned or ad-hoc signed, so Gatekeeper blocks the first open. Right-click → Open, or System Settings → Privacy & Security → "Open Anyway". If it's quarantined, run `xattr -dr com.apple.quarantine /Applications/SnapToCursor.app` instead.
+5. Launch it from /Applications.
+6. MCP config:
+   - HTTP clients: no change. The URL stays `http://127.0.0.1:47801/mcp`.
+   - stdio clients: set `command` to `/Applications/SnapToCursor.app/Contents/MacOS/snaptocursor`, with `args` `["--mcp-stdio"]`. Settings → "Copy stdio config" shows this path when run from /Applications.
+7. Repeat the Task 7 manual check: from each client, call `request_photo` and take the photo on the phone; then `request_video`; then a decline.
+
+Expected:
+- The app runs from /Applications, with a tray icon and no Dock icon.
+- Both the HTTP and stdio configs list the three tools and return captures.
+
+- [ ] installed and opens  - [ ] HTTP works  - [ ] stdio works
+
+## 7. A real Mac Wi-Fi outage
+
+The e2e liveness check only fakes this, by pausing SSE writes. The device tunnel runs over Wi-Fi, so a real Mac outage can't be automated. You can do it with the iPhone on USB, or by toggling the iPhone's Wi-Fi.
+
+Steps:
+1. Open the phone page. The badge says "Connected".
+2. Turn the Mac's Wi-Fi off from the menu-bar Wi-Fi control. Wait 30 s.
+3. Note what the phone page shows.
+4. Turn the Mac's Wi-Fi back on.
+5. Send `request_photo` with prompt "wifi outage check".
+
+Expected:
+- Within about 15–20 s of the outage, the page shows "Reconnecting…". Settings shows "No phone connected"; the Mac drops the TCP connection after about 15 s.
+- After Wi-Fi is back, the page returns to "Connected" by itself, without a reload.
+- The new request's card appears in under 2 s. Take the photo, and the call returns it.
+- Also try an outage while a request is already pending. The card is still listed after the reconnect.
+
+- [ ] Chrome  - [ ] Safari
