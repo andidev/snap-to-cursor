@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use crate::commands::{self, SettingsState};
 use crate::config::{Paths, Ports, APP_NAME};
-use crate::delivery::macos::MacDelivery;
+use crate::delivery::macos::{MacDelivery, MacPermissions};
 use crate::delivery::{DeliverySettings, LatestCapture};
 use crate::mcp_server::{self, McpDeps};
 use crate::media::macos::MacMedia;
@@ -135,11 +135,15 @@ pub fn run() {
             None,
         ))
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             commands::get_status,
             commands::revoke_pairing,
             commands::set_launch_at_login,
             commands::open_captures_folder,
+            commands::set_delivery_mode,
+            commands::choose_delivery_folder,
+            commands::open_permission_settings,
         ])
         .setup(|app| {
             app.set_activation_policy(ActivationPolicy::Accessory);
@@ -159,11 +163,15 @@ pub fn run() {
             let queue = Queue::new();
             tauri::async_runtime::spawn(queue.clone().run_expiry());
             let presence = Arc::new(Presence::default());
+            // The same `DeliverySettings` serves the phone, the MCP side and the Settings window.
+            let delivery = DeliverySettings::load(&paths.delivery_file);
             let settings_state = Arc::new(SettingsState::new(
                 paths.clone(),
                 ports,
                 pairing.clone(),
                 presence.clone(),
+                delivery.clone(),
+                Arc::new(MacPermissions),
             ));
             let tray_queue = queue.clone();
             let notifier = Arc::new(TauriNotifier(app.handle().clone()));
@@ -176,7 +184,6 @@ pub fn run() {
                 notifier,
                 latest.clone(),
             );
-            let delivery = DeliverySettings::load(&paths.delivery_file);
             // The concrete handle is kept for the debug dry-run hook; the phone server only
             // sees the `Delivery` trait.
             let mac_delivery = Arc::new(MacDelivery::new(paths.paste_keys_file.clone()));

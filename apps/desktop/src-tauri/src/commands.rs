@@ -8,6 +8,9 @@ use tauri::{AppHandle, State};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::config::{Paths, Ports};
+use crate::delivery::{
+    DeliveryMode, DeliverySettings, DeliveryView, NotificationStatus, PermissionPane, Permissions,
+};
 use crate::hostname;
 use crate::pairing::{pairing_urls, Pairing};
 use crate::phone_server::Presence;
@@ -18,6 +21,8 @@ pub struct SettingsState {
     pub ports: Ports,
     pub pairing: Arc<Pairing>,
     pub presence: Arc<Presence>,
+    pub delivery: Arc<DeliverySettings>,
+    pub permissions: Arc<dyn Permissions>,
     problems: Mutex<Vec<String>>,
 }
 
@@ -27,12 +32,16 @@ impl SettingsState {
         ports: Ports,
         pairing: Arc<Pairing>,
         presence: Arc<Presence>,
+        delivery: Arc<DeliverySettings>,
+        permissions: Arc<dyn Permissions>,
     ) -> SettingsState {
         SettingsState {
             paths,
             ports,
             pairing,
             presence,
+            delivery,
+            permissions,
             problems: Mutex::new(Vec::new()),
         }
     }
@@ -44,6 +53,12 @@ impl SettingsState {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct PermissionsView {
+    pub accessibility: bool,
+    pub notifications: NotificationStatus,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct Status {
     pub pairing_urls: Vec<String>,
     pub phone_connected: bool,
@@ -52,6 +67,8 @@ pub struct Status {
     pub launch_at_login: bool,
     pub captures_dir: String,
     pub problems: Vec<String>,
+    pub delivery: DeliveryView,
+    pub permissions: PermissionsView,
 }
 
 pub(crate) fn build_status(
@@ -69,6 +86,11 @@ pub(crate) fn build_status(
         launch_at_login,
         captures_dir: s.paths.captures_dir.to_string_lossy().into_owned(),
         problems: s.problems.lock().unwrap().clone(),
+        delivery: DeliveryView::from(&s.delivery.get()),
+        permissions: PermissionsView {
+            accessibility: s.permissions.accessibility(),
+            notifications: s.permissions.notifications(),
+        },
     }
 }
 
@@ -82,15 +104,25 @@ fn revoke_urls(
     Ok(pairing_urls(host, ip, s.ports.phone, &s.pairing.token()))
 }
 
+/// Async so it never runs on the main thread: the notification check blocks for up to 2 s and
+/// the hostname lookup spawns `scutil`, so the work goes to a blocking thread.
 #[tauri::command]
-pub fn get_status(app: AppHandle, state: State<'_, Arc<SettingsState>>) -> Status {
-    let host = hostname::local_host_name();
-    let ip = hostname::lan_ipv4().map(IpAddr::V4);
-    let launch = app.autolaunch().is_enabled().unwrap_or(false);
-    let exe = std::env::current_exe()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    build_status(&state, host.as_deref(), ip, launch, &exe)
+pub async fn get_status(
+    app: AppHandle,
+    state: State<'_, Arc<SettingsState>>,
+) -> Result<Status, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let host = hostname::local_host_name();
+        let ip = hostname::lan_ipv4().map(IpAddr::V4);
+        let launch = app.autolaunch().is_enabled().unwrap_or(false);
+        let exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        build_status(&state, host.as_deref(), ip, launch, &exe)
+    })
+    .await
+    .map_err(|e| format!("Could not read status: {e}"))
 }
 
 /// Unpair: what the settings window's `revoke_pairing` does (debug builds also reach it from `debug_hooks`).
@@ -122,12 +154,68 @@ pub fn open_captures_folder(state: State<'_, Arc<SettingsState>>) {
     crate::app::open_captures_folder(&state.paths);
 }
 
+#[tauri::command]
+pub fn set_delivery_mode(
+    state: State<'_, Arc<SettingsState>>,
+    mode: DeliveryMode,
+) -> Result<DeliveryView, String> {
+    state
+        .delivery
+        .set_mode(mode)
+        .map(|c| DeliveryView::from(&c))
+        .map_err(|e| format!("Could not save the delivery mode: {e}"))
+}
+
+/// Pick a folder with the native dialog and make it the custom folder. Returns its display
+/// name, or `None` when the dialog was cancelled.
+#[tauri::command]
+pub async fn choose_delivery_folder(
+    app: AppHandle,
+    state: State<'_, Arc<SettingsState>>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(picked) = app.dialog().file().blocking_pick_folder() else {
+            return Ok(None);
+        };
+        let path = picked
+            .into_path()
+            .map_err(|e| format!("Could not use that folder: {e}"))?;
+        let cfg = state
+            .delivery
+            .set_folder(Some(path))
+            .map_err(|e| format!("Could not save the folder: {e}"))?;
+        Ok(DeliveryView::from(&cfg).folder_name)
+    })
+    .await
+    .map_err(|e| format!("Could not choose a folder: {e}"))?
+}
+
+#[tauri::command]
+pub fn open_permission_settings(state: State<'_, Arc<SettingsState>>, which: PermissionPane) {
+    state.permissions.open_settings(which);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Paths;
+    use crate::delivery::DeliverySettings;
     use crate::phone_server::Presence;
     use std::sync::Arc;
+
+    struct FakePermissions;
+    impl Permissions for FakePermissions {
+        fn accessibility(&self) -> bool {
+            false
+        }
+        fn notifications(&self) -> NotificationStatus {
+            NotificationStatus::Denied
+        }
+        fn prompt_accessibility(&self) {}
+        fn open_settings(&self, _which: PermissionPane) {}
+    }
 
     fn state(dir: &std::path::Path) -> SettingsState {
         let paths = Paths::under(dir);
@@ -140,7 +228,24 @@ mod tests {
             },
             pairing,
             Arc::new(Presence::default()),
+            DeliverySettings::load(&dir.join("delivery.json")),
+            Arc::new(FakePermissions),
         )
+    }
+
+    #[test]
+    fn status_includes_delivery_and_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = state(dir.path());
+        s.delivery.set_mode(DeliveryMode::Folder).unwrap();
+        s.delivery
+            .set_folder(Some(dir.path().join("Receipts")))
+            .unwrap();
+        let st = build_status(&s, None, None, false, "x");
+        assert_eq!(st.delivery.mode, DeliveryMode::Folder);
+        assert_eq!(st.delivery.folder_name.as_deref(), Some("Receipts"));
+        assert!(!st.permissions.accessibility);
+        assert_eq!(st.permissions.notifications, NotificationStatus::Denied);
     }
 
     #[test]

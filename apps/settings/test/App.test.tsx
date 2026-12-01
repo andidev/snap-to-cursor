@@ -8,9 +8,13 @@ vi.mock("qrcode", () => ({
 import { invoke } from "@tauri-apps/api/core";
 import App from "../src/App";
 
-const URL1 = "http://Mac.local:47800/?t=abc";
-const URL2 = "http://192.168.1.5:47800/?t=abc";
-const NEW_URL = "http://Mac.local:47800/?t=NEW";
+const TOKEN = "s3cretTok3n";
+const URL1 = `http://Mac.local:47800/?t=${TOKEN}`;
+const URL2 = `http://192.168.1.5:47800/?t=${TOKEN}`;
+const NEW_URL = "http://Mac.local:47800/?t=NEWTOKEN";
+const MASKED1 = "http://Mac.local:47800/?t=••••••";
+const MASKED2 = "http://192.168.1.5:47800/?t=••••••";
+const MASKED_NEW = "http://Mac.local:47800/?t=••••••";
 
 const status = {
   pairing_urls: [URL1, URL2],
@@ -20,6 +24,8 @@ const status = {
   launch_at_login: true,
   captures_dir: "/captures",
   problems: [] as string[],
+  delivery: { mode: "paste", folder_name: null as string | null },
+  permissions: { accessibility: true, notifications: "granted" },
 };
 
 let current = status;
@@ -57,8 +63,8 @@ describe("settings App", () => {
     expect(screen.getByText("Pair your phone")).toBeTruthy();
     const img = screen.getByAltText("Pairing QR code") as HTMLImageElement;
     expect(img.src).toBe(`data:image/png;base64,QR(${URL1})`);
-    expect(screen.getByText(URL1)).toBeTruthy();
-    expect(screen.getByText(URL2)).toBeTruthy();
+    expect(screen.getByText(MASKED1)).toBeTruthy();
+    expect(screen.getByText(MASKED2)).toBeTruthy();
     expect(screen.getByText("No phone connected")).toBeTruthy();
   });
 
@@ -118,7 +124,7 @@ describe("settings App", () => {
     expect((screen.getByAltText("Pairing QR code") as HTMLImageElement).src).toBe(
       `data:image/png;base64,QR(${NEW_URL})`,
     );
-    expect(screen.getByText(NEW_URL)).toBeTruthy();
+    expect(screen.getByText(MASKED_NEW)).toBeTruthy();
   });
 
   it("keeps a failed revoke's error on screen across polls", async () => {
@@ -157,5 +163,100 @@ describe("settings App", () => {
     });
     expect(calls()).toBe(before + 1);
     expect(screen.getByText("Phone connected")).toBeTruthy();
+  });
+
+  it("masks_token_in_urls", async () => {
+    await renderApp();
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let n: Node | null;
+    while ((n = walker.nextNode())) expect(n.textContent).not.toContain(TOKEN);
+    expect(document.body.textContent).toContain("••••••");
+  });
+
+  it("show_reveals_token", async () => {
+    await renderApp();
+    fireEvent.click(screen.getByText("Show"));
+    expect(screen.getByText(URL1)).toBeTruthy();
+    expect(screen.getByText(URL2)).toBeTruthy();
+    fireEvent.click(screen.getByText("Hide"));
+    expect(screen.getByText(MASKED1)).toBeTruthy();
+  });
+
+  it("copy_link_copies_full_first_url", async () => {
+    await renderApp();
+    await act(async () => {
+      fireEvent.click(screen.getByText("Copy link"));
+    });
+    expect(writeText).toHaveBeenLastCalledWith(URL1);
+  });
+
+  it("delivery_radio_calls_set_delivery_mode", async () => {
+    await renderApp();
+    expect(screen.getByText("Captures you send")).toBeTruthy();
+    expect((screen.getByLabelText("Paste at cursor") as HTMLInputElement).checked).toBe(true);
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText("Downloads"));
+    });
+    expect(invoke).toHaveBeenCalledWith("set_delivery_mode", { mode: "downloads" });
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText("Custom folder"));
+    });
+    expect(invoke).toHaveBeenCalledWith("set_delivery_mode", { mode: "folder" });
+  });
+
+  it("choose_folder_shows_name", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "get_status") return current;
+      if (cmd === "choose_delivery_folder") {
+        current = { ...current, delivery: { mode: "folder", folder_name: "Receipts" } };
+        return "Receipts";
+      }
+      return undefined;
+    });
+    await renderApp();
+    await act(async () => {
+      fireEvent.click(screen.getByText("Choose folder…"));
+    });
+    expect(invoke).toHaveBeenCalledWith("choose_delivery_folder");
+    expect(screen.getByText("Receipts")).toBeTruthy();
+  });
+
+  it("warning_when_accessibility_missing_in_paste_mode", async () => {
+    current = { ...status, permissions: { accessibility: false, notifications: "granted" } };
+    await renderApp();
+    expect(screen.getByRole("alert").textContent).toContain("Accessibility");
+    expect(screen.getByText("After updating SnapToCursor you may need to allow it again.")).toBeTruthy();
+  });
+
+  it("no_warning_in_downloads_mode_without_accessibility", async () => {
+    current = {
+      ...status,
+      delivery: { mode: "downloads", folder_name: null },
+      permissions: { accessibility: false, notifications: "granted" },
+    };
+    await renderApp();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("notifications_denied_shows_warning", async () => {
+    current = { ...status, permissions: { accessibility: true, notifications: "denied" } };
+    await renderApp();
+    expect(screen.getByRole("alert").textContent).toContain("Notifications");
+  });
+
+  it("open_settings_button_invokes_command", async () => {
+    current = { ...status, permissions: { accessibility: false, notifications: "denied" } };
+    await renderApp();
+    const alert = screen.getByRole("alert");
+    const buttons = alert.querySelectorAll("button");
+    expect(buttons.length).toBe(2);
+    await act(async () => {
+      fireEvent.click(buttons[0]);
+    });
+    expect(invoke).toHaveBeenCalledWith("open_permission_settings", { which: "accessibility" });
+    await act(async () => {
+      fireEvent.click(buttons[1]);
+    });
+    expect(invoke).toHaveBeenCalledWith("open_permission_settings", { which: "notifications" });
   });
 });

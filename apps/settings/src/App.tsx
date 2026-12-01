@@ -10,7 +10,21 @@ interface Status {
   launch_at_login: boolean;
   captures_dir: string;
   problems: string[];
+  delivery: { mode: DeliveryMode; folder_name: string | null };
+  permissions: { accessibility: boolean; notifications: "granted" | "denied" | "notdetermined" };
 }
+
+type DeliveryMode = "paste" | "downloads" | "folder";
+type PermissionPane = "accessibility" | "notifications";
+
+const MASK = "••••••";
+const maskToken = (url: string) => url.replace(/([?&]t=)[^&#\s]*/, `$1${MASK}`);
+
+const MODES: [DeliveryMode, string][] = [
+  ["paste", "Paste at cursor"],
+  ["downloads", "Downloads"],
+  ["folder", "Custom folder"],
+];
 
 const POLL_MS = 2000;
 const MCP_NAME = "snaptocursor";
@@ -56,7 +70,16 @@ function PairingQr({ url }: { url: string }) {
   return src ? <img src={src} alt="Pairing QR code" width={220} height={220} /> : null;
 }
 
+function SettingsButton({ onOpen }: { onOpen: () => void }) {
+  return (
+    <button className="rounded border px-2 py-1 text-sm" onClick={onOpen}>
+      Open System Settings
+    </button>
+  );
+}
+
 export default function App() {
+  const [revealed, setRevealed] = useState(false);
   const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -91,6 +114,25 @@ export default function App() {
     return <main className="p-6 font-sans text-sm">{error ?? "Loading…"}</main>;
   }
 
+  const { accessibility, notifications } = status.permissions;
+  const notificationsOk = notifications === "granted";
+  const mode = status.delivery.mode;
+  const openSettings = (which: PermissionPane) =>
+    act(() => invoke("open_permission_settings", { which }));
+  const warnings: { which: PermissionPane; text: string }[] = [];
+  if (!accessibility && mode === "paste") {
+    warnings.push({
+      which: "accessibility",
+      text: "Accessibility is off, so SnapToCursor can't paste into your apps.",
+    });
+  }
+  if (!notificationsOk) {
+    warnings.push({
+      which: "notifications",
+      text: "Notifications are off, so you won't be told when an agent asks for a capture.",
+    });
+  }
+
   const httpConfig = JSON.stringify({ mcpServers: { [MCP_NAME]: { url: status.mcp_url } } });
   const stdioConfig = JSON.stringify({
     mcpServers: { [MCP_NAME]: { command: status.stdio_command, args: ["--mcp-stdio"] } },
@@ -106,15 +148,37 @@ export default function App() {
         </p>
       ))}
 
+      {warnings.length > 0 && (
+        <div role="alert" className="mt-2 space-y-2 rounded bg-amber-100 p-2 text-amber-900">
+          {warnings.map((w) => (
+            <div key={w.which} className="flex items-center justify-between gap-2">
+              <span>{w.text}</span>
+              <SettingsButton onOpen={() => openSettings(w.which)} />
+            </div>
+          ))}
+        </div>
+      )}
+
       <Section title="Pair your phone">
         {status.pairing_urls.length > 0 ? (
           <>
             <PairingQr url={status.pairing_urls[0]} />
             {status.pairing_urls.map((u) => (
               <p key={u} className="break-all text-xs">
-                {u}
+                {revealed ? u : maskToken(u)}
               </p>
             ))}
+            <div className="flex gap-2">
+              <button className="rounded border px-2 py-1 text-sm" onClick={() => setRevealed(!revealed)}>
+                {revealed ? "Hide" : "Show"}
+              </button>
+              <button
+                className="rounded border px-2 py-1 text-sm"
+                onClick={() => act(() => navigator.clipboard.writeText(status.pairing_urls[0]))}
+              >
+                Copy link
+              </button>
+            </div>
           </>
         ) : (
           <p>No network address found. Connect this Mac to Wi-Fi.</p>
@@ -140,12 +204,50 @@ export default function App() {
           />
           Launch at login
         </label>
+      </Section>
+
+      <Section title="Captures you send">
+        {MODES.map(([value, label]) => (
+          <label key={value} className="flex items-center gap-2">
+            <input
+              type="radio"
+              name="delivery-mode"
+              checked={mode === value}
+              onChange={() => act(() => invoke("set_delivery_mode", { mode: value }))}
+            />
+            {label}
+          </label>
+        ))}
+        <div className="flex items-center gap-2">
+          <button
+            className="rounded border px-2 py-1"
+            onClick={() => act(() => invoke("choose_delivery_folder"))}
+          >
+            Choose folder…
+          </button>
+          <span>{status.delivery.folder_name ?? "No folder chosen"}</span>
+        </div>
         <button
           className="rounded border px-2 py-1"
           onClick={() => act(() => invoke("open_captures_folder"))}
         >
           Open captures folder
         </button>
+      </Section>
+
+      <Section title="Permissions">
+        <div className="flex items-center justify-between gap-2">
+          <span>Accessibility: {accessibility ? "Allowed" : "Not allowed"}</span>
+          <SettingsButton onOpen={() => openSettings("accessibility")} />
+        </div>
+        <p className="text-xs text-gray-600">After updating SnapToCursor you may need to allow it again.</p>
+        <div className="flex items-center justify-between gap-2">
+          <span>
+            Notifications:{" "}
+            {notificationsOk ? "Allowed" : notifications === "denied" ? "Denied" : "Not asked yet"}
+          </span>
+          <SettingsButton onOpen={() => openSettings("notifications")} />
+        </div>
       </Section>
 
       <Section title="Danger zone">
