@@ -191,6 +191,8 @@ impl Queue {
                 Some(e) if e.outcome.is_some() => Err(QueueError::AlreadyResolved),
                 Some(e) => {
                     e.outcome = Some(outcome);
+                    // A late capture still gets a full TTL to be collected.
+                    e.deadline = Instant::now() + Duration::from_secs(REQUEST_TTL_SECS);
                     Ok(())
                 }
             };
@@ -490,6 +492,20 @@ mod tests {
         assert_eq!(
             q.wait(&r.id, Duration::from_secs(1)).await,
             Err(QueueError::Unknown)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn late_outcome_gets_a_full_ttl_to_be_collected() {
+        let q = Queue::new();
+        let r = photo(&q, "x");
+        tokio::time::sleep(Duration::from_secs(REQUEST_TTL_SECS - 10)).await;
+        q.resolve(&r.id, Outcome::Declined { reason: None }).unwrap();
+        // Past the creation deadline, but within a TTL of the resolution.
+        tokio::time::sleep(Duration::from_secs(100)).await;
+        assert_eq!(
+            q.wait(&r.id, Duration::from_secs(1)).await,
+            Ok(WaitResult::Resolved(Outcome::Declined { reason: None }))
         );
     }
 
