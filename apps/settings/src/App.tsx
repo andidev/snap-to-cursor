@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import QRCode from "qrcode";
 
@@ -79,24 +79,36 @@ function SettingsButton({ onOpen }: { onOpen: () => void }) {
 }
 
 export default function App() {
-  const [revealed, setRevealed] = useState(false);
+  const [revealedKey, setRevealedKey] = useState<string | null>(null);
+  const seq = useRef(0);
+  const inFlight = useRef(false);
   const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
 
-  const refresh = useCallback(async () => {
+  // `force` (after an action) always fetches; a timer tick skips while a poll is outstanding.
+  // Only the newest request may update the state, so a slow older poll can't overwrite it.
+  const refresh = useCallback(async (force = false) => {
+    if (!force && inFlight.current) return;
+    const mine = ++seq.current;
+    inFlight.current = true;
     try {
-      setStatus(await invoke<Status>("get_status"));
-      setError(null);
+      const next = await invoke<Status>("get_status");
+      if (mine === seq.current) {
+        setStatus(next);
+        setError(null);
+      }
     } catch (e) {
-      setError(`Could not read status: ${e}`);
+      if (mine === seq.current) setError(`Could not read status: ${e}`);
+    } finally {
+      if (mine === seq.current) inFlight.current = false;
     }
   }, []);
 
   useEffect(() => {
     refresh();
-    const id = setInterval(refresh, POLL_MS);
+    const id = setInterval(() => refresh(), POLL_MS);
     return () => clearInterval(id);
   }, [refresh]);
 
@@ -104,7 +116,7 @@ export default function App() {
     setActionError(null);
     try {
       await fn();
-      await refresh();
+      await refresh(true);
     } catch (e) {
       setActionError(String(e));
     }
@@ -114,6 +126,8 @@ export default function App() {
     return <main className="p-6 font-sans text-sm">{error ?? "Loading…"}</main>;
   }
 
+  const urlsKey = status.pairing_urls.join("\n");
+  const revealed = revealedKey === urlsKey;
   const { accessibility, notifications } = status.permissions;
   const notificationsOk = notifications === "granted";
   const mode = status.delivery.mode;
@@ -169,7 +183,7 @@ export default function App() {
               </p>
             ))}
             <div className="flex gap-2">
-              <button className="rounded border px-2 py-1 text-sm" onClick={() => setRevealed(!revealed)}>
+              <button className="rounded border px-2 py-1 text-sm" onClick={() => setRevealedKey(revealed ? null : urlsKey)}>
                 {revealed ? "Hide" : "Show"}
               </button>
               <button

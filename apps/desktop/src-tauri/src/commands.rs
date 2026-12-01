@@ -166,6 +166,17 @@ pub fn set_delivery_mode(
         .map_err(|e| format!("Could not save the delivery mode: {e}"))
 }
 
+/// A picked folder becomes the custom folder, and the mode switches to it.
+pub(crate) fn apply_chosen_folder(
+    delivery: &DeliverySettings,
+    path: std::path::PathBuf,
+) -> std::io::Result<DeliveryView> {
+    delivery.set_folder(Some(path))?;
+    delivery
+        .set_mode(DeliveryMode::Folder)
+        .map(|c| DeliveryView::from(&c))
+}
+
 /// Pick a folder with the native dialog and make it the custom folder. Returns its display
 /// name, or `None` when the dialog was cancelled.
 #[tauri::command]
@@ -182,11 +193,9 @@ pub async fn choose_delivery_folder(
         let path = picked
             .into_path()
             .map_err(|e| format!("Could not use that folder: {e}"))?;
-        let cfg = state
-            .delivery
-            .set_folder(Some(path))
-            .map_err(|e| format!("Could not save the folder: {e}"))?;
-        Ok(DeliveryView::from(&cfg).folder_name)
+        apply_chosen_folder(&state.delivery, path)
+            .map(|v| v.folder_name)
+            .map_err(|e| format!("Could not save the folder: {e}"))
     })
     .await
     .map_err(|e| format!("Could not choose a folder: {e}"))?
@@ -231,6 +240,17 @@ mod tests {
             DeliverySettings::load(&dir.join("delivery.json")),
             Arc::new(FakePermissions),
         )
+    }
+
+    #[test]
+    fn choosing_a_folder_switches_to_folder_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = state(dir.path());
+        assert_eq!(s.delivery.get().mode, DeliveryMode::Paste);
+        let v = apply_chosen_folder(&s.delivery, dir.path().join("Receipts")).unwrap();
+        assert_eq!(v.mode, DeliveryMode::Folder);
+        assert_eq!(v.folder_name.as_deref(), Some("Receipts"));
+        assert_eq!(s.delivery.get().mode, DeliveryMode::Folder);
     }
 
     #[test]

@@ -171,6 +171,62 @@ describe("settings App", () => {
     let n: Node | null;
     while ((n = walker.nextNode())) expect(n.textContent).not.toContain(TOKEN);
     expect(document.body.textContent).toContain("••••••");
+    const qr = screen.getByAltText("Pairing QR code");
+    expect(qr.getAttribute("alt")).toBe("Pairing QR code");
+    for (const el of Array.from(document.body.querySelectorAll("*"))) {
+      for (const attr of Array.from(el.attributes)) {
+        if (el === qr && attr.name === "src") continue;
+        expect(`${el.tagName}[${attr.name}]=${attr.value}`).not.toContain(TOKEN);
+      }
+    }
+  });
+
+  it("masks again when the pairing URLs change", async () => {
+    await renderApp();
+    fireEvent.click(screen.getByText("Show"));
+    expect(screen.getByText(URL1)).toBeTruthy();
+    current = { ...current, pairing_urls: [NEW_URL] };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(screen.getByText(MASKED_NEW)).toBeTruthy();
+    expect(screen.queryByText(NEW_URL)).toBeNull();
+    expect(screen.getByText("Show")).toBeTruthy();
+  });
+
+  it("does not start a second poll while one is outstanding", async () => {
+    vi.mocked(invoke).mockImplementation(() => new Promise(() => {}));
+    render(<App />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6000);
+    });
+    expect(vi.mocked(invoke).mock.calls.filter((c) => c[0] === "get_status").length).toBe(1);
+  });
+
+  it("an older poll resolving late does not overwrite a newer state", async () => {
+    const slow: ((v: unknown) => void)[] = [];
+    let n = 0;
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "get_status") {
+        n++;
+        if (n === 2) return new Promise((r) => slow.push(r)); // the tick poll, stays slow
+        return Promise.resolve({ ...status, launch_at_login: n === 1 });
+      }
+      return Promise.resolve(undefined);
+    });
+    await renderApp(); // poll 1: launch_at_login true
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000); // poll 2 starts and hangs
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText("Launch at login")); // action -> forced poll 3: false
+    });
+    expect((screen.getByLabelText("Launch at login") as HTMLInputElement).checked).toBe(false);
+    slow[0]({ ...status, launch_at_login: true }); // stale poll 2 lands late
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect((screen.getByLabelText("Launch at login") as HTMLInputElement).checked).toBe(false);
   });
 
   it("show_reveals_token", async () => {
@@ -208,6 +264,7 @@ describe("settings App", () => {
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
       if (cmd === "get_status") return current;
       if (cmd === "choose_delivery_folder") {
+        // Honest mock: the command itself switches the mode to folder.
         current = { ...current, delivery: { mode: "folder", folder_name: "Receipts" } };
         return "Receipts";
       }
