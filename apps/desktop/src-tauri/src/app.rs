@@ -5,7 +5,11 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{ActivationPolicy, AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
-use crate::config::{Paths, APP_NAME};
+use std::sync::Arc;
+
+use crate::config::{Paths, Ports, APP_NAME};
+use crate::phone_server::{router, PhoneState};
+use crate::store::Store;
 
 const SETTINGS_LABEL: &str = "settings";
 
@@ -43,6 +47,24 @@ fn enable_autostart_on_first_run(app: &AppHandle, paths: &Paths) {
     }
 }
 
+/// Bind the phone server on all interfaces and serve it in the background.
+fn start_phone_server(paths: &Paths, port: u16) -> std::io::Result<()> {
+    let listener = std::net::TcpListener::bind(("0.0.0.0", port))?;
+    listener.set_nonblocking(true)?;
+    let state = PhoneState::new(Arc::new(Store::new(paths.captures_dir.clone())));
+    tauri::async_runtime::spawn(async move {
+        match tokio::net::TcpListener::from_std(listener) {
+            Ok(l) => {
+                if let Err(e) = axum::serve(l, router(state)).await {
+                    eprintln!("phone server stopped: {e}");
+                }
+            }
+            Err(e) => eprintln!("phone server failed to start: {e}"),
+        }
+    });
+    Ok(())
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -57,11 +79,15 @@ pub fn run() {
             let settings = MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
             let captures = MenuItemBuilder::with_id("captures", "Open captures folder").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
-            let menu = MenuBuilder::new(app)
-                .items(&[&settings, &captures])
-                .separator()
-                .item(&quit)
-                .build()?;
+            let ports = Ports::load(&paths.settings_file);
+            let mut menu = MenuBuilder::new(app).items(&[&settings, &captures]);
+            if let Err(e) = start_phone_server(&paths, ports.phone) {
+                eprintln!("phone server could not bind port {}: {e}", ports.phone);
+                let label = format!("Port {} is in use \u{2014} change it in settings.json", ports.phone);
+                let warning = MenuItemBuilder::with_id("port-in-use", label).enabled(false).build(app)?;
+                menu = menu.separator().item(&warning);
+            }
+            let menu = menu.separator().item(&quit).build()?;
 
             let mut tray = TrayIconBuilder::new()
                 .tooltip(APP_NAME)
