@@ -34,7 +34,7 @@ fn delivery_deps(dir: &std::path::Path) -> snaptocursor::phone_server::DeliveryD
         )),
         latest: Default::default(),
         media: std::sync::Arc::new(snaptocursor::media::macos::MacMedia),
-        downloads_dir: dir.join("Downloads"),
+        downloads_dir: Some(dir.join("Downloads")),
     }
 }
 

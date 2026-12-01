@@ -75,7 +75,25 @@ struct Env {
     _dir: tempfile::TempDir,
 }
 
+struct BrokenMedia;
+
+impl MediaBackend for BrokenMedia {
+    fn decode(&self, _path: &Path) -> anyhow::Result<DynamicImage> {
+        anyhow::bail!("Cannot read this photo")
+    }
+    fn video_frames(&self, _path: &Path, _n: u32) -> anyhow::Result<Vec<DynamicImage>> {
+        anyhow::bail!("no frames")
+    }
+    fn video_duration_secs(&self, _path: &Path) -> anyhow::Result<f64> {
+        anyhow::bail!("no duration")
+    }
+}
+
 async fn serve() -> Env {
+    serve_with(Arc::new(FakeMedia), true).await
+}
+
+async fn serve_with(media: Arc<dyn MediaBackend>, has_downloads: bool) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let captures = dir.path().join("captures");
     let downloads = dir.path().join("Downloads");
@@ -91,8 +109,8 @@ async fn serve() -> Env {
         delivery: delivery.clone(),
         deliverer: deliverer.clone(),
         latest: latest.clone(),
-        media: Arc::new(FakeMedia),
-        downloads_dir: downloads.clone(),
+        media,
+        downloads_dir: has_downloads.then(|| downloads.clone()),
     };
     let mut state = PhoneState::new(
         store,
@@ -307,6 +325,63 @@ async fn free_photo_downloads_mode_saves_copy() {
         b"photo bytes"
     );
     assert!(e.deliverer.calls.lock().unwrap().is_empty());
+    // Only paste needs the agent JPEG; Downloads mode must not leave one behind.
+    assert!(
+        !names(&e.captures).iter().any(|n| n.ends_with(".agent.jpg")),
+        "{:?}",
+        names(&e.captures)
+    );
+}
+
+#[tokio::test]
+async fn paste_decode_failure_reports_failed_and_keeps_capture() {
+    let e = serve_with(Arc::new(BrokenMedia), true).await;
+    let body = json(send(&e, "image/jpeg", "IMG_0001.JPG").await).await;
+    assert_eq!(body["delivery"]["mode"], "paste", "{body}");
+    assert_eq!(body["delivery"]["result"], "failed", "{body}");
+    assert_eq!(
+        body["delivery"]["message"], "Cannot read this photo",
+        "{body}"
+    );
+    assert!(e.deliverer.calls.lock().unwrap().is_empty());
+    let files = names(&e.captures);
+    assert!(files.iter().any(|n| n.ends_with(".jpg")), "{files:?}");
+    assert!(
+        !files
+            .iter()
+            .any(|n| n.ends_with(".agent.jpg") || n.ends_with(".part")),
+        "{files:?}"
+    );
+}
+
+#[tokio::test]
+async fn downloads_mode_without_a_downloads_folder_fails() {
+    let e = serve_with(Arc::new(FakeMedia), false).await;
+    e.delivery.set_mode(DeliveryMode::Downloads).unwrap();
+    let body = json(send(&e, "image/jpeg", "IMG_0001.JPG").await).await;
+    assert_eq!(body["delivery"]["result"], "failed", "{body}");
+    assert_eq!(
+        body["delivery"]["message"], "No Downloads folder found.",
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn put_delivery_rejects_oversized_body() {
+    let e = serve().await;
+    let res = tokio::time::timeout(
+        WAIT,
+        reqwest::Client::new()
+            .put(format!("{}/api/delivery", e.base))
+            .bearer_auth(&e.token)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(vec![b' '; 10 * 1024])
+            .send(),
+    )
+    .await
+    .expect("PUT timed out")
+    .unwrap();
+    assert_eq!(res.status(), 413);
 }
 
 #[tokio::test]

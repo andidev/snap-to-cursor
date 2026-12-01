@@ -112,8 +112,8 @@ pub struct DeliveryDeps {
     pub latest: Arc<LatestCapture>,
     /// Renders a photo's agent JPEG, the image paste puts on the clipboard.
     pub media: Arc<dyn MediaBackend>,
-    /// `~/Downloads` in the app; tests pass a temp dir.
-    pub downloads_dir: PathBuf,
+    /// `~/Downloads` in the app (`None` when the home folder is unknown); tests pass a temp dir.
+    pub downloads_dir: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -130,7 +130,7 @@ pub struct PhoneState {
     /// Set only by owner captures; agent captures never touch it.
     pub latest: Arc<LatestCapture>,
     pub media: Arc<dyn MediaBackend>,
-    pub downloads_dir: PathBuf,
+    pub downloads_dir: Option<PathBuf>,
 }
 
 impl PhoneState {
@@ -236,7 +236,12 @@ pub fn router(state: PhoneState) -> Router {
         .route("/api/state", get(state_route))
         .route("/api/events", get(events))
         .route("/api/captures", post(free_capture))
-        .route("/api/delivery", get(get_delivery).put(put_delivery))
+        .route(
+            "/api/delivery",
+            get(get_delivery)
+                .put(put_delivery)
+                .layer(DefaultBodyLimit::max(DELIVERY_BODY_LIMIT)),
+        )
         .route("/api/requests/{id}/capture", post(capture))
         .route("/api/requests/{id}/decline", post(decline))
         .route("/", get(static_asset))
@@ -261,6 +266,10 @@ async fn static_asset(req: Request) -> Response {
         None => (StatusCode::NOT_FOUND, "Not found").into_response(),
     }
 }
+
+/// `PUT /api/delivery` carries a few bytes of JSON.
+const DELIVERY_BODY_LIMIT: usize = 4096;
+const NO_DOWNLOADS_MESSAGE: &str = "No Downloads folder found.";
 
 const TOO_LARGE_MSG: &str = "File is larger than the upload limit";
 
@@ -545,25 +554,28 @@ fn agent_jpeg_path(capture: &FsPath) -> PathBuf {
 }
 
 /// Writes the photo's agent-ready JPEG (what paste puts on the clipboard), off the async
-/// runtime. `None` when the photo can't be decoded or written; paste then reports it.
-async fn write_agent_jpeg(media: Arc<dyn MediaBackend>, capture: PathBuf) -> Option<PathBuf> {
+/// runtime: to a temp file next to it, then renamed into place. The error text is for the owner.
+async fn write_agent_jpeg(
+    media: Arc<dyn MediaBackend>,
+    capture: PathBuf,
+) -> Result<PathBuf, String> {
     let made = tokio::task::spawn_blocking(move || {
         let out = agent_jpeg_path(&capture);
+        let tmp = out.with_extension("jpg.part");
         let img = media.decode(&capture)?;
-        std::fs::write(&out, to_agent_jpeg(&img))?;
+        let written =
+            std::fs::write(&tmp, to_agent_jpeg(&img)).and_then(|()| std::fs::rename(&tmp, &out));
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
         anyhow::Ok(out)
     })
     .await;
     match made {
-        Ok(Ok(path)) => Some(path),
-        Ok(Err(e)) => {
-            eprintln!("could not render the agent JPEG: {e:#}");
-            None
-        }
-        Err(e) => {
-            eprintln!("agent JPEG task failed: {e}");
-            None
-        }
+        Ok(Ok(path)) => Ok(path),
+        Ok(Err(e)) => Err(format!("{e:#}")),
+        Err(e) => Err(format!("Delivery failed: {e}")),
     }
 }
 
@@ -606,11 +618,25 @@ async fn free_capture(
     // The mode at the moment the capture is saved, even if the phone changed it mid-upload.
     let cfg = state.delivery.get();
     let mode = cfg.mode;
-    let agent_jpeg = match record.kind {
-        CaptureKind::Photo => write_agent_jpeg(state.media.clone(), record.path.clone()).await,
-        CaptureKind::Video => None,
-    };
     state.latest.set(record.clone());
+    let id = record
+        .path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut agent_jpeg = None;
+    if mode == DeliveryMode::Paste && record.kind == CaptureKind::Photo {
+        match write_agent_jpeg(state.media.clone(), record.path.clone()).await {
+            Ok(path) => agent_jpeg = Some(path),
+            Err(msg) => {
+                let delivery = DeliveryResult::failed(DeliveryMode::Paste, msg);
+                return Json(
+                    serde_json::json!({ "id": id, "kind": record.kind, "delivery": delivery }),
+                )
+                .into_response();
+            }
+        }
+    }
     let input = PasteInput {
         kind: record.kind,
         original: record.path.clone(),
@@ -618,16 +644,20 @@ async fn free_capture(
     };
     let deliverer = state.deliverer.clone();
     let downloads = state.downloads_dir.clone();
-    let delivery = tokio::task::spawn_blocking(move || {
-        deliver(&cfg, &input, &*deliverer, &downloads, chrono::Local::now())
+    let delivery = tokio::task::spawn_blocking(move || match (&cfg.mode, &downloads) {
+        (DeliveryMode::Downloads, None) => {
+            DeliveryResult::failed(DeliveryMode::Downloads, NO_DOWNLOADS_MESSAGE.to_string())
+        }
+        _ => deliver(
+            &cfg,
+            &input,
+            &*deliverer,
+            downloads.as_deref().unwrap_or(FsPath::new("")),
+            chrono::Local::now(),
+        ),
     })
     .await
     .unwrap_or_else(|e| DeliveryResult::failed(mode, format!("Delivery failed: {e}")));
-    let id = record
-        .path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
     Json(serde_json::json!({ "id": id, "kind": record.kind, "delivery": delivery })).into_response()
 }
 

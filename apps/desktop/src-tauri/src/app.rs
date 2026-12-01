@@ -119,11 +119,10 @@ fn start_mcp_server(
 }
 
 /// The owner's `~/Downloads`, for the Downloads delivery mode.
-fn downloads_dir() -> PathBuf {
+fn downloads_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default()
-        .join("Downloads")
+        .filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join("Downloads"))
 }
 
 pub fn run() {
