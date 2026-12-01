@@ -329,3 +329,56 @@ The riskiest part goes first (spec: *Testing*). Minimal page + upload route; no 
 - [ ] **Step 2:** Write `docs/manual-checklist.md` and run it on iPhone Chrome, then Safari: pairing by QR; request while the page is closed (macOS notification appears); request while open (card appears in under 2 s); decline with reason; video round trip with frames; Mac Wi-Fi off/on; Mac IP change (renew DHCP lease) with the `.local` bookmark; Mac app quit → stdio client gets the not-running message, HTTP client shows the server down; second launch focuses settings; reboot → app starts at login.
 - [ ] **Step 3:** `pnpm build` → `.app` and `.dmg` in `apps/desktop/src-tauri/target/release/bundle/`; install to `/Applications`, re-point the MCP config at it, repeat the Task 7 manual check.
 - [ ] **Step 4:** Commit `docs: client timeouts and manual checklist; release bundle`.
+
+## Addendum (2026-12-01, after the owner's Task 9 manual check)
+
+The owner's check found two spec gaps: the phone page stayed "Connected" through a 10 s Mac Wi-Fi outage (spec: "Connection state always visible (connected / reconnecting / not paired)"), and Unpair was inconsistent (spec: revoke makes the old token stop working). The owner also asked for the iPhone checks to be automated and allowed testing on the Mac and the paired iPhone. Tasks 11 and 12 run before Task 10, whose checklist they shorten.
+
+### Task 11: Liveness and revoke
+
+**Files:**
+- Modify: `apps/desktop/src-tauri/src/phone_server.rs`, `apps/desktop/src-tauri/src/pairing.rs` (if a revoke signal lives there), `apps/phone/src/api.ts`
+- Test: `apps/desktop/src-tauri/tests/phone_requests.rs` (or a new `tests/phone_liveness.rs`), `apps/phone/test/api.test.ts`
+
+**Root causes (controller's investigation):**
+- The SSE keep-alive is an SSE comment every 15 s (`KeepAlive::new().interval(15 s)`). `EventSource` never surfaces comments to JS, and a short outage produces no TCP error, so `connectEvents` never calls `onError` and the badge stays "Connected".
+- `Presence` counts open SSE streams. A phone that vanishes silently keeps its stream "open" on the Mac until a write fails, which can take minutes, so the settings window can say "Phone connected" for a phone that's gone.
+- `Pairing::revoke` swaps the token, but streams that are already open keep running: an unpaired phone stays "Connected" and keeps receiving the pending list (including prompts) until its stream drops.
+
+**Interfaces:**
+- SSE: the server sends a named `ping` event every `PING_INTERVAL` = 5 s, alongside the existing `pending` events.
+- Phone: `connectEvents` treats the stream as dead if no event (`ping` or `pending`) arrives within `STALE_AFTER_MS` = 12000. It closes the stream, reports `"reconnecting"`, and reconnects through the existing backoff and probe path, so the 401 probe still yields `"unpaired"`.
+- Presence: "connected" means an open stream whose most recent write was within 12 s. Keep `Presence::connected() -> bool`. The implementer chooses how, for example a last-flushed timestamp per stream, or ending a stream when it can't flush within 12 s. It must be testable without real network loss.
+- Revoke: `revoke_pairing` ends every open SSE stream immediately. The phone's next probe gets 401 and shows the not-paired message within about 2 s.
+
+- [ ] **Step 1: failing tests**
+  - Rust: `events_stream_sends_ping` (a `ping` event arrives within the interval, using an injectable interval as in R3); `revoke_ends_open_streams` (an open stream ends after `revoke`, and a reconnect with the old token gets 401); `presence_drops_for_stale_stream` (or the equivalent for the chosen design).
+  - vitest with fake timers: `goes_reconnecting_when_stream_is_silent` (open, then no events for 12 s, gives `"reconnecting"` and a new EventSource); `ping_keeps_connected` (pings every 5 s for 60 s keep it `"connected"` with no reconnect); `revoked_stream_shows_unpaired` (error, then a 401 probe, gives `"unpaired"`).
+- [ ] **Step 2:** run them and see them FAIL.
+- [ ] **Step 3:** implement.
+- [ ] **Step 4:** run all of `cargo test`, phone vitest and settings vitest, and see them PASS.
+- [ ] **Step 5:** commit `fix: phone notices a dead connection; unpair ends open streams`.
+
+### Task 12: Automated end-to-end checks on the real iPhone
+
+**Files:**
+- Create: `e2e/README.md`, `e2e/run.sh`, `e2e/mac/` (orchestrator), `e2e/ios/` (an Xcode project with a UI-test target that drives Chrome on the iPhone)
+
+**Decisions (controller):**
+- Device: the owner's paired iPhone 15 Pro, UDID `00008130-001865D42ED0001C`, with Developer Mode on and UI automation allowed by the owner. Browser: Chrome (`com.google.chrome.ios`), which is a must, then Safari (`com.apple.mobilesafari`).
+- Signing: automatic, with the owner's Personal Team `JY279B9GCP` (`-allowProvisioningUpdates`). Don't use the company team. The runner's bundle id is `dev.snaptocursor.e2e` (`.uitests`).
+- The orchestrator talks to the running app only through its public surfaces: MCP at `http://127.0.0.1:47801/mcp` for `request_photo`, `request_video` and `wait_for_capture`, and the phone HTTP API. It reads the pairing URL from `~/Library/Application Support/SnapToCursor/` the way the app builds it, or from an env var. It passes the URL to the UI test through `xcodebuild test` env (`TEST_RUNNER_PAIRING_URL`). The token must never be printed to stdout or logs, only `t=…redacted`.
+- Scenarios, each a separate UI test the orchestrator can run alone:
+  1. pair: open the URL in Chrome; the badge shows Connected; the settings status shows `phone_connected`.
+  2. photo round trip: the orchestrator calls `request_photo`; the card appears; tap Take photo; the camera opens; take the shot, then Use Photo; the MCP result has an image.
+  3. decline with a reason: the MCP result is a decline carrying that reason.
+  4. video round trip: a 3 s recording returns frames.
+  5. liveness: the orchestrator makes the phone's stream go silent and checks the badge goes Reconnecting…, then Connected after the outage. Use a mechanism that doesn't cut the device tunnel. If the device tunnel is USB, toggling Mac Wi-Fi with `networksetup -setairportpower <wifi device> off`, 10 s, `on` is allowed. Otherwise use a debug-only fault injection in the app that pauses SSE writes, compiled only under `cfg(debug_assertions)`.
+  6. unpair: the orchestrator triggers revoke (the debug hook or the settings command path); the phone shows the not-paired message within 5 s; then re-pair with the new URL.
+- Every external command has a timeout. A failing scenario prints which step failed and saves a screenshot (XCUITest attachment, exported to `e2e/out/`, which is gitignored).
+
+- [ ] **Step 1:** scaffold the iOS UI-test project and a smoke test that launches Chrome; run it on the device.
+- [ ] **Step 2:** the orchestrator plus scenarios 1–4; run them on the device.
+- [ ] **Step 3:** scenarios 5–6, which need Task 11; run them on the device.
+- [ ] **Step 4:** `e2e/README.md` covers the prerequisites (Developer Mode, UI automation, Chrome camera permission, the first-run trust of the developer certificate) and the single command `e2e/run.sh`.
+- [ ] **Step 5:** commit `test: automated iPhone end-to-end checks`.
