@@ -1,0 +1,95 @@
+#![allow(dead_code)] // constants/types are consumed by later tasks
+
+use std::path::{Path, PathBuf};
+
+pub const APP_NAME: &str = "SnapToCursor";
+pub const BUNDLE_ID: &str = "dev.andidev.snaptocursor";
+pub const MCP_SERVER_NAME: &str = "snaptocursor";
+pub const PHONE_PORT: u16 = 47800;
+pub const MCP_PORT: u16 = 47801;
+pub const MAX_UPLOAD_BYTES: u64 = 1_073_741_824;
+pub const IMAGE_LONG_EDGE: u32 = 1568;
+pub const DEFAULT_FRAMES: u32 = 6;
+pub const DEFAULT_TIMEOUT_SECS: u64 = 300;
+pub const PROGRESS_EVERY_SECS: u64 = 10;
+pub const REQUEST_TTL_SECS: u64 = 3600;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paths {
+    pub data_dir: PathBuf,
+    pub captures_dir: PathBuf,
+    pub token_file: PathBuf,
+    pub settings_file: PathBuf,
+}
+
+impl Paths {
+    pub fn under(root: &Path) -> Paths {
+        Paths {
+            data_dir: root.to_path_buf(),
+            captures_dir: root.join("captures"),
+            token_file: root.join("pairing-token"),
+            settings_file: root.join("settings.json"),
+        }
+    }
+
+    /// `~/Library/Application Support/SnapToCursor`
+    pub fn default_root() -> Option<Paths> {
+        let home = std::env::var_os("HOME")?;
+        Some(Paths::under(
+            &PathBuf::from(home).join("Library/Application Support").join(APP_NAME),
+        ))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ports {
+    pub phone: u16,
+    pub mcp: u16,
+}
+
+impl Ports {
+    /// Reads optional `{"phone_port": n, "mcp_port": n}`; falls back to defaults.
+    pub fn load(settings_file: &Path) -> Ports {
+        let value: serde_json::Value = std::fs::read_to_string(settings_file)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(serde_json::Value::Null);
+        let port = |key: &str, default: u16| {
+            value
+                .get(key)
+                .and_then(|v| v.as_u64())
+                .and_then(|n| u16::try_from(n).ok())
+                .unwrap_or(default)
+        };
+        Ports { phone: port("phone_port", PHONE_PORT), mcp: port("mcp_port", MCP_PORT) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn paths_under_root_layout() {
+        let p = Paths::under(Path::new("/tmp/x"));
+        assert_eq!(p.data_dir, Path::new("/tmp/x"));
+        assert_eq!(p.captures_dir, Path::new("/tmp/x/captures"));
+        assert_eq!(p.token_file, Path::new("/tmp/x/pairing-token"));
+        assert_eq!(p.settings_file, Path::new("/tmp/x/settings.json"));
+    }
+
+    #[test]
+    fn ports_default_and_override() {
+        let dir = std::env::temp_dir().join(format!("stc-ports-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("settings.json");
+        let _ = std::fs::remove_file(&f);
+        let d = Ports::load(&f);
+        assert_eq!((d.phone, d.mcp), (47800, 47801));
+        std::fs::write(&f, r#"{"phone_port":5000}"#).unwrap();
+        let o = Ports::load(&f);
+        assert_eq!((o.phone, o.mcp), (5000, 47801));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

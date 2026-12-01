@@ -1,0 +1,11 @@
+{
+  "name": "snaptocursor",
+  "private": true,
+  "packageManager": "pnpm@10.29.3",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "dev": "pnpm --filter @snaptocursor/desktop dev",
+    "build": "pnpm --filter @snaptocursor/settings build && pnpm --filter @snaptocursor/desktop build",
+    "test": "pnpm -r --if-present test && cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml"
+  }
+}

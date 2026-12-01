@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SnapToCursor",
+  "version": "0.1.0",
+  "identifier": "dev.andidev.snaptocursor",
+  "build": {
+    "beforeDevCommand": "pnpm --filter @snaptocursor/settings dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm --filter @snaptocursor/settings build",
+    "frontendDist": "../../settings/dist"
+  },
+  "app": {
+    "windows": [],
+    "withGlobalTauri": false,
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/icon.png"]
+  }
+}
