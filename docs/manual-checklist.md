@@ -11,7 +11,7 @@ This checklist covers only what that run can't check. Do it on the iPhone in Chr
 Before you start:
 - The Mac and iPhone are on the same Wi-Fi.
 - The phone is paired. Its page is bookmarked from the pairing QR code, so the bookmark uses `http://<LocalHostName>.local:47800/?t=…`.
-- Only one SnapToCursor is running. Items 1–4 and 7 work with the debug build (`apps/desktop/src-tauri/target/debug/snaptocursor`) or the release install. Items 5 and 6 need the release install.
+- Only one SnapToCursor is running. Items 1–4 and 7 work with the debug build (`apps/desktop/src-tauri/target/debug/snaptocursor`) or the release install. Items 5 and 6 need the release install. A debug build keeps its data in `~/Library/Application Support/SnapToCursor-dev` (the release app uses `SnapToCursor`), so it has its own pairing and captures folder: pair the phone with it again, and switch back to the release pairing afterwards.
 - An MCP client is set up: the Claude Code CLI with `snaptocursor` → `http://127.0.0.1:47801/mcp`, for example.
 
 Mark each item `[x]` on pass. On fail, write what you saw under it.

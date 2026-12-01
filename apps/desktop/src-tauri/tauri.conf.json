@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "pnpm --filter @snaptocursor/settings dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm --filter @snaptocursor/settings build",
+    "beforeBuildCommand": "pnpm --filter @snaptocursor/phone build && pnpm --filter @snaptocursor/settings build",
     "frontendDist": "../../settings/dist"
   },
   "app": {

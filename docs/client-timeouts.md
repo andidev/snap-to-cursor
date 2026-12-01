@@ -22,7 +22,7 @@ Claude Code CLI measurement, 2026-12-01, debug build at 9d455b7:
 
 ## How to measure a client
 
-Run a debug build: `apps/desktop/src-tauri/target/debug/snaptocursor`. A debug build never registers a login item. Or use the release install. Don't capture anything on the phone. If the page is open, leave the card alone until the call ends, then decline it.
+Run a debug build: `apps/desktop/src-tauri/target/debug/snaptocursor`. A debug build never registers a login item, and keeps its data (pairing token, captures) in `~/Library/Application Support/SnapToCursor-dev`; the release app uses `SnapToCursor`. Or use the release install. Don't capture anything on the phone. If the page is open, leave the card alone until the call ends, then decline it.
 
 Paste this prompt, and note the clock time when you send it:
 

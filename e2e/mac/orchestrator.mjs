@@ -27,7 +27,7 @@ const PHONE_PORT = Number(process.env.E2E_PHONE_PORT ?? 47800);
 const MCP_PORT = Number(process.env.E2E_MCP_PORT ?? 47801);
 const MCP_URL = `http://127.0.0.1:${MCP_PORT}/mcp`;
 const DEBUG_URL = `http://127.0.0.1:${MCP_PORT}/debug`;
-const DATA_DIR = path.join(os.homedir(), "Library/Application Support/SnapToCursor");
+const DATA_DIR = path.join(os.homedir(), "Library/Application Support/SnapToCursor-dev"); // the debug app's data folder
 const TOKEN_FILE = path.join(DATA_DIR, "pairing-token");
 const CAPTURES_DIR = path.join(DATA_DIR, "captures");
 const partFiles = () => (fs.existsSync(CAPTURES_DIR) ? fs.readdirSync(CAPTURES_DIR).filter((f) => f.endsWith(".part")) : []);

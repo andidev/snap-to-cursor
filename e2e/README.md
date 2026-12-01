@@ -43,7 +43,7 @@ Each scenario is its own UI test, `E2EUITests/test<Name>`, so it can run alone. 
   - the phone API (`/api/state`, with the token)
   - the debug hooks (see below)
 
-  It reads the pairing token from `~/Library/Application Support/SnapToCursor/pairing-token`. It builds the URL the way the app does: `http://<LocalHostName>.local:47800/?t=…`. Set `E2E_PAIRING_HOST` to use an IP instead.
+  It reads the pairing token from `~/Library/Application Support/SnapToCursor-dev/pairing-token`. Debug builds use `SnapToCursor-dev`; only the release app uses `SnapToCursor`, so a run never touches the owner's pairing or captures. A phone paired with the release app has to pair again with the debug app. Failure screenshots can show the token.. It builds the URL the way the app does: `http://<LocalHostName>.local:47800/?t=…`. Set `E2E_PAIRING_HOST` to use an IP instead.
 - Debug hooks live in `apps/desktop/src-tauri/src/debug_hooks.rs` and exist only under `cfg(debug_assertions)`. They're served on the loopback MCP listener, never on the phone port. Any request with an `Origin` header is refused.
   - `POST /debug/sse-pause?secs=N`
   - `POST /debug/capture-stall?secs=N` (0 ends it)

@@ -3,8 +3,20 @@ use std::path::Path;
 fn main() {
     // The phone page is embedded from apps/phone/dist (`pnpm --filter @snaptocursor/phone build`).
     // Keep cargo builds/tests working when it has not been built: write a placeholder page.
+    // `cargo tauri dev` does not need `beforeDevCommand` to build the phone page: the
+    // phone server is plain axum, not the Tauri webview, and rust-embed reads dist from disk
+    // in debug builds. Run `pnpm --filter @snaptocursor/phone build` once (or after phone
+    // changes); until then dev serves the placeholder. `beforeBuildCommand` builds it for
+    // `cargo tauri build`, which embeds it.
     let dist = Path::new("../../phone/dist");
     if !dist.join("index.html").exists() {
+        // A release bundle must never ship the placeholder (or a stale page).
+        if std::env::var("PROFILE").as_deref() == Ok("release") {
+            panic!(
+                "apps/phone/dist/index.html is missing, so a release build would embed a placeholder phone page. \
+                 Build the phone page first: pnpm --filter @snaptocursor/phone build (cargo tauri build does this itself)."
+            );
+        }
         std::fs::create_dir_all(dist).expect("create phone dist dir");
         std::fs::write(
             dist.join("index.html"),
