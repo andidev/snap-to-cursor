@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getDelivery, putDelivery, uploadFreeCapture, type ConnectionState } from "./api";
 import {
   describeDelivery,
+  describeFreeFailure,
   type DeliveryMode,
   type DeliveryResult,
   type DeliverySettings,
@@ -31,12 +32,14 @@ export function SendSection({
 }) {
   const [confirmation, setConfirmation] = useState<DeliveryResult | null>(null);
   const [pickedMode, setPickedMode] = useState<DeliveryMode | null>(null);
+  const [saving, setSaving] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
   const lingerTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const { phase, error, previewUrl, pick, retry, cancel, reset } = useCaptureUpload(
     (file, onProgress, signal) => uploadFreeCapture(file, onProgress, signal),
     {
+      describe: describeFreeFailure,
       onSent: (res) => {
         setConfirmation(res.delivery);
         clearTimeout(lingerTimer.current);
@@ -57,6 +60,7 @@ export function SendSection({
 
   const changeMode = (next: DeliveryMode) => {
     setPickedMode(next);
+    setSaving(true);
     setPickerError(null);
     putDelivery(next)
       .then((d) => {
@@ -68,7 +72,8 @@ export function SendSection({
         setPickedMode(null);
         // Show what the Mac actually has, in case the stream is behind.
         getDelivery().then(onDelivery, () => {});
-      });
+      })
+      .finally(() => setSaving(false));
   };
 
   const fileInput = (accept: string) => (
@@ -94,7 +99,7 @@ export function SendSection({
         Goes to
         <select
           value={mode}
-          disabled={disabled}
+          disabled={disabled || saving}
           onChange={(e) => changeMode(e.target.value as DeliveryMode)}
           className="mt-1 block w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-base text-black disabled:opacity-50"
         >

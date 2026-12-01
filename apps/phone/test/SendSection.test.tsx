@@ -184,4 +184,22 @@ describe("SendSection", () => {
       expect((input as HTMLInputElement).disabled).toBe(false);
     }
   });
+
+  it("disables the picker while the PUT is pending", async () => {
+    let finish: (d: DeliverySettings) => void = () => {};
+    vi.mocked(putDelivery).mockImplementation(() => new Promise((r) => (finish = r)));
+    setup();
+    const select = screen.getByLabelText("Goes to") as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "downloads" } });
+    expect(select.disabled).toBe(true);
+    await act(async () => finish({ mode: "downloads", folder_name: null }));
+    expect(select.disabled).toBe(false);
+  });
+
+  it("shows the free-upload 415 copy", async () => {
+    vi.mocked(uploadFreeCapture).mockRejectedValue(new ApiError({ status: 415 }));
+    setup();
+    pickPhoto();
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("That's not a photo or video."));
+  });
 });

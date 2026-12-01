@@ -22,6 +22,11 @@ export function describeFailure(f: Failure): string {
   }
 }
 
+/** Wording for a failed upload from the "Send to your Mac" section. */
+export function describeFreeFailure(f: Failure): string {
+  return f.status === 415 ? "That's not a photo or video." : describeFailure(f);
+}
+
 export const OLD_PAIRING_MESSAGE =
   "This link is from an old pairing. Scan the new QR code in SnapToCursor's Settings.";
 

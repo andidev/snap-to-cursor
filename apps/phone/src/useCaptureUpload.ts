@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { describeFailure } from "./errors";
+import { ApiError, describeFailure, type Failure } from "./errors";
 
 export const MAX_UPLOAD_BYTES = 1_073_741_824;
 
@@ -19,7 +19,12 @@ function messageOf(err: unknown): string {
  */
 export function useCaptureUpload<T>(
   upload: (file: File, onProgress: (pct: number) => void, signal: AbortSignal) => Promise<T>,
-  opts: { onTouched?: () => void; onSent?: (result: T) => void } = {},
+  opts: {
+    onTouched?: () => void;
+    onSent?: (result: T) => void;
+    /** Wording for a failed call; defaults to the request-card copy. */
+    describe?: (f: Failure) => string;
+  } = {},
 ) {
   const [phase, setPhase] = useState<UploadPhase<T>>({ kind: "idle" });
   const [error, setError] = useState<string | null>(null);
@@ -56,7 +61,7 @@ export function useCaptureUpload<T>(
       .catch((err: unknown) => {
         if (!current()) return;
         inFlight.current = null;
-        setError(messageOf(err));
+        setError(err instanceof ApiError && opts.describe ? opts.describe(err.failure) : messageOf(err));
         setPhase({ kind: "failed", file, url });
       });
   };

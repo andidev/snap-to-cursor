@@ -140,4 +140,18 @@ describe("RequestCard", () => {
     await waitFor(() => expect(decline).toHaveBeenCalledWith("abc12345", "not now"));
     await waitFor(() => expect(screen.getByText("Declined")).toBeTruthy());
   });
+
+  it("decline after a failed upload leaves only Declined", async () => {
+    vi.mocked(uploadCapture).mockRejectedValue(new ApiError({ network: true }));
+    vi.mocked(decline).mockResolvedValue(undefined);
+    render(<RequestCard request={photo} />);
+    pick(new File(["x"], "a.jpg", { type: "image/jpeg" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    await waitFor(() => expect(screen.getByText("Declined")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retake" })).toBeNull();
+    expect(screen.queryByAltText("Preview of your photo")).toBeNull();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:preview");
+  });
 });

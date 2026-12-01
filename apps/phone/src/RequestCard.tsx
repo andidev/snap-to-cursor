@@ -35,6 +35,7 @@ export function RequestCard({
     onTouched?.();
     decline(request.id, reason.trim() || undefined)
       .then(() => {
+        cancel(); // drops the preview and the retry buttons of a failed upload
         setDeclined(true);
         onFinished?.();
       })
