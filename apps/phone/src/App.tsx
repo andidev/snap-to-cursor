@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { connectEvents, type ConnectionState, type PendingRequest } from "./api";
+import { connectEvents, tokenWasPresented, type ConnectionState, type PendingRequest } from "./api";
 import { ConnectionBadge } from "./ConnectionBadge";
 import { RequestCard } from "./RequestCard";
-import { describeFailure } from "./errors";
+import { SendSection } from "./SendSection";
+import { describeFailure, OLD_PAIRING_MESSAGE, type DeliverySettings } from "./errors";
 
 /** How long an answered card stays visible after success. */
 const FINISHED_LINGER_MS = 4000;
@@ -14,7 +15,9 @@ export default function App() {
   const [touched, setTouched] = useState<PendingRequest[]>([]);
   const [conn, setConn] = useState<ConnectionState>("reconnecting");
 
-  useEffect(() => connectEvents(setPending, setConn), []);
+  const [delivery, setDelivery] = useState<DeliverySettings | null>(null);
+
+  useEffect(() => connectEvents(setPending, setConn, setDelivery), []);
 
   const touch = (req: PendingRequest) =>
     setTouched((t) => (t.some((r) => r.id === req.id) ? t : [...t, req]));
@@ -33,7 +36,7 @@ export default function App() {
       </header>
       {conn === "unpaired" && (
         <p role="alert" className="text-red-600">
-          {describeFailure({ status: 401 })}
+          {tokenWasPresented() ? OLD_PAIRING_MESSAGE : describeFailure({ status: 401 })}
         </p>
       )}
       {cards.length === 0 && conn !== "unpaired" && (
@@ -51,6 +54,7 @@ export default function App() {
           onDismiss={() => drop(r.id)}
         />
       ))}
+      <SendSection conn={conn} delivery={delivery} onDelivery={setDelivery} />
     </main>
   );
 }

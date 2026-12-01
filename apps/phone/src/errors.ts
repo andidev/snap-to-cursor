@@ -22,6 +22,53 @@ export function describeFailure(f: Failure): string {
   }
 }
 
+export const OLD_PAIRING_MESSAGE =
+  "This link is from an old pairing. Scan the new QR code in SnapToCursor's Settings.";
+
+export type DeliveryMode = "paste" | "downloads" | "folder";
+
+/** What the Mac reports about where it put a capture. */
+export interface DeliveryResult {
+  mode: DeliveryMode;
+  result: "pasted" | "copied" | "saved" | "failed";
+  app?: string | null;
+  folder?: string | null;
+  message?: string | null;
+  reason?: "not_trusted" | "no_target" | null;
+}
+
+/** The "Goes to" setting, as the Mac sends and accepts it. */
+export interface DeliverySettings {
+  mode: DeliveryMode;
+  folder_name: string | null;
+}
+
+/** Failure messages that are about configuration, not an OS error: the captures-folder note doesn't apply. */
+const CONFIG_MESSAGES = [
+  "No custom folder set. Choose one in SnapToCursor's Settings.",
+  "No Downloads folder found.",
+];
+
+/** On-screen wording for what happened to a capture on the Mac. */
+export function describeDelivery(r: DeliveryResult): string {
+  switch (r.result) {
+    case "pasted":
+      return `Pasted into ${r.app ?? "the front app"}`;
+    case "copied":
+      return r.reason === "not_trusted"
+        ? "Copied on your Mac. Press ⌘V to paste. To paste automatically, allow Accessibility in SnapToCursor's Settings."
+        : "Copied on your Mac. Press ⌘V to paste.";
+    case "saved":
+      return `Saved to ${r.folder ?? "your folder"}`;
+    case "failed": {
+      const message = r.message ?? "Delivery failed.";
+      return CONFIG_MESSAGES.includes(message)
+        ? message
+        : `${message} It's also in SnapToCursor's captures folder.`;
+    }
+  }
+}
+
 /** A failed call to the Mac; `message` is ready to show on screen. */
 export class ApiError extends Error {
   constructor(public failure: Failure) {

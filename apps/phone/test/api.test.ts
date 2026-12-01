@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { authHeader, getToken, NOT_PAIRED_MESSAGE } from "../src/api";
+import { authHeader, getToken, NOT_PAIRED_MESSAGE, tokenWasPresented } from "../src/api";
 
 describe("getToken", () => {
   beforeEach(() => {
@@ -18,6 +18,16 @@ describe("getToken", () => {
     expect(getToken()).toBe("abc123");
   });
 
+  it("tokenWasPresented is true for a URL or stored token, false for none", () => {
+    expect(tokenWasPresented()).toBe(false);
+    window.history.replaceState(null, "", "/?t=abc");
+    expect(tokenWasPresented()).toBe(true);
+    window.history.replaceState(null, "", "/");
+    expect(tokenWasPresented()).toBe(true);
+    localStorage.clear();
+    expect(tokenWasPresented()).toBe(false);
+  });
+
   it("returns null when there is no token anywhere", () => {
     expect(getToken()).toBeNull();
     expect(authHeader()).toBeNull();
@@ -31,7 +41,7 @@ describe("getToken", () => {
 });
 
 import { afterEach, vi } from "vitest";
-import { connectEvents, decline, uploadCapture } from "../src/api";
+import { connectEvents, decline, getDelivery, putDelivery, uploadCapture, uploadFreeCapture } from "../src/api";
 
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
@@ -73,6 +83,28 @@ describe("connectEvents", () => {
     es.listeners.pending({ data: '[{"id":"a"}]' });
     expect(onState).toHaveBeenLastCalledWith("connected");
     expect(onPending).toHaveBeenCalledWith([{ id: "a" }]);
+  });
+
+  it("delivers delivery events", () => {
+    const onDelivery = vi.fn();
+    connectEvents(vi.fn(), vi.fn(), onDelivery);
+    const es = FakeEventSource.instances[0];
+    es.listeners.delivery({ data: '{"mode":"folder","folder_name":"Shots"}' });
+    es.listeners.delivery({ data: "not json" });
+    expect(onDelivery).toHaveBeenCalledTimes(1);
+    expect(onDelivery).toHaveBeenCalledWith({ mode: "folder", folder_name: "Shots" });
+  });
+
+  it("a delivery event resets the stale watchdog", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("offline")));
+    const onState = vi.fn();
+    connectEvents(vi.fn(), onState, vi.fn());
+    const es = FakeEventSource.instances[0];
+    es.onopen?.();
+    await vi.advanceTimersByTimeAsync(11_000);
+    es.listeners.delivery({ data: '{"mode":"paste","folder_name":null}' });
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(onState.mock.calls.map((c) => c[0])).toEqual(["connected"]);
   });
 
   it("reconnects after error and reports reconnecting then connected", async () => {
@@ -298,5 +330,61 @@ describe("uploadCapture", () => {
     controller.abort();
     expect(FakeXhr.last.aborted).toBe(true);
     await expect(p).rejects.toMatchObject({ name: "AbortError" });
+  });
+});
+
+describe("uploadFreeCapture", () => {
+  beforeEach(() => {
+    vi.stubGlobal("XMLHttpRequest", FakeXhr);
+    window.history.replaceState(null, "", "/?t=tok");
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("posts to /api/captures and resolves with the parsed delivery", async () => {
+    const p = uploadFreeCapture(new File(["x"], "a.jpg"), vi.fn());
+    const x = FakeXhr.last;
+    expect(x.method).toBe("POST");
+    expect(x.url).toBe("/api/captures");
+    expect(x.headers.Authorization).toBe("Bearer tok");
+    x.status = 200;
+    (x as unknown as { responseText: string }).responseText =
+      '{"id":"c1","kind":"photo","delivery":{"mode":"paste","result":"pasted","app":"Cursor"}}';
+    x.onload?.();
+    await expect(p).resolves.toMatchObject({ id: "c1", delivery: { result: "pasted", app: "Cursor" } });
+  });
+
+  it("rejects with the status copy", async () => {
+    const p = uploadFreeCapture(new File(["x"], "a.jpg"), vi.fn());
+    FakeXhr.last.status = 415;
+    FakeXhr.last.onload?.();
+    await expect(p).rejects.toThrow("wrong kind of file");
+  });
+});
+
+describe("delivery settings calls", () => {
+  beforeEach(() => window.history.replaceState(null, "", "/?t=tok"));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("getDelivery reads the settings", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ mode: "folder", folder_name: "Shots" }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(getDelivery()).resolves.toEqual({ mode: "folder", folder_name: "Shots" });
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/delivery");
+    expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe("Bearer tok");
+  });
+
+  it("putDelivery sends the mode", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ mode: "downloads", folder_name: null }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(putDelivery("downloads")).resolves.toEqual({ mode: "downloads", folder_name: null });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/delivery");
+    expect(init.method).toBe("PUT");
+    expect(JSON.parse(init.body)).toEqual({ mode: "downloads" });
+  });
+
+  it("putDelivery rejects with the status copy", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("x", { status: 500 })));
+    await expect(putDelivery("paste")).rejects.toThrow("error 500");
   });
 });

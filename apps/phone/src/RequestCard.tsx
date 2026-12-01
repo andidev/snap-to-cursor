@@ -1,15 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { decline, uploadCapture, type PendingRequest } from "./api";
 import { ApiError, describeFailure } from "./errors";
-
-const MAX_UPLOAD_BYTES = 1_073_741_824;
-
-type Phase =
-  | { kind: "idle" }
-  | { kind: "uploading"; file: File; url: string; percent: number }
-  | { kind: "failed"; file: File; url: string }
-  | { kind: "sent" }
-  | { kind: "declined" };
+import { useCaptureUpload } from "./useCaptureUpload";
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -30,80 +22,27 @@ export function RequestCard({
   onFinished?: () => void;
   onDismiss?: () => void;
 }) {
-  const [phase, setPhase] = useState<Phase>({ kind: "idle" });
-  const [error, setError] = useState<string | null>(null);
+  const [declined, setDeclined] = useState(false);
   const [reason, setReason] = useState("");
   const isVideo = request.kind === "video";
-  /** The upload in flight; anything an older (cancelled) upload reports is ignored. */
-  const inFlight = useRef<AbortController | null>(null);
-
-  const previewUrl = phase.kind === "uploading" || phase.kind === "failed" ? phase.url : null;
-  useEffect(() => {
-    return () => {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-    };
-  }, [previewUrl]);
-  useEffect(() => () => inFlight.current?.abort(), []);
-
-  const send = (file: File, url: string) => {
-    const controller = new AbortController();
-    inFlight.current = controller;
-    const current = () => inFlight.current === controller;
-    setError(null);
-    setPhase({ kind: "uploading", file, url, percent: 0 });
-    uploadCapture(
-      request.id,
-      file,
-      (percent) => {
-        if (current()) setPhase({ kind: "uploading", file, url, percent });
-      },
-      controller.signal,
-    )
-      .then(() => {
-        if (!current()) return;
-        inFlight.current = null;
-        setPhase({ kind: "sent" });
-        onFinished?.();
-      })
-      .catch((err: unknown) => {
-        if (!current()) return;
-        inFlight.current = null;
-        setError(messageOf(err));
-        setPhase({ kind: "failed", file, url });
-      });
-  };
-
-  // The camera's own Use Photo / Use Video is the one tap: sending starts as soon as it returns.
-  const onPick = (file: File) => {
-    if (file.size > MAX_UPLOAD_BYTES) {
-      setError(describeFailure({ status: 413 }));
-      return;
-    }
-    onTouched?.();
-    send(file, URL.createObjectURL(file));
-  };
-
-  // Aborting the XHR cuts the stream; the Mac discards the partial file, the request stays pending.
-  const cancel = () => {
-    inFlight.current?.abort();
-    inFlight.current = null;
-    setError(null);
-    setPhase({ kind: "idle" });
-  };
+  const { phase, error, setError, previewUrl, pick, retry, cancel } = useCaptureUpload(
+    (file, onProgress, signal) => uploadCapture(request.id, file, onProgress, signal),
+    { onTouched, onSent: () => onFinished?.() },
+  );
 
   const doDecline = () => {
     setError(null);
     onTouched?.();
     decline(request.id, reason.trim() || undefined)
       .then(() => {
-        setPhase({ kind: "declined" });
+        setDeclined(true);
         onFinished?.();
       })
       .catch((err: unknown) => setError(err instanceof ApiError ? err.message : messageOf(err)));
   };
 
   const busy = phase.kind === "uploading";
-  const showGone = gone && phase.kind !== "sent" && phase.kind !== "declined" && !busy;
+  const showGone = gone && phase.kind !== "sent" && !declined && !busy;
   if (showGone) {
     return (
       <section className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm">
@@ -131,7 +70,7 @@ export function RequestCard({
       </p>
 
       {phase.kind === "sent" && <p className="mt-4 text-lg font-semibold text-green-700">Sent to the agent</p>}
-      {phase.kind === "declined" && <p className="mt-4 text-lg font-semibold text-gray-700">Declined</p>}
+      {declined && <p className="mt-4 text-lg font-semibold text-gray-700">Declined</p>}
 
       {previewUrl && (
         <div className="mt-4">
@@ -143,7 +82,7 @@ export function RequestCard({
         </div>
       )}
 
-      {phase.kind === "idle" && (
+      {phase.kind === "idle" && !declined && (
         <label className="mt-4 block w-full cursor-pointer rounded-2xl bg-blue-600 px-6 py-5 text-center text-xl font-semibold text-white active:bg-blue-700">
           {isVideo ? "Record video" : "Take photo"}
           <input
@@ -154,7 +93,7 @@ export function RequestCard({
             onChange={(e) => {
               const file = e.target.files?.[0];
               e.target.value = "";
-              if (file) onPick(file);
+              if (file) pick(file);
             }}
           />
         </label>
@@ -177,7 +116,7 @@ export function RequestCard({
         <div className="mt-4 flex gap-3">
           <button
             type="button"
-            onClick={() => send(phase.file, phase.url)}
+            onClick={retry}
             className="flex-1 rounded-2xl bg-blue-600 px-4 py-4 text-lg font-semibold text-white"
           >
             Try again
@@ -198,7 +137,7 @@ export function RequestCard({
         </p>
       )}
 
-      {phase.kind !== "sent" && phase.kind !== "declined" && (
+      {phase.kind !== "sent" && !declined && (
         <div className="mt-4 flex items-end gap-2 border-t border-gray-100 pt-4">
           <label className="flex-1 text-sm text-gray-600">
             Reason (optional)

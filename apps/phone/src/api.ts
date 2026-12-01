@@ -1,4 +1,4 @@
-import { ApiError, describeFailure } from "./errors";
+import { ApiError, describeFailure, type DeliveryMode, type DeliveryResult, type DeliverySettings } from "./errors";
 
 const STORAGE_KEY = "stc.token";
 
@@ -38,6 +38,17 @@ export function getToken(): string | null {
   }
 }
 
+/** True when this phone has a token at all (URL or saved), so a 401 means it was revoked. */
+export function tokenWasPresented(): boolean {
+  return getToken() !== null;
+}
+
+export interface FreeCaptureResponse {
+  id: string;
+  kind: "photo" | "video";
+  delivery: DeliveryResult;
+}
+
 export function authHeader(): string | null {
   const token = getToken();
   return token ? `Bearer ${token}` : null;
@@ -51,6 +62,7 @@ export function authHeader(): string | null {
 export function connectEvents(
   onPending: (p: PendingRequest[]) => void,
   onState: (s: ConnectionState) => void,
+  onDelivery?: (d: DeliverySettings) => void,
 ): () => void {
   let stopped = false;
   let es: EventSource | null = null;
@@ -127,6 +139,14 @@ export function connectEvents(
         // A malformed event is ignored; the next one carries the full list again.
       }
     });
+    source.addEventListener("delivery", (e) => {
+      heardFromMac();
+      try {
+        onDelivery?.(JSON.parse((e as MessageEvent).data) as DeliverySettings);
+      } catch {
+        // Ignored; the next change (or reconnect) sends the settings again.
+      }
+    });
     source.onerror = () => void onError();
   };
 
@@ -161,15 +181,16 @@ export async function decline(id: string, reason?: string): Promise<void> {
 }
 
 /**
- * Uploads a capture with progress. Aborting `signal` aborts the XHR and rejects with an
- * `AbortError` (the Mac discards the partial file).
+ * POSTs `file` as multipart field `file` with progress. Aborting `signal` aborts the XHR and rejects
+ * with an `AbortError` (the Mac discards the partial file).
  */
-export function uploadCapture(
-  id: string,
+function upload<T>(
+  path: string,
   file: File,
   onProgress: (pct: number) => void,
-  signal?: AbortSignal,
-): Promise<void> {
+  signal: AbortSignal | undefined,
+  parse: (xhr: XMLHttpRequest) => T,
+): Promise<T> {
   return new Promise((resolve, reject) => {
     const auth = authHeader();
     if (!auth) {
@@ -182,14 +203,21 @@ export function uploadCapture(
       return;
     }
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", `/api/requests/${encodeURIComponent(id)}/capture`);
+    xhr.open("POST", path);
     xhr.setRequestHeader("Authorization", auth);
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
     };
     xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) resolve();
-      else reject(new ApiError({ status: xhr.status }));
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(new ApiError({ status: xhr.status }));
+        return;
+      }
+      try {
+        resolve(parse(xhr));
+      } catch {
+        reject(new ApiError({ status: xhr.status }));
+      }
     };
     const network = () => reject(signal?.aborted ? cancelled() : new ApiError({ network: true }));
     xhr.onerror = network;
@@ -199,5 +227,51 @@ export function uploadCapture(
     const body = new FormData();
     body.append("file", file, file.name);
     xhr.send(body);
+  });
+}
+
+/** Uploads the answer to a pending request. */
+export function uploadCapture(
+  id: string,
+  file: File,
+  onProgress: (pct: number) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  return upload(`/api/requests/${encodeURIComponent(id)}/capture`, file, onProgress, signal, () => undefined);
+}
+
+/** Uploads a capture the owner started; resolves with where the Mac delivered it. */
+export function uploadFreeCapture(
+  file: File,
+  onProgress: (pct: number) => void,
+  signal?: AbortSignal,
+): Promise<FreeCaptureResponse> {
+  return upload("/api/captures", file, onProgress, signal, (xhr) => JSON.parse(xhr.responseText) as FreeCaptureResponse);
+}
+
+async function deliveryCall(init: RequestInit): Promise<DeliverySettings> {
+  const auth = requireAuth();
+  let res: Response;
+  try {
+    res = await fetch("/api/delivery", {
+      ...init,
+      headers: { Authorization: auth, ...(init.headers ?? {}) },
+    });
+  } catch {
+    throw new ApiError({ network: true });
+  }
+  if (!res.ok) throw new ApiError({ status: res.status });
+  return (await res.json()) as DeliverySettings;
+}
+
+export function getDelivery(): Promise<DeliverySettings> {
+  return deliveryCall({});
+}
+
+export function putDelivery(mode: DeliveryMode): Promise<DeliverySettings> {
+  return deliveryCall({
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode }),
   });
 }

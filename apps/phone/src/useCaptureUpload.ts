@@ -1,0 +1,93 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { describeFailure } from "./errors";
+
+export const MAX_UPLOAD_BYTES = 1_073_741_824;
+
+export type UploadPhase<T> =
+  | { kind: "idle" }
+  | { kind: "uploading"; file: File; url: string; percent: number }
+  | { kind: "failed"; file: File; url: string }
+  | { kind: "sent"; result: T };
+
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * The pick → upload → cancel / try again / retake flow, for one capture at a time.
+ * Each hook instance has its own state, so several can be in flight together.
+ */
+export function useCaptureUpload<T>(
+  upload: (file: File, onProgress: (pct: number) => void, signal: AbortSignal) => Promise<T>,
+  opts: { onTouched?: () => void; onSent?: (result: T) => void } = {},
+) {
+  const [phase, setPhase] = useState<UploadPhase<T>>({ kind: "idle" });
+  const [error, setError] = useState<string | null>(null);
+  /** The upload in flight; anything an older (cancelled) upload reports is ignored. */
+  const inFlight = useRef<AbortController | null>(null);
+
+  const previewUrl = phase.kind === "uploading" || phase.kind === "failed" ? phase.url : null;
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
+  useEffect(() => () => inFlight.current?.abort(), []);
+
+  const send = (file: File, url: string) => {
+    const controller = new AbortController();
+    inFlight.current = controller;
+    const current = () => inFlight.current === controller;
+    setError(null);
+    setPhase({ kind: "uploading", file, url, percent: 0 });
+    upload(
+      file,
+      (percent) => {
+        if (current()) setPhase({ kind: "uploading", file, url, percent });
+      },
+      controller.signal,
+    )
+      .then((result) => {
+        if (!current()) return;
+        inFlight.current = null;
+        setPhase({ kind: "sent", result });
+        opts.onSent?.(result);
+      })
+      .catch((err: unknown) => {
+        if (!current()) return;
+        inFlight.current = null;
+        setError(messageOf(err));
+        setPhase({ kind: "failed", file, url });
+      });
+  };
+
+  // The camera's own Use Photo / Use Video is the one tap: sending starts as soon as it returns.
+  const pick = (file: File) => {
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setError(describeFailure({ status: 413 }));
+      return;
+    }
+    opts.onTouched?.();
+    send(file, URL.createObjectURL(file));
+  };
+
+  const retry = () => {
+    if (phase.kind === "failed") send(phase.file, phase.url);
+  };
+
+  // Aborting the XHR cuts the stream; the Mac discards the partial file.
+  const cancel = () => {
+    inFlight.current?.abort();
+    inFlight.current = null;
+    setError(null);
+    setPhase({ kind: "idle" });
+  };
+
+  const reset = useCallback(() => {
+    inFlight.current = null;
+    setError(null);
+    setPhase({ kind: "idle" });
+  }, []);
+
+  return { phase, error, setError, previewUrl, pick, retry, cancel, reset };
+}

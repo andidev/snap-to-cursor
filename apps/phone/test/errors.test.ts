@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeFailure } from "../src/errors";
+import { describeDelivery, describeFailure, OLD_PAIRING_MESSAGE } from "../src/errors";
 
 describe("describeFailure", () => {
   it.each([
@@ -12,5 +12,27 @@ describe("describeFailure", () => {
     [{ status: 500 }, "Upload failed (error 500). Try again."],
   ])("%j", (f, copy) => {
     expect(describeFailure(f)).toBe(copy);
+  });
+});
+
+describe("describeDelivery", () => {
+  it("covers no-suffix configuration messages", () => {
+    const failed = (message: string) =>
+      describeDelivery({ mode: "downloads", result: "failed", message });
+    expect(failed("No Downloads folder found.")).toBe("No Downloads folder found.");
+    expect(failed("No custom folder set. Choose one in SnapToCursor's Settings.")).toBe(
+      "No custom folder set. Choose one in SnapToCursor's Settings.",
+    );
+    expect(failed("Disk full.")).toBe("Disk full. It's also in SnapToCursor's captures folder.");
+  });
+
+  it("copied without a reason uses the no-target copy", () => {
+    expect(describeDelivery({ mode: "paste", result: "copied" })).toBe("Copied on your Mac. Press ⌘V to paste.");
+  });
+
+  it("has the old-pairing copy", () => {
+    expect(OLD_PAIRING_MESSAGE).toBe(
+      "This link is from an old pairing. Scan the new QR code in SnapToCursor's Settings.",
+    );
   });
 });
