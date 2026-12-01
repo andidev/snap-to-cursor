@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context};
 use block2::RcBlock;
+use objc2::rc::autoreleasepool;
 use objc2_app_kit::{
     NSBitmapImageRep, NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypeString,
     NSPasteboardTypeTIFF, NSWorkspace,
@@ -28,10 +29,8 @@ use super::{
     CopyReason, Delivery, DeliveryMode, DeliveryOutcome, DeliveryResult, NotificationStatus,
     PasteInput, PermissionPane, Permissions,
 };
+use crate::config::BUNDLE_ID;
 use crate::store::CaptureKind;
-
-/// SnapToCursor's own bundle id: never paste into ourselves.
-pub const OWN_BUNDLE_ID: &str = "dev.andidev.snaptocursor";
 
 /// `kVK_ANSI_V`.
 const KEY_V: u16 = 9;
@@ -43,8 +42,9 @@ const NOTIFICATIONS_URL: &str =
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
-    fn AXIsProcessTrusted() -> bool;
-    fn AXIsProcessTrustedWithOptions(options: *const NSDictionary<NSString, NSNumber>) -> bool;
+    // `Boolean` (an unsigned char), not Rust `bool`: any non-zero value is true.
+    fn AXIsProcessTrusted() -> u8;
+    fn AXIsProcessTrustedWithOptions(options: *const NSDictionary<NSString, NSNumber>) -> u8;
     static kAXTrustedCheckOptionPrompt: &'static NSString;
 }
 
@@ -87,7 +87,7 @@ impl Delivery for MacDelivery {
         if let Err(e) = write_clipboard(cap) {
             return DeliveryResult::failed(DeliveryMode::Paste, format!("{e:#}"));
         }
-        let target = decide_target(frontmost_app(), OWN_BUNDLE_ID);
+        let target = decide_target(frontmost_app(), BUNDLE_ID);
         let dry_run = self.dry_run.load(Ordering::SeqCst);
         let (bundle_id, name) = match decide_paste(target, dry_run, is_trusted) {
             PasteStep::Copy(reason) => return copied(reason),
@@ -154,13 +154,15 @@ pub fn decide_target(
 
 /// Bundle id and localized name of the frontmost app.
 pub fn frontmost_app() -> Option<(String, String)> {
-    let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-    let id = app.bundleIdentifier()?.to_string();
-    let name = app
-        .localizedName()
-        .map(|n| n.to_string())
-        .unwrap_or_else(|| id.clone());
-    Some((id, name))
+    autoreleasepool(|_| {
+        let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        let id = app.bundleIdentifier()?.to_string();
+        let name = app
+            .localizedName()
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| id.clone());
+        Some((id, name))
+    })
 }
 
 fn absolute(p: &Path) -> PathBuf {
@@ -176,43 +178,45 @@ fn file_url_string(p: &Path) -> anyhow::Result<objc2::rc::Retained<NSString>> {
 /// Photo: `public.jpeg` + `public.tiff` from `agent_jpeg`, plus its file URL.
 /// Video: the file URL of `original`, plus its absolute path as plain text.
 pub fn write_clipboard(input: &PasteInput) -> anyhow::Result<()> {
-    let pb = NSPasteboard::generalPasteboard();
-    match input.kind {
-        CaptureKind::Photo => {
-            let jpg = absolute(
-                input
-                    .agent_jpeg
-                    .as_deref()
-                    .ok_or_else(|| anyhow!("photo has no JPEG to copy"))?,
-            );
-            let bytes =
-                std::fs::read(&jpg).with_context(|| format!("reading {}", jpg.display()))?;
-            let jpeg = NSData::with_bytes(&bytes);
-            let tiff = NSBitmapImageRep::imageRepWithData(&jpeg)
-                .and_then(|rep| rep.TIFFRepresentation())
-                .ok_or_else(|| anyhow!("could not convert the photo for the clipboard"))?;
-            let url = file_url_string(&jpg)?;
-            pb.clearContents();
-            let ok = pb.setData_forType(Some(&jpeg), &NSString::from_str("public.jpeg"))
-                && pb.setData_forType(Some(&tiff), unsafe { NSPasteboardTypeTIFF })
-                && pb.setString_forType(&url, unsafe { NSPasteboardTypeFileURL });
-            anyhow::ensure!(ok, "could not write the photo to the clipboard");
+    autoreleasepool(|_| {
+        let pb = NSPasteboard::generalPasteboard();
+        match input.kind {
+            CaptureKind::Photo => {
+                let jpg = absolute(
+                    input
+                        .agent_jpeg
+                        .as_deref()
+                        .ok_or_else(|| anyhow!("photo has no JPEG to copy"))?,
+                );
+                let bytes =
+                    std::fs::read(&jpg).with_context(|| format!("reading {}", jpg.display()))?;
+                let jpeg = NSData::with_bytes(&bytes);
+                let tiff = NSBitmapImageRep::imageRepWithData(&jpeg)
+                    .and_then(|rep| rep.TIFFRepresentation())
+                    .ok_or_else(|| anyhow!("could not convert the photo for the clipboard"))?;
+                let url = file_url_string(&jpg)?;
+                pb.clearContents();
+                let ok = pb.setData_forType(Some(&jpeg), &NSString::from_str("public.jpeg"))
+                    && pb.setData_forType(Some(&tiff), unsafe { NSPasteboardTypeTIFF })
+                    && pb.setString_forType(&url, unsafe { NSPasteboardTypeFileURL });
+                anyhow::ensure!(ok, "could not write the photo to the clipboard");
+            }
+            CaptureKind::Video => {
+                let path = absolute(&input.original);
+                let url = file_url_string(&path)?;
+                let text = NSString::from_str(&path.to_string_lossy());
+                pb.clearContents();
+                let ok = pb.setString_forType(&url, unsafe { NSPasteboardTypeFileURL })
+                    && pb.setString_forType(&text, unsafe { NSPasteboardTypeString });
+                anyhow::ensure!(ok, "could not write the video to the clipboard");
+            }
         }
-        CaptureKind::Video => {
-            let path = absolute(&input.original);
-            let url = file_url_string(&path)?;
-            let text = NSString::from_str(&path.to_string_lossy());
-            pb.clearContents();
-            let ok = pb.setString_forType(&url, unsafe { NSPasteboardTypeFileURL })
-                && pb.setString_forType(&text, unsafe { NSPasteboardTypeString });
-            anyhow::ensure!(ok, "could not write the video to the clipboard");
-        }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn is_trusted() -> bool {
-    unsafe { AXIsProcessTrusted() }
+    unsafe { AXIsProcessTrusted() != 0 }
 }
 
 /// Key-down and key-up for V with the paste modifier, to the HID event tap.
@@ -261,23 +265,25 @@ impl Permissions for MacPermissions {
 }
 
 fn notification_status() -> NotificationStatus {
-    // UNUserNotificationCenter aborts in a binary without a bundle (cargo
-    // test, an unbundled dev run): report NotDetermined there.
-    if NSBundle::mainBundle().bundleIdentifier().is_none() {
-        return NotificationStatus::NotDetermined;
-    }
-    let (tx, rx) = mpsc::channel();
-    let block = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
-        let status = unsafe { settings.as_ref() }.authorizationStatus();
-        let _ = tx.send(status);
-    });
-    UNUserNotificationCenter::currentNotificationCenter()
-        .getNotificationSettingsWithCompletionHandler(&block);
-    match rx.recv_timeout(Duration::from_secs(2)) {
-        Ok(UNAuthorizationStatus::Denied) => NotificationStatus::Denied,
-        Ok(UNAuthorizationStatus::NotDetermined) | Err(_) => NotificationStatus::NotDetermined,
-        Ok(_) => NotificationStatus::Granted,
-    }
+    autoreleasepool(|_| {
+        // UNUserNotificationCenter aborts in a binary without a bundle (cargo
+        // test, an unbundled dev run): report NotDetermined there.
+        if NSBundle::mainBundle().bundleIdentifier().is_none() {
+            return NotificationStatus::NotDetermined;
+        }
+        let (tx, rx) = mpsc::channel();
+        let block = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+            let status = unsafe { settings.as_ref() }.authorizationStatus();
+            let _ = tx.send(status);
+        });
+        UNUserNotificationCenter::currentNotificationCenter()
+            .getNotificationSettingsWithCompletionHandler(&block);
+        match rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(UNAuthorizationStatus::Denied) => NotificationStatus::Denied,
+            Ok(UNAuthorizationStatus::NotDetermined) | Err(_) => NotificationStatus::NotDetermined,
+            Ok(_) => NotificationStatus::Granted,
+        }
+    })
 }
 
 #[cfg(test)]
@@ -299,23 +305,20 @@ mod tests {
     #[test]
     fn paste_skips_self() {
         assert_eq!(
-            decide_target(
-                pair("dev.andidev.snaptocursor", "SnapToCursor"),
-                OWN_BUNDLE_ID
-            ),
+            decide_target(pair("dev.andidev.snaptocursor", "SnapToCursor"), BUNDLE_ID),
             None
         );
     }
 
     #[test]
     fn paste_none_front() {
-        assert_eq!(decide_target(None, OWN_BUNDLE_ID), None);
+        assert_eq!(decide_target(None, BUNDLE_ID), None);
     }
 
     #[test]
     fn paste_other_app_target() {
         assert_eq!(
-            decide_target(pair("com.apple.Terminal", "Terminal"), OWN_BUNDLE_ID),
+            decide_target(pair("com.apple.Terminal", "Terminal"), BUNDLE_ID),
             pair("com.apple.Terminal", "Terminal")
         );
     }
