@@ -1,7 +1,9 @@
 pub mod app;
 pub mod config;
 pub mod hostname;
+pub mod mcp_server;
 pub mod media;
+pub mod notify;
 pub mod pairing;
 pub mod phone_server;
 pub mod queue;

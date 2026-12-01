@@ -1,0 +1,329 @@
+//! MCP server (Streamable HTTP on loopback) with the tools agents use to ask
+//! the person at the computer for a photo or video from their phone.
+//!
+//! Every call ends: with the capture, a decline, or, when the wait runs out,
+//! the `request_id` to keep waiting with `wait_for_capture`.
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::Request;
+use axum::http::{header, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::IntoResponse;
+use axum::Router;
+use base64::Engine;
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{
+    CallToolResult, ContentBlock, Implementation, ProgressNotificationParam, RequestMetaObject, ServerCapabilities,
+    ServerConfig,
+};
+use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
+use rmcp::{schemars, tool, tool_handler, tool_router, ErrorData, Peer, RoleServer, ServerHandler};
+use serde::Deserialize;
+use tokio::time::Instant;
+
+use crate::config::{DEFAULT_FRAMES, DEFAULT_TIMEOUT_SECS, MCP_SERVER_NAME, PROGRESS_EVERY_SECS};
+use crate::media::{to_agent_jpeg, MediaBackend};
+use crate::notify::Notifier;
+use crate::phone_server::Presence;
+use crate::queue::{Outcome, Queue, QueueError, WaitResult};
+use crate::store::{CaptureKind, CaptureRecord};
+
+const MAX_PROMPT_CHARS: usize = 500;
+const MAX_FRAMES: i64 = 12;
+const MIN_TIMEOUT_SECS: i64 = 10;
+const MAX_TIMEOUT_SECS: i64 = 3600;
+const MAX_HINT_SECS: i64 = 3600;
+const WAITING_MESSAGE: &str = "Waiting for the person to capture…";
+
+const PHOTO_DESCRIPTION: &str = "Ask the person at the computer to take a photo with their phone, for when you need to see something in the physical world. Phrase `prompt` as an instruction to a person, e.g. \"Photo of the router's front panel with all LEDs visible\". Blocks until they send it, decline, or the wait ends.";
+const VIDEO_DESCRIPTION: &str = "Ask the person at the computer to record a short video with their phone, for when you need to see something in the physical world. Phrase `prompt` as an instruction to a person, e.g. \"Photo of the router's front panel with all LEDs visible\". You receive still frames spread across the video and the path to the video file.";
+const WAIT_DESCRIPTION: &str =
+    "Keep waiting for a photo or video you already requested, using the request_id from an earlier result.";
+
+#[derive(Clone)]
+pub struct McpDeps {
+    pub queue: Arc<Queue>,
+    pub media: Arc<dyn MediaBackend>,
+    pub presence: Arc<Presence>,
+    pub notifier: Arc<dyn Notifier>,
+    /// How often to send a progress notification while a call waits.
+    pub progress_every: Duration,
+}
+
+impl McpDeps {
+    pub fn new(
+        queue: Arc<Queue>,
+        media: Arc<dyn MediaBackend>,
+        presence: Arc<Presence>,
+        notifier: Arc<dyn Notifier>,
+    ) -> McpDeps {
+        McpDeps { queue, media, presence, notifier, progress_every: Duration::from_secs(PROGRESS_EVERY_SECS) }
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct PhotoArgs {
+    /// What to photograph, phrased as an instruction to a person.
+    pub prompt: String,
+    /// How long to wait for the photo, in seconds (10 to 3600, default 300).
+    pub timeout_seconds: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct VideoArgs {
+    /// What to record, phrased as an instruction to a person.
+    pub prompt: String,
+    /// Suggested video length in seconds, shown to the person.
+    pub max_seconds: Option<i64>,
+    /// How many still frames to return (1 to 12, default 6).
+    pub frames: Option<i64>,
+    /// How long to wait for the video, in seconds (10 to 3600, default 300).
+    pub timeout_seconds: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct WaitArgs {
+    /// The request_id from an earlier result.
+    pub request_id: String,
+    /// How long to wait, in seconds (10 to 3600, default 300).
+    pub timeout_seconds: Option<i64>,
+}
+
+fn clean_prompt(prompt: &str) -> Option<String> {
+    let p = prompt.trim();
+    (!p.is_empty()).then(|| p.chars().take(MAX_PROMPT_CHARS).collect())
+}
+
+fn timeout(secs: Option<i64>) -> Duration {
+    let secs = secs.unwrap_or(DEFAULT_TIMEOUT_SECS as i64).clamp(MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS);
+    Duration::from_secs(secs as u64)
+}
+
+fn error_text(text: impl Into<String>) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(text)])
+}
+
+fn base64_jpeg(jpeg: &[u8]) -> ContentBlock {
+    ContentBlock::image(base64::engine::general_purpose::STANDARD.encode(jpeg), "image/jpeg")
+}
+
+#[derive(Clone)]
+pub struct SnapServer {
+    deps: McpDeps,
+    tool_router: ToolRouter<SnapServer>,
+}
+
+#[tool_router]
+impl SnapServer {
+    pub fn new(deps: McpDeps) -> SnapServer {
+        SnapServer { deps, tool_router: Self::tool_router() }
+    }
+
+    #[tool(description = PHOTO_DESCRIPTION)]
+    async fn request_photo(
+        &self,
+        Parameters(args): Parameters<PhotoArgs>,
+        meta: RequestMetaObject,
+        peer: Peer<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self.ask(CaptureKind::Photo, &args.prompt, None, 1, args.timeout_seconds, meta, peer).await)
+    }
+
+    #[tool(description = VIDEO_DESCRIPTION)]
+    async fn request_video(
+        &self,
+        Parameters(args): Parameters<VideoArgs>,
+        meta: RequestMetaObject,
+        peer: Peer<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let frames = args.frames.unwrap_or(DEFAULT_FRAMES as i64).clamp(1, MAX_FRAMES) as u32;
+        let hint = args.max_seconds.filter(|s| *s > 0).map(|s| s.min(MAX_HINT_SECS) as u32);
+        Ok(self.ask(CaptureKind::Video, &args.prompt, hint, frames, args.timeout_seconds, meta, peer).await)
+    }
+
+    #[tool(description = WAIT_DESCRIPTION)]
+    async fn wait_for_capture(
+        &self,
+        Parameters(args): Parameters<WaitArgs>,
+        meta: RequestMetaObject,
+        peer: Peer<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let id = args.request_id;
+        let Some(request) = self.deps.queue.request(&id) else {
+            return Ok(unknown(&id));
+        };
+        Ok(self.wait_and_render(&id, request.frames, timeout(args.timeout_seconds), meta, peer).await)
+    }
+}
+
+fn unknown(id: &str) -> CallToolResult {
+    error_text(format!("Unknown or expired request_id \"{id}\"."))
+}
+
+impl SnapServer {
+    #[allow(clippy::too_many_arguments)]
+    async fn ask(
+        &self,
+        kind: CaptureKind,
+        prompt: &str,
+        max_seconds: Option<u32>,
+        frames: u32,
+        timeout_seconds: Option<i64>,
+        meta: RequestMetaObject,
+        peer: Peer<RoleServer>,
+    ) -> CallToolResult {
+        let Some(prompt) = clean_prompt(prompt) else {
+            return error_text("prompt must describe what to capture.");
+        };
+        let request = self.deps.queue.create(kind, prompt.clone(), max_seconds, frames);
+        if !self.deps.presence.connected() {
+            let title = match kind {
+                CaptureKind::Photo => "An agent is asking for a photo",
+                CaptureKind::Video => "An agent is asking for a video",
+            };
+            self.deps.notifier.notify(title, &prompt);
+        }
+        self.wait_and_render(&request.id, frames, timeout(timeout_seconds), meta, peer).await
+    }
+
+    async fn wait_and_render(
+        &self,
+        id: &str,
+        frames: u32,
+        timeout: Duration,
+        meta: RequestMetaObject,
+        peer: Peer<RoleServer>,
+    ) -> CallToolResult {
+        match self.wait_with_progress(id, timeout, meta, peer).await {
+            Ok(WaitResult::Resolved(Outcome::Captured(rec))) => self.render_capture(rec, frames).await,
+            Ok(WaitResult::Resolved(Outcome::Declined { reason })) => {
+                let text = match reason.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                    Some(r) => format!("The person declined: {r}"),
+                    None => "The person declined without giving a reason.".to_string(),
+                };
+                CallToolResult::success(vec![ContentBlock::text(text)])
+            }
+            Ok(WaitResult::StillPending) => CallToolResult::success(vec![ContentBlock::text(format!(
+                "No capture yet; the request is still open on the phone. To keep waiting, call wait_for_capture with request_id \"{id}\"."
+            ))]),
+            Err(QueueError::Unknown | QueueError::AlreadyResolved) => unknown(id),
+        }
+    }
+
+    /// Waits on the queue, sending a progress notification every `progress_every`
+    /// if the caller asked for progress.
+    async fn wait_with_progress(
+        &self,
+        id: &str,
+        timeout: Duration,
+        meta: RequestMetaObject,
+        peer: Peer<RoleServer>,
+    ) -> Result<WaitResult, QueueError> {
+        let wait = self.deps.queue.wait(id, timeout);
+        tokio::pin!(wait);
+        let Some(token) = meta.get_progress_token() else {
+            return wait.await;
+        };
+        let every = self.deps.progress_every;
+        let start = Instant::now();
+        let mut ticks = tokio::time::interval_at(start + every, every);
+        loop {
+            tokio::select! {
+                result = &mut wait => return result,
+                _ = ticks.tick() => {
+                    let param = ProgressNotificationParam::new(token.clone(), start.elapsed().as_secs_f64())
+                        .with_total(timeout.as_secs_f64())
+                        .with_message(WAITING_MESSAGE);
+                    let _ = peer.notify_progress(param).await;
+                }
+            }
+        }
+    }
+
+    /// Turns a capture into image blocks plus its path. Media calls block, so
+    /// they run on the blocking pool.
+    async fn render_capture(&self, rec: CaptureRecord, frames: u32) -> CallToolResult {
+        let media = self.deps.media.clone();
+        let path = rec.path.clone();
+        let kind = rec.kind;
+        let work = tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<Vec<u8>>, Option<f64>)> {
+            match kind {
+                CaptureKind::Photo => Ok((vec![to_agent_jpeg(&media.decode(&path)?)], None)),
+                CaptureKind::Video => {
+                    let stills = media.video_frames(&path, frames)?;
+                    let duration = media.video_duration_secs(&path)?;
+                    Ok((stills.iter().map(to_agent_jpeg).collect(), Some(duration)))
+                }
+            }
+        });
+        let shown = rec.path.display();
+        let (jpegs, duration) = match work.await.map_err(anyhow::Error::from).and_then(|r| r) {
+            Ok(v) => v,
+            Err(e) => return error_text(format!("The capture was saved at {shown}, but it could not be read: {e}")),
+        };
+        let text = match duration {
+            None => format!("Photo saved at {shown}"),
+            Some(d) => format!(
+                "Video saved at {shown} ({d:.1} s). The images are {} frames spread evenly across it.",
+                jpegs.len()
+            ),
+        };
+        let mut content: Vec<ContentBlock> = jpegs.iter().map(|j| base64_jpeg(j)).collect();
+        content.push(ContentBlock::text(text));
+        CallToolResult::success(content)
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for SnapServer {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new(MCP_SERVER_NAME, env!("CARGO_PKG_VERSION")))
+    }
+}
+
+/// Where the MCP server listens in production: loopback only.
+pub fn local_addr(port: u16) -> SocketAddr {
+    SocketAddr::from((Ipv4Addr::LOCALHOST, port))
+}
+
+/// Allows a request with no `Origin`, or one from this server's own loopback origin.
+fn origin_allowed(origin: Option<&[u8]>, port: u16) -> bool {
+    match origin {
+        None => true,
+        Some(o) => o == format!("http://127.0.0.1:{port}").as_bytes() || o == format!("http://localhost:{port}").as_bytes(),
+    }
+}
+
+/// The `/mcp` endpoint with the Origin check, for a server listening on `port`.
+pub fn router(deps: McpDeps, port: u16) -> Router {
+    let service: StreamableHttpService<SnapServer, LocalSessionManager> = StreamableHttpService::new(
+        move || Ok(SnapServer::new(deps.clone())),
+        Default::default(),
+        StreamableHttpServerConfig::default(),
+    );
+    Router::new().nest_service("/mcp", service).layer(middleware::from_fn(move |req: Request, next: Next| async move {
+        if origin_allowed(req.headers().get(header::ORIGIN).map(|v| v.as_bytes()), port) {
+            next.run(req).await
+        } else {
+            (StatusCode::FORBIDDEN, "Origin not allowed").into_response()
+        }
+    }))
+}
+
+/// Serves on an already bound listener.
+pub async fn serve_on(listener: tokio::net::TcpListener, deps: McpDeps) -> anyhow::Result<()> {
+    let port = listener.local_addr()?.port();
+    axum::serve(listener, router(deps, port)).await?;
+    Ok(())
+}
+
+/// Binds `addr` (production: [`local_addr`]) and serves until the runtime stops.
+pub async fn serve(addr: SocketAddr, deps: McpDeps) -> anyhow::Result<()> {
+    serve_on(tokio::net::TcpListener::bind(addr).await?, deps).await
+}

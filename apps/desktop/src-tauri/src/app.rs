@@ -8,6 +8,9 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use std::sync::Arc;
 
 use crate::config::{Paths, Ports, APP_NAME};
+use crate::mcp_server::{self, McpDeps};
+use crate::media::macos::MacMedia;
+use crate::notify::TauriNotifier;
 use crate::pairing::Pairing;
 use crate::phone_server::{router, PhoneState, Presence};
 use crate::queue::Queue;
@@ -73,12 +76,30 @@ fn start_phone_server(
     Ok(())
 }
 
+/// Bind the MCP server on loopback only and serve it in the background.
+fn start_mcp_server(port: u16, deps: McpDeps) -> std::io::Result<()> {
+    let listener = std::net::TcpListener::bind(mcp_server::local_addr(port))?;
+    listener.set_nonblocking(true)?;
+    tauri::async_runtime::spawn(async move {
+        match tokio::net::TcpListener::from_std(listener) {
+            Ok(l) => {
+                if let Err(e) = mcp_server::serve_on(l, deps).await {
+                    eprintln!("MCP server stopped: {e}");
+                }
+            }
+            Err(e) => eprintln!("MCP server failed to start: {e}"),
+        }
+    });
+    Ok(())
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_settings(app);
         }))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             app.set_activation_policy(ActivationPolicy::Accessory);
             let paths = Paths::default_root().expect("HOME is not set");
@@ -91,15 +112,23 @@ pub fn run() {
             let ports = Ports::load(&paths.settings_file);
             let mut menu = MenuBuilder::new(app).items(&[&settings, &captures, &test_request]);
             let pairing = Arc::new(Pairing::load_or_create(&paths.token_file)?);
-            // One queue for the whole app; the MCP server will share this Arc.
+            // One queue and presence for the whole app, shared by the phone and MCP servers.
             let queue = Queue::new();
             tauri::async_runtime::spawn(queue.clone().run_expiry());
             let presence = Arc::new(Presence::default());
             let tray_queue = queue.clone();
+            let notifier = Arc::new(TauriNotifier(app.handle().clone()));
+            let mcp_deps = McpDeps::new(queue.clone(), Arc::new(MacMedia), presence.clone(), notifier);
             if let Err(e) = start_phone_server(&paths, ports.phone, pairing, queue, presence) {
                 eprintln!("phone server could not bind port {}: {e}", ports.phone);
                 let label = format!("Port {} is in use \u{2014} change it in settings.json", ports.phone);
                 let warning = MenuItemBuilder::with_id("port-in-use", label).enabled(false).build(app)?;
+                menu = menu.separator().item(&warning);
+            }
+            if let Err(e) = start_mcp_server(ports.mcp, mcp_deps) {
+                eprintln!("MCP server could not bind port {}: {e}", ports.mcp);
+                let label = format!("Agent port {} is in use \u{2014} change it in settings.json", ports.mcp);
+                let warning = MenuItemBuilder::with_id("mcp-port-in-use", label).enabled(false).build(app)?;
                 menu = menu.separator().item(&warning);
             }
             let menu = menu.separator().item(&quit).build()?;

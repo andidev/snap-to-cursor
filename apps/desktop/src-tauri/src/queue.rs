@@ -273,6 +273,20 @@ impl Queue {
         result
     }
 
+    /// The request `id` as created, whether still pending or resolved but not yet
+    /// collected; `None` if unknown or expired. Lets a waiter recover its parameters.
+    pub fn request(&self, id: &str) -> Option<PendingRequest> {
+        let (result, swept) = {
+            let mut inner = self.inner.lock().unwrap();
+            let swept = Self::sweep(&mut inner);
+            (inner.entries.get(id).map(|e| e.request.clone()), swept)
+        };
+        if swept {
+            self.notify(true);
+        }
+        result
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<()> {
         self.changes.subscribe()
     }
@@ -422,6 +436,18 @@ mod tests {
             q.resolve("nope1234", Outcome::Declined { reason: None }),
             Err(QueueError::Unknown)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn request_is_available_until_collected() {
+        let q = Queue::new();
+        let r = photo(&q, "x");
+        assert_eq!(q.request(&r.id), Some(r.clone()));
+        q.resolve(&r.id, Outcome::Declined { reason: None }).unwrap();
+        assert_eq!(q.request(&r.id), Some(r.clone()), "resolved but not yet collected");
+        q.wait(&r.id, Duration::from_secs(1)).await.unwrap();
+        assert_eq!(q.request(&r.id), None);
+        assert_eq!(q.request("nope1234"), None);
     }
 
     #[tokio::test(start_paused = true)]
