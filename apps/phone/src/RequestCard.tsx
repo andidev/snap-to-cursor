@@ -15,7 +15,21 @@ function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-export function RequestCard({ request, onFinished }: { request: PendingRequest; onFinished?: () => void }) {
+export function RequestCard({
+  request,
+  gone = false,
+  onTouched,
+  onFinished,
+  onDismiss,
+}: {
+  request: PendingRequest;
+  /** The Mac no longer lists this request as pending. */
+  gone?: boolean;
+  /** The user started working on this card (picked a file or tried to decline). */
+  onTouched?: () => void;
+  onFinished?: () => void;
+  onDismiss?: () => void;
+}) {
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [error, setError] = useState<string | null>(null);
   const [reason, setReason] = useState("");
@@ -34,6 +48,7 @@ export function RequestCard({ request, onFinished }: { request: PendingRequest; 
       return;
     }
     setError(null);
+    onTouched?.();
     setPhase({ kind: "picked", file, url: URL.createObjectURL(file) });
   };
 
@@ -55,6 +70,7 @@ export function RequestCard({ request, onFinished }: { request: PendingRequest; 
 
   const doDecline = () => {
     setError(null);
+    onTouched?.();
     decline(request.id, reason.trim() || undefined)
       .then(() => {
         setPhase({ kind: "declined" });
@@ -64,6 +80,24 @@ export function RequestCard({ request, onFinished }: { request: PendingRequest; 
   };
 
   const busy = phase.kind === "uploading";
+  const showGone = gone && phase.kind !== "sent" && phase.kind !== "declined" && !busy;
+  if (showGone) {
+    return (
+      <section className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm">
+        <p className="text-lg font-medium">{request.prompt}</p>
+        <p role="alert" className="mt-3 text-red-600">
+          {describeFailure({ status: 404 })}
+        </p>
+        <button
+          type="button"
+          onClick={onDismiss}
+          className="mt-3 rounded-lg bg-gray-100 px-4 py-2 text-base font-medium"
+        >
+          Dismiss
+        </button>
+      </section>
+    );
+  }
   return (
     <section className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm">
       <p className="text-lg font-medium">{request.prompt}</p>

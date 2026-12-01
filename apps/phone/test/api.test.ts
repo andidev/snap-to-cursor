@@ -106,6 +106,19 @@ describe("connectEvents", () => {
     await fail(5000, 5);
   });
 
+  it("reports reconnecting immediately and retries after the probe times out when fetch never settles", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    const onState = vi.fn();
+    connectEvents(vi.fn(), onState);
+    FakeEventSource.instances[0].onopen?.();
+    FakeEventSource.instances[0].onerror?.();
+    expect(onState).toHaveBeenLastCalledWith("reconnecting");
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(FakeEventSource.instances).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1 + 1000);
+    expect(FakeEventSource.instances).toHaveLength(2);
+  });
+
   it("401 reports unpaired and stops", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("no", { status: 401 })));
     const onState = vi.fn();

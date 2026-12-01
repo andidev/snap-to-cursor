@@ -15,6 +15,7 @@ export interface PendingRequest {
 
 export type ConnectionState = "connected" | "reconnecting" | "unpaired";
 
+const PROBE_TIMEOUT_MS = 3000;
 const BACKOFF_MS = [1000, 2000, 5000];
 
 /** Token from `?t=` (saved for next time), else the saved one. The URL is left untouched. */
@@ -54,7 +55,6 @@ export function connectEvents(
   let attempt = 0;
 
   const retryLater = () => {
-    onState("reconnecting");
     const delay = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
     attempt += 1;
     timer = setTimeout(open, delay);
@@ -65,15 +65,29 @@ export function connectEvents(
     es?.close();
     es = null;
     if (stopped) return;
+    onState("reconnecting");
     const auth = authHeader();
+    const controller = new AbortController();
+    let probeTimer: ReturnType<typeof setTimeout> | undefined;
+    // A probe that hangs (Mac off the network) counts as unreachable after PROBE_TIMEOUT_MS.
+    const timeout = new Promise<null>((resolve) => {
+      probeTimer = setTimeout(() => {
+        controller.abort();
+        resolve(null);
+      }, PROBE_TIMEOUT_MS);
+    });
     try {
-      const res = await fetch("/api/state", { headers: auth ? { Authorization: auth } : {} });
-      if (res.status === 401) {
+      const probe = fetch("/api/state", {
+        headers: auth ? { Authorization: auth } : {},
+        signal: controller.signal,
+      }).catch(() => null);
+      const res = await Promise.race([probe, timeout]);
+      if (res && res.status === 401) {
         if (!stopped) onState("unpaired");
         return;
       }
-    } catch {
-      // Unreachable: fall through and retry.
+    } finally {
+      clearTimeout(probeTimer);
     }
     if (!stopped) retryLater();
   };

@@ -1,36 +1,29 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { connectEvents, type ConnectionState, type PendingRequest } from "./api";
 import { ConnectionBadge } from "./ConnectionBadge";
 import { RequestCard } from "./RequestCard";
 import { describeFailure } from "./errors";
 
-/** How long an answered card stays visible after the Mac drops it from the pending list. */
+/** How long an answered card stays visible after success. */
 const FINISHED_LINGER_MS = 4000;
 
 export default function App() {
   const [pending, setPending] = useState<PendingRequest[]>([]);
-  const [finished, setFinished] = useState<PendingRequest[]>([]);
+  // Cards the user has worked on stay mounted whatever the pending list says, so a
+  // confirmation or "gone" message is never lost to an early SSE update.
+  const [touched, setTouched] = useState<PendingRequest[]>([]);
   const [conn, setConn] = useState<ConnectionState>("reconnecting");
-  const known = useRef<Map<string, PendingRequest>>(new Map());
 
-  useEffect(
-    () =>
-      connectEvents((list) => {
-        known.current = new Map(list.map((r) => [r.id, r]));
-        setPending(list);
-      }, setConn),
-    [],
-  );
+  useEffect(() => connectEvents(setPending, setConn), []);
 
-  const markFinished = (id: string) => {
-    const req = known.current.get(id);
-    if (!req) return;
-    setFinished((f) => (f.some((r) => r.id === id) ? f : [...f, req]));
-    setTimeout(() => setFinished((f) => f.filter((r) => r.id !== id)), FINISHED_LINGER_MS);
-  };
+  const touch = (req: PendingRequest) =>
+    setTouched((t) => (t.some((r) => r.id === req.id) ? t : [...t, req]));
+  const drop = (id: string) => setTouched((t) => t.filter((r) => r.id !== id));
+  const finish = (id: string) => setTimeout(() => drop(id), FINISHED_LINGER_MS);
 
-  const lingering = finished.filter((f) => !pending.some((p) => p.id === f.id));
-  const cards = [...pending, ...lingering];
+  const pendingIds = new Set(pending.map((p) => p.id));
+  const extra = touched.filter((t) => !pendingIds.has(t.id));
+  const cards = [...pending, ...extra];
 
   return (
     <main className="mx-auto flex min-h-screen max-w-md flex-col gap-4 p-6">
@@ -49,7 +42,14 @@ export default function App() {
         </p>
       )}
       {cards.map((r) => (
-        <RequestCard key={r.id} request={r} onFinished={() => markFinished(r.id)} />
+        <RequestCard
+          key={r.id}
+          request={r}
+          gone={!pendingIds.has(r.id)}
+          onTouched={() => touch(r)}
+          onFinished={() => finish(r.id)}
+          onDismiss={() => drop(r.id)}
+        />
       ))}
     </main>
   );
