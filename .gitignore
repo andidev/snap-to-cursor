@@ -3,3 +3,4 @@ dist
 target
 .superpowers/
 .DS_Store
+apps/desktop/src-tauri/gen/schemas/

@@ -27,8 +27,12 @@ fn open_captures_folder(paths: &Paths) {
     let _ = std::process::Command::new("open").arg(&paths.captures_dir).spawn();
 }
 
-/// Enable launch-at-login once, on first run; later user choices are respected.
+/// Enable launch-at-login once, on first run of a release build; later user choices are respected.
 fn enable_autostart_on_first_run(app: &AppHandle, paths: &Paths) {
+    // Debug builds must never register themselves as a login item.
+    if cfg!(debug_assertions) {
+        return;
+    }
     let marker = paths.data_dir.join(".autostart-initialized");
     if marker.exists() {
         return;
