@@ -22,15 +22,38 @@ bounded() { local secs=$1; shift; perl -e 'alarm shift; exec @ARGV' "$secs" "$@"
 
 debug_app_up() { curl -s -m 3 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$MCP_PORT/debug/status" 2>/dev/null | grep -q 200; }
 
+# Send TERM, wait up to $2 s for the process to go, then KILL it.
+stop_pid() {
+  local pid=$1 secs=$2
+  kill "$pid" 2>/dev/null || return 0
+  for _ in $(seq 1 $((secs * 5))); do kill -0 "$pid" 2>/dev/null || return 0; sleep 0.2; done
+  kill -9 "$pid" 2>/dev/null || true
+}
+
 APP_PID=""
+NODE_PID=""
 cleanup() {
+  trap - EXIT INT TERM HUP
+  # The orchestrator removes its in-flight xcresult on TERM; give it time to stop xcodebuild.
+  if [[ -n "$NODE_PID" ]]; then stop_pid "$NODE_PID" 20; fi
+  local orch
+  for orch in $(pgrep -f "$ROOT/e2e/mac/orchestrator.mjs" 2>/dev/null); do stop_pid "$orch" 20; done
+  # Belt and braces: no xcodebuild of this project may outlive the run and write a bundle later.
+  if pkill -INT -f "xcodebuild test-without-building -project $ROOT/e2e/ios" 2>/dev/null; then
+    for _ in $(seq 1 50); do pgrep -f "xcodebuild test-without-building -project $ROOT/e2e/ios" >/dev/null || break; sleep 0.2; done
+    pkill -9 -f "xcodebuild test-without-building -project $ROOT/e2e/ios" 2>/dev/null || true
+  fi
+  # xcresult bundles log the opened pairing URL, token included: never leave one behind.
+  [[ -n "${E2E_KEEP_XCRESULT:-}" ]] || rm -rf "$OUT"/*.xcresult
   if [[ -n "$APP_PID" ]]; then
     echo "stopping the debug app (pid $APP_PID)"
-    kill "$APP_PID" 2>/dev/null || true
-    wait "$APP_PID" 2>/dev/null || true
+    stop_pid "$APP_PID" 5
   fi
 }
 trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+trap 'cleanup; exit 129' HUP
 
 if debug_app_up; then
   echo "using the debug SnapToCursor already running on 127.0.0.1:$MCP_PORT"
@@ -50,6 +73,9 @@ else
   debug_app_up || { echo "the debug app did not come up; see $OUT/app.log" >&2; exit 2; }
 fi
 
+# The real node binary, not a version manager's shim (volta's does not pass signals on).
+NODE_BIN="$(bounded 20 node -p process.execPath)"
+
 scenarios=("$@")
 if [[ ${#scenarios[@]} -gt 0 && " ${scenarios[*]} " != *" pair "* ]]; then
   scenarios=(pair "${scenarios[@]}")
@@ -62,6 +88,11 @@ for browser in $BROWSERS; do
   build=()
   [[ $first == 1 ]] && build=(build)
   first=0
-  E2E_BROWSER="$browser" bounded 3600 node "$ROOT/e2e/mac/orchestrator.mjs" "${build[@]+"${build[@]}"}" "${scenarios[@]+"${scenarios[@]}"}" || status=$?
+  # In the background plus `wait`, so a signal to this script runs the trap at once.
+  # perl execs node, so $! is node's pid (a function call here would give a subshell's).
+  E2E_BROWSER="$browser" perl -e 'alarm shift; exec @ARGV' 3600 "$NODE_BIN" "$ROOT/e2e/mac/orchestrator.mjs" "${build[@]+"${build[@]}"}" "${scenarios[@]+"${scenarios[@]}"}" &
+  NODE_PID=$!
+  wait "$NODE_PID" || status=$?
+  NODE_PID=""
 done
 exit "$status"

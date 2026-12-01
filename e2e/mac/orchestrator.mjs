@@ -190,11 +190,50 @@ const textOf = (result) => result.content.filter((c) => c.type === "text").map((
 
 const bounded = (secs, cmd, args) => ["perl", ["-e", `alarm ${secs}; exec @ARGV`, cmd, ...args]];
 
+// ---------- interrupt cleanup ----------
+
+/** The xcodebuild running now and the xcresult it writes (it holds the token): removed on any exit. */
+const inFlight = { child: null, bundle: null };
+const dropBundle = () => {
+  if (inFlight.bundle && !process.env.E2E_KEEP_XCRESULT) fs.rmSync(inFlight.bundle, { recursive: true, force: true });
+};
+process.on("exit", dropBundle);
+/** Signal the child's whole process group: /usr/bin/xcodebuild is a shim whose real xcodebuild is a child. */
+const signalGroup = (child, sig) => {
+  try {
+    process.kill(-child.pid, sig);
+    return true;
+  } catch {
+    return false; // ESRCH: the group is gone
+  }
+};
+let stopping = false;
+for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGALRM", 142], ["SIGHUP", 129]]) {
+  process.on(sig, async () => {
+    if (stopping) return;
+    stopping = true;
+    log(`\n${sig}: stopping the UI test and removing its xcresult`);
+    const child = inFlight.child;
+    if (child) {
+      // SIGINT lets xcodebuild cancel the test run cleanly; KILL the group if it is still there after 10 s.
+      signalGroup(child, "SIGINT");
+      const end = Date.now() + 10000;
+      while (Date.now() < end && signalGroup(child, 0)) await sleep(200);
+      signalGroup(child, "SIGKILL");
+      while (signalGroup(child, 0)) await sleep(100);
+    }
+    dropBundle(); // only now: nothing in the group can write it again
+    process.exit(code);
+  });
+}
+
 function runLogged(name, secs, cmd, args, { env = {}, onLine } = {}) {
   const [bin, argv] = bounded(secs, cmd, args);
   const logFile = fs.createWriteStream(path.join(OUT, `${name}.log`));
   return new Promise((resolve) => {
-    const child = spawn(bin, argv, { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+    // Own process group, so an interrupt can stop xcodebuild and everything it starts.
+    const child = spawn(bin, argv, { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    inFlight.child = child;
     let buf = "";
     const onData = (chunk) => {
       buf += chunk;
@@ -210,6 +249,7 @@ function runLogged(name, secs, cmd, args, { env = {}, onLine } = {}) {
     child.stdout.setEncoding("utf8").on("data", onData);
     child.stderr.setEncoding("utf8").on("data", onData);
     child.on("close", (code, signal) => {
+      if (inFlight.child === child) inFlight.child = null;
       logFile.end();
       resolve({ ok: code === 0, code, signal });
     });
@@ -235,6 +275,7 @@ async function uiTest(test, { env = {}, onLine, timeoutSecs = 420 } = {}) {
   const testEnv = { TEST_RUNNER_E2E_BROWSER: BROWSER };
   for (const [k, v] of Object.entries({ PAIRING_URL: pairingUrl(), ...env })) testEnv[`TEST_RUNNER_${k}`] = v;
   const started = Date.now();
+  inFlight.bundle = bundle;
   const r = await runLogged(name, timeoutSecs, "xcodebuild", [
     "test-without-building", "-project", PROJECT, "-scheme", "E2E",
     "-destination", `id=${UDID}`, "-derivedDataPath", DERIVED,
@@ -255,7 +296,8 @@ async function uiTest(test, { env = {}, onLine, timeoutSecs = 420 } = {}) {
       log(`    [${name}] could not export attachments: ${e.message}`);
     }
   }
-  if (!process.env.E2E_KEEP_XCRESULT) fs.rmSync(bundle, { recursive: true, force: true });
+  dropBundle();
+  inFlight.bundle = null;
   return { ...r, secs: ((Date.now() - started) / 1000).toFixed(1) };
 }
 
@@ -351,12 +393,14 @@ async function scenarioLiveness() {
             presence.push([Date.now() - pausedAt, phone_connected]);
             await sleep(1000);
           }
-        })();
+        })().then(() => null, (e) => e); // settles to the hook's error, never rejects
       }
     },
   });
-  if (watching) await watching.catch(() => {});
+  const hookError = watching ? await watching : null;
   mustPass(r, "testLiveness");
+  if (!watching) throw new Error("step pause: the page never reported connected");
+  if (hookError) throw new Error(`step pause SSE writes: ${hookError.message}`);
   const wentFalse = presence.find(([, c]) => c === false);
   const backTrue = wentFalse && presence.find(([t, c]) => t > wentFalse[0] && c === true);
   if (!wentFalse) throw new Error("step presence: phone_connected never went false during the pause");
@@ -380,8 +424,9 @@ async function scenarioUnpair() {
         revoked = (async () => {
           await debugPost("revoke");
           token(); // remember the new token for redaction
-          return until("presence false after revoke", async () => (await debugStatus()).phone_connected === false, 3000).then(() => true, () => false);
-        })();
+          const dropped = await until("presence false after revoke", async () => (await debugStatus()).phone_connected === false, 3000).then(() => true, () => false);
+          return { dropped, error: null };
+        })().catch((error) => ({ dropped: false, error })); // never rejects
       }
       const m = l.match(/E2E-MARK unpaired-at (\d+)/);
       if (m) {
@@ -390,13 +435,17 @@ async function scenarioUnpair() {
       }
     },
   });
+  const hook = revoked ? await revoked : null;
   mustPass(r, "testUnpair");
-  const presenceDropped = await revoked;
-  const delta = shownAt - revokedAt;
-  if (!(delta <= UNPAIR_LIMIT_MS)) throw new Error(`step not-paired within 5 s: took ${delta} ms`);
-  if (!presenceDropped) throw new Error("step presence: phone_connected still true after revoke");
+  if (!hook) throw new Error("step revoke: the page never reported connected");
+  if (hook.error) throw new Error(`step revoke: ${hook.error.message}`);
+  if (!shownAt || !markArrived) throw new Error("step not-paired: the phone never reported the message");
+  // The bound uses the Mac clock only: revoke sent → the phone's marker received (an upper bound).
+  const macDelta = markArrived - revokedAt;
+  if (macDelta > UNPAIR_LIMIT_MS) throw new Error(`step not-paired within 5 s: took ${macDelta} ms`);
+  if (!hook.dropped) throw new Error("step presence: phone_connected still true after revoke");
   const repair = await scenarioPair();
-  return `not-paired shown ${(delta / 1000).toFixed(1)} s after revoke (phone clock; marker reached Mac at +${((markArrived - revokedAt) / 1000).toFixed(1)} s); presence dropped; re-pair: ${repair}`;
+  return `not-paired seen ${(macDelta / 1000).toFixed(1)} s after revoke (Mac clock, upper bound; phone clock says ${((shownAt - revokedAt) / 1000).toFixed(1)} s); presence dropped; re-pair: ${repair}`;
 }
 
 const SCENARIOS = {
