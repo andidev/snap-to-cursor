@@ -1,4 +1,5 @@
-//! Capture store: streams uploads to disk atomically with a JSON sidecar.
+//! Capture store: streams uploads to disk atomically. The folder is the app's own working
+//! store (agents get these paths); `cleanup` deletes old files from it.
 
 use std::path::PathBuf;
 
@@ -29,7 +30,7 @@ impl CaptureKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Origin {
-    /// Phase 1 sidecars have no `origin`: they all answered an agent's request.
+    /// Records from before `origin` existed all answered an agent's request.
     #[default]
     Agent,
     Owner,
@@ -204,19 +205,12 @@ impl Store {
             prompt: meta.prompt,
             origin: meta.origin,
         };
-        let finish = async {
-            tokio::fs::rename(&part_path, &final_path).await?;
-            guard.armed = false;
-            let sidecar = self.captures_dir.join(format!("{name}.json"));
-            let json = serde_json::to_vec_pretty(&record).map_err(std::io::Error::other)?;
-            tokio::fs::write(sidecar, json).await
-        };
-        if let Err(e) = finish.await {
+        if let Err(e) = tokio::fs::rename(&part_path, &final_path).await {
             let _ = tokio::fs::remove_file(&part_path).await;
-            let _ = tokio::fs::remove_file(&final_path).await;
             guard.armed = false;
             return Err(StoreError::Io(e));
         }
+        guard.armed = false;
         Ok(record)
     }
 
@@ -281,7 +275,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn saves_stream_and_sidecar() {
+    async fn saves_stream_and_nothing_else() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().join("captures"));
         let rec = store
@@ -303,13 +297,8 @@ mod tests {
                 })
         };
         assert!(re_ok, "unexpected name {name}");
-        let sidecar = rec.path.with_file_name(format!("{name}.json"));
-        let parsed: CaptureRecord =
-            serde_json::from_slice(&std::fs::read(sidecar).unwrap()).unwrap();
-        assert_eq!(parsed, rec);
-        assert!(!entries(&dir.path().join("captures"))
-            .iter()
-            .any(|n| n.ends_with(".part")));
+        // Only the capture itself: no JSON sidecar, no leftover .part file.
+        assert_eq!(entries(&dir.path().join("captures")), vec![name]);
     }
 
     #[tokio::test]
@@ -358,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn sidecar_without_origin_is_agent() {
+    fn record_without_origin_is_agent() {
         let json = r#"{"request_id":"r1","kind":"photo","path":"/x.jpg","mime":"image/jpeg",
             "bytes":1,"captured_at":"2026-12-01T10:00:00Z","prompt":null}"#;
         let rec: CaptureRecord = serde_json::from_str(json).unwrap();

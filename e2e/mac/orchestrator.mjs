@@ -592,13 +592,13 @@ async function scenarioFreePaste() {
 async function scenarioPicker() {
   const before = await delivery();
   try {
-    // Start from paste, so choosing Downloads is a change. Nothing is sent in this scenario.
+    // Start from paste, so tapping the folder side is a change. Nothing is sent in this scenario.
     await delivery("paste");
     let seen = null;
     const r = await uiTest("testPicker", {
       onLine: (l) => {
         if (l.includes("E2E-MARK picked") && !seen) {
-          seen = until("GET /api/delivery mode downloads", async () => (await delivery()).mode === "downloads", 10000).then(
+          seen = until("GET /api/delivery mode folder", async () => (await delivery()).mode === "folder", 10000).then(
             () => true,
             () => false,
           );
@@ -606,8 +606,8 @@ async function scenarioPicker() {
       },
     });
     mustPass(r, "testPicker");
-    if (!seen || !(await seen)) throw new Error("step GET /api/delivery: mode did not become downloads");
-    return `Goes to → Downloads; GET /api/delivery mode=downloads; restored ${before.mode} (ui ${r.secs} s)`;
+    if (!seen || !(await seen)) throw new Error("step GET /api/delivery: mode did not become folder");
+    return `Goes to → folder (one tap); GET /api/delivery mode=folder; restored ${before.mode} (ui ${r.secs} s)`;
   } finally {
     await delivery(before.mode).catch((e) => log(`    cleanup: restore mode ${before.mode}: ${e.message}`));
   }

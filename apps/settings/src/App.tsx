@@ -8,14 +8,15 @@ interface Status {
   mcp_url: string;
   stdio_command: string;
   launch_at_login: boolean;
-  captures_dir: string;
+  /** "Delete old captures after N days"; null is off. */
+  cleanup_days: number | null;
   problems: string[];
   delivery: { mode: DeliveryMode; folder_name: string | null };
   permissions: { accessibility: boolean; notifications: "granted" | "denied" | "notdetermined" };
   pair_request: { code: string; device: string } | null;
 }
 
-type DeliveryMode = "paste" | "downloads" | "folder";
+type DeliveryMode = "paste" | "folder";
 type PermissionPane = "accessibility" | "notifications";
 
 const MASK = "••••••";
@@ -23,11 +24,47 @@ const maskToken = (url: string) => url.replace(/([?&]t=)[^&#\s]*/, `$1${MASK}`);
 
 const MODES: [DeliveryMode, string][] = [
   ["paste", "Paste at cursor"],
-  ["downloads", "Downloads"],
-  ["folder", "Folder"],
+  ["folder", "Save to folder"],
 ];
 
 const POLL_MS = 2000;
+const DEFAULT_CLEANUP_DAYS = 7;
+const MAX_CLEANUP_DAYS = 365;
+
+const SWITCH =
+  "relative h-[22px] w-[38px] shrink-0 cursor-pointer appearance-none rounded-full bg-[#d9d9de] transition-colors checked:bg-ok after:absolute after:top-[2px] after:left-[2px] after:h-[18px] after:w-[18px] after:rounded-full after:bg-white after:shadow-[0_1px_2px_rgba(0,0,0,.25)] after:transition-transform checked:after:translate-x-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cursor";
+
+/** "after [N] days": a typed number is saved on Enter or when the field loses focus. */
+function DaysField({ days, onSave }: { days: number; onSave: (d: number) => void }) {
+  const [draft, setDraft] = useState(String(days));
+  useEffect(() => setDraft(String(days)), [days]);
+  const commit = () => {
+    const n = Number(draft);
+    if (Number.isInteger(n) && n >= 1 && n <= MAX_CLEANUP_DAYS) {
+      if (n !== days) onSave(n);
+    } else {
+      setDraft(String(days));
+    }
+  };
+  return (
+    <label className="flex items-center gap-1.5 text-muted">
+      after
+      <input
+        type="number"
+        inputMode="numeric"
+        min={1}
+        max={MAX_CLEANUP_DAYS}
+        aria-label="Days to keep captures"
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+        className="h-6 w-12 rounded-md bg-white px-1.5 text-center text-ink shadow-[0_0_0_0.5px_rgba(0,0,0,.2)] focus-visible:outline-2 focus-visible:outline-cursor"
+      />
+      days
+    </label>
+  );
+}
 const MCP_NAME = "snaptocursor";
 
 /** A macOS-style button: small, white, hairline edge. */
@@ -177,10 +214,12 @@ export default function App() {
   const mode = status.delivery.mode;
   const folderName = status.delivery.folder_name;
   const openSettings = (which: PermissionPane) => act(() => invoke("open_permission_settings", { which }));
+  // Choosing a folder also switches to "Save to folder"; with none chosen it saves to Downloads.
   const chooseFolder = () => act(() => invoke("choose_delivery_folder"));
-  const setMode = (next: DeliveryMode) =>
-    // With no folder yet, picking Folder asks for one; choosing it also switches the mode.
-    next === "folder" && !folderName ? chooseFolder() : act(() => invoke("set_delivery_mode", { mode: next }));
+  const useDownloads = () => act(() => invoke("reset_delivery_folder"));
+  const showFolder = () => act(() => invoke("open_save_folder"));
+  const setCleanup = (days: number | null) => act(() => invoke("set_cleanup_days", { days }));
+  const setMode = (next: DeliveryMode) => act(() => invoke("set_delivery_mode", { mode: next }));
 
   const warnings: { which: PermissionPane; text: string }[] = [];
   if (!accessibility && mode === "paste") {
@@ -340,14 +379,33 @@ export default function App() {
           <Row>
             <span>Folder</span>
             <span className="flex items-center gap-2.5">
-              <span className="text-muted">{folderName ?? "No folder chosen"}</span>
-              <MacButton onClick={chooseFolder}>{folderName ? "Change…" : "Choose…"}</MacButton>
+              <span className="text-muted">{folderName ?? "Downloads"}</span>
+              {folderName && <MacButton onClick={useDownloads}>Use Downloads</MacButton>}
+              <MacButton onClick={showFolder}>Show in Finder</MacButton>
+              <MacButton onClick={chooseFolder}>Change…</MacButton>
             </span>
           </Row>
         )}
         <Row>
-          <span>Every capture is also kept on this Mac</span>
-          <MacButton onClick={() => act(() => invoke("open_captures_folder"))}>Show in Finder</MacButton>
+          <div className="flex-1">
+            <label htmlFor="cleanup" className="cursor-pointer">
+              Delete old captures
+            </label>
+            <div className="mt-0.5 text-xs text-muted">
+              Only SnapToCursor's own copies, kept for agents. Your save folder is never touched.
+            </div>
+          </div>
+          <span className="flex items-center gap-3">
+            {status.cleanup_days !== null && <DaysField days={status.cleanup_days} onSave={(d) => setCleanup(d)} />}
+            <input
+              id="cleanup"
+              type="checkbox"
+              role="switch"
+              checked={status.cleanup_days !== null}
+              onChange={(e) => setCleanup(e.target.checked ? DEFAULT_CLEANUP_DAYS : null)}
+              className={SWITCH}
+            />
+          </span>
         </Row>
       </Group>
 
@@ -404,7 +462,7 @@ export default function App() {
             role="switch"
             checked={status.launch_at_login}
             onChange={(e) => act(() => invoke("set_launch_at_login", { enabled: e.target.checked }))}
-            className="relative h-[22px] w-[38px] cursor-pointer appearance-none rounded-full bg-[#d9d9de] transition-colors checked:bg-ok after:absolute after:top-[2px] after:left-[2px] after:h-[18px] after:w-[18px] after:rounded-full after:bg-white after:shadow-[0_1px_2px_rgba(0,0,0,.25)] after:transition-transform checked:after:translate-x-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cursor"
+            className={SWITCH}
           />
         </Row>
       </Group>

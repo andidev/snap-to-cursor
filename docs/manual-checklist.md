@@ -1,6 +1,6 @@
 # Manual checklist (phases 1 and 2)
 
-`e2e/run.sh` already automates these on a real iPhone, in Chrome and Safari: pairing, photo, decline, cancel, video, liveness and unpair; and, for captures you send yourself (no agent request open), saving to a custom folder, copying in paste mode (dry-run: no keystroke), `get_latest_capture` and the "Goes to" picker. Read [`e2e/README.md`](../e2e/README.md) for setup. Run it first:
+`e2e/run.sh` already automates these on a real iPhone, in Chrome and Safari: pairing, photo, decline, cancel, video, liveness and unpair; and, for captures you send yourself (no agent request open), saving to a custom folder, copying in paste mode (dry-run: no keystroke), `get_latest_capture` and the "Goes to" toggle. Read [`e2e/README.md`](../e2e/README.md) for setup. Run it first:
 
 ```sh
 E2E_BROWSERS="chrome safari" e2e/run.sh
@@ -11,7 +11,7 @@ This checklist covers only what that run can't check. Do it on the iPhone in Chr
 Before you start:
 - The Mac and iPhone are on the same Wi-Fi.
 - The phone is paired. Its page is bookmarked from the pairing QR code, so the bookmark uses `http://<LocalHostName>.local:47800/?t=…`.
-- Only one SnapToCursor is running. Items 1–4 and 7–11 work with the debug build (`apps/desktop/src-tauri/target/debug/snaptocursor`) or the release install. Items 5 and 6 need the release install. A debug build run from a terminal asks for Files and Folders access as that terminal, so do items 9 and 10 with the release install if you want to see SnapToCursor's own prompt. A debug build keeps its data in `~/Library/Application Support/SnapToCursor-dev` (the release app uses `SnapToCursor`), so it has its own pairing and captures folder: pair the phone with it again, and switch back to the release pairing afterwards.
+- Only one SnapToCursor is running. Items 1–4 and 7–11 work with the debug build (`apps/desktop/src-tauri/target/debug/snaptocursor`) or the release install. Items 5 and 6 need the release install. A debug build run from a terminal asks for Files and Folders access as that terminal, so do items 9 and 10 with the release install if you want to see SnapToCursor's own prompt. A debug build keeps its data in `~/Library/Application Support/SnapToCursor-dev` (the release app uses `SnapToCursor`), so it has its own pairing and its own internal copies of captures: pair the phone with it again, and switch back to the release pairing afterwards.
 - An MCP client is set up: the Claude Code CLI with `snaptocursor` → `http://127.0.0.1:47801/mcp`, for example.
 
 Mark each item `[x]` on pass. On fail, write what you saw under it.
@@ -159,16 +159,14 @@ Expected:
 - 2: The phone shows "Pasted into <app>". The image appears in the message field. SnapToCursor posted ⌘V.
 - 3: The phone shows "Pasted into Terminal". The video's file path is pasted as text (a video always gets ⌘V).
 - 4: The phone shows "Copied on your Mac. Unlock it and press ⌘V to paste.", not "Pasted into …". No keystroke reaches the lock screen. After unlocking, ⌘V pastes the photo.
-- The capture is also in SnapToCursor's captures folder each time.
-
 - [ ] Terminal photo (Ctrl+V)  - [ ] chat app photo (⌘V)  - [ ] Terminal video (path)  - [ ] locked Mac (copy only)
 
-## 9. Downloads mode end to end
+## 9. Save to folder, default Downloads, end to end
 
-e2e never sends a capture in Downloads mode, so your real ~/Downloads is only written here.
+e2e never sends a capture to Downloads, so your real ~/Downloads is only written here.
 
 Steps:
-1. On the phone, set "Goes to" to "Downloads". Settings → "Captures you send" shows "Downloads" too.
+1. In Settings → "Captures you send", click **Use Downloads** if it's there, so no custom folder is set. On the phone, tap the **Downloads** side of "Goes to" once. Settings shows "Save to folder", with Folder: Downloads.
 2. With no agent request open, tap the camera button and send a photo.
 3. The first write to ~/Downloads may show the macOS "Files and Folders" privacy prompt ("SnapToCursor would like to access files in your Downloads folder"). While it's open, the phone stays at "Sending… 100%". Wait a few seconds before you answer, and check that it does.
 4. Click Allow.
@@ -178,7 +176,7 @@ Steps:
 Expected:
 - 3: The phone waits at "Sending… 100%" until the prompt is answered, then shows the result. It doesn't time out or show an error while the prompt is open.
 - 4–5: The phone shows "Saved to Downloads". ~/Downloads holds `SnapToCursor YYYY-MM-DD at HH.MM.SS.jpg` and `….mov`, in local time.
-- 6: The phone shows "SnapToCursor can't write to Downloads. It's also in SnapToCursor's captures folder." The capture is in the captures folder.
+- 6: The phone shows "SnapToCursor can't write to Downloads." with a **Try again** button. After you turn access back on, Try again saves it.
 - Ad-hoc signed rebuilds look like a new app to macOS, so the prompt may come back after an update. That's expected; allow it again.
 
 - [ ] waits at "Sending…" during the prompt  - [ ] saved photo and video  - [ ] Deny message
@@ -186,16 +184,19 @@ Expected:
 ## 10. Custom folder in ~/Documents or ~/Desktop
 
 Steps:
-1. In Settings → "Captures you send", choose **Folder** and pick a new folder inside ~/Documents (or ~/Desktop), for example `~/Documents/SnapToCursor test`.
-2. Settings shows the folder's name. On the phone, set "Goes to" to "Custom folder"; it shows the same name.
+1. In Settings → "Captures you send", choose **Save to folder**, click **Change…** and pick a new folder inside ~/Documents (or ~/Desktop), for example `~/Documents/SnapToCursor test`.
+2. Settings shows the folder's name. On the phone, the folder side of "Goes to" now shows the same name in place of Downloads, and is selected.
 3. Send a photo from the phone. If macOS shows the "Files and Folders" prompt for Documents (or Desktop), click Allow.
-4. Delete the folder in Finder, then send another photo.
+4. Click **Show in Finder** on the Folder row, and the menu bar's **Open save folder**. Both open `SnapToCursor test`.
+5. Delete the folder in Finder, then send another photo.
+6. Click **Use Downloads** in Settings.
 
 Expected:
 - 3: The phone shows "Saved to SnapToCursor test", and the file is in that folder.
-- 4: The phone shows "The folder SnapToCursor test is gone. Choose another in SnapToCursor's Settings." with no captures-folder sentence after it.
+- 5: The phone shows "The folder SnapToCursor test is gone, so it was saved to Downloads. Choose another in SnapToCursor's Settings." The photo is in ~/Downloads.
+- 6: The phone's folder side shows "Downloads" again, and the mode stays on "Save to folder".
 
-- [ ] saved into the chosen folder  - [ ] gone-folder message
+- [ ] saved into the chosen folder  - [ ] Show in Finder and Open save folder  - [ ] gone folder falls back to Downloads  - [ ] Use Downloads
 
 ## 11. Both Open System Settings buttons
 

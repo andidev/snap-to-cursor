@@ -937,13 +937,13 @@ async fn tools_list_includes_latest() {
 #[tokio::test]
 async fn free_capture_through_phone_server_is_the_latest() {
     let e = start().await;
-    // Downloads mode into a temp folder: no paste, no keystrokes.
+    // Save to folder, which defaults to a temp Downloads: no paste, no keystrokes.
     let downloads = e.dir.path().join("Downloads");
     std::fs::create_dir_all(&downloads).unwrap();
     let settings =
         snaptocursor::delivery::DeliverySettings::load(&e.dir.path().join("delivery.json"));
     settings
-        .set_mode(snaptocursor::delivery::DeliveryMode::Downloads)
+        .set_mode(snaptocursor::delivery::DeliveryMode::Folder)
         .unwrap();
     let deps = phone_server::DeliveryDeps {
         delivery: settings,
