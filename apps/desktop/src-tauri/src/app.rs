@@ -17,6 +17,7 @@ use crate::media::macos::MacMedia;
 use crate::notify::TauriNotifier;
 use crate::pair_requests::PairRequests;
 use crate::pairing::Pairing;
+use crate::phone_name::PhoneName;
 use crate::phone_server::{self, DeliveryDeps, PhoneState, Presence};
 use crate::queue::Queue;
 use crate::store::{CaptureKind, Store};
@@ -158,6 +159,7 @@ pub fn run() {
             commands::set_launch_at_login,
             commands::open_save_folder,
             commands::set_cleanup_days,
+            commands::set_phone_name,
             commands::set_delivery_mode,
             commands::choose_delivery_folder,
             commands::reset_delivery_folder,
@@ -188,7 +190,15 @@ pub fn run() {
                 delivery.clone(),
             ));
             let pair_requests = Arc::new(PairRequests::default());
-            let settings_state = Arc::new(SettingsState::new(
+            // One name for the phone page and Settings; the Mac's own name until the owner sets one.
+            let phone_name = Arc::new(PhoneName::load(
+                &paths.phone_name_file,
+                crate::phone_name::default_name(
+                    crate::hostname::computer_name().as_deref(),
+                    crate::hostname::local_host_name().as_deref(),
+                ),
+            ));
+            let mut settings_state = SettingsState::new(
                 paths.clone(),
                 ports,
                 pairing.clone(),
@@ -196,7 +206,9 @@ pub fn run() {
                 delivery.clone(),
                 Arc::new(MacPermissions),
                 pair_requests.clone(),
-            ));
+            );
+            settings_state.phone_name = phone_name.clone();
+            let settings_state = Arc::new(settings_state);
             let tray_queue = queue.clone();
             let notifier = Arc::new(TauriNotifier(app.handle().clone()));
             // One latest-capture slot: the phone server sets it, the MCP tool reads it.
@@ -227,6 +239,7 @@ pub fn run() {
                 delivery_deps,
                 |state| {
                     state.pair_requests = pair_requests;
+                    state.phone_name = phone_name;
                     // A phone asking to pair: bring Settings forward to allow or deny it.
                     let handle = app.handle().clone();
                     state.on_pair_request = Arc::new(move || {

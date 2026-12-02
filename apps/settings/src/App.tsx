@@ -14,6 +14,8 @@ interface Status {
   delivery: { mode: DeliveryMode; folder_name: string | null };
   permissions: { accessibility: boolean; notifications: "granted" | "denied" | "notdetermined" };
   pair_request: { code: string; device: string } | null;
+  /** This Mac's name on the phone; `custom` is null while the Mac's own name is used. */
+  phone_name: { name: string; custom: string | null; default: string; max_chars: number };
 }
 
 type DeliveryMode = "paste" | "folder";
@@ -65,6 +67,48 @@ function DaysField({ days, onSave }: { days: number; onSave: (d: number) => void
     </label>
   );
 }
+/** "Name on phone": saved on Enter or when the field loses focus; blank goes back to the Mac's name. */
+function NameField({
+  custom,
+  placeholder,
+  maxChars,
+  onSave,
+}: {
+  custom: string | null;
+  placeholder: string;
+  maxChars: number;
+  onSave: (name: string) => void;
+}) {
+  const [draft, setDraft] = useState(custom ?? "");
+  useEffect(() => setDraft(custom ?? ""), [custom]);
+  const commit = () => {
+    const next = draft.trim();
+    if (next !== (custom ?? "")) onSave(next);
+    else setDraft(custom ?? "");
+  };
+  return (
+    <input
+      id="phone-name"
+      type="text"
+      value={draft}
+      placeholder={placeholder}
+      maxLength={maxChars}
+      spellCheck={false}
+      autoComplete="off"
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+        if (e.key === "Escape") {
+          setDraft(custom ?? "");
+          (e.target as HTMLInputElement).blur();
+        }
+      }}
+      className="h-6 w-40 rounded-md bg-white px-2 text-ink shadow-[0_0_0_0.5px_rgba(0,0,0,.2)] placeholder:text-[#9a9ea6] focus-visible:outline-2 focus-visible:outline-cursor"
+    />
+  );
+}
+
 const MCP_NAME = "snaptocursor";
 
 /** A macOS-style button: small, white, hairline edge. */
@@ -220,6 +264,7 @@ export default function App() {
   const showFolder = () => act(() => invoke("open_save_folder"));
   const setCleanup = (days: number | null) => act(() => invoke("set_cleanup_days", { days }));
   const setMode = (next: DeliveryMode) => act(() => invoke("set_delivery_mode", { mode: next }));
+  const setPhoneName = (name: string) => act(() => invoke("set_phone_name", { name }));
 
   const warnings: { which: PermissionPane; text: string }[] = [];
   if (!accessibility && mode === "paste") {
@@ -352,6 +397,22 @@ export default function App() {
             <span>No network address found. Connect this Mac to Wi-Fi.</span>
           </Row>
         )}
+        <Row>
+          <div className="flex-1">
+            <label htmlFor="phone-name" className="cursor-pointer">
+              Name on phone
+            </label>
+            <div className="mt-0.5 text-xs text-muted">
+              Tells this Mac apart on your Home Screen. Short names fit best; re-add the icon to rename it.
+            </div>
+          </div>
+          <NameField
+            custom={status.phone_name.custom}
+            placeholder={status.phone_name.default}
+            maxChars={status.phone_name.max_chars}
+            onSave={setPhoneName}
+          />
+        </Row>
       </Group>
 
       <Group title="Captures you send">

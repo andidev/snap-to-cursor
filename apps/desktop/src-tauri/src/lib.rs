@@ -11,6 +11,7 @@ pub mod media;
 pub mod notify;
 pub mod pair_requests;
 pub mod pairing;
+pub mod phone_name;
 pub mod phone_server;
 pub mod queue;
 pub mod stdio_shim;

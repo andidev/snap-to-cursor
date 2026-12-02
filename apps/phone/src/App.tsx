@@ -49,7 +49,15 @@ function Preview({ url, video, sent }: { url: string; video: boolean; sent?: boo
   );
 }
 
+/** The Mac's name, which the Mac writes into the page it serves (absent in dev and tests). */
+export function macNameFromPage(doc: Document = document): string | null {
+  const name = doc.querySelector('meta[name="snaptocursor-mac"]')?.getAttribute("content")?.trim();
+  return name || null;
+}
+
 export default function App() {
+  // Read once: the page is fetched fresh each time the Home Screen app opens.
+  const [macName] = useState(macNameFromPage);
   const [pending, setPending] = useState<PendingRequest[]>([]);
   // Requests the user worked on stay on screen whatever the pending list says, so a
   // confirmation or "gone" message is never lost to an early SSE update.
@@ -244,11 +252,18 @@ export default function App() {
       onFocus={(e) => setTyping(e.target instanceof HTMLInputElement && e.target.type === "text")}
       onBlur={() => setTyping(false)}
     >
-      <header className="flex h-8 shrink-0 items-center justify-between">
-        <h1 className="flex items-center gap-[3px] text-[15px] font-semibold tracking-[-0.01em]">
-          SnapToCursor
-          <i className="inline-block h-4 w-[2px] rounded-[1px] bg-cursor" aria-hidden="true" />
-        </h1>
+      <header className="flex h-8 shrink-0 items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <h1 className="flex shrink-0 items-center gap-[3px] text-[15px] font-semibold tracking-[-0.01em]">
+            SnapToCursor
+            <i className="inline-block h-4 w-[2px] rounded-[1px] bg-cursor" aria-hidden="true" />
+          </h1>
+          {macName && (
+            <p aria-label={`Mac: ${macName}`} className="truncate text-[13px] text-muted">
+              {macName}
+            </p>
+          )}
+        </div>
         <ConnectionBadge state={conn} />
       </header>
 

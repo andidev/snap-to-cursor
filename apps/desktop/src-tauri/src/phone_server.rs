@@ -26,6 +26,7 @@ use crate::delivery::{
 use crate::media::{to_agent_jpeg, MediaBackend};
 use crate::pair_requests::{device_label, PairRequests, Poll};
 use crate::pairing::Pairing;
+use crate::phone_name::PhoneName;
 use crate::queue::{Outcome, PendingRequest, Queue, QueueError};
 use crate::store::{
     owner_extension, CaptureKind, CaptureRecord, Origin, SaveMeta, Store, StoreError,
@@ -140,6 +141,8 @@ pub struct PhoneState {
     pub on_pair_request: Arc<dyn Fn() + Send + Sync>,
     /// How long `GET /pair/{id}` waits for an answer; tests shorten it.
     pub pair_wait: Duration,
+    /// This Mac's name on the phone: the Home Screen label and the page header.
+    pub phone_name: Arc<PhoneName>,
 }
 
 /// `PAIR_WAIT` in the app: under typical proxy and browser idle limits.
@@ -168,6 +171,7 @@ impl PhoneState {
             pair_requests: Arc::new(PairRequests::default()),
             on_pair_request: Arc::new(|| {}),
             pair_wait: PAIR_WAIT,
+            phone_name: Arc::new(PhoneName::in_memory(crate::phone_name::FALLBACK_NAME)),
         }
     }
 }
@@ -269,20 +273,71 @@ pub fn router(state: PhoneState) -> Router {
         .with_state(state)
 }
 
-async fn static_asset(req: Request) -> Response {
+async fn static_asset(State(state): State<PhoneState>, req: Request) -> Response {
     let path = req.uri().path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
-    match PhoneAssets::get(path) {
-        Some(file) => {
-            let mime = mime_guess::from_path(path).first_or_octet_stream();
-            Response::builder()
-                .header(header::CONTENT_TYPE, mime.as_ref())
-                .header(header::CACHE_CONTROL, "no-cache")
-                .body(Body::from(file.data.into_owned()))
-                .unwrap()
+    let Some(file) = PhoneAssets::get(path) else {
+        return (StatusCode::NOT_FOUND, "Not found").into_response();
+    };
+    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    let mut mime = mime.as_ref().to_string();
+    // The page and manifest carry this Mac's name, so each Mac installs under its own label.
+    let body = match path {
+        "index.html" => {
+            let html = String::from_utf8_lossy(&file.data);
+            Bytes::from(named_index(&html, &state.phone_name.get()))
         }
-        None => (StatusCode::NOT_FOUND, "Not found").into_response(),
-    }
+        "manifest.webmanifest" => {
+            mime = "application/manifest+json".into();
+            match named_manifest(&file.data, &state.phone_name.get()) {
+                Some(json) => Bytes::from(json),
+                None => Bytes::from(file.data.into_owned()),
+            }
+        }
+        _ => Bytes::from(file.data.into_owned()),
+    };
+    Response::builder()
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CACHE_CONTROL, "no-cache")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+/// The built page with `name` as its Home Screen title, its tab title, and a
+/// `snaptocursor-mac` meta tag the header reads.
+pub fn named_index(html: &str, name: &str) -> String {
+    let name = escape_html(name);
+    html.replacen(
+        r#"<meta name="apple-mobile-web-app-title" content="SnapToCursor" />"#,
+        &format!(
+            r#"<meta name="apple-mobile-web-app-title" content="{name}" /><meta name="snaptocursor-mac" content="{name}" />"#
+        ),
+        1,
+    )
+    .replacen(
+        "<title>SnapToCursor</title>",
+        &format!("<title>SnapToCursor \u{00b7} {name}</title>"),
+        1,
+    )
+}
+
+/// The manifest with `name` as its short name (the Home Screen label on Android).
+pub fn named_manifest(json: &[u8], name: &str) -> Option<String> {
+    let mut m: serde_json::Value = serde_json::from_slice(json).ok()?;
+    let obj = m.as_object_mut()?;
+    obj.insert("short_name".into(), name.into());
+    obj.insert(
+        "name".into(),
+        format!("SnapToCursor \u{00b7} {name}").into(),
+    );
+    serde_json::to_string(&m).ok()
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// `PUT /api/delivery` carries a few bytes of JSON.
@@ -769,5 +824,37 @@ mod tests {
         };
         assert_eq!(rc, 0, "getsockopt: {}", std::io::Error::last_os_error());
         assert_eq!(value, DROP_UNACKED_AFTER_SECS);
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    const INDEX: &str = include_str!("../../../phone/index.html");
+    const MANIFEST: &str = include_str!("../../../phone/public/manifest.webmanifest");
+
+    #[test]
+    fn index_carries_the_mac_name() {
+        let html = named_index(INDEX, "Office \"iMac\" <2>");
+        assert!(html.contains(
+            r#"<meta name="apple-mobile-web-app-title" content="Office &quot;iMac&quot; &lt;2&gt;" />"#
+        ));
+        assert!(html.contains(
+            r#"<meta name="snaptocursor-mac" content="Office &quot;iMac&quot; &lt;2&gt;" />"#
+        ));
+        assert!(
+            html.contains("<title>SnapToCursor \u{00b7} Office &quot;iMac&quot; &lt;2&gt;</title>")
+        );
+    }
+
+    #[test]
+    fn manifest_carries_the_mac_name() {
+        let json = named_manifest(MANIFEST.as_bytes(), "Laptop").unwrap();
+        let m: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(m["short_name"], "Laptop");
+        assert_eq!(m["name"], "SnapToCursor \u{00b7} Laptop");
+        assert_eq!(m["display"], "standalone");
+        assert!(m.get("start_url").is_none());
     }
 }

@@ -1,4 +1,4 @@
-//! LAN identity helpers: the Bonjour local host name and the primary IPv4 address.
+//! LAN identity helpers: the Mac's names and the primary IPv4 address.
 
 use std::net::{Ipv4Addr, UdpSocket};
 use std::process::Command;
@@ -6,8 +6,17 @@ use std::process::Command;
 /// The macOS LocalHostName (e.g. `Anders-MacBook-Pro`); reachable as `<name>.local`.
 /// Uses `scutil`, which reads the same SystemConfiguration value as `SCDynamicStoreCopyLocalHostName`.
 pub fn local_host_name() -> Option<String> {
+    scutil_get("LocalHostName")
+}
+
+/// The macOS ComputerName from System Settings › General › About (e.g. `Anders’s MacBook Pro`).
+pub fn computer_name() -> Option<String> {
+    scutil_get("ComputerName")
+}
+
+fn scutil_get(key: &str) -> Option<String> {
     let out = Command::new("/usr/sbin/scutil")
-        .args(["--get", "LocalHostName"])
+        .args(["--get", key])
         .output()
         .ok()?;
     if !out.status.success() {
