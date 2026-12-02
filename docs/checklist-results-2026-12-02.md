@@ -6,7 +6,7 @@ The automated scenarios: `e2e/run.sh` passes 11/11 in Chrome (Safari not run thi
 
 | # | Item | Result | Notes |
 |---|------|--------|-------|
-| 12.1 | File → screenshot from Photo Library | NOT REPORTED | |
+| 12.1 | File → screenshot from Photo Library | PASS | The screenshot pasted into the prompt as an image. |
 | 12.2 | File → PDF, Goes to Paste | PASS (path) | In Cursor and in Claude Code the PDF arrives as its path text, not as an attachment, e.g. `"/Users/…/SnapToCursor/captures/2026-12-02_14-19-06_file_qkujx0_<name>.pdf"`. Claude Code turns the pasted path into an `@` file mention and reads the PDF from it. This is the planned fallback, so the app needs no change. |
-| 12.3 | File → PDF, Goes to the save folder, sent twice | NOT REPORTED | |
-| 12.4 | Progress ring on File | NOT REPORTED | |
+| 12.3 | File → PDF, Goes to the save folder, sent twice | NOT RUN YET | Owner is checking it. |
+| 12.4 | Progress ring on File | PASS | The progress ring around the File button was visible during the send. |
