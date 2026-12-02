@@ -94,3 +94,14 @@ export function SmallCloseIcon() {
     </svg>
   );
 }
+
+/** The text cursor that ends the wordmark: the same serifed I-beam as the app icon, in the cursor blue. */
+export function IBeamCaret({ height }: { height: number }) {
+  return (
+    <svg width={(height * 10) / 32} height={height} viewBox="0 0 10 32" fill="currentColor" className="text-cursor" aria-hidden="true">
+      <rect x="3" y="1" width="4" height="30" rx="1" />
+      <rect width="10" height="3.5" rx="1.75" />
+      <rect y="28.5" width="10" height="3.5" rx="1.75" />
+    </svg>
+  );
+}

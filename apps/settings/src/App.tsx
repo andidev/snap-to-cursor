@@ -223,7 +223,11 @@ export default function App() {
       <header className="mb-[18px] flex items-center justify-between">
         <h1 className="flex items-center gap-1 text-xl font-semibold tracking-[-0.01em]">
           SnapToCursor
-          <i className="inline-block h-5 w-[2px] rounded-[1px] bg-cursor" aria-hidden="true" />
+          <svg width="7" height="23" viewBox="0 0 10 32" fill="currentColor" className="text-cursor" aria-hidden="true">
+            <rect x="3" y="1" width="4" height="30" rx="1" />
+            <rect width="10" height="3.5" rx="1.75" />
+            <rect y="28.5" width="10" height="3.5" rx="1.75" />
+          </svg>
         </h1>
         <span className="flex items-center gap-1.5 text-muted">
           <Dot color={status.phone_connected ? "bg-ok" : "bg-[#b0b3ba]"} />

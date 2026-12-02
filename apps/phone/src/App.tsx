@@ -13,7 +13,7 @@ import { InstallHint } from "./InstallHint";
 import { PairPanel } from "./PairPanel";
 import { RequestPrompt, type RequestOutcome } from "./RequestPrompt";
 import { Shutter, type ShutterKind } from "./Shutter";
-import { CheckIcon } from "./icons";
+import { CheckIcon, IBeamCaret } from "./icons";
 import {
   describeDelivery,
   describeFailure,
@@ -245,7 +245,7 @@ export default function App() {
       <header className="flex h-8 shrink-0 items-center justify-between">
         <h1 className="flex items-center gap-[3px] text-[15px] font-semibold tracking-[-0.01em]">
           SnapToCursor
-          <i className="inline-block h-4 w-[2px] rounded-[1px] bg-cursor" aria-hidden="true" />
+          <IBeamCaret height={18} />
         </h1>
         <ConnectionBadge state={conn} />
       </header>
