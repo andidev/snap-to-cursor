@@ -255,11 +255,19 @@ final class E2EUITests: XCTestCase {
     /// restores the mode.
     func testPicker() {
         ensurePage()
-        // WebKit exposes each side of the toggle as a radio button named by its label.
-        let radios = browser.app.webViews.radioButtons
-        let paste = radios["Paste"]
-        let folder = radios.matching(NSPredicate(format: "label != 'Paste'")).firstMatch
-        let on = { (e: XCUIElement) in e.isSelected || (e.value as? String) == "1" }
+        // WebKit (Chrome on iOS) exposes each side of the toggle as an "Other" element labelled
+        // by its text, with value 1 when selected and 0 when not; its text is a StaticText
+        // child with the same label. The orchestrator's freefolder cleanup leaves no custom
+        // folder, so the folder side reads "Downloads".
+        let sides = browser.app.webViews.descendants(matching: .any)
+        let side = { (label: String) in
+            sides.matching(NSPredicate(
+                format: "label == %@ AND elementType != %d",
+                label, XCUIElement.ElementType.staticText.rawValue)).firstMatch
+        }
+        let paste = side("Paste")
+        let folder = side("Downloads")
+        let on = { (e: XCUIElement) in e.isSelected || "\(e.value ?? "")" == "1" }
         step("Goes to shows Paste") {
             waitFor(paste, "Goes to toggle", timeout: 20)
             let end = Date().addingTimeInterval(15)
