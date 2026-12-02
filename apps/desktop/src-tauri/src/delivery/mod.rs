@@ -13,22 +13,54 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
-pub const NO_FOLDER_MESSAGE: &str = "No custom folder set. Choose one in SnapToCursor's Settings.";
+/// Shown when "Save to folder" has no custom folder and the Mac has no `~/Downloads`.
+pub const NO_DOWNLOADS_MESSAGE: &str =
+    "No Downloads folder found. Choose a folder in SnapToCursor's Settings.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DeliveryMode {
     #[default]
     Paste,
-    Downloads,
+    /// Save a copy into `DeliveryConfig::folder`, or `~/Downloads` when none is set.
     Folder,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// Captures older than this are deleted from the app's working store, by default.
+pub const DEFAULT_CLEANUP_DAYS: u32 = 7;
+/// The longest "Delete old captures after N days" the Settings window accepts.
+pub const MAX_CLEANUP_DAYS: u32 = 365;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DeliveryConfig {
     pub mode: DeliveryMode,
+    /// The custom folder; `None` means `~/Downloads`.
     pub folder: Option<PathBuf>,
+    /// Delete captures from the app's working store after this many days; `None` keeps them.
+    /// Never touches the save folder.
+    pub cleanup_days: Option<u32>,
+}
+
+impl Default for DeliveryConfig {
+    fn default() -> Self {
+        DeliveryConfig {
+            mode: DeliveryMode::default(),
+            folder: None,
+            cleanup_days: Some(DEFAULT_CLEANUP_DAYS),
+        }
+    }
+}
+
+/// Read a settings file. Before Downloads became the default folder it was a mode of its
+/// own: `"downloads"` loads as Folder with no custom folder, so captures still go there.
+fn parse_config(bytes: &[u8]) -> Option<DeliveryConfig> {
+    let mut v: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    if v.get("mode").and_then(|m| m.as_str()) == Some("downloads") {
+        v["mode"] = "folder".into();
+        v["folder"] = serde_json::Value::Null;
+    }
+    serde_json::from_value(v).ok()
 }
 
 pub struct DeliverySettings {
@@ -41,7 +73,7 @@ impl DeliverySettings {
     pub fn load(path: &Path) -> Arc<DeliverySettings> {
         let cfg: DeliveryConfig = std::fs::read(path)
             .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .and_then(|b| parse_config(&b))
             .unwrap_or_default();
         let (tx, _rx) = watch::channel(cfg.clone());
         Arc::new(DeliverySettings {
@@ -65,6 +97,17 @@ impl DeliverySettings {
 
     pub fn set_folder(&self, folder: Option<PathBuf>) -> io::Result<DeliveryConfig> {
         self.update(|c| c.folder = folder)
+    }
+
+    /// `None` turns cleanup off; otherwise 1 to `MAX_CLEANUP_DAYS` days.
+    pub fn set_cleanup_days(&self, days: Option<u32>) -> io::Result<DeliveryConfig> {
+        if days.is_some_and(|d| !(1..=MAX_CLEANUP_DAYS).contains(&d)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Days must be between 1 and {MAX_CLEANUP_DAYS}"),
+            ));
+        }
+        self.update(|c| c.cleanup_days = days)
     }
 
     fn update(&self, f: impl FnOnce(&mut DeliveryConfig)) -> io::Result<DeliveryConfig> {
@@ -98,7 +141,7 @@ pub fn folder_display_name(p: &Path) -> String {
 }
 
 /// What the phone sees of the delivery settings: the mode and the custom folder's name,
-/// never its path.
+/// never its path. `folder_name: None` means captures are saved to Downloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeliveryView {
     pub mode: DeliveryMode,
@@ -138,7 +181,7 @@ pub enum CopyReason {
 pub enum FailKind {
     /// A setting needs fixing (no folder, folder gone): the message stands alone.
     Config,
-    /// The OS refused: the phone adds "It's also in SnapToCursor's captures folder."
+    /// The OS refused (a write or a paste failed): sending again may work.
     Os,
 }
 
@@ -292,41 +335,57 @@ impl LatestCapture {
     }
 }
 
-fn copy_into(
-    mode: DeliveryMode,
-    dir: &Path,
-    input: &PasteInput,
-    now: DateTime<Local>,
-) -> DeliveryResult {
-    match copy_to_folder(&input.original, dir, now) {
-        Ok(_) => DeliveryResult {
-            mode,
-            result: DeliveryOutcome::Saved,
-            app: None,
-            folder: Some(folder_display_name(dir)),
-            message: None,
-            reason: None,
-            kind: None,
-        },
-        Err(e) => io_failure(mode, dir, &e),
+fn saved(dir: &Path, message: Option<String>) -> DeliveryResult {
+    DeliveryResult {
+        mode: DeliveryMode::Folder,
+        result: DeliveryOutcome::Saved,
+        app: None,
+        folder: Some(folder_display_name(dir)),
+        message,
+        reason: None,
+        kind: None,
     }
 }
 
+/// What the phone shows when the custom folder failed and Downloads took the capture.
+fn fallback_message(dir: &Path, e: &io::Error) -> String {
+    let name = folder_display_name(dir);
+    match e.kind() {
+        io::ErrorKind::NotFound if !dir.is_dir() => format!(
+            "The folder {name} is gone, so it was saved to Downloads. Choose another in SnapToCursor's Settings."
+        ),
+        io::ErrorKind::PermissionDenied => {
+            format!("SnapToCursor can't write to {name}, so it was saved to Downloads.")
+        }
+        _ => format!("Couldn't save to {name}, so it was saved to Downloads."),
+    }
+}
+
+/// Paste, or save a copy: into the custom folder, or Downloads when none is set. When the
+/// custom folder fails, Downloads takes the capture instead, so it always lands somewhere
+/// the owner can see; only when that fails too is the delivery a failure.
 pub fn deliver(
     cfg: &DeliveryConfig,
     input: &PasteInput,
     backend: &dyn Delivery,
-    downloads_dir: &Path,
+    downloads_dir: Option<&Path>,
     now: DateTime<Local>,
 ) -> DeliveryResult {
-    match cfg.mode {
-        DeliveryMode::Paste => backend.paste(input),
-        DeliveryMode::Downloads => copy_into(DeliveryMode::Downloads, downloads_dir, input, now),
-        DeliveryMode::Folder => match &cfg.folder {
-            Some(dir) => copy_into(DeliveryMode::Folder, dir, input, now),
-            None => {
-                DeliveryResult::failed_config(DeliveryMode::Folder, NO_FOLDER_MESSAGE.to_string())
-            }
+    let mode = DeliveryMode::Folder;
+    match (cfg.mode, cfg.folder.as_deref(), downloads_dir) {
+        (DeliveryMode::Paste, _, _) => backend.paste(input),
+        (_, None, None) => DeliveryResult::failed_config(mode, NO_DOWNLOADS_MESSAGE.to_string()),
+        (_, None, Some(dl)) => match copy_to_folder(&input.original, dl, now) {
+            Ok(_) => saved(dl, None),
+            Err(e) => io_failure(mode, dl, &e),
+        },
+        (_, Some(dir), dl) => match copy_to_folder(&input.original, dir, now) {
+            Ok(_) => saved(dir, None),
+            Err(e) => match dl.map(|dl| (dl, copy_to_folder(&input.original, dl, now))) {
+                Some((dl, Ok(_))) => saved(dl, Some(fallback_message(dir, &e))),
+                // Report the custom folder's problem: that's the one to fix.
+                _ => io_failure(mode, dir, &e),
+            },
         },
     }
 }
@@ -390,6 +449,29 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_defaults_to_seven_days_and_can_be_turned_off() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("delivery.json");
+        // A file from before the setting existed gets the default.
+        std::fs::write(&f, r#"{"mode":"paste","folder":null}"#).unwrap();
+        let s = DeliverySettings::load(&f);
+        assert_eq!(s.get().cleanup_days, Some(7));
+        s.set_cleanup_days(None).unwrap();
+        assert_eq!(DeliverySettings::load(&f).get().cleanup_days, None);
+        s.set_cleanup_days(Some(30)).unwrap();
+        assert_eq!(DeliverySettings::load(&f).get().cleanup_days, Some(30));
+    }
+
+    #[test]
+    fn cleanup_days_out_of_range_are_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let s = DeliverySettings::load(&d.path().join("delivery.json"));
+        assert!(s.set_cleanup_days(Some(0)).is_err());
+        assert!(s.set_cleanup_days(Some(366)).is_err());
+        assert_eq!(s.get().cleanup_days, Some(7));
+    }
+
+    #[test]
     fn settings_bad_file_defaults() {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("delivery.json");
@@ -402,12 +484,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = DeliverySettings::load(&d.path().join("delivery.json"));
         let mut rx = s.subscribe();
-        s.set_mode(DeliveryMode::Downloads).unwrap();
+        s.set_mode(DeliveryMode::Folder).unwrap();
         tokio::time::timeout(Duration::from_secs(1), rx.changed())
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(rx.borrow().mode, DeliveryMode::Downloads);
+        assert_eq!(rx.borrow().mode, DeliveryMode::Folder);
     }
 
     #[test]
@@ -454,9 +536,10 @@ mod tests {
         let cfg = DeliveryConfig {
             mode: DeliveryMode::Folder,
             folder: Some(d.path().join("gone")),
+            ..Default::default()
         };
         let fake = Fake(Mutex::new(0));
-        let r = deliver(&cfg, &input(src.clone()), &fake, d.path(), at());
+        let r = deliver(&cfg, &input(src.clone()), &fake, None, at());
         assert_eq!(r.result, DeliveryOutcome::Failed);
         assert!(!r.message.unwrap().is_empty());
         assert!(src.exists());
@@ -470,8 +553,9 @@ mod tests {
         let cfg = DeliveryConfig {
             mode: DeliveryMode::Folder,
             folder: Some(d.path().join("Receipts")),
+            ..Default::default()
         };
-        let r = deliver(&cfg, &input(src), &Fake(Mutex::new(0)), d.path(), at());
+        let r = deliver(&cfg, &input(src), &Fake(Mutex::new(0)), None, at());
         assert_eq!(r.result, DeliveryOutcome::Failed);
         assert_eq!(
             r.message.as_deref(),
@@ -492,8 +576,9 @@ mod tests {
         let cfg = DeliveryConfig {
             mode: DeliveryMode::Folder,
             folder: Some(locked.clone()),
+            ..Default::default()
         };
-        let r = deliver(&cfg, &input(src), &Fake(Mutex::new(0)), d.path(), at());
+        let r = deliver(&cfg, &input(src), &Fake(Mutex::new(0)), None, at());
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(r.result, DeliveryOutcome::Failed);
         assert_eq!(
@@ -504,20 +589,98 @@ mod tests {
     }
 
     #[test]
+    fn gone_custom_folder_falls_back_to_downloads() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("a.jpg");
+        std::fs::write(&src, b"x").unwrap();
+        let dl = d.path().join("Downloads");
+        std::fs::create_dir(&dl).unwrap();
+        let cfg = DeliveryConfig {
+            mode: DeliveryMode::Folder,
+            folder: Some(d.path().join("Receipts")),
+            ..Default::default()
+        };
+        let r = deliver(&cfg, &input(src), &Fake(Mutex::new(0)), Some(&dl), at());
+        assert_eq!(r.result, DeliveryOutcome::Saved);
+        assert_eq!(r.folder.as_deref(), Some("Downloads"));
+        assert_eq!(
+            r.message.as_deref(),
+            Some("The folder Receipts is gone, so it was saved to Downloads. Choose another in SnapToCursor's Settings.")
+        );
+        assert_eq!(std::fs::read_dir(&dl).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn unwritable_custom_folder_falls_back_to_downloads() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("a.jpg");
+        std::fs::write(&src, b"x").unwrap();
+        let dl = d.path().join("Downloads");
+        std::fs::create_dir(&dl).unwrap();
+        let locked = d.path().join("Locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let cfg = DeliveryConfig {
+            mode: DeliveryMode::Folder,
+            folder: Some(locked.clone()),
+            ..Default::default()
+        };
+        let r = deliver(&cfg, &input(src), &Fake(Mutex::new(0)), Some(&dl), at());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(r.result, DeliveryOutcome::Saved);
+        assert_eq!(
+            r.message.as_deref(),
+            Some("SnapToCursor can't write to Locked, so it was saved to Downloads.")
+        );
+    }
+
+    #[test]
+    fn when_downloads_fails_too_the_custom_folder_problem_is_reported() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("a.jpg");
+        std::fs::write(&src, b"x").unwrap();
+        let cfg = DeliveryConfig {
+            mode: DeliveryMode::Folder,
+            folder: Some(d.path().join("Receipts")),
+            ..Default::default()
+        };
+        let missing_dl = d.path().join("NoDownloads");
+        let r = deliver(
+            &cfg,
+            &input(src),
+            &Fake(Mutex::new(0)),
+            Some(&missing_dl),
+            at(),
+        );
+        assert_eq!(r.result, DeliveryOutcome::Failed);
+        assert_eq!(
+            r.message.as_deref(),
+            Some("The folder Receipts is gone. Choose another in SnapToCursor's Settings.")
+        );
+    }
+
+    #[test]
+    fn no_custom_folder_and_no_downloads_is_a_config_failure() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("a.jpg");
+        std::fs::write(&src, b"x").unwrap();
+        let cfg = DeliveryConfig {
+            mode: DeliveryMode::Folder,
+            ..Default::default()
+        };
+        let r = deliver(&cfg, &input(src), &Fake(Mutex::new(0)), None, at());
+        assert_eq!(r.message.as_deref(), Some(NO_DOWNLOADS_MESSAGE));
+        assert_eq!(r.kind, Some(FailKind::Config));
+    }
+
+    #[test]
     fn other_io_error_ends_with_one_period() {
         let dir = Path::new("/x/Out");
-        let r = io_failure(
-            DeliveryMode::Downloads,
-            dir,
-            &io::Error::other("disk on fire"),
-        );
+        let r = io_failure(DeliveryMode::Folder, dir, &io::Error::other("disk on fire"));
         assert_eq!(r.message.as_deref(), Some("disk on fire."));
         assert_eq!(r.kind, Some(FailKind::Os));
-        let r = io_failure(
-            DeliveryMode::Downloads,
-            dir,
-            &io::Error::other("Disk full."),
-        );
+        let r = io_failure(DeliveryMode::Folder, dir, &io::Error::other("Disk full."));
         assert_eq!(r.message.as_deref(), Some("Disk full."));
     }
 
@@ -533,37 +696,61 @@ mod tests {
     }
 
     #[test]
-    fn folder_unset_reports_failed() {
-        let d = tempfile::tempdir().unwrap();
-        let src = d.path().join("a.jpg");
-        std::fs::write(&src, b"x").unwrap();
-        let cfg = DeliveryConfig {
-            mode: DeliveryMode::Folder,
-            folder: None,
-        };
-        let r = deliver(&cfg, &input(src), &Fake(Mutex::new(0)), d.path(), at());
-        assert_eq!(r.result, DeliveryOutcome::Failed);
-        assert_eq!(
-            r.message.as_deref(),
-            Some("No custom folder set. Choose one in SnapToCursor's Settings.")
-        );
-        assert_eq!(r.kind, Some(FailKind::Config));
-    }
-
-    #[test]
-    fn downloads_mode_saves() {
+    fn folder_unset_saves_to_downloads() {
         let d = tempfile::tempdir().unwrap();
         let src = d.path().join("a.jpg");
         std::fs::write(&src, b"x").unwrap();
         let dl = d.path().join("Downloads");
         std::fs::create_dir(&dl).unwrap();
         let cfg = DeliveryConfig {
-            mode: DeliveryMode::Downloads,
+            mode: DeliveryMode::Folder,
             folder: None,
+            ..Default::default()
         };
-        let r = deliver(&cfg, &input(src), &Fake(Mutex::new(0)), &dl, at());
+        let r = deliver(&cfg, &input(src), &Fake(Mutex::new(0)), Some(&dl), at());
         assert_eq!(r.result, DeliveryOutcome::Saved);
         assert_eq!(r.folder.as_deref(), Some("Downloads"));
+        assert_eq!(std::fs::read_dir(&dl).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn custom_folder_wins_over_downloads() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("a.jpg");
+        std::fs::write(&src, b"x").unwrap();
+        let dl = d.path().join("Downloads");
+        let shots = d.path().join("Shots");
+        std::fs::create_dir(&dl).unwrap();
+        std::fs::create_dir(&shots).unwrap();
+        let cfg = DeliveryConfig {
+            mode: DeliveryMode::Folder,
+            folder: Some(shots.clone()),
+            ..Default::default()
+        };
+        let r = deliver(&cfg, &input(src), &Fake(Mutex::new(0)), Some(&dl), at());
+        assert_eq!(r.folder.as_deref(), Some("Shots"));
+        assert_eq!(std::fs::read_dir(&shots).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&dl).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn legacy_downloads_mode_loads_as_folder_with_no_custom_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("delivery.json");
+        std::fs::write(&f, r#"{"mode":"downloads","folder":"/Users/a/Shots"}"#).unwrap();
+        let cfg = DeliverySettings::load(&f).get();
+        assert_eq!(cfg.mode, DeliveryMode::Folder);
+        assert_eq!(cfg.folder, None);
+    }
+
+    #[test]
+    fn legacy_folder_mode_keeps_its_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("delivery.json");
+        std::fs::write(&f, r#"{"mode":"folder","folder":"/Users/a/Shots"}"#).unwrap();
+        let cfg = DeliverySettings::load(&f).get();
+        assert_eq!(cfg.mode, DeliveryMode::Folder);
+        assert_eq!(cfg.folder, Some(PathBuf::from("/Users/a/Shots")));
     }
 
     #[test]
@@ -571,7 +758,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let fake = Fake(Mutex::new(0));
         let cfg = DeliveryConfig::default();
-        let r = deliver(&cfg, &input(d.path().join("a.jpg")), &fake, d.path(), at());
+        let r = deliver(&cfg, &input(d.path().join("a.jpg")), &fake, None, at());
         assert_eq!(*fake.0.lock().unwrap(), 1);
         assert_eq!(r.result, DeliveryOutcome::Pasted);
     }

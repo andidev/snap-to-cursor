@@ -17,6 +17,7 @@ use crate::media::macos::MacMedia;
 use crate::notify::TauriNotifier;
 use crate::pair_requests::PairRequests;
 use crate::pairing::Pairing;
+use crate::phone_name::PhoneName;
 use crate::phone_server::{self, DeliveryDeps, PhoneState, Presence};
 use crate::queue::Queue;
 use crate::store::{CaptureKind, Store};
@@ -47,11 +48,12 @@ fn show_settings(app: &AppHandle) {
     let _ = window.set_focus();
 }
 
-pub(crate) fn open_captures_folder(paths: &Paths) {
-    let _ = std::fs::create_dir_all(&paths.captures_dir);
-    let _ = std::process::Command::new("open")
-        .arg(&paths.captures_dir)
-        .spawn();
+/// Show the save folder in Finder: the custom folder, or Downloads when none is chosen.
+/// The app's own capture store stays out of sight.
+pub(crate) fn open_save_folder(delivery: &DeliverySettings) {
+    if let Some(dir) = delivery.get().folder.or_else(downloads_dir) {
+        let _ = std::process::Command::new("open").arg(dir).spawn();
+    }
 }
 
 /// Enable launch-at-login once, on first run of a release build; later user choices are respected.
@@ -132,7 +134,7 @@ fn start_mcp_server(
     Ok(())
 }
 
-/// The owner's `~/Downloads`, for the Downloads delivery mode.
+/// The owner's `~/Downloads`: where "Save to folder" saves until a custom folder is chosen.
 fn downloads_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
@@ -155,9 +157,12 @@ pub fn run() {
             commands::revoke_pairing,
             commands::answer_pair_request,
             commands::set_launch_at_login,
-            commands::open_captures_folder,
+            commands::open_save_folder,
+            commands::set_cleanup_days,
+            commands::set_phone_name,
             commands::set_delivery_mode,
             commands::choose_delivery_folder,
+            commands::reset_delivery_folder,
             commands::open_permission_settings,
         ])
         .setup(|app| {
@@ -166,13 +171,13 @@ pub fn run() {
             enable_autostart_on_first_run(app.handle(), &paths);
 
             let settings = MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
-            let captures =
-                MenuItemBuilder::with_id("captures", "Open captures folder").build(app)?;
+            let save_folder =
+                MenuItemBuilder::with_id("save-folder", "Open save folder").build(app)?;
             let test_request =
                 MenuItemBuilder::with_id("test-request", "Send test request").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
             let ports = Ports::load(&paths.settings_file);
-            let mut menu = MenuBuilder::new(app).items(&[&settings, &captures, &test_request]);
+            let mut menu = MenuBuilder::new(app).items(&[&settings, &save_folder, &test_request]);
             let pairing = Arc::new(Pairing::load_or_create(&paths.token_file)?);
             // One queue and presence for the whole app, shared by the phone and MCP servers.
             let queue = Queue::new();
@@ -180,8 +185,20 @@ pub fn run() {
             let presence = Arc::new(Presence::default());
             // The same `DeliverySettings` serves the phone, the MCP side and the Settings window.
             let delivery = DeliverySettings::load(&paths.delivery_file);
+            tauri::async_runtime::spawn(crate::cleanup::run(
+                paths.captures_dir.clone(),
+                delivery.clone(),
+            ));
             let pair_requests = Arc::new(PairRequests::default());
-            let settings_state = Arc::new(SettingsState::new(
+            // One name for the phone page and Settings; the Mac's own name until the owner sets one.
+            let phone_name = Arc::new(PhoneName::load(
+                &paths.phone_name_file,
+                crate::phone_name::default_name(
+                    crate::hostname::computer_name().as_deref(),
+                    crate::hostname::local_host_name().as_deref(),
+                ),
+            ));
+            let mut settings_state = SettingsState::new(
                 paths.clone(),
                 ports,
                 pairing.clone(),
@@ -189,7 +206,9 @@ pub fn run() {
                 delivery.clone(),
                 Arc::new(MacPermissions),
                 pair_requests.clone(),
-            ));
+            );
+            settings_state.phone_name = phone_name.clone();
+            let settings_state = Arc::new(settings_state);
             let tray_queue = queue.clone();
             let notifier = Arc::new(TauriNotifier(app.handle().clone()));
             // One latest-capture slot: the phone server sets it, the MCP tool reads it.
@@ -220,6 +239,7 @@ pub fn run() {
                 delivery_deps,
                 |state| {
                     state.pair_requests = pair_requests;
+                    state.phone_name = phone_name;
                     // A phone asking to pair: bring Settings forward to allow or deny it.
                     let handle = app.handle().clone();
                     state.on_pair_request = Arc::new(move || {
@@ -257,6 +277,7 @@ pub fn run() {
                     .build(app)?;
                 menu = menu.separator().item(&warning);
             }
+            let tray_delivery = settings_state.delivery.clone();
             app.manage(settings_state);
             let menu = menu.separator().item(&quit).build()?;
 
@@ -265,7 +286,7 @@ pub fn run() {
                 .menu(&menu)
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "settings" => show_settings(app),
-                    "captures" => open_captures_folder(&paths),
+                    "save-folder" => open_save_folder(&tray_delivery),
                     "test-request" => {
                         tray_queue.create(
                             CaptureKind::Photo,

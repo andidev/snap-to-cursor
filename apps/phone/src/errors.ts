@@ -37,7 +37,8 @@ export function describePairFailure(f: Failure): string {
   return `Your Mac couldn't take the request (error ${f.status}). Try again.`;
 }
 
-export type DeliveryMode = "paste" | "downloads" | "folder";
+/** "folder" saves to the Mac's custom folder, or Downloads when none is chosen. */
+export type DeliveryMode = "paste" | "folder";
 
 /** What the Mac reports about where it put a capture. */
 export interface DeliveryResult {
@@ -47,21 +48,16 @@ export interface DeliveryResult {
   folder?: string | null;
   message?: string | null;
   reason?: "not_trusted" | "no_target" | "locked" | null;
-  /** Set on `failed`: "config" stands alone, "os" gets the captures-folder note. */
+  /** Set on `failed`: "config" means a setting needs fixing, "os" that macOS refused. */
   kind?: "config" | "os" | null;
 }
 
 /** The "Goes to" setting, as the Mac sends and accepts it. */
 export interface DeliverySettings {
   mode: DeliveryMode;
+  /** The custom folder's name; null means Downloads. */
   folder_name: string | null;
 }
-
-/** Fallback for a Mac that sends no `kind`: configuration messages, where the captures-folder note doesn't apply. */
-const CONFIG_MESSAGES = [
-  "No custom folder set. Choose one in SnapToCursor's Settings.",
-  "No Downloads folder found.",
-];
 
 /** On-screen wording for what happened to a capture on the Mac. */
 export function describeDelivery(r: DeliveryResult): string {
@@ -75,12 +71,10 @@ export function describeDelivery(r: DeliveryResult): string {
       if (r.reason === "locked") return "Copied on your Mac. Unlock it and press ⌘V to paste.";
       return "Copied on your Mac. Press ⌘V to paste.";
     case "saved":
-      return `Saved to ${r.folder ?? "your folder"}`;
-    case "failed": {
-      const message = r.message ?? "Delivery failed.";
-      const isConfig = r.kind ? r.kind === "config" : CONFIG_MESSAGES.includes(message);
-      return isConfig ? message : `${message} It's also in SnapToCursor's captures folder.`;
-    }
+      // A message on a save says the custom folder failed and Downloads took it instead.
+      return r.message ?? `Saved to ${r.folder ?? "your folder"}`;
+    case "failed":
+      return r.message ?? "Your Mac couldn't deliver it."
   }
 }
 

@@ -97,3 +97,47 @@ async fn home_screen_files_are_served_without_a_token() {
         assert_eq!(res.headers()[reqwest::header::CONTENT_TYPE], mime, "{path}");
     }
 }
+
+/// The built page and manifest go out under this Mac's name, so each Mac installs on the
+/// Home Screen as its own app with its own label.
+#[tokio::test]
+async fn page_and_manifest_carry_the_mac_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::new(dir.path().join("captures")));
+    let pairing = Arc::new(Pairing::load_or_create(&dir.path().join("pairing-token")).unwrap());
+    let mut state = PhoneState::new(
+        store,
+        pairing,
+        snaptocursor::queue::Queue::new(),
+        Default::default(),
+        support::delivery_deps(dir.path(), Default::default()),
+    );
+    let name = Arc::new(snaptocursor::phone_name::PhoneName::in_memory(
+        "MacBook Pro",
+    ));
+    state.phone_name = name.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
+    let base = format!("http://{addr}");
+
+    let html = reqwest::get(format!("{base}/?t=x"))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        html.contains(r#"name="apple-mobile-web-app-title" content="MacBook Pro""#),
+        "{html}"
+    );
+    assert!(html.contains(r#"name="snaptocursor-mac" content="MacBook Pro""#));
+
+    name.set("Office").unwrap();
+    let res = reqwest::get(format!("{base}/manifest.webmanifest"))
+        .await
+        .unwrap();
+    assert_eq!(res.headers()["content-type"], "application/manifest+json");
+    let m: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(m["short_name"], "Office");
+}

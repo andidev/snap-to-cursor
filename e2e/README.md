@@ -32,12 +32,12 @@ Every external command is bounded with `perl -e 'alarm N; exec …'`. Output goe
 | freefolder | "Take photo" with no request open → shutter → Use Photo; shows "Saved to e2e-out-folder" | creates `<dev data>/e2e-out-folder`, sets it with `/debug/delivery-folder` and `PUT /api/delivery` mode `folder` (and checks both took before the phone sends); a file named `SnapToCursor YYYY-MM-DD at HH.MM.SS.<ext>` is there; cleanup removes the folder, sets the folder to null and restores the mode |
 | latest | none (runs after freefolder) | MCP `get_latest_capture` returns 1 JPEG image block |
 | freepaste | as freefolder; shows exactly "Copied on your Mac. Press ⌘V to paste." | `/debug/delivery-dry-run` on, mode `paste`; the clipboard is set to text first, then `osascript -e 'clipboard info'` lists JPEG or TIFF (only the type list is read); cleanup turns dry-run off and restores the mode |
-| picker | "Goes to" shows "Paste at cursor"; choose "Downloads"; it shows "Downloads" | sets mode `paste` first; `GET /api/delivery` gives mode `downloads`; restores the previous mode. Nothing is sent |
+| picker | "Goes to" shows Paste; one tap on the folder side selects it | sets mode `paste` first; `GET /api/delivery` gives mode `folder`; restores the previous mode. Nothing is sent |
 | unpair | "This phone isn't paired anymore." is shown, badge "Not paired"; taps "Ask your Mac to pair", reports the 4-digit code, and is "Connected" again after Allow | revoke (the settings command path); message within 5 s; presence drops; `/debug/status` shows the same `pair_code`; `/debug/pair-answer` allows it; presence comes back |
 
 Default order: pair, photo, decline, cancel, video, liveness, freefolder, latest, freepaste, picker, unpair.
 
-The free-capture scenarios use the same "Take photo" button as requests: with no request open it sends a free capture, so the orchestrator checks no request is pending first. They never send a capture in Downloads mode, so your real `~/Downloads` is never written. Paste mode runs only in dry-run: the Mac copies to the clipboard (overwriting it) but never posts a keystroke and never asks for Accessibility. The real paste is item 8 of [`docs/manual-checklist.md`](../docs/manual-checklist.md).
+The free-capture scenarios use the same "Take photo" button as requests: with no request open it sends a free capture, so the orchestrator checks no request is pending first. They never send a capture to a folder without first setting `e2e-out-folder`, so your real `~/Downloads` is never written. Paste mode runs only in dry-run: the Mac copies to the clipboard (overwriting it) but never posts a keystroke and never asks for Accessibility. The real paste is item 8 of [`docs/manual-checklist.md`](../docs/manual-checklist.md).
 
 The freefolder cleanup resets the debug delivery folder to null (`/debug/delivery-folder` `{"path": null}`), removes `e2e-out-folder` and restores the previous mode, even when the scenario fails.
 

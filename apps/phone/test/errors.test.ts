@@ -16,26 +16,17 @@ describe("describeFailure", () => {
 });
 
 describe("describeDelivery", () => {
-  it("covers no-suffix configuration messages", () => {
-    const failed = (message: string) =>
-      describeDelivery({ mode: "downloads", result: "failed", message });
-    expect(failed("No Downloads folder found.")).toBe("No Downloads folder found.");
-    expect(failed("No custom folder set. Choose one in SnapToCursor's Settings.")).toBe(
-      "No custom folder set. Choose one in SnapToCursor's Settings.",
-    );
-    expect(failed("Disk full.")).toBe("Disk full. It's also in SnapToCursor's captures folder.");
-  });
-
-  it("adds the captures-folder note by kind", () => {
+  it("shows a failure as the Mac words it, with no captures-folder note", () => {
     const gone = "The folder Receipts is gone. Choose another in SnapToCursor's Settings.";
     expect(describeDelivery({ mode: "folder", result: "failed", message: gone, kind: "config" })).toBe(gone);
-    expect(
-      describeDelivery({ mode: "folder", result: "failed", message: "SnapToCursor can't write to Receipts.", kind: "os" }),
-    ).toBe("SnapToCursor can't write to Receipts. It's also in SnapToCursor's captures folder.");
-    // An "os" kind wins over the fallback string list.
-    expect(describeDelivery({ mode: "downloads", result: "failed", message: "No Downloads folder found.", kind: "os" })).toBe(
-      "No Downloads folder found. It's also in SnapToCursor's captures folder.",
-    );
+    expect(describeDelivery({ mode: "folder", result: "failed", message: "Disk full.", kind: "os" })).toBe("Disk full.");
+    expect(describeDelivery({ mode: "folder", result: "failed" })).toBe("Your Mac couldn't deliver it.");
+  });
+
+  it("a save into Downloads after the custom folder failed says why", () => {
+    const why = "The folder Receipts is gone, so it was saved to Downloads. Choose another in SnapToCursor's Settings.";
+    expect(describeDelivery({ mode: "folder", result: "saved", folder: "Downloads", message: why })).toBe(why);
+    expect(describeDelivery({ mode: "folder", result: "saved", folder: "Receipts" })).toBe("Saved to Receipts");
   });
 
   it("copied without a reason uses the no-target copy", () => {

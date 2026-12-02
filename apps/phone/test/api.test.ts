@@ -396,13 +396,13 @@ describe("delivery settings calls", () => {
   });
 
   it("putDelivery sends the mode", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(Response.json({ mode: "downloads", folder_name: null }));
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ mode: "folder", folder_name: null }));
     vi.stubGlobal("fetch", fetchMock);
-    await expect(putDelivery("downloads")).resolves.toEqual({ mode: "downloads", folder_name: null });
+    await expect(putDelivery("folder")).resolves.toEqual({ mode: "folder", folder_name: null });
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("/api/delivery");
     expect(init.method).toBe("PUT");
-    expect(JSON.parse(init.body)).toEqual({ mode: "downloads" });
+    expect(JSON.parse(init.body)).toEqual({ mode: "folder" });
   });
 
   it("putDelivery rejects with the status copy", async () => {

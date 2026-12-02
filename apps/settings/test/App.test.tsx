@@ -22,11 +22,12 @@ const status = {
   mcp_url: "http://127.0.0.1:47801/mcp",
   stdio_command: "/Apps/SnapToCursor.app/Contents/MacOS/snaptocursor",
   launch_at_login: true,
-  captures_dir: "/captures",
+  cleanup_days: 7 as number | null,
   problems: [] as string[],
   delivery: { mode: "paste", folder_name: null as string | null },
   permissions: { accessibility: true, notifications: "granted" },
   pair_request: null as { code: string; device: string } | null,
+  phone_name: { name: "MacBook Pro", custom: null as string | null, default: "MacBook Pro", max_chars: 30 },
 };
 
 let current = status;
@@ -99,16 +100,67 @@ describe("settings App", () => {
     ).toBeTruthy();
   });
 
-  it("open at login toggle and Show in Finder call commands", async () => {
+  it("open at login toggle calls its command", async () => {
     await renderApp();
     await act(async () => {
       fireEvent.click(screen.getByLabelText("Open at login"));
     });
     expect(invoke).toHaveBeenCalledWith("set_launch_at_login", { enabled: false });
+  });
+
+  it("has no second captures folder, and Show in Finder opens the save folder", async () => {
+    await renderApp();
+    expect(screen.queryByText(/also kept on this Mac/)).toBeNull();
+    // Paste mode: there is no folder to show.
+    expect(screen.queryByText("Show in Finder")).toBeNull();
+    current = { ...status, delivery: { mode: "folder", folder_name: null } };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
     await act(async () => {
       fireEvent.click(screen.getByText("Show in Finder"));
     });
-    expect(invoke).toHaveBeenCalledWith("open_captures_folder");
+    expect(invoke).toHaveBeenCalledWith("open_save_folder");
+  });
+
+  it("delete old captures: on at 7 days, can be turned off, and takes another number", async () => {
+    await renderApp();
+    const toggle = screen.getByLabelText("Delete old captures") as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+    const days = screen.getByLabelText("Days to keep captures") as HTMLInputElement;
+    expect(days.value).toBe("7");
+    fireEvent.change(days, { target: { value: "30" } });
+    await act(async () => {
+      fireEvent.blur(days);
+    });
+    expect(invoke).toHaveBeenCalledWith("set_cleanup_days", { days: 30 });
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+    expect(invoke).toHaveBeenCalledWith("set_cleanup_days", { days: null });
+  });
+
+  it("delete old captures: an out-of-range number is not saved", async () => {
+    await renderApp();
+    const days = screen.getByLabelText("Days to keep captures") as HTMLInputElement;
+    for (const bad of ["0", "366", "2.5", ""]) {
+      fireEvent.change(days, { target: { value: bad } });
+      await act(async () => {
+        fireEvent.blur(days);
+      });
+      expect(days.value).toBe("7");
+    }
+    expect(invoke).not.toHaveBeenCalledWith("set_cleanup_days", expect.anything());
+  });
+
+  it("delete old captures: off hides the number, turning it on uses 7 days", async () => {
+    current = { ...status, cleanup_days: null };
+    await renderApp();
+    expect(screen.queryByLabelText("Days to keep captures")).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText("Delete old captures"));
+    });
+    expect(invoke).toHaveBeenCalledWith("set_cleanup_days", { days: 7 });
   });
 
   it("Unpair asks for confirmation, then revokes and refreshes the QR", async () => {
@@ -251,16 +303,30 @@ describe("settings App", () => {
     await renderApp();
     expect(screen.getByText("Captures you send")).toBeTruthy();
     expect((screen.getByLabelText("Paste at cursor") as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByLabelText("Downloads")).toBeNull();
     await act(async () => {
-      fireEvent.click(screen.getByLabelText("Downloads"));
+      fireEvent.click(screen.getByLabelText("Save to folder"));
     });
-    expect(invoke).toHaveBeenCalledWith("set_delivery_mode", { mode: "downloads" });
+    // No folder chosen is fine: it saves to Downloads, so no folder dialog opens.
+    expect(invoke).toHaveBeenCalledWith("set_delivery_mode", { mode: "folder" });
+    expect(invoke).not.toHaveBeenCalledWith("choose_delivery_folder");
+  });
+
+  it("save_to_folder_without_a_folder_shows_downloads", async () => {
+    current = { ...status, delivery: { mode: "folder", folder_name: null } };
+    await renderApp();
+    expect(screen.getByText("Downloads")).toBeTruthy();
+    expect(screen.getByText("Change…")).toBeTruthy();
+    expect(screen.queryByText("Use Downloads")).toBeNull();
+  });
+
+  it("use_downloads_clears_the_custom_folder", async () => {
+    current = { ...status, delivery: { mode: "folder", folder_name: "Shots" } };
+    await renderApp();
     await act(async () => {
-      fireEvent.click(screen.getByLabelText("Folder"));
+      fireEvent.click(screen.getByText("Use Downloads"));
     });
-    // No folder yet: picking Folder asks for one instead of switching to an empty folder mode.
-    expect(invoke).toHaveBeenCalledWith("choose_delivery_folder");
-    expect(invoke).not.toHaveBeenCalledWith("set_delivery_mode", { mode: "folder" });
+    expect(invoke).toHaveBeenCalledWith("reset_delivery_folder");
   });
 
   it("choose_folder_shows_name", async () => {
@@ -273,9 +339,10 @@ describe("settings App", () => {
       }
       return undefined;
     });
+    current = { ...current, delivery: { mode: "folder", folder_name: null } };
     await renderApp();
     await act(async () => {
-      fireEvent.click(screen.getByLabelText("Folder"));
+      fireEvent.click(screen.getByText("Change…"));
     });
     expect(invoke).toHaveBeenCalledWith("choose_delivery_folder");
     expect(screen.getByText("Receipts")).toBeTruthy();
@@ -288,10 +355,10 @@ describe("settings App", () => {
     expect(screen.getByText("After updating SnapToCursor you may need to allow it again.")).toBeTruthy();
   });
 
-  it("no_warning_in_downloads_mode_without_accessibility", async () => {
+  it("no_warning_in_folder_mode_without_accessibility", async () => {
     current = {
       ...status,
-      delivery: { mode: "downloads", folder_name: null },
+      delivery: { mode: "folder", folder_name: null },
       permissions: { accessibility: false, notifications: "granted" },
     };
     await renderApp();
@@ -380,11 +447,11 @@ describe("settings App, pair requests", () => {
 });
 
 describe("settings App, folder mode", () => {
-  it("with a folder set, picking Folder switches mode and Change… picks another", async () => {
+  it("with a folder set, picking Save to folder switches mode and Change… picks another", async () => {
     current = { ...status, delivery: { mode: "paste", folder_name: "Shots" } };
     await renderApp();
     await act(async () => {
-      fireEvent.click(screen.getByLabelText("Folder"));
+      fireEvent.click(screen.getByLabelText("Save to folder"));
     });
     expect(invoke).toHaveBeenCalledWith("set_delivery_mode", { mode: "folder" });
     current = { ...status, delivery: { mode: "folder", folder_name: "Shots" } };
@@ -402,5 +469,37 @@ describe("settings App, folder mode", () => {
     await renderApp();
     expect(screen.queryByText("Open Settings")).toBeNull();
     expect(screen.queryByText("After updating SnapToCursor you may need to allow it again.")).toBeNull();
+  });
+});
+
+describe("settings App, name on phone", () => {
+  it("shows the Mac's own name as the placeholder and saves a typed name on Enter", async () => {
+    await renderApp();
+    const field = screen.getByLabelText("Name on phone") as HTMLInputElement;
+    expect(field.value).toBe("");
+    expect(field.placeholder).toBe("MacBook Pro");
+    expect(field.maxLength).toBe(30);
+    await act(async () => {
+      fireEvent.change(field, { target: { value: "  Office  " } });
+      fireEvent.keyDown(field, { key: "Enter" });
+      fireEvent.blur(field);
+    });
+    expect(invoke).toHaveBeenCalledWith("set_phone_name", { name: "Office" });
+  });
+
+  it("clearing the name goes back to the Mac's own, and an unchanged name saves nothing", async () => {
+    current = { ...status, phone_name: { ...status.phone_name, name: "Office", custom: "Office" } };
+    await renderApp();
+    const field = screen.getByLabelText("Name on phone") as HTMLInputElement;
+    expect(field.value).toBe("Office");
+    await act(async () => {
+      fireEvent.blur(field);
+    });
+    expect(invoke).not.toHaveBeenCalledWith("set_phone_name", expect.anything());
+    await act(async () => {
+      fireEvent.change(field, { target: { value: "" } });
+      fireEvent.blur(field);
+    });
+    expect(invoke).toHaveBeenCalledWith("set_phone_name", { name: "" });
   });
 });

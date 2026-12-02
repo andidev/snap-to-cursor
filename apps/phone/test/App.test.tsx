@@ -37,7 +37,7 @@ const photoReq: PendingRequest = {
   created_at: "2026-12-01T10:00:00Z",
 };
 const videoReq: PendingRequest = { ...photoReq, id: "vid", kind: "video", prompt: "the error blinking", max_seconds: 10 };
-const NO_FOLDER = "No custom folder set. Choose one in SnapToCursor's Settings.";
+const NO_FOLDER = "No Downloads folder found. Choose a folder in SnapToCursor's Settings.";
 const HINT = /Tap a button to send a photo or video to your Mac/;
 
 let push: (p: PendingRequest[]) => void;
@@ -313,15 +313,31 @@ describe("captures you send", () => {
     ],
     [{ result: "copied", reason: "no_target" }, "Copied on your Mac. Press ⌘V to paste."],
     [{ result: "copied", reason: "locked" }, "Copied on your Mac. Unlock it and press ⌘V to paste."],
-    [{ mode: "downloads", result: "saved", folder: "Downloads" }, "Saved to Downloads"],
-    [{ result: "failed", message: "Permission denied." }, "Permission denied. It's also in SnapToCursor's captures folder."],
-    [{ mode: "folder", result: "failed", message: NO_FOLDER }, NO_FOLDER],
+    [{ mode: "folder", result: "saved", folder: "Downloads" }, "Saved to Downloads"],
   ] as [Partial<DeliveryResult>, string][])("shows what the Mac did: %o", async (delivery, copy) => {
     respond(delivery);
     setup();
     pickPhoto();
     await waitFor(() => expect(screen.getByText(copy)).toBeTruthy());
   });
+
+  it.each([
+    [{ result: "failed", message: "Permission denied." }, "Permission denied."],
+    [{ mode: "folder", result: "failed", message: NO_FOLDER }, NO_FOLDER],
+  ] as [Partial<DeliveryResult>, string][])(
+    "a failed delivery shows the Mac's words and Try again, which sends it again: %o",
+    async (delivery, copy) => {
+      respond(delivery);
+      setup();
+      pickPhoto();
+      await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(copy));
+      expect(screen.queryByText(/captures folder/)).toBeNull();
+      respond({ mode: "folder", result: "saved", folder: "Downloads" });
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(screen.getByText("Saved to Downloads")).toBeTruthy());
+      expect(uploadFreeCapture).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("clears the confirmation after 4 s", async () => {
     vi.useFakeTimers();
@@ -384,44 +400,76 @@ describe("captures you send", () => {
 });
 
 describe("Goes to", () => {
-  const picker = () => screen.getByLabelText("Goes to") as HTMLSelectElement;
+  const option = (name: RegExp) => screen.getByRole("radio", { name }) as HTMLInputElement;
+  const paste = () => option(/^Paste$/);
+  const folder = () => option(/Downloads|Shots/);
 
-  it("puts the chosen mode", async () => {
-    vi.mocked(putDelivery).mockResolvedValue({ mode: "downloads", folder_name: null });
+  it("is a two-way toggle: Paste, or the Mac's folder (Downloads by default)", () => {
     setup();
-    fireEvent.change(picker(), { target: { value: "downloads" } });
-    await waitFor(() => expect(putDelivery).toHaveBeenCalledWith("downloads"));
-    await waitFor(() => expect(picker().value).toBe("downloads"));
+    expect(screen.getByRole("radiogroup", { name: "Goes to" })).toBeTruthy();
+    expect(screen.getAllByRole("radio")).toHaveLength(2);
+    expect(paste().checked).toBe(true);
+    expect(option(/^Downloads$/).checked).toBe(false);
+  });
+
+  it("switches with one tap", async () => {
+    vi.mocked(putDelivery).mockResolvedValue({ mode: "folder", folder_name: null });
+    setup();
+    fireEvent.click(folder());
+    await waitFor(() => expect(putDelivery).toHaveBeenCalledWith("folder"));
+    await waitFor(() => expect(folder().checked).toBe(true));
+    expect(screen.getByText("Saved to Downloads on your Mac")).toBeTruthy();
+  });
+
+  it("tapping the chosen side sends nothing", () => {
+    setup();
+    fireEvent.click(paste());
+    expect(putDelivery).not.toHaveBeenCalled();
   });
 
   it("reverts and shows the error when the PUT fails", async () => {
     vi.mocked(putDelivery).mockRejectedValue(new ApiError({ network: true }));
     vi.mocked(getDelivery).mockResolvedValue({ mode: "paste", folder_name: null });
     setup();
-    fireEvent.change(picker(), { target: { value: "downloads" } });
+    fireEvent.click(folder());
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Can't reach your Mac"));
-    expect(picker().value).toBe("paste");
+    expect(paste().checked).toBe(true);
   });
 
   it("follows the Mac's delivery events, folder name included", () => {
     setup();
-    expect(picker().value).toBe("paste");
-    expect(screen.getByRole("option", { name: "Custom folder (not set)" })).toBeTruthy();
     act(() => setDelivery({ mode: "folder", folder_name: "Shots" }));
-    expect(picker().value).toBe("folder");
-    expect(screen.getByRole("option", { name: "Custom folder (Shots)" })).toBeTruthy();
+    expect(option(/^Shots$/).checked).toBe(true);
+    expect(screen.getByText("Saved to Shots on your Mac")).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: /Downloads/ })).toBeNull();
+  });
+
+  it("while a request is open, says the asked-for kind goes to the agent instead", () => {
+    setup([photoReq]);
+    expect(screen.queryByRole("radiogroup", { name: "Goes to" })).toBeNull();
+    expect(screen.getByText("goes to the agent").textContent).toBe("Photo goes to the agent");
+    expect(screen.getByText(/· Video: Paste/)).toBeTruthy();
+    act(() => setDelivery({ mode: "folder", folder_name: null }));
+    expect(screen.getByText(/· Video: Downloads/)).toBeTruthy();
+  });
+
+  it("names the photo side for a video request, and comes back once the request is gone", () => {
+    setup([videoReq]);
+    expect(screen.getByText(/· Photo: Paste/)).toBeTruthy();
+    act(() => push([]));
+    expect(screen.getByRole("radiogroup", { name: "Goes to" })).toBeTruthy();
   });
 
   it("is off while the PUT is pending and while offline", async () => {
     let finish: (d: DeliverySettings) => void = () => {};
     vi.mocked(putDelivery).mockImplementation(() => new Promise((r) => (finish = r)));
     setup();
-    fireEvent.change(picker(), { target: { value: "downloads" } });
-    expect(picker().disabled).toBe(true);
-    await act(async () => finish({ mode: "downloads", folder_name: null }));
-    expect(picker().disabled).toBe(false);
+    fireEvent.click(folder());
+    expect(paste().disabled).toBe(true);
+    await act(async () => finish({ mode: "folder", folder_name: null }));
+    expect(paste().disabled).toBe(false);
     act(() => setConn("reconnecting"));
-    expect(picker().disabled).toBe(true);
+    expect(paste().disabled).toBe(true);
   });
 });
 
@@ -499,5 +547,25 @@ describe("pairing", () => {
     expect(screen.getByRole("button", { name: "Ask your Mac to pair" })).toBeTruthy();
     const signal = vi.mocked(awaitPairAnswer).mock.calls[0][1] as AbortSignal;
     expect(signal.aborted).toBe(true);
+  });
+});
+
+describe("App, which Mac", () => {
+  afterEach(() => document.head.querySelector('meta[name="snaptocursor-mac"]')?.remove());
+
+  it("shows the Mac's name from the page next to the title, leaving the badge as it was", () => {
+    const meta = document.createElement("meta");
+    meta.name = "snaptocursor-mac";
+    meta.content = "Office iMac";
+    document.head.append(meta);
+    render(<App />);
+    act(() => setConn("connected"));
+    expect(screen.getByLabelText("Mac: Office iMac").textContent).toBe("Office iMac");
+    expect(screen.getByRole("status").textContent).toBe("Connected");
+  });
+
+  it("shows no name when the page carries none", () => {
+    render(<App />);
+    expect(screen.queryByLabelText(/^Mac:/)).toBeNull();
   });
 });
