@@ -128,3 +128,27 @@ itself; set the password in the terminal you build from:
 ```sh
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD='…'
 ```
+
+## Cutting a release
+
+1. Set the new version in all three places: `apps/desktop/src-tauri/tauri.conf.json`,
+   `apps/desktop/src-tauri/Cargo.toml` (`[package]`) and `apps/desktop/package.json`. Run
+   `cargo check` once in `apps/desktop/src-tauri` so `Cargo.lock` follows.
+2. In `CHANGELOG.md`, move the `Unreleased` entries under `## [X.Y.Z] - YYYY-MM-DD`.
+3. Commit, then tag and push the tag:
+
+   ```sh
+   git tag vX.Y.Z && git push origin vX.Y.Z
+   ```
+
+4. The **Release** workflow checks the tag against the versions, runs the tests, builds one
+   app for Apple silicon and Intel, signs it with `andidev`, and creates a **draft** release
+   `SnapToCursor X.Y.Z` with the `.dmg`, the updater bundle (`.app.tar.gz` + `.sig`) and
+   `latest.json`. If the app isn't signed with the `andidev` certificate, it deletes the draft
+   and fails.
+5. Test the draft (below), then publish it on GitHub. Only published releases reach the
+   updater: the app reads `releases/latest/download/latest.json`.
+
+Pull requests that change the app or the release setup run the same workflow as a dry run:
+built and signature-checked, nothing released. It can also be started by hand from the
+Actions tab once the workflow is on `main`.

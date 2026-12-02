@@ -1,0 +1,115 @@
+# Builds SnapToCursor and, for a version tag, creates a DRAFT GitHub release with the
+# installer, the updater bundle and latest.json. The owner tests the draft and publishes it
+# by hand (docs/release.md). Pull requests that touch the release setup run the same build
+# as a dry run: built and signature-checked, nothing released.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - apps/desktop/**
+      - scripts/check-version.sh
+      - scripts/changelog-section.sh
+      - scripts/andidev.pem
+  workflow_dispatch: # a dry run from main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Windows goes here later, e.g. { platform: windows-latest, args: "", app: … }.
+          - platform: macos-latest
+            args: --target universal-apple-darwin
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            app: apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/SnapToCursor.app
+    runs-on: ${{ matrix.platform }}
+    env:
+      IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches the app version
+        if: env.IS_TAG == 'true'
+        run: scripts/check-version.sh "$GITHUB_REF_NAME"
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_targets }}
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+
+      - run: pnpm install --frozen-lockfile
+      - name: Tests
+        run: pnpm test
+
+      - name: Release notes from CHANGELOG.md
+        id: notes
+        if: env.IS_TAG == 'true'
+        run: |
+          {
+            echo "body<<SNAPTOCURSOR_NOTES_END"
+            scripts/changelog-section.sh "${GITHUB_REF_NAME#v}"
+            echo "SNAPTOCURSOR_NOTES_END"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build (and draft the release for a tag)
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: apps/desktop
+          tauriScript: pnpm tauri
+          args: ${{ matrix.args }}
+          # Empty for a dry run: tauri-action then only builds.
+          tagName: ${{ env.IS_TAG == 'true' && github.ref_name || '' }}
+          releaseName: SnapToCursor __VERSION__
+          releaseBody: ${{ steps.notes.outputs.body }}
+          releaseDraft: true
+          uploadUpdaterJson: true
+
+      - name: Signed with the andidev certificate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          want="$(openssl x509 -in scripts/andidev.pem -noout -fingerprint -sha1 | sed 's/.*=//; s/://g' | tr 'A-F' 'a-f')"
+          requirement="$(codesign -d -r- "${{ matrix.app }}" 2>&1)"
+          echo "$requirement"
+          if codesign --verify --deep --strict "${{ matrix.app }}" \
+            && grep -q "certificate leaf = H\"$want\"" <<<"$requirement"; then
+            echo "signed with andidev ($want)"
+          else
+            echo "::error::The app isn't signed with the andidev certificate ($want). Users would lose Accessibility on update."
+            if [[ "$IS_TAG" == "true" ]]; then
+              gh release delete "$GITHUB_REF_NAME" --yes || true
+            fi
+            exit 1
+          fi
+
+      - name: Updater bundle exists
+        run: |
+          ls -l apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/
+          ls apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
