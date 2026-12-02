@@ -53,11 +53,13 @@ describe("InstallHint", () => {
     render(<InstallHint />);
     fireEvent.click(pill()!);
     const steps = within(sheet()!).getAllByRole("listitem").map((li) => li.textContent);
-    expect(steps).toHaveLength(3);
+    expect(steps).toHaveLength(4);
     expect(steps[0]).toMatch(/browser menu/);
     expect(steps[1]).toMatch(/Install and create shortcut/);
     expect(steps[2]).toMatch(/Create shortcut/);
     expect(steps[2]).toMatch(/Add/);
+    // The launcher's own confirmation (Moto App Launcher); not every launcher asks.
+    expect(steps[3]).toMatch(/If your phone asks, tap Add to Home screen/);
     expect(sheet()!.textContent).toContain("Its icon opens SnapToCursor in Chrome, still paired.");
     expect(sheet()!.textContent).not.toContain("full screen");
   });

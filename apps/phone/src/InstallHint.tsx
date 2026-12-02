@@ -62,6 +62,10 @@ const STEPS: Record<Platform, ReactNode[]> = {
     <>
       Tap <Key>Create shortcut</Key>, then <Key>Add</Key>
     </>,
+    // The launcher's own confirmation (Moto App Launcher asks; not every launcher does).
+    <>
+      If your phone asks, tap <Key>Add to Home screen</Key>
+    </>,
   ],
 };
 
