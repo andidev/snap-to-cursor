@@ -16,3 +16,4 @@ pub mod phone_server;
 pub mod queue;
 pub mod stdio_shim;
 pub mod store;
+pub mod updates;
