@@ -26,7 +26,9 @@ use crate::delivery::{
 use crate::media::{to_agent_jpeg, MediaBackend};
 use crate::pairing::Pairing;
 use crate::queue::{Outcome, PendingRequest, Queue, QueueError};
-use crate::store::{CaptureKind, CaptureRecord, Origin, SaveMeta, Store, StoreError};
+use crate::store::{
+    owner_extension, CaptureKind, CaptureRecord, Origin, SaveMeta, Store, StoreError,
+};
 
 /// Multipart framing overhead allowed on top of the file cap.
 const BODY_SLACK: u64 = 1 << 20;
@@ -593,14 +595,16 @@ async fn free_capture(
     let record = match save_file_field(&state, &mut multipart, |mime, original_name| {
         let kind = if mime.starts_with("image/") {
             CaptureKind::Photo
-        } else if mime.starts_with("video/") {
-            CaptureKind::Video
         } else {
+            CaptureKind::Video
+        };
+        // The saved extension comes from this allow-list, never the filename.
+        if owner_extension(&mime).is_none() {
             return Err((
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 "Only photos and videos can be sent".to_string(),
             ));
-        };
+        }
         Ok(SaveMeta {
             request_id: None,
             kind,

@@ -275,6 +275,46 @@ async fn free_capture_rejects_non_media() {
 }
 
 #[tokio::test]
+async fn owner_capture_extension_from_mime() {
+    let e = serve().await;
+    let res = send(&e, "image/jpeg", "Installer.pkg").await;
+    assert_eq!(res.status(), 200);
+    let latest = e.latest.get_since(chrono::Duration::seconds(60)).unwrap();
+    assert_eq!(
+        latest.path.extension().and_then(|x| x.to_str()),
+        Some("jpg"),
+        "{:?}",
+        latest.path
+    );
+    // A MIME outside phase 1's table must not fall back to the filename either.
+    assert_eq!(send(&e, "image/webp", "Installer.pkg").await.status(), 200);
+    let latest = e.latest.get_since(chrono::Duration::seconds(60)).unwrap();
+    assert_eq!(
+        latest.path.extension().and_then(|x| x.to_str()),
+        Some("webp"),
+        "{:?}",
+        latest.path
+    );
+    assert!(
+        !names(&e.captures).iter().any(|n| n.ends_with(".pkg")),
+        "{:?}",
+        names(&e.captures)
+    );
+}
+
+#[tokio::test]
+async fn owner_capture_unknown_image_mime_rejected() {
+    let e = serve().await;
+    let res = send(&e, "image/svg+xml", "drawing.svg").await;
+    assert_eq!(res.status(), 415);
+    assert_eq!(
+        res.text().await.unwrap(),
+        "Only photos and videos can be sent"
+    );
+    assert!(names(&e.captures).is_empty());
+}
+
+#[tokio::test]
 async fn free_capture_requires_token() {
     let e = serve().await;
     let res = tokio::time::timeout(

@@ -101,6 +101,32 @@ pub struct Store {
     captures_dir: PathBuf,
 }
 
+/// The saved extension for a photo or video the owner sends, from its MIME type alone.
+/// `None` means the type is not accepted.
+pub fn owner_extension(mime: &str) -> Option<&'static str> {
+    Some(match mime {
+        "image/jpeg" => "jpg",
+        "image/heic" => "heic",
+        "image/heif" => "heif",
+        "image/png" => "png",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/tiff" => "tiff",
+        "video/quicktime" => "mov",
+        "video/mp4" => "mp4",
+        "video/x-m4v" => "m4v",
+        _ => return None,
+    })
+}
+
+/// Owner captures never use the client's filename; agent captures keep phase 1's rule.
+fn saved_extension(meta: &SaveMeta) -> String {
+    match meta.origin {
+        Origin::Owner => owner_extension(&meta.mime).unwrap_or("bin").to_string(),
+        Origin::Agent => extension(&meta.mime, &meta.original_name),
+    }
+}
+
 fn extension(mime: &str, original_name: &str) -> String {
     match mime {
         "image/jpeg" => "jpg",
@@ -150,7 +176,7 @@ impl Store {
             now.with_timezone(&Local).format("%Y-%m-%d_%H-%M-%S"),
             meta.kind.as_str(),
             random_suffix(),
-            extension(&meta.mime, &meta.original_name),
+            saved_extension(&meta),
         );
         let final_path = self.captures_dir.join(&name);
         let part_path = self.captures_dir.join(format!("{name}.part"));
@@ -342,6 +368,14 @@ mod tests {
         assert!(serde_json::to_string(&owner)
             .unwrap()
             .contains(r#""origin":"owner""#));
+    }
+
+    #[test]
+    fn owner_extension_allow_list() {
+        assert_eq!(owner_extension("image/heif"), Some("heif"));
+        assert_eq!(owner_extension("video/x-m4v"), Some("m4v"));
+        assert_eq!(owner_extension("image/svg+xml"), None);
+        assert_eq!(owner_extension("application/x-apple-diskimage"), None);
     }
 
     #[test]
