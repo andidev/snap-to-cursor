@@ -77,12 +77,14 @@ The owner was away and approved working on my own. The design's own calls are ma
   - an unknown mode drops the folder;
   - an interrupted e2e run can leave dev delivery state behind;
   - "1 minutes" grammar.
-- **Android support (next, in its own session).** Implement and test the phone page on Android
-  Chrome end to end: pairing, Add to Home Screen, Photo/Video/File, and paste. The share-sheet
-  entry (Web Share Target, `share_target` in `manifest.webmanifest` accepting any file) also
-  belongs here. It needs Chrome to install the page as an app, which requires HTTPS, and the
-  phone reaches the Mac over `http://<name>.local:47800` today. So this includes deciding how the
-  Mac serves HTTPS with a certificate the phone trusts (see the "relay + trusted certificates"
-  item in `docs/superpowers/specs/2026-12-01-snaptocursor-design.md`). Background:
-  `docs/superpowers/specs/2026-12-02-file-button-design.md`.
+- **Android support: done over plain HTTP (2026-12-02).** The phone page works in Android
+  Chrome: pairing (`.local` and IP), Photo/Video/File, both "Goes to" sides, and a home-screen
+  shortcut that opens the page in Chrome, still paired. The Mac now also listens on IPv6, since
+  Android resolves `.local` to IPv6 first. `E2E_PHONE=android e2e/run.sh` checks it over USB.
+  Dropped by the owner: HTTPS, installing as a full-screen app (WebAPK), and the share-sheet
+  entry. All three need a certificate the phone trusts. A local CA means every user installs a
+  certificate by hand, and a public one needs a domain and the relay, which isn't planned. A
+  spike proved the share sheet itself works once the page is on HTTPS. Results:
+  `docs/checklist-results-2026-12-02-android.md`. Design and spike findings:
+  `docs/superpowers/specs/2026-12-02-android-design.md`.
 - Carried from phase 1 (`docs/phase-1-rulings-and-backlog.md`): a Dock app, app icons, and the Claude desktop app and Cursor timeout measurements.

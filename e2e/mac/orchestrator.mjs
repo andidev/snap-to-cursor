@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-// Mac side of the iPhone end-to-end checks. Talks to the running (debug) SnapToCursor only via
+// Mac side of the phone end-to-end checks. Talks to the running (debug) SnapToCursor only via
 // MCP (http://127.0.0.1:47801/mcp), the phone HTTP API, and the debug-only loopback hooks
-// (/debug/*). Runs each scenario's XCUITest on the phone with `xcodebuild test-without-building`.
+// (/debug/*). Runs each scenario's phone side on the iPhone as an XCUITest with
+// `xcodebuild test-without-building`, or with E2E_PHONE=android on an Android phone over USB
+// with e2e/android/driver.mjs (Chrome driven through the DevTools protocol).
 //
 // Built-ins only (fetch, child_process, fs): runs on Node 22 and 24 without installing anything.
 // The pairing token is never printed: every line that leaves this process goes through redact().
@@ -23,7 +25,10 @@ const DERIVED = path.join(OUT, "DerivedData");
 const PROJECT = path.join(E2E, "ios", "E2E.xcodeproj");
 const UDID = process.env.E2E_DEVICE ?? "00008130-001865D42ED0001C";
 const TEAM = process.env.E2E_TEAM ?? "JY279B9GCP";
-const BROWSER = process.env.E2E_BROWSER ?? "chrome";
+const PHONE = process.env.E2E_PHONE ?? "ios"; // "ios" or "android"
+const ANDROID_SERIAL = process.env.E2E_ANDROID_SERIAL ?? "ZD2225QCD9";
+const DRIVER = path.join(E2E, "android", "driver.mjs");
+const BROWSER = PHONE === "android" ? "android" : (process.env.E2E_BROWSER ?? "chrome");
 const PHONE_PORT = Number(process.env.E2E_PHONE_PORT ?? 47800);
 const MCP_PORT = Number(process.env.E2E_MCP_PORT ?? 47801);
 const MCP_URL = `http://127.0.0.1:${MCP_PORT}/mcp`;
@@ -285,6 +290,7 @@ function runLogged(name, secs, cmd, args, { env = {}, onLine } = {}) {
 }
 
 async function build() {
+  if (PHONE === "android") return androidReady();
   const r = await runLogged("build", 900, "xcodebuild", [
     "build-for-testing", "-project", PROJECT, "-scheme", "E2E",
     "-destination", `id=${UDID}`, "-derivedDataPath", DERIVED,
@@ -293,8 +299,37 @@ async function build() {
   if (!r.ok) throw new Error(`build-for-testing failed (see ${path.join(OUT, "build.log")})`);
 }
 
+/** The Android phone is attached over USB and its Chrome's DevTools socket is forwarded. */
+async function androidReady() {
+  const adb = (args) => execFileSync("adb", ["-s", ANDROID_SERIAL, ...args], { timeout: 20000, encoding: "utf8" }).trim();
+  const state = (() => {
+    try {
+      return adb(["get-state"]);
+    } catch {
+      return "missing";
+    }
+  })();
+  if (state !== "device") throw new Error(`Android phone ${ANDROID_SERIAL} is ${state} (connect it over USB and allow USB debugging)`);
+  adb(["forward", `tcp:${process.env.E2E_CDP_PORT ?? 9223}`, "localabstract:chrome_devtools_remote"]);
+  log(`Android phone ${ANDROID_SERIAL} ready, Chrome DevTools forwarded`);
+}
+
+/** Runs one scenario's phone side on the Android phone: the driver mirrors the XCUITest of the same name. */
+async function androidTest(test, { env = {}, onLine, timeoutSecs = 420 } = {}) {
+  const name = `${BROWSER}-${test}`;
+  fs.rmSync(path.join(OUT, `${name}-attachments`), { recursive: true, force: true });
+  const started = Date.now();
+  const r = await runLogged(name, timeoutSecs, process.execPath, [DRIVER, test], {
+    env: { PAIRING_URL: pairingUrl(), E2E_OUT: OUT, ...env },
+    onLine,
+  });
+  if (!r.ok) log(`    [${name}] screenshot and page text in ${path.join(OUT, `${name}-attachments`)}`);
+  return { ...r, secs: ((Date.now() - started) / 1000).toFixed(1) };
+}
+
 /** Runs one XCUITest on the phone. Exports failure attachments; drops the xcresult (it logs the opened URL, token included). */
 async function uiTest(test, { env = {}, onLine, timeoutSecs = 420 } = {}) {
+  if (PHONE === "android") return androidTest(test, { env, onLine, timeoutSecs });
   const name = `${BROWSER}-${test}`;
   const bundle = path.join(OUT, `${name}.xcresult`);
   const attachments = path.join(OUT, `${name}-attachments`);
@@ -384,7 +419,8 @@ async function scenarioPhoto() {
 
 async function scenarioDecline() {
   const prompt = `E2E decline ${tag()}: please decline this`;
-  const reason = `e2e reason ${tag()}`;
+  // Capitalised: Android's keyboard capitalises the first letter of a field, as it would for a person.
+  const reason = `E2E reason ${tag()}`;
   const { result, secs } = await withRequest("request_photo", { prompt }, "testDecline", { E2E_REASON: reason });
   const text = textOf(result);
   if (result.isError || text !== `The person declined: ${reason}`) throw new Error(`step MCP result: got "${text}"`);
@@ -393,7 +429,7 @@ async function scenarioDecline() {
 
 async function scenarioCancel() {
   const prompt = `E2E cancel ${tag()}: take a photo, then cancel`;
-  const reason = `e2e cancel ${tag()}`;
+  const reason = `E2E cancel ${tag()}`; // capitalised, as above
   let check = null;
   // A photo uploads over Wi-Fi faster than a UI test can tap Cancel: hold the Mac's read of
   // capture bodies until the phone has cancelled, as a slow network would.
@@ -640,9 +676,9 @@ async function main() {
   await debugStatus().catch(() => {
     throw new Error(`the debug SnapToCursor app is not reachable at ${DEBUG_URL} (start target/debug/snaptocursor)`);
   });
-  log(`browser=${BROWSER} device=${UDID} pairing URL=${pairingUrl()}`);
+  log(`phone=${PHONE} browser=${BROWSER} device=${PHONE === "android" ? ANDROID_SERIAL : UDID} pairing URL=${pairingUrl()}`);
   if (doBuild) {
-    log("building UI tests…");
+    log(PHONE === "android" ? "checking the Android phone…" : "building UI tests…");
     await build();
   }
   const results = [];

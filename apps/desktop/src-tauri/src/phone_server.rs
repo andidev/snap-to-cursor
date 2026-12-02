@@ -241,10 +241,111 @@ pub fn drop_dead_connections(stream: &mut tokio::net::TcpStream) {
     let _ = stream;
 }
 
+/// The phone server's sockets: `0.0.0.0:port` and, where the Mac has IPv6, `[::]:port` (IPv6
+/// only). Android resolves `<name>.local` to the Mac's IPv6 link-local address first, so an
+/// IPv4-only server refuses it. Two sockets rather than one dual-stack `[::]`: macOS lets a
+/// dual-stack bind succeed while another program holds the IPv4 port, which would hide the
+/// conflict. The IPv4 bind's error is returned as is; an IPv6 bind that fails is logged and
+/// skipped, which leaves the server as it was before IPv6 (IPv4 only).
+pub fn bind_phone_listeners(port: u16) -> std::io::Result<Vec<std::net::TcpListener>> {
+    let v4 = std::net::TcpListener::bind(("0.0.0.0", port))?;
+    let port = v4.local_addr()?.port();
+    let mut listeners = vec![v4];
+    match bind_ipv6_only(port) {
+        Ok(v6) => listeners.push(v6),
+        Err(e) => eprintln!("phone server: no IPv6 listener on port {port}: {e}"),
+    }
+    Ok(listeners)
+}
+
+fn bind_ipv6_only(port: u16) -> std::io::Result<std::net::TcpListener> {
+    use socket2::{Domain, Socket, Type};
+    let socket = Socket::new(Domain::IPV6, Type::STREAM, None)?;
+    socket.set_only_v6(true)?;
+    socket.set_reuse_address(true)?;
+    let addr = std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port));
+    socket.bind(&addr.into())?;
+    socket.listen(1024)?;
+    Ok(socket.into())
+}
+
+/// Whether an IPv6 peer is on the Mac's own network: loopback, link-local (`fe80::/10`), a
+/// unique local address (`fc00::/7`), or inside one of the Mac's own on-link prefixes (`own`:
+/// address and prefix length). Global IPv6 addresses often sit behind no NAT, so without this
+/// the `[::]` listener would answer the whole internet, where IPv4 only ever reached the LAN.
+pub fn ipv6_peer_is_local(peer: std::net::Ipv6Addr, own: &[(std::net::Ipv6Addr, u8)]) -> bool {
+    if peer.is_loopback() || peer.is_unicast_link_local() || peer.is_unique_local() {
+        return true;
+    }
+    let peer = u128::from(peer);
+    own.iter().any(|&(addr, len)| {
+        // A zero-length prefix would match everyone; interfaces never have one.
+        (1..=128).contains(&len) && {
+            let mask = u128::MAX << (128 - u32::from(len));
+            peer & mask == u128::from(addr) & mask
+        }
+    })
+}
+
+/// The Mac's IPv6 addresses with their prefix lengths, read now (networks change while the app
+/// runs). Empty if the interface list can't be read.
+pub fn own_ipv6_prefixes() -> Vec<(std::net::Ipv6Addr, u8)> {
+    let mut out = Vec::new();
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills `head` with a list we free with freeifaddrs below; every pointer
+    // read is checked for null and its family checked before the cast to sockaddr_in6.
+    unsafe {
+        if libc::getifaddrs(&mut head) != 0 {
+            return out;
+        }
+        let mut cur = head;
+        while !cur.is_null() {
+            let ifa = &*cur;
+            if !ifa.ifa_addr.is_null()
+                && !ifa.ifa_netmask.is_null()
+                && i32::from((*ifa.ifa_addr).sa_family) == libc::AF_INET6
+            {
+                let addr = &*(ifa.ifa_addr as *const libc::sockaddr_in6);
+                let mask = &*(ifa.ifa_netmask as *const libc::sockaddr_in6);
+                let len = u128::from_be_bytes(mask.sin6_addr.s6_addr).leading_ones() as u8;
+                out.push((std::net::Ipv6Addr::from(addr.sin6_addr.s6_addr), len));
+            }
+            cur = ifa.ifa_next;
+        }
+        libc::freeifaddrs(head);
+    }
+    out
+}
+
+/// A listener that closes IPv6 connections from outside the Mac's network on accept (see
+/// [`ipv6_peer_is_local`]). IPv4 peers pass as before.
+struct LocalPeers(tokio::net::TcpListener);
+
+impl axum::serve::Listener for LocalPeers {
+    type Io = tokio::net::TcpStream;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            let (io, peer) = axum::serve::Listener::accept(&mut self.0).await;
+            match peer.ip() {
+                std::net::IpAddr::V6(ip) if !ipv6_peer_is_local(ip, &own_ipv6_prefixes()) => {
+                    drop(io);
+                }
+                _ => return (io, peer),
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.0.local_addr()
+    }
+}
+
 /// Serve the phone router on `listener`, tuning each accepted connection.
 pub async fn serve(listener: tokio::net::TcpListener, state: PhoneState) -> std::io::Result<()> {
     use axum::serve::ListenerExt;
-    axum::serve(listener.tap_io(drop_dead_connections), router(state)).await
+    axum::serve(LocalPeers(listener).tap_io(drop_dead_connections), router(state)).await
 }
 
 pub fn router(state: PhoneState) -> Router {
@@ -794,6 +895,57 @@ async fn put_delivery(State(state): State<PhoneState>, body: Bytes) -> Response 
             format!("Could not save the delivery setting: {e}"),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod listener_tests {
+    use super::*;
+
+    #[test]
+    fn phone_listener_accepts_ipv4_and_ipv6() {
+        let listeners = bind_phone_listeners(0).unwrap();
+        assert_eq!(listeners.len(), 2);
+        let port = listeners[0].local_addr().unwrap().port();
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+        assert!(std::net::TcpStream::connect(("::1", port)).is_ok());
+    }
+
+    fn v6(s: &str) -> std::net::Ipv6Addr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn ipv6_peer_on_the_local_network_is_let_in() {
+        let own = [(v6("2a02:aa1:1001:1234::5"), 64)];
+        assert!(ipv6_peer_is_local(v6("::1"), &own));
+        assert!(ipv6_peer_is_local(v6("fe80::1c2d:3e4f:5a6b:7c8d"), &own));
+        assert!(ipv6_peer_is_local(v6("fd12:3456:789a::42"), &own));
+        // A global address in one of the Mac's own on-link prefixes: a phone on the same LAN.
+        assert!(ipv6_peer_is_local(v6("2a02:aa1:1001:1234:abcd::9"), &own));
+    }
+
+    #[test]
+    fn ipv6_peer_from_the_internet_is_turned_away() {
+        let own = [(v6("2a02:aa1:1001:1234::5"), 64)];
+        assert!(!ipv6_peer_is_local(v6("2a02:aa1:1001:1235::9"), &own));
+        assert!(!ipv6_peer_is_local(v6("2001:db8::1"), &own));
+        assert!(!ipv6_peer_is_local(v6("2001:db8::1"), &[]));
+        // A /0 "prefix" would let everyone in; an interface never has one, but it must not count.
+        assert!(!ipv6_peer_is_local(v6("2001:db8::1"), &[(v6("::"), 0)]));
+    }
+
+    #[test]
+    fn own_ipv6_prefixes_include_loopback() {
+        assert!(own_ipv6_prefixes().iter().any(|(a, len)| *a == v6("::1") && *len == 128));
+    }
+
+    #[test]
+    fn phone_listener_reports_a_taken_port() {
+        let held = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        let err = bind_phone_listeners(port).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
     }
 }
 

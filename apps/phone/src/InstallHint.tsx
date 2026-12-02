@@ -51,20 +51,31 @@ const STEPS: Record<Platform, ReactNode[]> = {
       Tap <Key>Add</Key>, then open SnapToCursor from its new icon
     </>,
   ],
+  // Chrome 158's wording. Over HTTP its Install option is greyed out; Create shortcut works.
   android: [
     <>
       Open the browser menu <Key>⋮</Key>
     </>,
     <>
-      Tap <Key icon={<PlusSquareIcon />}>Add to Home screen</Key>
+      Tap <Key icon={<PlusSquareIcon />}>Install and create shortcut</Key>
     </>,
     <>
-      Tap <Key>Add</Key>, then open SnapToCursor from its new icon
+      Tap <Key>Create shortcut</Key>, then <Key>Add</Key>
+    </>,
+    // The launcher's own confirmation (Moto App Launcher asks; not every launcher does).
+    <>
+      If your phone asks, tap <Key>Add to Home screen</Key>
     </>,
   ],
 };
 
-function StepsSheet({ steps, onClose }: { steps: ReactNode[]; onClose: () => void }) {
+/** What the person gets once it's added. Android's shortcut opens in Chrome, not full screen. */
+const NOTES: Record<Platform, string> = {
+  ios: "It opens full screen and stays paired.",
+  android: "Its icon opens SnapToCursor in Chrome, still paired.",
+};
+
+function StepsSheet({ steps, note, onClose }: { steps: ReactNode[]; note: string; onClose: () => void }) {
   const title = useId();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -85,7 +96,7 @@ function StepsSheet({ steps, onClose }: { steps: ReactNode[]; onClose: () => voi
         <h2 id={title} className="mb-1 text-[17px] font-semibold">
           Add to Home Screen
         </h2>
-        <p className="mb-4 text-[14px] leading-[1.45] text-muted">It opens full screen and stays paired.</p>
+        <p className="mb-4 text-[14px] leading-[1.45] text-muted">{note}</p>
         <ol className="flex flex-col gap-3.5">
           {steps.map((step, i) => (
             <li key={i} className="flex gap-3 text-[15px] leading-[1.6]">
@@ -151,7 +162,7 @@ export function InstallHint() {
           <SmallCloseIcon />
         </button>
       </div>
-      {open && <StepsSheet steps={STEPS[os]} onClose={() => setOpen(false)} />}
+      {open && <StepsSheet steps={STEPS[os]} note={NOTES[os]} onClose={() => setOpen(false)} />}
     </>
   );
 }

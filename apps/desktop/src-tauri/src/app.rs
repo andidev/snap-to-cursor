@@ -72,7 +72,7 @@ fn enable_autostart_on_first_run(app: &AppHandle, paths: &Paths) {
     }
 }
 
-/// Bind the phone server on all interfaces and serve it in the background.
+/// Bind the phone server on all interfaces, IPv4 and IPv6, and serve it in the background.
 fn start_phone_server(
     paths: &Paths,
     port: u16,
@@ -82,8 +82,10 @@ fn start_phone_server(
     deps: DeliveryDeps,
     configure: impl FnOnce(&mut PhoneState),
 ) -> std::io::Result<()> {
-    let listener = std::net::TcpListener::bind(("0.0.0.0", port))?;
-    listener.set_nonblocking(true)?;
+    let listeners = phone_server::bind_phone_listeners(port)?;
+    for l in &listeners {
+        l.set_nonblocking(true)?;
+    }
     let mut state = PhoneState::new(
         Arc::new(Store::new(paths.captures_dir.clone())),
         pairing,
@@ -92,16 +94,19 @@ fn start_phone_server(
         deps,
     );
     configure(&mut state);
-    tauri::async_runtime::spawn(async move {
-        match tokio::net::TcpListener::from_std(listener) {
-            Ok(l) => {
-                if let Err(e) = phone_server::serve(l, state).await {
-                    eprintln!("phone server stopped: {e}");
+    for listener in listeners {
+        let state = state.clone();
+        tauri::async_runtime::spawn(async move {
+            match tokio::net::TcpListener::from_std(listener) {
+                Ok(l) => {
+                    if let Err(e) = phone_server::serve(l, state).await {
+                        eprintln!("phone server stopped: {e}");
+                    }
                 }
+                Err(e) => eprintln!("phone server failed to start: {e}"),
             }
-            Err(e) => eprintln!("phone server failed to start: {e}"),
-        }
-    });
+        });
+    }
     Ok(())
 }
 

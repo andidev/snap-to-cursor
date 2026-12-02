@@ -4046,6 +4046,7 @@ dependencies = [
  "rust-embed",
  "serde",
  "serde_json",
+ "socket2",
  "subtle",
  "tauri",
  "tauri-build",
