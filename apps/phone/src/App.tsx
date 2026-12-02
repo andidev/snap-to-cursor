@@ -35,9 +35,9 @@ function Preview({ url, video, sent }: { url: string; video: boolean; sent?: boo
   return (
     <div className="relative overflow-hidden rounded-[18px] bg-haze">
       {video ? (
-        <video src={url} playsInline muted className="block max-h-[42vh] w-full object-cover" />
+        <video src={url} playsInline muted className="block max-h-[34dvh] w-full object-cover" />
       ) : (
-        <img src={url} alt="Preview of your capture" className="block max-h-[42vh] w-full object-cover" />
+        <img src={url} alt="Preview of your capture" className="block max-h-[34dvh] w-full object-cover" />
       )}
       {sent && (
         <span className="absolute right-3 bottom-3 grid h-[34px] w-[34px] place-items-center rounded-full bg-ok">
@@ -233,8 +233,8 @@ export default function App() {
   };
 
   return (
-    <main className="mx-auto flex min-h-[100dvh] max-w-md flex-col px-5 pt-3.5 pb-[calc(18px+env(safe-area-inset-bottom))]">
-      <header className="flex h-8 items-center justify-between">
+    <main className="mx-auto flex h-[100dvh] max-w-md flex-col px-5 pt-3.5 pb-[calc(18px+env(safe-area-inset-bottom))]">
+      <header className="flex h-8 shrink-0 items-center justify-between">
         <h1 className="flex items-center gap-[3px] text-[15px] font-semibold tracking-[-0.01em]">
           SnapToCursor
           <i className="inline-block h-4 w-[2px] rounded-[1px] bg-cursor" aria-hidden="true" />
@@ -242,17 +242,19 @@ export default function App() {
         <ConnectionBadge state={conn} />
       </header>
 
-      <section className="flex min-h-0 flex-1 flex-col justify-center gap-3.5 py-6">
+      <section className="flex min-h-0 flex-1 flex-col overflow-y-auto py-6">
+        <div className="my-auto flex flex-col gap-3.5">
         {stage}
         {phase.kind === "idle" && upload.error && (
           <p role="alert" className="text-center text-[15px] text-danger">
             {upload.error}
           </p>
         )}
+        </div>
       </section>
 
       {!unpaired && (
-        <div className="flex flex-col items-center gap-[18px] pt-3">
+        <div className="flex shrink-0 flex-col items-center gap-[18px] pt-3">
           {failed && !failedRequestGone ? (
             <button
               type="button"
