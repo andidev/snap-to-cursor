@@ -40,7 +40,7 @@ Record a **video** or send **any file** from your phone the same way. Prefer fil
 
 ### Your agent can ask for proof
 
-Coding agents increasingly need to see the real world: *is the LED green now? what does the label on the router say?* SnapToCursor gives any MCP-capable agent (Claude Code, Cursor, Codex CLI, Gemini CLI, VS Code, Zed and more) a tool to **ask you for a photo or video**. The request shows up on your phone, you tap, the agent gets it. Agents can't watch video, so they receive **still frames** plus the path to the file.
+Coding agents increasingly need to see the real world: *is the LED green now? what does the label on the router say?* SnapToCursor gives any MCP-capable agent (Claude Code, Cursor, Codex CLI, Gemini CLI, VS Code, Zed and more) a tool to **ask you for a photo or video**. The request shows up on your phone, you tap, the agent gets it. Answer with whatever fits: a photo, a video, or a screenshot or file you already have; the agent is told when it got something other than what it asked for. Agents can't watch video, so they receive **still frames** plus the path to the file.
 
 ### Pair once
 
@@ -108,8 +108,8 @@ Clients that can only launch a command can run the app binary with `--mcp-stdio`
 
 | Tool | What it does |
 | --- | --- |
-| `request_photo` | Asks you for a photo, with a prompt like *"Photo of the label on the back of the router"*, and waits for it. |
-| `request_video` | Asks for a short video and returns still frames plus the video's path. |
+| `request_photo` | Asks you for a photo, with a prompt like *"Photo of the label on the back of the router"*, and waits for it. You can send a video or a file instead, and the agent is told. |
+| `request_video` | Asks for a short video and returns still frames plus the video's path. A photo or file works as an answer too. |
 | `wait_for_capture` | Waits for the next thing you send. |
 | `get_latest_capture` | Returns the most recent capture. |
 
