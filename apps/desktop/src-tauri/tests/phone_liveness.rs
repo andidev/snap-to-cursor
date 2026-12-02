@@ -1,5 +1,7 @@
 //! The phone's SSE stream stays observably alive: pings, revoke ends it, presence goes stale.
 
+mod support;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,19 +9,6 @@ use snaptocursor::pairing::Pairing;
 use snaptocursor::phone_server::{serve as serve_phone, PhoneState, Presence};
 use snaptocursor::queue::Queue;
 use snaptocursor::store::{CaptureKind, Store};
-
-/// Delivery wiring the phone server needs; these tests never send owner captures.
-fn delivery_deps(dir: &std::path::Path) -> snaptocursor::phone_server::DeliveryDeps {
-    snaptocursor::phone_server::DeliveryDeps {
-        delivery: snaptocursor::delivery::DeliverySettings::load(&dir.join("delivery.json")),
-        deliverer: std::sync::Arc::new(snaptocursor::delivery::macos::MacDelivery::new(
-            dir.join("paste-keys.json"),
-        )),
-        latest: Default::default(),
-        media: std::sync::Arc::new(snaptocursor::media::macos::MacMedia),
-        downloads_dir: Some(dir.join("Downloads")),
-    }
-}
 
 struct Env {
     base: String,
@@ -42,7 +31,7 @@ async fn serve(ping_every: Duration, stale_after: Duration) -> Env {
         pairing.clone(),
         queue.clone(),
         presence.clone(),
-        delivery_deps(dir.path()),
+        support::delivery_deps(dir.path(), Default::default()),
     );
     state.ping_every = ping_every;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

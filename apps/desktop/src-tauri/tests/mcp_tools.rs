@@ -1,6 +1,8 @@
 //! MCP tools over Streamable HTTP: an rmcp client against the in-process server,
 //! with a fake media backend and a fake notifier.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,22 +27,6 @@ use snaptocursor::pairing::Pairing;
 use snaptocursor::phone_server::{self, PhoneState, Presence};
 use snaptocursor::queue::{Outcome, PendingRequest, Queue};
 use snaptocursor::store::{CaptureKind, CaptureRecord, Store};
-
-/// Delivery wiring the phone server needs; these tests never send owner captures.
-fn delivery_deps(
-    dir: &std::path::Path,
-    latest: Arc<LatestCapture>,
-) -> snaptocursor::phone_server::DeliveryDeps {
-    snaptocursor::phone_server::DeliveryDeps {
-        delivery: snaptocursor::delivery::DeliverySettings::load(&dir.join("delivery.json")),
-        deliverer: std::sync::Arc::new(snaptocursor::delivery::macos::MacDelivery::new(
-            dir.join("paste-keys.json"),
-        )),
-        latest,
-        media: std::sync::Arc::new(snaptocursor::media::macos::MacMedia),
-        downloads_dir: Some(dir.join("Downloads")),
-    }
-}
 
 #[derive(Default)]
 struct FakeMedia {
@@ -482,7 +468,7 @@ async fn does_not_notify_when_connected() {
         pairing,
         e.queue.clone(),
         e.presence.clone(),
-        delivery_deps(e.dir.path(), e.latest.clone()),
+        support::delivery_deps(e.dir.path(), e.latest.clone()),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let phone = listener.local_addr().unwrap();
@@ -846,7 +832,7 @@ async fn latest_ignores_agent_captures() {
         pairing,
         e.queue.clone(),
         e.presence.clone(),
-        delivery_deps(e.dir.path(), e.latest.clone()),
+        support::delivery_deps(e.dir.path(), e.latest.clone()),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let phone = listener.local_addr().unwrap();
@@ -961,9 +947,7 @@ async fn free_capture_through_phone_server_is_the_latest() {
         .unwrap();
     let deps = phone_server::DeliveryDeps {
         delivery: settings,
-        deliverer: Arc::new(snaptocursor::delivery::macos::MacDelivery::new(
-            e.dir.path().join("paste-keys.json"),
-        )),
+        deliverer: Arc::new(support::NoopDelivery),
         latest: e.latest.clone(),
         media: e.media.clone(),
         downloads_dir: Some(downloads),
