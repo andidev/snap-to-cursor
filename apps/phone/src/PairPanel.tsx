@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { askToPair, awaitPairAnswer, type PairTicket } from "./api";
-import { ApiError } from "./errors";
+import { ApiError, describePairFailure } from "./errors";
 
 type Step =
   | { kind: "idle" }
@@ -42,7 +42,7 @@ export function PairPanel({ revoked, onPaired }: { revoked: boolean; onPaired: (
       }
     } catch (e) {
       if (controller.signal.aborted) return;
-      setStep({ kind: "failed", message: e instanceof ApiError ? e.message : "Something went wrong. Try again." });
+      setStep({ kind: "failed", message: e instanceof ApiError ? describePairFailure(e.failure) : "Something went wrong. Try again." });
     }
   };
   const cancel = () => {

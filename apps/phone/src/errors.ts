@@ -27,6 +27,16 @@ export function describeFreeFailure(f: Failure): string {
   return f.status === 415 ? "That's not a photo or video." : describeFailure(f);
 }
 
+/** Wording for a failed "Ask your Mac to pair". */
+export function describePairFailure(f: Failure): string {
+  if (f.network) return describeFailure(f);
+  // A Mac app from before this flow has no /pair route.
+  if (f.status === 404 || f.status === 405) {
+    return "Your Mac's SnapToCursor is too old to pair this way. Update it, or scan the QR code in its Settings.";
+  }
+  return `Your Mac couldn't take the request (error ${f.status}). Try again.`;
+}
+
 export type DeliveryMode = "paste" | "downloads" | "folder";
 
 /** What the Mac reports about where it put a capture. */

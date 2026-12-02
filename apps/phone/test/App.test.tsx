@@ -482,6 +482,14 @@ describe("pairing", () => {
     expect(screen.getByRole("button", { name: "Ask again" })).toBeTruthy();
   });
 
+  it("an old Mac app says to update, not that an upload failed", async () => {
+    vi.mocked(askToPair).mockRejectedValue(new ApiError({ status: 405 }));
+    unpaired(true);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask your Mac to pair" })));
+    expect(screen.getByText(/too old to pair this way/)).toBeTruthy();
+    expect(screen.queryByText(/Upload failed/)).toBeNull();
+  });
+
   it("Cancel goes back without waiting", async () => {
     vi.mocked(askToPair).mockResolvedValue(ticket);
     vi.mocked(awaitPairAnswer).mockReturnValue(new Promise(() => {}));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeDelivery, describeFailure } from "../src/errors";
+import { describeDelivery, describeFailure, describePairFailure } from "../src/errors";
 
 describe("describeFailure", () => {
   it.each([
@@ -46,5 +46,16 @@ describe("describeDelivery", () => {
     expect(describeDelivery({ mode: "paste", result: "copied", reason: "locked" })).toBe(
       "Copied on your Mac. Unlock it and press ⌘V to paste.",
     );
+  });
+});
+
+describe("describePairFailure", () => {
+  it("never talks about uploads", () => {
+    expect(describePairFailure({ status: 405 })).toBe(
+      "Your Mac's SnapToCursor is too old to pair this way. Update it, or scan the QR code in its Settings.",
+    );
+    expect(describePairFailure({ status: 404 })).toContain("too old");
+    expect(describePairFailure({ status: 500 })).toBe("Your Mac couldn't take the request (error 500). Try again.");
+    expect(describePairFailure({ network: true })).toMatch(/Can't reach your Mac/);
   });
 });
