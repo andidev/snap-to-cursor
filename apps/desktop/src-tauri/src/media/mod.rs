@@ -22,6 +22,19 @@ pub use windows::WinMedia as PlatformMedia;
 
 const JPEG_QUALITY: u8 = 85;
 
+/// The OS lacks the codec for a capture (Windows without the HEIF or HEVC extensions). The
+/// capture itself is fine: it is pasted or saved as a file, and the text says what to install.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingCodec(pub String);
+
+impl std::fmt::Display for MissingCodec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for MissingCodec {}
+
 /// Platform media decoding (macOS and Windows).
 pub trait MediaBackend: Send + Sync {
     /// Decodes a still image (JPEG, HEIC, PNG, ...), applying its EXIF orientation.

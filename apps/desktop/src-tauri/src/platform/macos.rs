@@ -93,6 +93,11 @@ pub fn own_ipv6_prefixes() -> Vec<(std::net::Ipv6Addr, u8)> {
     out
 }
 
+/// macOS has no Public/Private network setting that blocks phones.
+pub fn network_is_public(_ip: std::net::Ipv4Addr) -> Option<bool> {
+    None
+}
+
 /// Darwin `TCP_RXT_CONNDROPTIME` (netinet/tcp.h); the libc crate does not export it.
 pub(crate) const TCP_RXT_CONNDROPTIME: libc::c_int = 0x80;
 

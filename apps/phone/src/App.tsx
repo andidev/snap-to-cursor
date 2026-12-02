@@ -23,6 +23,7 @@ import {
 } from "./errors";
 import { useCaptureUpload } from "./useCaptureUpload";
 import { useNewestTab } from "./newestTab";
+import { computer } from "./platform";
 
 /** How long an answered request, or a delivered capture, stays on screen. */
 const LINGER_MS = 4000;
@@ -245,7 +246,7 @@ export default function App() {
     stage = (
       <>
         <p className="mx-auto max-w-[18rem] text-center text-[15px] leading-[1.45] text-muted">
-          Send a photo, video or file to your Mac. When an agent asks for one, it shows up
+          Send a photo, video or file to your {computer()}. When an agent asks for one, it shows up
           here.
         </p>
         {conn === "connected" && <InstallHint />}
@@ -285,7 +286,7 @@ export default function App() {
             <IBeamCaret height={18} />
           </h1>
           {macName && (
-            <p aria-label={`Mac: ${macName}`} className="truncate text-[13px] text-muted">
+            <p aria-label={`${computer()}: ${macName}`} className="truncate text-[13px] text-muted">
               {macName}
             </p>
           )}

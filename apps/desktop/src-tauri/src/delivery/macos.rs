@@ -307,6 +307,8 @@ impl Permissions for MacPermissions {
         let url = match which {
             PermissionPane::Accessibility => ACCESSIBILITY_URL,
             PermissionPane::Notifications => NOTIFICATIONS_URL,
+            // macOS has no Public/Private network setting.
+            PermissionPane::Network => return,
         };
         if let Err(e) = std::process::Command::new("open").arg(url).status() {
             eprintln!("open settings: {e}");

@@ -43,8 +43,9 @@ impl Paths {
     }
 
     /// `~/Library/Application Support/SnapToCursor` on macOS,
-    /// `%LOCALAPPDATA%\SnapToCursor` on Windows, or `SnapToCursor-dev` in a debug build so
-    /// development and e2e runs never touch the owner's pairing or captures.
+    /// `%LOCALAPPDATA%\dev.andidev.snaptocursor` on Windows (the installer puts the app itself in
+    /// `%LOCALAPPDATA%\SnapToCursor`). A debug build adds `-dev`, so development and e2e runs
+    /// never touch the owner's pairing or captures.
     pub fn default_root() -> Option<Paths> {
         let base: PathBuf = crate::platform::data_base()?;
         Some(Paths::under(
@@ -53,12 +54,18 @@ impl Paths {
     }
 }
 
-/// The app's data folder name: `SnapToCursor`, or `SnapToCursor-dev` for a debug build.
+/// The app's data folder name: `SnapToCursor` on macOS, the bundle id on Windows (where the
+/// uninstaller's "delete the application data" removes it), with `-dev` for a debug build.
 pub fn data_dir_name(debug: bool) -> String {
-    if debug {
-        format!("{APP_NAME}-dev")
+    let name = if cfg!(target_os = "windows") {
+        BUNDLE_ID
     } else {
-        APP_NAME.to_string()
+        APP_NAME
+    };
+    if debug {
+        format!("{name}-dev")
+    } else {
+        name.to_string()
     }
 }
 
@@ -97,18 +104,28 @@ mod tests {
     #[test]
     fn debug_builds_use_their_own_data_folder() {
         let root = Paths::default_root().unwrap().data_dir;
-        let expected = if cfg!(debug_assertions) {
-            "SnapToCursor-dev"
-        } else {
-            "SnapToCursor"
-        };
-        assert_eq!(root.file_name().unwrap(), expected);
+        assert_eq!(
+            root.file_name().unwrap().to_string_lossy(),
+            data_dir_name(cfg!(debug_assertions))
+        );
+        assert!(
+            root.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("-dev")
+                == cfg!(debug_assertions)
+        );
     }
 
     #[test]
     fn data_dir_name_marks_debug_builds() {
-        assert_eq!(data_dir_name(false), "SnapToCursor");
-        assert_eq!(data_dir_name(true), "SnapToCursor-dev");
+        let release = if cfg!(target_os = "windows") {
+            "dev.andidev.snaptocursor"
+        } else {
+            "SnapToCursor"
+        };
+        assert_eq!(data_dir_name(false), release);
+        assert_eq!(data_dir_name(true), format!("{release}-dev"));
     }
 
     #[test]

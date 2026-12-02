@@ -90,6 +90,21 @@ impl MediaBackend for BrokenMedia {
     }
 }
 
+/// Windows without the HEIF/HEVC extensions.
+struct NoCodecMedia;
+
+impl MediaBackend for NoCodecMedia {
+    fn decode(&self, _path: &Path) -> anyhow::Result<DynamicImage> {
+        Err(snaptocursor::media::MissingCodec("Windows can't read HEIC photos".into()).into())
+    }
+    fn video_frames(&self, _path: &Path, _n: u32) -> anyhow::Result<Vec<DynamicImage>> {
+        anyhow::bail!("no frames")
+    }
+    fn video_duration_secs(&self, _path: &Path) -> anyhow::Result<f64> {
+        anyhow::bail!("no duration")
+    }
+}
+
 async fn serve() -> Env {
     serve_with(Arc::new(FakeMedia), true).await
 }
@@ -424,6 +439,23 @@ async fn paste_decode_failure_reports_failed_and_keeps_capture() {
             .any(|n| n.ends_with(".agent.jpg") || n.ends_with(".part")),
         "{files:?}"
     );
+}
+
+#[tokio::test]
+async fn paste_without_the_codec_pastes_the_photo_as_a_file() {
+    let e = serve_with(Arc::new(NoCodecMedia), true).await;
+    let body = json(send(&e, "image/heic", "IMG_0001.HEIC").await).await;
+    assert_eq!(body["kind"], "photo", "{body}");
+    assert_eq!(body["delivery"]["result"], "copied", "{body}");
+    assert_eq!(
+        body["delivery"]["message"],
+        "Windows can't read HEIC photos, so it went as a file.",
+        "{body}"
+    );
+    let calls = e.deliverer.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].kind, CaptureKind::File);
+    assert!(calls[0].agent_jpeg.is_none());
 }
 
 #[tokio::test]

@@ -26,8 +26,9 @@ The crate does not compile for Windows yet. Platform code that isn't behind a `c
 
 1. **Paste at the cursor.** The clipboard gets the capture, then `SendInput` presses the paste
    keys in the foreground window:
-   - Photo: `PNG` (registered format) and `CF_DIB`, plus `CF_HDROP` with the JPEG's path, like
-     the Mac's image + file URL.
+   - Photo: `CF_DIB` (from the agent JPEG), plus `CF_HDROP` with the JPEG's path, like the
+     Mac's image + file URL. (Built: no `PNG` format; browsers, Electron apps and PowerShell
+     read `CF_DIB`.)
    - Video, File: `CF_HDROP` plus `CF_UNICODETEXT` with the path, like the Mac.
    - The target is the foreground window's process (`GetForegroundWindow` →
      `QueryFullProcessImageNameW`): its exe name (`WindowsTerminal.exe`) plays the role of the
@@ -111,7 +112,9 @@ The owner approved all six recommendations below on 2026-12-03.
    images with **Alt+V**, and Windows Terminal takes Ctrl+V as text paste. **Decided:**
    photos into Windows Terminal, conhost, VS Code and Cursor's terminals use Alt+V (a new
    `PasteKey::Alt`); everything else Ctrl+V; `paste-keys.json` overrides by exe name. To be
-   confirmed on the real apps.
+   confirmed on the real apps. (Built: VS Code and Cursor get Ctrl+V, since the app can't
+   tell their terminal from their chat box or editor; an override in `paste-keys.json` can
+   switch them.)
 5. **Notepad and photos.** Notepad can't show images. With the formats in goal 1 it pastes
    nothing. Adding the path as text would make Notepad paste the path, but some chat boxes
    might then paste text instead of the image. **Decided:** no text for photos; the

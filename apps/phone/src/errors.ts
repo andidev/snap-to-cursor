@@ -1,14 +1,16 @@
+import { computer, pasteKeys } from "./platform";
+
 export interface Failure {
   status?: number;
   network?: boolean;
 }
 
-/** On-screen wording for every way talking to the Mac can fail. */
+/** On-screen wording for every way talking to the computer can fail. */
 export function describeFailure(f: Failure): string {
-  if (f.network) return "Can't reach your Mac. Check that it's on the same Wi-Fi and SnapToCursor is running.";
+  if (f.network) return `Can't reach your ${computer()}. Check that it's on the same Wi-Fi and SnapToCursor is running.`;
   switch (f.status) {
     case 401:
-      return "This phone isn't paired. Scan the QR code in SnapToCursor's settings on your Mac.";
+      return `This phone isn't paired. Scan the QR code in SnapToCursor's settings on your ${computer()}.`;
     case 404:
       return "This request is gone — the agent may have stopped waiting.";
     case 409:
@@ -32,9 +34,9 @@ export function describePairFailure(f: Failure): string {
   if (f.network) return describeFailure(f);
   // A Mac app from before this flow has no /pair route.
   if (f.status === 404 || f.status === 405) {
-    return "Your Mac's SnapToCursor is too old to pair this way. Update it, or scan the QR code in its Settings.";
+    return `Your ${computer()}'s SnapToCursor is too old to pair this way. Update it, or scan the QR code in its Settings.`;
   }
-  return `Your Mac couldn't take the request (error ${f.status}). Try again.`;
+  return `Your ${computer()} couldn't take the request (error ${f.status}). Try again.`;
 }
 
 /** "folder" saves to the Mac's custom folder, or Downloads when none is chosen. */
@@ -47,8 +49,9 @@ export interface DeliveryResult {
   app?: string | null;
   folder?: string | null;
   message?: string | null;
-  reason?: "not_trusted" | "no_target" | "locked" | null;
-  /** Set on `failed`: "config" means a setting needs fixing, "os" that macOS refused. */
+  /** "elevated": Windows, the app in front runs as administrator and won't take the keys. */
+  reason?: "not_trusted" | "no_target" | "locked" | "elevated" | null;
+  /** Set on `failed`: "config" means a setting needs fixing, "os" that the OS refused. */
   kind?: "config" | "os" | null;
 }
 
@@ -59,22 +62,32 @@ export interface DeliverySettings {
   folder_name: string | null;
 }
 
-/** On-screen wording for what happened to a capture on the Mac. */
+/** On-screen wording for what happened to a capture on the computer. A note on a paste (a
+ * photo that went as a file, say) follows the main sentence. */
 export function describeDelivery(r: DeliveryResult): string {
+  const pc = computer();
+  const keys = pasteKeys();
+  const withNote = (text: string) => (r.message ? `${text.endsWith(".") ? text : `${text}.`} ${r.message}` : text);
   switch (r.result) {
     case "pasted":
-      return `Pasted into ${r.app ?? "the front app"}`;
+      return withNote(`Pasted into ${r.app ?? "the front app"}`);
     case "copied":
       if (r.reason === "not_trusted") {
-        return "Copied on your Mac. Press ⌘V to paste. To paste automatically, allow Accessibility in SnapToCursor's Settings.";
+        return withNote(
+          `Copied on your ${pc}. Press ${keys} to paste. To paste automatically, allow Accessibility in SnapToCursor's Settings.`,
+        );
       }
-      if (r.reason === "locked") return "Copied on your Mac. Unlock it and press ⌘V to paste.";
-      return "Copied on your Mac. Press ⌘V to paste.";
+      if (r.reason === "locked") return withNote(`Copied on your ${pc}. Unlock it and press ${keys} to paste.`);
+      if (r.reason === "elevated") {
+        const app = r.app ?? "The app in front";
+        return withNote(`Copied on your ${pc}. ${app} runs as administrator, so press ${keys} there yourself.`);
+      }
+      return withNote(`Copied on your ${pc}. Press ${keys} to paste.`);
     case "saved":
       // A message on a save says the custom folder failed and Downloads took it instead.
       return r.message ?? `Saved to ${r.folder ?? "your folder"}`;
     case "failed":
-      return r.message ?? "Your Mac couldn't deliver it."
+      return r.message ?? `Your ${pc} couldn't deliver it.`
   }
 }
 

@@ -339,6 +339,8 @@ pub enum NotificationStatus {
 pub enum PermissionPane {
     Accessibility,
     Notifications,
+    /// Windows: the network settings, to switch a Public Wi-Fi to Private.
+    Network,
 }
 
 pub trait Permissions: Send + Sync {

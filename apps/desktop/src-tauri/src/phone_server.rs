@@ -408,14 +408,19 @@ async fn static_asset(State(state): State<PhoneState>, req: Request) -> Response
         .unwrap()
 }
 
-/// The built page with `name` as its Home Screen title, its tab title, and a
-/// `snaptocursor-mac` meta tag the header reads.
+/// The built page with `name` as its Home Screen title, its tab title, a
+/// `snaptocursor-mac` meta tag the header reads, and a `snaptocursor-platform` meta tag
+/// (`mac` or `windows`) for the page's wording.
 pub fn named_index(html: &str, name: &str) -> String {
     let name = escape_html(name);
+    let platform = match crate::platform::Platform::current() {
+        crate::platform::Platform::Mac => "mac",
+        crate::platform::Platform::Windows => "windows",
+    };
     html.replacen(
         r#"<meta name="apple-mobile-web-app-title" content="SnapToCursor" />"#,
         &format!(
-            r#"<meta name="apple-mobile-web-app-title" content="{name}" /><meta name="snaptocursor-mac" content="{name}" />"#
+            r#"<meta name="apple-mobile-web-app-title" content="{name}" /><meta name="snaptocursor-mac" content="{name}" /><meta name="snaptocursor-platform" content="{platform}" />"#
         ),
         1,
     )
@@ -774,12 +779,21 @@ fn agent_jpeg_path(capture: &FsPath) -> PathBuf {
     capture.with_file_name(format!("{stem}.agent.jpg"))
 }
 
+/// Why a photo's agent JPEG couldn't be made.
+enum AgentJpegError {
+    /// The OS can't decode this format (e.g. HEIC without Windows' extensions): the text says
+    /// what to install.
+    MissingCodec(String),
+    /// Anything else; the text is for the owner.
+    Failed(String),
+}
+
 /// Writes the photo's agent-ready JPEG (what paste puts on the clipboard), off the async
-/// runtime: to a temp file next to it, then renamed into place. The error text is for the owner.
+/// runtime: to a temp file next to it, then renamed into place.
 async fn write_agent_jpeg(
     media: Arc<dyn MediaBackend>,
     capture: PathBuf,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, AgentJpegError> {
     let made = tokio::task::spawn_blocking(move || {
         let out = agent_jpeg_path(&capture);
         let tmp = out.with_extension("jpg.part");
@@ -795,8 +809,11 @@ async fn write_agent_jpeg(
     .await;
     match made {
         Ok(Ok(path)) => Ok(path),
-        Ok(Err(e)) => Err(format!("{e:#}")),
-        Err(e) => Err(format!("Delivery failed: {e}")),
+        Ok(Err(e)) => match e.downcast_ref::<crate::media::MissingCodec>() {
+            Some(m) => Err(AgentJpegError::MissingCodec(m.0.clone())),
+            None => Err(AgentJpegError::Failed(format!("{e:#}"))),
+        },
+        Err(e) => Err(AgentJpegError::Failed(format!("Delivery failed: {e}"))),
     }
 }
 
@@ -836,10 +853,17 @@ async fn free_capture(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let mut agent_jpeg = None;
+    let mut paste_kind = record.kind;
+    let mut note = None;
     if mode == DeliveryMode::Paste && record.kind == CaptureKind::Photo {
         match write_agent_jpeg(state.media.clone(), record.path.clone()).await {
             Ok(path) => agent_jpeg = Some(path),
-            Err(msg) => {
+            // The computer can't show this photo, but the file is fine: paste it as a file.
+            Err(AgentJpegError::MissingCodec(msg)) => {
+                paste_kind = CaptureKind::File;
+                note = Some(format!("{msg}, so it went as a file."));
+            }
+            Err(AgentJpegError::Failed(msg)) => {
                 let delivery = DeliveryResult::failed_os(DeliveryMode::Paste, msg);
                 return Json(
                     serde_json::json!({ "id": id, "kind": record.kind, "delivery": delivery }),
@@ -849,7 +873,7 @@ async fn free_capture(
         }
     }
     let input = PasteInput {
-        kind: record.kind,
+        kind: paste_kind,
         original: record.path.clone(),
         agent_jpeg,
         file_name: record.name.clone(),
@@ -867,6 +891,13 @@ async fn free_capture(
     })
     .await
     .unwrap_or_else(|e| DeliveryResult::failed_os(mode, format!("Delivery failed: {e}")));
+    let delivery = match note {
+        Some(note) if delivery.message.is_none() => DeliveryResult {
+            message: Some(note),
+            ..delivery
+        },
+        _ => delivery,
+    };
     Json(serde_json::json!({ "id": id, "kind": record.kind, "delivery": delivery })).into_response()
 }
 
@@ -1005,6 +1036,15 @@ mod name_tests {
         assert!(
             html.contains("<title>SnapToCursor \u{00b7} Office &quot;iMac&quot; &lt;2&gt;</title>")
         );
+    }
+
+    #[test]
+    fn index_says_which_platform_serves_it() {
+        let html = named_index(INDEX, "Laptop");
+        let want = if cfg!(windows) { "windows" } else { "mac" };
+        assert!(html.contains(&format!(
+            r#"<meta name="snaptocursor-platform" content="{want}" />"#
+        )));
     }
 
     #[test]

@@ -28,7 +28,7 @@ use windows::Win32::System::Com::StructuredStorage::{
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Variant::VT_I8;
 
-use super::{orient, MediaBackend};
+use super::{orient, MediaBackend, MissingCodec};
 use crate::platform::Com;
 
 /// `WINCODEC_ERR_COMPONENTNOTFOUND`: no WIC decoder for the file.
@@ -81,7 +81,7 @@ impl MediaBackend for WinMedia {
                 WICDecodeMetadataCacheOnDemand,
             ) {
                 Ok(d) => d,
-                Err(e) if missing_codec(&e) && is_heif(path) => bail!(NO_HEIC),
+                Err(e) if missing_codec(&e) && is_heif(path) => return Err(MissingCodec(NO_HEIC.into()).into()),
                 Err(e) => {
                     return Err(anyhow!(e))
                         .with_context(|| format!("cannot open image {}", path.display()))
@@ -120,7 +120,7 @@ impl MediaBackend for WinMedia {
             let mut buf = vec![0u8; (stride * h) as usize];
             match converter.CopyPixels(std::ptr::null(), stride, &mut buf) {
                 Ok(()) => {}
-                Err(e) if missing_codec(&e) && is_heif(path) => bail!(NO_HEIC),
+                Err(e) if missing_codec(&e) && is_heif(path) => return Err(MissingCodec(NO_HEIC.into()).into()),
                 Err(e) => {
                     return Err(anyhow!(e))
                         .with_context(|| format!("cannot decode image {}", path.display()))
@@ -279,7 +279,7 @@ impl Video {
 
 fn no_decoder(e: windows::core::Error, path: &Path) -> anyhow::Error {
     if MF_NO_DECODER.contains(&e.code().0) {
-        anyhow!(NO_HEVC)
+        MissingCodec(NO_HEVC.into()).into()
     } else {
         anyhow!(e).context(format!("cannot open video {}", path.display()))
     }

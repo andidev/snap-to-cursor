@@ -102,6 +102,11 @@ pub struct Status {
     pub agent_request: Option<AgentRequestView>,
     /// This version, and a newer one when there is one.
     pub update: UpdateView,
+    /// Which wording Settings uses ("Mac" and Finder, or "PC" and File Explorer).
+    pub platform: crate::platform::Platform,
+    /// Windows: the Wi-Fi the QR code's address is on is set to Public, where Windows Firewall
+    /// blocks phones. Always false on macOS.
+    pub network_public: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -160,6 +165,8 @@ pub(crate) fn build_status(
             prompt: r.prompt,
         }),
         update: s.updates.view(),
+        platform: crate::platform::Platform::current(),
+        network_public: false,
     }
 }
 
@@ -197,7 +204,11 @@ pub async fn get_status(
         let exe = std::env::current_exe()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
-        build_status(&state, host.as_deref(), ip, launch, &exe)
+        let mut status = build_status(&state, host.as_deref(), ip, launch, &exe);
+        status.network_public = hostname::lan_ipv4()
+            .and_then(crate::platform::network_is_public)
+            .unwrap_or(false);
+        status
     })
     .await
     .map_err(|e| format!("Could not read status: {e}"))

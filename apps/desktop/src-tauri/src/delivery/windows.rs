@@ -429,6 +429,7 @@ impl Permissions for WinPermissions {
     fn open_settings(&self, which: PermissionPane) {
         let uri = match which {
             PermissionPane::Notifications => "ms-settings:notifications",
+            PermissionPane::Network => "ms-settings:network-status",
             PermissionPane::Accessibility => return,
         };
         crate::platform::reveal(Path::new(uri));
