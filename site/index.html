@@ -80,20 +80,20 @@
     <section id="install" class="install wrap">
       <h2>Install</h2>
       <ol>
-        <li>Download <code>SnapToCursor.dmg</code> from the <a href="https://github.com/andidev/snap-to-cursor/releases/latest">latest release</a>, open it and drag <b>SnapToCursor</b> into <b>Applications</b>.</li>
-        <li>Open SnapToCursor. macOS stops it the first time (see below).</li>
+        <li>Download the <code>.dmg</code> from the <a href="https://github.com/andidev/snap-to-cursor/releases/latest">latest release</a> and open it. macOS stops it the first time (see below).</li>
+        <li>Drag <b>SnapToCursor</b> into <b>Applications</b> and open it. macOS stops it once more, the same way.</li>
         <li>Allow <b>Accessibility</b> when asked. It's needed to paste into other apps.</li>
       </ol>
       <div class="note">
         <h3>"Apple could not verify SnapToCursor is free of malware"</h3>
-        <p>SnapToCursor is free and open source, and isn't notarized by Apple (that requires a paid Apple developer account). You only have to get past this once:</p>
+        <p>SnapToCursor is free and open source, and isn't notarized by Apple (that requires a paid Apple developer account). macOS shows this twice, for the <code>.dmg</code> and then the app. Each time:</p>
         <ol>
-          <li>Click <b>Done</b> in the warning.</li>
+          <li>Click <b>Done</b> in the warning (not <b>Move to Trash</b>).</li>
           <li>Open <b>System Settings → Privacy &amp; Security</b> and scroll down to <b>Security</b>.</li>
-          <li>Next to <i>"SnapToCursor" was blocked to protect your Mac</i>, click <b>Open Anyway</b> and confirm with your password or Touch ID.</li>
+          <li>Next to <i>was blocked to protect your Mac</i>, click <b>Open Anyway</b> and confirm with your password or Touch ID.</li>
         </ol>
-        <p>Prefer the Terminal? This removes the "downloaded from the internet" mark:</p>
-        <div class="code"><code>xattr -dr com.apple.quarantine /Applications/SnapToCursor.app</code><button type="button" class="copy">Copy</button></div>
+        <p>Prefer the Terminal? Before opening the <code>.dmg</code>, this removes its "downloaded from the internet" mark, and then nothing asks:</p>
+        <div class="code"><code>xattr -d com.apple.quarantine ~/Downloads/SnapToCursor_*.dmg</code><button type="button" class="copy">Copy</button></div>
         <p class="fine">Every release is built from the public source by GitHub Actions. Updates install from the menu bar, signed and checked by the app.</p>
       </div>
     </section>

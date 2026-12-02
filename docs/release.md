@@ -9,7 +9,8 @@ They never go into the repository.
 Every build, local and in CI, is signed with one self-made certificate called `andidev`.
 macOS ties the Accessibility permission to that signature, so as long as the certificate stays
 the same, people keep the permission across updates. It is not an Apple certificate: macOS
-still asks people to click **Open Anyway** the first time.
+still asks people to click **Open Anyway** the first time, twice: once for the `.dmg`
+(newer macOS checks the disk image itself) and once for the app.
 
 The certificate doesn't need to be trusted in Keychain Access, and doesn't show as "valid" in
 `security find-identity -v`. `codesign` signs with it anyway, and the signature's designated
