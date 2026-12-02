@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { askToPair, authHeader, awaitPairAnswer, getToken, NOT_PAIRED_MESSAGE, tokenWasPresented } from "../src/api";
+import { adoptToken, askToPair, authHeader, awaitPairAnswer, getToken, NOT_PAIRED_MESSAGE, tokenWasPresented } from "../src/api";
 
 describe("getToken", () => {
   beforeEach(() => {
@@ -26,6 +26,29 @@ describe("getToken", () => {
     expect(tokenWasPresented()).toBe(true);
     localStorage.clear();
     expect(tokenWasPresented()).toBe(false);
+  });
+
+  it("ignores a link token this phone has since replaced by pairing again", () => {
+    // A Home Screen icon keeps the link it was made with, so it reopens with the old token.
+    window.history.replaceState(null, "", "/?t=old");
+    adoptToken("new");
+    window.history.replaceState(null, "", "/?t=old");
+    expect(getToken()).toBe("new");
+    expect(localStorage.getItem("stc.token")).toBe("new");
+
+    // Paired a second time: both earlier tokens stay ignored.
+    adoptToken("newer");
+    window.history.replaceState(null, "", "/?t=old");
+    expect(getToken()).toBe("newer");
+    window.history.replaceState(null, "", "/?t=new");
+    expect(getToken()).toBe("newer");
+  });
+
+  it("still takes a fresh link token over the saved one", () => {
+    localStorage.setItem("stc.token", "saved");
+    window.history.replaceState(null, "", "/?t=fresh");
+    expect(getToken()).toBe("fresh");
+    expect(localStorage.getItem("stc.token")).toBe("fresh");
   });
 
   it("returns null when there is no token anywhere", () => {

@@ -9,6 +9,7 @@ import {
 } from "./api";
 import { ConnectionBadge } from "./ConnectionBadge";
 import { DestinationPicker } from "./DestinationPicker";
+import { InstallHint } from "./InstallHint";
 import { PairPanel } from "./PairPanel";
 import { RequestPrompt, type RequestOutcome } from "./RequestPrompt";
 import { Shutter, type ShutterKind } from "./Shutter";
@@ -206,10 +207,13 @@ export default function App() {
     );
   } else {
     stage = (
-      <p className="mx-auto max-w-[18rem] text-center text-[15px] leading-[1.45] text-muted">
-        Tap a button to send a photo or video to your Mac. When an agent asks for one, it
-        shows up here.
-      </p>
+      <>
+        <p className="mx-auto max-w-[18rem] text-center text-[15px] leading-[1.45] text-muted">
+          Tap a button to send a photo or video to your Mac. When an agent asks for one, it
+          shows up here.
+        </p>
+        {conn === "connected" && <InstallHint />}
+      </>
     );
   }
 
