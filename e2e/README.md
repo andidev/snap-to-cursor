@@ -33,7 +33,7 @@ Every external command is bounded with `perl -e 'alarm N; exec …'`. Output goe
 | latest | none (runs after freefolder) | MCP `get_latest_capture` returns 1 JPEG image block |
 | freepaste | as freefolder; shows exactly "Copied on your Mac. Press ⌘V to paste." | `/debug/delivery-dry-run` on, mode `paste`; the clipboard is set to text first, then `osascript -e 'clipboard info'` lists JPEG or TIFF (only the type list is read); cleanup turns dry-run off and restores the mode |
 | picker | "Goes to" shows "Paste at cursor"; choose "Downloads"; it shows "Downloads" | sets mode `paste` first; `GET /api/delivery` gives mode `downloads`; restores the previous mode. Nothing is sent |
-| unpair | "This phone isn't paired anymore." is shown with an "Ask your Mac to pair" button, badge "Not paired" | revoke (the settings command path); message within 5 s; presence drops; re-pair with the new URL |
+| unpair | "This phone isn't paired anymore." is shown, badge "Not paired"; taps "Ask your Mac to pair", reports the 4-digit code, and is "Connected" again after Allow | revoke (the settings command path); message within 5 s; presence drops; `/debug/status` shows the same `pair_code`; `/debug/pair-answer` allows it; presence comes back |
 
 Default order: pair, photo, decline, cancel, video, liveness, freefolder, latest, freepaste, picker, unpair.
 
@@ -58,7 +58,8 @@ Each scenario is its own UI test, `E2EUITests/test<Name>`, so it can run alone. 
   - `POST /debug/sse-pause?secs=N`
   - `POST /debug/capture-stall?secs=N` (0 ends it)
   - `POST /debug/revoke`
-  - `GET /debug/status`
+  - `GET /debug/status`: `phone_connected`, and `pair_code` while a phone asks to pair
+  - `POST /debug/pair-answer` `{"code": string, "allow": bool}`: Settings' Allow/Deny
   - `POST /debug/delivery-folder` `{"path": string|null}`: set or clear the custom folder
   - `POST /debug/delivery-dry-run` `{"on": bool}`: paste mode copies but never posts a keystroke
 

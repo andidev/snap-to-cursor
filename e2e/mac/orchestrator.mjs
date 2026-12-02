@@ -479,6 +479,7 @@ async function scenarioUnpair() {
   let revoked = null;
   let shownAt = 0;
   let markArrived = 0;
+  let allowed = null;
   const r = await uiTest("testUnpair", {
     env: { PAIRING_URL: pairingUrl() },
     onLine: (l) => {
@@ -496,9 +497,20 @@ async function scenarioUnpair() {
         shownAt = Number(m[1]);
         markArrived = Date.now();
       }
+      // The phone asked to pair: Settings must show the same code; then Allow it, as the owner would.
+      const c = l.match(/E2E-MARK pair-code (\d{4})/);
+      if (c && !allowed) {
+        allowed = (async () => {
+          const shown = await until("Settings shows the pair request", async () => (await debugStatus()).pair_code, 5000);
+          if (shown !== c[1]) throw new Error(`Settings shows code ${shown}, the phone ${c[1]}`);
+          await debugPostJson("pair-answer", { code: c[1], allow: true });
+          return { error: null };
+        })().catch((error) => ({ error })); // never rejects
+      }
     },
   });
   const hook = revoked ? await revoked : null;
+  const allow = allowed ? await allowed : null;
   mustPass(r, "testUnpair");
   if (!hook) throw new Error("step revoke: the page never reported connected");
   if (hook.error) throw new Error(`step revoke: ${hook.error.message}`);
@@ -507,8 +519,10 @@ async function scenarioUnpair() {
   const macDelta = markArrived - revokedAt;
   if (macDelta > UNPAIR_LIMIT_MS) throw new Error(`step not-paired within 5 s: took ${macDelta} ms`);
   if (!hook.dropped) throw new Error("step presence: phone_connected still true after revoke");
-  const repair = await scenarioPair();
-  return `not-paired seen ${(macDelta / 1000).toFixed(1)} s after revoke (Mac clock, upper bound; phone clock says ${((shownAt - revokedAt) / 1000).toFixed(1)} s); presence dropped; re-pair: ${repair}`;
+  if (!allow) throw new Error("step ask to pair: the phone never reported a pairing code");
+  if (allow.error) throw new Error(`step allow: ${allow.error.message}`);
+  await until("presence true after re-pair", async () => (await debugStatus()).phone_connected === true, 15000);
+  return `not-paired seen ${(macDelta / 1000).toFixed(1)} s after revoke (Mac clock, upper bound; phone clock says ${((shownAt - revokedAt) / 1000).toFixed(1)} s); presence dropped; re-paired by Ask your Mac → Allow, connected again`;
 }
 
 /** Free captures go nowhere unless no agent card is showing: the phone taps the section's button only. */
