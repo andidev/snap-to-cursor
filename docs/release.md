@@ -93,3 +93,38 @@ rm andidev.key andidev.p12
 The first build signed with `andidev` is a new app to macOS, so allow Accessibility once more
 (System Settings → Privacy & Security → Accessibility). If pasting still doesn't work, remove
 SnapToCursor from that list with **−** and allow it again.
+
+## Updater key
+
+The app installs an update only when it is signed with the updater key, a separate key from
+the certificate above. **If this key is lost, apps already installed can never update again.**
+Keep it in your password manager.
+
+Create it once, and choose a password when asked:
+
+```sh
+npx -y @tauri-apps/cli@2 signer generate -w ~/.tauri/snaptocursor-updater.key
+```
+
+Save the contents of `~/.tauri/snaptocursor-updater.key` and its password in your password
+manager. Then add both GitHub secrets:
+
+```sh
+gh secret set TAURI_SIGNING_PRIVATE_KEY --repo andidev/snap-to-cursor < ~/.tauri/snaptocursor-updater.key
+```
+
+```sh
+gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo andidev/snap-to-cursor
+```
+
+(paste the password when asked)
+
+The public half, `~/.tauri/snaptocursor-updater.key.pub`, goes into `plugins.updater.pubkey` in
+`apps/desktop/src-tauri/tauri.conf.json`. It isn't secret.
+
+Local release builds (`scripts/build-mac.sh`) need the key too. The script reads the key file
+itself; set the password in the terminal you build from:
+
+```sh
+export TAURI_SIGNING_PRIVATE_KEY_PASSWORD='…'
+```

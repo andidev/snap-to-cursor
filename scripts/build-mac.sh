@@ -24,5 +24,16 @@ else
   echo "no \"$IDENTITY\" certificate in the keychain (see docs/release.md); signing ad-hoc" >&2
 fi
 
+# The updater bundle is signed with the updater key (docs/release.md, "Updater key"). The
+# password comes from TAURI_SIGNING_PRIVATE_KEY_PASSWORD in the caller's environment.
+UPDATER_KEY="$HOME/.tauri/snaptocursor-updater.key"
+if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" && -f "$UPDATER_KEY" ]]; then
+  TAURI_SIGNING_PRIVATE_KEY="$(cat "$UPDATER_KEY")"
+  export TAURI_SIGNING_PRIVATE_KEY
+fi
+if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+  echo "no updater key (see docs/release.md); the build fails when it signs the update bundle" >&2
+fi
+
 cd "$ROOT"
 npx -y pnpm@10.29.3 build
