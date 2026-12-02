@@ -694,7 +694,7 @@ async fn write_agent_jpeg(
     }
 }
 
-/// `POST /api/captures`: a photo or video the owner sends on their own. It is saved like an
+/// `POST /api/captures`: a photo, video or file the owner sends on their own. It is saved like an
 /// agent capture (with `origin: owner`), becomes the latest capture, and is delivered by the
 /// mode in effect when the upload finished saving.
 async fn free_capture(
@@ -706,18 +706,15 @@ async fn free_capture(
         return r.into_response();
     }
     let record = match save_file_field(&state, &mut multipart, |mime, original_name| {
-        let kind = if mime.starts_with("image/") {
+        // Only MIME types with a known extension are media; everything else is a file.
+        // The saved extension comes from that allow-list, never the filename.
+        let kind = if mime.starts_with("image/") && owner_extension(&mime).is_some() {
             CaptureKind::Photo
-        } else {
+        } else if mime.starts_with("video/") && owner_extension(&mime).is_some() {
             CaptureKind::Video
+        } else {
+            CaptureKind::File
         };
-        // The saved extension comes from this allow-list, never the filename.
-        if owner_extension(&mime).is_none() {
-            return Err((
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "Only photos and videos can be sent".to_string(),
-            ));
-        }
         Ok(SaveMeta {
             request_id: None,
             kind,
