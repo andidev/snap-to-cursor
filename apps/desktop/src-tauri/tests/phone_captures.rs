@@ -59,6 +59,7 @@ impl Delivery for FakeDelivery {
             folder: None,
             message: None,
             reason: Some(CopyReason::NoTarget),
+            kind: None,
         }
     }
 }
@@ -340,9 +341,10 @@ async fn paste_decode_failure_reports_failed_and_keeps_capture() {
     assert_eq!(body["delivery"]["mode"], "paste", "{body}");
     assert_eq!(body["delivery"]["result"], "failed", "{body}");
     assert_eq!(
-        body["delivery"]["message"], "Cannot read this photo",
+        body["delivery"]["message"], "Cannot read this photo.",
         "{body}"
     );
+    assert_eq!(body["delivery"]["kind"], "os", "{body}");
     assert!(e.deliverer.calls.lock().unwrap().is_empty());
     let files = names(&e.captures);
     assert!(files.iter().any(|n| n.ends_with(".jpg")), "{files:?}");
@@ -364,6 +366,7 @@ async fn downloads_mode_without_a_downloads_folder_fails() {
         body["delivery"]["message"], "No Downloads folder found.",
         "{body}"
     );
+    assert_eq!(body["delivery"]["kind"], "config", "{body}");
 }
 
 #[tokio::test]

@@ -26,6 +26,18 @@ describe("describeDelivery", () => {
     expect(failed("Disk full.")).toBe("Disk full. It's also in SnapToCursor's captures folder.");
   });
 
+  it("adds the captures-folder note by kind", () => {
+    const gone = "The folder Receipts is gone. Choose another in SnapToCursor's Settings.";
+    expect(describeDelivery({ mode: "folder", result: "failed", message: gone, kind: "config" })).toBe(gone);
+    expect(
+      describeDelivery({ mode: "folder", result: "failed", message: "SnapToCursor can't write to Receipts.", kind: "os" }),
+    ).toBe("SnapToCursor can't write to Receipts. It's also in SnapToCursor's captures folder.");
+    // An "os" kind wins over the fallback string list.
+    expect(describeDelivery({ mode: "downloads", result: "failed", message: "No Downloads folder found.", kind: "os" })).toBe(
+      "No Downloads folder found. It's also in SnapToCursor's captures folder.",
+    );
+  });
+
   it("copied without a reason uses the no-target copy", () => {
     expect(describeDelivery({ mode: "paste", result: "copied" })).toBe("Copied on your Mac. Press ⌘V to paste.");
   });

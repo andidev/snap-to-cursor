@@ -629,7 +629,7 @@ async fn free_capture(
         match write_agent_jpeg(state.media.clone(), record.path.clone()).await {
             Ok(path) => agent_jpeg = Some(path),
             Err(msg) => {
-                let delivery = DeliveryResult::failed(DeliveryMode::Paste, msg);
+                let delivery = DeliveryResult::failed_os(DeliveryMode::Paste, msg);
                 return Json(
                     serde_json::json!({ "id": id, "kind": record.kind, "delivery": delivery }),
                 )
@@ -646,7 +646,7 @@ async fn free_capture(
     let downloads = state.downloads_dir.clone();
     let delivery = tokio::task::spawn_blocking(move || match (&cfg.mode, &downloads) {
         (DeliveryMode::Downloads, None) => {
-            DeliveryResult::failed(DeliveryMode::Downloads, NO_DOWNLOADS_MESSAGE.to_string())
+            DeliveryResult::failed_config(DeliveryMode::Downloads, NO_DOWNLOADS_MESSAGE.to_string())
         }
         _ => deliver(
             &cfg,
@@ -657,7 +657,7 @@ async fn free_capture(
         ),
     })
     .await
-    .unwrap_or_else(|e| DeliveryResult::failed(mode, format!("Delivery failed: {e}")));
+    .unwrap_or_else(|e| DeliveryResult::failed_os(mode, format!("Delivery failed: {e}")));
     Json(serde_json::json!({ "id": id, "kind": record.kind, "delivery": delivery })).into_response()
 }
 

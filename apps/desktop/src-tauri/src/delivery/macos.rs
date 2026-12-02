@@ -82,13 +82,14 @@ fn copied(reason: CopyReason) -> DeliveryResult {
         folder: None,
         message: None,
         reason: Some(reason),
+        kind: None,
     }
 }
 
 impl Delivery for MacDelivery {
     fn paste(&self, cap: &PasteInput) -> DeliveryResult {
         if let Err(e) = write_clipboard(cap) {
-            return DeliveryResult::failed(DeliveryMode::Paste, format!("{e:#}"));
+            return DeliveryResult::failed_os(DeliveryMode::Paste, format!("{e:#}"));
         }
         let target = decide_target(frontmost_app(), BUNDLE_ID);
         let dry_run = self.dry_run.load(Ordering::SeqCst);
@@ -104,7 +105,7 @@ impl Delivery for MacDelivery {
         };
         let key = paste_key(&bundle_id, cap.kind, &load_overrides(&self.overrides_file));
         if let Err(e) = post_paste(key) {
-            return DeliveryResult::failed(DeliveryMode::Paste, format!("{e:#}"));
+            return DeliveryResult::failed_os(DeliveryMode::Paste, format!("{e:#}"));
         }
         DeliveryResult {
             mode: DeliveryMode::Paste,
@@ -113,6 +114,7 @@ impl Delivery for MacDelivery {
             folder: None,
             message: None,
             reason: None,
+            kind: None,
         }
     }
 }

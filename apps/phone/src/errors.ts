@@ -40,6 +40,8 @@ export interface DeliveryResult {
   folder?: string | null;
   message?: string | null;
   reason?: "not_trusted" | "no_target" | "locked" | null;
+  /** Set on `failed`: "config" stands alone, "os" gets the captures-folder note. */
+  kind?: "config" | "os" | null;
 }
 
 /** The "Goes to" setting, as the Mac sends and accepts it. */
@@ -48,7 +50,7 @@ export interface DeliverySettings {
   folder_name: string | null;
 }
 
-/** Failure messages that are about configuration, not an OS error: the captures-folder note doesn't apply. */
+/** Fallback for a Mac that sends no `kind`: configuration messages, where the captures-folder note doesn't apply. */
 const CONFIG_MESSAGES = [
   "No custom folder set. Choose one in SnapToCursor's Settings.",
   "No Downloads folder found.",
@@ -69,9 +71,8 @@ export function describeDelivery(r: DeliveryResult): string {
       return `Saved to ${r.folder ?? "your folder"}`;
     case "failed": {
       const message = r.message ?? "Delivery failed.";
-      return CONFIG_MESSAGES.includes(message)
-        ? message
-        : `${message} It's also in SnapToCursor's captures folder.`;
+      const isConfig = r.kind ? r.kind === "config" : CONFIG_MESSAGES.includes(message);
+      return isConfig ? message : `${message} It's also in SnapToCursor's captures folder.`;
     }
   }
 }

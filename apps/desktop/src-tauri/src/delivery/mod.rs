@@ -132,6 +132,16 @@ pub enum CopyReason {
     Locked,
 }
 
+/// Why a delivery failed, so the phone knows whether the capture-folder note applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailKind {
+    /// A setting needs fixing (no folder, folder gone): the message stands alone.
+    Config,
+    /// The OS refused: the phone adds "It's also in SnapToCursor's captures folder."
+    Os,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeliveryResult {
     pub mode: DeliveryMode,
@@ -140,10 +150,23 @@ pub struct DeliveryResult {
     pub folder: Option<String>,
     pub message: Option<String>,
     pub reason: Option<CopyReason>,
+    /// Set on `failed` only.
+    #[serde(default)]
+    pub kind: Option<FailKind>,
+}
+
+/// `s` with exactly one trailing period added when it has none.
+fn sentence(s: String) -> String {
+    let t = s.trim_end();
+    if t.ends_with(['.', '!', '?']) {
+        t.to_string()
+    } else {
+        format!("{t}.")
+    }
 }
 
 impl DeliveryResult {
-    pub(crate) fn failed(mode: DeliveryMode, message: String) -> Self {
+    fn failed(mode: DeliveryMode, message: String, kind: FailKind) -> Self {
         DeliveryResult {
             mode,
             result: DeliveryOutcome::Failed,
@@ -151,7 +174,33 @@ impl DeliveryResult {
             folder: None,
             message: Some(message),
             reason: None,
+            kind: Some(kind),
         }
+    }
+
+    /// A settings problem; the message is shown as is.
+    pub fn failed_config(mode: DeliveryMode, message: String) -> Self {
+        Self::failed(mode, message, FailKind::Config)
+    }
+
+    /// An OS or backend error; the message gets a closing period if it lacks one.
+    pub fn failed_os(mode: DeliveryMode, message: String) -> Self {
+        Self::failed(mode, sentence(message), FailKind::Os)
+    }
+}
+
+/// Owner-facing wording for a failed copy into `dir`.
+pub(crate) fn io_failure(mode: DeliveryMode, dir: &Path, e: &io::Error) -> DeliveryResult {
+    let name = folder_display_name(dir);
+    match e.kind() {
+        io::ErrorKind::NotFound if !dir.is_dir() => DeliveryResult::failed_config(
+            mode,
+            format!("The folder {name} is gone. Choose another in SnapToCursor's Settings."),
+        ),
+        io::ErrorKind::PermissionDenied => {
+            DeliveryResult::failed_os(mode, format!("SnapToCursor can't write to {name}."))
+        }
+        _ => DeliveryResult::failed_os(mode, e.to_string()),
     }
 }
 
@@ -257,8 +306,9 @@ fn copy_into(
             folder: Some(folder_display_name(dir)),
             message: None,
             reason: None,
+            kind: None,
         },
-        Err(e) => DeliveryResult::failed(mode, e.to_string()),
+        Err(e) => io_failure(mode, dir, &e),
     }
 }
 
@@ -274,7 +324,9 @@ pub fn deliver(
         DeliveryMode::Downloads => copy_into(DeliveryMode::Downloads, downloads_dir, input, now),
         DeliveryMode::Folder => match &cfg.folder {
             Some(dir) => copy_into(DeliveryMode::Folder, dir, input, now),
-            None => DeliveryResult::failed(DeliveryMode::Folder, NO_FOLDER_MESSAGE.to_string()),
+            None => {
+                DeliveryResult::failed_config(DeliveryMode::Folder, NO_FOLDER_MESSAGE.to_string())
+            }
         },
     }
 }
@@ -311,6 +363,7 @@ mod tests {
                 folder: None,
                 message: None,
                 reason: None,
+                kind: None,
             }
         }
     }
@@ -410,6 +463,76 @@ mod tests {
     }
 
     #[test]
+    fn folder_gone_is_a_config_failure() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("a.jpg");
+        std::fs::write(&src, b"x").unwrap();
+        let cfg = DeliveryConfig {
+            mode: DeliveryMode::Folder,
+            folder: Some(d.path().join("Receipts")),
+        };
+        let r = deliver(&cfg, &input(src), &Fake(Mutex::new(0)), d.path(), at());
+        assert_eq!(r.result, DeliveryOutcome::Failed);
+        assert_eq!(
+            r.message.as_deref(),
+            Some("The folder Receipts is gone. Choose another in SnapToCursor's Settings.")
+        );
+        assert_eq!(r.kind, Some(FailKind::Config));
+    }
+
+    #[test]
+    fn folder_not_writable_is_an_os_failure() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("a.jpg");
+        std::fs::write(&src, b"x").unwrap();
+        let locked = d.path().join("Locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let cfg = DeliveryConfig {
+            mode: DeliveryMode::Folder,
+            folder: Some(locked.clone()),
+        };
+        let r = deliver(&cfg, &input(src), &Fake(Mutex::new(0)), d.path(), at());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(r.result, DeliveryOutcome::Failed);
+        assert_eq!(
+            r.message.as_deref(),
+            Some("SnapToCursor can't write to Locked.")
+        );
+        assert_eq!(r.kind, Some(FailKind::Os));
+    }
+
+    #[test]
+    fn other_io_error_ends_with_one_period() {
+        let dir = Path::new("/x/Out");
+        let r = io_failure(
+            DeliveryMode::Downloads,
+            dir,
+            &io::Error::other("disk on fire"),
+        );
+        assert_eq!(r.message.as_deref(), Some("disk on fire."));
+        assert_eq!(r.kind, Some(FailKind::Os));
+        let r = io_failure(
+            DeliveryMode::Downloads,
+            dir,
+            &io::Error::other("Disk full."),
+        );
+        assert_eq!(r.message.as_deref(), Some("Disk full."));
+    }
+
+    #[test]
+    fn os_failure_adds_a_missing_period() {
+        let r = DeliveryResult::failed_os(DeliveryMode::Paste, "could not write".into());
+        assert_eq!(r.message.as_deref(), Some("could not write."));
+        assert_eq!(r.kind, Some(FailKind::Os));
+        assert_eq!(
+            serde_json::to_value(&r).unwrap()["kind"],
+            serde_json::json!("os")
+        );
+    }
+
+    #[test]
     fn folder_unset_reports_failed() {
         let d = tempfile::tempdir().unwrap();
         let src = d.path().join("a.jpg");
@@ -424,6 +547,7 @@ mod tests {
             r.message.as_deref(),
             Some("No custom folder set. Choose one in SnapToCursor's Settings.")
         );
+        assert_eq!(r.kind, Some(FailKind::Config));
     }
 
     #[test]

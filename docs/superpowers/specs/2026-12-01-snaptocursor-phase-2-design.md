@@ -143,7 +143,7 @@ In addition:
   | `copied`, no target app | "Copied on your Mac. Press ⌘V to paste." |
   | `copied`, Mac locked | "Copied on your Mac. Unlock it and press ⌘V to paste." |
   | `saved` | "Saved to {folder}" |
-  | `failed` | the message, plus "It's also in SnapToCursor's captures folder." |
+  | `failed` | the message, plus "It's also in SnapToCursor's captures folder." when `kind` is `os` (or absent); a `config` message stands alone |
 
   The confirmation lingers 4 s, as in phase 1.
 - The section is disabled, greyed out, while the page is unpaired or reconnecting.
