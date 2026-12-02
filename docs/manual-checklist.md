@@ -11,7 +11,7 @@ This checklist covers only what that run can't check. Do it on the iPhone in Chr
 Before you start:
 - The Mac and iPhone are on the same Wi-Fi.
 - The phone is paired. Its page is bookmarked from the pairing QR code, so the bookmark uses `http://<LocalHostName>.local:47800/?t=…`.
-- Only one SnapToCursor is running. Items 1–4 and 7 work with the debug build (`apps/desktop/src-tauri/target/debug/snaptocursor`) or the release install. Items 5 and 6 need the release install. A debug build keeps its data in `~/Library/Application Support/SnapToCursor-dev` (the release app uses `SnapToCursor`), so it has its own pairing and captures folder: pair the phone with it again, and switch back to the release pairing afterwards.
+- Only one SnapToCursor is running. Items 1–4 and 7–11 work with the debug build (`apps/desktop/src-tauri/target/debug/snaptocursor`) or the release install. Items 5 and 6 need the release install. A debug build run from a terminal asks for Files and Folders access as that terminal, so do items 9 and 10 with the release install if you want to see SnapToCursor's own prompt. A debug build keeps its data in `~/Library/Application Support/SnapToCursor-dev` (the release app uses `SnapToCursor`), so it has its own pairing and captures folder: pair the phone with it again, and switch back to the release pairing afterwards.
 - An MCP client is set up: the Claude Code CLI with `snaptocursor` → `http://127.0.0.1:47801/mcp`, for example.
 
 Mark each item `[x]` on pass. On fail, write what you saw under it.
@@ -152,15 +152,64 @@ Steps:
 1. **Claude Code CLI in Terminal, photo.** Put the cursor in a Claude Code prompt in Terminal. On the phone, "Send to your Mac" → "Take photo" → Use Photo.
 2. **A chat app, photo.** Put the cursor in a message field in a chat app (Messages, Slack, or similar; don't send). Send a photo from the phone.
 3. **A video into Terminal.** Put the cursor in a Claude Code prompt in Terminal. On the phone, "Record video", a few seconds, Use Video.
+4. **Locked Mac.** Put the cursor in a scratch window, then lock the Mac (Ctrl-⌘-Q). Send a photo from the phone. Unlock the Mac and press ⌘V in the scratch window.
 
 Expected:
 - 1: The phone shows "Pasted into Terminal". Claude Code shows an attached image. SnapToCursor posted Ctrl+V, which is how Terminal apps paste an image.
 - 2: The phone shows "Pasted into <app>". The image appears in the message field. SnapToCursor posted ⌘V.
 - 3: The phone shows "Pasted into Terminal". The video's file path is pasted as text (a video always gets ⌘V).
+- 4: The phone shows "Copied on your Mac. Unlock it and press ⌘V to paste.", not "Pasted into …". No keystroke reaches the lock screen. After unlocking, ⌘V pastes the photo.
 - The capture is also in SnapToCursor's captures folder each time.
 
-- [ ] Terminal photo (Ctrl+V)  - [ ] chat app photo (⌘V)  - [ ] Terminal video (path)
+- [ ] Terminal photo (Ctrl+V)  - [ ] chat app photo (⌘V)  - [ ] Terminal video (path)  - [ ] locked Mac (copy only)
 
-## 9. Known limit: video quality
+## 9. Downloads mode end to end
+
+e2e never sends a capture in Downloads mode, so your real ~/Downloads is only written here.
+
+Steps:
+1. On the phone, set "Goes to" to "Downloads". Settings → "Captures you send" shows "Downloads" too.
+2. Send a photo from "Send to your Mac".
+3. The first write to ~/Downloads may show the macOS "Files and Folders" privacy prompt ("SnapToCursor would like to access files in your Downloads folder"). While it's open, the phone stays at "Sending… 100%". Wait a few seconds before you answer, and check that it does.
+4. Click Allow.
+5. Send a video.
+6. Optional, to see the Deny path: in System Settings → Privacy & Security → Files and Folders, turn off Downloads Folder for SnapToCursor (or reset it with `tccutil reset SystemPolicyDownloadsFolder dev.andidev.snaptocursor` for the release install, and click Don't Allow on the next prompt). Send a photo. Turn it back on afterwards.
+
+Expected:
+- 3: The phone waits at "Sending… 100%" until the prompt is answered, then shows the result. It doesn't time out or show an error while the prompt is open.
+- 4–5: The phone shows "Saved to Downloads". ~/Downloads holds `SnapToCursor YYYY-MM-DD at HH.MM.SS.jpg` and `….mov`, in local time.
+- 6: The phone shows "SnapToCursor can't write to Downloads. It's also in SnapToCursor's captures folder." The capture is in the captures folder.
+- Ad-hoc signed rebuilds look like a new app to macOS, so the prompt may come back after an update. That's expected; allow it again.
+
+- [ ] waits at "Sending…" during the prompt  - [ ] saved photo and video  - [ ] Deny message
+
+## 10. Custom folder in ~/Documents or ~/Desktop
+
+Steps:
+1. In Settings → "Captures you send", click **Choose folder…** and pick a new folder inside ~/Documents (or ~/Desktop), for example `~/Documents/SnapToCursor test`.
+2. Settings shows the folder's name. On the phone, set "Goes to" to "Custom folder"; it shows the same name.
+3. Send a photo from the phone. If macOS shows the "Files and Folders" prompt for Documents (or Desktop), click Allow.
+4. Delete the folder in Finder, then send another photo.
+
+Expected:
+- 3: The phone shows "Saved to SnapToCursor test", and the file is in that folder.
+- 4: The phone shows "The folder SnapToCursor test is gone. Choose another in SnapToCursor's Settings." with no captures-folder sentence after it.
+
+- [ ] saved into the chosen folder  - [ ] gone-folder message
+
+## 11. Both Open System Settings buttons
+
+Steps:
+1. In Settings → "Permissions", click **Open System Settings** on the Accessibility row.
+2. Back in Settings, click **Open System Settings** on the Notifications row.
+
+Expected:
+- 1: System Settings opens at Privacy & Security → Accessibility, with SnapToCursor in the list.
+- 2: System Settings opens at Notifications. SnapToCursor is listed once it has shown a notification (item 1).
+- The Notifications row says "Not asked yet" or "Allowed" with no warning above it. Only "Denied" shows the "Notifications are off" warning.
+
+- [ ] Accessibility pane  - [ ] Notifications pane
+
+## 12. Known limit: video quality
 
 Videos from the phone page are 360×480. That is the quality iOS gives `<input capture>` video, and the page can't raise it. The frames an agent gets from `request_video` or `get_latest_capture` are that size, and blurry when there's motion. This isn't a failure; note it only if it gets worse.

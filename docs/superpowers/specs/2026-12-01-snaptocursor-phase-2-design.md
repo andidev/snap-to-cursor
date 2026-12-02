@@ -108,6 +108,7 @@ In addition:
   - `choose_delivery_folder() -> Option<String>`
   - `get_permissions() -> { accessibility: "granted"|"denied", notifications: "granted"|"denied"|"not_determined" }`
   - `open_permission_settings(which: "accessibility"|"notifications")`
+  - As built: `get_delivery` and `get_permissions` were folded into the existing `get_status` (fields `delivery` and `permissions`), and `accessibility` is a bool.
 - The System Settings deep links are:
   - `x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility`
   - `x-apple.systempreferences:com.apple.Notifications-Settings.extension`
