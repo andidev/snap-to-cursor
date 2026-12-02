@@ -8,6 +8,7 @@ function messageOf(err: unknown): string {
 }
 
 const KIND_LABEL = { photo: "Photo", video: "Video" } as const;
+const OTHER_KINDS = { photo: "Video and files", video: "Photos and files" } as const;
 
 /**
  * "Goes to": Paste or the Mac's save folder, switched with one tap. While an agent's request
@@ -56,14 +57,13 @@ export function DestinationPicker({
   };
 
   if (askedFor) {
-    const other = askedFor === "photo" ? "video" : "photo";
     return (
       <p className="flex h-[38px] max-w-full items-center gap-1.5 rounded-full bg-haze px-4 text-sm">
         <span className="shrink-0 whitespace-nowrap">
           <b className="font-semibold">{KIND_LABEL[askedFor]}</b> goes to the agent
         </span>
         <span className="min-w-0 truncate text-muted">
-          · {KIND_LABEL[other]}: {mode === "paste" ? "Paste" : folder}
+          · {OTHER_KINDS[askedFor]}: {mode === "paste" ? "Paste" : folder}
         </span>
       </p>
     );

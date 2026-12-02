@@ -258,12 +258,27 @@ pub fn copy_to_folder(src: &Path, dir: &Path, at: DateTime<Local>) -> io::Result
         .extension()
         .map(|e| e.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let base = timestamped_name(at, &ext);
-    let stem_len = base.len() - if ext.is_empty() { 0 } else { ext.len() + 1 };
-    let (stem, tail) = base.split_at(stem_len);
+    copy_unique(src, dir, &timestamped_name(at, &ext))
+}
+
+/// Copy `src` into `dir` under `name`, keeping it. A clash gets ` (2)`, ` (3)` before the
+/// extension (`report (2).pdf`, `README (2)`). `dir` must already exist.
+pub fn copy_to_folder_as(src: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
+    if Path::new(name).file_name() != Some(std::ffi::OsStr::new(name)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "file name must not contain a path",
+        ));
+    }
+    copy_unique(src, dir, name)
+}
+
+fn copy_unique(src: &Path, dir: &Path, base: &str) -> io::Result<PathBuf> {
+    let ext_len = Path::new(base).extension().map_or(0, |e| e.len() + 1);
+    let (stem, tail) = base.split_at(base.len() - ext_len);
     for n in 1u32.. {
         let name = if n == 1 {
-            base.clone()
+            base.to_string()
         } else {
             format!("{stem} ({n}){tail}")
         };
@@ -292,6 +307,8 @@ pub struct PasteInput {
     pub kind: CaptureKind,
     pub original: PathBuf,
     pub agent_jpeg: Option<PathBuf>,
+    /// The sanitized original name of a File capture; Folder copies keep it.
+    pub file_name: Option<String>,
 }
 
 pub trait Delivery: Send + Sync {
@@ -372,16 +389,28 @@ pub fn deliver(
     now: DateTime<Local>,
 ) -> DeliveryResult {
     let mode = DeliveryMode::Folder;
+    let copy = |dir: &Path| {
+        let dest = match input.file_name.as_deref() {
+            Some(name) => copy_to_folder_as(&input.original, dir, name),
+            None => copy_to_folder(&input.original, dir, now),
+        }?;
+        if input.kind == CaptureKind::File {
+            if let Err(e) = crate::store::quarantine(&dest) {
+                eprintln!("could not quarantine {}: {e}", dest.display());
+            }
+        }
+        Ok::<PathBuf, io::Error>(dest)
+    };
     match (cfg.mode, cfg.folder.as_deref(), downloads_dir) {
         (DeliveryMode::Paste, _, _) => backend.paste(input),
         (_, None, None) => DeliveryResult::failed_config(mode, NO_DOWNLOADS_MESSAGE.to_string()),
-        (_, None, Some(dl)) => match copy_to_folder(&input.original, dl, now) {
+        (_, None, Some(dl)) => match copy(dl) {
             Ok(_) => saved(dl, None),
             Err(e) => io_failure(mode, dl, &e),
         },
-        (_, Some(dir), dl) => match copy_to_folder(&input.original, dir, now) {
+        (_, Some(dir), dl) => match copy(dir) {
             Ok(_) => saved(dir, None),
-            Err(e) => match dl.map(|dl| (dl, copy_to_folder(&input.original, dl, now))) {
+            Err(e) => match dl.map(|dl| (dl, copy(dl))) {
                 Some((dl, Ok(_))) => saved(dl, Some(fallback_message(dir, &e))),
                 // Report the custom folder's problem: that's the one to fix.
                 _ => io_failure(mode, dir, &e),
@@ -408,6 +437,7 @@ mod tests {
             kind: CaptureKind::Photo,
             original: src,
             agent_jpeg: None,
+            file_name: None,
         }
     }
 
@@ -754,6 +784,90 @@ mod tests {
     }
 
     #[test]
+    fn copy_as_keeps_name() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("blob.tmp");
+        std::fs::write(&src, b"bytes").unwrap();
+        let out = d.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let p = copy_to_folder_as(&src, &out, "report.pdf").unwrap();
+        assert_eq!(p, out.join("report.pdf"));
+        assert_eq!(std::fs::read(&p).unwrap(), b"bytes");
+    }
+
+    #[test]
+    fn copy_as_rejects_path_names() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("blob.tmp");
+        std::fs::write(&src, b"bytes").unwrap();
+        for bad in ["../x", ""] {
+            let e = copy_to_folder_as(&src, d.path(), bad).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{bad:?}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn folder_copy_of_file_is_quarantined() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("blob.tmp");
+        std::fs::write(&src, b"bytes").unwrap();
+        let out = d.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let cfg = DeliveryConfig {
+            mode: DeliveryMode::Folder,
+            folder: Some(out.clone()),
+            ..Default::default()
+        };
+        let mut inp = input(src);
+        inp.kind = CaptureKind::File;
+        inp.file_name = Some("a.zip".into());
+        deliver(&cfg, &inp, &Fake(Mutex::new(0)), None, at());
+        let attr = crate::store::tests::quarantine_attr(&out.join("a.zip")).expect("xattr");
+        assert!(
+            attr.starts_with("0081;") && attr.ends_with(";SnapToCursor;"),
+            "{attr}"
+        );
+    }
+
+    #[test]
+    fn copy_as_resolves_name_clash() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("blob.tmp");
+        std::fs::write(&src, b"bytes").unwrap();
+        let out = d.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let p1 = copy_to_folder_as(&src, &out, "report.pdf").unwrap();
+        let p2 = copy_to_folder_as(&src, &out, "report.pdf").unwrap();
+        assert_eq!(p1.file_name().unwrap(), "report.pdf");
+        assert_eq!(p2.file_name().unwrap(), "report (2).pdf");
+        let r1 = copy_to_folder_as(&src, &out, "README").unwrap();
+        let r2 = copy_to_folder_as(&src, &out, "README").unwrap();
+        assert_eq!(r1.file_name().unwrap(), "README");
+        assert_eq!(r2.file_name().unwrap(), "README (2)");
+    }
+
+    #[test]
+    fn folder_mode_file_keeps_its_name() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("blob.tmp");
+        std::fs::write(&src, b"bytes").unwrap();
+        let out = d.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let cfg = DeliveryConfig {
+            mode: DeliveryMode::Folder,
+            folder: Some(out.clone()),
+            ..DeliveryConfig::default()
+        };
+        let mut inp = input(src);
+        inp.kind = CaptureKind::File;
+        inp.file_name = Some("report.pdf".into());
+        let r = deliver(&cfg, &inp, &Fake(Mutex::new(0)), None, at());
+        assert_eq!(r.result, DeliveryOutcome::Saved);
+        assert_eq!(std::fs::read(out.join("report.pdf")).unwrap(), b"bytes");
+    }
+
+    #[test]
     fn paste_mode_calls_backend() {
         let d = tempfile::tempdir().unwrap();
         let fake = Fake(Mutex::new(0));
@@ -776,6 +890,7 @@ mod tests {
             captured_at: Utc::now() - chrono::Duration::seconds(120),
             prompt: None,
             origin: crate::store::Origin::Agent,
+            name: None,
         };
         l.set(rec.clone());
         assert!(l.get_since(chrono::Duration::seconds(60)).is_none());

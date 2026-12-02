@@ -70,11 +70,19 @@ The owner was away and approved working on my own. The design's own calls are ma
 - When the front app is a terminal, a copied photo should say "press Ctrl+V".
 - Per-app keystroke overrides in the UI. Today they live only in `paste-keys.json`.
 - A rate limit or free-space check for free uploads.
-- A threat-model note: a leaked token can now paste into the front app, or plant an image that `get_latest_capture` hands to an agent.
+- A threat-model note: a leaked token can now paste into the front app, or plant an image that `get_latest_capture` hands to an agent. It can now also plant any file in the save folder. Owner-sent files are quarantined so Gatekeeper checks them, but the free-upload rate limit and disk-space check matter more now.
 - Smaller items:
   - the delivery settings file writes even when nothing changed;
   - a stray `.tmp` file is left if a write fails;
   - an unknown mode drops the folder;
   - an interrupted e2e run can leave dev delivery state behind;
   - "1 minutes" grammar.
+- **Android support (next, in its own session).** Implement and test the phone page on Android
+  Chrome end to end: pairing, Add to Home Screen, Photo/Video/File, and paste. The share-sheet
+  entry (Web Share Target, `share_target` in `manifest.webmanifest` accepting any file) also
+  belongs here. It needs Chrome to install the page as an app, which requires HTTPS, and the
+  phone reaches the Mac over `http://<name>.local:47800` today. So this includes deciding how the
+  Mac serves HTTPS with a certificate the phone trusts (see the "relay + trusted certificates"
+  item in `docs/superpowers/specs/2026-12-01-snaptocursor-design.md`). Background:
+  `docs/superpowers/specs/2026-12-02-file-button-design.md`.
 - Carried from phase 1 (`docs/phase-1-rulings-and-backlog.md`): a Dock app, app icons, and the Claude desktop app and Cursor timeout measurements.

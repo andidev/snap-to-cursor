@@ -282,6 +282,7 @@ impl SnapServer {
             let title = match kind {
                 CaptureKind::Photo => "An agent is asking for a photo",
                 CaptureKind::Video => "An agent is asking for a video",
+                CaptureKind::File => "An agent is asking for a file",
             };
             self.deps.notifier.notify(title, &prompt);
         }
@@ -361,6 +362,8 @@ impl SnapServer {
                         let duration = media.video_duration_secs(&path)?;
                         Ok((stills.iter().map(to_agent_jpeg).collect(), Some(duration)))
                     }
+                    // Files are never decoded; the agent reads them from the path.
+                    CaptureKind::File => Ok((vec![], None)),
                 }
             });
         let shown = rec.path.display();
@@ -372,9 +375,12 @@ impl SnapServer {
                 ))
             }
         };
-        let text = match duration {
-            None => format!("Photo saved at {shown}"),
-            Some(d) => format!(
+        let text = match (kind, duration) {
+            (CaptureKind::File, _) => {
+                format!("File saved at {shown} ({}, {} bytes)", rec.mime, rec.bytes)
+            }
+            (_, None) => format!("Photo saved at {shown}"),
+            (_, Some(d)) => format!(
                 "Video saved at {shown} ({d:.1} s). The images are {} frames spread evenly across it.",
                 jpegs.len()
             ),

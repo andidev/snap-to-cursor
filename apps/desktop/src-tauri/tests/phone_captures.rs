@@ -263,15 +263,47 @@ async fn agent_capture_keeps_agent_origin_and_skips_latest() {
 }
 
 #[tokio::test]
-async fn free_capture_rejects_non_media() {
+async fn free_text_file_is_file() {
     let e = serve().await;
     let res = send(&e, "text/plain", "notes.txt").await;
-    assert_eq!(res.status(), 415);
-    assert_eq!(
-        res.text().await.unwrap(),
-        "Only photos and videos can be sent"
+    assert_eq!(res.status(), 200);
+    assert_eq!(json(res).await["kind"], "file");
+    let latest = e.latest.get_since(chrono::Duration::seconds(60)).unwrap();
+    assert_eq!(latest.kind, CaptureKind::File);
+    assert_eq!(latest.name.as_deref(), Some("notes.txt"));
+    assert!(
+        latest
+            .path
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .ends_with("_notes.txt"),
+        "{:?}",
+        latest.path
     );
-    assert!(names(&e.captures).is_empty());
+    assert_eq!(std::fs::read(&latest.path).unwrap(), b"photo bytes");
+}
+
+#[tokio::test]
+async fn free_unknown_type_is_file() {
+    let e = serve().await;
+    let res = send(&e, "application/octet-stream", "README").await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(json(res).await["kind"], "file");
+    let latest = e.latest.get_since(chrono::Duration::seconds(60)).unwrap();
+    assert_eq!(latest.kind, CaptureKind::File);
+    assert_eq!(latest.name.as_deref(), Some("README"));
+}
+
+#[tokio::test]
+async fn free_file_name_cannot_escape() {
+    let e = serve().await;
+    let res = send(&e, "application/pdf", "../../evil.pdf").await;
+    assert_eq!(res.status(), 200);
+    let latest = e.latest.get_since(chrono::Duration::seconds(60)).unwrap();
+    assert_eq!(latest.path.parent(), Some(e.captures.as_path()));
+    assert_eq!(latest.name.as_deref(), Some("evil.pdf"));
 }
 
 #[tokio::test]
@@ -303,15 +335,13 @@ async fn owner_capture_extension_from_mime() {
 }
 
 #[tokio::test]
-async fn owner_capture_unknown_image_mime_rejected() {
+async fn free_svg_is_file_not_photo() {
     let e = serve().await;
     let res = send(&e, "image/svg+xml", "drawing.svg").await;
-    assert_eq!(res.status(), 415);
-    assert_eq!(
-        res.text().await.unwrap(),
-        "Only photos and videos can be sent"
-    );
-    assert!(names(&e.captures).is_empty());
+    assert_eq!(res.status(), 200);
+    assert_eq!(json(res).await["kind"], "file");
+    let latest = e.latest.get_since(chrono::Duration::seconds(60)).unwrap();
+    assert_eq!(latest.kind, CaptureKind::File);
 }
 
 #[tokio::test]

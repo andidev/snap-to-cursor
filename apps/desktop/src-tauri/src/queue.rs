@@ -317,6 +317,7 @@ mod tests {
             captured_at: Utc::now(),
             prompt: None,
             origin: crate::store::Origin::Agent,
+            name: None,
         }
     }
 

@@ -11,7 +11,7 @@ This checklist covers only what that run can't check. Do it on the iPhone in Chr
 Before you start:
 - The Mac and iPhone are on the same Wi-Fi.
 - The phone is paired. Its page is bookmarked from the pairing QR code, so the bookmark uses `http://<LocalHostName>.local:47800/?t=…`.
-- Only one SnapToCursor is running. Items 1–4 and 7–11 work with the debug build (`apps/desktop/src-tauri/target/debug/snaptocursor`) or the release install. Items 5 and 6 need the release install. A debug build run from a terminal asks for Files and Folders access as that terminal, so do items 9 and 10 with the release install if you want to see SnapToCursor's own prompt. A debug build keeps its data in `~/Library/Application Support/SnapToCursor-dev` (the release app uses `SnapToCursor`), so it has its own pairing and its own internal copies of captures: pair the phone with it again, and switch back to the release pairing afterwards.
+- Only one SnapToCursor is running. Items 1–4 and 7–12 work with the debug build (`apps/desktop/src-tauri/target/debug/snaptocursor`) or the release install. Items 5 and 6 need the release install. A debug build run from a terminal asks for Files and Folders access as that terminal, so do items 9, 10 and 12 with the release install if you want to see SnapToCursor's own prompt. A debug build keeps its data in `~/Library/Application Support/SnapToCursor-dev` (the release app uses `SnapToCursor`), so it has its own pairing and its own internal copies of captures: pair the phone with it again, and switch back to the release pairing afterwards.
 - An MCP client is set up: the Claude Code CLI with `snaptocursor` → `http://127.0.0.1:47801/mcp`, for example.
 
 Mark each item `[x]` on pass. On fail, write what you saw under it.
@@ -211,6 +211,28 @@ Expected:
 
 - [ ] Accessibility pane  - [ ] Notifications pane
 
-## 12. Known limit: video quality
+## 12. File button: screenshots and other files
+
+e2e can't drive the iOS file picker, so the File button is only checked here. Use the release install or a debug build, with Cursor open and a scratch prompt in front.
+
+Before you start:
+- Settings → "Captures you send" has "Paste at cursor" selected (Accessibility allowed, as in item 8); the phone's "Goes to" shows the same.
+- A PDF named `report.pdf` is in Downloads on the iPhone (Files app), and the newest item in Photos is a screenshot.
+
+Steps:
+1. **Screenshot.** Put the cursor in a Cursor chat prompt. On the phone, tap **File** → Photo Library, pick the newest screenshot.
+2. **PDF, Paste.** With "Goes to" on Paste, tap **File** → Choose File, pick `report.pdf` from Downloads. Write down what Cursor did: took the file as an attachment, or pasted its path as text.
+3. **PDF, Folder.** Set "Goes to" to the save folder (it shows the folder's name, e.g. Downloads). Send `report.pdf` again the same way, then send it a second time.
+4. **Progress.** While a File send is in flight (a large file helps), watch the File button.
+
+Expected:
+- 1: The phone shows "Pasted into Cursor". The screenshot appears in the prompt as an image.
+- 2: The phone shows "Pasted into Cursor". Result to record: Cursor attaches the file / Cursor pastes the path (circle one): ______
+- 3: The phone shows "Saved to <folder>". The save folder holds `report.pdf` under its own name, and after the second send also `report (2).pdf`. Neither is named like a `SnapToCursor YYYY-MM-DD …` capture.
+- 4: The progress ring around the File button is clearly visible and fills as the file goes.
+
+- [ ] screenshot as image  - [ ] PDF with Paste (recorded: file / path)  - [ ] `report.pdf` and `report (2).pdf` in the folder  - [ ] File progress ring visible
+
+## 13. Known limit: video quality
 
 Videos from the phone page are 360×480. That is the quality iOS gives `<input capture>` video, and the page can't raise it. The frames an agent gets from `request_video` or `get_latest_capture` are that size, and blurry when there's motion. This isn't a failure; note it only if it gets worse.

@@ -30,7 +30,7 @@ pub fn paste_key(
     kind: CaptureKind,
     overrides: &HashMap<String, PasteKey>,
 ) -> PasteKey {
-    if kind == CaptureKind::Video {
+    if kind != CaptureKind::Photo {
         return PasteKey::Cmd;
     }
     if let Some(k) = overrides.get(bundle_id) {
@@ -87,6 +87,16 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    #[test]
+    fn file_always_uses_cmd() {
+        let mut o = HashMap::new();
+        o.insert("com.apple.Terminal".to_string(), PasteKey::Ctrl);
+        assert_eq!(
+            paste_key("com.apple.Terminal", CaptureKind::File, &o),
+            PasteKey::Cmd
+        );
     }
 
     #[test]
