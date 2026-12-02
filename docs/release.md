@@ -144,8 +144,8 @@ export TAURI_SIGNING_PRIVATE_KEY_PASSWORD='…'
 4. The **Release** workflow checks the tag against the versions, runs the tests, builds one
    app for Apple silicon and Intel, signs it with `andidev`, and creates a **draft** release
    `SnapToCursor X.Y.Z` with the `.dmg`, the updater bundle (`.app.tar.gz` + `.sig`) and
-   `latest.json`. If the app isn't signed with the `andidev` certificate, it deletes the draft
-   and fails.
+   `latest.json`. If any check fails (for example the app isn't signed with the `andidev`
+   certificate, or the updater bundle is missing), it deletes the draft and fails.
 5. Test the draft (below), then publish it on GitHub. Only published releases reach the
    updater: the app reads `releases/latest/download/latest.json`.
 

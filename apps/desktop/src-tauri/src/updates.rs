@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use futures_util::future::BoxFuture;
 use serde::Serialize;
 use tauri::AppHandle;
 use tokio::sync::watch;
@@ -193,6 +194,34 @@ impl Updates {
         self.phase.send_replace(Phase::Downloading { version });
     }
 
+    /// A check found nothing newer: take back an offer, unless it's being installed.
+    pub fn none_available(&self) {
+        if matches!(self.phase(), Phase::Available { .. }) {
+            self.phase.send_replace(Phase::Idle);
+        }
+    }
+
+    pub fn stop_downloading(&self) {
+        if matches!(self.phase(), Phase::Downloading { .. }) {
+            self.phase.send_replace(Phase::Idle);
+        }
+    }
+
+    /// The offered release was taken back while installing.
+    pub fn withdrawn(&self) {
+        self.stop_downloading();
+        self.notifier.notify("SnapToCursor couldn't update", "The update is no longer available.");
+    }
+
+    /// Downloaded, but the owner chose not to restart now.
+    pub fn installed_for_next_launch(&self, version: &str) {
+        self.stop_downloading();
+        self.notifier.notify(
+            &format!("SnapToCursor {version} is installed"),
+            "It starts the next time SnapToCursor opens.",
+        );
+    }
+
     pub fn install_failed(&self, err: &str) {
         eprintln!("update failed: {err}");
         if let Phase::Downloading { version } = self.phase() {
@@ -231,7 +260,10 @@ pub async fn run(app: AppHandle, updates: Arc<Updates>) {
                     updates.found(&update.version);
                     true
                 }
-                Ok(None) => true,
+                Ok(None) => {
+                    updates.none_available();
+                    true
+                }
                 Err(e) => {
                     updates.check_failed(&e);
                     false
@@ -243,49 +275,110 @@ pub async fn run(app: AppHandle, updates: Arc<Updates>) {
     }
 }
 
-/// Install the offered update and restart. Asks first when an agent is waiting.
-pub async fn install(app: AppHandle, updates: Arc<Updates>, queue: Arc<Queue>) {
+/// What `install_with` needs from the app, so tests can stand in for it.
+pub trait InstallHost: Send + Sync {
+    /// Requests an agent is waiting on.
+    fn pending_requests(&self) -> usize;
+    /// Asks CONFIRM_TEXT; true to go ahead.
+    fn confirm(&self) -> BoxFuture<'_, bool>;
+    /// The newest version, kept for `download`.
+    fn check(&self) -> BoxFuture<'_, Result<Option<String>, String>>;
+    /// Downloads and installs the version `check` returned.
+    fn download(&self) -> BoxFuture<'_, Result<(), String>>;
+    fn restart(&self);
+}
+
+/// Install the offered update and restart, asking first whenever an agent is waiting:
+/// when Update is clicked, and again before the restart.
+pub async fn install_with(updates: &Updates, host: &dyn InstallHost) {
     let Some(_installing) = updates.try_start_install() else {
         return;
     };
-    if !matches!(updates.phase(), Phase::Available { .. }) {
+    let Phase::Available { version: offered } = updates.phase() else {
+        return;
+    };
+    if needs_confirm(host.pending_requests()) && !host.confirm().await {
         return;
     }
-    if needs_confirm(queue.pending().len()) {
-        let dialog_app = app.clone();
-        let go = tauri::async_runtime::spawn_blocking(move || {
-            use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-            dialog_app
-                .dialog()
-                .message(CONFIRM_TEXT)
-                .title("Update SnapToCursor")
-                .kind(MessageDialogKind::Warning)
-                .buttons(MessageDialogButtons::OkCancelCustom(
-                    "Update and Restart".into(),
-                    "Cancel".into(),
-                ))
-                .blocking_show()
-        })
-        .await
-        .unwrap_or(false);
-        if !go {
-            return;
-        }
-    }
     updates.downloading();
-    let update = match check_once(&app).await {
-        Ok(Some(update)) => update,
-        Ok(None) => return updates.install_failed("The update is no longer available."),
+    match host.check().await {
+        Ok(Some(latest)) if latest == offered => {}
+        Ok(Some(latest)) => {
+            // Something newer came out since the offer: offer that instead of
+            // installing a version the menu didn't name.
+            updates.stop_downloading();
+            return updates.found(&latest);
+        }
+        Ok(None) => return updates.withdrawn(),
         Err(e) => return updates.install_failed(&e),
-    };
-    let downloaded = with_timeout(DOWNLOAD_TIMEOUT, "The download", async {
-        update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())
-    })
-    .await;
-    match downloaded {
-        Ok(()) => app.restart(),
-        Err(e) => updates.install_failed(&e),
     }
+    if let Err(e) = host.download().await {
+        return updates.install_failed(&e);
+    }
+    if needs_confirm(host.pending_requests()) && !host.confirm().await {
+        return updates.installed_for_next_launch(&offered);
+    }
+    host.restart();
+}
+
+struct TauriInstallHost {
+    app: AppHandle,
+    queue: Arc<Queue>,
+    update: Mutex<Option<tauri_plugin_updater::Update>>,
+}
+
+impl InstallHost for TauriInstallHost {
+    fn pending_requests(&self) -> usize {
+        self.queue.pending().len()
+    }
+
+    fn confirm(&self) -> BoxFuture<'_, bool> {
+        let app = self.app.clone();
+        Box::pin(async move {
+            tauri::async_runtime::spawn_blocking(move || {
+                use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+                app.dialog()
+                    .message(CONFIRM_TEXT)
+                    .title("Update SnapToCursor")
+                    .kind(MessageDialogKind::Warning)
+                    .buttons(MessageDialogButtons::OkCancelCustom(
+                        "Update and Restart".into(),
+                        "Cancel".into(),
+                    ))
+                    .blocking_show()
+            })
+            .await
+            .unwrap_or(false)
+        })
+    }
+
+    fn check(&self) -> BoxFuture<'_, Result<Option<String>, String>> {
+        Box::pin(async move {
+            let update = check_once(&self.app).await?;
+            let version = update.as_ref().map(|u| u.version.clone());
+            *self.update.lock().unwrap() = update;
+            Ok(version)
+        })
+    }
+
+    fn download(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let update = self.update.lock().unwrap().take().ok_or("No update was checked.")?;
+            with_timeout(DOWNLOAD_TIMEOUT, "The download", async {
+                update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())
+            })
+            .await
+        })
+    }
+
+    fn restart(&self) {
+        self.app.restart();
+    }
+}
+
+pub async fn install(app: AppHandle, updates: Arc<Updates>, queue: Arc<Queue>) {
+    let host = TauriInstallHost { app, queue, update: Mutex::new(None) };
+    install_with(&updates, &host).await;
 }
 
 #[cfg(test)]
@@ -457,5 +550,151 @@ mod tests {
         assert!(u.try_start_install().is_none());
         drop(first);
         assert!(u.try_start_install().is_some());
+    }
+
+    /// Stands in for the app in `install_with`: answers come from the fields.
+    struct FakeHost {
+        /// Pending requests, one value per call (the last repeats).
+        pending: Mutex<Vec<usize>>,
+        /// Answers to the confirm dialog, in order.
+        answers: Mutex<Vec<bool>>,
+        asked: AtomicUsize,
+        check: Result<Option<String>, String>,
+        downloaded: AtomicBool,
+        restarted: AtomicBool,
+    }
+
+    impl FakeHost {
+        fn new(pending: Vec<usize>, answers: Vec<bool>, check: Result<Option<&str>, &str>) -> FakeHost {
+            FakeHost {
+                pending: Mutex::new(pending),
+                answers: Mutex::new(answers),
+                asked: AtomicUsize::new(0),
+                check: check.map(|v| v.map(String::from)).map_err(String::from),
+                downloaded: AtomicBool::new(false),
+                restarted: AtomicBool::new(false),
+            }
+        }
+    }
+
+    impl InstallHost for FakeHost {
+        fn pending_requests(&self) -> usize {
+            let mut p = self.pending.lock().unwrap();
+            if p.len() > 1 { p.remove(0) } else { p[0] }
+        }
+        fn confirm(&self) -> BoxFuture<'_, bool> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            let answer = self.answers.lock().unwrap().remove(0);
+            Box::pin(async move { answer })
+        }
+        fn check(&self) -> BoxFuture<'_, Result<Option<String>, String>> {
+            let result = self.check.clone();
+            Box::pin(async move { result })
+        }
+        fn download(&self) -> BoxFuture<'_, Result<(), String>> {
+            self.downloaded.store(true, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }
+        fn restart(&self) {
+            self.restarted.store(true, Ordering::SeqCst);
+        }
+    }
+
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    fn offered(dir: &tempfile::TempDir, notifier: &Arc<FakeNotifier>) -> Arc<Updates> {
+        let u = updates(dir, notifier);
+        u.found("0.2.0");
+        u
+    }
+
+    #[tokio::test]
+    async fn installs_and_restarts_without_asking_when_no_agent_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let notifier = Arc::new(FakeNotifier::default());
+        let u = offered(&dir, &notifier);
+        let host = FakeHost::new(vec![0], vec![], Ok(Some("0.2.0")));
+        install_with(&u, &host).await;
+        assert_eq!(host.asked.load(Ordering::SeqCst), 0);
+        assert!(host.downloaded.load(Ordering::SeqCst));
+        assert!(host.restarted.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn cancel_leaves_the_offer_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let notifier = Arc::new(FakeNotifier::default());
+        let u = offered(&dir, &notifier);
+        let sent_before = notifier.sent().len();
+        let host = FakeHost::new(vec![1], vec![false], Ok(Some("0.2.0")));
+        install_with(&u, &host).await;
+        assert_eq!(u.phase(), Phase::Available { version: "0.2.0".into() });
+        assert!(!host.downloaded.load(Ordering::SeqCst));
+        assert!(!host.restarted.load(Ordering::SeqCst));
+        assert_eq!(notifier.sent().len(), sent_before);
+    }
+
+    #[tokio::test]
+    async fn asks_again_before_restarting_when_an_agent_started_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let notifier = Arc::new(FakeNotifier::default());
+        let u = offered(&dir, &notifier);
+        // Nobody waits when Update is clicked; a request arrives during the download.
+        let host = FakeHost::new(vec![0, 1], vec![false], Ok(Some("0.2.0")));
+        install_with(&u, &host).await;
+        assert_eq!(host.asked.load(Ordering::SeqCst), 1);
+        assert!(host.downloaded.load(Ordering::SeqCst));
+        assert!(!host.restarted.load(Ordering::SeqCst));
+        assert_eq!(u.phase(), Phase::Idle);
+        assert_eq!(
+            notifier.sent().last().unwrap(),
+            &(
+                "SnapToCursor 0.2.0 is installed".to_string(),
+                "It starts the next time SnapToCursor opens.".to_string()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_withdrawn_update_is_no_longer_offered() {
+        let dir = tempfile::tempdir().unwrap();
+        let notifier = Arc::new(FakeNotifier::default());
+        let u = offered(&dir, &notifier);
+        let host = FakeHost::new(vec![0], vec![], Ok(None));
+        install_with(&u, &host).await;
+        assert_eq!(u.phase(), Phase::Idle);
+        assert!(!host.downloaded.load(Ordering::SeqCst));
+        assert_eq!(
+            notifier.sent().last().unwrap(),
+            &(
+                "SnapToCursor couldn't update".to_string(),
+                "The update is no longer available.".to_string()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_newer_version_is_offered_instead_of_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let notifier = Arc::new(FakeNotifier::default());
+        let u = offered(&dir, &notifier);
+        let host = FakeHost::new(vec![0], vec![], Ok(Some("0.3.0")));
+        install_with(&u, &host).await;
+        assert_eq!(u.phase(), Phase::Available { version: "0.3.0".into() });
+        assert!(!host.downloaded.load(Ordering::SeqCst));
+        assert_eq!(notifier.sent().last().unwrap().0, "SnapToCursor 0.3.0 is available");
+    }
+
+    #[test]
+    fn a_check_with_nothing_newer_clears_the_offer() {
+        let dir = tempfile::tempdir().unwrap();
+        let notifier = Arc::new(FakeNotifier::default());
+        let u = offered(&dir, &notifier);
+        u.none_available();
+        assert_eq!(u.phase(), Phase::Idle);
+        u.found("0.2.0");
+        u.downloading();
+        u.none_available();
+        assert_eq!(u.phase(), Phase::Downloading { version: "0.2.0".into() });
     }
 }

@@ -25,6 +25,9 @@ concurrency:
 
 jobs:
   build:
+    # Pull requests from forks get no secrets, so they can't sign; the Test workflow
+    # still runs their tests.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork
     strategy:
       fail-fast: false
       matrix:
@@ -112,8 +115,6 @@ jobs:
           uploadUpdaterJson: true
 
       - name: Signed with the andidev certificate
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           want="$(openssl x509 -in scripts/andidev.pem -noout -fingerprint -sha1 | sed 's/.*=//; s/://g' | tr 'A-F' 'a-f')"
           requirement="$(codesign -d -r- "${{ matrix.app }}" 2>&1)"
@@ -123,9 +124,6 @@ jobs:
             echo "signed with andidev ($want)"
           else
             echo "::error::The app isn't signed with the andidev certificate ($want). Users would lose Accessibility on update."
-            if [[ "$IS_TAG" == "true" ]]; then
-              gh release delete "$GITHUB_REF_NAME" --yes || true
-            fi
             exit 1
           fi
 
@@ -133,3 +131,15 @@ jobs:
         run: |
           ls -l apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/
           ls apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
+
+      # Any failed check after the draft was made deletes it, so a broken build can't be
+      # published by mistake. A release that is already published is never touched.
+      - name: Delete the draft of a failed release
+        if: failure() && env.IS_TAG == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null)" == "true" ]]; then
+            gh release delete "$GITHUB_REF_NAME" --yes
+            echo "deleted the draft $GITHUB_REF_NAME"
+          fi
