@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState, type PointerEvent } from "react";
 import { decline, type PendingRequest } from "./api";
 import { ApiError, describeFailure } from "./errors";
 
@@ -50,6 +50,24 @@ export function RequestPrompt({
       .catch((err: unknown) => setError(messageOf(err)));
   };
 
+  // With the keyboard open, iOS spends a tap on closing it and scrolls the page back, so the
+  // click lands elsewhere. A touch acts on lifting the finger, which stays on the button.
+  const touched = useRef(false);
+  const onTap = (fn: () => void) => ({
+    onPointerUp: (e: PointerEvent) => {
+      if (e.pointerType === "mouse") return;
+      touched.current = true;
+      fn();
+    },
+    onClick: () => {
+      if (touched.current) {
+        touched.current = false;
+        return;
+      }
+      fn();
+    },
+  });
+
   let footer;
   if (outcome === "sent") {
     footer = <p className="mt-4 text-[15px] font-semibold text-ok">Sent to the agent</p>;
@@ -68,24 +86,31 @@ export function RequestPrompt({
     );
   } else if (declining) {
     footer = (
-      <div className="mt-4 flex flex-col gap-3">
+      <form
+        className="mt-4 flex flex-col gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          send();
+        }}
+      >
         <input
           type="text"
           aria-label="Reason (optional)"
           placeholder="Reason (optional)"
+          enterKeyHint="send"
           value={reason}
           onChange={(e) => setReason(e.target.value)}
           className="h-11 rounded-xl border border-line px-3 text-base outline-none focus:border-cursor"
         />
         <div className="flex gap-2">
-          <button type="button" onClick={send} className="h-11 rounded-full bg-ink px-5 text-[15px] font-semibold text-white">
+          <button type="button" {...onTap(send)} className="h-11 rounded-full bg-ink px-5 text-[15px] font-semibold text-white">
             Decline
           </button>
-          <button type="button" onClick={() => setDeclining(false)} className="h-11 rounded-full bg-haze px-5 text-[15px] font-semibold">
+          <button type="button" {...onTap(() => setDeclining(false))} className="h-11 rounded-full bg-haze px-5 text-[15px] font-semibold">
             Keep
           </button>
         </div>
-      </div>
+      </form>
     );
   } else {
     footer = (

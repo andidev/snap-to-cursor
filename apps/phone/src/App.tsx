@@ -56,6 +56,9 @@ export default function App() {
   const [outcomes, setOutcomes] = useState<Record<string, RequestOutcome>>({});
   const [conn, setConn] = useState<ConnectionState>("reconnecting");
   const [delivery, setDelivery] = useState<DeliverySettings | null>(null);
+  // While a reason is typed the keyboard is up; the pinned dock would ride above it and cover
+  // the field and its buttons, so it steps aside until the field loses focus.
+  const [typing, setTyping] = useState(false);
   const target = useRef<Target>({ kind: "free" });
   const linger = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -233,7 +236,11 @@ export default function App() {
   };
 
   return (
-    <main className="mx-auto flex h-[100dvh] max-w-md flex-col px-5 pt-3.5 pb-[calc(18px+env(safe-area-inset-bottom))]">
+    <main
+      className="mx-auto flex min-h-[100dvh] max-w-md flex-col px-5 pt-3.5"
+      onFocus={(e) => setTyping(e.target instanceof HTMLInputElement && e.target.type === "text")}
+      onBlur={() => setTyping(false)}
+    >
       <header className="flex h-8 shrink-0 items-center justify-between">
         <h1 className="flex items-center gap-[3px] text-[15px] font-semibold tracking-[-0.01em]">
           SnapToCursor
@@ -242,19 +249,18 @@ export default function App() {
         <ConnectionBadge state={conn} />
       </header>
 
-      <section className="flex min-h-0 flex-1 flex-col overflow-y-auto py-6">
-        <div className="my-auto flex flex-col gap-3.5">
+      <section className="flex flex-1 flex-col justify-center gap-3.5 py-6">
         {stage}
         {phase.kind === "idle" && upload.error && (
           <p role="alert" className="text-center text-[15px] text-danger">
             {upload.error}
           </p>
         )}
-        </div>
       </section>
 
-      {!unpaired && (
-        <div className="flex shrink-0 flex-col items-center gap-[18px] pt-3">
+      {/* Pinned to the bottom of the screen, so the buttons stay under the thumb however long the page gets. */}
+      {!unpaired && !typing && (
+        <div className="sticky bottom-0 flex flex-col items-center gap-[18px] bg-white pt-3 pb-[calc(18px+env(safe-area-inset-bottom))]">
           {failed && !failedRequestGone ? (
             <button
               type="button"

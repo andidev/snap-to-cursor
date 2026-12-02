@@ -219,6 +219,37 @@ describe("an agent's request", () => {
     await waitFor(() => expect(screen.getByText("Declined")).toBeTruthy());
   });
 
+  it("a touch on Decline declines on release, once, even with the click that follows", async () => {
+    vi.mocked(decline).mockResolvedValue();
+    setup([photoReq]);
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    const confirm = screen.getByRole("button", { name: "Decline" });
+    fireEvent.pointerUp(confirm, { pointerType: "touch" });
+    fireEvent.click(confirm);
+    await waitFor(() => expect(screen.getByText("Declined")).toBeTruthy());
+    expect(decline).toHaveBeenCalledTimes(1);
+  });
+
+  it("the capture buttons step aside while a reason is typed", () => {
+    setup([photoReq]);
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    const field = screen.getByLabelText("Reason (optional)");
+    fireEvent.focus(field);
+    expect(screen.queryByRole("button", { name: "Take photo" })).toBeNull();
+    fireEvent.blur(field);
+    expect(screen.getByRole("button", { name: "Take photo" })).toBeTruthy();
+  });
+
+  it("Enter in the reason field declines", async () => {
+    vi.mocked(decline).mockResolvedValue();
+    setup([photoReq]);
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    const field = screen.getByLabelText("Reason (optional)");
+    fireEvent.change(field, { target: { value: "blurry" } });
+    fireEvent.submit(field.closest("form")!);
+    await waitFor(() => expect(decline).toHaveBeenCalledWith("abc12345", "blurry"));
+  });
+
   it("Keep closes the reason field without declining", () => {
     setup([photoReq]);
     fireEvent.click(screen.getByRole("button", { name: "Decline" }));
