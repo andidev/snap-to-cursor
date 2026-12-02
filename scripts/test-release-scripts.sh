@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests scripts/check-version.sh and scripts/changelog-section.sh against a temporary copy
-# of the version files and a sample CHANGELOG.
+# of the version files and a sample CHANGELOG, and scripts/tauri-build.sh with a fake cargo.
 #
 #   bash scripts/test-release-scripts.sh
 set -uo pipefail
@@ -69,5 +69,16 @@ else
 fi
 
 if section "$repo" 9.9.9 >/dev/null 2>&1; then fail "missing section accepted"; else pass "missing section rejected"; fi
+
+# tauri-build.sh with a fake cargo that prints its arguments.
+fakebin="$(mktemp -d)"
+printf '#!/bin/sh\necho "$@"\n' > "$fakebin/cargo"; chmod +x "$fakebin/cargo"
+build() { PATH="$fakebin:$PATH" bash "$HERE/tauri-build.sh" 2>/dev/null; }
+
+out="$(TAURI_SIGNING_PRIVATE_KEY= build)"
+if [[ "$out" == *'"createUpdaterArtifacts":false'* ]]; then pass "build without updater key skips the update bundle"; else fail "build without updater key: $out"; fi
+
+out="$(TAURI_SIGNING_PRIVATE_KEY=dummy build)"
+if [[ "$out" == "tauri build" ]]; then pass "build with updater key makes the update bundle"; else fail "build with updater key: $out"; fi
 
 if [[ $fails -eq 0 ]]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

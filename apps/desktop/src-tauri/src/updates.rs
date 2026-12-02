@@ -1,9 +1,11 @@
 //! Updates: check GitHub for a newer release, tell the owner once per version, and
 //! install only when they click.
 
+use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 use tauri::AppHandle;
@@ -23,6 +25,27 @@ pub const CONFIRM_TEXT: &str = "An agent is waiting for a capture. Update and re
 
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(10);
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
+/// How often the loop looks at the clock. Sleep timers stop while the Mac sleeps, so the
+/// schedule is kept in wall-clock time and only this short tick is a timer.
+const TICK: Duration = Duration::from_secs(10 * 60);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
+/// A stalled download gives up, so the menu can't stay on "Downloading update…".
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// When to check next: a day after a check that worked, an hour after one that failed.
+pub fn next_check(succeeded: bool, now: SystemTime) -> SystemTime {
+    now + if succeeded { CHECK_EVERY } else { RETRY_AFTER }
+}
+
+/// Runs `fut`, giving up after `limit` with "<what> timed out."
+pub async fn with_timeout<T>(
+    limit: Duration,
+    what: &str,
+    fut: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::time::timeout(limit, fut).await.unwrap_or_else(|_| Err(format!("{what} timed out.")))
+}
 
 /// The update endpoint: the override when it is an http(s) URL, else the default.
 pub fn endpoint(override_value: Option<&str>) -> Url {
@@ -83,6 +106,17 @@ pub struct Updates {
     phase: watch::Sender<Phase>,
     /// Serializes `found` so two checks can't both announce the same version.
     announce: Mutex<()>,
+    /// Set while an install runs, so a second click (menu and Settings) can't start another.
+    installing: AtomicBool,
+}
+
+/// Held while an install runs; dropping it lets the next one start.
+pub struct InstallGuard<'a>(&'a AtomicBool);
+
+impl Drop for InstallGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl Updates {
@@ -93,7 +127,16 @@ impl Updates {
             notifier,
             phase: watch::Sender::new(Phase::Idle),
             announce: Mutex::new(()),
+            installing: AtomicBool::new(false),
         })
+    }
+
+    /// None while another install runs.
+    pub fn try_start_install(&self) -> Option<InstallGuard<'_>> {
+        self.installing
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()
+            .map(|_| InstallGuard(&self.installing))
     }
 
     pub fn current(&self) -> &str {
@@ -165,31 +208,46 @@ fn configured_endpoint() -> Url {
 
 async fn check_once(app: &AppHandle) -> Result<Option<tauri_plugin_updater::Update>, String> {
     use tauri_plugin_updater::UpdaterExt;
-    app.updater_builder()
+    let updater = app
+        .updater_builder()
         .endpoints(vec![configured_endpoint()])
         .map_err(|e| e.to_string())?
         .build()
-        .map_err(|e| e.to_string())?
-        .check()
-        .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    with_timeout(CHECK_TIMEOUT, "The update check", async {
+        updater.check().await.map_err(|e| e.to_string())
+    })
+    .await
 }
 
-/// Check shortly after launch, then every 24 hours.
+/// Check shortly after launch, then once a day by the clock (an hour after a failure).
 pub async fn run(app: AppHandle, updates: Arc<Updates>) {
     tokio::time::sleep(FIRST_CHECK_DELAY).await;
+    let mut due = SystemTime::now();
     loop {
-        match check_once(&app).await {
-            Ok(Some(update)) => updates.found(&update.version),
-            Ok(None) => {}
-            Err(e) => updates.check_failed(&e),
+        if SystemTime::now() >= due {
+            let succeeded = match check_once(&app).await {
+                Ok(Some(update)) => {
+                    updates.found(&update.version);
+                    true
+                }
+                Ok(None) => true,
+                Err(e) => {
+                    updates.check_failed(&e);
+                    false
+                }
+            };
+            due = next_check(succeeded, SystemTime::now());
         }
-        tokio::time::sleep(CHECK_EVERY).await;
+        tokio::time::sleep(TICK).await;
     }
 }
 
 /// Install the offered update and restart. Asks first when an agent is waiting.
 pub async fn install(app: AppHandle, updates: Arc<Updates>, queue: Arc<Queue>) {
+    let Some(_installing) = updates.try_start_install() else {
+        return;
+    };
     if !matches!(updates.phase(), Phase::Available { .. }) {
         return;
     }
@@ -220,9 +278,13 @@ pub async fn install(app: AppHandle, updates: Arc<Updates>, queue: Arc<Queue>) {
         Ok(None) => return updates.install_failed("The update is no longer available."),
         Err(e) => return updates.install_failed(&e),
     };
-    match update.download_and_install(|_, _| {}, || {}).await {
+    let downloaded = with_timeout(DOWNLOAD_TIMEOUT, "The download", async {
+        update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())
+    })
+    .await;
+    match downloaded {
         Ok(()) => app.restart(),
-        Err(e) => updates.install_failed(&e.to_string()),
+        Err(e) => updates.install_failed(&e),
     }
 }
 
@@ -369,5 +431,31 @@ mod tests {
         u.found("0.2.0");
         assert!(rx.has_changed().unwrap());
         assert_eq!(*rx.borrow_and_update(), Phase::Available { version: "0.2.0".into() });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_request_times_out() {
+        let stalled = std::future::pending::<Result<(), String>>();
+        let result = with_timeout(Duration::from_secs(60), "The update check", stalled).await;
+        assert_eq!(result, Err("The update check timed out.".to_string()));
+    }
+
+    #[test]
+    fn checks_daily_by_the_clock_and_retries_failures_within_the_hour() {
+        let now = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        assert_eq!(next_check(true, now), now + Duration::from_secs(24 * 60 * 60));
+        assert_eq!(next_check(false, now), now + Duration::from_secs(60 * 60));
+    }
+
+    #[test]
+    fn only_one_install_runs_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let notifier = Arc::new(FakeNotifier::default());
+        let u = updates(&dir, &notifier);
+        let first = u.try_start_install();
+        assert!(first.is_some());
+        assert!(u.try_start_install().is_none());
+        drop(first);
+        assert!(u.try_start_install().is_some());
     }
 }

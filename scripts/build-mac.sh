@@ -32,7 +32,7 @@ if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" && -f "$UPDATER_KEY" ]]; then
   export TAURI_SIGNING_PRIVATE_KEY
 fi
 if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
-  echo "no updater key (see docs/release.md); the build fails when it signs the update bundle" >&2
+  echo "no updater key (see docs/release.md); building without the update bundle" >&2
 fi
 
 cd "$ROOT"
