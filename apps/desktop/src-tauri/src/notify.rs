@@ -25,3 +25,10 @@ impl Notifier for TauriNotifier {
         }
     }
 }
+
+/// Shows nothing; the placeholder until the app swaps in `TauriNotifier`.
+pub struct NoNotifier;
+
+impl Notifier for NoNotifier {
+    fn notify(&self, _title: &str, _body: &str) {}
+}

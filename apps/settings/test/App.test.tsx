@@ -30,6 +30,7 @@ const status = {
   phone_name: { name: "MacBook Pro", custom: null as string | null, default: "MacBook Pro", max_chars: 30 },
   phone_seen: false,
   agent_request: null as { kind: string; prompt: string } | null,
+  update: { current: "0.1.0", available: null as string | null, downloading: false },
 };
 
 let current = status;
@@ -525,5 +526,33 @@ describe("settings App, name on phone", () => {
       await vi.advanceTimersByTimeAsync(2000);
     });
     expect(screen.getByText("Or open SnapToCursor from your phone's Home Screen.")).toBeTruthy();
+  });
+});
+
+describe("updates", () => {
+  it("shows the app version", async () => {
+    await renderApp();
+    expect(screen.getByText("SnapToCursor 0.1.0")).toBeTruthy();
+  });
+
+  it("offers an available update", async () => {
+    current = { ...status, update: { current: "0.1.0", available: "0.2.0", downloading: false } };
+    await renderApp();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Update to 0.2.0" }));
+    });
+    expect(invoke).toHaveBeenCalledWith("install_update");
+  });
+
+  it("shows a download in progress", async () => {
+    current = { ...status, update: { current: "0.1.0", available: "0.2.0", downloading: true } };
+    await renderApp();
+    expect(screen.getByText("Downloading update…")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Update to 0.2.0" })).toBeNull();
+  });
+
+  it("no update row when up to date", async () => {
+    await renderApp();
+    expect(screen.queryByRole("button", { name: /Update to/ })).toBeNull();
   });
 });

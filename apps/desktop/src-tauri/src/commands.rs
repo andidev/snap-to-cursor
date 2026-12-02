@@ -17,7 +17,9 @@ use crate::pairing::{pairing_urls, Pairing};
 use crate::phone_name::{PhoneName, FALLBACK_NAME, MAX_NAME_CHARS};
 use crate::phone_server::Presence;
 use crate::queue::Queue;
+use crate::notify::NoNotifier;
 use crate::store::CaptureKind;
+use crate::updates::{UpdateView, Updates};
 
 /// Everything the settings window needs, shared as Tauri managed state.
 pub struct SettingsState {
@@ -32,6 +34,8 @@ pub struct SettingsState {
     pub phone_name: Arc<PhoneName>,
     /// The agents' requests; the app swaps in the one the phone and MCP servers share.
     pub queue: Arc<Queue>,
+    /// Update checks; the app swaps in the one with real notifications.
+    pub updates: Arc<Updates>,
     problems: Mutex<Vec<String>>,
 }
 
@@ -45,6 +49,11 @@ impl SettingsState {
         permissions: Arc<dyn Permissions>,
         pair_requests: Arc<PairRequests>,
     ) -> SettingsState {
+        let updates = Updates::new(
+            env!("CARGO_PKG_VERSION"),
+            paths.update_notified_file.clone(),
+            Arc::new(NoNotifier),
+        );
         SettingsState {
             paths,
             ports,
@@ -55,6 +64,7 @@ impl SettingsState {
             pair_requests,
             phone_name: Arc::new(PhoneName::in_memory(FALLBACK_NAME)),
             queue: Queue::new(),
+            updates,
             problems: Mutex::new(Vec::new()),
         }
     }
@@ -90,6 +100,8 @@ pub struct Status {
     pub phone_seen: bool,
     /// The oldest request an agent is waiting on, for the "an agent wants a photo" banner.
     pub agent_request: Option<AgentRequestView>,
+    /// This version, and a newer one when there is one.
+    pub update: UpdateView,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -147,7 +159,16 @@ pub(crate) fn build_status(
             kind: r.kind,
             prompt: r.prompt,
         }),
+        update: s.updates.view(),
     }
+}
+
+/// Install the offered update and restart (asks first when an agent is waiting).
+#[tauri::command]
+pub fn install_update(app: AppHandle, state: State<'_, Arc<SettingsState>>) -> Result<(), String> {
+    let s = state.inner();
+    tauri::async_runtime::spawn(crate::updates::install(app, s.updates.clone(), s.queue.clone()));
+    Ok(())
 }
 
 /// Rotate the pairing token and return the new URLs.
@@ -451,6 +472,18 @@ mod tests {
         assert!(st.launch_at_login);
         assert_eq!(st.cleanup_days, Some(7));
         assert!(st.problems.is_empty());
+    }
+
+    #[test]
+    fn status_reports_update_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = state(dir.path());
+        let st = build_status(&s, None, None, false, "x");
+        assert_eq!(st.update.current, env!("CARGO_PKG_VERSION"));
+        assert_eq!(st.update.available, None);
+        s.updates.found("9.9.9");
+        let st = build_status(&s, None, None, false, "x");
+        assert_eq!(st.update.available.as_deref(), Some("9.9.9"));
     }
 
     #[test]

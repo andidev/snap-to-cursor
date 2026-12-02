@@ -1,6 +1,6 @@
 //! Tauri app shell: tray menu, single-instance, autostart, no Dock icon.
 
-use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::menu::{Menu, MenuBuilder, MenuItem, MenuItemBuilder, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{ActivationPolicy, AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
@@ -21,6 +21,7 @@ use crate::phone_name::PhoneName;
 use crate::phone_server::{self, DeliveryDeps, PhoneState, Presence};
 use crate::queue::Queue;
 use crate::store::{CaptureKind, Store};
+use crate::updates::{self, Phase, Updates};
 
 const SETTINGS_LABEL: &str = "settings";
 const PAIR_LABEL: &str = "pair";
@@ -232,6 +233,7 @@ pub fn run() {
             commands::choose_delivery_folder,
             commands::reset_delivery_folder,
             commands::open_permission_settings,
+            commands::install_update,
         ])
         .setup(|app| {
             app.set_activation_policy(ActivationPolicy::Accessory);
@@ -301,6 +303,12 @@ pub fn run() {
             );
             settings_state.phone_name = phone_name.clone();
             settings_state.queue = queue.clone();
+            let app_updates = Updates::new(
+                env!("CARGO_PKG_VERSION"),
+                paths.update_notified_file.clone(),
+                Arc::new(TauriNotifier(app.handle().clone())),
+            );
+            settings_state.updates = app_updates.clone();
             let settings_state = Arc::new(settings_state);
             let tray_queue = queue.clone();
             let notifier = Arc::new(TauriNotifier(app.handle().clone()));
@@ -369,8 +377,14 @@ pub fn run() {
                 menu = menu.separator().item(&warning);
             }
             let tray_delivery = settings_state.delivery.clone();
+            let tray_updates = app_updates.clone();
+            let install_queue = settings_state.queue.clone();
             app.manage(settings_state);
             let menu = menu.separator().item(&quit).build()?;
+            keep_update_item_in_step(app.handle(), &menu, &app_updates)?;
+            if updates::should_check(cfg!(debug_assertions)) {
+                tauri::async_runtime::spawn(updates::run(app.handle().clone(), app_updates));
+            }
 
             let mut tray = TrayIconBuilder::new()
                 .tooltip(APP_NAME)
@@ -386,6 +400,13 @@ pub fn run() {
                             None,
                             1,
                         );
+                    }
+                    "update" => {
+                        tauri::async_runtime::spawn(updates::install(
+                            app.clone(),
+                            tray_updates.clone(),
+                            install_queue.clone(),
+                        ));
                     }
                     "quit" => app.exit(0),
                     _ => {}
@@ -421,6 +442,44 @@ pub fn run() {
                 }
             }
         });
+}
+
+/// Show "Update to …" at the top of the menu while an update is offered, and keep its text
+/// and enabled state in step with the update's phase.
+fn keep_update_item_in_step(
+    app: &AppHandle,
+    menu: &Menu<tauri::Wry>,
+    updates: &Arc<Updates>,
+) -> tauri::Result<()> {
+    let item: MenuItem<tauri::Wry> = MenuItemBuilder::with_id("update", "Update").build(app)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let menu = menu.clone();
+    let mut phases = updates.subscribe();
+    tauri::async_runtime::spawn(async move {
+        let mut shown = false;
+        loop {
+            let phase: Phase = phases.borrow_and_update().clone();
+            match updates::menu_label(&phase) {
+                Some((text, enabled)) => {
+                    let _ = item.set_text(text);
+                    let _ = item.set_enabled(enabled);
+                    if !shown {
+                        shown = menu.insert(&item, 0).is_ok() && menu.insert(&separator, 1).is_ok();
+                    }
+                }
+                None if shown => {
+                    let _ = menu.remove(&item);
+                    let _ = menu.remove(&separator);
+                    shown = false;
+                }
+                None => {}
+            }
+            if phases.changed().await.is_err() {
+                break;
+            }
+        }
+    });
+    Ok(())
 }
 
 #[cfg(test)]
