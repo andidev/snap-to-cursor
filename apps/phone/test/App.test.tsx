@@ -485,14 +485,14 @@ describe("Goes to", () => {
     setup([photoReq]);
     expect(screen.queryByRole("radiogroup", { name: "Goes to" })).toBeNull();
     expect(screen.getByText("goes to the agent").textContent).toBe("Photo goes to the agent");
-    expect(screen.getByText(/· Video: Paste/)).toBeTruthy();
+    expect(screen.getByText(/· Video and files: Paste/)).toBeTruthy();
     act(() => setDelivery({ mode: "folder", folder_name: null }));
-    expect(screen.getByText(/· Video: Downloads/)).toBeTruthy();
+    expect(screen.getByText(/· Video and files: Downloads/)).toBeTruthy();
   });
 
   it("names the photo side for a video request, and comes back once the request is gone", () => {
     setup([videoReq]);
-    expect(screen.getByText(/· Photo: Paste/)).toBeTruthy();
+    expect(screen.getByText(/· Photos and files: Paste/)).toBeTruthy();
     act(() => push([]));
     expect(screen.getByRole("radiogroup", { name: "Goes to" })).toBeTruthy();
   });

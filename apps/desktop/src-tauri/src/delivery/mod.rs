@@ -264,6 +264,12 @@ pub fn copy_to_folder(src: &Path, dir: &Path, at: DateTime<Local>) -> io::Result
 /// Copy `src` into `dir` under `name`, keeping it. A clash gets ` (2)`, ` (3)` before the
 /// extension (`report (2).pdf`, `README (2)`). `dir` must already exist.
 pub fn copy_to_folder_as(src: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
+    if Path::new(name).file_name() != Some(std::ffi::OsStr::new(name)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "file name must not contain a path",
+        ));
+    }
     copy_unique(src, dir, name)
 }
 
@@ -383,9 +389,17 @@ pub fn deliver(
     now: DateTime<Local>,
 ) -> DeliveryResult {
     let mode = DeliveryMode::Folder;
-    let copy = |dir: &Path| match input.file_name.as_deref() {
-        Some(name) => copy_to_folder_as(&input.original, dir, name),
-        None => copy_to_folder(&input.original, dir, now),
+    let copy = |dir: &Path| {
+        let dest = match input.file_name.as_deref() {
+            Some(name) => copy_to_folder_as(&input.original, dir, name),
+            None => copy_to_folder(&input.original, dir, now),
+        }?;
+        if input.kind == CaptureKind::File {
+            if let Err(e) = crate::store::quarantine(&dest) {
+                eprintln!("could not quarantine {}: {e}", dest.display());
+            }
+        }
+        Ok::<PathBuf, io::Error>(dest)
     };
     match (cfg.mode, cfg.folder.as_deref(), downloads_dir) {
         (DeliveryMode::Paste, _, _) => backend.paste(input),
@@ -779,6 +793,38 @@ mod tests {
         let p = copy_to_folder_as(&src, &out, "report.pdf").unwrap();
         assert_eq!(p, out.join("report.pdf"));
         assert_eq!(std::fs::read(&p).unwrap(), b"bytes");
+    }
+
+    #[test]
+    fn copy_as_rejects_path_names() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("blob.tmp");
+        std::fs::write(&src, b"bytes").unwrap();
+        for bad in ["../x", ""] {
+            let e = copy_to_folder_as(&src, d.path(), bad).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{bad:?}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn folder_copy_of_file_is_quarantined() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("blob.tmp");
+        std::fs::write(&src, b"bytes").unwrap();
+        let out = d.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let cfg = DeliveryConfig {
+            mode: DeliveryMode::Folder,
+            folder: Some(out.clone()),
+            ..Default::default()
+        };
+        let mut inp = input(src);
+        inp.kind = CaptureKind::File;
+        inp.file_name = Some("a.zip".into());
+        deliver(&cfg, &inp, &Fake(Mutex::new(0)), None, at());
+        let attr = crate::store::tests::quarantine_attr(&out.join("a.zip")).expect("xattr");
+        assert!(attr.starts_with("0081;") && attr.ends_with(";SnapToCursor;"), "{attr}");
     }
 
     #[test]

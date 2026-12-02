@@ -1,7 +1,7 @@
 //! Capture store: streams uploads to disk atomically. The folder is the app's own working
 //! store (agents get these paths); `cleanup` deletes old files from it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
 use chrono::{DateTime, Local, Utc};
@@ -133,6 +133,45 @@ fn saved_extension(meta: &SaveMeta) -> String {
     }
 }
 
+/// Zero-width, bidi-control and byte-order-mark characters. They render as nothing (or reorder
+/// the text around them), so they can disguise a file's real extension.
+fn is_invisible_format(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// Mark a file as downloaded, so Gatekeeper checks it the first time it is opened. The app
+/// writes owner-sent files itself, so they would otherwise carry no quarantine flag.
+/// A no-op outside macOS.
+#[cfg(target_os = "macos")]
+pub fn quarantine(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let secs = Utc::now().timestamp();
+    let value = format!("0081;{secs:x};SnapToCursor;");
+    // SAFETY: both C strings and the value buffer outlive the call; the length matches the buffer.
+    let rc = unsafe {
+        libc::setxattr(
+            c_path.as_ptr(),
+            c"com.apple.quarantine".as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+            0,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn quarantine(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// A file name that is safe to save under: no directories, control characters, `:` or leading
 /// dots, at most 100 characters and 150 bytes (the stem is cut, a 1-10 character extension is kept).
 pub fn sanitize_file_name(name: &str) -> String {
@@ -142,7 +181,7 @@ pub fn sanitize_file_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
     let cleaned: String = base
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !is_invisible_format(*c))
         .map(|c| if c == ':' { '-' } else { c })
         .collect();
     let cleaned = cleaned.trim().trim_start_matches('.').trim();
@@ -262,6 +301,11 @@ impl Store {
             return Err(StoreError::Io(e));
         }
         guard.armed = false;
+        if meta.kind == CaptureKind::File {
+            if let Err(e) = quarantine(&final_path) {
+                eprintln!("could not quarantine {}: {e}", final_path.display());
+            }
+        }
         Ok(record)
     }
 
@@ -290,7 +334,7 @@ impl Store {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use futures_util::stream;
 
@@ -311,6 +355,8 @@ mod tests {
         assert_eq!(sanitize_file_name("../../.zshrc"), "zshrc");
         assert_eq!(sanitize_file_name("a/b\\c.pdf"), "c.pdf");
         assert_eq!(sanitize_file_name("x:y\u{7}.txt"), "x-y.txt");
+        assert_eq!(sanitize_file_name("invoice\u{202E}fdp.zip"), "invoicefdp.zip");
+        assert_eq!(sanitize_file_name("a\u{200B}b.txt"), "ab.txt");
         assert_eq!(sanitize_file_name(""), "file.bin");
         assert_eq!(sanitize_file_name("..."), "file.bin");
     }
@@ -369,6 +415,54 @@ mod tests {
         assert!(saved.contains("_file_"), "{saved}");
         assert!(saved.ends_with("_Q3 report.pdf"), "{saved}");
         assert!(!saved.ends_with(".pdf.pdf"), "{saved}");
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn quarantine_attr(path: &Path) -> Option<String> {
+        use std::os::unix::ffi::OsStrExt;
+        let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        let mut buf = [0u8; 256];
+        let n = unsafe {
+            libc::getxattr(
+                c_path.as_ptr(),
+                c"com.apple.quarantine".as_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                0,
+                0,
+            )
+        };
+        (n >= 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn file_capture_is_quarantined() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let m = SaveMeta {
+            kind: CaptureKind::File,
+            origin: Origin::Owner,
+            mime: "application/zip".into(),
+            original_name: "a.zip".into(),
+            ..meta()
+        };
+        let rec = store.save_stream(m, ok_chunks(&[b"PK"]), 1024).await.unwrap();
+        let attr = quarantine_attr(&rec.path).expect("quarantine xattr");
+        assert!(attr.starts_with("0081;"), "{attr}");
+        assert!(attr.ends_with(";SnapToCursor;"), "{attr}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn photo_capture_is_not_quarantined() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let rec = store
+            .save_stream(meta(), ok_chunks(&[b"jpg"]), 1024)
+            .await
+            .unwrap();
+        assert_eq!(quarantine_attr(&rec.path), None);
     }
 
     fn ok_chunks(

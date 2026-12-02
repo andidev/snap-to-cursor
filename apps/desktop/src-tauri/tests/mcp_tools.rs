@@ -784,7 +784,7 @@ fn owner_capture(e: &Env, kind: CaptureKind, age: chrono::Duration) -> CaptureRe
         captured_at: chrono::Utc::now() - age,
         prompt: None,
         origin: snaptocursor::store::Origin::Owner,
-        name: None,
+        name: (kind == CaptureKind::File).then(|| "notes.txt".into()),
     }
 }
 
