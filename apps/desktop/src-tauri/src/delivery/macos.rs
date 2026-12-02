@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, Context};
@@ -54,6 +54,10 @@ extern "C" {
 /// The Accessibility prompt is shown at most once per app run.
 static PROMPTED: AtomicBool = AtomicBool::new(false);
 
+/// One paste at a time, from the clipboard write through the keystroke, so two
+/// captures can't interleave and paste the wrong clipboard.
+static PASTE: Mutex<()> = Mutex::new(());
+
 pub struct MacDelivery {
     overrides_file: PathBuf,
     dry_run: AtomicBool,
@@ -88,6 +92,7 @@ fn copied(reason: CopyReason) -> DeliveryResult {
 
 impl Delivery for MacDelivery {
     fn paste(&self, cap: &PasteInput) -> DeliveryResult {
+        let _one_at_a_time = PASTE.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = write_clipboard(cap) {
             return DeliveryResult::failed_os(DeliveryMode::Paste, format!("{e:#}"));
         }
