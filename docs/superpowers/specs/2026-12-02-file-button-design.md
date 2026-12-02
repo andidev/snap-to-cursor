@@ -53,7 +53,11 @@ themselves and picks it, along with any other file, from a third button on the p
 - While an agent's request is open, File stays usable as a free send, the way the other
   button works during a request of the other kind. It never answers a request, because
   requests are photo or video only.
-- File sends only free captures. The phone sends `kind` "file" to `POST /api/captures`.
+- File sends only free captures (`POST /api/captures`). As today, the Mac picks the kind from
+  the MIME type, not from the button: a screenshot picked through File is a PNG, so it is a
+  photo and pastes as an image. Only other types become `file`.
+- The phone tracks which button started a send (today it guesses from the file's type), so
+  the right button shows the progress ring and Cancel.
 - Sending, cancel, retry, preview: same flow as now. The preview for a non-media file is a
   generic file tile with the file name.
 
