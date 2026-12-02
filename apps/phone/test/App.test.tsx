@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { PendingRequest } from "../src/api";
+import type { ConnectionState, PendingRequest } from "../src/api";
+import type { DeliveryResult, DeliverySettings } from "../src/errors";
 
 vi.mock("../src/api", () => ({
   connectEvents: vi.fn(),
@@ -12,11 +13,18 @@ vi.mock("../src/api", () => ({
   tokenWasPresented: vi.fn(() => false),
 }));
 import App from "../src/App";
-import { connectEvents, tokenWasPresented, uploadCapture, uploadFreeCapture } from "../src/api";
-import type { ConnectionState } from "../src/api";
+import {
+  connectEvents,
+  decline,
+  getDelivery,
+  putDelivery,
+  tokenWasPresented,
+  uploadCapture,
+  uploadFreeCapture,
+} from "../src/api";
 import { ApiError } from "../src/errors";
 
-const req: PendingRequest = {
+const photoReq: PendingRequest = {
   id: "abc12345",
   kind: "photo",
   prompt: "the whiteboard",
@@ -24,14 +32,19 @@ const req: PendingRequest = {
   frames: 1,
   created_at: "2026-12-01T10:00:00Z",
 };
+const videoReq: PendingRequest = { ...photoReq, id: "vid", kind: "video", prompt: "the error blinking", max_seconds: 10 };
+const NO_FOLDER = "No custom folder set. Choose one in SnapToCursor's Settings.";
+const HINT = /Tap a button to send a photo or video to your Mac/;
 
 let push: (p: PendingRequest[]) => void;
 let setConn: (s: ConnectionState) => void;
+let setDelivery: (d: DeliverySettings) => void;
 
 beforeEach(() => {
-  vi.mocked(connectEvents).mockImplementation((onPending, onState) => {
+  vi.mocked(connectEvents).mockImplementation((onPending, onState, onDelivery) => {
     push = onPending;
     setConn = onState;
+    setDelivery = onDelivery ?? (() => {});
     return () => {};
   });
   URL.createObjectURL = vi.fn(() => "blob:preview");
@@ -39,83 +52,356 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.resetAllMocks();
 });
 
-function pick() {
-  const input = document.querySelector("input[type=file]") as HTMLInputElement;
-  fireEvent.change(input, { target: { files: [new File(["x"], "a.jpg", { type: "image/jpeg" })] } });
+/** Renders the page connected, with these requests pending. */
+function setup(pending: PendingRequest[] = []) {
+  render(<App />);
+  act(() => setConn("connected"));
+  act(() => push(pending));
 }
 
-describe("App", () => {
-  it("shows the empty state", () => {
+const input = (kind: "photo" | "video") =>
+  document.querySelector(`input[type=file][accept='${kind === "photo" ? "image/*" : "video/*"}']`) as HTMLInputElement;
+const photo = () => new File(["x"], "a.jpg", { type: "image/jpeg" });
+function pickPhoto(file = photo()) {
+  fireEvent.change(input("photo"), { target: { files: [file] } });
+  return file;
+}
+function pickVideo() {
+  fireEvent.change(input("video"), { target: { files: [new File(["x"], "v.mov", { type: "video/quicktime" })] } });
+}
+function respond(delivery: Partial<DeliveryResult>) {
+  vi.mocked(uploadFreeCapture).mockResolvedValue({
+    id: "c1",
+    kind: "photo",
+    delivery: { mode: "paste", result: "pasted", ...delivery } as DeliveryResult,
+  });
+}
+
+describe("shutter buttons", () => {
+  it("are always there, open the rear camera, and carry their names", () => {
+    setup();
+    expect(screen.getByText(HINT)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Take photo" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Record video" })).toBeTruthy();
+    expect(input("photo").getAttribute("capture")).toBe("environment");
+    expect(input("video").getAttribute("capture")).toBe("environment");
+    expect(input("photo").closest("label")).not.toBeNull();
+  });
+
+  it.each(["reconnecting", "unpaired"] as const)("are off when %s", (state) => {
     render(<App />);
-    act(() => push([]));
-    expect(screen.getByText(/No requests right now/)).toBeTruthy();
+    act(() => setConn(state));
+    for (const el of document.querySelectorAll("input[type=file]")) expect((el as HTMLInputElement).disabled).toBe(true);
+  });
+});
+
+describe("an agent's request", () => {
+  it("shows the prompt and a video length hint; the matching button answers it", () => {
+    setup([videoReq]);
+    expect(screen.getByText("the error blinking")).toBeTruthy();
+    expect(screen.getByText(/about 10 s/)).toBeTruthy();
+    expect(screen.getByText("Answer")).toBeTruthy();
+    expect(screen.getByText("Photo")).toBeTruthy();
+  });
+
+  it("picking a photo sends it to the request at once, with progress", async () => {
+    let report: (pct: number) => void = () => {};
+    let finish: () => void = () => {};
+    vi.mocked(uploadCapture).mockImplementation(
+      (_id, _file, onProgress) =>
+        new Promise<void>((resolve) => {
+          report = onProgress;
+          finish = resolve;
+        }),
+    );
+    setup([photoReq]);
+    const file = pickPhoto();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(uploadCapture).toHaveBeenCalledWith("abc12345", file, expect.any(Function), expect.any(AbortSignal));
+    expect(uploadFreeCapture).not.toHaveBeenCalled();
+    expect(screen.getByRole("img").getAttribute("src")).toBe("blob:preview");
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+    act(() => report(42));
+    expect(screen.getByText("Sending… 42%")).toBeTruthy();
+    act(() => finish());
+    await waitFor(() => expect(screen.getByText("Sent to the agent")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+  });
+
+  it("the other button still sends a capture of your own", async () => {
+    respond({ result: "saved", folder: "Downloads" });
+    setup([photoReq]);
+    pickVideo();
+    await waitFor(() => expect(uploadFreeCapture).toHaveBeenCalledTimes(1));
+    expect(uploadCapture).not.toHaveBeenCalled();
   });
 
   it("still shows Sent to the agent when SSE drops the request before the upload resolves", async () => {
     let finish: () => void = () => {};
     vi.mocked(uploadCapture).mockImplementation(() => new Promise<void>((r) => (finish = r)));
-    render(<App />);
-    act(() => push([req]));
-    pick();
+    setup([photoReq]);
+    pickPhoto();
     act(() => push([]));
     act(() => finish());
     await waitFor(() => expect(screen.getByText("Sent to the agent")).toBeTruthy());
   });
 
-  it("a card whose upload failed, dropped from pending, shows the 404 copy", async () => {
+  it("Cancel aborts and puts the request back", async () => {
+    let signal: AbortSignal | undefined;
+    let report: (pct: number) => void = () => {};
+    let fail: (e: unknown) => void = () => {};
+    vi.mocked(uploadCapture).mockImplementation(
+      (_id, _file, onProgress, s) =>
+        new Promise<void>((_resolve, reject) => {
+          signal = s;
+          report = onProgress;
+          fail = reject;
+        }),
+    );
+    setup([photoReq]);
+    pickPhoto();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(signal?.aborted).toBe(true);
+    // The aborted XHR still settles and may report late; neither may disturb the reset page.
+    act(() => report(80));
+    await act(async () => fail(new DOMException("Upload cancelled", "AbortError")));
+    expect(screen.getByRole("button", { name: "Take photo" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeTruthy();
+    expect(screen.queryByText(/Sending…/)).toBeNull();
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:preview");
+  });
+
+  it("a failed upload offers Try again, and Retake on the button", async () => {
+    vi.mocked(uploadCapture).mockRejectedValueOnce(new ApiError({ network: true })).mockResolvedValueOnce();
+    setup([photoReq]);
+    const file = pickPhoto();
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch("Can't reach your Mac"));
+    expect(screen.getByText("Retake")).toBeTruthy();
+    expect(screen.getByText("the whiteboard")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.getByText("Sent to the agent")).toBeTruthy());
+    expect(uploadCapture).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(uploadCapture).mock.calls[1][1]).toBe(file);
+  });
+
+  it("shows the 409 copy when the request was already answered", async () => {
+    vi.mocked(uploadCapture).mockRejectedValue(new ApiError({ status: 409 }));
+    setup([photoReq]);
+    pickPhoto();
+    await waitFor(() => expect(screen.getByText("This request was already answered.")).toBeTruthy());
+  });
+
+  it("an over-limit file never uploads", () => {
+    setup([photoReq]);
+    const big = new File(["x"], "big.jpg", { type: "image/jpeg" });
+    Object.defineProperty(big, "size", { value: 1_073_741_825 });
+    pickPhoto(big);
+    expect(screen.getByText("That file is too big (limit 1 GB).")).toBeTruthy();
+    expect(uploadCapture).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Sending…/)).toBeNull();
+  });
+
+  it("Decline opens a reason field; confirming calls decline(id, reason)", async () => {
+    vi.mocked(decline).mockResolvedValue();
+    setup([photoReq]);
+    expect(screen.queryByLabelText("Reason (optional)")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    expect(decline).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Reason (optional)"), { target: { value: "not now" } });
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    await waitFor(() => expect(decline).toHaveBeenCalledWith("abc12345", "not now"));
+    await waitFor(() => expect(screen.getByText("Declined")).toBeTruthy());
+  });
+
+  it("Keep closes the reason field without declining", () => {
+    setup([photoReq]);
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    fireEvent.click(screen.getByRole("button", { name: "Keep" }));
+    expect(screen.queryByLabelText("Reason (optional)")).toBeNull();
+    expect(decline).not.toHaveBeenCalled();
+  });
+
+  it("decline after a failed upload leaves only Declined", async () => {
     vi.mocked(uploadCapture).mockRejectedValue(new ApiError({ network: true }));
-    render(<App />);
-    act(() => push([req]));
-    pick();
+    vi.mocked(decline).mockResolvedValue(undefined);
+    setup([photoReq]);
+    pickPhoto();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    await waitFor(() => expect(screen.getByText("Declined")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:preview");
+  });
+
+  it("a request whose upload failed, dropped from pending, shows the 404 copy", async () => {
+    vi.mocked(uploadCapture).mockRejectedValue(new ApiError({ network: true }));
+    setup([photoReq]);
+    pickPhoto();
     await waitFor(() => expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy());
     act(() => push([]));
     expect(screen.getByText("This request is gone — the agent may have stopped waiting.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-    expect(screen.getByText(/No requests right now/)).toBeTruthy();
+    expect(screen.getByText(HINT)).toBeTruthy();
   });
 
-  it("free_upload_independent_of_request_card", async () => {
-    let finishCard: () => void = () => {};
-    let progressCard: (p: number) => void = () => {};
-    let progressFree: (p: number) => void = () => {};
-    vi.mocked(uploadCapture).mockImplementation((_id, _f, onProgress) => {
-      progressCard = onProgress;
-      return new Promise<void>((r) => (finishCard = r));
-    });
-    vi.mocked(uploadFreeCapture).mockImplementation((_f, onProgress) => {
-      progressFree = onProgress;
-      return new Promise(() => {});
-    });
-    render(<App />);
-    act(() => setConn("connected"));
-    act(() => push([req]));
-    const inputs = document.querySelectorAll("input[type=file]");
-    expect(inputs).toHaveLength(3);
-    const file = () => new File(["x"], "a.jpg", { type: "image/jpeg" });
-    fireEvent.change(inputs[0], { target: { files: [file()] } });
-    fireEvent.change(inputs[1], { target: { files: [file()] } });
-    act(() => progressCard(30));
-    act(() => progressFree(70));
-    expect(screen.getByText("Sending… 30%")).toBeTruthy();
-    expect(screen.getByText("Sending… 70%")).toBeTruthy();
-    act(() => finishCard());
-    await waitFor(() => expect(screen.getByText("Sent to the agent")).toBeTruthy());
-    expect(screen.getByText("Sending… 70%")).toBeTruthy();
+  it("shows how many requests wait", () => {
+    setup([photoReq, videoReq]);
+    expect(screen.getByText("1 of 2")).toBeTruthy();
+    expect(screen.getByText("the whiteboard")).toBeTruthy();
+    expect(screen.queryByText("the error blinking")).toBeNull();
+  });
+});
+
+describe("captures you send", () => {
+  it("a photo with no request goes to /api/captures", async () => {
+    respond({});
+    setup();
+    pickPhoto();
+    await waitFor(() => expect(uploadFreeCapture).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(uploadFreeCapture).mock.calls[0][0].name).toBe("a.jpg");
+    expect(uploadCapture).not.toHaveBeenCalled();
   });
 
-  it("old_pairing_message_when_token_rejected", () => {
+  it.each([
+    [{ result: "pasted", app: "Cursor" }, "Pasted into Cursor"],
+    [
+      { result: "copied", reason: "not_trusted" },
+      "Copied on your Mac. Press ⌘V to paste. To paste automatically, allow Accessibility in SnapToCursor's Settings.",
+    ],
+    [{ result: "copied", reason: "no_target" }, "Copied on your Mac. Press ⌘V to paste."],
+    [{ result: "copied", reason: "locked" }, "Copied on your Mac. Unlock it and press ⌘V to paste."],
+    [{ mode: "downloads", result: "saved", folder: "Downloads" }, "Saved to Downloads"],
+    [{ result: "failed", message: "Permission denied." }, "Permission denied. It's also in SnapToCursor's captures folder."],
+    [{ mode: "folder", result: "failed", message: NO_FOLDER }, NO_FOLDER],
+  ] as [Partial<DeliveryResult>, string][])("shows what the Mac did: %o", async (delivery, copy) => {
+    respond(delivery);
+    setup();
+    pickPhoto();
+    await waitFor(() => expect(screen.getByText(copy)).toBeTruthy());
+  });
+
+  it("clears the confirmation after 4 s", async () => {
+    vi.useFakeTimers();
+    respond({ result: "pasted", app: "Cursor" });
+    setup();
+    pickPhoto();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText("Pasted into Cursor")).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(screen.queryByText("Pasted into Cursor")).toBeNull();
+    expect(screen.getByText(HINT)).toBeTruthy();
+  });
+
+  it("a new capture during the confirmation is not cut short by its timer", async () => {
+    vi.useFakeTimers();
+    respond({ result: "pasted", app: "Cursor" });
+    setup();
+    pickPhoto();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    let finish: (v: unknown) => void = () => {};
+    vi.mocked(uploadFreeCapture).mockImplementation(() => new Promise((r) => (finish = r)));
+    pickPhoto();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(screen.getByText("Sending… 0%")).toBeTruthy();
+    finish({ id: "c2", kind: "photo", delivery: { mode: "paste", result: "pasted", app: "Cursor" } });
+  });
+
+  it("offers Try again after a failed upload", async () => {
+    vi.mocked(uploadFreeCapture).mockRejectedValueOnce(new ApiError({ network: true }));
+    respond({ result: "pasted", app: "Cursor" });
+    setup();
+    pickPhoto();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy());
+    expect(screen.getByText("Retake")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.getByText("Pasted into Cursor")).toBeTruthy());
+  });
+
+  it("shows the free-upload 415 copy", async () => {
+    vi.mocked(uploadFreeCapture).mockRejectedValue(new ApiError({ status: 415 }));
+    setup();
+    pickPhoto();
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("That's not a photo or video."));
+  });
+
+  it("the other button waits while one capture sends", () => {
+    vi.mocked(uploadFreeCapture).mockImplementation(() => new Promise(() => {}));
+    setup();
+    pickPhoto();
+    expect(input("video").disabled).toBe(true);
+  });
+});
+
+describe("Goes to", () => {
+  const picker = () => screen.getByLabelText("Goes to") as HTMLSelectElement;
+
+  it("puts the chosen mode", async () => {
+    vi.mocked(putDelivery).mockResolvedValue({ mode: "downloads", folder_name: null });
+    setup();
+    fireEvent.change(picker(), { target: { value: "downloads" } });
+    await waitFor(() => expect(putDelivery).toHaveBeenCalledWith("downloads"));
+    await waitFor(() => expect(picker().value).toBe("downloads"));
+  });
+
+  it("reverts and shows the error when the PUT fails", async () => {
+    vi.mocked(putDelivery).mockRejectedValue(new ApiError({ network: true }));
+    vi.mocked(getDelivery).mockResolvedValue({ mode: "paste", folder_name: null });
+    setup();
+    fireEvent.change(picker(), { target: { value: "downloads" } });
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Can't reach your Mac"));
+    expect(picker().value).toBe("paste");
+  });
+
+  it("follows the Mac's delivery events, folder name included", () => {
+    setup();
+    expect(picker().value).toBe("paste");
+    expect(screen.getByRole("option", { name: "Custom folder (not set)" })).toBeTruthy();
+    act(() => setDelivery({ mode: "folder", folder_name: "Shots" }));
+    expect(picker().value).toBe("folder");
+    expect(screen.getByRole("option", { name: "Custom folder (Shots)" })).toBeTruthy();
+  });
+
+  it("is off while the PUT is pending and while offline", async () => {
+    let finish: (d: DeliverySettings) => void = () => {};
+    vi.mocked(putDelivery).mockImplementation(() => new Promise((r) => (finish = r)));
+    setup();
+    fireEvent.change(picker(), { target: { value: "downloads" } });
+    expect(picker().disabled).toBe(true);
+    await act(async () => finish({ mode: "downloads", folder_name: null }));
+    expect(picker().disabled).toBe(false);
+    act(() => setConn("reconnecting"));
+    expect(picker().disabled).toBe(true);
+  });
+});
+
+describe("pairing", () => {
+  it("old pairing message when the token is rejected", () => {
     vi.mocked(tokenWasPresented).mockReturnValue(true);
     render(<App />);
     act(() => setConn("unpaired"));
     expect(
       screen.getByText("This link is from an old pairing. Scan the new QR code in SnapToCursor's Settings."),
     ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Take photo" })).toBeNull();
   });
 
-  it("no_token_shows_generic_unpaired", () => {
+  it("no token shows the generic unpaired copy", () => {
     vi.mocked(tokenWasPresented).mockReturnValue(false);
     render(<App />);
     act(() => setConn("unpaired"));

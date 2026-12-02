@@ -1,6 +1,6 @@
 # Manual checklist (phases 1 and 2)
 
-`e2e/run.sh` already automates these on a real iPhone, in Chrome and Safari: pairing, photo, decline, cancel, video, liveness and unpair; and, for captures you send from "Send to your Mac", saving to a custom folder, copying in paste mode (dry-run: no keystroke), `get_latest_capture` and the "Goes to" picker. Read [`e2e/README.md`](../e2e/README.md) for setup. Run it first:
+`e2e/run.sh` already automates these on a real iPhone, in Chrome and Safari: pairing, photo, decline, cancel, video, liveness and unpair; and, for captures you send yourself (no agent request open), saving to a custom folder, copying in paste mode (dry-run: no keystroke), `get_latest_capture` and the "Goes to" picker. Read [`e2e/README.md`](../e2e/README.md) for setup. Run it first:
 
 ```sh
 E2E_BROWSERS="chrome safari" e2e/run.sh
@@ -89,7 +89,7 @@ Expected:
 Debug builds never register a login item, so this needs the release install from item 6.
 
 Steps:
-1. Install the release app (item 6), launch it once from /Applications, and check that Settings shows "Launch at login" on.
+1. Install the release app (item 6), launch it once from /Applications, and check that Settings shows "Open at login" on.
 2. Check System Settings → General → Login Items & Extensions. SnapToCursor is listed.
 3. Reboot and log in.
 
@@ -97,7 +97,7 @@ Expected:
 - The SnapToCursor tray icon appears without a manual launch.
 - There is no Dock icon.
 - The MCP endpoint answers: `curl -s -o /dev/null -w '%{http_code}\n' -m 3 http://127.0.0.1:47801/mcp` prints an HTTP status, not a connection error.
-- Turn "Launch at login" off in Settings and reboot again. The app does not start.
+- Turn "Open at login" off in Settings and reboot again. The app does not start.
 
 - [ ] starts at login  - [ ] toggle off is respected
 
@@ -149,9 +149,9 @@ Before you start:
 - **After updating SnapToCursor you may need to allow it again.** macOS ties the Accessibility grant to the app's signature. An unsigned or ad-hoc build that changed keeps its row in System Settings → Privacy & Security → Accessibility, switched on, but it no longer works. Remove the row with "−", then allow SnapToCursor again.
 
 Steps:
-1. **Claude Code CLI in Terminal, photo.** Put the cursor in a Claude Code prompt in Terminal. On the phone, "Send to your Mac" → "Take photo" → Use Photo.
+1. **Claude Code CLI in Terminal, photo.** Put the cursor in a Claude Code prompt in Terminal. On the phone, tap the camera button → Use Photo.
 2. **A chat app, photo.** Put the cursor in a message field in a chat app (Messages, Slack, or similar; don't send). Send a photo from the phone.
-3. **A video into Terminal.** Put the cursor in a Claude Code prompt in Terminal. On the phone, "Record video", a few seconds, Use Video.
+3. **A video into Terminal.** Put the cursor in a Claude Code prompt in Terminal. On the phone, tap the video button, a few seconds, Use Video.
 4. **Locked Mac.** Put the cursor in a scratch window, then lock the Mac (Ctrl-⌘-Q). Send a photo from the phone. Unlock the Mac and press ⌘V in the scratch window.
 
 Expected:
@@ -169,7 +169,7 @@ e2e never sends a capture in Downloads mode, so your real ~/Downloads is only wr
 
 Steps:
 1. On the phone, set "Goes to" to "Downloads". Settings → "Captures you send" shows "Downloads" too.
-2. Send a photo from "Send to your Mac".
+2. With no agent request open, tap the camera button and send a photo.
 3. The first write to ~/Downloads may show the macOS "Files and Folders" privacy prompt ("SnapToCursor would like to access files in your Downloads folder"). While it's open, the phone stays at "Sending… 100%". Wait a few seconds before you answer, and check that it does.
 4. Click Allow.
 5. Send a video.
@@ -186,7 +186,7 @@ Expected:
 ## 10. Custom folder in ~/Documents or ~/Desktop
 
 Steps:
-1. In Settings → "Captures you send", click **Choose folder…** and pick a new folder inside ~/Documents (or ~/Desktop), for example `~/Documents/SnapToCursor test`.
+1. In Settings → "Captures you send", choose **Folder** and pick a new folder inside ~/Documents (or ~/Desktop), for example `~/Documents/SnapToCursor test`.
 2. Settings shows the folder's name. On the phone, set "Goes to" to "Custom folder"; it shows the same name.
 3. Send a photo from the phone. If macOS shows the "Files and Folders" prompt for Documents (or Desktop), click Allow.
 4. Delete the folder in Finder, then send another photo.

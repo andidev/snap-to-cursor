@@ -154,8 +154,13 @@ final class E2EUITests: XCTestCase {
         mark("declined")
     }
 
-    /// Type the reason from E2E_REASON and tap Decline.
+    /// Tap Decline to open the reason field, type the reason from E2E_REASON, and confirm with Decline.
     private func decline() {
+        step("open Decline") {
+            let link = browser.app.webViews.buttons["Decline"]
+            waitFor(link, "Decline link", timeout: 10)
+            link.tap()
+        }
         step("type reason") {
             let field = browser.app.webViews.textFields.firstMatch  // not the address bar
             waitFor(field, "reason field", timeout: 10)
@@ -220,37 +225,12 @@ final class E2EUITests: XCTestCase {
         mark(String(format: "connected-after %.1f", Date().timeIntervalSince(start)))
     }
 
-    // MARK: captures you send ("Send to your Mac")
+    // MARK: captures you send (no request open: the thumb buttons send to the chosen destination)
 
-    static let sendSection = "Send to your Mac"
-
-    /// The section's heading. The section is the page's last block, below every request card.
-    private var sendHeading: XCUIElement {
-        browser.app.webViews.staticTexts.matching(NSPredicate(format: "label == %@", Self.sendSection)).firstMatch
-    }
-
-    /// An element in "Send to your Mac" whose label contains `text`: the first one below the
-    /// section's heading. Request cards show the same "Take photo" label, always above it.
-    private func inSendSection(_ text: String, timeout: TimeInterval = 20) -> XCUIElement {
-        waitFor(sendHeading, "section \(Self.sendSection)", timeout: timeout)
-        let top = sendHeading.frame.maxY
-        let matches = browser.app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text))
-        let end = Date().addingTimeInterval(timeout)
-        repeat {
-            if let el = matches.allElementsBoundByIndex.first(where: { $0.exists && $0.frame.minY >= top }) { return el }
-            usleep(300_000)
-        } while Date() < end
-        XCTFail("\(text) in \(Self.sendSection) did not appear within \(Int(timeout)) s")
-        return matches.firstMatch
-    }
-
-    /// Take a photo from "Send to your Mac" and wait for the Mac's confirmation (E2E_EXPECT, exact).
+    /// With no request open, take a photo and wait for the Mac's confirmation (E2E_EXPECT, exact).
     private func sendFreePhoto() {
         ensurePage()
-        step("tap Take photo in \(Self.sendSection)") {
-            inSendSection("Take photo").tap()
-        }
-        driveCamera(video: false)
+        pick(video: false)
         let expected = env["E2E_EXPECT"] ?? "?"
         step("confirmation \(expected)") {
             // Exact: the "Copied…" no-target copy is a prefix of the not-trusted one.

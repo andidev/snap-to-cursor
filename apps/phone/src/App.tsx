@@ -1,60 +1,276 @@
-import { useEffect, useState } from "react";
-import { connectEvents, tokenWasPresented, type ConnectionState, type PendingRequest } from "./api";
+import { useEffect, useRef, useState } from "react";
+import {
+  connectEvents,
+  tokenWasPresented,
+  uploadCapture,
+  uploadFreeCapture,
+  type ConnectionState,
+  type PendingRequest,
+} from "./api";
 import { ConnectionBadge } from "./ConnectionBadge";
-import { RequestCard } from "./RequestCard";
-import { SendSection } from "./SendSection";
-import { describeFailure, OLD_PAIRING_MESSAGE, type DeliverySettings } from "./errors";
+import { DestinationPicker } from "./DestinationPicker";
+import { RequestPrompt, type RequestOutcome } from "./RequestPrompt";
+import { Shutter, type ShutterKind } from "./Shutter";
+import { CheckIcon } from "./icons";
+import {
+  describeDelivery,
+  describeFailure,
+  describeFreeFailure,
+  OLD_PAIRING_MESSAGE,
+  type DeliveryResult,
+  type DeliverySettings,
+} from "./errors";
+import { useCaptureUpload } from "./useCaptureUpload";
 
-/** How long an answered card stays visible after success. */
-const FINISHED_LINGER_MS = 4000;
+/** How long an answered request, or a delivered capture, stays on screen. */
+const LINGER_MS = 4000;
+
+/** Who a capture goes to: the agent's open request, or the owner's chosen destination. */
+type Target = { kind: "request"; request: PendingRequest } | { kind: "free" };
+type Outcome = { kind: "request"; id: string } | { kind: "free"; delivery: DeliveryResult };
+
+const kindOf = (file: File): ShutterKind => (file.type.startsWith("video/") ? "video" : "photo");
+
+function Preview({ url, video, sent }: { url: string; video: boolean; sent?: boolean }) {
+  return (
+    <div className="relative overflow-hidden rounded-[18px] bg-haze">
+      {video ? (
+        <video src={url} playsInline muted className="block max-h-[42vh] w-full object-cover" />
+      ) : (
+        <img src={url} alt="Preview of your capture" className="block max-h-[42vh] w-full object-cover" />
+      )}
+      {sent && (
+        <span className="absolute right-3 bottom-3 grid h-[34px] w-[34px] place-items-center rounded-full bg-ok">
+          <CheckIcon />
+        </span>
+      )}
+    </div>
+  );
+}
 
 export default function App() {
   const [pending, setPending] = useState<PendingRequest[]>([]);
-  // Cards the user has worked on stay mounted whatever the pending list says, so a
+  // Requests the user worked on stay on screen whatever the pending list says, so a
   // confirmation or "gone" message is never lost to an early SSE update.
   const [touched, setTouched] = useState<PendingRequest[]>([]);
+  const [outcomes, setOutcomes] = useState<Record<string, RequestOutcome>>({});
   const [conn, setConn] = useState<ConnectionState>("reconnecting");
-
   const [delivery, setDelivery] = useState<DeliverySettings | null>(null);
+  const target = useRef<Target>({ kind: "free" });
+  const linger = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => connectEvents(setPending, setConn, setDelivery), []);
+  useEffect(() => () => clearTimeout(linger.current), []);
 
   const touch = (req: PendingRequest) =>
     setTouched((t) => (t.some((r) => r.id === req.id) ? t : [...t, req]));
   const drop = (id: string) => setTouched((t) => t.filter((r) => r.id !== id));
-  const finish = (id: string) => setTimeout(() => drop(id), FINISHED_LINGER_MS);
+  const finish = (id: string, outcome: RequestOutcome) => {
+    setOutcomes((o) => ({ ...o, [id]: outcome }));
+    setTimeout(() => drop(id), LINGER_MS);
+  };
+
+  const upload = useCaptureUpload<Outcome>(
+    async (file, onProgress, signal) => {
+      const t = target.current;
+      if (t.kind === "request") {
+        await uploadCapture(t.request.id, file, onProgress, signal);
+        return { kind: "request", id: t.request.id };
+      }
+      const res = await uploadFreeCapture(file, onProgress, signal);
+      return { kind: "free", delivery: res.delivery };
+    },
+    {
+      describe: (f) => (target.current.kind === "free" ? describeFreeFailure(f) : describeFailure(f)),
+      onTouched: () => {
+        const t = target.current;
+        if (t.kind === "request") touch(t.request);
+      },
+      onSent: (out) => {
+        if (out.kind === "request") {
+          finish(out.id, "sent");
+          upload.reset();
+          return;
+        }
+        clearTimeout(linger.current);
+        linger.current = setTimeout(upload.reset, LINGER_MS);
+      },
+    },
+  );
+  const { phase } = upload;
 
   const pendingIds = new Set(pending.map((p) => p.id));
   const extra = touched.filter((t) => !pendingIds.has(t.id));
-  const cards = [...pending, ...extra];
+  const cards = [...pending, ...extra].filter((r) => !(outcomes[r.id] && !touched.some((t) => t.id === r.id)));
+  const active = cards[0] ?? null;
+  const activeOpen = active && !outcomes[active.id] && pendingIds.has(active.id) ? active : null;
+
+  const pick = (kind: ShutterKind, file: File) => {
+    clearTimeout(linger.current);
+    target.current = activeOpen && activeOpen.kind === kind ? { kind: "request", request: activeOpen } : { kind: "free" };
+    upload.pick(file);
+  };
+
+  const unpaired = conn === "unpaired";
+  const sending = phase.kind === "uploading";
+  const failed = phase.kind === "failed";
+  const busyKind = phase.kind === "idle" ? null : kindOf(phase.file);
+  const t = target.current;
+  const failedRequestGone = failed && t.kind === "request" && !pendingIds.has(t.request.id);
+
+  /** The request a capture is being sent for, above its preview; it can still be declined. */
+  const answering = (request: PendingRequest, busy: boolean) => (
+    <RequestPrompt
+      key={request.id}
+      request={request}
+      position={null}
+      outcome={null}
+      gone={false}
+      busy={busy}
+      onTouched={() => touch(request)}
+      onDeclined={() => {
+        upload.cancel();
+        finish(request.id, "declined");
+      }}
+      onDismiss={() => {}}
+    />
+  );
+
+  let stage;
+  if (unpaired) {
+    stage = (
+      <p role="alert" className="mx-auto max-w-[18rem] text-center text-[15px] leading-[1.45]">
+        {tokenWasPresented() ? OLD_PAIRING_MESSAGE : describeFailure({ status: 401 })}
+      </p>
+    );
+  } else if (sending) {
+    stage = (
+      <>
+        {t.kind === "request" && answering(t.request, true)}
+        <Preview url={phase.url} video={busyKind === "video"} />
+        <p className="text-center text-[15px]">Sending… {phase.percent}%</p>
+      </>
+    );
+  } else if (failedRequestGone && t.kind === "request") {
+    stage = (
+      <RequestPrompt
+        request={t.request}
+        position={null}
+        outcome={null}
+        gone
+        busy={false}
+        onTouched={() => {}}
+        onDeclined={() => {}}
+        onDismiss={() => {
+          upload.cancel();
+          drop(t.request.id);
+        }}
+      />
+    );
+  } else if (failed) {
+    stage = (
+      <>
+        {t.kind === "request" && answering(t.request, false)}
+        <Preview url={phase.url} video={busyKind === "video"} />
+        {upload.error && (
+          <p role="alert" className="text-center text-[15px] leading-[1.4] text-danger">
+            {upload.error}
+          </p>
+        )}
+      </>
+    );
+  } else if (phase.kind === "sent" && phase.result.kind === "free") {
+    const d = phase.result.delivery;
+    const bad = d.result === "failed";
+    stage = (
+      <>
+        <Preview url={phase.url} video={busyKind === "video"} sent={!bad} />
+        <p role="status" className={`text-center text-[15px] leading-[1.4] font-semibold ${bad ? "text-danger" : "text-ok"}`}>
+          {describeDelivery(d)}
+        </p>
+      </>
+    );
+  } else if (active) {
+    stage = (
+      <RequestPrompt
+        key={active.id}
+        request={active}
+        position={cards.length > 1 ? `1 of ${cards.length}` : null}
+        outcome={outcomes[active.id] ?? null}
+        gone={!pendingIds.has(active.id)}
+        busy={false}
+        onTouched={() => touch(active)}
+        onDeclined={() => finish(active.id, "declined")}
+        onDismiss={() => drop(active.id)}
+      />
+    );
+  } else {
+    stage = (
+      <p className="mx-auto max-w-[18rem] text-center text-[15px] leading-[1.45] text-muted">
+        Tap a button to send a photo or video to your Mac. When an agent asks for one, it
+        shows up here.
+      </p>
+    );
+  }
+
+  const offline = conn !== "connected";
+  const shutter = (kind: ShutterKind) => {
+    const asked = !sending && !failed && activeOpen?.kind === kind;
+    const mine = busyKind === kind;
+    const caption = asked ? "Answer" : failed && mine ? "Retake" : kind === "photo" ? "Photo" : "Video";
+    return (
+      <Shutter
+        kind={kind}
+        caption={caption}
+        asked={asked}
+        sending={sending && mine ? phase.percent : null}
+        dimmed={sending && !mine}
+        disabled={offline}
+        onPick={(file) => pick(kind, file)}
+        onCancel={upload.cancel}
+      />
+    );
+  };
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-md flex-col gap-4 p-6">
-      <header className="flex items-center justify-between">
-        <h1 className="text-xl font-semibold">SnapToCursor</h1>
+    <main className="mx-auto flex min-h-[100dvh] max-w-md flex-col px-5 pt-3.5 pb-[calc(18px+env(safe-area-inset-bottom))]">
+      <header className="flex h-8 items-center justify-between">
+        <h1 className="flex items-center gap-[3px] text-[15px] font-semibold tracking-[-0.01em]">
+          SnapToCursor
+          <i className="inline-block h-4 w-[2px] rounded-[1px] bg-cursor" aria-hidden="true" />
+        </h1>
         <ConnectionBadge state={conn} />
       </header>
-      {conn === "unpaired" && (
-        <p role="alert" className="text-red-600">
-          {tokenWasPresented() ? OLD_PAIRING_MESSAGE : describeFailure({ status: 401 })}
-        </p>
+
+      <section className="flex min-h-0 flex-1 flex-col justify-center gap-3.5 py-6">
+        {stage}
+        {phase.kind === "idle" && upload.error && (
+          <p role="alert" className="text-center text-[15px] text-danger">
+            {upload.error}
+          </p>
+        )}
+      </section>
+
+      {!unpaired && (
+        <div className="flex flex-col items-center gap-[18px] pt-3">
+          {failed && !failedRequestGone ? (
+            <button
+              type="button"
+              onClick={upload.retry}
+              disabled={offline}
+              className="h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-white disabled:opacity-40"
+            >
+              Try again
+            </button>
+          ) : (
+            <DestinationPicker delivery={delivery} onDelivery={setDelivery} disabled={offline || sending} />
+          )}
+          <div className="flex w-full justify-center gap-14">
+            {shutter("photo")}
+            {shutter("video")}
+          </div>
+        </div>
       )}
-      {cards.length === 0 && conn !== "unpaired" && (
-        <p className="mt-8 text-center text-gray-500">
-          No requests right now. When an agent asks for a photo or video, it shows up here.
-        </p>
-      )}
-      {cards.map((r) => (
-        <RequestCard
-          key={r.id}
-          request={r}
-          gone={!pendingIds.has(r.id)}
-          onTouched={() => touch(r)}
-          onFinished={() => finish(r.id)}
-          onDismiss={() => drop(r.id)}
-        />
-      ))}
-      <SendSection conn={conn} delivery={delivery} onDelivery={setDelivery} />
     </main>
   );
 }

@@ -1,1 +1,20 @@
 @import "tailwindcss";
+
+@theme {
+  --color-ink: #15171c;
+  --color-haze: #f2f3f5;
+  --color-line: #e4e6ea;
+  --color-muted: #6b7280;
+  --color-cursor: #3b5bff;
+  --color-ok: #1f9d55;
+  --color-danger: #d92d20;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+html,
+body {
+  background: #f5f5f7;
+  color: var(--color-ink);
+  -webkit-font-smoothing: antialiased;
+}
