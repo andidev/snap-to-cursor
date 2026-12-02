@@ -316,8 +316,10 @@ impl Permissions for MacPermissions {
 fn notification_status() -> NotificationStatus {
     autoreleasepool(|_| {
         // UNUserNotificationCenter aborts in a binary without a bundle (cargo
-        // test, an unbundled dev run): report NotDetermined there.
-        if NSBundle::mainBundle().bundleIdentifier().is_none() {
+        // test, an unbundled dev run): report NotDetermined there. The bundle's
+        // path is checked, not its identifier: after the first notification an
+        // unbundled run reports a borrowed identifier, and the call would abort.
+        if !NSBundle::mainBundle().bundlePath().to_string().ends_with(".app") {
             return NotificationStatus::NotDetermined;
         }
         let (tx, rx) = mpsc::channel();

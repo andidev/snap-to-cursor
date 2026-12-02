@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -51,6 +51,10 @@ pub struct Presence {
     stale_after: Duration,
     next_id: AtomicU64,
     last_write: Mutex<HashMap<u64, Instant>>,
+    /// Whether a paired phone has ever connected, so the Mac can say "open it from your Home
+    /// Screen" rather than only "scan to pair". Kept in `seen_file` when there is one.
+    seen: AtomicBool,
+    seen_file: Option<PathBuf>,
 }
 
 impl Default for Presence {
@@ -65,6 +69,17 @@ impl Presence {
             stale_after,
             next_id: AtomicU64::new(0),
             last_write: Mutex::new(HashMap::new()),
+            seen: AtomicBool::new(false),
+            seen_file: None,
+        }
+    }
+
+    /// Presence that remembers across launches whether a phone has connected, in `file`.
+    pub fn remembering(file: PathBuf) -> Presence {
+        Presence {
+            seen: AtomicBool::new(file.exists()),
+            seen_file: Some(file),
+            ..Presence::default()
         }
     }
 
@@ -77,7 +92,35 @@ impl Presence {
             .any(|t| now.duration_since(*t) < self.stale_after)
     }
 
+    /// A paired phone has connected at some point (and the pairing was not revoked since).
+    pub fn seen_before(&self) -> bool {
+        self.seen.load(Ordering::SeqCst)
+    }
+
+    /// Forget that a phone connected: after unpairing, no phone can open the page any more.
+    pub fn forget(&self) {
+        self.seen.store(false, Ordering::SeqCst);
+        if let Some(f) = &self.seen_file {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+
+    fn mark_seen(&self) {
+        if self.seen.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Some(f) = &self.seen_file {
+            if let Some(dir) = f.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = std::fs::write(f, b"") {
+                eprintln!("could not remember the paired phone: {e}");
+            }
+        }
+    }
+
     fn open(self: &Arc<Self>) -> PresenceGuard {
+        self.mark_seen();
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         self.last_write.lock().unwrap().insert(id, Instant::now());
         PresenceGuard {
@@ -345,7 +388,11 @@ impl axum::serve::Listener for LocalPeers {
 /// Serve the phone router on `listener`, tuning each accepted connection.
 pub async fn serve(listener: tokio::net::TcpListener, state: PhoneState) -> std::io::Result<()> {
     use axum::serve::ListenerExt;
-    axum::serve(LocalPeers(listener).tap_io(drop_dead_connections), router(state)).await
+    axum::serve(
+        LocalPeers(listener).tap_io(drop_dead_connections),
+        router(state),
+    )
+    .await
 }
 
 pub fn router(state: PhoneState) -> Router {
@@ -937,7 +984,9 @@ mod listener_tests {
 
     #[test]
     fn own_ipv6_prefixes_include_loopback() {
-        assert!(own_ipv6_prefixes().iter().any(|(a, len)| *a == v6("::1") && *len == 128));
+        assert!(own_ipv6_prefixes()
+            .iter()
+            .any(|(a, len)| *a == v6("::1") && *len == 128));
     }
 
     #[test]
@@ -1007,5 +1056,27 @@ mod name_tests {
         assert_eq!(m["name"], "SnapToCursor \u{00b7} Laptop");
         assert_eq!(m["display"], "standalone");
         assert!(m.get("start_url").is_none());
+    }
+}
+
+#[cfg(test)]
+mod presence_tests {
+    use super::*;
+
+    #[test]
+    fn remembers_a_connected_phone_across_launches_until_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("phone-seen");
+        let p = Arc::new(Presence::remembering(file.clone()));
+        assert!(!p.seen_before());
+        let guard = p.open();
+        assert!(p.seen_before());
+        drop(guard);
+        // Still remembered after the stream ends, and after a relaunch.
+        assert!(p.seen_before());
+        assert!(Presence::remembering(file.clone()).seen_before());
+        p.forget();
+        assert!(!p.seen_before());
+        assert!(!Presence::remembering(file).seen_before());
     }
 }

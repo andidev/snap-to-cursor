@@ -1,6 +1,17 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import QRCode from "qrcode";
+import {
+  AgentWaiting,
+  Dot,
+  Group,
+  MacButton,
+  PairingQr,
+  PairRequestBox,
+  Row,
+  scanHint,
+  type AgentRequest,
+  type PairRequest,
+} from "./ui";
 
 interface Status {
   pairing_urls: string[];
@@ -13,10 +24,15 @@ interface Status {
   problems: string[];
   delivery: { mode: DeliveryMode; folder_name: string | null };
   permissions: { accessibility: boolean; notifications: "granted" | "denied" | "notdetermined" };
-  pair_request: { code: string; device: string } | null;
+  pair_request: PairRequest | null;
   /** This Mac's name on the phone; `custom` is null while the Mac's own name is used. */
   phone_name: { name: string; custom: string | null; default: string; max_chars: number };
+  /** A paired phone has connected before, so it can be opened from its Home Screen. */
+  phone_seen: boolean;
+  /** The request an agent has waited on longest. */
+  agent_request: AgentRequest | null;
 }
+
 
 type DeliveryMode = "paste" | "folder";
 type PermissionPane = "accessibility" | "notifications";
@@ -111,39 +127,9 @@ function NameField({
 
 const MCP_NAME = "snaptocursor";
 
-/** A macOS-style button: small, white, hairline edge. */
-function MacButton({ children, onClick, primary = false }: { children: ReactNode; onClick: () => void; primary?: boolean }) {
-  const look = primary
-    ? "bg-cursor text-white"
-    : "bg-white shadow-[0_0_0_0.5px_rgba(0,0,0,.2),0_1px_1px_rgba(0,0,0,.06)] active:bg-haze";
-  return (
-    <button type="button" onClick={onClick} className={`h-6 shrink-0 rounded-md px-2.5 text-[13px] whitespace-nowrap ${look}`}>
-      {children}
-    </button>
-  );
-}
 
-function Group({ title, children, tone = "plain" }: { title?: string; children: ReactNode; tone?: "plain" | "warn" | "error" }) {
-  const look = {
-    plain: "bg-white shadow-[0_0_0_0.5px_rgba(0,0,0,.12)] divide-line",
-    warn: "bg-[#fff8e6] shadow-[0_0_0_0.5px_rgba(194,124,0,.35)] divide-[rgba(194,124,0,.2)]",
-    error: "bg-[#fdecea] shadow-[0_0_0_0.5px_rgba(217,45,32,.3)] divide-[rgba(217,45,32,.15)] text-[#8c1d13]",
-  }[tone];
-  return (
-    <section className="mt-5 first:mt-0">
-      {title && <h2 className="mb-[7px] ml-1 text-[13px] font-semibold text-muted">{title}</h2>}
-      <div className={`divide-y-[0.5px] rounded-[10px] ${look}`}>{children}</div>
-    </section>
-  );
-}
 
-function Row({ children }: { children: ReactNode }) {
-  return <div className="flex min-h-11 items-center justify-between gap-3 px-3.5 py-2">{children}</div>;
-}
 
-function Dot({ color }: { color: string }) {
-  return <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${color}`} aria-hidden="true" />;
-}
 
 function CopyButton({ label, text }: { label: string; text: string }) {
   const [copied, setCopied] = useState(false);
@@ -175,17 +161,6 @@ function ConfigBlock({ label, text }: { label: string; text: string }) {
   );
 }
 
-function PairingQr({ url }: { url: string }) {
-  const [src, setSrc] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    QRCode.toDataURL(url, { width: 264, margin: 1 }).then((s) => live && setSrc(s));
-    return () => {
-      live = false;
-    };
-  }, [url]);
-  return src ? <img src={src} alt="Pairing QR code" width={132} height={132} className="shrink-0" /> : null;
-}
 
 export default function App() {
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
@@ -265,6 +240,8 @@ export default function App() {
   const setCleanup = (days: number | null) => act(() => invoke("set_cleanup_days", { days }));
   const setMode = (next: DeliveryMode) => act(() => invoke("set_delivery_mode", { mode: next }));
   const setPhoneName = (name: string) => act(() => invoke("set_phone_name", { name }));
+  const answerPair = (allow: boolean) =>
+    act(() => invoke("answer_pair_request", { code: status.pair_request!.code, allow }));
 
   const warnings: { which: PermissionPane; text: string }[] = [];
   if (!accessibility && mode === "paste") {
@@ -319,32 +296,15 @@ export default function App() {
         </span>
       </header>
 
+      {status.agent_request && !status.phone_connected && (
+        <div className="mb-5">
+          <AgentWaiting request={status.agent_request} />
+        </div>
+      )}
+
       {status.pair_request && (
-        <div role="alertdialog" aria-label="Pair a phone?" className="mb-5">
-          <Group tone="warn">
-            <div className="space-y-2.5 px-3.5 py-3">
-              <p className="leading-[1.45]">
-                <b className="font-semibold">Pair a phone?</b> {status.pair_request.device} is asking to send captures
-                to this Mac. Allow it only if your phone shows this code:
-              </p>
-              <p aria-label="Pairing code" className="font-mono text-[22px] font-semibold tracking-[0.3em]">
-                {status.pair_request.code}
-              </p>
-              <div className="flex gap-2">
-                <MacButton
-                  primary
-                  onClick={() => act(() => invoke("answer_pair_request", { code: status.pair_request!.code, allow: true }))}
-                >
-                  Allow
-                </MacButton>
-                <MacButton
-                  onClick={() => act(() => invoke("answer_pair_request", { code: status.pair_request!.code, allow: false }))}
-                >
-                  Deny
-                </MacButton>
-              </div>
-            </div>
-          </Group>
+        <div className="mb-5">
+          <PairRequestBox request={status.pair_request} onAnswer={(allow) => answerPair(allow)} />
         </div>
       )}
 
@@ -379,9 +339,9 @@ export default function App() {
             <PairingQr url={status.pairing_urls[0]} />
             <div className="min-w-0">
               <p className="leading-[1.45]">
-                <b className="font-semibold">Scan with your iPhone camera</b>
+                <b className="font-semibold">{scanHint(status.phone_seen).title}</b>
                 <br />
-                <span className="text-muted">Then add the page to your Home Screen to open it in one tap.</span>
+                <span className="text-muted">{scanHint(status.phone_seen).detail}</span>
               </p>
               <div className="mt-2 mb-2.5 space-y-0.5">
                 {status.pairing_urls.map((u) => (

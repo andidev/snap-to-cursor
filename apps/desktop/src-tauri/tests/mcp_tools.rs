@@ -83,6 +83,8 @@ struct Env {
     media: Arc<FakeMedia>,
     notifier: Arc<FakeNotifier>,
     latest: Arc<LatestCapture>,
+    /// How often the server asked the app to show the pairing QR code.
+    qr_shown: Arc<AtomicUsize>,
     dir: tempfile::TempDir,
 }
 
@@ -114,7 +116,12 @@ async fn start() -> Env {
     let latest = Arc::new(LatestCapture::default());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let d = deps(&queue, &presence, &media, &notifier, &latest);
+    let mut d = deps(&queue, &presence, &media, &notifier, &latest);
+    let qr_shown = Arc::new(AtomicUsize::new(0));
+    let shown = qr_shown.clone();
+    d.on_no_phone = Arc::new(move || {
+        shown.fetch_add(1, Ordering::SeqCst);
+    });
     tokio::spawn(async move { mcp_server::serve_on(listener, d).await.unwrap() });
     Env {
         base: format!("http://{addr}"),
@@ -123,6 +130,7 @@ async fn start() -> Env {
         media,
         notifier,
         latest,
+        qr_shown,
         dir: tempfile::tempdir().unwrap(),
     }
 }
@@ -340,7 +348,7 @@ async fn timeout_returns_request_id_then_wait_for_capture_gets_it() {
     assert_eq!(
         texts(&r),
         vec![format!(
-            "No capture yet; the request is still open on the phone. To keep waiting, call wait_for_capture with request_id \"{}\".",
+            "No capture yet; no phone is connected, so the request has not reached a phone yet. A QR code is showing on the Mac: ask the person to scan it with their phone's camera, or to open SnapToCursor from their phone's Home Screen. The request stays open and appears as soon as the phone connects. To keep waiting, call wait_for_capture with request_id \"{}\".",
             req.id
         )]
     );
@@ -456,6 +464,11 @@ async fn notifies_when_no_phone_connected() {
             ),
         ]
     );
+    assert_eq!(
+        e.qr_shown.load(Ordering::SeqCst),
+        2,
+        "the QR code is shown for each ask"
+    );
 }
 
 #[tokio::test]
@@ -503,6 +516,11 @@ async fn does_not_notify_when_connected() {
         .unwrap();
     task.await.unwrap();
     assert!(e.notifier.sent.lock().unwrap().is_empty());
+    assert_eq!(
+        e.qr_shown.load(Ordering::SeqCst),
+        0,
+        "no QR code while a phone is connected"
+    );
 }
 
 #[tokio::test]

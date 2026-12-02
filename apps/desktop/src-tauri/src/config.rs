@@ -21,6 +21,8 @@ pub struct Paths {
     pub delivery_file: PathBuf,
     pub paste_keys_file: PathBuf,
     pub phone_name_file: PathBuf,
+    /// Exists once a paired phone has connected; unpairing removes it.
+    pub phone_seen_file: PathBuf,
 }
 
 impl Paths {
@@ -33,6 +35,7 @@ impl Paths {
             delivery_file: root.join("delivery.json"),
             paste_keys_file: root.join("paste-keys.json"),
             phone_name_file: root.join("phone-name.json"),
+            phone_seen_file: root.join("phone-seen"),
         }
     }
 

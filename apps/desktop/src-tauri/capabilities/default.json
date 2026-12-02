@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for the settings window",
-  "windows": ["settings"],
+  "description": "Default capabilities for the settings and pair windows",
+  "windows": ["settings", "pair"],
   "permissions": ["core:default"]
 }

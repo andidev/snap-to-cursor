@@ -22,6 +22,7 @@ import {
   type DeliverySettings,
 } from "./errors";
 import { useCaptureUpload } from "./useCaptureUpload";
+import { useNewestTab } from "./newestTab";
 
 /** How long an answered request, or a delivered capture, stays on screen. */
 const LINGER_MS = 4000;
@@ -76,7 +77,6 @@ export default function App() {
   const target = useRef<Target>({ kind: "free" });
   const linger = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  useEffect(() => connectEvents(setPending, setConn, setDelivery), []);
   useEffect(() => () => clearTimeout(linger.current), []);
 
   const touch = (req: PendingRequest) =>
@@ -118,6 +118,9 @@ export default function App() {
     },
   );
   const { phase } = upload;
+  // Only the newest tab of this page listens to the Mac; an older one waits until tapped.
+  const { replaced, takeOver } = useNewestTab(phase.kind === "uploading");
+  useEffect(() => (replaced ? undefined : connectEvents(setPending, setConn, setDelivery)), [replaced]);
 
   const pendingIds = new Set(pending.map((p) => p.id));
   const extra = touched.filter((t) => !pendingIds.has(t.id));
@@ -158,7 +161,22 @@ export default function App() {
   );
 
   let stage;
-  if (unpaired) {
+  if (replaced) {
+    stage = (
+      <div className="flex flex-col items-center gap-3.5 text-center">
+        <p className="max-w-[18rem] text-[15px] leading-[1.45] text-muted">
+          SnapToCursor is open in another tab. You can close this one.
+        </p>
+        <button
+          type="button"
+          onClick={takeOver}
+          className="h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-white"
+        >
+          Use this tab
+        </button>
+      </div>
+    );
+  } else if (unpaired) {
     // Paired again: start over with the new token, as if the fresh link had been opened.
     stage = <PairPanel revoked={tokenWasPresented()} onPaired={() => window.location.reload()} />;
   } else if (sending) {
@@ -270,7 +288,7 @@ export default function App() {
             </p>
           )}
         </div>
-        <ConnectionBadge state={conn} />
+        {!replaced && <ConnectionBadge state={conn} />}
       </header>
 
       <section className="flex flex-1 flex-col justify-center gap-3.5 py-6">
@@ -283,7 +301,7 @@ export default function App() {
       </section>
 
       {/* Pinned to the bottom of the screen, so the buttons stay under the thumb however long the page gets. */}
-      {!unpaired && !typing && (
+      {!unpaired && !replaced && !typing && (
         <div className="sticky bottom-0 flex flex-col items-center gap-[18px] bg-white pt-3 pb-[calc(18px+env(safe-area-inset-bottom))]">
           {failed && !failedRequestGone ? (
             <button

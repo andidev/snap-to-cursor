@@ -23,6 +23,19 @@ use crate::queue::Queue;
 use crate::store::{CaptureKind, Store};
 
 const SETTINGS_LABEL: &str = "settings";
+const PAIR_LABEL: &str = "pair";
+
+/// How often the menu's phone status line is brought up to date.
+const STATUS_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The menu's status line: the menu cannot show the dot Settings has, so it says it in words.
+fn phone_status_label(connected: bool) -> &'static str {
+    if connected {
+        "Phone connected"
+    } else {
+        "No phone connected"
+    }
+}
 
 /// Build the settings window hidden, so its page is loaded before the owner first asks for it.
 fn build_settings(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
@@ -33,12 +46,28 @@ fn build_settings(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
         .build()
 }
 
-/// Show the settings window and bring the app forward: as an Accessory (no Dock icon) app,
+/// The small "Connect a phone" window: only the pairing QR code, from the same page as Settings.
+fn build_pair(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    WebviewWindowBuilder::new(app, PAIR_LABEL, WebviewUrl::App("index.html#pair".into()))
+        .title("Connect a Phone")
+        .inner_size(340.0, 480.0)
+        .resizable(false)
+        .minimizable(false)
+        .maximizable(false)
+        .visible(false)
+        .build()
+}
+
+/// Show a window and bring the app forward: as an Accessory (no Dock icon) app,
 /// a window that is only shown opens behind whatever app is in front.
-fn show_settings(app: &AppHandle) {
-    let window = match app.get_webview_window(SETTINGS_LABEL) {
+fn show_window(
+    app: &AppHandle,
+    label: &str,
+    build: fn(&AppHandle) -> tauri::Result<tauri::WebviewWindow>,
+) {
+    let window = match app.get_webview_window(label) {
         Some(w) => w,
-        None => match build_settings(app) {
+        None => match build(app) {
             Ok(w) => w,
             Err(_) => return,
         },
@@ -46,6 +75,38 @@ fn show_settings(app: &AppHandle) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+}
+
+fn show_settings(app: &AppHandle) {
+    show_window(app, SETTINGS_LABEL, build_settings);
+}
+
+fn show_pair(app: &AppHandle) {
+    show_window(app, PAIR_LABEL, build_pair);
+}
+
+/// Something needs the owner to pair or open the phone (a phone asking to pair, an agent asking
+/// with no phone connected): bring Settings forward if it is already on screen, since it shows
+/// the same thing, and the small Connect a Phone window otherwise.
+fn show_pairing(app: &AppHandle) {
+    let settings_on_screen = app
+        .get_webview_window(SETTINGS_LABEL)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    if settings_on_screen {
+        show_settings(app);
+    } else {
+        show_pair(app);
+    }
+}
+
+/// `show_pairing` from any thread: windows are only touched on the main thread.
+fn show_pairing_hook(app: &AppHandle) -> Arc<dyn Fn() + Send + Sync> {
+    let handle = app.clone();
+    Arc::new(move || {
+        let h = handle.clone();
+        let _ = handle.run_on_main_thread(move || show_pairing(&h));
+    })
 }
 
 /// Show the save folder in Finder: the custom folder, or Downloads when none is chosen.
@@ -175,6 +236,11 @@ pub fn run() {
             let paths = Paths::default_root().expect("HOME is not set");
             enable_autostart_on_first_run(app.handle(), &paths);
 
+            let phone_status = MenuItemBuilder::with_id("phone-status", phone_status_label(false))
+                .enabled(false)
+                .build(app)?;
+            let connect =
+                MenuItemBuilder::with_id("connect-phone", "Connect a phone…").build(app)?;
             let settings = MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
             let save_folder =
                 MenuItemBuilder::with_id("save-folder", "Open save folder").build(app)?;
@@ -182,12 +248,31 @@ pub fn run() {
                 MenuItemBuilder::with_id("test-request", "Send test request").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
             let ports = Ports::load(&paths.settings_file);
-            let mut menu = MenuBuilder::new(app).items(&[&settings, &save_folder, &test_request]);
+            let mut menu = MenuBuilder::new(app)
+                .items(&[&phone_status, &connect])
+                .separator()
+                .items(&[&settings, &save_folder, &test_request]);
             let pairing = Arc::new(Pairing::load_or_create(&paths.token_file)?);
             // One queue and presence for the whole app, shared by the phone and MCP servers.
             let queue = Queue::new();
             tauri::async_runtime::spawn(queue.clone().run_expiry());
-            let presence = Arc::new(Presence::default());
+            let presence = Arc::new(Presence::remembering(paths.phone_seen_file.clone()));
+            // Keep the menu's status line current. Presence goes stale on a timer, so it is
+            // polled; the text only changes when the state does.
+            let status_presence = presence.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut shown = false;
+                let mut tick = tokio::time::interval(STATUS_POLL);
+                loop {
+                    tick.tick().await;
+                    let connected = status_presence.connected();
+                    if connected != shown
+                        && phone_status.set_text(phone_status_label(connected)).is_ok()
+                    {
+                        shown = connected;
+                    }
+                }
+            });
             // The same `DeliverySettings` serves the phone, the MCP side and the Settings window.
             let delivery = DeliverySettings::load(&paths.delivery_file);
             tauri::async_runtime::spawn(crate::cleanup::run(
@@ -213,18 +298,21 @@ pub fn run() {
                 pair_requests.clone(),
             );
             settings_state.phone_name = phone_name.clone();
+            settings_state.queue = queue.clone();
             let settings_state = Arc::new(settings_state);
             let tray_queue = queue.clone();
             let notifier = Arc::new(TauriNotifier(app.handle().clone()));
             // One latest-capture slot: the phone server sets it, the MCP tool reads it.
             let latest = Arc::new(LatestCapture::default());
-            let mcp_deps = McpDeps::new(
+            let mut mcp_deps = McpDeps::new(
                 queue.clone(),
                 Arc::new(MacMedia),
                 presence.clone(),
                 notifier,
                 latest.clone(),
             );
+            // An agent asking with no phone connected: show the QR code to scan.
+            mcp_deps.on_no_phone = show_pairing_hook(app.handle());
             // The concrete handle is kept for the debug dry-run hook; the phone server only
             // sees the `Delivery` trait.
             let mac_delivery = Arc::new(MacDelivery::new(paths.paste_keys_file.clone()));
@@ -245,12 +333,8 @@ pub fn run() {
                 |state| {
                     state.pair_requests = pair_requests;
                     state.phone_name = phone_name;
-                    // A phone asking to pair: bring Settings forward to allow or deny it.
-                    let handle = app.handle().clone();
-                    state.on_pair_request = Arc::new(move || {
-                        let h = handle.clone();
-                        let _ = handle.run_on_main_thread(move || show_settings(&h));
-                    });
+                    // A phone asking to pair: bring the window that shows the request forward.
+                    state.on_pair_request = show_pairing_hook(app.handle());
                 },
             ) {
                 eprintln!("phone server could not bind port {}: {e}", ports.phone);
@@ -290,6 +374,7 @@ pub fn run() {
                 .tooltip(APP_NAME)
                 .menu(&menu)
                 .on_menu_event(move |app, event| match event.id().as_ref() {
+                    "connect-phone" => show_pair(app),
                     "settings" => show_settings(app),
                     "save-folder" => open_save_folder(&tray_delivery),
                     "test-request" => {
@@ -309,13 +394,15 @@ pub fn run() {
                 tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
             tray = tray.icon_templated(tray_icon);
             tray.build(app)?;
-            // Preload the settings page so the first open is instant.
+            // Preload both pages so the first open is instant, and so a window shown for a
+            // phone or an agent (from a server thread) is never created at that moment.
             let _ = build_settings(app.handle());
+            let _ = build_pair(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the settings window only hides it, so it stays loaded for the next open.
-            if window.label() == SETTINGS_LABEL {
+            // Closing a window only hides it, so it stays loaded for the next open.
+            if window.label() == SETTINGS_LABEL || window.label() == PAIR_LABEL {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
@@ -332,4 +419,15 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_line_says_whether_a_phone_is_connected() {
+        assert_eq!(phone_status_label(true), "Phone connected");
+        assert_eq!(phone_status_label(false), "No phone connected");
+    }
 }
