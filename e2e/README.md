@@ -1,6 +1,6 @@
-# iPhone end-to-end checks
+# Phone end-to-end checks
 
-These checks drive the real phone page on a real iPhone, in Chrome (required) and Safari, against a debug build of SnapToCursor on this Mac.
+These checks drive the real phone page on a real iPhone, in Chrome (required) and Safari, or on a real Android phone in Chrome (see [Android](#android)), against a debug build of SnapToCursor on this Mac.
 
 ```sh
 e2e/run.sh                                  # Chrome, every scenario
@@ -83,6 +83,25 @@ XCUITest itself logs the URL it opens for Chrome, token included, in the xcresul
 6. Mac and iPhone are on the same Wi-Fi, and the owner's release or dev SnapToCursor isn't running. Ports 47800 and 47801 must be free, or held by a debug build.
 
 The camera takes real pictures of whatever is in front of it. Keep the phone unlocked, and set Auto-Lock to Never during a run.
+
+## Android
+
+```sh
+E2E_PHONE=android e2e/run.sh                # every scenario on the Android phone
+E2E_PHONE=android e2e/run.sh photo cancel   # some scenarios (pair always runs first)
+```
+
+The same scenarios and the same Mac-side checks run, in Chrome on the Android phone. Only the phone step differs: instead of an XCUITest, the orchestrator runs `android/driver.mjs <testName>`, which mirrors that XCUITest step for step and prints the same `E2E-MARK` lines.
+
+- The driver controls Chrome through the DevTools protocol, over `adb forward tcp:9223 localabstract:chrome_devtools_remote` (`android/cdp.mjs`). It reads the page's own DOM only, never Chrome's UI, so the phone's language doesn't matter.
+- Taps are real touch events (`Input.dispatchTouchEvent`), as a finger sends them. A shutter tap opens the file chooser; the driver catches it and answers with a fixture from `apps/desktop/src-tauri/tests/fixtures` (`sample.jpg`, `sample.mov`). The camera app never opens, so the real camera is a manual check (`docs/manual-checklist.md`).
+- Typing (the decline reason) sets the focused field's value and fires an `input` event, as the browser does when a keyboard commits text. `Input.insertText` leaves the field empty on Android, and `adb shell input text` goes through the keyboard app, which capitalises and corrects it. Decline reasons start with a capital so a person's keyboard would leave them as they are.
+- The pairing URL is the `.local` one, opened with an Android VIEW intent, the way a scanned QR code opens it. It's in the `adb` command line on the phone, and never in a log.
+- On failure, `out/android-<test>-attachments/` holds a screenshot and the page's text.
+
+Env: `E2E_ANDROID_SERIAL` (defaults to the owner's Moto g60, `ZD2225QCD9`), `E2E_CDP_PORT` (9223), `ADB` (path to adb).
+
+One-time setup on the phone: Developer options → USB debugging on, allow this Mac when asked, and no lock screen (or keep it unlocked). The driver wakes the screen before and during each step.
 
 ## Limits
 

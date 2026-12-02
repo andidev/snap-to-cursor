@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# One command for the iPhone end-to-end checks. See e2e/README.md.
+# One command for the phone end-to-end checks. See e2e/README.md.
 #
-#   e2e/run.sh                      # Chrome, all scenarios
+#   e2e/run.sh                      # iPhone, Chrome, all scenarios
+#   E2E_PHONE=android e2e/run.sh    # the Android phone on USB, Chrome, all scenarios
 #   E2E_BROWSERS="chrome safari" e2e/run.sh
 #   e2e/run.sh photo video          # only these scenarios (pair runs first if not listed)
 #
@@ -14,6 +15,8 @@ OUT="${E2E_OUT:-$ROOT/e2e/out}"
 TAURI="$ROOT/apps/desktop/src-tauri"
 MCP_PORT="${E2E_MCP_PORT:-47801}"
 BROWSERS="${E2E_BROWSERS:-chrome}"
+# Android runs Chrome only; the orchestrator names its logs "android".
+[[ "${E2E_PHONE:-ios}" == android ]] && BROWSERS=android
 export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
 mkdir -p "$OUT"
 
