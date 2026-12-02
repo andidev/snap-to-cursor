@@ -128,6 +128,8 @@ pub enum DeliveryOutcome {
 pub enum CopyReason {
     NotTrusted,
     NoTarget,
+    /// The screen is locked or the session is not on the console: a keystroke would go nowhere.
+    Locked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

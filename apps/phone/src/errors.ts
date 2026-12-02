@@ -39,7 +39,7 @@ export interface DeliveryResult {
   app?: string | null;
   folder?: string | null;
   message?: string | null;
-  reason?: "not_trusted" | "no_target" | null;
+  reason?: "not_trusted" | "no_target" | "locked" | null;
 }
 
 /** The "Goes to" setting, as the Mac sends and accepts it. */
@@ -60,9 +60,11 @@ export function describeDelivery(r: DeliveryResult): string {
     case "pasted":
       return `Pasted into ${r.app ?? "the front app"}`;
     case "copied":
-      return r.reason === "not_trusted"
-        ? "Copied on your Mac. Press ⌘V to paste. To paste automatically, allow Accessibility in SnapToCursor's Settings."
-        : "Copied on your Mac. Press ⌘V to paste.";
+      if (r.reason === "not_trusted") {
+        return "Copied on your Mac. Press ⌘V to paste. To paste automatically, allow Accessibility in SnapToCursor's Settings.";
+      }
+      if (r.reason === "locked") return "Copied on your Mac. Unlock it and press ⌘V to paste.";
+      return "Copied on your Mac. Press ⌘V to paste.";
     case "saved":
       return `Saved to ${r.folder ?? "your folder"}`;
     case "failed": {

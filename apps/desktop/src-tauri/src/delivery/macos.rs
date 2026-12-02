@@ -12,12 +12,15 @@ use std::time::Duration;
 use anyhow::{anyhow, Context};
 use block2::RcBlock;
 use objc2::rc::autoreleasepool;
+use objc2::runtime::AnyObject;
 use objc2_app_kit::{
     NSBitmapImageRep, NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypeString,
     NSPasteboardTypeTIFF, NSWorkspace,
 };
+use objc2_core_foundation::CFDictionary;
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
+    CGSessionCopyCurrentDictionary,
 };
 use objc2_foundation::{NSBundle, NSData, NSDictionary, NSNumber, NSString, NSURL};
 use objc2_user_notifications::{
@@ -89,7 +92,7 @@ impl Delivery for MacDelivery {
         }
         let target = decide_target(frontmost_app(), BUNDLE_ID);
         let dry_run = self.dry_run.load(Ordering::SeqCst);
-        let (bundle_id, name) = match decide_paste(target, dry_run, is_trusted) {
+        let (bundle_id, name) = match decide_paste(target, dry_run, screen_locked, is_trusted) {
             PasteStep::Copy(reason) => return copied(reason),
             PasteStep::NeedTrust => {
                 if !PROMPTED.swap(true, Ordering::SeqCst) {
@@ -126,10 +129,12 @@ pub enum PasteStep {
 }
 
 /// Pure paste decision. Order: no target, then dry-run (which never reads
-/// trust, so debug e2e never shows the Accessibility prompt), then trust.
+/// trust, so debug e2e never shows the Accessibility prompt), then a locked
+/// screen (a keystroke would be lost), then trust.
 pub fn decide_paste(
     target: Option<(String, String)>,
     dry_run: bool,
+    locked: impl FnOnce() -> bool,
     trusted: impl FnOnce() -> bool,
 ) -> PasteStep {
     let Some(target) = target else {
@@ -137,6 +142,9 @@ pub fn decide_paste(
     };
     if dry_run {
         return PasteStep::Copy(CopyReason::NoTarget);
+    }
+    if locked() {
+        return PasteStep::Copy(CopyReason::Locked);
     }
     if !trusted() {
         return PasteStep::NeedTrust;
@@ -212,6 +220,35 @@ pub fn write_clipboard(input: &PasteInput) -> anyhow::Result<()> {
             }
         }
         Ok(())
+    })
+}
+
+/// Locked when `CGSSessionScreenIsLocked` is true or `kCGSSessionOnConsoleKey`
+/// is false (fast user switching, or asleep at the login window). A missing key
+/// says nothing either way.
+pub fn session_locked(screen_is_locked: Option<bool>, on_console: Option<bool>) -> bool {
+    screen_is_locked == Some(true) || on_console == Some(false)
+}
+
+/// Reads the current session dictionary. No dictionary (no GUI session) counts
+/// as unlocked: the keystroke path then fails or no-ops as before.
+fn screen_locked() -> bool {
+    autoreleasepool(|_| {
+        let Some(dict) = CGSessionCopyCurrentDictionary() else {
+            return false;
+        };
+        // CFDictionary is toll-free bridged to NSDictionary.
+        let dict: &NSDictionary<NSString, AnyObject> =
+            unsafe { &*(&*dict as *const CFDictionary).cast() };
+        let flag = |key: &str| {
+            dict.objectForKey(&NSString::from_str(key))
+                .and_then(|v| v.downcast::<NSNumber>().ok())
+                .map(|n| n.boolValue())
+        };
+        session_locked(
+            flag("CGSSessionScreenIsLocked"),
+            flag("kCGSSessionOnConsoleKey"),
+        )
     })
 }
 
@@ -323,23 +360,40 @@ mod tests {
         );
     }
 
+    fn unlocked() -> bool {
+        false
+    }
+
     #[test]
     fn dry_run_skips_trust_check() {
-        let step = decide_paste(pair("com.apple.Terminal", "Terminal"), true, || {
-            panic!("dry-run must not read Accessibility trust")
-        });
+        let step = decide_paste(
+            pair("com.apple.Terminal", "Terminal"),
+            true,
+            || panic!("dry-run must not read the lock state"),
+            || panic!("dry-run must not read Accessibility trust"),
+        );
         assert_eq!(step, PasteStep::Copy(CopyReason::NoTarget));
     }
 
     #[test]
     fn untrusted_needs_trust() {
-        let step = decide_paste(pair("com.apple.Terminal", "Terminal"), false, || false);
+        let step = decide_paste(
+            pair("com.apple.Terminal", "Terminal"),
+            false,
+            unlocked,
+            || false,
+        );
         assert_eq!(step, PasteStep::NeedTrust);
     }
 
     #[test]
     fn trusted_posts_into_target() {
-        let step = decide_paste(pair("com.apple.Terminal", "Terminal"), false, || true);
+        let step = decide_paste(
+            pair("com.apple.Terminal", "Terminal"),
+            false,
+            unlocked,
+            || true,
+        );
         assert_eq!(
             step,
             PasteStep::Post(pair("com.apple.Terminal", "Terminal").unwrap())
@@ -348,8 +402,49 @@ mod tests {
 
     #[test]
     fn no_target_copies_without_trust_check() {
-        let step = decide_paste(None, false, || panic!("no target must not read trust"));
+        let step = decide_paste(
+            None,
+            false,
+            || panic!("no target must not read the lock state"),
+            || panic!("no target must not read trust"),
+        );
         assert_eq!(step, PasteStep::Copy(CopyReason::NoTarget));
+    }
+
+    #[test]
+    fn locked_copies_without_trust_check() {
+        let step = decide_paste(
+            pair("com.apple.Terminal", "Terminal"),
+            false,
+            || true,
+            || panic!("a locked Mac must not read trust"),
+        );
+        assert_eq!(step, PasteStep::Copy(CopyReason::Locked));
+    }
+
+    #[test]
+    fn session_locked_rules() {
+        // (CGSSessionScreenIsLocked, kCGSSessionOnConsoleKey) -> locked
+        assert!(session_locked(Some(true), Some(true)));
+        assert!(session_locked(None, Some(false)));
+        assert!(session_locked(Some(false), Some(false)));
+        assert!(!session_locked(Some(false), Some(true)));
+        assert!(!session_locked(None, Some(true)));
+        assert!(!session_locked(None, None));
+    }
+
+    #[test]
+    fn screen_locked_reads_the_session() {
+        // Read-only; the answer depends on the Mac's state, so only check it runs.
+        let _ = screen_locked();
+    }
+
+    #[test]
+    fn locked_reason_serializes_as_locked() {
+        assert_eq!(
+            serde_json::to_string(&CopyReason::Locked).unwrap(),
+            "\"locked\""
+        );
     }
 
     #[test]

@@ -85,7 +85,8 @@ In addition:
      3. Write the clipboard, using `NSPasteboard` through objc2 **(Claude's call: objc2 is already in the crate, and arboard can't write file URLs)**:
         - For a **photo**, write the agent-ready JPEG (`to_agent_jpeg`, the same 1568 px version agents get) as image data (`public.jpeg`, plus `public.tiff` for apps that want it), and the file URL of the saved JPEG as a second representation. **(Claude's call: chat apps and terminals accept image data; the 1568 px size keeps pastes fast and matches what the agent sees.)**
         - For a **video**, write the file URL of the saved original, as the spec says.
-     4. If Accessibility is trusted (`AXIsProcessTrusted()`), send the paste keystroke to the frontmost app with `CGEvent` (`result: pasted`, `app: <localized name>`).
+     4. If the screen is locked (`CGSessionCopyCurrentDictionary`: `CGSSessionScreenIsLocked` true, or `kCGSessionOnConsoleKey` false): copy only (`result: copied`, `reason: locked`). A keystroke would go nowhere.
+        Otherwise, if Accessibility is trusted (`AXIsProcessTrusted()`), send the paste keystroke to the frontmost app with `CGEvent` (`result: pasted`, `app: <localized name>`).
         - The keystroke comes from a default table keyed by bundle id: terminals get **Ctrl+V**, because Claude Code's CLI pastes images with Ctrl+V. That covers Apple Terminal, iTerm2, Ghostty, Warp, kitty, WezTerm, Alacritty and Hyper. Everything else gets **⌘V**.
         - An optional `paste-keys.json` in the data folder maps a bundle id to `"cmd"` or `"ctrl"` and overrides the table.
      5. If it isn't trusted: copy only (`result: copied`). Settings shows the Accessibility warning.
@@ -140,6 +141,7 @@ In addition:
   | `pasted` | "Pasted into {app}" |
   | `copied`, not trusted | "Copied on your Mac. Press ⌘V to paste. To paste automatically, allow Accessibility in SnapToCursor's Settings." |
   | `copied`, no target app | "Copied on your Mac. Press ⌘V to paste." |
+  | `copied`, Mac locked | "Copied on your Mac. Unlock it and press ⌘V to paste." |
   | `saved` | "Saved to {folder}" |
   | `failed` | the message, plus "It's also in SnapToCursor's captures folder." |
 
