@@ -13,7 +13,7 @@ import { InstallHint } from "./InstallHint";
 import { PairPanel } from "./PairPanel";
 import { RequestPrompt, type RequestOutcome } from "./RequestPrompt";
 import { Shutter, type ShutterKind } from "./Shutter";
-import { CheckIcon } from "./icons";
+import { CheckIcon, IBeamCaret } from "./icons";
 import {
   describeDelivery,
   describeFailure,
@@ -256,7 +256,7 @@ export default function App() {
         <div className="flex min-w-0 items-center gap-2">
           <h1 className="flex shrink-0 items-center gap-[3px] text-[15px] font-semibold tracking-[-0.01em]">
             SnapToCursor
-            <i className="inline-block h-4 w-[2px] rounded-[1px] bg-cursor" aria-hidden="true" />
+            <IBeamCaret height={18} />
           </h1>
           {macName && (
             <p aria-label={`Mac: ${macName}`} className="truncate text-[13px] text-muted">
