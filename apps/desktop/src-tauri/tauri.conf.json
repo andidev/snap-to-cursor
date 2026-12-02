@@ -12,11 +12,16 @@
   "app": {
     "windows": [],
     "withGlobalTauri": false,
-    "security": { "csp": null }
+    "security": {
+      "csp": null
+    }
   },
   "bundle": {
     "active": true,
-    "targets": ["app", "dmg"],
+    "targets": [
+      "app",
+      "dmg"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -24,6 +29,17 @@
       "icons/icon.png",
       "icons/icon.icns"
     ],
-    "macOS": { "signingIdentity": "-" }
+    "macOS": {
+      "signingIdentity": "-"
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERBQzgyQTBDN0FDRTc3NzgKUldSNGQ4NTZEQ3JJMnNQMTBoNlhKMU5ueWF2R0ZVd3hHQVpmby9qblBVYytxUGZNRk5kQ2l2MkMK",
+      "endpoints": [
+        "https://github.com/andidev/snap-to-cursor/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

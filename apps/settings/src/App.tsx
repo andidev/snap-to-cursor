@@ -31,6 +31,8 @@ interface Status {
   phone_seen: boolean;
   /** The request an agent has waited on longest. */
   agent_request: AgentRequest | null;
+  /** This app's version, and a newer one when GitHub has it. */
+  update: { current: string; available: string | null; downloading: boolean };
 }
 
 
@@ -238,6 +240,7 @@ export default function App() {
   const useDownloads = () => act(() => invoke("reset_delivery_folder"));
   const showFolder = () => act(() => invoke("open_save_folder"));
   const setCleanup = (days: number | null) => act(() => invoke("set_cleanup_days", { days }));
+  const installUpdate = () => act(() => invoke("install_update"));
   const setMode = (next: DeliveryMode) => act(() => invoke("set_delivery_mode", { mode: next }));
   const setPhoneName = (name: string) => act(() => invoke("set_phone_name", { name }));
   const answerPair = (allow: boolean) =>
@@ -306,6 +309,26 @@ export default function App() {
         <div className="mb-5">
           <PairRequestBox request={status.pair_request} onAnswer={(allow) => answerPair(allow)} />
         </div>
+      )}
+
+      {status.update.available && (
+        <Group title="Update">
+          <Row>
+            {status.update.downloading ? (
+              <span className="text-muted">Downloading update…</span>
+            ) : (
+              <>
+                <div className="flex-1">
+                  SnapToCursor {status.update.available} is available
+                  <div className="mt-0.5 text-xs text-muted">Installing restarts SnapToCursor.</div>
+                </div>
+                <MacButton primary onClick={installUpdate}>
+                  Update to {status.update.available}
+                </MacButton>
+              </>
+            )}
+          </Row>
+        </Group>
       )}
 
       {problems.length > 0 && (
@@ -520,6 +543,8 @@ export default function App() {
           </Row>
         )}
       </Group>
+
+      <footer className="mt-2 text-center text-xs text-muted">SnapToCursor {status.update.current}</footer>
     </main>
   );
 }

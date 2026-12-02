@@ -23,6 +23,8 @@ pub struct Paths {
     pub phone_name_file: PathBuf,
     /// Exists once a paired phone has connected; unpairing removes it.
     pub phone_seen_file: PathBuf,
+    /// The last update version announced with a notification.
+    pub update_notified_file: PathBuf,
 }
 
 impl Paths {
@@ -36,6 +38,7 @@ impl Paths {
             paste_keys_file: root.join("paste-keys.json"),
             phone_name_file: root.join("phone-name.json"),
             phone_seen_file: root.join("phone-seen"),
+            update_notified_file: root.join("update-notified"),
         }
     }
 

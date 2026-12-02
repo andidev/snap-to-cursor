@@ -29,6 +29,10 @@ tauri-plugin-notification = "2"
 tokio-util = "0.7"
 url = "2"
 tauri-plugin-dialog = "2"
+# native-tls (macOS Security framework): the default rustls-tls turns on reqwest's
+# rustls-no-provider, which makes every reqwest client in the app (the MCP client too) panic.
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
+tauri-plugin-process = "2"
 socket2 = { version = "0.6", features = ["all"] }
 
 [dev-dependencies]

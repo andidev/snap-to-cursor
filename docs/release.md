@@ -1,0 +1,154 @@
+# Releasing SnapToCursor
+
+How the app is signed, which secrets the release workflow needs, and how a release is cut.
+The keys and passwords below are made by the owner and kept in the owner's password manager.
+They never go into the repository.
+
+## Signing certificate
+
+Every build, local and in CI, is signed with one self-made certificate called `andidev`.
+macOS ties the Accessibility permission to that signature, so as long as the certificate stays
+the same, people keep the permission across updates. It is not an Apple certificate: macOS
+still asks people to click **Open Anyway** the first time.
+
+The certificate doesn't need to be trusted in Keychain Access, and doesn't show as "valid" in
+`security find-identity -v`. `codesign` signs with it anyway, and the signature's designated
+requirement is `certificate leaf = H"<fingerprint>"`, which is what keeps the permission.
+
+Make it once, in a folder outside the repository:
+
+```sh
+mkdir -p ~/andidev-cert && cd ~/andidev-cert
+```
+
+Create the key and the certificate, valid 20 years. Use Homebrew's OpenSSL: the one macOS
+ships (LibreSSL) can't make a `.p12` that both macOS and CI read.
+
+```sh
+/opt/homebrew/bin/openssl req -x509 -newkey rsa:2048 -days 7300 -noenc \
+  -keyout andidev.key -out andidev.pem -subj "/CN=andidev" \
+  -addext "basicConstraints=critical,CA:false" \
+  -addext "keyUsage=critical,digitalSignature" \
+  -addext "extendedKeyUsage=critical,codeSigning"
+```
+
+Bundle them into a password-protected `.p12`. Choose a password when asked and save it in
+your password manager:
+
+```sh
+/opt/homebrew/bin/openssl pkcs12 -export -legacy -inkey andidev.key -in andidev.pem -name andidev -out andidev.p12
+```
+
+Import it into your login keychain, for your own builds (`scripts/build-mac.sh`). Enter the
+`.p12` password when asked:
+
+```sh
+security import andidev.p12 -k ~/Library/Keychains/login.keychain-db -T /usr/bin/codesign
+```
+
+Check that macOS sees it. The line should end with `"andidev" (CSSMERR_TP_NOT_TRUSTED)`, which
+is expected:
+
+```sh
+security find-identity -p codesigning | grep andidev
+```
+
+Add the GitHub secrets the release workflow reads. Run these in this folder, before deleting
+anything:
+
+```sh
+base64 -i andidev.p12 | gh secret set APPLE_CERTIFICATE --repo andidev/snap-to-cursor
+```
+
+```sh
+gh secret set APPLE_CERTIFICATE_PASSWORD --repo andidev/snap-to-cursor
+```
+
+(paste the `.p12` password when asked)
+
+```sh
+gh secret set APPLE_SIGNING_IDENTITY --repo andidev/snap-to-cursor --body andidev
+```
+
+```sh
+/opt/homebrew/bin/openssl rand -base64 24 | gh secret set KEYCHAIN_PASSWORD --repo andidev/snap-to-cursor
+```
+
+Save `andidev.p12` itself in your password manager (as an attached file), next to its password.
+**If both copies are lost, every user has to allow Accessibility again after the next update.**
+
+Copy the public certificate into the repository (it isn't secret; CI uses it to check that a
+release was signed with this certificate), then delete the private files:
+
+```sh
+cp andidev.pem <path to the repository>/scripts/andidev.pem
+```
+
+```sh
+rm andidev.key andidev.p12
+```
+
+### After switching
+
+The first build signed with `andidev` is a new app to macOS, so allow Accessibility once more
+(System Settings → Privacy & Security → Accessibility). If pasting still doesn't work, remove
+SnapToCursor from that list with **−** and allow it again.
+
+## Updater key
+
+The app installs an update only when it is signed with the updater key, a separate key from
+the certificate above. **If this key is lost, apps already installed can never update again.**
+Keep it in your password manager.
+
+Create it once, and choose a password when asked:
+
+```sh
+npx -y @tauri-apps/cli@2 signer generate -w ~/.tauri/snaptocursor-updater.key
+```
+
+Save the contents of `~/.tauri/snaptocursor-updater.key` and its password in your password
+manager. Then add both GitHub secrets:
+
+```sh
+gh secret set TAURI_SIGNING_PRIVATE_KEY --repo andidev/snap-to-cursor < ~/.tauri/snaptocursor-updater.key
+```
+
+```sh
+gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo andidev/snap-to-cursor
+```
+
+(paste the password when asked)
+
+The public half, `~/.tauri/snaptocursor-updater.key.pub`, goes into `plugins.updater.pubkey` in
+`apps/desktop/src-tauri/tauri.conf.json`. It isn't secret.
+
+Local release builds (`scripts/build-mac.sh`) need the key too. The script reads the key file
+itself; set the password in the terminal you build from:
+
+```sh
+export TAURI_SIGNING_PRIVATE_KEY_PASSWORD='…'
+```
+
+## Cutting a release
+
+1. Set the new version in all three places: `apps/desktop/src-tauri/tauri.conf.json`,
+   `apps/desktop/src-tauri/Cargo.toml` (`[package]`) and `apps/desktop/package.json`. Run
+   `cargo check` once in `apps/desktop/src-tauri` so `Cargo.lock` follows.
+2. In `CHANGELOG.md`, move the `Unreleased` entries under `## [X.Y.Z] - YYYY-MM-DD`.
+3. Commit, then tag and push the tag:
+
+   ```sh
+   git tag vX.Y.Z && git push origin vX.Y.Z
+   ```
+
+4. The **Release** workflow checks the tag against the versions, runs the tests, builds one
+   app for Apple silicon and Intel, signs it with `andidev`, and creates a **draft** release
+   `SnapToCursor X.Y.Z` with the `.dmg`, the updater bundle (`.app.tar.gz` + `.sig`) and
+   `latest.json`. If any check fails (for example the app isn't signed with the `andidev`
+   certificate, or the updater bundle is missing), it deletes the draft and fails.
+5. Test the draft (below), then publish it on GitHub. Only published releases reach the
+   updater: the app reads `releases/latest/download/latest.json`.
+
+Pull requests that change the app or the release setup run the same workflow as a dry run:
+built and signature-checked, nothing released. It can also be started by hand from the
+Actions tab once the workflow is on `main`.
