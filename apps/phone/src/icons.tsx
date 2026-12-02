@@ -53,3 +53,44 @@ export function ProgressRing({ percent }: { percent: number }) {
     </svg>
   );
 }
+
+const glyph = { width: 16, height: 16, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true } as const;
+
+/** A phone with a plus: adding the page to the Home Screen. */
+export function AddToPhoneIcon() {
+  return (
+    <svg {...glyph}>
+      <rect x="6" y="3" width="12" height="18" rx="2.5" />
+      <path d="M12 9.5v5M9.5 12h5" />
+    </svg>
+  );
+}
+
+/** Safari's Share glyph: a box with an arrow out of the top. */
+export function ShareIcon() {
+  return (
+    <svg {...glyph}>
+      <path d="M8 9H6.5A1.5 1.5 0 0 0 5 10.5v8A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5v-8A1.5 1.5 0 0 0 17.5 9H16" />
+      <path d="M12 3v11M8.5 6.5L12 3l3.5 3.5" />
+    </svg>
+  );
+}
+
+/** The plus-in-a-square that Safari shows next to Add to Home Screen. */
+export function PlusSquareIcon() {
+  return (
+    <svg {...glyph}>
+      <rect x="4" y="4" width="16" height="16" rx="3" />
+      <path d="M12 8.5v7M8.5 12h7" />
+    </svg>
+  );
+}
+
+/** A small × for dismissing a tip. */
+export function SmallCloseIcon() {
+  return (
+    <svg {...glyph} width={14} height={14}>
+      <path d="M7 7l10 10M17 7L7 17" />
+    </svg>
+  );
+}

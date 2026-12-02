@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { InstallHint } from "../src/InstallHint";
 
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 Version/26.1 Mobile/15E148 Safari/604.1";
@@ -18,44 +18,76 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const pill = () => screen.queryByRole("button", { name: "How to add to Home Screen" });
+const sheet = () => screen.queryByRole("dialog", { name: "Add to Home Screen" });
+
 describe("InstallHint", () => {
-  it("tells an iPhone where Safari keeps Add to Home Screen", () => {
+  it("shows one small pill on an iPhone, with no steps until asked", () => {
     as(IPHONE);
     render(<InstallHint />);
-    expect(screen.getByLabelText("Add to Home Screen").textContent).toMatch(/Tap Share, then Add to Home Screen/);
+    expect(pill()).toBeTruthy();
+    expect(sheet()).toBeNull();
+  });
+
+  it("How opens the iPhone steps: Share, Add to Home Screen, Add", () => {
+    as(IPHONE);
+    render(<InstallHint />);
+    fireEvent.click(pill()!);
+    const steps = within(sheet()!).getAllByRole("listitem").map((li) => li.textContent);
+    expect(steps).toHaveLength(3);
+    expect(steps[0]).toMatch(/Share/);
+    expect(steps[0]).toMatch(/···/);
+    expect(steps[1]).toMatch(/Add to Home Screen/);
+    expect(steps[2]).toMatch(/Add/);
   });
 
   it("points an Android phone at the browser menu", () => {
     as(ANDROID);
     render(<InstallHint />);
-    expect(screen.getByLabelText("Add to Home Screen").textContent).toMatch(/browser menu/);
+    fireEvent.click(pill()!);
+    expect(within(sheet()!).getAllByRole("listitem")[0].textContent).toMatch(/menu/);
+  });
+
+  it("closes the sheet with Done, the backdrop or Escape, and keeps the pill", () => {
+    as(IPHONE);
+    render(<InstallHint />);
+    fireEvent.click(pill()!);
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(sheet()).toBeNull();
+    fireEvent.click(pill()!);
+    fireEvent.click(screen.getByTestId("install-backdrop"));
+    expect(sheet()).toBeNull();
+    fireEvent.click(pill()!);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(sheet()).toBeNull();
+    expect(pill()).toBeTruthy();
   });
 
   it("treats a touch-screen 'Mac' as an iPad", () => {
     as(MAC, { touch: 5 });
     render(<InstallHint />);
-    expect(screen.getByLabelText("Add to Home Screen")).toBeTruthy();
+    expect(pill()).toBeTruthy();
   });
 
   it("stays hidden on a computer", () => {
     as(MAC, { touch: 0 });
     render(<InstallHint />);
-    expect(screen.queryByLabelText("Add to Home Screen")).toBeNull();
+    expect(pill()).toBeNull();
   });
 
   it("stays hidden once the page runs from the Home Screen", () => {
     as(IPHONE, { standalone: true });
     render(<InstallHint />);
-    expect(screen.queryByLabelText("Add to Home Screen")).toBeNull();
+    expect(pill()).toBeNull();
   });
 
-  it("Not now hides it for good", () => {
+  it("the pill's close button hides it for good", () => {
     as(IPHONE);
     render(<InstallHint />);
-    fireEvent.click(screen.getByText("Not now"));
-    expect(screen.queryByLabelText("Add to Home Screen")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Hide this tip" }));
+    expect(pill()).toBeNull();
     cleanup();
     render(<InstallHint />);
-    expect(screen.queryByLabelText("Add to Home Screen")).toBeNull();
+    expect(pill()).toBeNull();
   });
 });
