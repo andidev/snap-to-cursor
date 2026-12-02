@@ -1,29 +1,17 @@
-//! LAN identity helpers: the Mac's names and the primary IPv4 address.
+//! LAN identity helpers: the computer's names and the primary IPv4 address.
 
 use std::net::{Ipv4Addr, UdpSocket};
-use std::process::Command;
 
-/// The macOS LocalHostName (e.g. `Anders-MacBook-Pro`); reachable as `<name>.local`.
-/// Uses `scutil`, which reads the same SystemConfiguration value as `SCDynamicStoreCopyLocalHostName`.
+/// The name the computer answers to as `<name>.local`: the macOS LocalHostName (e.g.
+/// `Anders-MacBook-Pro`), or the Windows host name (e.g. `ANDERS-PC`).
 pub fn local_host_name() -> Option<String> {
-    scutil_get("LocalHostName")
+    crate::platform::local_host_name()
 }
 
-/// The macOS ComputerName from System Settings › General › About (e.g. `Anders’s MacBook Pro`).
+/// The computer's display name: the macOS ComputerName (e.g. `Anders’s MacBook Pro`), or the
+/// Windows device name.
 pub fn computer_name() -> Option<String> {
-    scutil_get("ComputerName")
-}
-
-fn scutil_get(key: &str) -> Option<String> {
-    let out = Command::new("/usr/sbin/scutil")
-        .args(["--get", key])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let name = String::from_utf8(out.stdout).ok()?.trim().to_string();
-    (!name.is_empty()).then_some(name)
+    crate::platform::computer_name()
 }
 
 /// The IPv4 address of the interface that routes to the LAN/internet. No packet is sent:

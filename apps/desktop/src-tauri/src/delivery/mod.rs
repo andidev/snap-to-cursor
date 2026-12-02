@@ -1,9 +1,18 @@
 //! Platform-neutral delivery core: settings, folder copy, the latest-capture
-//! record and the traits the macOS backend implements.
+//! record and the traits the macOS and Windows backends implement.
 
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod paste_keys;
+pub mod win_rules;
+#[cfg(target_os = "windows")]
+pub mod windows;
+
+/// This OS's paste backend and permissions.
+#[cfg(target_os = "macos")]
+pub use macos::{MacDelivery as PlatformDelivery, MacPermissions as PlatformPermissions};
+#[cfg(target_os = "windows")]
+pub use windows::{WinDelivery as PlatformDelivery, WinPermissions as PlatformPermissions};
 
 use crate::store::{CaptureKind, CaptureRecord};
 use chrono::{DateTime, Local, Utc};
@@ -173,6 +182,8 @@ pub enum CopyReason {
     NoTarget,
     /// The screen is locked or the session is not on the console: a keystroke would go nowhere.
     Locked,
+    /// Windows: the app in front runs as administrator, and Windows drops keys sent into it.
+    Elevated,
 }
 
 /// Why a delivery failed, so the phone knows whether the capture-folder note applies.
@@ -594,6 +605,7 @@ mod tests {
         assert_eq!(r.kind, Some(FailKind::Config));
     }
 
+    #[cfg(unix)]
     #[test]
     fn folder_not_writable_is_an_os_failure() {
         use std::os::unix::fs::PermissionsExt;
@@ -640,6 +652,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dl).unwrap().count(), 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn unwritable_custom_folder_falls_back_to_downloads() {
         use std::os::unix::fs::PermissionsExt;
@@ -806,7 +819,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn folder_copy_of_file_is_quarantined() {
         let d = tempfile::tempdir().unwrap();
@@ -823,11 +835,8 @@ mod tests {
         inp.kind = CaptureKind::File;
         inp.file_name = Some("a.zip".into());
         deliver(&cfg, &inp, &Fake(Mutex::new(0)), None, at());
-        let attr = crate::store::tests::quarantine_attr(&out.join("a.zip")).expect("xattr");
-        assert!(
-            attr.starts_with("0081;") && attr.ends_with(";SnapToCursor;"),
-            "{attr}"
-        );
+        let attr = crate::store::tests::quarantine_attr(&out.join("a.zip")).expect("mark");
+        assert!(crate::store::tests::is_our_mark(&attr), "{attr:?}");
     }
 
     #[test]

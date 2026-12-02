@@ -8,7 +8,6 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,7 +26,7 @@ use tokio::sync::OnceCell;
 use tokio::time::Instant;
 use url::Url;
 
-use crate::config::{Paths, Ports, BUNDLE_ID, MCP_PORT};
+use crate::config::{Paths, Ports, MCP_PORT};
 use crate::mcp_server::{self, SnapServer};
 
 pub const NOT_RUNNING: &str =
@@ -365,18 +364,7 @@ fn default_endpoint() -> Url {
     Url::parse(&format!("http://127.0.0.1:{port}/mcp")).expect("a valid loopback URL")
 }
 
-/// `open -b dev.andidev.snaptocursor`, keeping its output off our stdout.
+/// Start the app: `open -b dev.andidev.snaptocursor` on macOS, the app's own exe on Windows.
 pub fn launch_app() -> io::Result<()> {
-    let status = Command::new("open")
-        .args(["-b", BUNDLE_ID])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!(
-            "open -b {BUNDLE_ID} failed: {status}"
-        )))
-    }
+    crate::platform::launch_app()
 }

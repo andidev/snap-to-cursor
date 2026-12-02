@@ -42,21 +42,23 @@ impl Paths {
         }
     }
 
-    /// `~/Library/Application Support/SnapToCursor`, or `SnapToCursor-dev` in a
-    /// debug build so development and e2e runs never touch the owner's pairing
-    /// or captures.
+    /// `~/Library/Application Support/SnapToCursor` on macOS,
+    /// `%LOCALAPPDATA%\SnapToCursor` on Windows, or `SnapToCursor-dev` in a debug build so
+    /// development and e2e runs never touch the owner's pairing or captures.
     pub fn default_root() -> Option<Paths> {
-        let home = std::env::var_os("HOME")?;
-        let dir = if cfg!(debug_assertions) {
-            format!("{APP_NAME}-dev")
-        } else {
-            APP_NAME.to_string()
-        };
+        let base: PathBuf = crate::platform::data_base()?;
         Some(Paths::under(
-            &PathBuf::from(home)
-                .join("Library/Application Support")
-                .join(dir),
+            &base.join(data_dir_name(cfg!(debug_assertions))),
         ))
+    }
+}
+
+/// The app's data folder name: `SnapToCursor`, or `SnapToCursor-dev` for a debug build.
+pub fn data_dir_name(debug: bool) -> String {
+    if debug {
+        format!("{APP_NAME}-dev")
+    } else {
+        APP_NAME.to_string()
     }
 }
 
@@ -101,6 +103,12 @@ mod tests {
             "SnapToCursor"
         };
         assert_eq!(root.file_name().unwrap(), expected);
+    }
+
+    #[test]
+    fn data_dir_name_marks_debug_builds() {
+        assert_eq!(data_dir_name(false), "SnapToCursor");
+        assert_eq!(data_dir_name(true), "SnapToCursor-dev");
     }
 
     #[test]

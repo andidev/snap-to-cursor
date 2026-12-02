@@ -273,6 +273,7 @@ fn post_paste(key: PasteKey) -> anyhow::Result<()> {
     let flags = match key {
         PasteKey::Cmd => CGEventFlags::MaskCommand,
         PasteKey::Ctrl => CGEventFlags::MaskControl,
+        PasteKey::Alt => CGEventFlags::MaskAlternate,
     };
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
     for down in [true, false] {
@@ -319,7 +320,11 @@ fn notification_status() -> NotificationStatus {
         // test, an unbundled dev run): report NotDetermined there. The bundle's
         // path is checked, not its identifier: after the first notification an
         // unbundled run reports a borrowed identifier, and the call would abort.
-        if !NSBundle::mainBundle().bundlePath().to_string().ends_with(".app") {
+        if !NSBundle::mainBundle()
+            .bundlePath()
+            .to_string()
+            .ends_with(".app")
+        {
             return NotificationStatus::NotDetermined;
         }
         let (tx, rx) = mpsc::channel();

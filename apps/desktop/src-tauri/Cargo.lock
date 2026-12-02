@@ -4117,6 +4117,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "url",
+ "windows",
 ]
 
 [[package]]

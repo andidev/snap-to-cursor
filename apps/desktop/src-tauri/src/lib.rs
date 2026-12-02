@@ -13,6 +13,7 @@ pub mod pair_requests;
 pub mod pairing;
 pub mod phone_name;
 pub mod phone_server;
+pub mod platform;
 pub mod queue;
 pub mod stdio_shim;
 pub mod store;

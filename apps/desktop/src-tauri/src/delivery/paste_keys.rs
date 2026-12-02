@@ -10,6 +10,8 @@ use std::path::Path;
 pub enum PasteKey {
     Cmd,
     Ctrl,
+    /// Windows only: Alt+V, which Claude Code in a Windows terminal reads an image on.
+    Alt,
 }
 
 /// Terminals where a photo is pasted with Ctrl+V (the terminal then hands the

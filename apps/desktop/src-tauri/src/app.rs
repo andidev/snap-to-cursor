@@ -1,19 +1,17 @@
-//! Tauri app shell: tray menu, single-instance, autostart, no Dock icon.
+//! Tauri app shell: tray menu, single-instance, autostart, no Dock icon on macOS.
 
 use tauri::menu::{Menu, MenuBuilder, MenuItem, MenuItemBuilder, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{ActivationPolicy, AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::commands::{self, SettingsState};
 use crate::config::{Paths, Ports, APP_NAME};
-use crate::delivery::macos::{MacDelivery, MacPermissions};
-use crate::delivery::{DeliverySettings, LatestCapture};
+use crate::delivery::{DeliverySettings, LatestCapture, PlatformDelivery, PlatformPermissions};
 use crate::mcp_server::{self, McpDeps};
-use crate::media::macos::MacMedia;
+use crate::media::PlatformMedia;
 use crate::notify::TauriNotifier;
 use crate::pair_requests::PairRequests;
 use crate::pairing::Pairing;
@@ -110,11 +108,11 @@ fn show_pairing_hook(app: &AppHandle) -> Arc<dyn Fn() + Send + Sync> {
     })
 }
 
-/// Show the save folder in Finder: the custom folder, or Downloads when none is chosen.
-/// The app's own capture store stays out of sight.
+/// Show the save folder in Finder or File Explorer: the custom folder, or Downloads when none
+/// is chosen. The app's own capture store stays out of sight.
 pub(crate) fn open_save_folder(delivery: &DeliverySettings) {
     if let Some(dir) = delivery.get().folder.or_else(downloads_dir) {
-        let _ = std::process::Command::new("open").arg(dir).spawn();
+        crate::platform::reveal(&dir);
     }
 }
 
@@ -179,7 +177,7 @@ fn start_mcp_server(
     deps: McpDeps,
     settings: Arc<SettingsState>,
     delivery: Arc<DeliverySettings>,
-    mac_delivery: Arc<MacDelivery>,
+    mac_delivery: Arc<PlatformDelivery>,
 ) -> std::io::Result<()> {
     let listener = std::net::TcpListener::bind(mcp_server::local_addr(port))?;
     listener.set_nonblocking(true)?;
@@ -201,11 +199,9 @@ fn start_mcp_server(
     Ok(())
 }
 
-/// The owner's `~/Downloads`: where "Save to folder" saves until a custom folder is chosen.
-fn downloads_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(|h| PathBuf::from(h).join("Downloads"))
+/// The owner's Downloads folder: where "Save to folder" saves until a custom folder is chosen.
+fn downloads_dir() -> Option<std::path::PathBuf> {
+    crate::platform::downloads_dir()
 }
 
 pub fn run() {
@@ -236,8 +232,9 @@ pub fn run() {
             commands::install_update,
         ])
         .setup(|app| {
-            app.set_activation_policy(ActivationPolicy::Accessory);
-            let paths = Paths::default_root().expect("HOME is not set");
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            let paths = Paths::default_root().expect("no per-user data folder");
             enable_autostart_on_first_run(app.handle(), &paths);
 
             let phone_status = MenuItemBuilder::with_id("phone-status", phone_status_label(false))
@@ -298,7 +295,7 @@ pub fn run() {
                 pairing.clone(),
                 presence.clone(),
                 delivery.clone(),
-                Arc::new(MacPermissions),
+                Arc::new(PlatformPermissions),
                 pair_requests.clone(),
             );
             settings_state.phone_name = phone_name.clone();
@@ -316,7 +313,7 @@ pub fn run() {
             let latest = Arc::new(LatestCapture::default());
             let mut mcp_deps = McpDeps::new(
                 queue.clone(),
-                Arc::new(MacMedia),
+                Arc::new(PlatformMedia),
                 presence.clone(),
                 notifier,
                 latest.clone(),
@@ -325,12 +322,12 @@ pub fn run() {
             mcp_deps.on_no_phone = show_pairing_hook(app.handle());
             // The concrete handle is kept for the debug dry-run hook; the phone server only
             // sees the `Delivery` trait.
-            let mac_delivery = Arc::new(MacDelivery::new(paths.paste_keys_file.clone()));
+            let mac_delivery = Arc::new(PlatformDelivery::new(paths.paste_keys_file.clone()));
             let delivery_deps = DeliveryDeps {
                 delivery: delivery.clone(),
                 deliverer: mac_delivery.clone(),
                 latest,
-                media: Arc::new(MacMedia),
+                media: Arc::new(PlatformMedia),
                 downloads_dir: downloads_dir(),
             };
             if let Err(e) = start_phone_server(
@@ -413,9 +410,20 @@ pub fn run() {
                 });
             // A template image: macOS draws it black or white to match the menu bar.
             // 36 px for the 18 pt menu bar on Retina screens.
-            let tray_icon =
-                tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
-            tray = tray.icon_templated(tray_icon);
+            #[cfg(target_os = "macos")]
+            {
+                let tray_icon =
+                    tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
+                tray = tray.icon_templated(tray_icon);
+            }
+            // Windows has no template icons: the app's colour icon, which reads on light and
+            // dark taskbars alike.
+            #[cfg(target_os = "windows")]
+            {
+                let tray_icon =
+                    tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
+                tray = tray.icon(tray_icon);
+            }
             tray.build(app)?;
             // Preload both pages so the first open is instant, and so a window shown for a
             // phone or an agent (from a server thread) is never created at that moment.
