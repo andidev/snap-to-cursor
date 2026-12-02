@@ -241,6 +241,34 @@ pub fn drop_dead_connections(stream: &mut tokio::net::TcpStream) {
     let _ = stream;
 }
 
+/// The phone server's sockets: `0.0.0.0:port` and, where the Mac has IPv6, `[::]:port` (IPv6
+/// only). Android resolves `<name>.local` to the Mac's IPv6 link-local address first, so an
+/// IPv4-only server refuses it. Two sockets rather than one dual-stack `[::]`: macOS lets a
+/// dual-stack bind succeed while another program holds the IPv4 port, which would hide the
+/// conflict. The IPv4 bind's error is returned as is; an IPv6 bind that fails is logged and
+/// skipped, which leaves the server as it was before IPv6 (IPv4 only).
+pub fn bind_phone_listeners(port: u16) -> std::io::Result<Vec<std::net::TcpListener>> {
+    let v4 = std::net::TcpListener::bind(("0.0.0.0", port))?;
+    let port = v4.local_addr()?.port();
+    let mut listeners = vec![v4];
+    match bind_ipv6_only(port) {
+        Ok(v6) => listeners.push(v6),
+        Err(e) => eprintln!("phone server: no IPv6 listener on port {port}: {e}"),
+    }
+    Ok(listeners)
+}
+
+fn bind_ipv6_only(port: u16) -> std::io::Result<std::net::TcpListener> {
+    use socket2::{Domain, Socket, Type};
+    let socket = Socket::new(Domain::IPV6, Type::STREAM, None)?;
+    socket.set_only_v6(true)?;
+    socket.set_reuse_address(true)?;
+    let addr = std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port));
+    socket.bind(&addr.into())?;
+    socket.listen(1024)?;
+    Ok(socket.into())
+}
+
 /// Serve the phone router on `listener`, tuning each accepted connection.
 pub async fn serve(listener: tokio::net::TcpListener, state: PhoneState) -> std::io::Result<()> {
     use axum::serve::ListenerExt;
@@ -794,6 +822,28 @@ async fn put_delivery(State(state): State<PhoneState>, body: Bytes) -> Response 
             format!("Could not save the delivery setting: {e}"),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod listener_tests {
+    use super::*;
+
+    #[test]
+    fn phone_listener_accepts_ipv4_and_ipv6() {
+        let listeners = bind_phone_listeners(0).unwrap();
+        assert_eq!(listeners.len(), 2);
+        let port = listeners[0].local_addr().unwrap().port();
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+        assert!(std::net::TcpStream::connect(("::1", port)).is_ok());
+    }
+
+    #[test]
+    fn phone_listener_reports_a_taken_port() {
+        let held = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        let err = bind_phone_listeners(port).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
     }
 }
 
