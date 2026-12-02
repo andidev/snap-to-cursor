@@ -289,6 +289,68 @@ async fn video_returns_n_frames_and_path() {
 }
 
 #[tokio::test]
+async fn photo_request_answered_with_video_says_so_and_spreads_frames() {
+    let e = start().await;
+    let (client, _) = connect(&e).await;
+    let task = spawn_call(
+        &client,
+        call("request_photo", serde_json::json!({"prompt": "the desk"})),
+    );
+    let req = next_pending(&e.queue).await;
+    let rec = CaptureRecord {
+        kind: CaptureKind::Video,
+        path: e.dir.path().join("clip.mov"),
+        mime: "video/quicktime".into(),
+        ..capture(&e, &req)
+    };
+    e.queue
+        .resolve(&req.id, Outcome::Captured(rec.clone()))
+        .unwrap();
+    let r = task.await.unwrap();
+    assert!(!is_error(&r), "{r:?}");
+    assert_eq!(images(&r).len(), 6);
+    assert_eq!(
+        texts(&r),
+        vec![format!(
+            "You asked for a photo; the person sent a video instead. Video saved at {} (12.3 s). The images are 6 frames spread evenly across it.",
+            rec.path.display()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn video_request_answered_with_file_says_so() {
+    let e = start().await;
+    let (client, _) = connect(&e).await;
+    let task = spawn_call(
+        &client,
+        call("request_video", serde_json::json!({"prompt": "the fan"})),
+    );
+    let req = next_pending(&e.queue).await;
+    let rec = CaptureRecord {
+        kind: CaptureKind::File,
+        path: e.dir.path().join("notes.pdf"),
+        mime: "application/pdf".into(),
+        bytes: 8,
+        name: Some("notes.pdf".into()),
+        ..capture(&e, &req)
+    };
+    e.queue
+        .resolve(&req.id, Outcome::Captured(rec.clone()))
+        .unwrap();
+    let r = task.await.unwrap();
+    assert!(!is_error(&r), "{r:?}");
+    assert!(images(&r).is_empty());
+    assert_eq!(
+        texts(&r),
+        vec![format!(
+            "You asked for a video; the person sent a file instead. File saved at {} (application/pdf, 8 bytes)",
+            rec.path.display()
+        )]
+    );
+}
+
+#[tokio::test]
 async fn decline_text() {
     let e = start().await;
     let (client, _) = connect(&e).await;

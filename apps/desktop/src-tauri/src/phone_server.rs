@@ -672,11 +672,16 @@ fn bad_request(msg: &str) -> Response {
     (StatusCode::BAD_REQUEST, msg.to_string()).into_response()
 }
 
-fn mime_matches(kind: CaptureKind, mime: &str) -> bool {
-    match kind {
-        CaptureKind::Photo => mime.starts_with("image/"),
-        CaptureKind::Video => mime.starts_with("video/"),
-        CaptureKind::File => false,
+/// What an upload is, from its MIME type alone. Only MIME types with a known extension are
+/// media; everything else is a file. The saved extension comes from that allow-list, never
+/// the filename.
+fn kind_of(mime: &str) -> CaptureKind {
+    if mime.starts_with("image/") && owner_extension(mime).is_some() {
+        CaptureKind::Photo
+    } else if mime.starts_with("video/") && owner_extension(mime).is_some() {
+        CaptureKind::Video
+    } else {
+        CaptureKind::File
     }
 }
 
@@ -774,15 +779,11 @@ async fn capture(
         Err(e) => return queue_error(e),
     };
     let record = match save_file_field(&state, &mut multipart, |mime, original_name| {
-        if !mime_matches(request.kind, &mime) {
-            return Err((
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "Wrong kind of file for this request".to_string(),
-            ));
-        }
+        // Any kind answers a request: the owner may judge a video, or a file made earlier,
+        // the better answer. The agent is told what arrived.
         Ok(SaveMeta {
             request_id: Some(request.id.clone()),
-            kind: request.kind,
+            kind: kind_of(&mime),
             mime,
             original_name,
             prompt: Some(request.prompt.clone()),
@@ -856,18 +857,9 @@ async fn free_capture(
         return r.into_response();
     }
     let record = match save_file_field(&state, &mut multipart, |mime, original_name| {
-        // Only MIME types with a known extension are media; everything else is a file.
-        // The saved extension comes from that allow-list, never the filename.
-        let kind = if mime.starts_with("image/") && owner_extension(&mime).is_some() {
-            CaptureKind::Photo
-        } else if mime.starts_with("video/") && owner_extension(&mime).is_some() {
-            CaptureKind::Video
-        } else {
-            CaptureKind::File
-        };
         Ok(SaveMeta {
             request_id: None,
-            kind,
+            kind: kind_of(&mime),
             mime,
             original_name,
             prompt: None,

@@ -75,7 +75,9 @@ function pickPhoto(file = photo()) {
   return file;
 }
 function pickVideo() {
-  fireEvent.change(input("video"), { target: { files: [new File(["x"], "v.mov", { type: "video/quicktime" })] } });
+  const file = new File(["x"], "v.mov", { type: "video/quicktime" });
+  fireEvent.change(input("video"), { target: { files: [file] } });
+  return file;
 }
 function respond(delivery: Partial<DeliveryResult>) {
   vi.mocked(uploadFreeCapture).mockResolvedValue({
@@ -94,6 +96,12 @@ describe("shutter buttons", () => {
     expect(input("photo").getAttribute("capture")).toBe("environment");
     expect(input("video").getAttribute("capture")).toBe("environment");
     expect(input("photo").closest("label")).not.toBeNull();
+  });
+
+  it("put Photo in the middle, Video to its left, File to its right", () => {
+    setup();
+    const order = screen.getAllByRole("button").map((b) => b.getAttribute("aria-label"));
+    expect(order.filter((n) => n && /photo|video|file/i.test(n))).toEqual(["Record video", "Take photo", "Choose file"]);
   });
 
   it.each(["reconnecting", "unpaired"] as const)("are off when %s", (state) => {
@@ -136,12 +144,12 @@ describe("an agent's request", () => {
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   });
 
-  it("the other button still sends a capture of your own", async () => {
-    respond({ result: "saved", folder: "Downloads" });
+  it("the other buttons answer it too", async () => {
     setup([photoReq]);
-    pickVideo();
-    await waitFor(() => expect(uploadFreeCapture).toHaveBeenCalledTimes(1));
-    expect(uploadCapture).not.toHaveBeenCalled();
+    const file = pickVideo();
+    expect(uploadCapture).toHaveBeenCalledWith("abc12345", file, expect.any(Function), expect.any(AbortSignal));
+    expect(uploadFreeCapture).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByText("Sent to the agent")).toBeTruthy());
   });
 
   it("still shows Sent to the agent when SSE drops the request before the upload resolves", async () => {
@@ -427,12 +435,13 @@ describe("the File button", () => {
     expect(input("video").disabled).toBe(true);
   });
 
-  it("never answers an open request", () => {
-    vi.mocked(uploadFreeCapture).mockImplementation(() => new Promise(() => {}));
+  it("answers an open request, e.g. with a screenshot taken earlier", () => {
+    vi.mocked(uploadCapture).mockImplementation(() => new Promise(() => {}));
     setup([photoReq]);
-    fireEvent.change(fileInput(), { target: { files: [new File(["x"], "shot.png", { type: "image/png" })] } });
-    expect(uploadFreeCapture).toHaveBeenCalled();
-    expect(uploadCapture).not.toHaveBeenCalled();
+    const shot = new File(["x"], "shot.png", { type: "image/png" });
+    fireEvent.change(fileInput(), { target: { files: [shot] } });
+    expect(uploadCapture).toHaveBeenCalledWith("abc12345", shot, expect.any(Function), expect.any(AbortSignal));
+    expect(uploadFreeCapture).not.toHaveBeenCalled();
   });
 });
 
@@ -481,18 +490,10 @@ describe("Goes to", () => {
     expect(screen.queryByRole("radio", { name: /Downloads/ })).toBeNull();
   });
 
-  it("while a request is open, says the asked-for kind goes to the agent instead", () => {
-    setup([photoReq]);
-    expect(screen.queryByRole("radiogroup", { name: "Goes to" })).toBeNull();
-    expect(screen.getByText("goes to the agent").textContent).toBe("Photo goes to the agent");
-    expect(screen.getByText(/· Video and files: Paste/)).toBeTruthy();
-    act(() => setDelivery({ mode: "folder", folder_name: null }));
-    expect(screen.getByText(/· Video and files: Downloads/)).toBeTruthy();
-  });
-
-  it("names the photo side for a video request, and comes back once the request is gone", () => {
+  it("while a request is open, says everything sends to the agent, and comes back once it is gone", () => {
     setup([videoReq]);
-    expect(screen.getByText(/· Photos and files: Paste/)).toBeTruthy();
+    expect(screen.queryByRole("radiogroup", { name: "Goes to" })).toBeNull();
+    expect(screen.getByText("Sends to the agent")).toBeTruthy();
     act(() => push([]));
     expect(screen.getByRole("radiogroup", { name: "Goes to" })).toBeTruthy();
   });

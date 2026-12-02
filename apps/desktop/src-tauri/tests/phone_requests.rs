@@ -121,15 +121,51 @@ async fn capture_for_declined_is_409() {
     assert_eq!(res.status(), 409);
 }
 
+/// The kind that actually arrived, from the resolved request's capture.
+async fn answered_kind(e: &Env, id: &str) -> (CaptureKind, std::path::PathBuf) {
+    match e.queue.wait(id, Duration::from_secs(1)).await.unwrap() {
+        WaitResult::Resolved(Outcome::Captured(rec)) => (rec.kind, rec.path),
+        other => panic!("expected a capture, got {other:?}"),
+    }
+}
+
 #[tokio::test]
-async fn photo_request_rejects_video_415() {
+async fn any_kind_answers_a_request_and_keeps_its_own_kind() {
     let e = serve().await;
-    let req = e.queue.create(CaptureKind::Photo, "x".into(), None, 1);
-    assert_eq!(capture(&e, &req.id, "video/quicktime").await.status(), 415);
-    assert_eq!(e.queue.pending().len(), 1, "request stays pending");
-    let vid = e.queue.create(CaptureKind::Video, "x".into(), Some(10), 1);
-    assert_eq!(capture(&e, &vid.id, "image/jpeg").await.status(), 415);
-    assert_eq!(capture(&e, &vid.id, "video/quicktime").await.status(), 201);
+    let photo = e.queue.create(CaptureKind::Photo, "x".into(), None, 1);
+    assert_eq!(
+        capture(&e, &photo.id, "video/quicktime").await.status(),
+        201
+    );
+    let (kind, path) = answered_kind(&e, &photo.id).await;
+    assert_eq!(kind, CaptureKind::Video);
+    assert!(
+        path.to_string_lossy().ends_with(".mov"),
+        "{}",
+        path.display()
+    );
+
+    let video = e.queue.create(CaptureKind::Video, "x".into(), Some(10), 1);
+    assert_eq!(capture(&e, &video.id, "image/jpeg").await.status(), 201);
+    assert_eq!(answered_kind(&e, &video.id).await.0, CaptureKind::Photo);
+
+    // A file keeps its own (sanitized) name, as a free capture's does.
+    let file = e.queue.create(CaptureKind::Photo, "x".into(), None, 1);
+    let res = reqwest::Client::new()
+        .post(capture_url(&e, &file.id))
+        .bearer_auth(&e.token)
+        .multipart(form(b"%PDF-1.7".to_vec(), "application/pdf", "notes.pdf"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 201);
+    let (kind, path) = answered_kind(&e, &file.id).await;
+    assert_eq!(kind, CaptureKind::File);
+    assert!(
+        path.to_string_lossy().ends_with("_notes.pdf"),
+        "{}",
+        path.display()
+    );
 }
 
 #[tokio::test]
