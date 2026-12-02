@@ -12,6 +12,7 @@ use crate::delivery::{
     DeliveryMode, DeliverySettings, DeliveryView, NotificationStatus, PermissionPane, Permissions,
 };
 use crate::hostname;
+use crate::pair_requests::{PairRequestView, PairRequests};
 use crate::pairing::{pairing_urls, Pairing};
 use crate::phone_server::Presence;
 
@@ -23,6 +24,7 @@ pub struct SettingsState {
     pub presence: Arc<Presence>,
     pub delivery: Arc<DeliverySettings>,
     pub permissions: Arc<dyn Permissions>,
+    pub pair_requests: Arc<PairRequests>,
     problems: Mutex<Vec<String>>,
 }
 
@@ -34,6 +36,7 @@ impl SettingsState {
         presence: Arc<Presence>,
         delivery: Arc<DeliverySettings>,
         permissions: Arc<dyn Permissions>,
+        pair_requests: Arc<PairRequests>,
     ) -> SettingsState {
         SettingsState {
             paths,
@@ -42,6 +45,7 @@ impl SettingsState {
             presence,
             delivery,
             permissions,
+            pair_requests,
             problems: Mutex::new(Vec::new()),
         }
     }
@@ -69,6 +73,8 @@ pub struct Status {
     pub problems: Vec<String>,
     pub delivery: DeliveryView,
     pub permissions: PermissionsView,
+    /// A phone asking to be paired, waiting for Allow or Deny.
+    pub pair_request: Option<PairRequestView>,
 }
 
 pub(crate) fn build_status(
@@ -91,6 +97,7 @@ pub(crate) fn build_status(
             accessibility: s.permissions.accessibility(),
             notifications: s.permissions.notifications(),
         },
+        pair_request: s.pair_requests.pending(),
     }
 }
 
@@ -131,6 +138,21 @@ pub(crate) fn revoke_with_lan_urls(s: &SettingsState) -> Result<Vec<String>, Str
     let ip = hostname::lan_ipv4().map(IpAddr::V4);
     revoke_urls(s, host.as_deref(), ip)
         .map_err(|e| format!("Could not create a new pairing code: {e}"))
+}
+
+/// Allow or deny the phone asking to pair. `code` is the one Settings showed, so a request
+/// that replaced it in the meantime is never answered by mistake.
+#[tauri::command]
+pub fn answer_pair_request(
+    state: State<'_, Arc<SettingsState>>,
+    code: String,
+    allow: bool,
+) -> Result<(), String> {
+    if state.pair_requests.answer(&code, allow) {
+        Ok(())
+    } else {
+        Err("That pairing request is no longer open. Ask again from the phone.".into())
+    }
 }
 
 #[tauri::command]
@@ -239,7 +261,22 @@ mod tests {
             Arc::new(Presence::default()),
             DeliverySettings::load(&dir.join("delivery.json")),
             Arc::new(FakePermissions),
+            Arc::new(PairRequests::default()),
         )
+    }
+
+    #[test]
+    fn status_shows_the_open_pair_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = state(dir.path());
+        assert_eq!(build_status(&s, None, None, false, "x").pair_request, None);
+        let req = s.pair_requests.create("iPhone".into());
+        let shown = build_status(&s, None, None, false, "x")
+            .pair_request
+            .unwrap();
+        assert_eq!(shown.code, req.code);
+        assert!(s.pair_requests.answer(&req.code, true));
+        assert_eq!(build_status(&s, None, None, false, "x").pair_request, None);
     }
 
     #[test]

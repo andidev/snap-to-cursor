@@ -24,6 +24,7 @@ use crate::delivery::{
     DeliveryView, LatestCapture, PasteInput,
 };
 use crate::media::{to_agent_jpeg, MediaBackend};
+use crate::pair_requests::{device_label, PairRequests, Poll};
 use crate::pairing::Pairing;
 use crate::queue::{Outcome, PendingRequest, Queue, QueueError};
 use crate::store::{
@@ -133,7 +134,16 @@ pub struct PhoneState {
     pub latest: Arc<LatestCapture>,
     pub media: Arc<dyn MediaBackend>,
     pub downloads_dir: Option<PathBuf>,
+    /// "Pair this phone" requests; Settings answers them.
+    pub pair_requests: Arc<PairRequests>,
+    /// Called when a phone opens a pair request and none was open: the app brings Settings forward.
+    pub on_pair_request: Arc<dyn Fn() + Send + Sync>,
+    /// How long `GET /pair/{id}` waits for an answer; tests shorten it.
+    pub pair_wait: Duration,
 }
+
+/// `PAIR_WAIT` in the app: under typical proxy and browser idle limits.
+pub const PAIR_WAIT: Duration = Duration::from_secs(25);
 
 impl PhoneState {
     pub fn new(
@@ -155,6 +165,9 @@ impl PhoneState {
             latest: deps.latest,
             media: deps.media,
             downloads_dir: deps.downloads_dir,
+            pair_requests: Arc::new(PairRequests::default()),
+            on_pair_request: Arc::new(|| {}),
+            pair_wait: PAIR_WAIT,
         }
     }
 }
@@ -246,6 +259,9 @@ pub fn router(state: PhoneState) -> Router {
         )
         .route("/api/requests/{id}/capture", post(capture))
         .route("/api/requests/{id}/decline", post(decline))
+        // Outside /api: an unpaired phone uses these to ask the owner for the token.
+        .route("/pair", post(open_pair_request))
+        .route("/pair/{id}", get(poll_pair_request))
         .route("/", get(static_asset))
         .fallback(get(static_asset))
         .layer(DefaultBodyLimit::max(body_limit))
@@ -287,6 +303,48 @@ fn delivery_event(cfg: &DeliveryConfig) -> Event {
         .event("delivery")
         .json_data(DeliveryView::from(cfg))
         .expect("DeliveryView serializes")
+}
+
+/// `POST /pair`: open a request for the owner to allow in Settings; returns its secret id and
+/// the code both screens show.
+async fn open_pair_request(State(state): State<PhoneState>, headers: HeaderMap) -> Response {
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let req = state.pair_requests.create(device_label(ua));
+    if req.first {
+        (state.on_pair_request)();
+    }
+    no_store(Json(serde_json::json!({ "id": req.id, "code": req.code })).into_response())
+}
+
+/// `GET /pair/{id}`: waits up to `pair_wait` for the owner, then says where the request stands.
+/// An allowed request carries the pairing token, once.
+async fn poll_pair_request(State(state): State<PhoneState>, Path(id): Path<String>) -> Response {
+    let body = match state.pair_requests.wait(&id, state.pair_wait).await {
+        Poll::Pending => serde_json::json!({ "status": "pending" }),
+        Poll::Allowed => serde_json::json!({ "status": "allowed", "token": state.pairing.token() }),
+        Poll::Denied => serde_json::json!({ "status": "denied" }),
+        Poll::Gone => {
+            return no_store(
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({ "status": "gone" })),
+                )
+                    .into_response(),
+            )
+        }
+    };
+    no_store(Json(body).into_response())
+}
+
+fn no_store(mut res: Response) -> Response {
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    res
 }
 
 async fn state_route(State(state): State<PhoneState>) -> Json<serde_json::Value> {

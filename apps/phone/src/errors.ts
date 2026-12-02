@@ -27,9 +27,6 @@ export function describeFreeFailure(f: Failure): string {
   return f.status === 415 ? "That's not a photo or video." : describeFailure(f);
 }
 
-export const OLD_PAIRING_MESSAGE =
-  "This link is from an old pairing. Scan the new QR code in SnapToCursor's Settings.";
-
 export type DeliveryMode = "paste" | "downloads" | "folder";
 
 /** What the Mac reports about where it put a capture. */

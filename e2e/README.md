@@ -33,7 +33,7 @@ Every external command is bounded with `perl -e 'alarm N; exec …'`. Output goe
 | latest | none (runs after freefolder) | MCP `get_latest_capture` returns 1 JPEG image block |
 | freepaste | as freefolder; shows exactly "Copied on your Mac. Press ⌘V to paste." | `/debug/delivery-dry-run` on, mode `paste`; the clipboard is set to text first, then `osascript -e 'clipboard info'` lists JPEG or TIFF (only the type list is read); cleanup turns dry-run off and restores the mode |
 | picker | "Goes to" shows "Paste at cursor"; choose "Downloads"; it shows "Downloads" | sets mode `paste` first; `GET /api/delivery` gives mode `downloads`; restores the previous mode. Nothing is sent |
-| unpair | old-pairing message "This link is from an old pairing. Scan the new QR code in SnapToCursor's Settings." is shown, badge "Not paired" | revoke (the settings command path); message within 5 s; presence drops; re-pair with the new URL |
+| unpair | "This phone isn't paired anymore." is shown with an "Ask your Mac to pair" button, badge "Not paired" | revoke (the settings command path); message within 5 s; presence drops; re-pair with the new URL |
 
 Default order: pair, photo, decline, cancel, video, liveness, freefolder, latest, freepaste, picker, unpair.
 

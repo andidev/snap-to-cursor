@@ -8,8 +8,8 @@ final class E2EUITests: XCTestCase {
     private var currentStep = "setup"
     private let env = ProcessInfo.processInfo.environment
 
-    /// A revoked token is a link from an old pairing (phase 2 copy, verbatim prefix).
-    static let notPaired = "This link is from an old pairing. Scan the new QR code"
+    /// A revoked token: the page offers to ask the Mac to pair it again.
+    static let notPaired = "This phone isn't paired anymore."
 
     override func setUp() {
         continueAfterFailure = false

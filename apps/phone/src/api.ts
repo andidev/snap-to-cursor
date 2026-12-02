@@ -275,3 +275,60 @@ export function putDelivery(mode: DeliveryMode): Promise<DeliverySettings> {
     body: JSON.stringify({ mode }),
   });
 }
+
+/** A "pair this phone" request: its secret id, and the code the Mac shows next to it. */
+export interface PairTicket {
+  id: string;
+  code: string;
+}
+
+export type PairAnswer = "allowed" | "denied" | "gone";
+
+/** Asks the Mac to pair this phone; the owner allows or denies it in Settings. No token needed. */
+export async function askToPair(): Promise<PairTicket> {
+  let res: Response;
+  try {
+    res = await fetch("/pair", { method: "POST" });
+  } catch {
+    throw new ApiError({ network: true });
+  }
+  if (!res.ok) throw new ApiError({ status: res.status });
+  return (await res.json()) as PairTicket;
+}
+
+/**
+ * Waits for the owner's answer to `ticket` (the Mac holds each poll open a while). On "allowed"
+ * the new token is saved, in storage and in the page URL, before this resolves.
+ */
+export async function awaitPairAnswer(ticket: PairTicket, signal?: AbortSignal): Promise<PairAnswer> {
+  for (;;) {
+    let res: Response;
+    try {
+      res = await fetch(`/pair/${encodeURIComponent(ticket.id)}`, { signal, cache: "no-store" });
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      throw new ApiError({ network: true });
+    }
+    if (res.status === 404) return "gone";
+    if (!res.ok) throw new ApiError({ status: res.status });
+    const body = (await res.json()) as { status: "pending" | PairAnswer; token?: string };
+    if (body.status === "pending") continue;
+    if (body.status === "allowed" && body.token) adoptToken(body.token);
+    return body.status;
+  }
+}
+
+/**
+ * Makes `token` this phone's pairing: saved, and put in the page URL so a Home Screen copy made
+ * from now on (which has its own storage) carries it.
+ */
+export function adoptToken(token: string): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, token);
+  } catch {
+    // Storage can be unavailable (private mode); the URL carries it.
+  }
+  const url = new URL(window.location.href);
+  url.searchParams.set("t", token);
+  window.history.replaceState(null, "", url.toString());
+}

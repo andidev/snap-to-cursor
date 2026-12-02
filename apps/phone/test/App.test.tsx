@@ -11,9 +11,13 @@ vi.mock("../src/api", () => ({
   getDelivery: vi.fn(),
   decline: vi.fn(),
   tokenWasPresented: vi.fn(() => false),
+  askToPair: vi.fn(),
+  awaitPairAnswer: vi.fn(),
 }));
 import App from "../src/App";
 import {
+  askToPair,
+  awaitPairAnswer,
   connectEvents,
   decline,
   getDelivery,
@@ -422,21 +426,70 @@ describe("Goes to", () => {
 });
 
 describe("pairing", () => {
-  it("old pairing message when the token is rejected", () => {
-    vi.mocked(tokenWasPresented).mockReturnValue(true);
+  const ticket = { id: "secret", code: "4712" };
+
+  function unpaired(revoked: boolean) {
+    vi.mocked(tokenWasPresented).mockReturnValue(revoked);
     render(<App />);
     act(() => setConn("unpaired"));
-    expect(
-      screen.getByText("This link is from an old pairing. Scan the new QR code in SnapToCursor's Settings."),
-    ).toBeTruthy();
+  }
+
+  it("a rejected token says so and offers to ask the Mac", () => {
+    unpaired(true);
+    expect(screen.getByText("This phone isn't paired anymore.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Ask your Mac to pair" })).toBeTruthy();
+    expect(screen.getByText(/scan the QR code in SnapToCursor's Settings/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Take photo" })).toBeNull();
   });
 
-  it("no token shows the generic unpaired copy", () => {
-    vi.mocked(tokenWasPresented).mockReturnValue(false);
-    render(<App />);
-    act(() => setConn("unpaired"));
-    expect(screen.getByText(/This phone isn't paired/)).toBeTruthy();
-    expect(screen.queryByText(/old pairing/)).toBeNull();
+  it("no token says not paired yet", () => {
+    unpaired(false);
+    expect(screen.getByText("This phone isn't paired yet.")).toBeTruthy();
+  });
+
+  it("asking shows the code, and an allow reloads the page with the new token", async () => {
+    const reload = vi.fn();
+    Object.defineProperty(window, "location", { value: { ...window.location, reload }, configurable: true });
+    vi.mocked(askToPair).mockResolvedValue(ticket);
+    let answer!: (a: "allowed") => void;
+    vi.mocked(awaitPairAnswer).mockReturnValue(new Promise((r) => (answer = r)));
+    unpaired(true);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask your Mac to pair" })));
+    expect(screen.getByLabelText("Pairing code").textContent).toBe("4712");
+    expect(awaitPairAnswer).toHaveBeenCalledWith(ticket, expect.any(AbortSignal));
+    await act(async () => answer("allowed"));
+    expect(screen.getByText("Paired")).toBeTruthy();
+    expect(reload).toHaveBeenCalled();
+  });
+
+  it.each([
+    ["denied", "Your Mac didn't allow this phone."],
+    ["gone", "Nobody answered on your Mac in time."],
+  ] as const)("%s offers to ask again", async (result, text) => {
+    vi.mocked(askToPair).mockResolvedValue(ticket);
+    vi.mocked(awaitPairAnswer).mockResolvedValue(result);
+    unpaired(true);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask your Mac to pair" })));
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Ask again" })).toBeTruthy();
+  });
+
+  it("an unreachable Mac says so", async () => {
+    vi.mocked(askToPair).mockRejectedValue(new ApiError({ network: true }));
+    unpaired(true);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask your Mac to pair" })));
+    expect(screen.getByText(/Can't reach your Mac/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Ask again" })).toBeTruthy();
+  });
+
+  it("Cancel goes back without waiting", async () => {
+    vi.mocked(askToPair).mockResolvedValue(ticket);
+    vi.mocked(awaitPairAnswer).mockReturnValue(new Promise(() => {}));
+    unpaired(true);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask your Mac to pair" })));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", { name: "Ask your Mac to pair" })).toBeTruthy();
+    const signal = vi.mocked(awaitPairAnswer).mock.calls[0][1] as AbortSignal;
+    expect(signal.aborted).toBe(true);
   });
 });

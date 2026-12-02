@@ -9,6 +9,7 @@ import {
 } from "./api";
 import { ConnectionBadge } from "./ConnectionBadge";
 import { DestinationPicker } from "./DestinationPicker";
+import { PairPanel } from "./PairPanel";
 import { RequestPrompt, type RequestOutcome } from "./RequestPrompt";
 import { Shutter, type ShutterKind } from "./Shutter";
 import { CheckIcon } from "./icons";
@@ -16,7 +17,6 @@ import {
   describeDelivery,
   describeFailure,
   describeFreeFailure,
-  OLD_PAIRING_MESSAGE,
   type DeliveryResult,
   type DeliverySettings,
 } from "./errors";
@@ -141,11 +141,8 @@ export default function App() {
 
   let stage;
   if (unpaired) {
-    stage = (
-      <p role="alert" className="mx-auto max-w-[18rem] text-center text-[15px] leading-[1.45]">
-        {tokenWasPresented() ? OLD_PAIRING_MESSAGE : describeFailure({ status: 401 })}
-      </p>
-    );
+    // Paired again: start over with the new token, as if the fresh link had been opened.
+    stage = <PairPanel revoked={tokenWasPresented()} onPaired={() => window.location.reload()} />;
   } else if (sending) {
     stage = (
       <>

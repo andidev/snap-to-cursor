@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeDelivery, describeFailure, OLD_PAIRING_MESSAGE } from "../src/errors";
+import { describeDelivery, describeFailure } from "../src/errors";
 
 describe("describeFailure", () => {
   it.each([
@@ -45,12 +45,6 @@ describe("describeDelivery", () => {
   it("copied while the Mac is locked asks to unlock", () => {
     expect(describeDelivery({ mode: "paste", result: "copied", reason: "locked" })).toBe(
       "Copied on your Mac. Unlock it and press ⌘V to paste.",
-    );
-  });
-
-  it("has the old-pairing copy", () => {
-    expect(OLD_PAIRING_MESSAGE).toBe(
-      "This link is from an old pairing. Scan the new QR code in SnapToCursor's Settings.",
     );
   });
 });

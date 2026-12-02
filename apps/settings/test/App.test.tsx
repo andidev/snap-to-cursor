@@ -26,6 +26,7 @@ const status = {
   problems: [] as string[],
   delivery: { mode: "paste", folder_name: null as string | null },
   permissions: { accessibility: true, notifications: "granted" },
+  pair_request: null as { code: string; device: string } | null,
 };
 
 let current = status;
@@ -324,6 +325,57 @@ describe("settings App", () => {
       fireEvent.click(buttons[1]);
     });
     expect(invoke).toHaveBeenCalledWith("open_permission_settings", { which: "notifications" });
+  });
+});
+
+describe("settings App, pair requests", () => {
+  it("shows a phone's request with its code and allows it", async () => {
+    current = { ...status, pair_request: { code: "4712", device: "iPhone · Safari" } };
+    await renderApp();
+    const dialog = screen.getByRole("alertdialog", { name: "Pair a phone?" });
+    expect(dialog.textContent).toContain("iPhone · Safari");
+    expect(screen.getByLabelText("Pairing code").textContent).toBe("4712");
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "get_status") return current;
+      if (cmd === "answer_pair_request") current = { ...current, pair_request: null };
+      return undefined;
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText("Allow"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(invoke).toHaveBeenCalledWith("answer_pair_request", { code: "4712", allow: true });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("Deny answers with allow false", async () => {
+    current = { ...status, pair_request: { code: "0042", device: "iPhone" } };
+    await renderApp();
+    await act(async () => {
+      fireEvent.click(screen.getByText("Deny"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(invoke).toHaveBeenCalledWith("answer_pair_request", { code: "0042", allow: false });
+  });
+
+  it("an answer that no longer applies shows its error", async () => {
+    current = { ...status, pair_request: { code: "0042", device: "iPhone" } };
+    await renderApp();
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "get_status") return current;
+      if (cmd === "answer_pair_request") throw "That pairing request is no longer open. Ask again from the phone.";
+      return undefined;
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText("Allow"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText("That pairing request is no longer open. Ask again from the phone.")).toBeTruthy();
+  });
+
+  it("no request, no dialog", async () => {
+    await renderApp();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 });
 
