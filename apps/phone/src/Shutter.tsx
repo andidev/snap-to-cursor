@@ -1,10 +1,10 @@
 import { useRef, type KeyboardEvent } from "react";
-import { CameraIcon, CloseIcon, ProgressRing } from "./icons";
+import { CameraIcon, CloseIcon, PaperclipIcon, ProgressRing } from "./icons";
 
-export type ShutterKind = "photo" | "video";
+export type ShutterKind = "photo" | "video" | "file";
 
 /**
- * One of the two round thumb buttons. Ready, it opens the camera (a file input with `capture`);
+ * One of the three round thumb buttons. Ready, Photo and Video open the camera (a file input with `capture`) and File opens the file picker;
  * while its capture is sending it becomes Cancel, with the progress drawn around it.
  */
 export function Shutter({
@@ -31,11 +31,14 @@ export function Shutter({
   onCancel: () => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
-  const isPhoto = kind === "photo";
-  const name = isPhoto ? "Take photo" : "Record video";
-  const face = isPhoto ? "bg-ink" : "bg-white shadow-[inset_0_0_0_3px_var(--color-ink)]";
+  const name = { photo: "Take photo", video: "Record video", file: "Choose file" }[kind];
+  const face = {
+    photo: "bg-ink",
+    video: "bg-white shadow-[inset_0_0_0_3px_var(--color-ink)]",
+    file: "bg-haze",
+  }[kind];
   const ring = asked ? " outline outline-[3px] outline-offset-4 outline-cursor" : "";
-  const base = `relative grid h-[82px] w-[82px] place-items-center rounded-full transition-transform active:scale-95 ${face}${ring}`;
+  const base = `relative grid h-[72px] w-[72px] place-items-center rounded-full transition-transform active:scale-95 ${face}${ring}`;
   const captionClass = `text-[13px] ${asked ? "font-semibold text-cursor" : "text-muted"}`;
 
   if (sending !== null) {
@@ -43,7 +46,7 @@ export function Shutter({
       <div className="flex flex-col items-center gap-3">
         <button type="button" aria-label="Cancel" onClick={onCancel} className={base}>
           <ProgressRing percent={sending} />
-          <CloseIcon color={isPhoto ? "#fff" : "var(--color-ink)"} />
+          <CloseIcon color={kind === "photo" ? "#fff" : "var(--color-ink)"} />
         </button>
         <span className="text-[13px] text-muted" aria-hidden="true">
           Cancel
@@ -68,12 +71,14 @@ export function Shutter({
         onKeyDown={open}
         className={`${base} ${off ? "pointer-events-none" : "cursor-pointer"} focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-cursor`}
       >
-        {isPhoto ? <CameraIcon /> : <span className="h-[30px] w-[30px] rounded-full bg-record" />}
+        {kind === "photo" && <CameraIcon />}
+        {kind === "video" && <span className="h-[30px] w-[30px] rounded-full bg-record" />}
+        {kind === "file" && <PaperclipIcon />}
         <input
           ref={input}
           type="file"
-          accept={isPhoto ? "image/*" : "video/*"}
-          capture="environment"
+          accept={kind === "photo" ? "image/*" : kind === "video" ? "video/*" : undefined}
+          capture={kind === "file" ? undefined : "environment"}
           className="sr-only"
           tabIndex={-1}
           aria-hidden="true"

@@ -62,7 +62,7 @@ export function tokenWasPresented(): boolean {
 
 export interface FreeCaptureResponse {
   id: string;
-  kind: "photo" | "video";
+  kind: "photo" | "video" | "file";
   delivery: DeliveryResult;
 }
 

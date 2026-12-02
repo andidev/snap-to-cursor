@@ -38,7 +38,7 @@ const photoReq: PendingRequest = {
 };
 const videoReq: PendingRequest = { ...photoReq, id: "vid", kind: "video", prompt: "the error blinking", max_seconds: 10 };
 const NO_FOLDER = "No Downloads folder found. Choose a folder in SnapToCursor's Settings.";
-const HINT = /Tap a button to send a photo or video to your Mac/;
+const HINT = /Send a photo, video or file to your Mac\. When an agent asks for one, it shows up here\./;
 
 let push: (p: PendingRequest[]) => void;
 let setConn: (s: ConnectionState) => void;
@@ -396,6 +396,43 @@ describe("captures you send", () => {
     setup();
     pickPhoto();
     expect(input("video").disabled).toBe(true);
+  });
+});
+
+const fileInput = () => screen.getByRole("button", { name: "Choose file" }).querySelector("input[type=file]") as HTMLInputElement;
+const pdf = () => new File(["x"], "report.pdf", { type: "application/pdf" });
+
+describe("the File button", () => {
+  it("opens the picker, not the camera", () => {
+    setup();
+    expect(screen.getByRole("button", { name: "Choose file" })).toBeTruthy();
+    expect(screen.getByText("File")).toBeTruthy();
+    expect(fileInput().hasAttribute("accept")).toBe(false);
+    expect(fileInput().hasAttribute("capture")).toBe(false);
+    expect(input("photo").getAttribute("accept")).toBe("image/*");
+    expect(input("photo").getAttribute("capture")).toBe("environment");
+    expect(input("video").getAttribute("accept")).toBe("video/*");
+    expect(input("video").getAttribute("capture")).toBe("environment");
+  });
+
+  it("sends a PDF to /api/captures, shows its name, and is the button that cancels", async () => {
+    vi.mocked(uploadFreeCapture).mockImplementation(() => new Promise(() => {}));
+    setup();
+    fireEvent.change(fileInput(), { target: { files: [pdf()] } });
+    expect(uploadFreeCapture).toHaveBeenCalled();
+    expect(screen.getByText("report.pdf")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Choose file" })).toBeNull();
+    expect(input("photo").disabled).toBe(true);
+    expect(input("video").disabled).toBe(true);
+  });
+
+  it("never answers an open request", () => {
+    vi.mocked(uploadFreeCapture).mockImplementation(() => new Promise(() => {}));
+    setup([photoReq]);
+    fireEvent.change(fileInput(), { target: { files: [new File(["x"], "shot.png", { type: "image/png" })] } });
+    expect(uploadFreeCapture).toHaveBeenCalled();
+    expect(uploadCapture).not.toHaveBeenCalled();
   });
 });
 

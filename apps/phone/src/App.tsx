@@ -13,7 +13,7 @@ import { InstallHint } from "./InstallHint";
 import { PairPanel } from "./PairPanel";
 import { RequestPrompt, type RequestOutcome } from "./RequestPrompt";
 import { Shutter, type ShutterKind } from "./Shutter";
-import { CheckIcon, IBeamCaret } from "./icons";
+import { CheckIcon, FileIcon, IBeamCaret } from "./icons";
 import {
   describeDelivery,
   describeFailure,
@@ -30,15 +30,18 @@ const LINGER_MS = 4000;
 type Target = { kind: "request"; request: PendingRequest } | { kind: "free" };
 type Outcome = { kind: "request"; id: string } | { kind: "free"; delivery: DeliveryResult };
 
-const kindOf = (file: File): ShutterKind => (file.type.startsWith("video/") ? "video" : "photo");
-
-function Preview({ url, video, sent }: { url: string; video: boolean; sent?: boolean }) {
+function Preview({ url, file, sent }: { url: string; file: File; sent?: boolean }) {
   return (
     <div className="relative overflow-hidden rounded-[18px] bg-haze">
-      {video ? (
+      {file.type.startsWith("video/") ? (
         <video src={url} playsInline muted className="block max-h-[34dvh] w-full object-cover" />
-      ) : (
+      ) : file.type.startsWith("image/") ? (
         <img src={url} alt="Preview of your capture" className="block max-h-[34dvh] w-full object-cover" />
+      ) : (
+        <div className="flex h-[120px] flex-col items-center justify-center gap-2 px-4">
+          <FileIcon />
+          <p className="max-w-full truncate text-[15px]">{file.name}</p>
+        </div>
       )}
       {sent && (
         <span className="absolute right-3 bottom-3 grid h-[34px] w-[34px] place-items-center rounded-full bg-ok">
@@ -68,6 +71,8 @@ export default function App() {
   // While a reason is typed the keyboard is up; the pinned dock would ride above it and cover
   // the field and its buttons, so it steps aside until the field loses focus.
   const [typing, setTyping] = useState(false);
+  /** The button the current capture was picked with: it shows the progress and Cancel. */
+  const [picked, setPicked] = useState<ShutterKind>("photo");
   const target = useRef<Target>({ kind: "free" });
   const linger = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -122,14 +127,15 @@ export default function App() {
 
   const pick = (kind: ShutterKind, file: File) => {
     clearTimeout(linger.current);
-    target.current = activeOpen && activeOpen.kind === kind ? { kind: "request", request: activeOpen } : { kind: "free" };
+    setPicked(kind);
+    target.current = activeOpen && kind !== "file" && activeOpen.kind === kind ? { kind: "request", request: activeOpen } : { kind: "free" };
     upload.pick(file);
   };
 
   const unpaired = conn === "unpaired";
   const sending = phase.kind === "uploading";
   const failed = phase.kind === "failed";
-  const busyKind = phase.kind === "idle" ? null : kindOf(phase.file);
+  const busyKind = phase.kind === "idle" ? null : picked;
   const t = target.current;
   const failedRequestGone = failed && t.kind === "request" && !pendingIds.has(t.request.id);
 
@@ -159,7 +165,7 @@ export default function App() {
     stage = (
       <>
         {t.kind === "request" && answering(t.request, true)}
-        <Preview url={phase.url} video={busyKind === "video"} />
+        <Preview url={phase.url} file={phase.file} />
         <p className="text-center text-[15px]">Sending… {phase.percent}%</p>
       </>
     );
@@ -183,7 +189,7 @@ export default function App() {
     stage = (
       <>
         {t.kind === "request" && answering(t.request, false)}
-        <Preview url={phase.url} video={busyKind === "video"} />
+        <Preview url={phase.url} file={phase.file} />
         {upload.error && (
           <p role="alert" className="text-center text-[15px] leading-[1.4] text-danger">
             {upload.error}
@@ -195,7 +201,7 @@ export default function App() {
     const d = phase.result.delivery;
     stage = (
       <>
-        <Preview url={phase.url} video={busyKind === "video"} sent />
+        <Preview url={phase.url} file={phase.file} sent />
         <p role="status" className="text-center text-[15px] leading-[1.4] font-semibold text-ok">
           {describeDelivery(d)}
         </p>
@@ -219,8 +225,8 @@ export default function App() {
     stage = (
       <>
         <p className="mx-auto max-w-[18rem] text-center text-[15px] leading-[1.45] text-muted">
-          Tap a button to send a photo or video to your Mac. When an agent asks for one, it
-          shows up here.
+          Send a photo, video or file to your Mac. When an agent asks for one, it shows up
+          here.
         </p>
         {conn === "connected" && <InstallHint />}
       </>
@@ -231,7 +237,7 @@ export default function App() {
   const shutter = (kind: ShutterKind) => {
     const asked = !sending && !failed && activeOpen?.kind === kind;
     const mine = busyKind === kind;
-    const caption = asked ? "Answer" : failed && mine ? "Retake" : kind === "photo" ? "Photo" : "Video";
+    const caption = asked ? "Answer" : failed && mine ? "Retake" : { photo: "Photo", video: "Video", file: "File" }[kind];
     return (
       <Shutter
         kind={kind}
@@ -296,9 +302,10 @@ export default function App() {
               askedFor={activeOpen?.kind ?? null}
             />
           )}
-          <div className="flex w-full justify-center gap-14">
+          <div className="flex w-full justify-center gap-8">
             {shutter("photo")}
             {shutter("video")}
+            {shutter("file")}
           </div>
         </div>
       )}
