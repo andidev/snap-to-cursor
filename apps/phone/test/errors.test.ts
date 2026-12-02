@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeDelivery, describeFailure, OLD_PAIRING_MESSAGE } from "../src/errors";
+import { describeDelivery, describeFailure, describePairFailure } from "../src/errors";
 
 describe("describeFailure", () => {
   it.each([
@@ -47,10 +47,15 @@ describe("describeDelivery", () => {
       "Copied on your Mac. Unlock it and press ⌘V to paste.",
     );
   });
+});
 
-  it("has the old-pairing copy", () => {
-    expect(OLD_PAIRING_MESSAGE).toBe(
-      "This link is from an old pairing. Scan the new QR code in SnapToCursor's Settings.",
+describe("describePairFailure", () => {
+  it("never talks about uploads", () => {
+    expect(describePairFailure({ status: 405 })).toBe(
+      "Your Mac's SnapToCursor is too old to pair this way. Update it, or scan the QR code in its Settings.",
     );
+    expect(describePairFailure({ status: 404 })).toContain("too old");
+    expect(describePairFailure({ status: 500 })).toBe("Your Mac couldn't take the request (error 500). Try again.");
+    expect(describePairFailure({ network: true })).toMatch(/Can't reach your Mac/);
   });
 });

@@ -8,8 +8,8 @@ final class E2EUITests: XCTestCase {
     private var currentStep = "setup"
     private let env = ProcessInfo.processInfo.environment
 
-    /// A revoked token is a link from an old pairing (phase 2 copy, verbatim prefix).
-    static let notPaired = "This link is from an old pairing. Scan the new QR code"
+    /// A revoked token: the page offers to ask the Mac to pair it again.
+    static let notPaired = "This phone isn't paired anymore."
 
     override func setUp() {
         continueAfterFailure = false
@@ -290,6 +290,8 @@ final class E2EUITests: XCTestCase {
     }
 
     /// Scenario 6: the orchestrator revokes after `connected`; the not-paired message must show.
+    /// Then the phone asks the Mac to pair it again, the orchestrator allows the code it reports,
+    /// and the page must come back connected with no QR or link.
     func testUnpair() {
         ensurePage()
         mark("connected")
@@ -300,6 +302,20 @@ final class E2EUITests: XCTestCase {
         step("badge Not paired") {
             waitFor(browser.badge("Not paired"), "badge Not paired", timeout: 5)
         }
+        step("tap Ask your Mac to pair") {
+            let ask = browser.element(containing: "Ask your Mac to pair")
+            waitFor(ask, "Ask your Mac to pair", timeout: 5)
+            ask.tap()
+        }
+        step("pairing code shown") {
+            let code = browser.app.staticTexts.matching(NSPredicate(format: "label MATCHES '^[0-9]{4}$'")).firstMatch
+            waitFor(code, "pairing code", timeout: 15)
+            mark("pair-code \(code.label)")
+        }
+        step("connected again after Allow") {
+            waitConnected(timeout: 45)
+        }
+        mark("repaired")
     }
 }
 

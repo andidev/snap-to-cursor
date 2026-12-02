@@ -8,6 +8,7 @@ pub mod hostname;
 pub mod mcp_server;
 pub mod media;
 pub mod notify;
+pub mod pair_requests;
 pub mod pairing;
 pub mod phone_server;
 pub mod queue;

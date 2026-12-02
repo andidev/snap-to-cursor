@@ -6,7 +6,9 @@
 //! - `POST /debug/capture-stall?secs=N`: capture uploads stop reading their body for N seconds
 //!   (max 120; 0 ends a stall), as a slow network would look to the phone (e2e cancel check).
 //! - `POST /debug/revoke`: unpair, through the same code path as the settings window's command.
-//! - `GET /debug/status`: `{"phone_connected": bool}`, as the settings window's status reports it.
+//! - `GET /debug/status`: `{"phone_connected": bool, "pair_code": string|null}`, as the
+//!   settings window's status reports them.
+//! - `POST /debug/pair-answer` `{"code", "allow"}`: Settings' Allow/Deny on a phone's pair request.
 //! - `POST /debug/delivery-folder` `{"path": string|null}`: set or clear the custom delivery
 //!   folder, as the settings window's folder picker would (e2e folder mode).
 //! - `POST /debug/delivery-dry-run` `{"on": bool}`: paste delivery writes the clipboard but never
@@ -93,7 +95,28 @@ async fn revoke(State(s): State<Arc<SettingsState>>) -> Response {
 
 async fn status(State(s): State<Arc<SettingsState>>) -> Json<serde_json::Value> {
     let st = crate::commands::build_status(&s, None, None, false, "");
-    Json(serde_json::json!({ "phone_connected": st.phone_connected }))
+    Json(serde_json::json!({
+        "phone_connected": st.phone_connected,
+        "pair_code": st.pair_request.map(|r| r.code),
+    }))
+}
+
+#[derive(serde::Deserialize)]
+struct PairAnswerBody {
+    code: String,
+    allow: bool,
+}
+
+/// What Settings' Allow/Deny does (`answer_pair_request`); 409 when no request has that code.
+async fn pair_answer(
+    State(s): State<Arc<SettingsState>>,
+    Json(b): Json<PairAnswerBody>,
+) -> StatusCode {
+    if s.pair_requests.answer(&b.code, b.allow) {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::CONFLICT
+    }
 }
 
 /// No browser page may call these: any `Origin` header is refused.
@@ -149,6 +172,7 @@ pub fn router(
         .route("/debug/capture-stall", post(capture_stall))
         .route("/debug/revoke", post(revoke))
         .route("/debug/status", get(status))
+        .route("/debug/pair-answer", post(pair_answer))
         .with_state(settings)
         .merge(delivery_router(delivery, mac))
         .layer(middleware::from_fn(no_origin))

@@ -15,6 +15,7 @@ use crate::delivery::{DeliverySettings, LatestCapture};
 use crate::mcp_server::{self, McpDeps};
 use crate::media::macos::MacMedia;
 use crate::notify::TauriNotifier;
+use crate::pair_requests::PairRequests;
 use crate::pairing::Pairing;
 use crate::phone_server::{self, DeliveryDeps, PhoneState, Presence};
 use crate::queue::Queue;
@@ -77,16 +78,18 @@ fn start_phone_server(
     queue: Arc<Queue>,
     presence: Arc<Presence>,
     deps: DeliveryDeps,
+    configure: impl FnOnce(&mut PhoneState),
 ) -> std::io::Result<()> {
     let listener = std::net::TcpListener::bind(("0.0.0.0", port))?;
     listener.set_nonblocking(true)?;
-    let state = PhoneState::new(
+    let mut state = PhoneState::new(
         Arc::new(Store::new(paths.captures_dir.clone())),
         pairing,
         queue,
         presence,
         deps,
     );
+    configure(&mut state);
     tauri::async_runtime::spawn(async move {
         match tokio::net::TcpListener::from_std(listener) {
             Ok(l) => {
@@ -150,6 +153,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_status,
             commands::revoke_pairing,
+            commands::answer_pair_request,
             commands::set_launch_at_login,
             commands::open_captures_folder,
             commands::set_delivery_mode,
@@ -176,6 +180,7 @@ pub fn run() {
             let presence = Arc::new(Presence::default());
             // The same `DeliverySettings` serves the phone, the MCP side and the Settings window.
             let delivery = DeliverySettings::load(&paths.delivery_file);
+            let pair_requests = Arc::new(PairRequests::default());
             let settings_state = Arc::new(SettingsState::new(
                 paths.clone(),
                 ports,
@@ -183,6 +188,7 @@ pub fn run() {
                 presence.clone(),
                 delivery.clone(),
                 Arc::new(MacPermissions),
+                pair_requests.clone(),
             ));
             let tray_queue = queue.clone();
             let notifier = Arc::new(TauriNotifier(app.handle().clone()));
@@ -205,9 +211,23 @@ pub fn run() {
                 media: Arc::new(MacMedia),
                 downloads_dir: downloads_dir(),
             };
-            if let Err(e) =
-                start_phone_server(&paths, ports.phone, pairing, queue, presence, delivery_deps)
-            {
+            if let Err(e) = start_phone_server(
+                &paths,
+                ports.phone,
+                pairing,
+                queue,
+                presence,
+                delivery_deps,
+                |state| {
+                    state.pair_requests = pair_requests;
+                    // A phone asking to pair: bring Settings forward to allow or deny it.
+                    let handle = app.handle().clone();
+                    state.on_pair_request = Arc::new(move || {
+                        let h = handle.clone();
+                        let _ = handle.run_on_main_thread(move || show_settings(&h));
+                    });
+                },
+            ) {
                 eprintln!("phone server could not bind port {}: {e}", ports.phone);
                 let label = format!(
                     "Port {} is in use \u{2014} change it in settings.json",

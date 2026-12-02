@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { authHeader, getToken, NOT_PAIRED_MESSAGE, tokenWasPresented } from "../src/api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { askToPair, authHeader, awaitPairAnswer, getToken, NOT_PAIRED_MESSAGE, tokenWasPresented } from "../src/api";
 
 describe("getToken", () => {
   beforeEach(() => {
@@ -40,7 +40,6 @@ describe("getToken", () => {
   });
 });
 
-import { afterEach, vi } from "vitest";
 import { connectEvents, decline, getDelivery, putDelivery, uploadCapture, uploadFreeCapture } from "../src/api";
 
 class FakeEventSource {
@@ -386,5 +385,45 @@ describe("delivery settings calls", () => {
   it("putDelivery rejects with the status copy", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("x", { status: 500 })));
     await expect(putDelivery("paste")).rejects.toThrow("error 500");
+  });
+});
+
+describe("pairing requests", () => {
+  const json = (status: number, body: unknown) =>
+    new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+  beforeEach(() => {
+    localStorage.clear();
+    window.history.replaceState(null, "", "/?t=OLD");
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("askToPair posts without a token", async () => {
+    const fetchMock = vi.fn(async () => json(200, { id: "secret", code: "4712" }));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await askToPair()).toEqual({ id: "secret", code: "4712" });
+    expect(fetchMock).toHaveBeenCalledWith("/pair", { method: "POST" });
+  });
+
+  it("askToPair reports an unreachable Mac", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("offline"))));
+    await expect(askToPair()).rejects.toMatchObject({ failure: { network: true } });
+  });
+
+  it("waits through pending, then adopts the new token in storage and URL", async () => {
+    const replies = [json(200, { status: "pending" }), json(200, { status: "allowed", token: "NEW" })];
+    vi.stubGlobal("fetch", vi.fn(async () => replies.shift()!));
+    expect(await awaitPairAnswer({ id: "s/1", code: "0001" })).toBe("allowed");
+    expect(localStorage.getItem("stc.token")).toBe("NEW");
+    expect(window.location.search).toBe("?t=NEW");
+    expect(getToken()).toBe("NEW");
+  });
+
+  it("denied and gone leave the token alone", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json(200, { status: "denied" })));
+    expect(await awaitPairAnswer({ id: "x", code: "1" })).toBe("denied");
+    vi.stubGlobal("fetch", vi.fn(async () => json(404, { status: "gone" })));
+    expect(await awaitPairAnswer({ id: "x", code: "1" })).toBe("gone");
+    expect(window.location.search).toBe("?t=OLD");
   });
 });

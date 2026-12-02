@@ -12,6 +12,7 @@ interface Status {
   problems: string[];
   delivery: { mode: DeliveryMode; folder_name: string | null };
   permissions: { accessibility: boolean; notifications: "granted" | "denied" | "notdetermined" };
+  pair_request: { code: string; device: string } | null;
 }
 
 type DeliveryMode = "paste" | "downloads" | "folder";
@@ -229,6 +230,35 @@ export default function App() {
           {status.phone_connected ? "Phone connected" : "No phone connected"}
         </span>
       </header>
+
+      {status.pair_request && (
+        <div role="alertdialog" aria-label="Pair a phone?" className="mb-5">
+          <Group tone="warn">
+            <div className="space-y-2.5 px-3.5 py-3">
+              <p className="leading-[1.45]">
+                <b className="font-semibold">Pair a phone?</b> {status.pair_request.device} is asking to send captures
+                to this Mac. Allow it only if your phone shows this code:
+              </p>
+              <p aria-label="Pairing code" className="font-mono text-[22px] font-semibold tracking-[0.3em]">
+                {status.pair_request.code}
+              </p>
+              <div className="flex gap-2">
+                <MacButton
+                  primary
+                  onClick={() => act(() => invoke("answer_pair_request", { code: status.pair_request!.code, allow: true }))}
+                >
+                  Allow
+                </MacButton>
+                <MacButton
+                  onClick={() => act(() => invoke("answer_pair_request", { code: status.pair_request!.code, allow: false }))}
+                >
+                  Deny
+                </MacButton>
+              </div>
+            </div>
+          </Group>
+        </div>
+      )}
 
       {problems.length > 0 && (
         <Group tone="error">
