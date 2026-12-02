@@ -216,7 +216,7 @@ pub fn write_clipboard(input: &PasteInput) -> anyhow::Result<()> {
                     && pb.setString_forType(&url, unsafe { NSPasteboardTypeFileURL });
                 anyhow::ensure!(ok, "could not write the photo to the clipboard");
             }
-            CaptureKind::Video => {
+            CaptureKind::Video | CaptureKind::File => {
                 let path = absolute(&input.original);
                 let url = file_url_string(&path)?;
                 let text = NSString::from_str(&path.to_string_lossy());

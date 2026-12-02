@@ -166,6 +166,7 @@ fn capture(e: &Env, req: &PendingRequest) -> CaptureRecord {
     let (name, mime) = match req.kind {
         CaptureKind::Photo => ("photo.jpg", "image/jpeg"),
         CaptureKind::Video => ("clip.mov", "video/quicktime"),
+        CaptureKind::File => unreachable!("agents never request files yet"),
     };
     let path: PathBuf = e.dir.path().join(name);
     CaptureRecord {
@@ -177,6 +178,7 @@ fn capture(e: &Env, req: &PendingRequest) -> CaptureRecord {
         captured_at: chrono::Utc::now(),
         prompt: Some(req.prompt.clone()),
         origin: snaptocursor::store::Origin::Agent,
+        name: None,
     }
 }
 
@@ -756,6 +758,7 @@ fn owner_capture(e: &Env, kind: CaptureKind, age: chrono::Duration) -> CaptureRe
     let (src, name, mime) = match kind {
         CaptureKind::Photo => ("sample.jpg", "owner.jpg", "image/jpeg"),
         CaptureKind::Video => ("sample.mov", "owner.mov", "video/quicktime"),
+        CaptureKind::File => unreachable!("no file fixtures yet"),
     };
     let path = e.dir.path().join(name);
     std::fs::copy(
@@ -774,6 +777,7 @@ fn owner_capture(e: &Env, kind: CaptureKind, age: chrono::Duration) -> CaptureRe
         captured_at: chrono::Utc::now() - age,
         prompt: None,
         origin: snaptocursor::store::Origin::Owner,
+        name: None,
     }
 }
 

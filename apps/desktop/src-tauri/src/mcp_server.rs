@@ -282,6 +282,7 @@ impl SnapServer {
             let title = match kind {
                 CaptureKind::Photo => "An agent is asking for a photo",
                 CaptureKind::Video => "An agent is asking for a video",
+                CaptureKind::File => "An agent is asking for a file",
             };
             self.deps.notifier.notify(title, &prompt);
         }
@@ -361,6 +362,7 @@ impl SnapServer {
                         let duration = media.video_duration_secs(&path)?;
                         Ok((stills.iter().map(to_agent_jpeg).collect(), Some(duration)))
                     }
+                    CaptureKind::File => Err(anyhow::anyhow!("file captures can't be shown yet")),
                 }
             });
         let shown = rec.path.display();

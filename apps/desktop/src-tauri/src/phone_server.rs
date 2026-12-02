@@ -526,6 +526,7 @@ fn mime_matches(kind: CaptureKind, mime: &str) -> bool {
     match kind {
         CaptureKind::Photo => mime.starts_with("image/"),
         CaptureKind::Video => mime.starts_with("video/"),
+        CaptureKind::File => false,
     }
 }
 

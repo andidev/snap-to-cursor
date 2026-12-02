@@ -30,7 +30,7 @@ pub fn paste_key(
     kind: CaptureKind,
     overrides: &HashMap<String, PasteKey>,
 ) -> PasteKey {
-    if kind == CaptureKind::Video {
+    if matches!(kind, CaptureKind::Video | CaptureKind::File) {
         return PasteKey::Cmd;
     }
     if let Some(k) = overrides.get(bundle_id) {

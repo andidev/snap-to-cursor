@@ -776,6 +776,7 @@ mod tests {
             captured_at: Utc::now() - chrono::Duration::seconds(120),
             prompt: None,
             origin: crate::store::Origin::Agent,
+            name: None,
         };
         l.set(rec.clone());
         assert!(l.get_since(chrono::Duration::seconds(60)).is_none());

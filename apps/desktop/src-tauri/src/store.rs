@@ -15,6 +15,7 @@ use tokio::io::AsyncWriteExt;
 pub enum CaptureKind {
     Photo,
     Video,
+    File,
 }
 
 impl CaptureKind {
@@ -22,6 +23,7 @@ impl CaptureKind {
         match self {
             CaptureKind::Photo => "photo",
             CaptureKind::Video => "video",
+            CaptureKind::File => "file",
         }
     }
 }
@@ -47,6 +49,9 @@ pub struct CaptureRecord {
     pub prompt: Option<String>,
     #[serde(default)]
     pub origin: Origin,
+    /// The sanitized file name; set for `File` captures only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -128,6 +133,32 @@ fn saved_extension(meta: &SaveMeta) -> String {
     }
 }
 
+/// A file name that is safe to save under: no directories, control characters, `:` or leading
+/// dots, at most 100 characters (the stem is cut, a 1-10 character extension is kept).
+pub fn sanitize_file_name(name: &str) -> String {
+    const MAX_CHARS: usize = 100;
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| if c == ':' { '-' } else { c })
+        .collect();
+    let cleaned = cleaned.trim().trim_start_matches('.').trim();
+    if cleaned.is_empty() {
+        return "file.bin".to_string();
+    }
+    if cleaned.chars().count() <= MAX_CHARS {
+        return cleaned.to_string();
+    }
+    match cleaned.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && (1..=10).contains(&ext.chars().count()) => {
+            let keep = MAX_CHARS - ext.chars().count() - 1;
+            format!("{}.{ext}", stem.chars().take(keep).collect::<String>())
+        }
+        _ => cleaned.chars().take(MAX_CHARS).collect(),
+    }
+}
+
 fn extension(mime: &str, original_name: &str) -> String {
     match mime {
         "image/jpeg" => "jpg",
@@ -172,13 +203,18 @@ impl Store {
     {
         tokio::fs::create_dir_all(&self.captures_dir).await?;
         let now = Utc::now();
-        let name = format!(
-            "{}_{}_{}.{}",
+        let stamp = format!(
+            "{}_{}_{}",
             now.with_timezone(&Local).format("%Y-%m-%d_%H-%M-%S"),
             meta.kind.as_str(),
             random_suffix(),
-            saved_extension(&meta),
         );
+        let file_name =
+            (meta.kind == CaptureKind::File).then(|| sanitize_file_name(&meta.original_name));
+        let name = match &file_name {
+            Some(n) => format!("{stamp}_{n}"),
+            None => format!("{stamp}.{}", saved_extension(&meta)),
+        };
         let final_path = self.captures_dir.join(&name);
         let part_path = self.captures_dir.join(format!("{name}.part"));
 
@@ -204,6 +240,7 @@ impl Store {
             captured_at: now,
             prompt: meta.prompt,
             origin: meta.origin,
+            name: file_name,
         };
         if let Err(e) = tokio::fs::rename(&part_path, &final_path).await {
             let _ = tokio::fs::remove_file(&part_path).await;
@@ -252,6 +289,46 @@ mod tests {
             prompt: None,
             origin: Origin::Agent,
         }
+    }
+
+    #[test]
+    fn sanitize_file_name_cases() {
+        assert_eq!(sanitize_file_name("report.pdf"), "report.pdf");
+        assert_eq!(sanitize_file_name("../../.zshrc"), "zshrc");
+        assert_eq!(sanitize_file_name("a/b\\c.pdf"), "c.pdf");
+        assert_eq!(sanitize_file_name("x:y\u{7}.txt"), "x-y.txt");
+        assert_eq!(sanitize_file_name(""), "file.bin");
+        assert_eq!(sanitize_file_name("..."), "file.bin");
+    }
+
+    #[test]
+    fn sanitize_caps_length_keeps_extension() {
+        let long = format!("{}.pdf", "é".repeat(300));
+        let s = sanitize_file_name(&long);
+        assert!(s.chars().count() <= 100, "{}", s.chars().count());
+        assert!(s.ends_with(".pdf"));
+    }
+
+    #[tokio::test]
+    async fn file_kind_keeps_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let m = SaveMeta {
+            kind: CaptureKind::File,
+            origin: Origin::Owner,
+            mime: "application/pdf".into(),
+            original_name: "Q3 report.pdf".into(),
+            ..meta()
+        };
+        let rec = store
+            .save_stream(m, ok_chunks(&[b"%PDF"]), 1024)
+            .await
+            .unwrap();
+        assert_eq!(rec.name.as_deref(), Some("Q3 report.pdf"));
+        let saved = rec.path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(saved.contains("_file_"), "{saved}");
+        assert!(saved.ends_with("_Q3 report.pdf"), "{saved}");
+        assert!(!saved.ends_with(".pdf.pdf"), "{saved}");
     }
 
     fn ok_chunks(
