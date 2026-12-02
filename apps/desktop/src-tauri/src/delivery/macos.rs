@@ -191,7 +191,7 @@ fn file_url_string(p: &Path) -> anyhow::Result<objc2::rc::Retained<NSString>> {
 }
 
 /// Photo: `public.jpeg` + `public.tiff` from `agent_jpeg`, plus its file URL.
-/// Video: the file URL of `original`, plus its absolute path as plain text.
+/// Video or file: the file URL of `original`, plus its absolute path as plain text.
 pub fn write_clipboard(input: &PasteInput) -> anyhow::Result<()> {
     autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
@@ -217,13 +217,18 @@ pub fn write_clipboard(input: &PasteInput) -> anyhow::Result<()> {
                 anyhow::ensure!(ok, "could not write the photo to the clipboard");
             }
             CaptureKind::Video | CaptureKind::File => {
+                let what = if input.kind == CaptureKind::File {
+                    "file"
+                } else {
+                    "video"
+                };
                 let path = absolute(&input.original);
                 let url = file_url_string(&path)?;
                 let text = NSString::from_str(&path.to_string_lossy());
                 pb.clearContents();
                 let ok = pb.setString_forType(&url, unsafe { NSPasteboardTypeFileURL })
                     && pb.setString_forType(&text, unsafe { NSPasteboardTypeString });
-                anyhow::ensure!(ok, "could not write the video to the clipboard");
+                anyhow::ensure!(ok, "could not write the {what} to the clipboard");
             }
         }
         Ok(())
@@ -484,6 +489,7 @@ mod tests {
             kind: CaptureKind::Photo,
             original: d.path().join("original.heic"),
             agent_jpeg: Some(jpg.clone()),
+            file_name: None,
         };
         write_clipboard(&input).unwrap();
         let types = pasteboard_types();
@@ -511,6 +517,7 @@ mod tests {
             kind: CaptureKind::Video,
             original: mov.clone(),
             agent_jpeg: None,
+            file_name: None,
         };
         write_clipboard(&input).unwrap();
         let types = pasteboard_types();

@@ -755,6 +755,7 @@ async fn free_capture(
         kind: record.kind,
         original: record.path.clone(),
         agent_jpeg,
+        file_name: record.name.clone(),
     };
     let deliverer = state.deliverer.clone();
     let downloads = state.downloads_dir.clone();
