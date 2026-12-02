@@ -140,7 +140,9 @@ export default function App() {
       text: "Accessibility is off, so SnapToCursor can't paste into your apps.",
     });
   }
-  if (!notificationsOk) {
+  // Only an explicit Denied warns: the notification plugin never asks for authorization,
+  // so NotDetermined can last forever while notifications still show.
+  if (notifications === "denied") {
     warnings.push({
       which: "notifications",
       text: "Notifications are off, so you won't be told when an agent asks for a capture.",

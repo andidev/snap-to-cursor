@@ -301,6 +301,13 @@ describe("settings App", () => {
     expect(screen.getByRole("alert").textContent).toContain("Notifications");
   });
 
+  it("not_determined_shows_no_warning", async () => {
+    current = { ...status, permissions: { accessibility: true, notifications: "notdetermined" } };
+    await renderApp();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText(/Not asked yet/)).toBeTruthy();
+  });
+
   it("open_settings_button_invokes_command", async () => {
     current = { ...status, permissions: { accessibility: false, notifications: "denied" } };
     await renderApp();
