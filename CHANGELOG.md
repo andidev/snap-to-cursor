@@ -6,7 +6,7 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-02
+## [0.1.0] - 2026-12-03
 
 The first public release, for macOS (Apple silicon and Intel).
 
