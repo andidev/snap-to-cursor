@@ -246,9 +246,11 @@ pub fn run() {
                     "quit" => app.exit(0),
                     _ => {}
                 });
-            if let Some(icon) = app.default_window_icon() {
-                tray = tray.icon(icon.clone());
-            }
+            // A template image: macOS draws it black or white to match the menu bar.
+            // 36 px for the 18 pt menu bar on Retina screens.
+            let tray_icon =
+                tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
+            tray = tray.icon_templated(tray_icon);
             tray.build(app)?;
             Ok(())
         })
