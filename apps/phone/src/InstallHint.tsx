@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
+import { AddToPhoneIcon, PlusSquareIcon, ShareIcon, SmallCloseIcon } from "./icons";
 
 const DISMISSED_KEY = "stc.installHint";
 
@@ -28,24 +29,97 @@ function dismissed(): boolean {
   }
 }
 
+/** A button as the browser draws it, so the step can be matched by shape. */
+function Key({ icon, children }: { icon?: ReactNode; children: ReactNode }) {
+  return (
+    <span className="mx-0.5 inline-flex items-center gap-1 rounded-[7px] border border-line px-1.5 py-px align-[-1px] text-[14px] font-medium whitespace-nowrap">
+      {icon}
+      {children}
+    </span>
+  );
+}
+
+const STEPS: Record<Platform, ReactNode[]> = {
+  ios: [
+    <>
+      Tap <Key icon={<ShareIcon />}>Share</Key> in Safari. If you don't see it, it's under <Key>···</Key>
+    </>,
+    <>
+      Tap <Key icon={<PlusSquareIcon />}>Add to Home Screen</Key>
+    </>,
+    <>
+      Tap <Key>Add</Key>, then open SnapToCursor from its new icon
+    </>,
+  ],
+  android: [
+    <>
+      Open the browser menu <Key>⋮</Key>
+    </>,
+    <>
+      Tap <Key icon={<PlusSquareIcon />}>Add to Home screen</Key>
+    </>,
+    <>
+      Tap <Key>Add</Key>, then open SnapToCursor from its new icon
+    </>,
+  ],
+};
+
+function StepsSheet({ steps, onClose }: { steps: ReactNode[]; onClose: () => void }) {
+  const title = useId();
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col justify-end">
+      <div data-testid="install-backdrop" className="absolute inset-0 animate-fade-in bg-ink/35" onClick={onClose} />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={title}
+        className="relative mx-auto w-full max-w-md animate-sheet-up rounded-t-[22px] bg-white px-5 pt-2.5 pb-[calc(18px+env(safe-area-inset-bottom))]"
+      >
+        <span className="mx-auto mb-3.5 block h-[5px] w-9 rounded-full bg-line" aria-hidden="true" />
+        <h2 id={title} className="mb-1 text-[17px] font-semibold">
+          Add to Home Screen
+        </h2>
+        <p className="mb-4 text-[14px] leading-[1.45] text-muted">It opens full screen and stays paired.</p>
+        <ol className="flex flex-col gap-3.5">
+          {steps.map((step, i) => (
+            <li key={i} className="flex gap-3 text-[15px] leading-[1.6]">
+              <span className="mt-[2px] grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full bg-haze text-[12px] font-semibold">
+                {i + 1}
+              </span>
+              <span>{step}</span>
+            </li>
+          ))}
+        </ol>
+        <button
+          type="button"
+          onClick={onClose}
+          autoFocus
+          className="mt-5 h-[44px] w-full rounded-full bg-ink text-[15px] font-semibold text-white"
+        >
+          Done
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /**
- * Suggests adding the page to the Home Screen. A web page can't add itself (iOS has no install
- * prompt for pages), so this says where Safari keeps the command. Hidden once installed or dismissed.
+ * Suggests adding the page to the Home Screen: one small pill, whose How opens the steps. A web
+ * page can't add itself (iOS has no install prompt for pages), so the steps say where the browser
+ * keeps the command. Hidden once installed or dismissed.
  */
 export function InstallHint() {
-  const [shown, setShown] = useState(() => platform() !== null && !installed() && !dismissed());
-  if (!shown) return null;
+  const [os] = useState(platform);
+  const [shown, setShown] = useState(() => os !== null && !installed() && !dismissed());
+  const [open, setOpen] = useState(false);
+  if (!shown || !os) return null;
 
-  const steps =
-    platform() === "ios" ? (
-      <>
-        Tap <b className="font-semibold">Share</b>, then <b className="font-semibold">Add to Home Screen</b>.
-      </>
-    ) : (
-      <>
-        Open the browser menu, then tap <b className="font-semibold">Add to Home screen</b>.
-      </>
-    );
   const dismiss = () => {
     try {
       localStorage.setItem(DISMISSED_KEY, "dismissed");
@@ -56,17 +130,28 @@ export function InstallHint() {
   };
 
   return (
-    <aside
-      aria-label="Add to Home Screen"
-      className="mx-auto flex max-w-[20rem] flex-col gap-2 rounded-[18px] bg-haze px-4 py-3.5 text-[14px] leading-[1.45]"
-    >
-      <p>
-        <b className="font-semibold">Keep this on your Home Screen.</b> It opens full screen and stays
-        paired. {steps}
-      </p>
-      <button type="button" onClick={dismiss} className="self-end text-[14px] text-muted underline underline-offset-2">
-        Not now
-      </button>
-    </aside>
+    <>
+      <div className="mx-auto inline-flex items-center rounded-full bg-haze text-[14px]">
+        <button
+          type="button"
+          aria-label="How to add to Home Screen"
+          onClick={() => setOpen(true)}
+          className="inline-flex h-9 items-center gap-2 rounded-full pr-1 pl-3.5 font-medium"
+        >
+          <AddToPhoneIcon />
+          Add to Home Screen
+          <span className="rounded-full bg-ink px-2.5 py-[3px] text-[12px] font-semibold text-white">How</span>
+        </button>
+        <button
+          type="button"
+          aria-label="Hide this tip"
+          onClick={dismiss}
+          className="grid h-9 w-9 place-items-center rounded-full text-muted"
+        >
+          <SmallCloseIcon />
+        </button>
+      </div>
+      {open && <StepsSheet steps={STEPS[os]} onClose={() => setOpen(false)} />}
+    </>
   );
 }
