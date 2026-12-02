@@ -144,7 +144,7 @@ Expected:
 e2e runs paste mode in dry-run, so it never posts a keystroke. This item checks the real paste, with the release install or a debug build. Use your own apps, and keep a scratch window in front.
 
 Before you start:
-- In SnapToCursor's Settings → "Captures you send", "Goes to" is "Paste at cursor". The phone's "Goes to" shows the same.
+- SnapToCursor's Settings → "Captures you send" has "Paste at cursor" selected; the phone's "Goes to" shows the same.
 - Settings → "Permissions" shows Accessibility allowed. If it isn't, the first paste copies only and the phone says "Copied on your Mac. Press ⌘V to paste. To paste automatically, allow Accessibility in SnapToCursor's Settings." Allow it, then repeat.
 - **After updating SnapToCursor you may need to allow it again.** macOS ties the Accessibility grant to the app's signature. An unsigned or ad-hoc build that changed keeps its row in System Settings → Privacy & Security → Accessibility, switched on, but it no longer works. Remove the row with "−", then allow SnapToCursor again.
 

@@ -39,6 +39,8 @@ Default order: pair, photo, decline, cancel, video, liveness, freefolder, latest
 
 The free-capture scenarios tap only inside "Send to your Mac": request cards show the same "Take photo" label, so the tests take the first match below the section's heading, and the orchestrator checks no request is pending first. They never send a capture in Downloads mode, so your real `~/Downloads` is never written. Paste mode runs only in dry-run: the Mac copies to the clipboard (overwriting it) but never posts a keystroke and never asks for Accessibility. The real paste is item 8 of [`docs/manual-checklist.md`](../docs/manual-checklist.md).
 
+The freefolder cleanup resets the debug delivery folder to null (`/debug/delivery-folder` `{"path": null}`), removes `e2e-out-folder` and restores the previous mode, even when the scenario fails.
+
 Each scenario is its own UI test, `E2EUITests/test<Name>`, so it can run alone. The tests print `E2E-MARK …` lines; the orchestrator reacts to them, e.g. by pausing or revoking once the page is connected.
 
 ## Layout
