@@ -824,7 +824,10 @@ mod tests {
         inp.file_name = Some("a.zip".into());
         deliver(&cfg, &inp, &Fake(Mutex::new(0)), None, at());
         let attr = crate::store::tests::quarantine_attr(&out.join("a.zip")).expect("xattr");
-        assert!(attr.starts_with("0081;") && attr.ends_with(";SnapToCursor;"), "{attr}");
+        assert!(
+            attr.starts_with("0081;") && attr.ends_with(";SnapToCursor;"),
+            "{attr}"
+        );
     }
 
     #[test]

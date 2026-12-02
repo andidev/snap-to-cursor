@@ -355,7 +355,10 @@ pub(crate) mod tests {
         assert_eq!(sanitize_file_name("../../.zshrc"), "zshrc");
         assert_eq!(sanitize_file_name("a/b\\c.pdf"), "c.pdf");
         assert_eq!(sanitize_file_name("x:y\u{7}.txt"), "x-y.txt");
-        assert_eq!(sanitize_file_name("invoice\u{202E}fdp.zip"), "invoicefdp.zip");
+        assert_eq!(
+            sanitize_file_name("invoice\u{202E}fdp.zip"),
+            "invoicefdp.zip"
+        );
         assert_eq!(sanitize_file_name("a\u{200B}b.txt"), "ab.txt");
         assert_eq!(sanitize_file_name(""), "file.bin");
         assert_eq!(sanitize_file_name("..."), "file.bin");
@@ -447,7 +450,10 @@ pub(crate) mod tests {
             original_name: "a.zip".into(),
             ..meta()
         };
-        let rec = store.save_stream(m, ok_chunks(&[b"PK"]), 1024).await.unwrap();
+        let rec = store
+            .save_stream(m, ok_chunks(&[b"PK"]), 1024)
+            .await
+            .unwrap();
         let attr = quarantine_attr(&rec.path).expect("quarantine xattr");
         assert!(attr.starts_with("0081;"), "{attr}");
         assert!(attr.ends_with(";SnapToCursor;"), "{attr}");
