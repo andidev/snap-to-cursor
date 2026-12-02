@@ -60,7 +60,7 @@ async function renderApp() {
 describe("settings App", () => {
   it("renders the QR for the first URL and the URLs as text", async () => {
     await renderApp();
-    expect(screen.getByText("Pair your phone")).toBeTruthy();
+    expect(screen.getByText("Phone")).toBeTruthy();
     const img = screen.getByAltText("Pairing QR code") as HTMLImageElement;
     expect(img.src).toBe(`data:image/png;base64,QR(${URL1})`);
     expect(screen.getByText(MASKED1)).toBeTruthy();
@@ -98,21 +98,21 @@ describe("settings App", () => {
     ).toBeTruthy();
   });
 
-  it("launch at login toggle and open captures folder call commands", async () => {
+  it("open at login toggle and Show in Finder call commands", async () => {
     await renderApp();
     await act(async () => {
-      fireEvent.click(screen.getByLabelText("Launch at login"));
+      fireEvent.click(screen.getByLabelText("Open at login"));
     });
     expect(invoke).toHaveBeenCalledWith("set_launch_at_login", { enabled: false });
     await act(async () => {
-      fireEvent.click(screen.getByText("Open captures folder"));
+      fireEvent.click(screen.getByText("Show in Finder"));
     });
     expect(invoke).toHaveBeenCalledWith("open_captures_folder");
   });
 
   it("Unpair asks for confirmation, then revokes and refreshes the QR", async () => {
     await renderApp();
-    fireEvent.click(screen.getByText("Unpair phone"));
+    fireEvent.click(screen.getByText("Unpair phone…"));
     expect(invoke).not.toHaveBeenCalledWith("revoke_pairing");
     expect(
       screen.getByText("Unpair phone? This makes a new code; the paired phone stops working."),
@@ -134,7 +134,7 @@ describe("settings App", () => {
       return undefined;
     });
     await renderApp();
-    fireEvent.click(screen.getByText("Unpair phone"));
+    fireEvent.click(screen.getByText("Unpair phone…"));
     await act(async () => {
       fireEvent.click(screen.getByText("Confirm"));
     });
@@ -147,10 +147,10 @@ describe("settings App", () => {
 
   it("Cancel leaves pairing alone", async () => {
     await renderApp();
-    fireEvent.click(screen.getByText("Unpair phone"));
+    fireEvent.click(screen.getByText("Unpair phone…"));
     fireEvent.click(screen.getByText("Cancel"));
     expect(invoke).not.toHaveBeenCalledWith("revoke_pairing");
-    expect(screen.getByText("Unpair phone")).toBeTruthy();
+    expect(screen.getByText("Unpair phone…")).toBeTruthy();
   });
 
   it("polls status every 2 seconds", async () => {
@@ -219,14 +219,14 @@ describe("settings App", () => {
       await vi.advanceTimersByTimeAsync(2000); // poll 2 starts and hangs
     });
     await act(async () => {
-      fireEvent.click(screen.getByLabelText("Launch at login")); // action -> forced poll 3: false
+      fireEvent.click(screen.getByLabelText("Open at login")); // action -> forced poll 3: false
     });
-    expect((screen.getByLabelText("Launch at login") as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText("Open at login") as HTMLInputElement).checked).toBe(false);
     slow[0]({ ...status, launch_at_login: true }); // stale poll 2 lands late
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect((screen.getByLabelText("Launch at login") as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText("Open at login") as HTMLInputElement).checked).toBe(false);
   });
 
   it("show_reveals_token", async () => {
@@ -255,9 +255,11 @@ describe("settings App", () => {
     });
     expect(invoke).toHaveBeenCalledWith("set_delivery_mode", { mode: "downloads" });
     await act(async () => {
-      fireEvent.click(screen.getByLabelText("Custom folder"));
+      fireEvent.click(screen.getByLabelText("Folder"));
     });
-    expect(invoke).toHaveBeenCalledWith("set_delivery_mode", { mode: "folder" });
+    // No folder yet: picking Folder asks for one instead of switching to an empty folder mode.
+    expect(invoke).toHaveBeenCalledWith("choose_delivery_folder");
+    expect(invoke).not.toHaveBeenCalledWith("set_delivery_mode", { mode: "folder" });
   });
 
   it("choose_folder_shows_name", async () => {
@@ -272,7 +274,7 @@ describe("settings App", () => {
     });
     await renderApp();
     await act(async () => {
-      fireEvent.click(screen.getByText("Choose folder…"));
+      fireEvent.click(screen.getByLabelText("Folder"));
     });
     expect(invoke).toHaveBeenCalledWith("choose_delivery_folder");
     expect(screen.getByText("Receipts")).toBeTruthy();
@@ -322,5 +324,31 @@ describe("settings App", () => {
       fireEvent.click(buttons[1]);
     });
     expect(invoke).toHaveBeenCalledWith("open_permission_settings", { which: "notifications" });
+  });
+});
+
+describe("settings App, folder mode", () => {
+  it("with a folder set, picking Folder switches mode and Change… picks another", async () => {
+    current = { ...status, delivery: { mode: "paste", folder_name: "Shots" } };
+    await renderApp();
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText("Folder"));
+    });
+    expect(invoke).toHaveBeenCalledWith("set_delivery_mode", { mode: "folder" });
+    current = { ...status, delivery: { mode: "folder", folder_name: "Shots" } };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(screen.getByText("Shots")).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByText("Change…"));
+    });
+    expect(invoke).toHaveBeenCalledWith("choose_delivery_folder");
+  });
+
+  it("permission rows offer Open Settings only when off", async () => {
+    await renderApp();
+    expect(screen.queryByText("Open Settings")).toBeNull();
+    expect(screen.queryByText("After updating SnapToCursor you may need to allow it again.")).toBeNull();
   });
 });

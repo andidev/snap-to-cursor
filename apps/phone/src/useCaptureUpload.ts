@@ -7,7 +7,7 @@ export type UploadPhase<T> =
   | { kind: "idle" }
   | { kind: "uploading"; file: File; url: string; percent: number }
   | { kind: "failed"; file: File; url: string }
-  | { kind: "sent"; result: T };
+  | { kind: "sent"; file: File; url: string; result: T };
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -31,7 +31,7 @@ export function useCaptureUpload<T>(
   /** The upload in flight; anything an older (cancelled) upload reports is ignored. */
   const inFlight = useRef<AbortController | null>(null);
 
-  const previewUrl = phase.kind === "uploading" || phase.kind === "failed" ? phase.url : null;
+  const previewUrl = phase.kind === "idle" ? null : phase.url;
   useEffect(() => {
     return () => {
       if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -55,7 +55,7 @@ export function useCaptureUpload<T>(
       .then((result) => {
         if (!current()) return;
         inFlight.current = null;
-        setPhase({ kind: "sent", result });
+        setPhase({ kind: "sent", file, url, result });
         opts.onSent?.(result);
       })
       .catch((err: unknown) => {

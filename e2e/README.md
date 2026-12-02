@@ -29,7 +29,7 @@ Every external command is bounded with `perl -e 'alarm N; exec …'`. Output goe
 | cancel | Take photo → shutter → Use Photo → Cancel while sending; card is back at Take photo; then Decline | capture bodies are stalled (`/debug/capture-stall`) so Cancel lands mid-upload; after Cancel the call hasn't returned, the request is still pending and no `.part` file is left; result is `The person declined: <reason>` |
 | video | Record video → about 3 s → stop → Use Video; sending starts at once | `request_video` returns 6 JPEG frames and "Video saved at … (n s)" |
 | liveness | badge goes "Reconnecting…", then "Connected" again | SSE writes are paused for 25 s; presence goes false, then true |
-| freefolder | "Take photo" in "Send to your Mac" → shutter → Use Photo; shows "Saved to e2e-out-folder" | creates `<dev data>/e2e-out-folder`, sets it with `/debug/delivery-folder` and `PUT /api/delivery` mode `folder` (and checks both took before the phone sends); a file named `SnapToCursor YYYY-MM-DD at HH.MM.SS.<ext>` is there; cleanup removes the folder, sets the folder to null and restores the mode |
+| freefolder | "Take photo" with no request open → shutter → Use Photo; shows "Saved to e2e-out-folder" | creates `<dev data>/e2e-out-folder`, sets it with `/debug/delivery-folder` and `PUT /api/delivery` mode `folder` (and checks both took before the phone sends); a file named `SnapToCursor YYYY-MM-DD at HH.MM.SS.<ext>` is there; cleanup removes the folder, sets the folder to null and restores the mode |
 | latest | none (runs after freefolder) | MCP `get_latest_capture` returns 1 JPEG image block |
 | freepaste | as freefolder; shows exactly "Copied on your Mac. Press ⌘V to paste." | `/debug/delivery-dry-run` on, mode `paste`; the clipboard is set to text first, then `osascript -e 'clipboard info'` lists JPEG or TIFF (only the type list is read); cleanup turns dry-run off and restores the mode |
 | picker | "Goes to" shows "Paste at cursor"; choose "Downloads"; it shows "Downloads" | sets mode `paste` first; `GET /api/delivery` gives mode `downloads`; restores the previous mode. Nothing is sent |
@@ -37,7 +37,7 @@ Every external command is bounded with `perl -e 'alarm N; exec …'`. Output goe
 
 Default order: pair, photo, decline, cancel, video, liveness, freefolder, latest, freepaste, picker, unpair.
 
-The free-capture scenarios tap only inside "Send to your Mac": request cards show the same "Take photo" label, so the tests take the first match below the section's heading, and the orchestrator checks no request is pending first. They never send a capture in Downloads mode, so your real `~/Downloads` is never written. Paste mode runs only in dry-run: the Mac copies to the clipboard (overwriting it) but never posts a keystroke and never asks for Accessibility. The real paste is item 8 of [`docs/manual-checklist.md`](../docs/manual-checklist.md).
+The free-capture scenarios use the same "Take photo" button as requests: with no request open it sends a free capture, so the orchestrator checks no request is pending first. They never send a capture in Downloads mode, so your real `~/Downloads` is never written. Paste mode runs only in dry-run: the Mac copies to the clipboard (overwriting it) but never posts a keystroke and never asks for Accessibility. The real paste is item 8 of [`docs/manual-checklist.md`](../docs/manual-checklist.md).
 
 The freefolder cleanup resets the debug delivery folder to null (`/debug/delivery-folder` `{"path": null}`), removes `e2e-out-folder` and restores the previous mode, even when the scenario fails.
 

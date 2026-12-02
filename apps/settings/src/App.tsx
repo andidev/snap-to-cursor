@@ -23,27 +23,52 @@ const maskToken = (url: string) => url.replace(/([?&]t=)[^&#\s]*/, `$1${MASK}`);
 const MODES: [DeliveryMode, string][] = [
   ["paste", "Paste at cursor"],
   ["downloads", "Downloads"],
-  ["folder", "Custom folder"],
+  ["folder", "Folder"],
 ];
 
 const POLL_MS = 2000;
 const MCP_NAME = "snaptocursor";
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+/** A macOS-style button: small, white, hairline edge. */
+function MacButton({ children, onClick, primary = false }: { children: ReactNode; onClick: () => void; primary?: boolean }) {
+  const look = primary
+    ? "bg-cursor text-white"
+    : "bg-white shadow-[0_0_0_0.5px_rgba(0,0,0,.2),0_1px_1px_rgba(0,0,0,.06)] active:bg-haze";
   return (
-    <section className="mt-6">
-      <h2 className="text-base font-semibold">{title}</h2>
-      <div className="mt-2 space-y-2">{children}</div>
+    <button type="button" onClick={onClick} className={`h-6 shrink-0 rounded-md px-2.5 text-[13px] whitespace-nowrap ${look}`}>
+      {children}
+    </button>
+  );
+}
+
+function Group({ title, children, tone = "plain" }: { title?: string; children: ReactNode; tone?: "plain" | "warn" | "error" }) {
+  const look = {
+    plain: "bg-white shadow-[0_0_0_0.5px_rgba(0,0,0,.12)] divide-line",
+    warn: "bg-[#fff8e6] shadow-[0_0_0_0.5px_rgba(194,124,0,.35)] divide-[rgba(194,124,0,.2)]",
+    error: "bg-[#fdecea] shadow-[0_0_0_0.5px_rgba(217,45,32,.3)] divide-[rgba(217,45,32,.15)] text-[#8c1d13]",
+  }[tone];
+  return (
+    <section className="mt-5 first:mt-0">
+      {title && <h2 className="mb-[7px] ml-1 text-[13px] font-semibold text-muted">{title}</h2>}
+      <div className={`divide-y-[0.5px] rounded-[10px] ${look}`}>{children}</div>
     </section>
   );
 }
 
-function CopyRow({ label, text }: { label: string; text: string }) {
+function Row({ children }: { children: ReactNode }) {
+  return <div className="flex min-h-11 items-center justify-between gap-3 px-3.5 py-2">{children}</div>;
+}
+
+function Dot({ color }: { color: string }) {
+  return <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${color}`} aria-hidden="true" />;
+}
+
+function CopyButton({ label, text }: { label: string; text: string }) {
   const [copied, setCopied] = useState(false);
   return (
-    <div>
-      <button
-        className="rounded border px-2 py-1 text-sm"
+    <span className="flex items-center gap-2">
+      {copied && <span className="text-xs text-ok">Copied</span>}
+      <MacButton
         onClick={async () => {
           await navigator.clipboard.writeText(text);
           setCopied(true);
@@ -51,9 +76,19 @@ function CopyRow({ label, text }: { label: string; text: string }) {
         }}
       >
         {label}
-      </button>
-      {copied && <span className="ml-2 text-xs text-green-700">Copied</span>}
-      <code className="mt-1 block break-all rounded bg-gray-100 p-2 text-xs">{text}</code>
+      </MacButton>
+    </span>
+  );
+}
+
+function ConfigBlock({ label, text }: { label: string; text: string }) {
+  return (
+    <div className="px-3.5 py-2.5">
+      <div className="flex items-center justify-between gap-3">
+        <span>{label.replace("Copy ", "")}</span>
+        <CopyButton label={label} text={text} />
+      </div>
+      <code className="mt-2 block rounded-md bg-haze px-2.5 py-2 font-mono text-[11.5px] break-all text-muted">{text}</code>
     </div>
   );
 }
@@ -62,20 +97,12 @@ function PairingQr({ url }: { url: string }) {
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    QRCode.toDataURL(url, { width: 220, margin: 1 }).then((s) => live && setSrc(s));
+    QRCode.toDataURL(url, { width: 264, margin: 1 }).then((s) => live && setSrc(s));
     return () => {
       live = false;
     };
   }, [url]);
-  return src ? <img src={src} alt="Pairing QR code" width={220} height={220} /> : null;
-}
-
-function SettingsButton({ onOpen }: { onOpen: () => void }) {
-  return (
-    <button className="rounded border px-2 py-1 text-sm" onClick={onOpen}>
-      Open System Settings
-    </button>
-  );
+  return src ? <img src={src} alt="Pairing QR code" width={132} height={132} className="shrink-0" /> : null;
 }
 
 export default function App() {
@@ -123,7 +150,7 @@ export default function App() {
   };
 
   if (!status) {
-    return <main className="p-6 font-sans text-sm">{error ?? "Loading…"}</main>;
+    return <main className="min-h-screen p-6 text-[13px]">{error ?? "Loading…"}</main>;
   }
 
   const urlsKey = status.pairing_urls.join("\n");
@@ -131,14 +158,16 @@ export default function App() {
   const { accessibility, notifications } = status.permissions;
   const notificationsOk = notifications === "granted";
   const mode = status.delivery.mode;
-  const openSettings = (which: PermissionPane) =>
-    act(() => invoke("open_permission_settings", { which }));
+  const folderName = status.delivery.folder_name;
+  const openSettings = (which: PermissionPane) => act(() => invoke("open_permission_settings", { which }));
+  const chooseFolder = () => act(() => invoke("choose_delivery_folder"));
+  const setMode = (next: DeliveryMode) =>
+    // With no folder yet, picking Folder asks for one; choosing it also switches the mode.
+    next === "folder" && !folderName ? chooseFolder() : act(() => invoke("set_delivery_mode", { mode: next }));
+
   const warnings: { which: PermissionPane; text: string }[] = [];
   if (!accessibility && mode === "paste") {
-    warnings.push({
-      which: "accessibility",
-      text: "Accessibility is off, so SnapToCursor can't paste into your apps.",
-    });
+    warnings.push({ which: "accessibility", text: "Accessibility is off, so SnapToCursor can't paste into your apps." });
   }
   // Only an explicit Denied warns: the notification plugin never asks for authorization,
   // so NotDetermined can last forever while notifications still show.
@@ -148,6 +177,7 @@ export default function App() {
       text: "Notifications are off, so you won't be told when an agent asks for a capture.",
     });
   }
+  const problems = [...status.problems, ...(error ? [error] : []), ...(actionError ? [actionError] : [])];
 
   const httpConfig = JSON.stringify({ mcpServers: { [MCP_NAME]: { url: status.mcp_url } } });
   const stdioConfig = JSON.stringify({
@@ -155,142 +185,212 @@ export default function App() {
   });
   const addCommand = `claude mcp add --transport http --scope user ${MCP_NAME} ${status.mcp_url}`;
 
+  const permission = (name: string, ok: boolean, text: string, which: PermissionPane, note?: string) => (
+    <Row>
+      <div>
+        {name}
+        {note && <div className="mt-0.5 text-xs text-muted">{note}</div>}
+      </div>
+      <span className="flex items-center gap-3">
+        <span className="flex items-center gap-1.5">
+          <Dot color={ok ? "bg-ok" : "bg-danger"} />
+          {text}
+        </span>
+        {!ok && <MacButton onClick={() => openSettings(which)}>Open Settings</MacButton>}
+      </span>
+    </Row>
+  );
+
   return (
-    <main className="p-6 font-sans text-sm">
-      <h1 className="text-xl font-semibold">SnapToCursor</h1>
-      {[...status.problems, ...(error ? [error] : []), ...(actionError ? [actionError] : [])].map((p) => (
-        <p key={p} className="mt-2 rounded bg-red-100 p-2 text-red-800">
-          {p}
-        </p>
-      ))}
+    <main className="min-h-screen px-6 pt-[22px] pb-8 text-[13px]">
+      <header className="mb-[18px] flex items-center justify-between">
+        <h1 className="flex items-center gap-1 text-xl font-semibold tracking-[-0.01em]">
+          SnapToCursor
+          <i className="inline-block h-5 w-[2px] rounded-[1px] bg-cursor" aria-hidden="true" />
+        </h1>
+        <span className="flex items-center gap-1.5 text-muted">
+          <Dot color={status.phone_connected ? "bg-ok" : "bg-[#b0b3ba]"} />
+          {status.phone_connected ? "Phone connected" : "No phone connected"}
+        </span>
+      </header>
+
+      {problems.length > 0 && (
+        <Group tone="error">
+          {problems.map((p) => (
+            <Row key={p}>
+              <span>{p}</span>
+            </Row>
+          ))}
+        </Group>
+      )}
 
       {warnings.length > 0 && (
-        <div role="alert" className="mt-2 space-y-2 rounded bg-amber-100 p-2 text-amber-900">
-          {warnings.map((w) => (
-            <div key={w.which} className="flex items-center justify-between gap-2">
-              <span>{w.text}</span>
-              <SettingsButton onOpen={() => openSettings(w.which)} />
-            </div>
-          ))}
+        <div role="alert">
+          <Group tone="warn">
+            {warnings.map((w) => (
+              <Row key={w.which}>
+                <span>{w.text}</span>
+                <MacButton primary onClick={() => openSettings(w.which)}>
+                  Open Settings
+                </MacButton>
+              </Row>
+            ))}
+          </Group>
         </div>
       )}
 
-      <Section title="Pair your phone">
+      <Group title="Phone">
         {status.pairing_urls.length > 0 ? (
-          <>
+          <div className="flex items-center gap-[18px] p-4">
             <PairingQr url={status.pairing_urls[0]} />
-            {status.pairing_urls.map((u) => (
-              <p key={u} className="break-all text-xs">
-                {revealed ? u : maskToken(u)}
+            <div className="min-w-0">
+              <p className="leading-[1.45]">
+                <b className="font-semibold">Scan with your iPhone camera</b>
+                <br />
+                <span className="text-muted">Then add the page to your Home Screen to open it in one tap.</span>
               </p>
-            ))}
-            <div className="flex gap-2">
-              <button className="rounded border px-2 py-1 text-sm" onClick={() => setRevealedKey(revealed ? null : urlsKey)}>
-                {revealed ? "Hide" : "Show"}
-              </button>
-              <button
-                className="rounded border px-2 py-1 text-sm"
-                onClick={() => act(() => navigator.clipboard.writeText(status.pairing_urls[0]))}
-              >
-                Copy link
-              </button>
+              <div className="mt-2 mb-2.5 space-y-0.5">
+                {status.pairing_urls.map((u) => (
+                  <p key={u} className="font-mono text-xs break-all text-muted">
+                    {revealed ? u : maskToken(u)}
+                  </p>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <MacButton onClick={() => act(() => navigator.clipboard.writeText(status.pairing_urls[0]))}>Copy link</MacButton>
+                <MacButton onClick={() => setRevealedKey(revealed ? null : urlsKey)}>{revealed ? "Hide" : "Show"}</MacButton>
+              </div>
             </div>
-          </>
-        ) : (
-          <p>No network address found. Connect this Mac to Wi-Fi.</p>
-        )}
-        <p>{status.phone_connected ? "Phone connected" : "No phone connected"}</p>
-      </Section>
-
-      <Section title="Connect an agent">
-        <CopyRow label="Copy command" text={addCommand} />
-        <CopyRow label="Copy HTTP config" text={httpConfig} />
-        <CopyRow label="Copy stdio config" text={stdioConfig} />
-        <p className="text-xs text-gray-600">
-          Tools that only start a command use the stdio form; they launch SnapToCursor if it isn't running.
-        </p>
-      </Section>
-
-      <Section title="General">
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={status.launch_at_login}
-            onChange={(e) => act(() => invoke("set_launch_at_login", { enabled: e.target.checked }))}
-          />
-          Launch at login
-        </label>
-      </Section>
-
-      <Section title="Captures you send">
-        {MODES.map(([value, label]) => (
-          <label key={value} className="flex items-center gap-2">
-            <input
-              type="radio"
-              name="delivery-mode"
-              checked={mode === value}
-              onChange={() => act(() => invoke("set_delivery_mode", { mode: value }))}
-            />
-            {label}
-          </label>
-        ))}
-        <div className="flex items-center gap-2">
-          <button
-            className="rounded border px-2 py-1"
-            onClick={() => act(() => invoke("choose_delivery_folder"))}
-          >
-            Choose folder…
-          </button>
-          <span>{status.delivery.folder_name ?? "No folder chosen"}</span>
-        </div>
-        <button
-          className="rounded border px-2 py-1"
-          onClick={() => act(() => invoke("open_captures_folder"))}
-        >
-          Open captures folder
-        </button>
-      </Section>
-
-      <Section title="Permissions">
-        <div className="flex items-center justify-between gap-2">
-          <span>Accessibility: {accessibility ? "Allowed" : "Not allowed"}</span>
-          <SettingsButton onOpen={() => openSettings("accessibility")} />
-        </div>
-        <p className="text-xs text-gray-600">After updating SnapToCursor you may need to allow it again.</p>
-        <div className="flex items-center justify-between gap-2">
-          <span>
-            Notifications:{" "}
-            {notificationsOk ? "Allowed" : notifications === "denied" ? "Denied" : "Not asked yet"}
-          </span>
-          <SettingsButton onOpen={() => openSettings("notifications")} />
-        </div>
-      </Section>
-
-      <Section title="Danger zone">
-        {confirming ? (
-          <div className="space-y-2">
-            <p>Unpair phone? This makes a new code; the paired phone stops working.</p>
-            <button
-              className="mr-2 rounded bg-red-600 px-2 py-1 text-white"
-              onClick={() =>
-                act(async () => {
-                  await invoke("revoke_pairing");
-                  setConfirming(false);
-                })
-              }
-            >
-              Confirm
-            </button>
-            <button className="rounded border px-2 py-1" onClick={() => setConfirming(false)}>
-              Cancel
-            </button>
           </div>
         ) : (
-          <button className="rounded border border-red-600 px-2 py-1 text-red-700" onClick={() => setConfirming(true)}>
-            Unpair phone
-          </button>
+          <Row>
+            <span>No network address found. Connect this Mac to Wi-Fi.</span>
+          </Row>
         )}
-      </Section>
+      </Group>
+
+      <Group title="Captures you send">
+        <Row>
+          <span>Goes to</span>
+          <div role="radiogroup" aria-label="Goes to" className="inline-flex rounded-[7px] bg-[#e8e8ed] p-0.5">
+            {MODES.map(([value, label]) => (
+              <label
+                key={value}
+                className="h-[22px] cursor-pointer rounded-[5px] px-[11px] text-[12.5px] leading-[22px] has-[:checked]:bg-white has-[:checked]:font-medium has-[:checked]:shadow-[0_1px_2px_rgba(0,0,0,.15)] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-cursor"
+              >
+                <input
+                  type="radio"
+                  name="delivery-mode"
+                  className="sr-only"
+                  checked={mode === value}
+                  onChange={() => setMode(value)}
+                />
+                {label}
+              </label>
+            ))}
+          </div>
+        </Row>
+        {mode === "folder" && (
+          <Row>
+            <span>Folder</span>
+            <span className="flex items-center gap-2.5">
+              <span className="text-muted">{folderName ?? "No folder chosen"}</span>
+              <MacButton onClick={chooseFolder}>{folderName ? "Change…" : "Choose…"}</MacButton>
+            </span>
+          </Row>
+        )}
+        <Row>
+          <span>Every capture is also kept on this Mac</span>
+          <MacButton onClick={() => act(() => invoke("open_captures_folder"))}>Show in Finder</MacButton>
+        </Row>
+      </Group>
+
+      <Group title="Agents">
+        <Row>
+          <div>
+            Claude Code
+            <div className="mt-0.5 text-xs text-muted">Adds SnapToCursor with one Terminal command</div>
+          </div>
+          <CopyButton label="Copy command" text={addCommand} />
+        </Row>
+        <details className="group">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between px-3.5 py-2 [&::-webkit-details-marker]:hidden">
+            <span>Cursor and other apps</span>
+            <span className="text-[#9a9ea6]">
+              <span className="group-open:hidden">Show config ›</span>
+              <span className="hidden group-open:inline">Hide config</span>
+            </span>
+          </summary>
+          <div className="border-t-[0.5px] border-line">
+            <ConfigBlock label="Copy HTTP config" text={httpConfig} />
+            <ConfigBlock label="Copy stdio config" text={stdioConfig} />
+            <p className="px-3.5 pb-3 text-xs text-muted">
+              Tools that only start a command use the stdio form; they launch SnapToCursor if it isn't running.
+            </p>
+          </div>
+        </details>
+      </Group>
+
+      <Group title="Permissions">
+        {permission(
+          "Accessibility",
+          accessibility,
+          accessibility ? "Allowed" : "Off",
+          "accessibility",
+          accessibility ? undefined : "After updating SnapToCursor you may need to allow it again.",
+        )}
+        {permission(
+          "Notifications",
+          notificationsOk,
+          notificationsOk ? "Allowed" : notifications === "denied" ? "Off" : "Not asked yet",
+          "notifications",
+        )}
+      </Group>
+
+      <Group title="General">
+        <Row>
+          <label htmlFor="login" className="flex-1 cursor-pointer">
+            Open at login
+          </label>
+          <input
+            id="login"
+            type="checkbox"
+            role="switch"
+            checked={status.launch_at_login}
+            onChange={(e) => act(() => invoke("set_launch_at_login", { enabled: e.target.checked }))}
+            className="relative h-[22px] w-[38px] cursor-pointer appearance-none rounded-full bg-[#d9d9de] transition-colors checked:bg-ok after:absolute after:top-[2px] after:left-[2px] after:h-[18px] after:w-[18px] after:rounded-full after:bg-white after:shadow-[0_1px_2px_rgba(0,0,0,.25)] after:transition-transform checked:after:translate-x-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cursor"
+          />
+        </Row>
+      </Group>
+
+      <Group>
+        {confirming ? (
+          <div className="space-y-2.5 px-3.5 py-3">
+            <p>Unpair phone? This makes a new code; the paired phone stops working.</p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                className="h-6 rounded-md bg-danger px-2.5 text-white"
+                onClick={() =>
+                  act(async () => {
+                    await invoke("revoke_pairing");
+                    setConfirming(false);
+                  })
+                }
+              >
+                Confirm
+              </button>
+              <MacButton onClick={() => setConfirming(false)}>Cancel</MacButton>
+            </div>
+          </div>
+        ) : (
+          <Row>
+            <button type="button" className="text-danger" onClick={() => setConfirming(true)}>
+              Unpair phone…
+            </button>
+          </Row>
+        )}
+      </Group>
     </main>
   );
 }
