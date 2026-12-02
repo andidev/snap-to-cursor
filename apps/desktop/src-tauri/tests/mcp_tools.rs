@@ -758,22 +758,29 @@ fn owner_capture(e: &Env, kind: CaptureKind, age: chrono::Duration) -> CaptureRe
     let (src, name, mime) = match kind {
         CaptureKind::Photo => ("sample.jpg", "owner.jpg", "image/jpeg"),
         CaptureKind::Video => ("sample.mov", "owner.mov", "video/quicktime"),
-        CaptureKind::File => unreachable!("no file fixtures yet"),
+        CaptureKind::File => ("", "notes.txt", "text/plain"),
     };
     let path = e.dir.path().join(name);
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
-            .join(src),
-        &path,
-    )
-    .unwrap();
+    let bytes = if kind == CaptureKind::File {
+        let body = b"meeting notes\n";
+        std::fs::write(&path, body).unwrap();
+        body.len() as u64
+    } else {
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures")
+                .join(src),
+            &path,
+        )
+        .unwrap();
+        1
+    };
     CaptureRecord {
         request_id: None,
         kind,
         path,
         mime: mime.into(),
-        bytes: 1,
+        bytes,
         captured_at: chrono::Utc::now() - age,
         prompt: None,
         origin: snaptocursor::store::Origin::Owner,
@@ -823,6 +830,23 @@ async fn latest_returns_owner_video_frames() {
         "{:?}",
         texts(&r)
     );
+}
+
+#[tokio::test]
+async fn latest_file_capture_is_path_only() {
+    let e = start().await;
+    let rec = owner_capture(&e, CaptureKind::File, chrono::Duration::seconds(30));
+    let want = format!(
+        "File saved at {} (text/plain, {} bytes)",
+        rec.path.display(),
+        rec.bytes
+    );
+    e.latest.set(rec);
+    let r = call_latest(&e, serde_json::json!({})).await;
+    assert!(!is_error(&r), "{r:?}");
+    assert_eq!(r.content.len(), 1, "{r:?}");
+    assert_eq!(texts(&r), vec![want]);
+    assert!(images(&r).is_empty());
 }
 
 #[tokio::test]
