@@ -288,14 +288,16 @@ pub fn drop_dead_connections(stream: &mut tokio::net::TcpStream) {
 /// only). Android resolves `<name>.local` to the Mac's IPv6 link-local address first, so an
 /// IPv4-only server refuses it. Two sockets rather than one dual-stack `[::]`: macOS lets a
 /// dual-stack bind succeed while another program holds the IPv4 port, which would hide the
-/// conflict. The IPv4 bind's error is returned as is; an IPv6 bind that fails is logged and
-/// skipped, which leaves the server as it was before IPv6 (IPv4 only).
+/// conflict. The IPv4 bind's error is returned as is, and so is an IPv6 port that another
+/// program holds: starting on IPv4 alone would leave `.local` silently refused on Android. Only
+/// a Mac without IPv6 (any other IPv6 error) is logged and skipped, leaving the server IPv4 only.
 pub fn bind_phone_listeners(port: u16) -> std::io::Result<Vec<std::net::TcpListener>> {
     let v4 = std::net::TcpListener::bind(("0.0.0.0", port))?;
     let port = v4.local_addr()?.port();
     let mut listeners = vec![v4];
     match bind_ipv6_only(port) {
         Ok(v6) => listeners.push(v6),
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => return Err(e),
         Err(e) => eprintln!("phone server: no IPv6 listener on port {port}: {e}"),
     }
     Ok(listeners)
@@ -992,6 +994,16 @@ mod listener_tests {
     #[test]
     fn phone_listener_reports_a_taken_port() {
         let held = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        let err = bind_phone_listeners(port).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+    }
+
+    #[test]
+    fn phone_listener_reports_a_port_taken_on_ipv6_only() {
+        // Another program holds [::]:port but not 0.0.0.0:port. Starting on IPv4 alone would
+        // leave Android's `.local` (IPv6) silently refused, so it is reported like IPv4.
+        let held = bind_ipv6_only(0).unwrap();
         let port = held.local_addr().unwrap().port();
         let err = bind_phone_listeners(port).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
