@@ -549,3 +549,23 @@ describe("pairing", () => {
     expect(signal.aborted).toBe(true);
   });
 });
+
+describe("App, which Mac", () => {
+  afterEach(() => document.head.querySelector('meta[name="snaptocursor-mac"]')?.remove());
+
+  it("shows the Mac's name from the page next to the title, leaving the badge as it was", () => {
+    const meta = document.createElement("meta");
+    meta.name = "snaptocursor-mac";
+    meta.content = "Office iMac";
+    document.head.append(meta);
+    render(<App />);
+    act(() => setConn("connected"));
+    expect(screen.getByLabelText("Mac: Office iMac").textContent).toBe("Office iMac");
+    expect(screen.getByRole("status").textContent).toBe("Connected");
+  });
+
+  it("shows no name when the page carries none", () => {
+    render(<App />);
+    expect(screen.queryByLabelText(/^Mac:/)).toBeNull();
+  });
+});

@@ -27,6 +27,7 @@ const status = {
   delivery: { mode: "paste", folder_name: null as string | null },
   permissions: { accessibility: true, notifications: "granted" },
   pair_request: null as { code: string; device: string } | null,
+  phone_name: { name: "MacBook Pro", custom: null as string | null, default: "MacBook Pro", max_chars: 30 },
 };
 
 let current = status;
@@ -468,5 +469,37 @@ describe("settings App, folder mode", () => {
     await renderApp();
     expect(screen.queryByText("Open Settings")).toBeNull();
     expect(screen.queryByText("After updating SnapToCursor you may need to allow it again.")).toBeNull();
+  });
+});
+
+describe("settings App, name on phone", () => {
+  it("shows the Mac's own name as the placeholder and saves a typed name on Enter", async () => {
+    await renderApp();
+    const field = screen.getByLabelText("Name on phone") as HTMLInputElement;
+    expect(field.value).toBe("");
+    expect(field.placeholder).toBe("MacBook Pro");
+    expect(field.maxLength).toBe(30);
+    await act(async () => {
+      fireEvent.change(field, { target: { value: "  Office  " } });
+      fireEvent.keyDown(field, { key: "Enter" });
+      fireEvent.blur(field);
+    });
+    expect(invoke).toHaveBeenCalledWith("set_phone_name", { name: "Office" });
+  });
+
+  it("clearing the name goes back to the Mac's own, and an unchanged name saves nothing", async () => {
+    current = { ...status, phone_name: { ...status.phone_name, name: "Office", custom: "Office" } };
+    await renderApp();
+    const field = screen.getByLabelText("Name on phone") as HTMLInputElement;
+    expect(field.value).toBe("Office");
+    await act(async () => {
+      fireEvent.blur(field);
+    });
+    expect(invoke).not.toHaveBeenCalledWith("set_phone_name", expect.anything());
+    await act(async () => {
+      fireEvent.change(field, { target: { value: "" } });
+      fireEvent.blur(field);
+    });
+    expect(invoke).toHaveBeenCalledWith("set_phone_name", { name: "" });
   });
 });

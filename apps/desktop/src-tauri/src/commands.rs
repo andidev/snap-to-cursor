@@ -14,6 +14,7 @@ use crate::delivery::{
 use crate::hostname;
 use crate::pair_requests::{PairRequestView, PairRequests};
 use crate::pairing::{pairing_urls, Pairing};
+use crate::phone_name::{PhoneName, FALLBACK_NAME, MAX_NAME_CHARS};
 use crate::phone_server::Presence;
 
 /// Everything the settings window needs, shared as Tauri managed state.
@@ -25,6 +26,8 @@ pub struct SettingsState {
     pub delivery: Arc<DeliverySettings>,
     pub permissions: Arc<dyn Permissions>,
     pub pair_requests: Arc<PairRequests>,
+    /// This Mac's name on the phone; the app swaps in the one the phone server uses.
+    pub phone_name: Arc<PhoneName>,
     problems: Mutex<Vec<String>>,
 }
 
@@ -46,6 +49,7 @@ impl SettingsState {
             delivery,
             permissions,
             pair_requests,
+            phone_name: Arc::new(PhoneName::in_memory(FALLBACK_NAME)),
             problems: Mutex::new(Vec::new()),
         }
     }
@@ -76,6 +80,28 @@ pub struct Status {
     pub permissions: PermissionsView,
     /// A phone asking to be paired, waiting for Allow or Deny.
     pub pair_request: Option<PairRequestView>,
+    pub phone_name: PhoneNameView,
+}
+
+/// What Settings shows of the phone name: the one in use, and the Mac's own as the placeholder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PhoneNameView {
+    pub name: String,
+    /// `None` while the Mac's own name is used.
+    pub custom: Option<String>,
+    pub default: String,
+    pub max_chars: usize,
+}
+
+impl From<&PhoneName> for PhoneNameView {
+    fn from(n: &PhoneName) -> PhoneNameView {
+        PhoneNameView {
+            name: n.get(),
+            custom: n.custom(),
+            default: n.default_name().to_string(),
+            max_chars: MAX_NAME_CHARS,
+        }
+    }
 }
 
 pub(crate) fn build_status(
@@ -99,6 +125,7 @@ pub(crate) fn build_status(
             notifications: s.permissions.notifications(),
         },
         pair_request: s.pair_requests.pending(),
+        phone_name: PhoneNameView::from(s.phone_name.as_ref()),
     }
 }
 
@@ -175,6 +202,23 @@ pub fn set_launch_at_login(app: AppHandle, enabled: bool) -> Result<(), String> 
 #[tauri::command]
 pub fn open_save_folder(state: State<'_, Arc<SettingsState>>) {
     crate::app::open_save_folder(&state.delivery);
+}
+
+/// The name this Mac goes by on the phone. Blank goes back to the Mac's own name.
+#[tauri::command]
+pub fn set_phone_name(
+    state: State<'_, Arc<SettingsState>>,
+    name: String,
+) -> Result<PhoneNameView, String> {
+    apply_phone_name(&state, &name)
+}
+
+pub(crate) fn apply_phone_name(s: &SettingsState, name: &str) -> Result<PhoneNameView, String> {
+    s.phone_name.set(name).map_err(|e| match e.kind() {
+        std::io::ErrorKind::InvalidInput => e.to_string(),
+        _ => format!("Could not save the name: {e}"),
+    })?;
+    Ok(PhoneNameView::from(s.phone_name.as_ref()))
 }
 
 /// "Delete old captures": `None` turns it off, otherwise 1 to 365 days.
@@ -287,6 +331,27 @@ mod tests {
             Arc::new(FakePermissions),
             Arc::new(PairRequests::default()),
         )
+    }
+
+    #[test]
+    fn status_shows_the_phone_name_and_setting_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = state(dir.path());
+        s.phone_name = Arc::new(PhoneName::in_memory("MacBook Pro"));
+        let v = build_status(&s, None, None, false, "x").phone_name;
+        assert_eq!(
+            (v.name.as_str(), v.custom.as_deref()),
+            ("MacBook Pro", None)
+        );
+        let v = apply_phone_name(&s, " Office ").unwrap();
+        assert_eq!(
+            (v.name.as_str(), v.custom.as_deref()),
+            ("Office", Some("Office"))
+        );
+        assert_eq!(v.default, "MacBook Pro");
+        let err = apply_phone_name(&s, &"x".repeat(MAX_NAME_CHARS + 1)).unwrap_err();
+        assert!(err.contains("30 characters"), "{err}");
+        assert_eq!(apply_phone_name(&s, "").unwrap().custom, None);
     }
 
     #[test]
