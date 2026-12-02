@@ -82,3 +82,18 @@ async fn index_needs_no_token() {
     let res = reqwest::get(format!("{base}/")).await.unwrap();
     assert_eq!(res.status(), 200);
 }
+
+#[tokio::test]
+async fn home_screen_files_are_served_without_a_token() {
+    let (base, _t, _d) = serve().await;
+    for (path, mime) in [
+        ("/manifest.webmanifest", "application/manifest+json"),
+        ("/apple-touch-icon.png", "image/png"),
+        ("/icon-192.png", "image/png"),
+        ("/icon-512.png", "image/png"),
+    ] {
+        let res = reqwest::get(format!("{base}{path}")).await.unwrap();
+        assert_eq!(res.status(), 200, "{path}");
+        assert_eq!(res.headers()[reqwest::header::CONTENT_TYPE], mime, "{path}");
+    }
+}

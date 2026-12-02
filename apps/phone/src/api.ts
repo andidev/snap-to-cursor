@@ -20,10 +20,27 @@ const BACKOFF_MS = [1000, 2000, 5000];
 /** The Mac pings every 5 s; this long without any event means the stream is dead. */
 const STALE_AFTER_MS = 12000;
 
-/** Token from `?t=` (saved for next time), else the saved one. The URL is left untouched. */
+const REPLACED_KEY = "stc.replaced";
+/** How many replaced tokens are remembered; a phone is rarely paired again more often. */
+const REPLACED_MAX = 10;
+
+function replacedTokens(): string[] {
+  try {
+    const list: unknown = JSON.parse(localStorage.getItem(REPLACED_KEY) ?? "[]");
+    return Array.isArray(list) ? list.filter((t): t is string => typeof t === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Token from `?t=` (saved for next time), else the saved one. The URL is left untouched.
+ * A `?t=` token this phone has since replaced by pairing again is skipped: a Home Screen icon
+ * keeps the link it was made with, so it reopens with the old token every time.
+ */
 export function getToken(): string | null {
   const fromUrl = new URLSearchParams(window.location.search).get("t");
-  if (fromUrl) {
+  if (fromUrl && !replacedTokens().includes(fromUrl)) {
     try {
       localStorage.setItem(STORAGE_KEY, fromUrl);
     } catch {
@@ -32,9 +49,9 @@ export function getToken(): string | null {
     return fromUrl;
   }
   try {
-    return localStorage.getItem(STORAGE_KEY);
+    return localStorage.getItem(STORAGE_KEY) ?? fromUrl;
   } catch {
-    return null;
+    return fromUrl;
   }
 }
 
@@ -323,7 +340,12 @@ export async function awaitPairAnswer(ticket: PairTicket, signal?: AbortSignal):
  * from now on (which has its own storage) carries it.
  */
 export function adoptToken(token: string): void {
+  const previous = [new URLSearchParams(window.location.search).get("t"), getToken()];
   try {
+    const replaced = [...replacedTokens(), ...previous].filter(
+      (t, i, all): t is string => !!t && t !== token && all.indexOf(t) === i,
+    );
+    localStorage.setItem(REPLACED_KEY, JSON.stringify(replaced.slice(-REPLACED_MAX)));
     localStorage.setItem(STORAGE_KEY, token);
   } catch {
     // Storage can be unavailable (private mode); the URL carries it.
