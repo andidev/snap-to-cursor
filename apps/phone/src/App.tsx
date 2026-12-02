@@ -81,6 +81,9 @@ export default function App() {
         return { kind: "request", id: t.request.id };
       }
       const res = await uploadFreeCapture(file, onProgress, signal);
+      // The Mac has it, but couldn't paste or save it: show it like a failed send, with
+      // Try again, rather than pointing at a folder the owner never sees.
+      if (res.delivery.result === "failed") throw new Error(describeDelivery(res.delivery));
       return { kind: "free", delivery: res.delivery };
     },
     {
@@ -181,11 +184,10 @@ export default function App() {
     );
   } else if (phase.kind === "sent" && phase.result.kind === "free") {
     const d = phase.result.delivery;
-    const bad = d.result === "failed";
     stage = (
       <>
-        <Preview url={phase.url} video={busyKind === "video"} sent={!bad} />
-        <p role="status" className={`text-center text-[15px] leading-[1.4] font-semibold ${bad ? "text-danger" : "text-ok"}`}>
+        <Preview url={phase.url} video={busyKind === "video"} sent />
+        <p role="status" className="text-center text-[15px] leading-[1.4] font-semibold text-ok">
           {describeDelivery(d)}
         </p>
       </>
@@ -268,7 +270,12 @@ export default function App() {
               Try again
             </button>
           ) : (
-            <DestinationPicker delivery={delivery} onDelivery={setDelivery} disabled={offline || sending} />
+            <DestinationPicker
+              delivery={delivery}
+              onDelivery={setDelivery}
+              disabled={offline || sending}
+              askedFor={activeOpen?.kind ?? null}
+            />
           )}
           <div className="flex w-full justify-center gap-14">
             {shutter("photo")}

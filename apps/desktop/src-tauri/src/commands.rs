@@ -69,7 +69,8 @@ pub struct Status {
     pub mcp_url: String,
     pub stdio_command: String,
     pub launch_at_login: bool,
-    pub captures_dir: String,
+    /// "Delete old captures after N days"; `None` is off.
+    pub cleanup_days: Option<u32>,
     pub problems: Vec<String>,
     pub delivery: DeliveryView,
     pub permissions: PermissionsView,
@@ -90,7 +91,7 @@ pub(crate) fn build_status(
         mcp_url: format!("http://127.0.0.1:{}/mcp", s.ports.mcp),
         stdio_command: stdio_command.to_string(),
         launch_at_login,
-        captures_dir: s.paths.captures_dir.to_string_lossy().into_owned(),
+        cleanup_days: s.delivery.get().cleanup_days,
         problems: s.problems.lock().unwrap().clone(),
         delivery: DeliveryView::from(&s.delivery.get()),
         permissions: PermissionsView {
@@ -172,8 +173,21 @@ pub fn set_launch_at_login(app: AppHandle, enabled: bool) -> Result<(), String> 
 }
 
 #[tauri::command]
-pub fn open_captures_folder(state: State<'_, Arc<SettingsState>>) {
-    crate::app::open_captures_folder(&state.paths);
+pub fn open_save_folder(state: State<'_, Arc<SettingsState>>) {
+    crate::app::open_save_folder(&state.delivery);
+}
+
+/// "Delete old captures": `None` turns it off, otherwise 1 to 365 days.
+#[tauri::command]
+pub fn set_cleanup_days(
+    state: State<'_, Arc<SettingsState>>,
+    days: Option<u32>,
+) -> Result<Option<u32>, String> {
+    state
+        .delivery
+        .set_cleanup_days(days)
+        .map(|c| c.cleanup_days)
+        .map_err(|e| format!("Could not save the cleanup setting: {e}"))
 }
 
 #[tauri::command]
@@ -197,6 +211,16 @@ pub(crate) fn apply_chosen_folder(
     delivery
         .set_mode(DeliveryMode::Folder)
         .map(|c| DeliveryView::from(&c))
+}
+
+/// Forget the custom folder, so "Save to folder" goes to Downloads again. The mode is kept.
+#[tauri::command]
+pub fn reset_delivery_folder(state: State<'_, Arc<SettingsState>>) -> Result<DeliveryView, String> {
+    state
+        .delivery
+        .set_folder(None)
+        .map(|c| DeliveryView::from(&c))
+        .map_err(|e| format!("Could not save the folder: {e}"))
 }
 
 /// Pick a folder with the native dialog and make it the custom folder. Returns its display
@@ -291,6 +315,16 @@ mod tests {
     }
 
     #[test]
+    fn clearing_the_folder_keeps_save_to_folder_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = state(dir.path());
+        apply_chosen_folder(&s.delivery, dir.path().join("Receipts")).unwrap();
+        let v = DeliveryView::from(&s.delivery.set_folder(None).unwrap());
+        assert_eq!(v.mode, DeliveryMode::Folder);
+        assert_eq!(v.folder_name, None);
+    }
+
+    #[test]
     fn status_includes_delivery_and_permissions() {
         let dir = tempfile::tempdir().unwrap();
         let s = state(dir.path());
@@ -328,10 +362,7 @@ mod tests {
         assert!(!st.phone_connected);
         assert_eq!(st.stdio_command, "/Apps/snaptocursor");
         assert!(st.launch_at_login);
-        assert_eq!(
-            st.captures_dir,
-            dir.path().join("captures").to_string_lossy()
-        );
+        assert_eq!(st.cleanup_days, Some(7));
         assert!(st.problems.is_empty());
     }
 

@@ -251,39 +251,29 @@ final class E2EUITests: XCTestCase {
         mark("free-paste-sent")
     }
 
-    /// Choose "Downloads" in "Goes to". Nothing is sent; the orchestrator checks and restores the mode.
+    /// Tap the folder side of the "Goes to" toggle. Nothing is sent; the orchestrator checks and
+    /// restores the mode.
     func testPicker() {
         ensurePage()
-        // WebKit exposes the native <select> as an element labelled "Goes to" whose value is the option.
-        let picker = browser.app.webViews.descendants(matching: .any).matching(NSPredicate(
-            format: "label == 'Goes to' AND elementType != %d AND (value == 'Paste at cursor' OR value == 'Downloads' OR value BEGINSWITH 'Custom folder')",
-            XCUIElement.ElementType.staticText.rawValue)).firstMatch
-        step("Goes to shows Paste at cursor") {
-            waitFor(picker, "Goes to picker", timeout: 20)
+        // WebKit exposes each side of the toggle as a radio button named by its label.
+        let radios = browser.app.webViews.radioButtons
+        let paste = radios["Paste"]
+        let folder = radios.matching(NSPredicate(format: "label != 'Paste'")).firstMatch
+        let on = { (e: XCUIElement) in e.isSelected || (e.value as? String) == "1" }
+        step("Goes to shows Paste") {
+            waitFor(paste, "Goes to toggle", timeout: 20)
             let end = Date().addingTimeInterval(15)
-            while (picker.value as? String) != "Paste at cursor" && Date() < end { usleep(300_000) }
-            XCTAssertEqual(picker.value as? String, "Paste at cursor", "Goes to did not show Paste at cursor")
+            while !on(paste) && Date() < end { usleep(300_000) }
+            XCTAssertTrue(on(paste), "Goes to did not show Paste")
         }
-        step("choose Downloads") {
-            picker.tap()
-            let wheel = browser.app.pickerWheels.firstMatch
-            if wheel.waitForExistence(timeout: 3) {
-                wheel.adjust(toPickerWheelValue: "Downloads")
-                let done = browser.app.buttons["Done"]
-                if done.waitForExistence(timeout: 3) { done.tap() }
-            } else {
-                // iOS shows a menu for <select>: its rows are outside the web view.
-                let row = browser.app.descendants(matching: .any)
-                    .matching(NSPredicate(format: "label == 'Downloads' AND NOT (label == 'Goes to')"))
-                    .allElementsBoundByIndex.first { $0.isHittable }
-                XCTAssertNotNil(row, "no Downloads row in the picker")
-                row?.tap()
-            }
+        step("tap the folder side once") {
+            XCTAssertTrue(folder.exists, "no folder side in Goes to")
+            folder.tap()
         }
-        step("Goes to shows Downloads") {
+        step("Goes to shows the folder") {
             let end = Date().addingTimeInterval(10)
-            while (picker.value as? String) != "Downloads" && Date() < end { usleep(300_000) }
-            XCTAssertEqual(picker.value as? String, "Downloads", "Goes to did not show Downloads")
+            while !on(folder) && Date() < end { usleep(300_000) }
+            XCTAssertTrue(on(folder), "Goes to did not switch to the folder")
         }
         mark("picked")
         sleep(UInt32(env["E2E_HOLD_SECS"].flatMap(UInt32.init) ?? 3))  // the orchestrator checks GET /api/delivery

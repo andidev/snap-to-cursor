@@ -13,8 +13,8 @@ use snaptocursor::delivery::{
 use snaptocursor::media::MediaBackend;
 use snaptocursor::pairing::Pairing;
 use snaptocursor::phone_server::{router, DeliveryDeps, PhoneState, Presence};
-use snaptocursor::queue::{Queue, WaitResult};
-use snaptocursor::store::{CaptureKind, Store};
+use snaptocursor::queue::{Outcome, Queue, WaitResult};
+use snaptocursor::store::{CaptureKind, Origin, Store};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -189,14 +189,13 @@ fn names(dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The one sidecar in the captures folder, parsed.
-fn sidecar(e: &Env) -> serde_json::Value {
+/// The captures folder holds captures only: no JSON sidecars.
+fn assert_no_sidecars(e: &Env) {
     let jsons: Vec<String> = names(&e.captures)
         .into_iter()
         .filter(|n| n.ends_with(".json"))
         .collect();
-    assert_eq!(jsons.len(), 1, "{jsons:?}");
-    serde_json::from_slice(&std::fs::read(e.captures.join(&jsons[0])).unwrap()).unwrap()
+    assert!(jsons.is_empty(), "{jsons:?}");
 }
 
 async fn open_events(e: &Env) -> reqwest::Response {
@@ -231,8 +230,9 @@ async fn free_photo_saved_with_owner_origin() {
     let body = json(res).await;
     assert_eq!(body["kind"], "photo");
     assert!(body["id"].as_str().is_some_and(|s| !s.is_empty()), "{body}");
-    assert_eq!(sidecar(&e)["origin"], "owner");
+    assert_no_sidecars(&e);
     let latest = e.latest.get_since(chrono::Duration::seconds(60)).unwrap();
+    assert_eq!(latest.origin, Origin::Owner);
     assert_eq!(latest.request_id, None);
     assert_eq!(std::fs::read(&latest.path).unwrap(), b"photo bytes");
 }
@@ -253,11 +253,11 @@ async fn agent_capture_keeps_agent_origin_and_skips_latest() {
     .unwrap()
     .unwrap();
     assert_eq!(res.status(), 201);
-    assert!(matches!(
-        e.queue.wait(&req.id, Duration::from_secs(1)).await,
-        Ok(WaitResult::Resolved(_))
-    ));
-    assert_eq!(sidecar(&e)["origin"], "agent");
+    match e.queue.wait(&req.id, Duration::from_secs(1)).await {
+        Ok(WaitResult::Resolved(Outcome::Captured(rec))) => assert_eq!(rec.origin, Origin::Agent),
+        _ => panic!("request was not resolved"),
+    }
+    assert_no_sidecars(&e);
     assert!(e.latest.get_since(chrono::Duration::seconds(60)).is_none());
     assert!(e.deliverer.calls.lock().unwrap().is_empty());
 }
@@ -351,11 +351,11 @@ fn is_timestamped(name: &str, ext: &str) -> bool {
 }
 
 #[tokio::test]
-async fn free_photo_downloads_mode_saves_copy() {
+async fn free_photo_save_to_folder_defaults_to_downloads() {
     let e = serve().await;
-    e.delivery.set_mode(DeliveryMode::Downloads).unwrap();
+    e.delivery.set_mode(DeliveryMode::Folder).unwrap();
     let body = json(send(&e, "image/jpeg", "IMG_0001.JPG").await).await;
-    assert_eq!(body["delivery"]["mode"], "downloads");
+    assert_eq!(body["delivery"]["mode"], "folder");
     assert_eq!(body["delivery"]["result"], "saved");
     assert_eq!(body["delivery"]["folder"], "Downloads");
     let copies = names(&e.downloads);
@@ -366,7 +366,7 @@ async fn free_photo_downloads_mode_saves_copy() {
         b"photo bytes"
     );
     assert!(e.deliverer.calls.lock().unwrap().is_empty());
-    // Only paste needs the agent JPEG; Downloads mode must not leave one behind.
+    // Only paste needs the agent JPEG; saving to a folder must not leave one behind.
     assert!(
         !names(&e.captures).iter().any(|n| n.ends_with(".agent.jpg")),
         "{:?}",
@@ -397,16 +397,25 @@ async fn paste_decode_failure_reports_failed_and_keeps_capture() {
 }
 
 #[tokio::test]
-async fn downloads_mode_without_a_downloads_folder_fails() {
+async fn save_to_folder_without_a_downloads_folder_fails() {
     let e = serve_with(Arc::new(FakeMedia), false).await;
-    e.delivery.set_mode(DeliveryMode::Downloads).unwrap();
+    e.delivery.set_mode(DeliveryMode::Folder).unwrap();
     let body = json(send(&e, "image/jpeg", "IMG_0001.JPG").await).await;
     assert_eq!(body["delivery"]["result"], "failed", "{body}");
     assert_eq!(
-        body["delivery"]["message"], "No Downloads folder found.",
+        body["delivery"]["message"],
+        "No Downloads folder found. Choose a folder in SnapToCursor's Settings.",
         "{body}"
     );
     assert_eq!(body["delivery"]["kind"], "config", "{body}");
+}
+
+#[tokio::test]
+async fn put_delivery_rejects_the_old_downloads_mode() {
+    let e = serve().await;
+    let res = put_mode(&e, serde_json::json!({ "mode": "downloads" })).await;
+    assert_eq!(res.status(), 400);
+    assert_eq!(e.delivery.get().mode, DeliveryMode::Paste);
 }
 
 #[tokio::test]
@@ -496,7 +505,7 @@ async fn delivery_uses_mode_at_save_time() {
     })
     .await
     .expect("upload never started writing");
-    let res = put_mode(&e, serde_json::json!({ "mode": "downloads" })).await;
+    let res = put_mode(&e, serde_json::json!({ "mode": "folder" })).await;
     assert_eq!(res.status(), 200);
     tx.send(Ok(Bytes::from_static(b"second half")))
         .await
@@ -510,7 +519,7 @@ async fn delivery_uses_mode_at_save_time() {
         .unwrap();
     assert_eq!(res.status(), 200);
     let body = json(res).await;
-    assert_eq!(body["delivery"]["mode"], "downloads", "{body}");
+    assert_eq!(body["delivery"]["mode"], "folder", "{body}");
     assert_eq!(body["delivery"]["result"], "saved", "{body}");
     assert!(e.deliverer.calls.lock().unwrap().is_empty());
     let copies = names(&e.downloads);

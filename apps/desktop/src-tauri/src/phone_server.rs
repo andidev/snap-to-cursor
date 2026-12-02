@@ -287,7 +287,6 @@ async fn static_asset(req: Request) -> Response {
 
 /// `PUT /api/delivery` carries a few bytes of JSON.
 const DELIVERY_BODY_LIMIT: usize = 4096;
-const NO_DOWNLOADS_MESSAGE: &str = "No Downloads folder found.";
 
 const TOO_LARGE_MSG: &str = "File is larger than the upload limit";
 
@@ -706,17 +705,14 @@ async fn free_capture(
     };
     let deliverer = state.deliverer.clone();
     let downloads = state.downloads_dir.clone();
-    let delivery = tokio::task::spawn_blocking(move || match (&cfg.mode, &downloads) {
-        (DeliveryMode::Downloads, None) => {
-            DeliveryResult::failed_config(DeliveryMode::Downloads, NO_DOWNLOADS_MESSAGE.to_string())
-        }
-        _ => deliver(
+    let delivery = tokio::task::spawn_blocking(move || {
+        deliver(
             &cfg,
             &input,
             &*deliverer,
-            downloads.as_deref().unwrap_or(FsPath::new("")),
+            downloads.as_deref(),
             chrono::Local::now(),
-        ),
+        )
     })
     .await
     .unwrap_or_else(|e| DeliveryResult::failed_os(mode, format!("Delivery failed: {e}")));
@@ -735,7 +731,7 @@ struct ModeBody {
 /// `PUT /api/delivery {"mode"}`. The phone only picks the mode; folders are chosen on the Mac.
 async fn put_delivery(State(state): State<PhoneState>, body: Bytes) -> Response {
     let Ok(ModeBody { mode }) = serde_json::from_slice(&body) else {
-        return bad_request("Mode must be \"paste\", \"downloads\" or \"folder\"");
+        return bad_request("Mode must be \"paste\" or \"folder\"");
     };
     match state.delivery.set_mode(mode) {
         Ok(cfg) => Json(DeliveryView::from(&cfg)).into_response(),
