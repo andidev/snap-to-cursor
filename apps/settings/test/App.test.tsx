@@ -28,6 +28,8 @@ const status = {
   permissions: { accessibility: true, notifications: "granted" },
   pair_request: null as { code: string; device: string } | null,
   phone_name: { name: "MacBook Pro", custom: null as string | null, default: "MacBook Pro", max_chars: 30 },
+  phone_seen: false,
+  agent_request: null as { kind: string; prompt: string } | null,
 };
 
 let current = status;
@@ -501,5 +503,27 @@ describe("settings App, name on phone", () => {
       fireEvent.blur(field);
     });
     expect(invoke).toHaveBeenCalledWith("set_phone_name", { name: "" });
+  });
+
+  it("shows an agent waiting only while no phone is connected", async () => {
+    current = { ...status, agent_request: { kind: "photo", prompt: "Photo of the router" } };
+    await renderApp();
+    expect(screen.getByText("An agent wants a photo")).toBeTruthy();
+    expect(screen.getByText("“Photo of the router”")).toBeTruthy();
+    current = { ...current, phone_connected: true };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(screen.queryByText("An agent wants a photo")).toBeNull();
+  });
+
+  it("points a phone that connected before at its Home Screen", async () => {
+    await renderApp();
+    expect(screen.getByText("Then add the page to your Home Screen to open it in one tap.")).toBeTruthy();
+    current = { ...status, phone_seen: true };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(screen.getByText("Or open SnapToCursor from your phone's Home Screen.")).toBeTruthy();
   });
 });

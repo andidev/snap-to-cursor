@@ -16,6 +16,8 @@ use crate::pair_requests::{PairRequestView, PairRequests};
 use crate::pairing::{pairing_urls, Pairing};
 use crate::phone_name::{PhoneName, FALLBACK_NAME, MAX_NAME_CHARS};
 use crate::phone_server::Presence;
+use crate::queue::Queue;
+use crate::store::CaptureKind;
 
 /// Everything the settings window needs, shared as Tauri managed state.
 pub struct SettingsState {
@@ -28,6 +30,8 @@ pub struct SettingsState {
     pub pair_requests: Arc<PairRequests>,
     /// This Mac's name on the phone; the app swaps in the one the phone server uses.
     pub phone_name: Arc<PhoneName>,
+    /// The agents' requests; the app swaps in the one the phone and MCP servers share.
+    pub queue: Arc<Queue>,
     problems: Mutex<Vec<String>>,
 }
 
@@ -50,6 +54,7 @@ impl SettingsState {
             permissions,
             pair_requests,
             phone_name: Arc::new(PhoneName::in_memory(FALLBACK_NAME)),
+            queue: Queue::new(),
             problems: Mutex::new(Vec::new()),
         }
     }
@@ -81,6 +86,16 @@ pub struct Status {
     /// A phone asking to be paired, waiting for Allow or Deny.
     pub pair_request: Option<PairRequestView>,
     pub phone_name: PhoneNameView,
+    /// A paired phone has connected before: it can be opened from the Home Screen.
+    pub phone_seen: bool,
+    /// The oldest request an agent is waiting on, for the "an agent wants a photo" banner.
+    pub agent_request: Option<AgentRequestView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AgentRequestView {
+    pub kind: CaptureKind,
+    pub prompt: String,
 }
 
 /// What Settings shows of the phone name: the one in use, and the Mac's own as the placeholder.
@@ -126,6 +141,12 @@ pub(crate) fn build_status(
         },
         pair_request: s.pair_requests.pending(),
         phone_name: PhoneNameView::from(s.phone_name.as_ref()),
+        phone_seen: s.presence.seen_before(),
+        // `pending` is newest first; the banner names the one that has waited longest.
+        agent_request: s.queue.pending().pop().map(|r| AgentRequestView {
+            kind: r.kind,
+            prompt: r.prompt,
+        }),
     }
 }
 
@@ -136,6 +157,7 @@ fn revoke_urls(
     ip: Option<IpAddr>,
 ) -> std::io::Result<Vec<String>> {
     s.pairing.revoke()?;
+    s.presence.forget();
     Ok(pairing_urls(host, ip, s.ports.phone, &s.pairing.token()))
 }
 
@@ -451,5 +473,34 @@ mod tests {
             urls,
             vec![format!("http://Mac.local:47800/?t={}", s.pairing.token())]
         );
+    }
+
+    #[test]
+    fn status_names_the_longest_waiting_agent_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = state(dir.path());
+        assert_eq!(build_status(&s, None, None, false, "x").agent_request, None);
+        s.queue.create(CaptureKind::Photo, "first".into(), None, 1);
+        s.queue.create(CaptureKind::Video, "second".into(), None, 1);
+        assert_eq!(
+            build_status(&s, None, None, false, "x").agent_request,
+            Some(AgentRequestView {
+                kind: CaptureKind::Photo,
+                prompt: "first".into()
+            })
+        );
+    }
+
+    #[test]
+    fn unpairing_forgets_the_phone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = state(dir.path());
+        let seen = dir.path().join("phone-seen");
+        std::fs::write(&seen, b"").unwrap();
+        s.presence = Arc::new(Presence::remembering(seen.clone()));
+        assert!(build_status(&s, None, None, false, "x").phone_seen);
+        revoke_urls(&s, Some("Mac"), None).unwrap();
+        assert!(!build_status(&s, None, None, false, "x").phone_seen);
+        assert!(!seen.exists());
     }
 }
