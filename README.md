@@ -12,6 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/andidev/snap-to-cursor/releases/latest"><b>Download for macOS</b></a>
+  &nbsp;·&nbsp; <a href="https://andidev.github.io/snap-to-cursor/">Website</a>
   &nbsp;·&nbsp; Windows coming soon
   &nbsp;·&nbsp; <a href="LICENSE">MIT licensed</a>
 </p>
@@ -44,6 +45,10 @@ Coding agents increasingly need to see the real world: *is the LED green now? wh
 ### Pair once
 
 Scan a QR code from the menu bar and you're connected, across reboots and Wi-Fi reconnects. Add the page to your Home Screen and it opens like an app. One phone can be paired with several computers, each with its own name.
+
+### Stays up to date
+
+When a new version is out, SnapToCursor tells you once and adds **Update** to its menu bar menu. Nothing installs until you click it.
 
 ### Works with the phone you have
 
@@ -134,6 +139,10 @@ macOS sometimes forgets the Accessibility permission when an app that isn't nota
 * Allow incoming connections if macOS asks.
 * SnapToCursor uses ports **47800** (phone) and **47801** (agents). If another program holds one, Settings says which.
 
+### How do I update?
+
+When a new version is out, you get a notification and the menu bar menu shows **Update to …**. Click it: SnapToCursor installs the update and restarts. Settings shows which version you have.
+
 ### Does it work away from home?
 
 Not yet. Phone and computer need to be on the same network.
@@ -152,6 +161,10 @@ pnpm build      # builds the phone page, settings and the macOS app
 pnpm test
 pnpm dev        # runs the app in development
 ```
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for what SnapToCursor exposes on your network and how to report a problem.
 
 ## License
 
