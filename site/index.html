@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SnapToCursor: photos from your phone, pasted where you're typing</title>
+  <meta name="description" content="Snap a photo on your phone and it lands where you're typing on your Mac, or with your AI agent. Over your own Wi-Fi. No cloud, no account, no phone app. Free and open source.">
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="style.css">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://andidev.github.io/snap-to-cursor/">
+  <meta property="og:title" content="SnapToCursor">
+  <meta property="og:description" content="Snap it on your phone. It lands where you're typing. Over your own Wi-Fi, no cloud, no account.">
+  <meta property="og:image" content="https://andidev.github.io/snap-to-cursor/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+</head>
+<body>
+  <header class="top wrap">
+    <a class="wordmark" href="#">SnapToCursor<svg width="7" height="23" viewBox="0 0 10 32" aria-hidden="true"><rect x="3" y="1" width="4" height="30" rx="1"/><rect width="10" height="3.5" rx="1.75"/><rect y="28.5" width="10" height="3.5" rx="1.75"/></svg></a>
+    <nav>
+      <a href="#features">Features</a>
+      <a href="#agents">Agents</a>
+      <a href="#faq">FAQ</a>
+      <a href="https://github.com/andidev/snap-to-cursor">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero wrap">
+      <div class="pitch">
+        <h1><img src="icon.png" width="64" height="64" alt="">SnapToCursor</h1>
+        <p class="lead">Snap it on your phone. It lands where you're typing.</p>
+        <p class="sub">Photos, videos and files from your phone, pasted at your cursor or saved to a folder. Over your own Wi-Fi. No cloud, no account, no phone app.</p>
+        <div class="buttons">
+          <a class="button primary" href="https://github.com/andidev/snap-to-cursor/releases/latest">Download for macOS</a>
+          <a class="button" href="https://github.com/andidev/snap-to-cursor">View on GitHub</a>
+        </div>
+        <p class="fine">Free · MIT · Windows coming soon · <a href="#install">How to open it the first time</a></p>
+      </div>
+      <figure class="picture" aria-label="A photo taken on the phone appears in a chat box on the computer">
+        <svg viewBox="0 0 420 260" role="img">
+          <rect x="18" y="40" width="112" height="208" rx="20" fill="#f2f3f5" stroke="#15171c" stroke-width="4"/>
+          <rect x="54" y="52" width="40" height="6" rx="3" fill="#15171c"/>
+          <rect x="34" y="74" width="80" height="96" rx="8" fill="#fff" stroke="#e4e6ea" stroke-width="2"/>
+          <path d="M44 156 l18 -22 14 14 10 -10 18 18 z" fill="#c9d3ff"/>
+          <circle cx="96" cy="94" r="7" fill="#c9d3ff"/>
+          <circle cx="74" cy="212" r="18" fill="#fff" stroke="#15171c" stroke-width="4"/>
+          <path d="M150 140 h44" stroke="#3b5bff" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 10"/>
+          <path d="M196 132 l10 8 -10 8" fill="none" stroke="#3b5bff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+          <rect x="222" y="54" width="190" height="168" rx="12" fill="#fff" stroke="#e4e6ea" stroke-width="2"/>
+          <circle cx="240" cy="70" r="4" fill="#e4e6ea"/><circle cx="254" cy="70" r="4" fill="#e4e6ea"/><circle cx="268" cy="70" r="4" fill="#e4e6ea"/>
+          <rect x="236" y="90" width="110" height="10" rx="5" fill="#f2f3f5"/>
+          <rect x="236" y="108" width="80" height="10" rx="5" fill="#f2f3f5"/>
+          <rect x="236" y="136" width="162" height="72" rx="10" fill="#f2f3f5"/>
+          <rect x="246" y="146" width="64" height="48" rx="6" fill="#c9d3ff"/>
+          <path d="M252 188 l14 -16 10 10 8 -8 14 14 z" fill="#3b5bff" opacity=".35"/>
+          <rect x="318" y="150" width="3" height="40" rx="1" fill="#3b5bff"/>
+        </svg>
+      </figure>
+    </section>
+
+    <section id="features" class="why wrap">
+      <div><h3>Pasted at your cursor</h3><p>Click into any text field, tap the shutter on your phone. No AirDrop, no messaging yourself, no hunting through Downloads.</p></div>
+      <div><h3>Your agent can ask</h3><p>Claude Code, Cursor, Codex and other MCP clients can ask you for a photo or video. You tap, the agent has it.</p></div>
+      <div><h3>Local only</h3><p>Your phone talks straight to your computer over your own network. Nothing goes through a server.</p></div>
+      <div><h3>Photos, videos, files</h3><p>Paste at the cursor, or save to Downloads or a folder you choose, with one tap on the phone.</p></div>
+      <div><h3>Pair once</h3><p>Scan a QR code and you stay connected across reboots. One phone can pair with several computers.</p></div>
+      <div><h3>The phone you have</h3><p>iPhone (Safari or Chrome) and Android (Chrome). Nothing to install from an app store.</p></div>
+    </section>
+
+    <section class="how wrap">
+      <h2>How it works</h2>
+      <ol class="steps">
+        <li><b>Install</b><span>Download SnapToCursor and open it. It lives in your menu bar.</span></li>
+        <li><b>Scan</b><span>Choose <i>Connect a phone…</i> and scan the QR code with your phone's camera.</span></li>
+        <li><b>Snap</b><span>Put your cursor where the photo should go and tap the shutter on your phone.</span></li>
+      </ol>
+    </section>
+
+    <section id="install" class="install wrap">
+      <h2>Install</h2>
+      <ol>
+        <li>Download <code>SnapToCursor.dmg</code> from the <a href="https://github.com/andidev/snap-to-cursor/releases/latest">latest release</a>, open it and drag <b>SnapToCursor</b> into <b>Applications</b>.</li>
+        <li>Open SnapToCursor. macOS stops it the first time (see below).</li>
+        <li>Allow <b>Accessibility</b> when asked. It's needed to paste into other apps.</li>
+      </ol>
+      <div class="note">
+        <h3>"Apple could not verify SnapToCursor is free of malware"</h3>
+        <p>SnapToCursor is free and open source, and isn't notarized by Apple (that requires a paid Apple developer account). You only have to get past this once:</p>
+        <ol>
+          <li>Click <b>Done</b> in the warning.</li>
+          <li>Open <b>System Settings → Privacy &amp; Security</b> and scroll down to <b>Security</b>.</li>
+          <li>Next to <i>"SnapToCursor" was blocked to protect your Mac</i>, click <b>Open Anyway</b> and confirm with your password or Touch ID.</li>
+        </ol>
+        <p>Prefer the Terminal? This removes the "downloaded from the internet" mark:</p>
+        <div class="code"><code>xattr -dr com.apple.quarantine /Applications/SnapToCursor.app</code><button type="button" class="copy">Copy</button></div>
+        <p class="fine">Every release is built from the public source by GitHub Actions. Updates install from the menu bar, signed and checked by the app.</p>
+      </div>
+    </section>
+
+    <section id="agents" class="agents wrap">
+      <h2>Let your AI agent ask for photos</h2>
+      <p>Agents increasingly need to see the real world: <i>is the LED green now? what does the label on the router say?</i> SnapToCursor runs a local MCP server, so any MCP client can ask you. The request shows up on your phone, you tap, the agent gets the photo. Videos come back as still frames plus the file.</p>
+      <p>For Claude Code:</p>
+      <div class="code"><code>claude mcp add --transport http --scope user snaptocursor http://127.0.0.1:47801/mcp</code><button type="button" class="copy">Copy</button></div>
+      <p>For other clients, as an HTTP server:</p>
+      <div class="code"><code>{ "mcpServers": { "snaptocursor": { "url": "http://127.0.0.1:47801/mcp" } } }</code><button type="button" class="copy">Copy</button></div>
+      <p class="fine">Tools: <code>request_photo</code>, <code>request_video</code>, <code>wait_for_capture</code>, <code>get_latest_capture</code>. Settings shows the exact commands for your machine.</p>
+    </section>
+
+    <section class="privacy wrap">
+      <h2>Privacy</h2>
+      <ul>
+        <li><b>Local only.</b> No server, no account, no tracking. This page has none either.</li>
+        <li><b>Paired phones only.</b> The phone page needs the pairing token from the QR code; a phone without it has to be allowed on your computer.</li>
+        <li><b>Agents stay on your computer.</b> The MCP server only listens on <code>127.0.0.1</code>.</li>
+        <li><b>Plain HTTP on your network.</b> Use it on networks you trust, not public Wi-Fi. <a href="https://github.com/andidev/snap-to-cursor/blob/main/SECURITY.md">Security details</a></li>
+      </ul>
+    </section>
+
+    <section id="faq" class="faq wrap">
+      <h2>FAQ</h2>
+      <details><summary>Why doesn't it paste?</summary><p>Check that Accessibility is on for SnapToCursor in System Settings → Privacy &amp; Security → Accessibility, and that a text field has focus. Without Accessibility, captures are copied to the clipboard instead.</p></details>
+      <details><summary>The phone can't connect.</summary><p>Both devices must be on the same network; guest networks often block devices from talking to each other. Allow incoming connections if macOS asks.</p></details>
+      <details><summary>Does it work away from home?</summary><p>Not yet. Phone and computer need to be on the same network.</p></details>
+      <details><summary>Why "Cursor"?</summary><p>It's the cursor where you type: SnapToCursor pastes into any app. (Yes, that includes the Cursor editor.)</p></details>
+      <p class="fine">More in the <a href="https://github.com/andidev/snap-to-cursor#faq">README</a>.</p>
+    </section>
+  </main>
+
+  <footer class="wrap">
+    <span>MIT licensed</span> · <a href="https://github.com/andidev/snap-to-cursor">GitHub</a> · <span>made by andidev</span>
+  </footer>
+
+  <script>
+    for (const button of document.querySelectorAll(".copy")) {
+      button.addEventListener("click", async () => {
+        const code = button.previousElementSibling;
+        try {
+          await navigator.clipboard.writeText(code.textContent);
+          button.textContent = "Copied";
+        } catch {
+          // No clipboard access: select the text so ⌘C copies it.
+          const range = document.createRange();
+          range.selectNodeContents(code);
+          getSelection().removeAllRanges();
+          getSelection().addRange(range);
+          button.textContent = "Press ⌘C";
+        }
+        setTimeout(() => (button.textContent = "Copy"), 1500);
+      });
+    }
+  </script>
+</body>
+</html>
