@@ -11,7 +11,7 @@ This checklist covers only what that run can't check. Do it on the iPhone in Chr
 Before you start:
 - The Mac and iPhone are on the same Wi-Fi.
 - The phone is paired. Its page is bookmarked from the pairing QR code, so the bookmark uses `http://<LocalHostName>.local:47800/?t=…`.
-- Only one SnapToCursor is running. Items 1–4 and 7–12 work with the debug build (`apps/desktop/src-tauri/target/debug/snaptocursor`) or the release install. Items 5 and 6 need the release install. A debug build run from a terminal asks for Files and Folders access as that terminal, so do items 9 and 10 with the release install if you want to see SnapToCursor's own prompt. A debug build keeps its data in `~/Library/Application Support/SnapToCursor-dev` (the release app uses `SnapToCursor`), so it has its own pairing and its own internal copies of captures: pair the phone with it again, and switch back to the release pairing afterwards.
+- Only one SnapToCursor is running. Items 1–4 and 7–12 work with the debug build (`apps/desktop/src-tauri/target/debug/snaptocursor`) or the release install. Items 5 and 6 need the release install. A debug build run from a terminal asks for Files and Folders access as that terminal, so do items 9, 10 and 12 with the release install if you want to see SnapToCursor's own prompt. A debug build keeps its data in `~/Library/Application Support/SnapToCursor-dev` (the release app uses `SnapToCursor`), so it has its own pairing and its own internal copies of captures: pair the phone with it again, and switch back to the release pairing afterwards.
 - An MCP client is set up: the Claude Code CLI with `snaptocursor` → `http://127.0.0.1:47801/mcp`, for example.
 
 Mark each item `[x]` on pass. On fail, write what you saw under it.
@@ -222,7 +222,7 @@ Before you start:
 Steps:
 1. **Screenshot.** Put the cursor in a Cursor chat prompt. On the phone, tap **File** → Photo Library, pick the newest screenshot.
 2. **PDF, Paste.** With "Goes to" on Paste, tap **File** → Choose File, pick `report.pdf` from Downloads. Write down what Cursor did: took the file as an attachment, or pasted its path as text.
-3. **PDF, Folder.** Set "Goes to" to the folder side. Send `report.pdf` again the same way, then send it a second time.
+3. **PDF, Folder.** Set "Goes to" to the save folder (it shows the folder's name, e.g. Downloads). Send `report.pdf` again the same way, then send it a second time.
 4. **Progress.** While a File send is in flight (a large file helps), watch the File button.
 
 Expected:

@@ -70,7 +70,7 @@ The owner was away and approved working on my own. The design's own calls are ma
 - When the front app is a terminal, a copied photo should say "press Ctrl+V".
 - Per-app keystroke overrides in the UI. Today they live only in `paste-keys.json`.
 - A rate limit or free-space check for free uploads.
-- A threat-model note: a leaked token can now paste into the front app, or plant an image that `get_latest_capture` hands to an agent.
+- A threat-model note: a leaked token can now paste into the front app, or plant an image that `get_latest_capture` hands to an agent. It can now also plant any file in the save folder. Owner-sent files are quarantined so Gatekeeper checks them, but the free-upload rate limit and disk-space check matter more now.
 - Smaller items:
   - the delivery settings file writes even when nothing changed;
   - a stray `.tmp` file is left if a write fails;
