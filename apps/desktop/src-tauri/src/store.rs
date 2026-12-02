@@ -134,9 +134,11 @@ fn saved_extension(meta: &SaveMeta) -> String {
 }
 
 /// A file name that is safe to save under: no directories, control characters, `:` or leading
-/// dots, at most 100 characters (the stem is cut, a 1-10 character extension is kept).
+/// dots, at most 100 characters and 150 bytes (the stem is cut, a 1-10 character extension is kept).
 pub fn sanitize_file_name(name: &str) -> String {
     const MAX_CHARS: usize = 100;
+    // macOS limits a file name to 255 bytes, and the `.part` name must fit too.
+    const MAX_BYTES: usize = 150;
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
     let cleaned: String = base
         .chars()
@@ -147,16 +149,28 @@ pub fn sanitize_file_name(name: &str) -> String {
     if cleaned.is_empty() {
         return "file.bin".to_string();
     }
-    if cleaned.chars().count() <= MAX_CHARS {
+    if cleaned.chars().count() <= MAX_CHARS && cleaned.len() <= MAX_BYTES {
         return cleaned.to_string();
     }
-    match cleaned.rsplit_once('.') {
+    // Cut the stem so the whole name fits both caps, keeping a 1-10 character extension.
+    let (stem, ext) = match cleaned.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() && (1..=10).contains(&ext.chars().count()) => {
-            let keep = MAX_CHARS - ext.chars().count() - 1;
-            format!("{}.{ext}", stem.chars().take(keep).collect::<String>())
+            (stem, format!(".{ext}"))
         }
-        _ => cleaned.chars().take(MAX_CHARS).collect(),
-    }
+        _ => (cleaned, String::new()),
+    };
+    let max_chars = MAX_CHARS - ext.chars().count();
+    let max_bytes = MAX_BYTES - ext.len();
+    let mut bytes = 0;
+    let cut: String = stem
+        .chars()
+        .take(max_chars)
+        .take_while(|c| {
+            bytes += c.len_utf8();
+            bytes <= max_bytes
+        })
+        .collect();
+    format!("{cut}{ext}")
 }
 
 fn extension(mime: &str, original_name: &str) -> String {
@@ -307,6 +321,32 @@ mod tests {
         let s = sanitize_file_name(&long);
         assert!(s.chars().count() <= 100, "{}", s.chars().count());
         assert!(s.ends_with(".pdf"));
+    }
+
+    #[test]
+    fn sanitize_caps_bytes_for_cjk() {
+        let s = sanitize_file_name(&format!("{}.pdf", "漢".repeat(300)));
+        assert!(s.len() <= 150, "{}", s.len());
+        assert!(s.ends_with(".pdf"));
+    }
+
+    #[tokio::test]
+    async fn cjk_file_name_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let m = SaveMeta {
+            kind: CaptureKind::File,
+            origin: Origin::Owner,
+            mime: "application/pdf".into(),
+            original_name: format!("{}.pdf", "漢".repeat(300)),
+            ..meta()
+        };
+        let rec = store
+            .save_stream(m, ok_chunks(&[b"%PDF"]), 1024)
+            .await
+            .unwrap();
+        assert!(rec.path.exists());
+        assert!(rec.name.unwrap().ends_with(".pdf"));
     }
 
     #[tokio::test]
