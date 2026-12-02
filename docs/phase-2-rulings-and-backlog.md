@@ -77,4 +77,12 @@ The owner was away and approved working on my own. The design's own calls are ma
   - an unknown mode drops the folder;
   - an interrupted e2e run can leave dev delivery state behind;
   - "1 minutes" grammar.
+- **Android support (next, in its own session).** Implement and test the phone page on Android
+  Chrome end to end: pairing, Add to Home Screen, Photo/Video/File, and paste. The share-sheet
+  entry (Web Share Target, `share_target` in `manifest.webmanifest` accepting any file) also
+  belongs here. It needs Chrome to install the page as an app, which requires HTTPS, and the
+  phone reaches the Mac over `http://<name>.local:47800` today. So this includes deciding how the
+  Mac serves HTTPS with a certificate the phone trusts (see the "relay + trusted certificates"
+  item in `docs/superpowers/specs/2026-12-01-snaptocursor-design.md`). Background:
+  `docs/superpowers/specs/2026-12-02-file-button-design.md`.
 - Carried from phase 1 (`docs/phase-1-rulings-and-backlog.md`): a Dock app, app icons, and the Claude desktop app and Cursor timeout measurements.
