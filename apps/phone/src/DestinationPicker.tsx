@@ -7,25 +7,22 @@ function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-const KIND_LABEL = { photo: "Photo", video: "Video" } as const;
-const OTHER_KINDS = { photo: "Video and files", video: "Photos and files" } as const;
-
 /**
  * "Goes to": Paste or the Mac's save folder, switched with one tap. While an agent's request
- * is open, the shutter it asked for answers the agent, so a plain line says so instead.
+ * is open, every button answers the agent, so a plain line says so instead.
  */
 export function DestinationPicker({
   delivery,
   onDelivery,
   disabled,
-  askedFor,
+  agentAsking,
 }: {
   /** The Mac's current delivery settings (null until the first `delivery` event). */
   delivery: DeliverySettings | null;
   onDelivery: (d: DeliverySettings) => void;
   disabled: boolean;
-  /** The kind an open agent request asks for; null when none is open. */
-  askedFor: "photo" | "video" | null;
+  /** An agent's request is open: whatever is sent answers it. */
+  agentAsking: boolean;
 }) {
   const [pickedMode, setPickedMode] = useState<DeliveryMode | null>(null);
   const [saving, setSaving] = useState(false);
@@ -56,15 +53,10 @@ export function DestinationPicker({
       .finally(() => setSaving(false));
   };
 
-  if (askedFor) {
+  if (agentAsking) {
     return (
-      <p className="flex h-[38px] max-w-full items-center gap-1.5 rounded-full bg-haze px-4 text-sm">
-        <span className="shrink-0 whitespace-nowrap">
-          <b className="font-semibold">{KIND_LABEL[askedFor]}</b> goes to the agent
-        </span>
-        <span className="min-w-0 truncate text-muted">
-          · {OTHER_KINDS[askedFor]}: {mode === "paste" ? "Paste" : folder}
-        </span>
+      <p className="flex h-[38px] max-w-full items-center rounded-full bg-haze px-4 text-sm">
+        Sends to the agent
       </p>
     );
   }

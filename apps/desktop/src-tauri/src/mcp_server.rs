@@ -45,8 +45,8 @@ const WAITING_MESSAGE: &str = "Waiting for the person to capture…";
 const NO_PHONE_MESSAGE: &str =
     "No phone is connected. A QR code is showing on the Mac: scan it with the phone's camera, or open SnapToCursor from the phone's Home Screen.";
 
-const PHOTO_DESCRIPTION: &str = "Ask the person at the computer to take a photo with their phone, for when you need to see something in the physical world. Phrase `prompt` as an instruction to a person, e.g. \"Photo of the router's front panel with all LEDs visible\". Blocks until they send it, decline, or the wait ends.";
-const VIDEO_DESCRIPTION: &str = "Ask the person at the computer to record a short video with their phone, for when you need to see something in the physical world. Phrase `prompt` as an instruction to a person, e.g. \"Video of the router's LEDs while it restarts\". Blocks until they send it, decline, or the wait ends. You receive still frames spread across the video and the path to the video file.";
+const PHOTO_DESCRIPTION: &str = "Ask the person at the computer to take a photo with their phone, for when you need to see something in the physical world. Phrase `prompt` as an instruction to a person, e.g. \"Photo of the router's front panel with all LEDs visible\". Blocks until they send it, decline, or the wait ends. They may send a video, or a file such as an earlier screenshot, instead; the result says what arrived.";
+const VIDEO_DESCRIPTION: &str = "Ask the person at the computer to record a short video with their phone, for when you need to see something in the physical world. Phrase `prompt` as an instruction to a person, e.g. \"Video of the router's LEDs while it restarts\". Blocks until they send it, decline, or the wait ends. You receive still frames spread across the video and the path to the video file. They may send a photo, or a file made earlier, instead; the result says what arrived.";
 const LATEST_DESCRIPTION: &str = "Get the most recent photo or video the person sent from their phone on their own (not one you requested). Use it when they say they just sent or showed you something.";
 const DEFAULT_LATEST_MINUTES: i64 = 15;
 const MAX_LATEST_MINUTES: i64 = 1440;
@@ -222,6 +222,7 @@ impl SnapServer {
         Ok(self
             .wait_and_render(
                 &id,
+                request.kind,
                 request.frames,
                 timeout(args.timeout_seconds),
                 Waiter { meta, peer, ct },
@@ -243,11 +244,20 @@ impl SnapServer {
             .latest
             .get_since(chrono::Duration::minutes(minutes))
         {
-            Some(rec) => Ok(self.render_capture(rec, DEFAULT_FRAMES).await),
+            Some(rec) => Ok(self.render_capture(rec, None, DEFAULT_FRAMES).await),
             None => Ok(CallToolResult::success(vec![ContentBlock::text(format!(
                 "No photo or video from the phone in the last {minutes} minutes."
             ))])),
         }
+    }
+}
+
+/// "a photo", "a video" or "a file".
+fn a_kind(kind: CaptureKind) -> &'static str {
+    match kind {
+        CaptureKind::Photo => "a photo",
+        CaptureKind::Video => "a video",
+        CaptureKind::File => "a file",
     }
 }
 
@@ -293,20 +303,27 @@ impl SnapServer {
             self.deps.notifier.notify(title, &prompt);
             (self.deps.on_no_phone)();
         }
-        self.wait_and_render(&request.id, frames, timeout(timeout_seconds), waiter)
+        self.wait_and_render(&request.id, kind, frames, timeout(timeout_seconds), waiter)
             .await
     }
 
     async fn wait_and_render(
         &self,
         id: &str,
+        asked: CaptureKind,
         frames: u32,
         timeout: Duration,
         waiter: Waiter,
     ) -> CallToolResult {
         match self.wait_with_progress(id, timeout, waiter).await {
             Ok(WaitResult::Resolved(Outcome::Captured(rec))) => {
-                self.render_capture(rec, frames).await
+                // A photo request asks for one frame; a video sent instead gets the usual spread.
+                let frames = if asked != CaptureKind::Video && rec.kind == CaptureKind::Video {
+                    DEFAULT_FRAMES
+                } else {
+                    frames
+                };
+                self.render_capture(rec, Some(asked), frames).await
             }
             Ok(WaitResult::Resolved(Outcome::Declined { reason })) => {
                 let text = match reason.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
@@ -367,9 +384,15 @@ impl SnapServer {
         }
     }
 
-    /// Turns a capture into image blocks plus its path. Media calls block, so
+    /// Turns a capture into image blocks plus its path. `asked` is the kind the request was
+    /// for, if any: when another kind arrived, the text says so first. Media calls block, so
     /// they run on the blocking pool.
-    async fn render_capture(&self, rec: CaptureRecord, frames: u32) -> CallToolResult {
+    async fn render_capture(
+        &self,
+        rec: CaptureRecord,
+        asked: Option<CaptureKind>,
+        frames: u32,
+    ) -> CallToolResult {
         let media = self.deps.media.clone();
         let path = rec.path.clone();
         let kind = rec.kind;
@@ -404,6 +427,14 @@ impl SnapServer {
                 "Video saved at {shown} ({d:.1} s). The images are {} frames spread evenly across it.",
                 jpegs.len()
             ),
+        };
+        let text = match asked.filter(|a| *a != kind) {
+            Some(a) => format!(
+                "You asked for {}; the person sent {} instead. {text}",
+                a_kind(a),
+                a_kind(kind)
+            ),
+            None => text,
         };
         let mut content: Vec<ContentBlock> = jpegs.iter().map(|j| base64_jpeg(j)).collect();
         content.push(ContentBlock::text(text));

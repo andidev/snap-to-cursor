@@ -131,7 +131,9 @@ export default function App() {
   const pick = (kind: ShutterKind, file: File) => {
     clearTimeout(linger.current);
     setPicked(kind);
-    target.current = activeOpen && kind !== "file" && activeOpen.kind === kind ? { kind: "request", request: activeOpen } : { kind: "free" };
+    // While an agent waits, every button answers it: a video, or a file made earlier, may be
+    // the better answer than the kind it asked for.
+    target.current = activeOpen ? { kind: "request", request: activeOpen } : { kind: "free" };
     upload.pick(file);
   };
 
@@ -317,12 +319,14 @@ export default function App() {
               delivery={delivery}
               onDelivery={setDelivery}
               disabled={offline || sending}
-              askedFor={activeOpen?.kind ?? null}
+              agentAsking={activeOpen !== null}
             />
           )}
+          {/* Photo in the middle, video to its left, as in the iPhone camera. The order never
+              changes, so a thumb that knows where Photo is never lands on another button. */}
           <div className="flex w-full justify-center gap-8">
-            {shutter("photo")}
             {shutter("video")}
+            {shutter("photo")}
             {shutter("file")}
           </div>
         </div>
