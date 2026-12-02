@@ -135,8 +135,24 @@ export default function App() {
 
   useEffect(() => {
     refresh();
-    const id = setInterval(() => refresh(), POLL_MS);
-    return () => clearInterval(id);
+    // The window is preloaded and only hidden on close: skip polls while it is hidden, refresh
+    // the moment it shows again, and don't leave a revealed key or open confirm behind.
+    const id = setInterval(() => {
+      if (!document.hidden) refresh();
+    }, POLL_MS);
+    const onVisibility = () => {
+      if (document.hidden) {
+        setRevealedKey(null);
+        setConfirming(false);
+      } else {
+        refresh(true);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [refresh]);
 
   const act = async (fn: () => Promise<unknown>) => {

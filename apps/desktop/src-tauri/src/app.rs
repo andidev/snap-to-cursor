@@ -22,17 +22,28 @@ use crate::store::{CaptureKind, Store};
 
 const SETTINGS_LABEL: &str = "settings";
 
-/// Show the settings window, creating it on demand.
-fn show_settings(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window(SETTINGS_LABEL) {
-        let _ = w.show();
-        let _ = w.set_focus();
-        return;
-    }
-    let _ = WebviewWindowBuilder::new(app, SETTINGS_LABEL, WebviewUrl::App("index.html".into()))
+/// Build the settings window hidden, so its page is loaded before the owner first asks for it.
+fn build_settings(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    WebviewWindowBuilder::new(app, SETTINGS_LABEL, WebviewUrl::App("index.html".into()))
         .title(format!("{APP_NAME} Settings"))
         .inner_size(520.0, 760.0)
-        .build();
+        .visible(false)
+        .build()
+}
+
+/// Show the settings window and bring the app forward: as an Accessory (no Dock icon) app,
+/// a window that is only shown opens behind whatever app is in front.
+fn show_settings(app: &AppHandle) {
+    let window = match app.get_webview_window(SETTINGS_LABEL) {
+        Some(w) => w,
+        None => match build_settings(app) {
+            Ok(w) => w,
+            Err(_) => return,
+        },
+    };
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
 }
 
 pub(crate) fn open_captures_folder(paths: &Paths) {
@@ -252,7 +263,18 @@ pub fn run() {
                 tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
             tray = tray.icon_templated(tray_icon);
             tray.build(app)?;
+            // Preload the settings page so the first open is instant.
+            let _ = build_settings(app.handle());
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Closing the settings window only hides it, so it stays loaded for the next open.
+            if window.label() == SETTINGS_LABEL {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
         })
         .build(tauri::generate_context!())
         .expect("error building tauri app")
