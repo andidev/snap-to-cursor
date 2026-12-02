@@ -41,11 +41,33 @@ describe("InstallHint", () => {
     expect(steps[2]).toMatch(/Add/);
   });
 
-  it("points an Android phone at the browser menu", () => {
+  it("How opens the iPhone note: full screen", () => {
+    as(IPHONE);
+    render(<InstallHint />);
+    fireEvent.click(pill()!);
+    expect(sheet()!.textContent).toContain("It opens full screen and stays paired.");
+  });
+
+  it("points an Android phone at Chrome 158's menu: Install and create shortcut, Create shortcut", () => {
     as(ANDROID);
     render(<InstallHint />);
     fireEvent.click(pill()!);
-    expect(within(sheet()!).getAllByRole("listitem")[0].textContent).toMatch(/menu/);
+    const steps = within(sheet()!).getAllByRole("listitem").map((li) => li.textContent);
+    expect(steps).toHaveLength(3);
+    expect(steps[0]).toMatch(/browser menu/);
+    expect(steps[1]).toMatch(/Install and create shortcut/);
+    expect(steps[2]).toMatch(/Create shortcut/);
+    expect(steps[2]).toMatch(/Add/);
+    expect(sheet()!.textContent).toContain("Its icon opens SnapToCursor in Chrome, still paired.");
+    expect(sheet()!.textContent).not.toContain("full screen");
+  });
+
+  it("the close button hides the pill on Android too", () => {
+    as(ANDROID);
+    render(<InstallHint />);
+    fireEvent.click(screen.getByRole("button", { name: "Hide this tip" }));
+    expect(pill()).toBeNull();
+    expect(localStorage.getItem("stc.installHint")).toBe("dismissed");
   });
 
   it("closes the sheet with Done, the backdrop or Escape, and keeps the pill", () => {
