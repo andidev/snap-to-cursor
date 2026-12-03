@@ -54,11 +54,33 @@ fn within<T: Send + 'static>(limit: Duration, work: impl FnOnce() -> T + Send + 
     rx.recv_timeout(limit).ok()
 }
 
-/// Whether `name` has an owner on the session bus. Any failure (no session bus, as in CI)
-/// counts as false.
-fn session_name_has_owner(name: &'static str) -> bool {
+/// Which D-Bus bus a service name lives on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bus {
+    System,
+    Session,
+}
+
+/// Avahi registers on the system bus; the StatusNotifier watcher is on the session bus.
+const AVAHI: &str = "org.freedesktop.Avahi";
+const STATUS_NOTIFIER_WATCHER: &str = "org.kde.StatusNotifierWatcher";
+
+fn bus_for(name: &str) -> Bus {
+    if name == AVAHI {
+        Bus::System
+    } else {
+        Bus::Session
+    }
+}
+
+/// Whether `name` has an owner on its bus. Any failure (no bus, as in CI) counts as false.
+fn name_has_owner(name: &'static str) -> bool {
+    let bus = bus_for(name);
     within(DBUS_TIMEOUT, move || -> zbus::Result<bool> {
-        let conn = zbus::blocking::Connection::session()?;
+        let conn = match bus {
+            Bus::System => zbus::blocking::Connection::system()?,
+            Bus::Session => zbus::blocking::Connection::session()?,
+        };
         let proxy = zbus::blocking::fdo::DBusProxy::new(&conn)?;
         Ok(proxy.name_has_owner(zbus::names::BusName::try_from(name)?)?)
     })
@@ -68,13 +90,13 @@ fn session_name_has_owner(name: &'static str) -> bool {
 
 /// Whether Avahi runs, which answers `<host>.local` for the computer.
 pub fn avahi_running() -> bool {
-    session_name_has_owner("org.freedesktop.Avahi")
+    name_has_owner(AVAHI)
 }
 
 /// Whether anything on the desktop shows tray icons (a StatusNotifier host). Stock GNOME
 /// does not.
 pub fn tray_host_present() -> bool {
-    session_name_has_owner("org.kde.StatusNotifierWatcher")
+    name_has_owner(STATUS_NOTIFIER_WATCHER)
 }
 
 /// The `file://` URI the file manager is asked to show, or `None` for a relative path.
@@ -205,6 +227,12 @@ mod tests {
             Some("file:///home/a/My%20Photos/a%231.jpg")
         );
         assert_eq!(file_uri(Path::new("relative/a.jpg")), None);
+    }
+
+    #[test]
+    fn avahi_is_probed_on_the_system_bus_and_the_tray_watcher_on_the_session_bus() {
+        assert_eq!(bus_for(AVAHI), Bus::System);
+        assert_eq!(bus_for(STATUS_NOTIFIER_WATCHER), Bus::Session);
     }
 
     #[test]
