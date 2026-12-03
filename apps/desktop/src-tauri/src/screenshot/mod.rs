@@ -1,8 +1,16 @@
 //! Screenshot feature: shared geometry and capture types. The picker rules in
 //! [`picker`] are pure and platform-neutral; OS capture backends build on these types.
 
+#[cfg(target_os = "macos")]
+mod macos_clipboard;
+#[cfg(target_os = "macos")]
+mod macos_grab;
 pub mod picker;
 pub mod settings;
+#[cfg(not(target_os = "macos"))]
+mod unsupported;
+
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -66,4 +74,74 @@ pub struct WindowInfo {
 pub struct Frozen {
     pub displays: Vec<DisplayShot>,
     pub windows: Vec<WindowInfo>,
+}
+
+/// Whether this process may capture the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapturePermission {
+    Granted,
+    Denied,
+    Unsupported,
+}
+
+/// The OS capture backend: grabs every display and the window list at one instant.
+pub trait ScreenGrabber: Send + Sync {
+    /// Preflight only; never shows a prompt.
+    fn permission(&self) -> CapturePermission;
+    /// Shows the system's Screen Recording prompt.
+    fn request_permission(&self);
+    /// All displays and on-screen windows, at one instant.
+    fn grab(&self) -> anyhow::Result<Frozen>;
+}
+
+/// Every readable type of every clipboard item, so the clipboard can be put back.
+pub struct ClipboardSnapshot {
+    /// Per item, its `(type, data)` pairs.
+    pub items: Vec<Vec<(String, Vec<u8>)>>,
+    pub change_count: i64,
+}
+
+/// The clipboard as the screenshot session uses it.
+pub trait ScreenshotClipboard: Send + Sync {
+    /// Every readable type of every item.
+    fn snapshot(&self) -> ClipboardSnapshot;
+    /// Writes `public.png` + `public.tiff`; returns the change count after the write.
+    fn write_png(&self, png: &[u8]) -> anyhow::Result<i64>;
+    fn change_count(&self) -> i64;
+    fn restore(&self, snap: &ClipboardSnapshot) -> anyhow::Result<()>;
+}
+
+/// Screenshots need macOS 14 (ScreenCaptureKit's screenshot API); false on other OSes.
+pub fn supported() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos_grab::os_supported()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+pub fn platform_grabber() -> Arc<dyn ScreenGrabber> {
+    #[cfg(target_os = "macos")]
+    {
+        Arc::new(macos_grab::MacGrabber)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Arc::new(unsupported::Unsupported)
+    }
+}
+
+pub fn platform_clipboard() -> Arc<dyn ScreenshotClipboard> {
+    #[cfg(target_os = "macos")]
+    {
+        Arc::new(macos_clipboard::MacClipboard::general())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Arc::new(unsupported::Unsupported)
+    }
 }

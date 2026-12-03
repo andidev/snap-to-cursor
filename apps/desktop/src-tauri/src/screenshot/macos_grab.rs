@@ -1,0 +1,312 @@
+//! The macOS grabber: every display and the on-screen window list at one instant,
+//! through ScreenCaptureKit (`SCScreenshotManager` needs macOS 14).
+//!
+//! ScreenCaptureKit answers through completion handlers on its own queues; each call
+//! here is bridged to a blocking wait on a channel with a timeout.
+
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, Context};
+use block2::RcBlock;
+use objc2::rc::{autoreleasepool, Retained};
+use objc2::AllocAnyThread;
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{
+    kCGColorSpaceSRGB, CGBitmapContextCreate, CGColorSpace, CGContext, CGDisplayBounds, CGImage,
+    CGImageAlphaInfo, CGImageByteOrderInfo, CGMainDisplayID, CGPreflightScreenCaptureAccess,
+    CGRequestScreenCaptureAccess, CGWindowListCreate, CGWindowListOption,
+};
+use objc2_foundation::{NSArray, NSError, NSOperatingSystemVersion, NSProcessInfo};
+use objc2_screen_capture_kit::{
+    SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
+    SCWindow,
+};
+
+use super::{CapturePermission, DisplayShot, Frozen, Rect, ScreenGrabber, WindowInfo};
+
+/// How long one ScreenCaptureKit call may take before the grab gives up.
+const TIMEOUT: Duration = Duration::from_secs(3);
+
+pub struct MacGrabber;
+
+/// macOS 14 or later, checked at run time.
+pub fn os_supported() -> bool {
+    NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
+        majorVersion: 14,
+        minorVersion: 0,
+        patchVersion: 0,
+    })
+}
+
+impl ScreenGrabber for MacGrabber {
+    fn permission(&self) -> CapturePermission {
+        if !os_supported() {
+            CapturePermission::Unsupported
+        } else if CGPreflightScreenCaptureAccess() {
+            CapturePermission::Granted
+        } else {
+            CapturePermission::Denied
+        }
+    }
+
+    fn request_permission(&self) {
+        if os_supported() {
+            CGRequestScreenCaptureAccess();
+        }
+    }
+
+    fn grab(&self) -> anyhow::Result<Frozen> {
+        anyhow::ensure!(os_supported(), "screenshots need macOS 14 or later");
+        let started = Instant::now();
+        // Connects this process to the window server before ScreenCaptureKit is used.
+        let _ = CGMainDisplayID();
+        let frozen = autoreleasepool(|_| grab_all())?;
+        eprintln!(
+            "grab: {} displays in {} ms",
+            frozen.displays.len(),
+            started.elapsed().as_millis()
+        );
+        Ok(frozen)
+    }
+}
+
+/// Moves a ScreenCaptureKit result from its completion queue to the waiting thread.
+struct Sendable<T>(T);
+// SAFETY: the wrapped objects are immutable results handed over once; the
+// completion handler gives up its reference when it sends.
+unsafe impl<T> Send for Sendable<T> {}
+
+fn ns_error(what: &str, error: *mut NSError) -> anyhow::Error {
+    match unsafe { error.as_ref() } {
+        Some(e) => anyhow!("{what}: {}", e.localizedDescription()),
+        None => anyhow!("{what}: no result"),
+    }
+}
+
+fn grab_all() -> anyhow::Result<Frozen> {
+    let content = shareable_content()?;
+    let sc_displays = unsafe { content.displays() };
+    let sc_windows = unsafe { content.windows() };
+
+    // Start every display's capture, then wait for them together.
+    let (tx, rx) = mpsc::channel::<(usize, anyhow::Result<Sendable<Retained<CGImage>>>)>();
+    let mut pending = Vec::new();
+    for (i, display) in sc_displays.iter().enumerate() {
+        let (frame, scale, filter, config) = display_capture(&display);
+        let tx = tx.clone();
+        let handler = RcBlock::new(move |image: *mut CGImage, error: *mut NSError| {
+            let result = unsafe { Retained::retain(image) }
+                .map(Sendable)
+                .ok_or_else(|| ns_error("capturing a display", error));
+            let _ = tx.send((i, result));
+        });
+        unsafe {
+            SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
+                &filter,
+                &config,
+                Some(&handler),
+            );
+        }
+        pending.push((unsafe { display.displayID() }, frame, scale));
+    }
+    drop(tx);
+
+    // Meanwhile, the window list, frontmost first.
+    let windows = window_list(&sc_windows);
+
+    let deadline = Instant::now() + TIMEOUT;
+    let mut images: Vec<Option<Retained<CGImage>>> = vec![None; pending.len()];
+    for _ in 0..pending.len() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let (i, result) = rx
+            .recv_timeout(left)
+            .map_err(|_| anyhow!("capturing the displays timed out"))?;
+        images[i] = Some(result?.0);
+    }
+
+    let displays = pending
+        .into_iter()
+        .zip(images)
+        .map(|((id, frame, scale), image)| {
+            let image = image.ok_or_else(|| anyhow!("display {id} returned no image"))?;
+            Ok(DisplayShot {
+                id,
+                frame,
+                scale,
+                image: to_rgba(&image).with_context(|| format!("converting display {id}"))?,
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(Frozen { displays, windows })
+}
+
+/// On-screen windows only, without desktop windows.
+fn shareable_content() -> anyhow::Result<Retained<SCShareableContent>> {
+    let (tx, rx) = mpsc::channel();
+    let handler = RcBlock::new(
+        move |content: *mut SCShareableContent, error: *mut NSError| {
+            let result = unsafe { Retained::retain(content) }
+                .map(Sendable)
+                .ok_or_else(|| ns_error("listing displays and windows", error));
+            let _ = tx.send(result);
+        },
+    );
+    unsafe {
+        SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
+            true, true, &handler,
+        );
+    }
+    let result = rx
+        .recv_timeout(TIMEOUT)
+        .map_err(|_| anyhow!("listing displays and windows timed out"))?;
+    Ok(result?.0)
+}
+
+fn to_rect(r: CGRect) -> Rect {
+    Rect {
+        x: r.origin.x,
+        y: r.origin.y,
+        w: r.size.width,
+        h: r.size.height,
+    }
+}
+
+/// The display's frame in global points, its scale, and the filter and
+/// configuration that capture it at its native pixel size without the cursor.
+fn display_capture(
+    display: &SCDisplay,
+) -> (
+    Rect,
+    f64,
+    Retained<SCContentFilter>,
+    Retained<SCStreamConfiguration>,
+) {
+    // CGDisplayBounds is in global points with the origin at the main display's top-left.
+    let frame = to_rect(CGDisplayBounds(unsafe { display.displayID() }));
+    let filter = unsafe {
+        SCContentFilter::initWithDisplay_excludingWindows(
+            SCContentFilter::alloc(),
+            display,
+            &NSArray::<SCWindow>::new(),
+        )
+    };
+    let scale = unsafe { SCShareableContent::infoForFilter(&filter).pointPixelScale() } as f64;
+    let config = unsafe { SCStreamConfiguration::new() };
+    unsafe {
+        config.setWidth((frame.w * scale).round() as usize);
+        config.setHeight((frame.h * scale).round() as usize);
+        config.setShowsCursor(false);
+        config.setColorSpaceName(kCGColorSpaceSRGB);
+    }
+    (frame, scale, filter, config)
+}
+
+/// ScreenCaptureKit's windows, ordered frontmost first by the window server's
+/// on-screen list. `SCWindow.frame` is in the same global top-left-origin points
+/// as `CGDisplayBounds`.
+fn window_list(sc_windows: &NSArray<SCWindow>) -> Vec<WindowInfo> {
+    let order: Vec<u32> = CGWindowListCreate(
+        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+        0,
+    )
+    .map(|ids| {
+        // The array holds window ids as raw values, not CFNumbers.
+        (0..ids.count())
+            .map(|i| unsafe { ids.value_at_index(i) } as usize as u32)
+            .collect()
+    })
+    .unwrap_or_default();
+
+    let mut windows: Vec<WindowInfo> = sc_windows
+        .iter()
+        .map(|w| unsafe {
+            let app = w.owningApplication();
+            WindowInfo {
+                id: w.windowID(),
+                frame: to_rect(w.frame()),
+                pid: app.as_ref().map_or(0, |a| a.processID()),
+                app: app.map_or_else(String::new, |a| a.applicationName().to_string()),
+                title: w.title().map_or_else(String::new, |t| t.to_string()),
+                layer: w.windowLayer() as i32,
+            }
+        })
+        .collect();
+    // Windows missing from the order list go last, in ScreenCaptureKit's order.
+    windows.sort_by_key(|w| {
+        order
+            .iter()
+            .position(|&id| id == w.id)
+            .unwrap_or(usize::MAX)
+    });
+    windows
+}
+
+/// Draws the captured image into an sRGB RGBA bitmap.
+fn to_rgba(image: &CGImage) -> anyhow::Result<image::RgbaImage> {
+    let w = CGImage::width(Some(image));
+    let h = CGImage::height(Some(image));
+    let mut buf = vec![0u8; w * h * 4];
+    let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }));
+    let ctx = unsafe {
+        CGBitmapContextCreate(
+            buf.as_mut_ptr().cast(),
+            w,
+            h,
+            8,
+            w * 4,
+            space.as_deref(),
+            CGImageAlphaInfo::PremultipliedLast.0 | CGImageByteOrderInfo::Order32Big.0,
+        )
+    }
+    .ok_or_else(|| anyhow!("could not create a {w}x{h} bitmap"))?;
+    CGContext::draw_image(
+        Some(&ctx),
+        CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w as f64, h as f64)),
+        Some(image),
+    );
+    drop(ctx);
+    image::RgbaImage::from_raw(w as u32, h as u32, buf).ok_or_else(|| anyhow!("bitmap size"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run by hand on a Mac with Screen Recording permission:
+    /// `cargo test grabs_every_display -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn grabs_every_display() {
+        let grabber = MacGrabber;
+        assert_eq!(grabber.permission(), CapturePermission::Granted);
+        let frozen = grabber.grab().unwrap();
+        assert!(!frozen.displays.is_empty());
+        for d in &frozen.displays {
+            eprintln!(
+                "display {}: frame {:?}, scale {}, image {}x{}",
+                d.id,
+                d.frame,
+                d.scale,
+                d.image.width(),
+                d.image.height()
+            );
+            assert_eq!(d.image.width(), (d.frame.w * d.scale).round() as u32);
+            assert_eq!(d.image.height(), (d.frame.h * d.scale).round() as u32);
+            let first = d.image.get_pixel(0, 0);
+            assert!(
+                d.image.pixels().any(|p| p != first),
+                "display {} came back as one flat colour",
+                d.id
+            );
+        }
+        // A second grab shows the warm cost (the first includes ScreenCaptureKit's setup).
+        grabber.grab().unwrap();
+        for w in frozen.windows.iter().take(15) {
+            eprintln!(
+                "window {} layer {} pid {} {:?} {:?} {:?}",
+                w.id, w.layer, w.pid, w.app, w.title, w.frame
+            );
+        }
+    }
+}
