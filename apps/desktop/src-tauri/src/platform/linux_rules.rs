@@ -42,6 +42,31 @@ pub fn self_update_allowed(appimage: Option<&OsStr>) -> bool {
     appimage.is_some_and(|a| !a.is_empty())
 }
 
+/// Whether to set `WEBKIT_DISABLE_DMABUF_RENDERER=1` before WebKitGTK starts: on X11, where
+/// its DMA-BUF renderer can stop presenting frames (seen on Xorg in a VirtualBox VM: a window
+/// stuck on a stale or blank frame while its page had updated). GTK draws on X11 when
+/// `GDK_BACKEND` names x11 first, or when there is no Wayland display. On Wayland the renderer
+/// works and stays on. A value the owner already set is left alone.
+pub fn disable_dmabuf_renderer(
+    already_set: Option<&OsStr>,
+    gdk_backend: Option<&OsStr>,
+    wayland_display: Option<&OsStr>,
+) -> bool {
+    if already_set.is_some() {
+        return false;
+    }
+    let first_backend = gdk_backend
+        .and_then(|b| b.to_str())
+        .and_then(|b| b.split(',').next())
+        .map(str::trim)
+        .unwrap_or("");
+    match first_backend {
+        "x11" => true,
+        "wayland" => false,
+        _ => wayland_display.is_none_or(|d| d.is_empty()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,5 +115,30 @@ mod tests {
         assert!(self_update_allowed(Some("/x.AppImage".as_ref())));
         assert!(!self_update_allowed(None));
         assert!(!self_update_allowed(Some("".as_ref())));
+    }
+    #[test]
+    fn dmabuf_renderer_is_turned_off_on_x11_only() {
+        let off = |set: Option<&str>, backend: Option<&str>, wayland: Option<&str>| {
+            disable_dmabuf_renderer(
+                set.map(OsStr::new),
+                backend.map(OsStr::new),
+                wayland.map(OsStr::new),
+            )
+        };
+        // Xorg session: no Wayland display.
+        assert!(off(None, None, None));
+        assert!(off(None, None, Some("")));
+        assert!(off(None, Some(""), None));
+        // Wayland session: GTK picks Wayland, where the DMA-BUF renderer draws.
+        assert!(!off(None, None, Some("wayland-0")));
+        assert!(!off(None, Some(""), Some("wayland-0")));
+        assert!(!off(None, Some("*"), Some("wayland-0")));
+        assert!(!off(None, Some("wayland,x11"), Some("wayland-0")));
+        // GTK forced onto X11 (XWayland) in a Wayland session.
+        assert!(off(None, Some("x11"), Some("wayland-0")));
+        assert!(off(None, Some("x11,wayland"), Some("wayland-0")));
+        // A value the owner set, either way, is left alone.
+        assert!(!off(Some("0"), None, None));
+        assert!(!off(Some("1"), None, None));
     }
 }
