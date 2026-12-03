@@ -98,6 +98,7 @@ describe("picker overlay", () => {
     // Over the desktop nothing is shaded: the whole display would be taken, and the viewfinder
     // corners sit just inside the display's edges.
     expect(screen.queryByTestId("hover")).toBeNull();
+    expect(screen.getByTestId("full-screen-edge").style.opacity).toBe("1");
     const vf = screen.getByTestId("viewfinder");
     expect(vf.style.left).toBe("6px");
     expect(vf.style.top).toBe("6px");
@@ -109,6 +110,7 @@ describe("picker overlay", () => {
       await Promise.resolve();
     });
     const spot = screen.getByTestId("hover");
+    expect(screen.getByTestId("full-screen-edge").style.opacity).toBe("0");
     expect(spot.style.left).toBe("100px");
     expect(spot.style.width).toBe("400px");
     expect(spot.style.boxShadow).toContain("100000px");

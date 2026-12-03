@@ -12,8 +12,11 @@ export const STYLE_NAMES: Record<PickerStyle, string> = { glow: "Glow", frosted:
 
 /** The dark laid over everything outside what would be taken (glow style). */
 const SHADE = "rgba(8,9,12,0.8)";
-/** A crisp hairline at the edge and only a faint, tight glow, so the edge reads sharp. */
-const GLOW = "0 0 0 1px rgba(255,255,255,0.55), 0 0 12px 1px rgba(255,255,255,0.18)";
+/**
+ * When the whole display would be taken: a thin translucent band along its edges that fades out
+ * within a few points, so full screen reads as selected without covering anything.
+ */
+const FULL_SCREEN_EDGE = "inset 0 0 16px 2px rgba(8,9,12,0.6)";
 /** How the highlight moves between windows: short enough never to lag behind the mouse. */
 const GLIDE_MS = 120;
 const glide = (props: string[]) => props.map((p) => `${p} ${GLIDE_MS}ms ease-out`).join(", ");
@@ -71,8 +74,9 @@ export function viewfinderBox(r: Rect): Rect {
 }
 
 function Glow({ spot, dragging, radius }: { spot: Rect | null; dragging: boolean; radius: number }) {
-  // Over the desktop the whole display would be taken: nothing is shaded, and the corners sit at
-  // the display's edges.
+  // Over the desktop the whole display would be taken: nothing is shaded, the corners sit at the
+  // display's edges, and a faint band runs along them.
+  const fullScreen = !spot || (spot.w >= window.innerWidth && spot.h >= window.innerHeight);
   const frame = viewfinderBox(spot ?? { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight });
   const move = dragging ? "none" : glide(["left", "top", "width", "height", "border-radius"]);
   const len = Math.min(CORNER, frame.w / 3, frame.h / 3);
@@ -94,9 +98,14 @@ function Glow({ spot, dragging, radius }: { spot: Rect | null; dragging: boolean
           data-testid={dragging ? "area" : "hover"}
           data-style="glow"
           className="pointer-events-none absolute"
-          style={{ ...box(spot), borderRadius: radius, boxShadow: `${GLOW}, 0 0 0 100000px ${SHADE}`, transition: move }}
+          style={{ ...box(spot), borderRadius: radius, boxShadow: `0 0 0 100000px ${SHADE}`, transition: move }}
         />
       )}
+      <div
+        data-testid="full-screen-edge"
+        className="pointer-events-none absolute inset-0"
+        style={{ boxShadow: FULL_SCREEN_EDGE, opacity: fullScreen && !dragging ? 1 : 0, transition: `opacity ${GLIDE_MS}ms ease-out` }}
+      />
       <div
         data-testid="viewfinder"
         className="pointer-events-none absolute"
