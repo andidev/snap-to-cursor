@@ -25,10 +25,17 @@ PC: HP OMEN, Windows 11 Home 10.0.26300, host name `hpomenmax`, on Ethernet (192
 | 15 | Windows notification for an agent request | PASS | With both phone pages closed: a toast "An agent is asking for a photo" with the prompt, and the "An agent wants a photo" banner in Settings. The agent's text said "on the Mac"; it now says "PC" on Windows. |
 | 16 | Photo into a text-only field pastes its path | PASS | After d48ec8a (photos also carry their path as text): Notepad pastes the path, and Cursor's chat still gets the image. Chrome and the Claude Code app were not re-tested with this change. |
 
-Not checked in this round:
+After 0.2.0 was published (v0.2.0, built by the Release workflow from b1c3e9c):
 
-- SmartScreen's "More info → Run anyway" (needs a downloaded, unsigned release).
+| # | Item | Result | Notes |
+|---|------|--------|-------|
+| 17 | Public downloads | PASS | Without signing in: `releases/latest/download/latest.json` says 0.2.0 with `darwin-*` and `windows-x86_64` entries; the setup `.exe` (5,298,272 bytes) and the update asset behind `latest.json`'s URL download in full. The website shows **Download for Windows**. |
+| 18 | Update from 0.1.0 to the published 0.2.0 | PASS | A local 0.1.0 build installed over 0.2.0. It offered **Update to 0.2.0** in the tray, downloaded the published installer, checked its signature, installed it and restarted. `snaptocursor.exe` is 0.2.0 afterwards, and pasting a photo into Claude works. |
+| 19 | SmartScreen on the downloaded installer | PASS | Downloaded from the release page in Chrome: "Windows protected your PC", then **More info → Run anyway** installs it, as the README says. |
+
+Not checked:
+
+
 - Claude Code in Windows Terminal with Alt+V.
 - The Public-network warning in Settings (this PC's network is Private).
-- An update from one Windows release to the next (needs two published releases).
-- HEIC photos from the iPhone on a PC without the HEVC extension. This PC has the HEIF extension but not HEVC, so the HEIC fixture decodes with the "HEIF Image Extensions and HEVC Video Extensions" message, and a HEIC photo in Paste mode would be pasted as a file (tested with a fake backend).
+- HEIC photos from the iPhone on a PC without the HEVC extension. This PC has the HEIF extension but not HEVC, so the HEIC fixture fails with the "HEIF Image Extensions and HEVC Video Extensions" message, and a HEIC photo in Paste mode would be pasted as a file (tested with a fake backend).
