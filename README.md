@@ -18,7 +18,9 @@
   &nbsp;·&nbsp; <a href="LICENSE">Apache-2.0 licensed</a>
 </p>
 
-<!-- Demo GIF goes here: phone takes a photo → it appears in the chat box on the Mac. -->
+<p align="center">
+  <img src="site/media/demo-paste.gif" width="960" alt="A photo of a printer label, taken on the phone, is pasted into a Claude chat on the computer, and Claude answers which paper rolls fit.">
+</p>
 
 * [Features](#features)
 * [Install](#install)
@@ -116,6 +118,10 @@ SnapToCursor never needs root.
 
 ## Connect your phone
 
+<p align="center">
+  <img src="site/media/pairing.png" width="720" alt="The Connect a Phone window on the Mac shows a QR code and Phone connected; the phone next to it shows the SnapToCursor page with Connected.">
+</p>
+
 1. Make sure your phone and computer are on the **same Wi-Fi**.
 2. In SnapToCursor's menu (the menu bar on a Mac, the system tray on Windows and Linux), choose **Connect a phone…** and scan the QR code with your phone's camera.
 3. Optional: **Add to Home Screen** from the browser's share menu, so it opens like an app.
@@ -123,6 +129,10 @@ SnapToCursor never needs root.
 On the phone, **Goes to** chooses where captures end up: **Paste** at your cursor, or a folder (Downloads unless you pick another in Settings).
 
 ## Let your AI agent ask for photos
+
+<p align="center">
+  <img src="site/media/demo-agent.gif" width="960" alt="Claude Code prints a receipt on a receipt printer, asks for a photo of it, the photo is taken on the phone, and Claude reports that the printed total of 139.00 doesn't match the items, which add up to 129.00.">
+</p>
 
 SnapToCursor runs a local MCP server. Settings shows the exact commands for your machine. For Claude Code:
 

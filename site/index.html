@@ -3,16 +3,40 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SnapToCursor: photos from your phone, pasted where you're typing</title>
-  <meta name="description" content="Snap a photo on your phone and it lands where you're typing on your Mac, or with your AI agent. Over your own Wi-Fi. No cloud, no account, no phone app. Free and open source.">
+  <title>SnapToCursor: send photos from your phone to your Mac or PC, pasted where you're typing</title>
+  <meta name="description" content="Send photos, videos and files from your iPhone or Android phone to your Mac, Windows PC or Linux computer, pasted where you're typing or handed to your AI agent over MCP. Over your own Wi-Fi: no cloud, no account, no phone app. Free and open source.">
+  <link rel="canonical" href="https://andidev.github.io/snap-to-cursor/">
   <link rel="icon" href="icon.png">
   <link rel="stylesheet" href="style.css">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://andidev.github.io/snap-to-cursor/">
-  <meta property="og:title" content="SnapToCursor">
-  <meta property="og:description" content="Snap it on your phone. It lands where you're typing. Over your own Wi-Fi, no cloud, no account.">
+  <meta property="og:site_name" content="SnapToCursor">
+  <meta property="og:title" content="SnapToCursor: phone photos, pasted where you're typing">
+  <meta property="og:description" content="Snap it on your phone. It lands where you're typing on your Mac or PC, or with your AI agent. Over your own Wi-Fi, no cloud, no account.">
   <meta property="og:image" content="https://andidev.github.io/snap-to-cursor/og.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="SnapToCursor: snap it on your phone, it lands where you're typing.">
   <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="SnapToCursor: phone photos, pasted where you're typing">
+  <meta name="twitter:description" content="Snap it on your phone. It lands where you're typing on your Mac or PC, or with your AI agent. Over your own Wi-Fi, no cloud, no account.">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "SnapToCursor",
+    "description": "Send photos, videos and files from your phone to your computer over your own Wi-Fi, pasted where you're typing or handed to your AI agent through a local MCP server.",
+    "url": "https://andidev.github.io/snap-to-cursor/",
+    "image": "https://andidev.github.io/snap-to-cursor/og.png",
+    "applicationCategory": "UtilitiesApplication",
+    "operatingSystem": "macOS, Windows 10, Windows 11, Linux",
+    "downloadUrl": "https://github.com/andidev/snap-to-cursor/releases/latest",
+    "license": "https://www.apache.org/licenses/LICENSE-2.0",
+    "isAccessibleForFree": true,
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+    "author": { "@type": "Person", "name": "andidev", "url": "https://github.com/andidev" }
+  }
+  </script>
 </head>
 <body>
   <header class="top wrap">
@@ -30,7 +54,7 @@
       <div class="pitch">
         <h1><img src="icon.png" width="64" height="64" alt="">SnapToCursor</h1>
         <p class="lead">Snap it on your phone. It lands where you're typing.</p>
-        <p class="sub">Photos, videos and files from your phone, pasted at your cursor or saved to a folder. Over your own Wi-Fi. No cloud, no account, no phone app.</p>
+        <p class="sub">Send photos, videos and files from your iPhone or Android phone to your Mac or PC, pasted at your cursor or saved to a folder. Over your own Wi-Fi. No cloud, no account, no phone app.</p>
         <div class="buttons">
           <a class="button primary" href="https://github.com/andidev/snap-to-cursor/releases/latest">Download for macOS</a>
           <a class="button primary" href="https://github.com/andidev/snap-to-cursor/releases/latest">Download for Windows</a>
@@ -39,25 +63,8 @@
         </div>
         <p class="fine">Free · Apache-2.0 · macOS, Windows 10/11 and Linux · <a href="#install">How to open it the first time</a></p>
       </div>
-      <figure class="picture" aria-label="A photo taken on the phone appears in a chat box on the computer">
-        <svg viewBox="0 0 420 260" role="img">
-          <rect x="18" y="40" width="112" height="208" rx="20" fill="#f2f3f5" stroke="#15171c" stroke-width="4"/>
-          <rect x="54" y="52" width="40" height="6" rx="3" fill="#15171c"/>
-          <rect x="34" y="74" width="80" height="96" rx="8" fill="#fff" stroke="#e4e6ea" stroke-width="2"/>
-          <path d="M44 156 l18 -22 14 14 10 -10 18 18 z" fill="#c9d3ff"/>
-          <circle cx="96" cy="94" r="7" fill="#c9d3ff"/>
-          <circle cx="74" cy="212" r="18" fill="#fff" stroke="#15171c" stroke-width="4"/>
-          <path d="M150 140 h44" stroke="#3b5bff" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 10"/>
-          <path d="M196 132 l10 8 -10 8" fill="none" stroke="#3b5bff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-          <rect x="222" y="54" width="190" height="168" rx="12" fill="#fff" stroke="#e4e6ea" stroke-width="2"/>
-          <circle cx="240" cy="70" r="4" fill="#e4e6ea"/><circle cx="254" cy="70" r="4" fill="#e4e6ea"/><circle cx="268" cy="70" r="4" fill="#e4e6ea"/>
-          <rect x="236" y="90" width="110" height="10" rx="5" fill="#f2f3f5"/>
-          <rect x="236" y="108" width="80" height="10" rx="5" fill="#f2f3f5"/>
-          <rect x="236" y="136" width="162" height="72" rx="10" fill="#f2f3f5"/>
-          <rect x="246" y="146" width="64" height="48" rx="6" fill="#c9d3ff"/>
-          <path d="M252 188 l14 -16 10 10 8 -8 14 14 z" fill="#3b5bff" opacity=".35"/>
-          <rect x="318" y="150" width="3" height="40" rx="1" fill="#3b5bff"/>
-        </svg>
+      <figure class="picture">
+        <video src="media/demo-paste.mp4" poster="media/demo-paste.jpg" autoplay muted loop playsinline width="1608" height="1150" aria-label="A photo of a printer label, taken on the phone, is pasted into a Claude chat on the computer, and Claude answers which paper rolls fit."></video>
       </figure>
     </section>
 
@@ -77,6 +84,9 @@
         <li><b>Scan</b><span>Choose <i>Connect a phone…</i> and scan the QR code with your phone's camera.</span></li>
         <li><b>Snap</b><span>Put your cursor where the photo should go and tap the shutter on your phone.</span></li>
       </ol>
+      <figure class="picture pairing">
+        <img src="media/pairing.png" width="1446" height="1150" loading="lazy" alt="The Connect a Phone window on the Mac shows a QR code and Phone connected; the phone next to it shows the SnapToCursor page with Connected.">
+      </figure>
     </section>
 
     <section id="install" class="install wrap">
@@ -124,6 +134,9 @@
     <section id="agents" class="agents wrap">
       <h2>Let your AI agent ask for photos</h2>
       <p>Agents increasingly need to see the real world: <i>is the LED green now? what does the label on the router say?</i> SnapToCursor runs a local MCP server, so any MCP client can ask you. The request shows up on your phone, and Video, Photo and File all answer it, so you can also send a screenshot or photo you took earlier. The agent is told when it got something other than what it asked for. Videos come back as still frames plus the file.</p>
+      <figure class="picture">
+        <video src="media/demo-agent.mp4" poster="media/demo-agent.jpg" autoplay muted loop playsinline width="1608" height="1150" aria-label="Claude Code prints a receipt, asks for a photo of it, the photo is taken on the phone, and Claude reports that the printed total of 139.00 doesn't match the items, which add up to 129.00."></video>
+      </figure>
       <p>For Claude Code:</p>
       <div class="code"><code>claude mcp add --transport http --scope user snaptocursor http://127.0.0.1:47801/mcp</code><button type="button" class="copy">Copy</button></div>
       <p>For other clients, as an HTTP server:</p>
@@ -147,6 +160,9 @@
       <details><summary>Why doesn't it paste on Linux?</summary><p>On Wayland, allow keyboard access when the desktop asks (Settings → Keyboard access can ask again). If you refused, press Ctrl+V yourself after each capture. Wayland can't tell which window is in front, so SnapToCursor always presses Ctrl+V: in a plain terminal use Ctrl+Shift+V yourself.</p></details>
       <details><summary>The phone can't connect.</summary><p>Both devices must be on the same network; guest networks often block devices from talking to each other. Allow incoming connections if macOS asks. On Windows, allow SnapToCursor when Windows Firewall asks, and make sure your Wi-Fi is set to a Private network, not Public: Settings warns you when it isn't. On Linux with a firewall, run <code>sudo ufw allow 47800/tcp</code> (Fedora: <code>sudo firewall-cmd --add-port=47800/tcp --permanent &amp;&amp; sudo firewall-cmd --reload</code>).</p></details>
       <details><summary>Windows can't read my iPhone's HEIC photos.</summary><p>Windows needs Microsoft's HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store for HEIC photos and HEVC videos. Without them, SnapToCursor still pastes or saves the file, but can't show it as an image.</p></details>
+      <details><summary>How do I get photos from my iPhone to a Windows PC without iCloud?</summary><p>Install SnapToCursor on the PC, scan its QR code with the iPhone's camera, and tap the shutter. The photo goes straight over your Wi-Fi into the app you're typing in, or into a folder. No iCloud, no cable, no app from the App Store. It works the same from an Android phone, and to a Mac.</p></details>
+      <details><summary>Is it an AirDrop alternative?</summary><p>For phone-to-computer, yes, and one that also works between an iPhone and Windows, or an Android phone and a Mac. Unlike AirDrop, it puts the photo where your cursor is instead of in Downloads, and your AI agent can ask for one. It only goes one way: from the phone to the computer.</p></details>
+      <details><summary>Does it work on Linux?</summary><p>Yes: an AppImage or a <code>.deb</code> for x86_64, tested on Ubuntu 24.04 with GNOME (Wayland and Xorg) and KDE Plasma 5.27. On Wayland, allow keyboard access the first time a capture should paste. See <a href="#install">Install</a>.</p></details>
       <details><summary>Does it work away from home?</summary><p>Not yet. Phone and computer need to be on the same network.</p></details>
       <details><summary>Why "Cursor"?</summary><p>It's the cursor where you type: SnapToCursor pastes into any app. (Yes, that includes the Cursor editor.)</p></details>
       <p class="fine">More in the <a href="https://github.com/andidev/snap-to-cursor#faq">README</a>.</p>

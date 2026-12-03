@@ -390,7 +390,8 @@ async fn static_asset(State(state): State<PhoneState>, req: Request) -> Response
     let body = match path {
         "index.html" => {
             let html = String::from_utf8_lossy(&file.data);
-            Bytes::from(named_index(&html, &state.phone_name.get()))
+            let html = named_index(&html, &state.phone_name.get());
+            Bytes::from(with_build(&html, &page_build()))
         }
         "manifest.webmanifest" => {
             mime = "application/manifest+json".into();
@@ -432,6 +433,32 @@ pub fn named_index(html: &str, name: &str) -> String {
     )
 }
 
+/// Which phone page this app serves: a hash of the built index.html, whose script and style
+/// names carry their own content hashes, so any change to the page changes it. Debug builds read
+/// the page from disk, so a rebuilt page counts as new there too.
+pub fn page_build() -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    PhoneAssets::get("index.html")
+        .map(|f| f.data.into_owned())
+        .unwrap_or_default()
+        .hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+/// The page with a `snaptocursor-build` meta tag naming `build`, which the page compares with the
+/// build the event stream announces.
+pub fn with_build(html: &str, build: &str) -> String {
+    let tag = format!(
+        r#"<meta name="snaptocursor-build" content="{}" />"#,
+        escape_html(build)
+    );
+    match html.find("</head>") {
+        Some(at) => format!("{}{tag}{}", &html[..at], &html[at..]),
+        None => format!("{tag}{html}"),
+    }
+}
+
 /// The manifest with `name` as its short name (the Home Screen label on Android).
 pub fn named_manifest(json: &[u8], name: &str) -> Option<String> {
     let mut m: serde_json::Value = serde_json::from_slice(json).ok()?;
@@ -455,6 +482,13 @@ fn escape_html(s: &str) -> String {
 const DELIVERY_BODY_LIMIT: usize = 4096;
 
 const TOO_LARGE_MSG: &str = "File is larger than the upload limit";
+
+fn build_event() -> Event {
+    Event::default()
+        .event("build")
+        .json_data(page_build())
+        .expect("a string serializes")
+}
 
 fn pending_event(queue: &Queue) -> Event {
     Event::default()
@@ -516,9 +550,10 @@ async fn state_route(State(state): State<PhoneState>) -> Json<serde_json::Value>
     Json(serde_json::json!({ "pending": state.queue.pending() }))
 }
 
-/// Where an SSE stream is: its two opening snapshots, then live updates.
+/// Where an SSE stream is: the page build, its two opening snapshots, then live updates.
 #[derive(Clone, Copy)]
 enum Stage {
+    Build,
     Pending,
     Delivery,
     Live,
@@ -535,7 +570,8 @@ struct EventStream {
     stage: Stage,
 }
 
-/// SSE: the full pending list on connect and after every queue change, the delivery settings
+/// SSE: the build of the page this app serves (`page_build`) first, so a page left open across an
+/// update can reload, then the full pending list on connect and after every queue change, the delivery settings
 /// right after that and on every change, a `ping` every `ping_every`, and the end of the
 /// stream as soon as the pairing is revoked.
 async fn events(State(state): State<PhoneState>, req: Request) -> Response {
@@ -563,11 +599,15 @@ async fn events(State(state): State<PhoneState>, req: Request) -> Response {
         delivery,
         pings,
         guard,
-        stage: Stage::Pending,
+        stage: Stage::Build,
     };
     let stream = futures_util::stream::unfold(start, |mut s| async move {
         use tokio::sync::broadcast::error::RecvError;
         let event = match s.stage {
+            Stage::Build => {
+                s.stage = Stage::Pending;
+                build_event()
+            }
             Stage::Pending => {
                 s.stage = Stage::Delivery;
                 pending_event(&s.queue)
@@ -1060,6 +1100,16 @@ mod name_tests {
         assert!(html.contains(&format!(
             r#"<meta name="snaptocursor-platform" content="{want}" />"#
         )));
+    }
+
+    #[test]
+    fn build_tag_goes_in_the_head() {
+        let html = with_build(INDEX, "0123abcd");
+        let tag = r#"<meta name="snaptocursor-build" content="0123abcd" /></head>"#;
+        assert!(html.contains(tag), "{html}");
+        assert!(
+            with_build("<p>placeholder</p>", "x").starts_with(r#"<meta name="snaptocursor-build""#)
+        );
     }
 
     #[test]

@@ -45,7 +45,7 @@ nav a { color: var(--muted); }
 .fine { color: var(--muted); font-size: 13px; }
 .hero .fine { margin-top: 14px; }
 .picture { margin: 0; }
-.picture svg { width: 100%; height: auto; display: block; }
+.picture video { width: 100%; height: auto; display: block; border-radius: 14px; border: 1px solid var(--line); }
 
 .why { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px 36px; }
 .why p { margin: 0; color: var(--muted); font-size: 15px; }
@@ -66,6 +66,9 @@ nav a { color: var(--muted); }
 .copy:hover { background: #363b47; }
 
 .agents > p, .privacy ul { max-width: 46em; }
+.agents .picture { margin: 24px 0 28px; }
+.pairing { max-width: 720px; margin: 28px auto 0; }
+.pairing img { width: 100%; height: auto; display: block; border-radius: 14px; border: 1px solid var(--line); }
 .privacy ul { padding-left: 20px; }
 .privacy li { margin: 8px 0; }
 

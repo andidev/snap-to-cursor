@@ -72,7 +72,8 @@ export function authHeader(): string | null {
 }
 
 /**
- * Subscribes to the Mac's pending-request stream. A stream with no event (`ping` or `pending`)
+ * Subscribes to the Mac's pending-request stream, which opens with the build of the page the Mac
+ * serves (`onBuild`). A stream with no event (`ping` or `pending`)
  * for STALE_AFTER_MS counts as dead. Reconnects with backoff 1 s, 2 s, 5 s (cap);
  * stops for good when the Mac rejects the token. Returns a function that closes everything.
  */
@@ -80,6 +81,7 @@ export function connectEvents(
   onPending: (p: PendingRequest[]) => void,
   onState: (s: ConnectionState) => void,
   onDelivery?: (d: DeliverySettings) => void,
+  onBuild?: (build: string) => void,
 ): () => void {
   let stopped = false;
   let es: EventSource | null = null;
@@ -154,6 +156,15 @@ export function connectEvents(
         onPending(JSON.parse((e as MessageEvent).data) as PendingRequest[]);
       } catch {
         // A malformed event is ignored; the next one carries the full list again.
+      }
+    });
+    source.addEventListener("build", (e) => {
+      heardFromMac();
+      try {
+        const build: unknown = JSON.parse((e as MessageEvent).data);
+        if (typeof build === "string") onBuild?.(build);
+      } catch {
+        // Ignored; the next connect announces the build again.
       }
     });
     source.addEventListener("delivery", (e) => {
