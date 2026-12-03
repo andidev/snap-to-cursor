@@ -17,6 +17,7 @@ SnapToCursor for Windows.
   code-signed: SmartScreen asks you to click "More info → Run anyway" once. Photos into
   Windows terminals are pasted with Alt+V, for Claude Code. Apps running as administrator
   can't be pasted into; the capture is copied and the phone says so.
+- On Windows, a photo pasted into a text-only field (Notepad, a terminal) pastes its file path.
 
 ### Changed
 

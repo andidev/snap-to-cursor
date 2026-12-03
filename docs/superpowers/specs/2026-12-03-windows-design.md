@@ -123,6 +123,9 @@ The owner approved all six recommendations below on 2026-12-03.
    nothing. Adding the path as text would make Notepad paste the path, but some chat boxes
    might then paste text instead of the image. **Decided:** no text for photos; the
    phone says "Pasted" either way, as it does for TextEdit's plain-text mode on the Mac.
+   (Changed 2026-12-03 by the owner, after testing: the path is the fallback. Photos also
+   carry their path as text, so a text-only field pastes the path; image-capable apps were
+   re-tested. macOS to follow, tested on a Mac.)
 6. **"Mac" in the UI.** Goal 8 keeps "Mac" for Mac users. The other way is one neutral word
    ("computer") everywhere, which is simpler but changes macOS wording.
 

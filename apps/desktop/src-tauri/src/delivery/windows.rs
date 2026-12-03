@@ -369,7 +369,9 @@ fn absolute(p: &Path) -> String {
     win_rules::plain_path(&abs.to_string_lossy()).to_string()
 }
 
-/// Photo: `CF_DIB` from `agent_jpeg`, plus the JPEG as a file (`CF_HDROP`).
+/// Photo: `CF_DIB` from `agent_jpeg`, plus the JPEG as a file (`CF_HDROP`) and its path as text
+/// (`CF_UNICODETEXT`). An app that takes images takes the bitmap or the file; a text-only field
+/// (Notepad, a terminal) pastes the path, since nothing can tell which kind the cursor is in.
 /// Video or file: `original` as a file, plus its path as text.
 pub fn write_clipboard(input: &PasteInput) -> anyhow::Result<()> {
     match input.kind {
@@ -389,6 +391,8 @@ pub fn write_clipboard(input: &PasteInput) -> anyhow::Result<()> {
             cb.set(u32::from(CF_DIB.0), &dib)
                 .context("could not write the photo to the clipboard")?;
             cb.set(u32::from(CF_HDROP.0), &win_rules::hdrop(&[&path]))
+                .context("could not write the photo to the clipboard")?;
+            cb.set(u32::from(CF_UNICODETEXT.0), &win_rules::unicode_text(&path))
                 .context("could not write the photo to the clipboard")?;
         }
         CaptureKind::Video | CaptureKind::File => {
@@ -495,6 +499,10 @@ mod tests {
             file_name: None,
         };
         write_clipboard(&input).unwrap();
+        assert_eq!(
+            read_text().as_deref(),
+            Some(absolute(input.agent_jpeg.as_deref().unwrap()).as_str())
+        );
         unsafe {
             assert!(IsClipboardFormatAvailable(u32::from(CF_DIB.0)).is_ok());
             assert!(IsClipboardFormatAvailable(u32::from(CF_HDROP.0)).is_ok());
