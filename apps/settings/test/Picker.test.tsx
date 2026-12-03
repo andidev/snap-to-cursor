@@ -120,6 +120,32 @@ describe("picker overlay", () => {
     expect(spot.style.transition).toContain("width");
   });
 
+  it("viewfinder_is_cropped_at_the_edge_for_a_wide_window_but_inside_at_full_screen", async () => {
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    let frame = { x: 0, y: 25, w: W, h: H - 25 };
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => (cmd === "picker_hover" ? frame : null));
+    const el = await renderPicker();
+    const hoverAt = async (x: number) => {
+      fireEvent.mouseMove(el, { clientX: x, clientY: 100 });
+      await act(async () => {
+        await new Promise((r) => requestAnimationFrame(() => r(null)));
+        await Promise.resolve();
+      });
+    };
+    // A window as wide as the display: the corners go outside it and the display crops them.
+    await hoverAt(200);
+    let vf = screen.getByTestId("viewfinder");
+    expect(vf.style.left).toBe("-8px");
+    expect(vf.style.top).toBe("17px");
+    // A full-screen window: the corners move inside the display's edges.
+    frame = { x: 0, y: 0, w: W, h: H };
+    await hoverAt(210);
+    vf = screen.getByTestId("viewfinder");
+    expect(vf.style.left).toBe("6px");
+    expect(vf.style.top).toBe("6px");
+  });
+
   it("tab_switches_to_frosted_and_remembers_it", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd: string) =>
       cmd === "picker_hover" ? { x: 100, y: 50, w: 400, h: 300 } : null,

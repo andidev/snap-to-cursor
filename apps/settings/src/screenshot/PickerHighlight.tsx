@@ -25,7 +25,7 @@ const WINDOW_RADIUS = 12;
 const CORNER = 34;
 const CORNER_WIDTH = 4;
 const CORNER_GAP = 8;
-/** Corners never go closer to the display's edge than this, so they stay visible at full screen. */
+/** At full screen the corners sit this far inside the display's edges, so they stay visible. */
 const EDGE_MARGIN = 6;
 const BLUR_PX = 16;
 
@@ -51,10 +51,17 @@ export function PickerHighlight({ style, image, spot, dragging }: Props) {
   return <Glow spot={spot} dragging={dragging} radius={radius} />;
 }
 
-/** Where the viewfinder corners go around `r`: just outside it, but always on the display. */
+/**
+ * Where the viewfinder corners go around `r`: just outside it, where the display's edge crops
+ * them if the window reaches it. Only the whole display (or a full-screen window) has its corners
+ * moved inside, since there would be nothing left of them.
+ */
 export function viewfinderBox(r: Rect): Rect {
   const W = window.innerWidth;
   const H = window.innerHeight;
+  if (r.w < W || r.h < H) {
+    return { x: r.x - CORNER_GAP, y: r.y - CORNER_GAP, w: r.w + 2 * CORNER_GAP, h: r.h + 2 * CORNER_GAP };
+  }
   const left = Math.max(EDGE_MARGIN, r.x - CORNER_GAP);
   const top = Math.max(EDGE_MARGIN, r.y - CORNER_GAP);
   const right = Math.min(W - EDGE_MARGIN, r.x + r.w + CORNER_GAP);
