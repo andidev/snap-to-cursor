@@ -4084,6 +4084,7 @@ dependencies = [
  "block2",
  "bytes",
  "chrono",
+ "dirs 6.0.0",
  "futures-util",
  "image",
  "libc",

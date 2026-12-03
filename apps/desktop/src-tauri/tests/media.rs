@@ -1,8 +1,10 @@
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::path::PathBuf;
 
 use image::{DynamicImage, GenericImageView, RgbImage};
 use snaptocursor::media::to_agent_jpeg;
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
@@ -14,6 +16,7 @@ fn decode_jpeg(bytes: &[u8]) -> DynamicImage {
     image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg).unwrap()
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 /// Mean (r, g, b) over all pixels.
 fn average_rgb(img: &DynamicImage) -> [f64; 3] {
     let rgb = img.to_rgb8();
@@ -27,6 +30,7 @@ fn average_rgb(img: &DynamicImage) -> [f64; 3] {
     sum.map(|s| s / n)
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn assert_color(img: &DynamicImage, want: [f64; 3], what: &str) {
     let got = average_rgb(img);
     for c in 0..3 {
@@ -45,7 +49,8 @@ fn small_image_not_upscaled() {
 }
 
 /// The same fixtures through this OS's backend: ImageIO and AVFoundation on macOS, WIC and
-/// Media Foundation on Windows.
+/// Media Foundation on Windows. (Linux has no decoder yet.)
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod platform {
     use super::*;
     use snaptocursor::media::MediaBackend;

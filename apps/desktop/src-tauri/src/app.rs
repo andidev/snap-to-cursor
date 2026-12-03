@@ -430,6 +430,13 @@ pub fn run() {
                     tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
                 tray = tray.icon(tray_icon);
             }
+            // Linux: the same colour icon until the tray gets its own treatment.
+            #[cfg(target_os = "linux")]
+            {
+                let tray_icon =
+                    tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
+                tray = tray.icon(tray_icon);
+            }
             tray.build(app)?;
             // Preload both pages so the first open is instant, and so a window shown for a
             // phone or an agent (from a server thread) is never created at that moment.
