@@ -60,7 +60,7 @@ libc = "0.2"
 dirs = "6"
 tempfile = "3"
 zbus = "5"
-x11rb = "0.14"
+x11rb = { version = "0.14", features = ["xtest"] }
 wl-clipboard-rs = "0.9"
 
 [target.'cfg(target_os = "windows")'.dependencies]

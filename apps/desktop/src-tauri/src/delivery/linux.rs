@@ -1,30 +1,283 @@
-//! Linux paste delivery: a stub until the clipboard and paste keys are built. Nothing is
-//! written, so a capture is never reported as copied when it was not.
+//! Linux paste delivery: the clipboard (`linux_clipboard.rs`), the window in front and the paste
+//! keys on X11 (`linux_x11.rs`), and the screen lock (logind). The rules are in
+//! `linux_rules.rs`. On Wayland the keys are not pressed yet, so a capture is copied only.
+//!
+//! All calls block the current thread; async callers should use `spawn_blocking`.
 
-use std::path::PathBuf;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
-use super::{
-    Delivery, DeliveryMode, DeliveryResult, NotificationStatus, PasteInput, PermissionPane,
-    Permissions,
+use anyhow::{anyhow, Context};
+
+use super::linux_clipboard::ClipboardOwner;
+use super::linux_rules::{
+    clipboard_targets, decide_paste, display_name, is_locked, parse_desktop_entry, paste_key,
+    session_kind, DesktopEntry, KeyboardStatus, LinuxStep, SessionKind,
 };
+use super::linux_x11;
+use super::paste_keys::load_overrides;
+use super::{
+    CopyReason, Delivery, DeliveryMode, DeliveryOutcome, DeliveryResult, NotificationStatus,
+    PasteInput, PermissionPane, Permissions,
+};
+use crate::store::CaptureKind;
 
-pub struct LinuxDelivery;
+/// One paste at a time, from the clipboard write through the keystroke.
+static PASTE: Mutex<()> = Mutex::new(());
+
+pub struct LinuxDelivery {
+    overrides_file: PathBuf,
+    dry_run: AtomicBool,
+    /// Created on the first paste: the session may not be ready when the app starts. One owner
+    /// serves the clipboard for the app's lifetime.
+    owner: Mutex<Option<ClipboardOwner>>,
+}
 
 impl LinuxDelivery {
-    pub fn new(_overrides_file: PathBuf) -> Self {
-        LinuxDelivery
+    pub fn new(overrides_file: PathBuf) -> Self {
+        LinuxDelivery {
+            overrides_file,
+            dry_run: AtomicBool::new(false),
+            owner: Mutex::new(None),
+        }
     }
 
-    /// The debug dry-run hook; there is nothing to skip yet.
-    pub fn set_dry_run(&self, _on: bool) {}
+    /// Debug only: write the clipboard but never press a key.
+    pub fn set_dry_run(&self, on: bool) {
+        self.dry_run.store(on, Ordering::SeqCst);
+    }
+
+    fn write_clipboard(&self, session: SessionKind, cap: &PasteInput) -> anyhow::Result<()> {
+        let targets = build_targets(cap)?;
+        let mut owner = self.owner.lock().unwrap_or_else(|e| e.into_inner());
+        if owner.is_none() {
+            *owner = Some(ClipboardOwner::start(session).context("could not open the clipboard")?);
+        }
+        owner
+            .as_ref()
+            .ok_or_else(|| anyhow!("no clipboard"))?
+            .set(targets)
+            .context("could not write the capture to the clipboard")
+    }
+}
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+fn current_session() -> SessionKind {
+    session_kind(
+        env("XDG_SESSION_TYPE").as_deref(),
+        env("WAYLAND_DISPLAY").as_deref(),
+        env("DISPLAY").as_deref(),
+    )
+}
+
+fn absolute(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// The clipboard content for a capture. A photo offers its PNG (decoded and re-encoded once
+/// from the agent JPEG; left out if that fails) and the JPEG, plus the file and its path; a
+/// video or file offers the file and its path.
+fn build_targets(cap: &PasteInput) -> anyhow::Result<Vec<(&'static str, Vec<u8>)>> {
+    match cap.kind {
+        CaptureKind::Photo => {
+            let jpg = cap
+                .agent_jpeg
+                .as_deref()
+                .ok_or_else(|| anyhow!("photo has no JPEG to copy"))?;
+            let bytes = std::fs::read(jpg).with_context(|| format!("reading {}", jpg.display()))?;
+            let png = png_from(&bytes);
+            Ok(clipboard_targets(
+                cap.kind,
+                &absolute(jpg),
+                png,
+                Some(bytes),
+            ))
+        }
+        CaptureKind::Video | CaptureKind::File => Ok(clipboard_targets(
+            cap.kind,
+            &absolute(&cap.original),
+            None,
+            None,
+        )),
+    }
+}
+
+fn png_from(jpeg: &[u8]) -> Option<Vec<u8>> {
+    let img = image::load_from_memory(jpeg).ok()?;
+    let mut out = Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
+}
+
+fn copied(reason: CopyReason) -> DeliveryResult {
+    DeliveryResult {
+        mode: DeliveryMode::Paste,
+        result: DeliveryOutcome::Copied,
+        app: None,
+        folder: None,
+        message: None,
+        reason: Some(reason),
+        kind: None,
+    }
 }
 
 impl Delivery for LinuxDelivery {
-    fn paste(&self, _cap: &PasteInput) -> DeliveryResult {
-        DeliveryResult::failed_os(
-            DeliveryMode::Paste,
-            "Paste isn't built for Linux yet. Use Save to folder.".into(),
+    fn paste(&self, cap: &PasteInput) -> DeliveryResult {
+        let _one_at_a_time = PASTE.lock().unwrap_or_else(|e| e.into_inner());
+        let session = current_session();
+        // The clipboard comes first: copying is the fallback for every path below.
+        if let Err(e) = self.write_clipboard(session, cap) {
+            return DeliveryResult::failed_os(DeliveryMode::Paste, format!("{e:#}"));
+        }
+        let dry_run = self.dry_run.load(Ordering::SeqCst);
+        let x11_target = if session == SessionKind::X11 {
+            linux_x11::active_target()
+        } else {
+            None
+        };
+        // Wayland key presses come later: until then the keyboard counts as not asked.
+        let step = decide_paste(
+            session,
+            x11_target,
+            dry_run,
+            screen_locked(),
+            KeyboardStatus::NotAsked,
+        );
+        let (wm_class, name) = match step {
+            LinuxStep::Copy(reason) => return copied(reason),
+            LinuxStep::PressX11 { wm_class, name } => (wm_class, name),
+            LinuxStep::PressWayland => return copied(CopyReason::NoKeyboard),
+        };
+        let key = paste_key(&wm_class, cap.kind, &load_overrides(&self.overrides_file));
+        if let Err(e) = linux_x11::press(key) {
+            return DeliveryResult::failed_os(DeliveryMode::Paste, format!("{e:#}"));
+        }
+        DeliveryResult {
+            mode: DeliveryMode::Paste,
+            result: DeliveryOutcome::Pasted,
+            app: Some(name),
+            folder: None,
+            message: None,
+            reason: None,
+            kind: None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- app names
+
+/// The directories holding `*.desktop` files: `$XDG_DATA_HOME/applications` (default
+/// `~/.local/share`), then each of `$XDG_DATA_DIRS` (default `/usr/local/share:/usr/share`).
+fn desktop_dirs(
+    xdg_data_home: Option<&str>,
+    home: Option<&Path>,
+    xdg_data_dirs: Option<&str>,
+) -> Vec<PathBuf> {
+    let mut bases: Vec<PathBuf> = Vec::new();
+    match (xdg_data_home, home) {
+        (Some(h), _) => bases.push(PathBuf::from(h)),
+        (None, Some(home)) => bases.push(home.join(".local/share")),
+        _ => {}
+    }
+    let dirs = xdg_data_dirs.unwrap_or("/usr/local/share:/usr/share");
+    bases.extend(dirs.split(':').filter(|d| !d.is_empty()).map(PathBuf::from));
+    bases.into_iter().map(|b| b.join("applications")).collect()
+}
+
+fn load_desktop_entries() -> Vec<DesktopEntry> {
+    let home = dirs::home_dir();
+    let mut out = Vec::new();
+    for dir in desktop_dirs(
+        env("XDG_DATA_HOME").as_deref(),
+        home.as_deref(),
+        env("XDG_DATA_DIRS").as_deref(),
+    ) {
+        let Ok(read) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for file in read.flatten() {
+            let path = file.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
+                continue;
+            }
+            let (Some(stem), Ok(text)) = (
+                path.file_stem().and_then(|s| s.to_str()),
+                std::fs::read_to_string(&path),
+            ) else {
+                continue;
+            };
+            if let Some(entry) = parse_desktop_entry(&text, stem) {
+                out.push(entry);
+            }
+        }
+    }
+    out
+}
+
+/// The name the phone shows for a window class, from the installed desktop entries (read once).
+pub fn app_display_name(wm_class: &str) -> String {
+    static ENTRIES: OnceLock<Vec<DesktopEntry>> = OnceLock::new();
+    display_name(wm_class, ENTRIES.get_or_init(load_desktop_entries))
+}
+
+// ---------------------------------------------------------------- screen lock
+
+const LOGIND: &str = "org.freedesktop.login1";
+const LOGIND_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The logind object path of a session id: characters outside `[A-Za-z0-9]` and a leading digit
+/// are escaped as `_` and two hex digits. No id means the caller's own session, `auto`.
+fn session_object_path(id: Option<&str>) -> String {
+    let Some(id) = id else {
+        return "/org/freedesktop/login1/session/auto".to_string();
+    };
+    let mut out = String::from("/org/freedesktop/login1/session/");
+    for (i, b) in id.bytes().enumerate() {
+        if b.is_ascii_alphanumeric() && !(i == 0 && b.is_ascii_digit()) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("_{b:02x}"));
+        }
+    }
+    out
+}
+
+fn logind_bool(proxy: &zbus::blocking::Proxy<'_>, name: &str) -> Option<bool> {
+    proxy.get_property::<bool>(name).ok()
+}
+
+/// Whether the screen is locked or the session is not the active one, per logind. Any D-Bus
+/// failure (no system bus, no session) is unknown, and unknown is not locked.
+pub fn screen_locked() -> bool {
+    let id = env("XDG_SESSION_ID");
+    let work = move || -> Option<(Option<bool>, Option<bool>)> {
+        let conn = zbus::blocking::Connection::system().ok()?;
+        let proxy = zbus::blocking::Proxy::new(
+            &conn,
+            LOGIND,
+            session_object_path(id.as_deref()),
+            "org.freedesktop.login1.Session",
         )
+        .ok()?;
+        Some((
+            logind_bool(&proxy, "LockedHint"),
+            logind_bool(&proxy, "Active"),
+        ))
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    // Its own thread, so a stuck bus cannot hold up the paste.
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    match rx.recv_timeout(LOGIND_TIMEOUT) {
+        Ok(Some((hint, active))) => is_locked(hint, active),
+        _ => false,
     }
 }
 
@@ -43,4 +296,52 @@ impl Permissions for LinuxPermissions {
     fn prompt_accessibility(&self) {}
 
     fn open_settings(&self, _which: PermissionPane) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_dirs_default_and_env() {
+        let dirs = desktop_dirs(None, Some(Path::new("/home/a")), None);
+        assert_eq!(
+            dirs,
+            vec![
+                PathBuf::from("/home/a/.local/share/applications"),
+                PathBuf::from("/usr/local/share/applications"),
+                PathBuf::from("/usr/share/applications"),
+            ]
+        );
+        let dirs = desktop_dirs(Some("/d"), None, Some("/x::/var/lib/snapd/desktop"));
+        assert_eq!(
+            dirs,
+            vec![
+                PathBuf::from("/d/applications"),
+                PathBuf::from("/x/applications"),
+                PathBuf::from("/var/lib/snapd/desktop/applications"),
+            ]
+        );
+    }
+
+    #[test]
+    fn session_path_escapes_like_sd_bus() {
+        assert_eq!(
+            session_object_path(None),
+            "/org/freedesktop/login1/session/auto"
+        );
+        assert_eq!(
+            session_object_path(Some("c2")),
+            "/org/freedesktop/login1/session/c2"
+        );
+        assert_eq!(
+            session_object_path(Some("3")),
+            "/org/freedesktop/login1/session/_33"
+        );
+    }
+
+    #[test]
+    fn png_from_bad_jpeg_is_none() {
+        assert_eq!(png_from(b"not a jpeg"), None);
+    }
 }

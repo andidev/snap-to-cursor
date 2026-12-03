@@ -209,6 +209,42 @@ pub fn decide_paste(
     }
 }
 
+/// An X11 keysym.
+pub type Keysym = u32;
+pub const SHIFT_L: Keysym = 0xffe1;
+pub const CONTROL_L: Keysym = 0xffe3;
+pub const ALT_L: Keysym = 0xffe9;
+pub const KEY_V: Keysym = 0x0076;
+
+/// Shift, Control, Meta, Alt, Super, Hyper (left and right; Caps and Shift Lock are not) and
+/// ISO_Level3_Shift (AltGr).
+pub fn is_modifier_keysym(k: Keysym) -> bool {
+    matches!(k, 0xffe1..=0xffe4 | 0xffe7..=0xffee | 0xfe03)
+}
+
+/// The key events for one paste, as (keysym, pressed): release each modifier the owner still
+/// holds (Alt or Super from Alt+Tab or a launcher would turn Ctrl+V into Ctrl+Alt+V), then the
+/// paste modifiers down, `v` down and up, and the modifiers up in reverse.
+pub fn x11_key_sequence(held: &[Keysym], key: PasteKey) -> Vec<(Keysym, bool)> {
+    let mods: &[Keysym] = match key {
+        PasteKey::Ctrl | PasteKey::Cmd => &[CONTROL_L],
+        PasteKey::CtrlShift => &[CONTROL_L, SHIFT_L],
+        PasteKey::Alt => &[ALT_L],
+    };
+    let mut out: Vec<(Keysym, bool)> = held.iter().map(|k| (*k, false)).collect();
+    out.extend(mods.iter().map(|k| (*k, true)));
+    out.push((KEY_V, true));
+    out.push((KEY_V, false));
+    out.extend(mods.iter().rev().map(|k| (*k, false)));
+    out
+}
+
+/// Whether logind says the screen is locked: `LockedHint` true, or the session not `Active`.
+/// Anything unknown is not locked.
+pub fn is_locked(locked_hint: Option<bool>, active: Option<bool>) -> bool {
+    locked_hint == Some(true) || active == Some(false)
+}
+
 /// The parts of a `.desktop` file that name an app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopEntry {
@@ -270,6 +306,63 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::path::PathBuf;
+
+    #[test]
+    fn x11_key_sequence_releases_held_alt_first() {
+        assert_eq!(
+            x11_key_sequence(&[0xffe9], PasteKey::Ctrl),
+            vec![
+                (0xffe9, false),
+                (CONTROL_L, true),
+                (KEY_V, true),
+                (KEY_V, false),
+                (CONTROL_L, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn x11_key_sequence_ctrl_shift() {
+        assert_eq!(
+            x11_key_sequence(&[], PasteKey::CtrlShift),
+            vec![
+                (CONTROL_L, true),
+                (SHIFT_L, true),
+                (KEY_V, true),
+                (KEY_V, false),
+                (SHIFT_L, false),
+                (CONTROL_L, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn x11_key_sequence_releases_every_held_modifier() {
+        let seq = x11_key_sequence(&[0xffeb, 0xffe9], PasteKey::Ctrl);
+        assert_eq!(&seq[..2], &[(0xffeb, false), (0xffe9, false)]);
+        assert_eq!(seq.len(), 6);
+    }
+
+    #[test]
+    fn is_locked_needs_evidence() {
+        assert!(!is_locked(None, None));
+        assert!(!is_locked(Some(false), Some(true)));
+        assert!(!is_locked(None, Some(true)));
+        assert!(is_locked(Some(true), Some(true)));
+        assert!(is_locked(Some(false), Some(false)));
+        assert!(is_locked(Some(true), None));
+        assert!(is_locked(None, Some(false)));
+    }
+
+    #[test]
+    fn modifier_keysyms_are_recognised() {
+        for k in [
+            0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe7, 0xffe8, 0xffe9, 0xffea, 0xffeb, 0xffec, 0xfe03,
+        ] {
+            assert!(is_modifier_keysym(k), "{k:#x}");
+        }
+        assert!(!is_modifier_keysym(KEY_V));
+    }
 
     #[test]
     fn session_kind_prefers_xdg_session_type() {
