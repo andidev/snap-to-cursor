@@ -3,6 +3,8 @@
   "bundle": {
     "targets": ["appimage", "deb"],
     "icon": ["icons/128x128.png"],
+    "shortDescription": "Photos, videos and files from your phone, pasted at your cursor.",
+    "longDescription": "SnapToCursor sends photos, videos and files from your phone to your computer over your own Wi-Fi, and pastes them where you're typing or saves them to a folder. No cloud, no account, no phone app.",
     "linux": {
       "deb": {
         "recommends": ["ffmpeg", "libheif-examples"]

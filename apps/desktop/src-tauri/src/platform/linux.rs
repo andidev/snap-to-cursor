@@ -104,6 +104,7 @@ fn file_uri(file: &Path) -> Option<String> {
     url::Url::from_file_path(file).ok().map(String::from)
 }
 
+/// No caller yet: awaits a single-file "show in folder" (e.g. a notification action); keep it.
 /// Show `file` selected in its folder, through the file manager's D-Bus interface. Without one
 /// that answers, open the folder instead.
 pub fn show_in_folder(file: &Path) {
