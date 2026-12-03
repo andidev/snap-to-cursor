@@ -177,6 +177,9 @@ pub enum StartOutcome {
     /// A saved token that no longer works: the portal failed it, or showed a dialog nobody
     /// answered in time. An ask that runs out of time counts here too.
     TokenRejected,
+    /// A silent restore ran out of time before it could even ask for the session (a slow
+    /// portal at login). Nothing is known about the token, so it is kept.
+    TimedOut,
 }
 
 /// The keyboard status a start outcome leaves. A rejected token is "not asked yet" (the caller
@@ -185,7 +188,7 @@ pub fn keyboard_status_from_start(result: StartOutcome) -> KeyboardStatus {
     match result {
         StartOutcome::Granted => KeyboardStatus::Granted,
         StartOutcome::Cancelled | StartOutcome::NoPortal => KeyboardStatus::Refused,
-        StartOutcome::TokenRejected => KeyboardStatus::NotAsked,
+        StartOutcome::TokenRejected | StartOutcome::TimedOut => KeyboardStatus::NotAsked,
     }
 }
 
@@ -366,6 +369,8 @@ mod tests {
             keyboard_status_from_start(StartOutcome::TokenRejected),
             NotAsked
         );
+        // A slow portal is not a verdict on the token: the file stays (see `establish`).
+        assert_eq!(keyboard_status_from_start(StartOutcome::TimedOut), NotAsked);
     }
 
     #[test]

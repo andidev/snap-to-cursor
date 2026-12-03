@@ -320,15 +320,17 @@ async fn establish(
             }
         }
         StartOutcome::TokenRejected => delete_token(token_file),
-        StartOutcome::Cancelled | StartOutcome::NoPortal => {}
+        // A slow portal says nothing about the token: keep it for the next paste or restore.
+        StartOutcome::Cancelled | StartOutcome::NoPortal | StartOutcome::TimedOut => {}
     }
     live
 }
 
-/// What a portal call that never answered counts as.
-fn failed_in_time(silent: bool) -> StartOutcome {
+/// What a setup call (create session, select devices) that never answered counts as: for a
+/// silent restore a slow portal (the token is kept); for an ask, as before, a no.
+fn setup_timed_out(silent: bool) -> StartOutcome {
     if silent {
-        StartOutcome::TokenRejected
+        StartOutcome::TimedOut
     } else {
         StartOutcome::Cancelled
     }
@@ -349,22 +351,32 @@ async fn connect(
             _ => StartOutcome::Cancelled,
         }
     };
-    // A call that times out is as good as an error. A portal that never answers is as good as
-    // none.
-    let Ok(Ok(portal)) = tokio::time::timeout(CALL_TIMEOUT, RemoteDesktop::new()).await else {
-        return (StartOutcome::NoPortal, None, None);
+    // A silent restore at login may meet a portal that is still starting: it gets longer, and
+    // running out of time there keeps the token. An ask keeps the short limit, where a portal
+    // that never answers is as good as none.
+    let setup = if silent {
+        RESTORE_TIMEOUT
+    } else {
+        CALL_TIMEOUT
     };
-    let session =
-        match tokio::time::timeout(CALL_TIMEOUT, portal.create_session(Default::default())).await {
-            Ok(Ok(s)) => s,
-            Ok(Err(e)) => return (failed(&e), None, None),
-            Err(_) => return (failed_in_time(silent), None, None),
-        };
+    let portal = match tokio::time::timeout(setup, RemoteDesktop::new()).await {
+        Ok(Ok(portal)) => portal,
+        // An error (no such service, no owner for the name) is a real "no portal".
+        Ok(Err(_)) => return (StartOutcome::NoPortal, None, None),
+        Err(_) if silent => return (StartOutcome::TimedOut, None, None),
+        Err(_) => return (StartOutcome::NoPortal, None, None),
+    };
+    let session = match tokio::time::timeout(setup, portal.create_session(Default::default())).await
+    {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => return (failed(&e), None, None),
+        Err(_) => return (setup_timed_out(silent), None, None),
+    };
     let options = SelectDevicesOptions::default()
         .set_devices(DeviceType::KEYBOARD)
         .set_persist_mode(PersistMode::ExplicitlyRevoked)
         .set_restore_token(token.as_deref());
-    match tokio::time::timeout(CALL_TIMEOUT, portal.select_devices(&session, options)).await {
+    match tokio::time::timeout(setup, portal.select_devices(&session, options)).await {
         Ok(Ok(_)) => {}
         Ok(Err(e)) => {
             close_session(&session).await;
@@ -372,7 +384,7 @@ async fn connect(
         }
         Err(_) => {
             close_session(&session).await;
-            return (failed_in_time(silent), None, None);
+            return (setup_timed_out(silent), None, None);
         }
     }
     let started = tokio::time::timeout(wait, async {
