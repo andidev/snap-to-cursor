@@ -9,7 +9,10 @@
 //!
 //! - at start, a saved token is restored silently, giving up after `RESTORE_TIMEOUT` (the
 //!   request is closed, which dismisses the unseen dialog, and the session with it; the token
-//!   file is deleted);
+//!   file is deleted). Only that, or a refused Start, deletes the token: any other failure
+//!   (GNOME's "Session creation inhibited" on a locked screen, a D-Bus error) keeps it. While
+//!   the screen is locked no restore is tried at all; the next paste after unlock asks, which
+//!   restores with the token;
 //! - with no token there is no dialog at start; only `ask` (the first paste, or the Settings
 //!   button) may wait on one, for `ASK_TIMEOUT`;
 //! - `press` gives up after `PRESS_TIMEOUT`, and a press nobody waits for any more is skipped,
@@ -26,9 +29,10 @@ use ashpd::desktop::{PersistMode, Session};
 use futures_util::StreamExt;
 use tokio::sync::{mpsc, oneshot};
 
+use super::linux::screen_locked;
 use super::linux_rules::{
     introspect_child_nodes, keyboard_status_from_start, pending_releases, portal_request_dir,
-    x11_key_sequence, KeyboardStatus, StartOutcome,
+    start_outcome_from_failure, x11_key_sequence, KeyboardStatus, PortalFailure, StartOutcome,
 };
 use super::paste_keys::PasteKey;
 
@@ -337,8 +341,9 @@ async fn session_closed(live: &mut Option<Live>) {
 }
 
 /// Starts a session with the saved token (if any) and records the result: the status, and the
-/// token file (saved on a grant, deleted for a rejected token). `silent` means a restore: an
-/// error is then a rejected token rather than a refusal.
+/// token file (saved on a grant, deleted for a rejected token). `silent` means a restore: a
+/// refused Start is then a rejected token rather than a refusal. A restore is not tried while
+/// the screen is locked (GNOME refuses to create the session then); the token is kept.
 async fn establish(
     token_file: &Path,
     wait: Duration,
@@ -346,6 +351,13 @@ async fn establish(
     status: &Mutex<KeyboardStatus>,
 ) -> Option<Live> {
     if silent && read_token(token_file).is_none() {
+        return None;
+    }
+    if silent && locked_now().await {
+        set_status(
+            status,
+            keyboard_status_from_start(StartOutcome::Unavailable),
+        );
         return None;
     }
     let (outcome, live, token) = connect(read_token(token_file), wait, silent).await;
@@ -359,10 +371,32 @@ async fn establish(
             }
         }
         StartOutcome::TokenRejected => delete_token(token_file),
-        // A slow portal says nothing about the token: keep it for the next paste or restore.
-        StartOutcome::Cancelled | StartOutcome::NoPortal | StartOutcome::TimedOut => {}
+        // A slow or unavailable portal says nothing about the token: keep it for the next
+        // paste or restore.
+        StartOutcome::Cancelled
+        | StartOutcome::NoPortal
+        | StartOutcome::TimedOut
+        | StartOutcome::Unavailable => {}
     }
     live
+}
+
+/// Whether the screen is locked, asked off the async runtime (logind is a blocking call).
+async fn locked_now() -> bool {
+    tauri::async_runtime::spawn_blocking(screen_locked)
+        .await
+        .unwrap_or(false)
+}
+
+/// How a portal call failed. Only an answer to the Start request (`at_start`) can be a
+/// refusal: a `Response` error there is the portal saying no. Errors from creating the
+/// session or selecting devices, and D-Bus errors anywhere, are not about the token.
+fn portal_failure(e: &ashpd::Error, at_start: bool) -> PortalFailure {
+    match e {
+        ashpd::Error::Response(_) if at_start => PortalFailure::Refused,
+        ashpd::Error::PortalNotFound(_) => PortalFailure::NoPortal,
+        _ => PortalFailure::Other,
+    }
 }
 
 /// What a setup call (create session, select devices) that never answered counts as: for a
@@ -381,14 +415,11 @@ async fn connect(
     wait: Duration,
     silent: bool,
 ) -> (StartOutcome, Option<Live>, Option<String>) {
-    let failed = |e: &ashpd::Error| {
+    let failed = |e: &ashpd::Error, at_start: bool| {
         if silent {
-            return StartOutcome::TokenRejected;
+            eprintln!("keyboard restore failed: {e}");
         }
-        match e {
-            ashpd::Error::PortalNotFound(_) => StartOutcome::NoPortal,
-            _ => StartOutcome::Cancelled,
-        }
+        start_outcome_from_failure(portal_failure(e, at_start), silent)
     };
     // A silent restore at login may meet a portal that is still starting: it gets longer, and
     // running out of time there keeps the token. An ask keeps the short limit, where a portal
@@ -415,7 +446,7 @@ async fn connect(
     let session = match tokio::time::timeout(setup, portal.create_session(Default::default())).await
     {
         Ok(Ok(s)) => s,
-        Ok(Err(e)) => return (failed(&e), None, None),
+        Ok(Err(e)) => return (failed(&e, false), None, None),
         Err(_) => return (setup_timed_out(silent), None, None),
     };
     let options = SelectDevicesOptions::default()
@@ -426,7 +457,7 @@ async fn connect(
         Ok(Ok(_)) => {}
         Ok(Err(e)) => {
             close_session(&session).await;
-            return (failed(&e), None, None);
+            return (failed(&e, false), None, None);
         }
         Err(_) => {
             close_session(&session).await;
@@ -444,7 +475,7 @@ async fn connect(
         Ok(Ok(selected)) => selected,
         Ok(Err(e)) => {
             close_session(&session).await;
-            return (failed(&e), None, None);
+            return (failed(&e, true), None, None);
         }
         Err(_elapsed) => {
             // Close the request to dismiss a dialog nobody is looking at (the session close

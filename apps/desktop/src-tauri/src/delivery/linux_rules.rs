@@ -180,6 +180,10 @@ pub enum StartOutcome {
     /// A silent restore ran out of time before it could even ask for the session (a slow
     /// portal at login). Nothing is known about the token, so it is kept.
     TimedOut,
+    /// A silent restore the portal could not serve right now: the screen is locked (GNOME
+    /// answers "Session creation inhibited"), or a D-Bus call failed. The portal never said no
+    /// to the token, so it is kept for the next paste.
+    Unavailable,
 }
 
 /// The keyboard status a start outcome leaves. A rejected token is "not asked yet" (the caller
@@ -188,7 +192,33 @@ pub fn keyboard_status_from_start(result: StartOutcome) -> KeyboardStatus {
     match result {
         StartOutcome::Granted => KeyboardStatus::Granted,
         StartOutcome::Cancelled | StartOutcome::NoPortal => KeyboardStatus::Refused,
-        StartOutcome::TokenRejected | StartOutcome::TimedOut => KeyboardStatus::NotAsked,
+        StartOutcome::TokenRejected | StartOutcome::TimedOut | StartOutcome::Unavailable => {
+            KeyboardStatus::NotAsked
+        }
+    }
+}
+
+/// How a portal call that sets up or starts the session failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortalFailure {
+    /// The portal answered the Start request with a no: the owner refused the dialog, or the
+    /// portal failed the saved token.
+    Refused,
+    /// No portal offers RemoteDesktop.
+    NoPortal,
+    /// Anything else: a D-Bus error from the portal (GNOME's "Session creation inhibited" while
+    /// the screen is locked), a broken connection. It says nothing about the token.
+    Other,
+}
+
+/// The outcome of a failed portal call. For an ask every failure is a no (or no portal). For a
+/// silent restore only a refused Start rejects the token; any other failure keeps it.
+pub fn start_outcome_from_failure(failure: PortalFailure, silent: bool) -> StartOutcome {
+    match (failure, silent) {
+        (PortalFailure::Refused, true) => StartOutcome::TokenRejected,
+        (_, true) => StartOutcome::Unavailable,
+        (PortalFailure::NoPortal, false) => StartOutcome::NoPortal,
+        (_, false) => StartOutcome::Cancelled,
     }
 }
 
@@ -422,6 +452,46 @@ mod tests {
         );
         // A slow portal is not a verdict on the token: the file stays (see `establish`).
         assert_eq!(keyboard_status_from_start(StartOutcome::TimedOut), NotAsked);
+        // Nor is a portal that can't serve a restore right now (the screen is locked).
+        assert_eq!(
+            keyboard_status_from_start(StartOutcome::Unavailable),
+            NotAsked
+        );
+    }
+
+    #[test]
+    fn a_silent_restore_rejects_the_token_only_when_start_is_refused() {
+        use PortalFailure::*;
+        assert_eq!(
+            start_outcome_from_failure(Refused, true),
+            StartOutcome::TokenRejected
+        );
+        // "Session creation inhibited" on a locked screen, a missing portal: keep the token.
+        assert_eq!(
+            start_outcome_from_failure(Other, true),
+            StartOutcome::Unavailable
+        );
+        assert_eq!(
+            start_outcome_from_failure(NoPortal, true),
+            StartOutcome::Unavailable
+        );
+    }
+
+    #[test]
+    fn an_ask_that_fails_is_a_no() {
+        use PortalFailure::*;
+        assert_eq!(
+            start_outcome_from_failure(Refused, false),
+            StartOutcome::Cancelled
+        );
+        assert_eq!(
+            start_outcome_from_failure(Other, false),
+            StartOutcome::Cancelled
+        );
+        assert_eq!(
+            start_outcome_from_failure(NoPortal, false),
+            StartOutcome::NoPortal
+        );
     }
 
     #[test]
