@@ -15,9 +15,10 @@ use anyhow::{anyhow, Context};
 
 use super::linux_clipboard::ClipboardOwner;
 use super::linux_rules::{
-    clipboard_targets, decide_paste, display_name, is_locked, lock_session_path,
-    parse_desktop_entry, paste_after_grant, paste_key, session_kind, session_label, DesktopEntry,
-    KeyboardStatus, LinuxStep, SessionKind, PASTE_AFTER_GRANT,
+    clipboard_targets, decide_paste, display_name, is_locked, keyboard_recovery, lock_session_path,
+    parse_desktop_entry, paste_after_grant, paste_key, restore_on_unlock, session_kind,
+    session_label, wait_for_restore, DesktopEntry, KeyboardRecovery, KeyboardStatus, LinuxStep,
+    SessionKind, PASTE_AFTER_GRANT, PASTE_RESTORE_WAIT,
 };
 use super::linux_wayland::WaylandKeyboard;
 use super::linux_x11;
@@ -201,24 +202,47 @@ impl Delivery for LinuxDelivery {
         } else {
             None
         };
-        let keyboard = match (session, &self.keyboard) {
-            (SessionKind::Wayland, Some(k)) => k.status(),
-            // No portal task: the keyboard can't be asked, which reads as refused.
-            _ => KeyboardStatus::Refused,
+        let locked = screen_locked();
+        let wayland_keyboard = match session {
+            SessionKind::Wayland => self.keyboard.as_ref(),
+            _ => None,
         };
-        let step = decide_paste(session, x11_target, dry_run, screen_locked(), keyboard);
+        let mut keyboard = match wayland_keyboard {
+            Some(k) => k.status(),
+            // No portal task: the keyboard can't be asked, which reads as refused.
+            None => KeyboardStatus::Refused,
+        };
+        let mut has_token = wayland_keyboard.is_some_and(|k| k.has_token());
+        // Access saved but not live yet (just unlocked, or just started): wait briefly for
+        // the silent restore, so this paste presses the keys instead of only copying. Safe
+        // here: `paste` runs on a blocking thread (see `press_wayland`).
+        if let Some(k) = wayland_keyboard {
+            if wait_for_restore(keyboard, has_token, locked, dry_run) {
+                keyboard = tauri::async_runtime::block_on(k.restore(PASTE_RESTORE_WAIT));
+                // A token the portal no longer knows is deleted: this paste then asks.
+                has_token = k.has_token();
+            }
+        }
+        let step = decide_paste(session, x11_target, dry_run, locked, keyboard);
         let (wm_class, name) = match step {
             LinuxStep::Copy(reason) => {
-                // The first paste asks: the dialog shows. This one is already copied and never
-                // waits for the answer; if the grant comes within `PASTE_AFTER_GRANT` and no
-                // newer capture came, its keys are pressed then (the clipboard still holds it).
-                if reason == CopyReason::NoKeyboard && keyboard == KeyboardStatus::NotAsked {
-                    if let Some(k) = &self.keyboard {
+                // Without a token the first paste asks: the dialog shows. With one (a restore
+                // that has not finished yet) it restores silently. This paste is already
+                // copied and never waits for the outcome; if access comes within
+                // `PASTE_AFTER_GRANT` and no newer capture came, its keys are pressed then (the
+                // clipboard still holds it).
+                let recovery = keyboard_recovery(keyboard, has_token);
+                if reason == CopyReason::NoKeyboard && recovery != KeyboardRecovery::Nothing {
+                    if let Some(k) = wayland_keyboard {
                         let key = paste_key("", cap.kind, &load_overrides(&self.overrides_file));
                         let (k, now) = (k.clone(), self.generation.clone());
                         let asked_at = Instant::now();
                         tauri::async_runtime::spawn(async move {
-                            if k.ask().await != KeyboardStatus::Granted {
+                            let status = match recovery {
+                                KeyboardRecovery::Restore => k.restore(PASTE_AFTER_GRANT).await,
+                                _ => k.ask().await,
+                            };
+                            if status != KeyboardStatus::Granted {
                                 return;
                             }
                             // On a blocking thread, holding the paste lock: no newer paste
@@ -418,10 +442,88 @@ pub fn screen_locked() -> bool {
     }
 }
 
+/// The bool in a logind property value; `None` for any other type.
+fn value_bool(v: &zbus::zvariant::Value<'_>) -> Option<bool> {
+    match v {
+        zbus::zvariant::Value::Bool(b) => Some(*b),
+        _ => None,
+    }
+}
+
+/// Follows the lock state of the session `screen_locked` asks about (logind's `LockedHint` and
+/// `Active`, from its PropertiesChanged signal) and calls `on_change(was_locked, now_locked)`
+/// each time it changes. Blocks while the system bus is up, so run it on its own thread.
+fn watch_lock(mut on_change: impl FnMut(bool, bool)) -> zbus::Result<()> {
+    const SESSION: &str = "org.freedesktop.login1.Session";
+    let conn = zbus::blocking::Connection::system()?;
+    let path = lock_session_path(
+        logind_display_session(&conn).as_deref(),
+        session_object_path(env("XDG_SESSION_ID").as_deref()),
+    );
+    let properties = zbus::blocking::fdo::PropertiesProxy::builder(&conn)
+        .destination(LOGIND)?
+        .path(path.clone())?
+        .build()?;
+    // Subscribe before looking, so a change in between is not missed.
+    let changes = properties.receive_properties_changed()?;
+    let session = zbus::blocking::Proxy::new(&conn, LOGIND, path, SESSION)?;
+    let mut hint = logind_bool(&session, "LockedHint");
+    let mut active = logind_bool(&session, "Active");
+    let mut was_locked = is_locked(hint, active);
+    for change in changes {
+        let Ok(args) = change.args() else {
+            continue;
+        };
+        if args.interface_name().as_str() != SESSION {
+            continue;
+        }
+        let changed = args.changed_properties();
+        if let Some(v) = changed.get("LockedHint").and_then(value_bool) {
+            hint = Some(v);
+        }
+        if let Some(v) = changed.get("Active").and_then(value_bool) {
+            active = Some(v);
+        }
+        let now_locked = is_locked(hint, active);
+        if now_locked != was_locked {
+            on_change(was_locked, now_locked);
+            was_locked = now_locked;
+        }
+    }
+    Ok(())
+}
+
 /// The Wayland keyboard, when this is a Wayland session: started once, shared by paste and
-/// Settings.
+/// Settings. A watcher thread restores it as soon as the screen unlocks (no restore is tried
+/// while it is locked), so the first paste after unlock finds access live.
 pub fn start_keyboard(token_file: PathBuf) -> Option<Arc<WaylandKeyboard>> {
-    (current_session() == SessionKind::Wayland).then(|| WaylandKeyboard::start(token_file))
+    if current_session() != SessionKind::Wayland {
+        return None;
+    }
+    let keyboard = WaylandKeyboard::start(token_file);
+    let watched = keyboard.clone();
+    let spawned = std::thread::Builder::new()
+        .name("unlock-watch".into())
+        .spawn(move || {
+            let watching = watch_lock(|was_locked, now_locked| {
+                if restore_on_unlock(
+                    was_locked,
+                    now_locked,
+                    watched.status(),
+                    watched.has_token(),
+                ) {
+                    watched.restore_after_unlock();
+                }
+            });
+            // Without the watcher, the first paste after unlock waits for the restore instead.
+            if let Err(e) = watching {
+                eprintln!("could not watch the screen lock: {e}");
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("could not watch the screen lock: {e}");
+    }
+    Some(keyboard)
 }
 
 /// `x11` or `wayland` for Settings; none without a graphical session.
@@ -543,5 +645,17 @@ mod tests {
     fn prints_the_lock_session() {
         println!("lock state: {:?}", logind_lock_state());
         println!("screen_locked: {}", screen_locked());
+    }
+
+    /// On a desktop session: the lock watcher subscribes and keeps running (it returns at
+    /// once if logind can't be watched). Lock and unlock meanwhile to see the changes.
+    #[test]
+    #[ignore = "needs logind on the system bus"]
+    fn watches_the_lock_session() {
+        let watcher = std::thread::spawn(|| {
+            watch_lock(|was, now| println!("locked: {was} -> {now}")).map_err(|e| e.to_string())
+        });
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(!watcher.is_finished(), "{:?}", watcher.join());
     }
 }

@@ -247,6 +247,62 @@ pub fn paste_after_grant(
     since_paste <= window && generation_at_paste == generation_now
 }
 
+/// How long a paste waits for a silent restore of the saved token before it decides. GNOME
+/// restores in 10 to 25 ms; this covers a paste right after unlock, while the restore the
+/// unlock started is still running.
+pub const PASTE_RESTORE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether the keyboard should be restored from the saved token: there is one, and access is
+/// not live.
+pub fn needs_restore(keyboard: KeyboardStatus, has_token: bool) -> bool {
+    has_token && keyboard != KeyboardStatus::Granted
+}
+
+/// Whether a change of the lock state should restore the keyboard now: the screen was just
+/// unlocked (a restore is never tried while locked, so the session may be missing).
+pub fn restore_on_unlock(
+    was_locked: bool,
+    now_locked: bool,
+    keyboard: KeyboardStatus,
+    has_token: bool,
+) -> bool {
+    was_locked && !now_locked && needs_restore(keyboard, has_token)
+}
+
+/// Whether a Wayland paste should wait (up to `PASTE_RESTORE_WAIT`) for a silent restore
+/// before deciding: access is not asked yet but a token is saved and the screen is unlocked,
+/// so the restore after unlock (or at start) is due or under way. A refusal is final until
+/// the owner asks again; a dry run never presses.
+pub fn wait_for_restore(
+    keyboard: KeyboardStatus,
+    has_token: bool,
+    locked: bool,
+    dry_run: bool,
+) -> bool {
+    keyboard == KeyboardStatus::NotAsked && has_token && !locked && !dry_run
+}
+
+/// How a paste that only copied for want of keyboard access gets it for next time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyboardRecovery {
+    /// Nothing to do: access was refused (or is live).
+    Nothing,
+    /// Restore silently from the saved token: no dialog.
+    Restore,
+    /// No token: ask the owner (the portal dialog).
+    Ask,
+}
+
+/// What the paste path does after copying for want of keyboard access. Only a user with no
+/// saved token sees the dialog.
+pub fn keyboard_recovery(keyboard: KeyboardStatus, has_token: bool) -> KeyboardRecovery {
+    match (keyboard, has_token) {
+        (KeyboardStatus::NotAsked, true) => KeyboardRecovery::Restore,
+        (KeyboardStatus::NotAsked, false) => KeyboardRecovery::Ask,
+        _ => KeyboardRecovery::Nothing,
+    }
+}
+
 /// What `paste` does after the clipboard is written.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LinuxStep {
@@ -756,6 +812,49 @@ mod tests {
             wm_class: "kitty".into(),
             name: "kitty".into(),
         })
+    }
+
+    #[test]
+    fn a_token_is_restored_only_when_access_is_not_live() {
+        use KeyboardStatus::*;
+        assert!(needs_restore(NotAsked, true));
+        assert!(needs_restore(Refused, true));
+        assert!(!needs_restore(Granted, true));
+        assert!(!needs_restore(NotAsked, false));
+    }
+
+    #[test]
+    fn unlocking_restores_the_keyboard() {
+        use KeyboardStatus::*;
+        assert!(restore_on_unlock(true, false, NotAsked, true));
+        // Still locked, newly locked, or no change: nothing.
+        assert!(!restore_on_unlock(true, true, NotAsked, true));
+        assert!(!restore_on_unlock(false, true, NotAsked, true));
+        assert!(!restore_on_unlock(false, false, NotAsked, true));
+        // Live already, or no token to restore with.
+        assert!(!restore_on_unlock(true, false, Granted, true));
+        assert!(!restore_on_unlock(true, false, NotAsked, false));
+    }
+
+    #[test]
+    fn a_paste_waits_for_a_restore_only_with_a_token_and_an_unlocked_screen() {
+        use KeyboardStatus::*;
+        assert!(wait_for_restore(NotAsked, true, false, false));
+        assert!(!wait_for_restore(NotAsked, false, false, false));
+        assert!(!wait_for_restore(NotAsked, true, true, false));
+        assert!(!wait_for_restore(NotAsked, true, false, true));
+        assert!(!wait_for_restore(Granted, true, false, false));
+        assert!(!wait_for_restore(Refused, true, false, false));
+    }
+
+    #[test]
+    fn only_a_user_without_a_token_is_asked() {
+        use KeyboardStatus::*;
+        assert_eq!(keyboard_recovery(NotAsked, false), KeyboardRecovery::Ask);
+        assert_eq!(keyboard_recovery(NotAsked, true), KeyboardRecovery::Restore);
+        assert_eq!(keyboard_recovery(Refused, true), KeyboardRecovery::Nothing);
+        assert_eq!(keyboard_recovery(Refused, false), KeyboardRecovery::Nothing);
+        assert_eq!(keyboard_recovery(Granted, true), KeyboardRecovery::Nothing);
     }
 
     #[test]

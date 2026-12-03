@@ -11,10 +11,11 @@
 //!   request is closed, which dismisses the unseen dialog, and the session with it; the token
 //!   file is deleted). Only that, or a refused Start, deletes the token: any other failure
 //!   (GNOME's "Session creation inhibited" on a locked screen, a D-Bus error) keeps it. While
-//!   the screen is locked no restore is tried at all; the next paste after unlock asks, which
-//!   restores with the token;
-//! - with no token there is no dialog at start; only `ask` (the first paste, or the Settings
-//!   button) may wait on one, for `ASK_TIMEOUT`;
+//!   the screen is locked no restore is tried at all; when it unlocks (logind's `LockedHint`,
+//!   watched in `linux.rs`) the session is restored at once, and a paste that finds access
+//!   not live but a token saved waits briefly for that restore (`restore`) before deciding;
+//! - with no token there is no dialog at start; only `ask` (the first paste without a token,
+//!   or the Settings button) may wait on one, for `ASK_TIMEOUT`;
 //! - `press` gives up after `PRESS_TIMEOUT`, and a press nobody waits for any more is skipped,
 //!   so a late Ctrl+V can never fire.
 
@@ -31,8 +32,9 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::linux::screen_locked;
 use super::linux_rules::{
-    introspect_child_nodes, keyboard_status_from_start, pending_releases, portal_request_dir,
-    start_outcome_from_failure, x11_key_sequence, KeyboardStatus, PortalFailure, StartOutcome,
+    introspect_child_nodes, keyboard_status_from_start, needs_restore, pending_releases,
+    portal_request_dir, start_outcome_from_failure, x11_key_sequence, KeyboardStatus,
+    PortalFailure, StartOutcome,
 };
 use super::paste_keys::PasteKey;
 
@@ -51,15 +53,25 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 const RELEASE_TIMEOUT: Duration = Duration::from_millis(500);
 /// The longest an `ask` caller waits: the dialog, plus the portal calls around it.
 const ASK_WAIT: Duration = Duration::from_secs(75);
+/// The longest the restore after unlock waits for one try: the four bounded portal steps.
+const UNLOCK_RESTORE_WAIT: Duration = Duration::from_secs(25);
+/// Tries at the restore after unlock, and the pause between them: the portal may still refuse
+/// a session for a moment after logind reports the unlock.
+const UNLOCK_RESTORE_TRIES: u32 = 3;
+const UNLOCK_RESTORE_GAP: Duration = Duration::from_secs(1);
 
 enum Command {
     Ask(oneshot::Sender<KeyboardStatus>),
+    /// A silent restore from the saved token, unless the session is live already. Commands run
+    /// one at a time, so one queued behind a restore in flight reuses its session.
+    Restore(oneshot::Sender<KeyboardStatus>),
     /// The key, the moment the caller gives up, and where to answer.
     Press(PasteKey, Instant, oneshot::Sender<anyhow::Result<()>>),
 }
 
 /// The Wayland keyboard: the handle other threads and tasks use.
 pub struct WaylandKeyboard {
+    token_file: PathBuf,
     status: Arc<Mutex<KeyboardStatus>>,
     tx: mpsc::UnboundedSender<Command>,
     asking: AtomicBool,
@@ -71,8 +83,9 @@ impl WaylandKeyboard {
     pub fn start(token_file: PathBuf) -> Arc<WaylandKeyboard> {
         let (tx, rx) = mpsc::unbounded_channel();
         let status = Arc::new(Mutex::new(KeyboardStatus::NotAsked));
-        tauri::async_runtime::spawn(run(token_file, rx, status.clone()));
+        tauri::async_runtime::spawn(run(token_file.clone(), rx, status.clone()));
         Arc::new(WaylandKeyboard {
+            token_file,
             status,
             tx,
             asking: AtomicBool::new(false),
@@ -100,6 +113,42 @@ impl WaylandKeyboard {
             Ok(Ok(status)) => status,
             _ => self.status(),
         }
+    }
+
+    /// Whether a restore token is saved.
+    pub fn has_token(&self) -> bool {
+        read_token(&self.token_file).is_some()
+    }
+
+    /// Restores the session silently from the saved token (no dialog; a token the portal no
+    /// longer knows is deleted) unless it is live, and returns the status. Waits at most
+    /// `wait`; a restore already running is waited for rather than started again.
+    pub async fn restore(&self, wait: Duration) -> KeyboardStatus {
+        let (reply, answer) = oneshot::channel();
+        if self.tx.send(Command::Restore(reply)).is_err() {
+            return self.status();
+        }
+        match tokio::time::timeout(wait, answer).await {
+            Ok(Ok(status)) => status,
+            _ => self.status(),
+        }
+    }
+
+    /// After the screen unlocks: restores in the background, a few tries apart, until access
+    /// is live or the token is gone.
+    pub fn restore_after_unlock(self: &Arc<Self>) {
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            for attempt in 0..UNLOCK_RESTORE_TRIES {
+                if attempt > 0 {
+                    tokio::time::sleep(UNLOCK_RESTORE_GAP).await;
+                }
+                if !needs_restore(me.status(), me.has_token()) {
+                    return;
+                }
+                me.restore(UNLOCK_RESTORE_WAIT).await;
+            }
+        });
     }
 
     /// `ask` without waiting: for the first paste and the Settings button.
@@ -294,6 +343,16 @@ async fn run(
             Command::Ask(reply) => {
                 if live.is_none() {
                     live = establish(&token_file, ASK_TIMEOUT, false, &status).await;
+                }
+                let _ = reply.send(*status.lock().unwrap_or_else(|e| e.into_inner()));
+            }
+            Command::Restore(reply) => {
+                // Nobody waits any more (a paste that gave up): nothing to restore for.
+                if reply.is_closed() {
+                    continue;
+                }
+                if live.is_none() {
+                    live = establish(&token_file, RESTORE_TIMEOUT, true, &status).await;
                 }
                 let _ = reply.send(*status.lock().unwrap_or_else(|e| e.into_inner()));
             }
