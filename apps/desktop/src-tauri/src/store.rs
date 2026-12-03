@@ -16,6 +16,8 @@ pub enum CaptureKind {
     Photo,
     Video,
     File,
+    /// Taken on the computer by the owner; never sent from the phone.
+    Screenshot,
 }
 
 impl CaptureKind {
@@ -24,6 +26,7 @@ impl CaptureKind {
             CaptureKind::Photo => "photo",
             CaptureKind::Video => "video",
             CaptureKind::File => "file",
+            CaptureKind::Screenshot => "screenshot",
         }
     }
 }
@@ -219,16 +222,8 @@ impl Store {
         Store { captures_dir }
     }
 
-    pub async fn save_stream<S, E>(
-        &self,
-        meta: SaveMeta,
-        body: S,
-        max_bytes: u64,
-    ) -> Result<CaptureRecord, StoreError>
-    where
-        S: Stream<Item = Result<Bytes, E>> + Unpin,
-    {
-        tokio::fs::create_dir_all(&self.captures_dir).await?;
+    /// The capture time, the sanitized name (File captures only) and the stored file name.
+    fn plan(&self, meta: &SaveMeta) -> (DateTime<Utc>, Option<String>, String) {
         let now = Utc::now();
         let stamp = format!(
             "{}_{}_{}",
@@ -240,8 +235,55 @@ impl Store {
             (meta.kind == CaptureKind::File).then(|| sanitize_file_name(&meta.original_name));
         let name = match &file_name {
             Some(n) => format!("{stamp}_{n}"),
-            None => format!("{stamp}.{}", saved_extension(&meta)),
+            None => format!("{stamp}.{}", saved_extension(meta)),
         };
+        (now, file_name, name)
+    }
+
+    /// Saves bytes already in memory (a screenshot), with the same naming and record as
+    /// `save_stream`.
+    pub fn save_bytes(&self, meta: SaveMeta, bytes: &[u8]) -> Result<CaptureRecord, StoreError> {
+        std::fs::create_dir_all(&self.captures_dir)?;
+        let (now, file_name, name) = self.plan(&meta);
+        let final_path = self.captures_dir.join(&name);
+        let part_path = self.captures_dir.join(format!("{name}.part"));
+        if let Err(e) = std::fs::write(&part_path, bytes) {
+            let _ = std::fs::remove_file(&part_path);
+            return Err(e.into());
+        }
+        if let Err(e) = std::fs::rename(&part_path, &final_path) {
+            let _ = std::fs::remove_file(&part_path);
+            return Err(e.into());
+        }
+        if meta.kind == CaptureKind::File {
+            if let Err(e) = quarantine(&final_path) {
+                eprintln!("could not quarantine {}: {e}", final_path.display());
+            }
+        }
+        Ok(CaptureRecord {
+            request_id: meta.request_id,
+            kind: meta.kind,
+            path: final_path,
+            mime: meta.mime,
+            bytes: bytes.len() as u64,
+            captured_at: now,
+            prompt: meta.prompt,
+            origin: meta.origin,
+            name: file_name,
+        })
+    }
+
+    pub async fn save_stream<S, E>(
+        &self,
+        meta: SaveMeta,
+        body: S,
+        max_bytes: u64,
+    ) -> Result<CaptureRecord, StoreError>
+    where
+        S: Stream<Item = Result<Bytes, E>> + Unpin,
+    {
+        tokio::fs::create_dir_all(&self.captures_dir).await?;
+        let (now, file_name, name) = self.plan(&meta);
         let final_path = self.captures_dir.join(&name);
         let part_path = self.captures_dir.join(format!("{name}.part"));
 
@@ -321,6 +363,34 @@ pub(crate) mod tests {
             prompt: None,
             origin: Origin::Agent,
         }
+    }
+
+    #[test]
+    fn save_bytes_writes_a_png_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let m = SaveMeta {
+            kind: CaptureKind::Screenshot,
+            origin: Origin::Owner,
+            mime: "image/png".into(),
+            original_name: "screenshot.png".into(),
+            ..meta()
+        };
+        let png = b"\x89PNG fake";
+        let rec = store.save_bytes(m, png).unwrap();
+        assert_eq!(rec.kind, CaptureKind::Screenshot);
+        assert_eq!(rec.mime, "image/png");
+        assert_eq!(rec.origin, Origin::Owner);
+        assert_eq!(rec.bytes, png.len() as u64);
+        assert_eq!(rec.name, None);
+        let saved = rec.path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            saved.contains("_screenshot_") && saved.ends_with(".png"),
+            "{saved}"
+        );
+        assert_eq!(std::fs::read(&rec.path).unwrap(), png);
+        let leftovers = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(leftovers, 1);
     }
 
     #[test]

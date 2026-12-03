@@ -12,12 +12,12 @@ use crate::delivery::{
     DeliveryMode, DeliverySettings, DeliveryView, NotificationStatus, PermissionPane, Permissions,
 };
 use crate::hostname;
+use crate::notify::NoNotifier;
 use crate::pair_requests::{PairRequestView, PairRequests};
 use crate::pairing::{pairing_urls, Pairing};
 use crate::phone_name::{PhoneName, FALLBACK_NAME, MAX_NAME_CHARS};
 use crate::phone_server::Presence;
 use crate::queue::Queue;
-use crate::notify::NoNotifier;
 use crate::store::CaptureKind;
 use crate::updates::{UpdateView, Updates};
 

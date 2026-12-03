@@ -21,6 +21,7 @@ pub struct Paths {
     pub token_file: PathBuf,
     pub settings_file: PathBuf,
     pub delivery_file: PathBuf,
+    pub screenshot_file: PathBuf,
     pub paste_keys_file: PathBuf,
     pub phone_name_file: PathBuf,
     /// Exists once a paired phone has connected; unpairing removes it.
@@ -37,6 +38,7 @@ impl Paths {
             token_file: root.join("pairing-token"),
             settings_file: root.join("settings.json"),
             delivery_file: root.join("delivery.json"),
+            screenshot_file: root.join("screenshot.json"),
             paste_keys_file: root.join("paste-keys.json"),
             phone_name_file: root.join("phone-name.json"),
             phone_seen_file: root.join("phone-seen"),

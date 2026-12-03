@@ -3,9 +3,9 @@
 
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub mod linux_rules;
 #[cfg(target_os = "macos")]
 pub mod macos;
-pub mod linux_rules;
 pub mod paste_keys;
 pub mod win_rules;
 #[cfg(target_os = "windows")]
@@ -138,7 +138,7 @@ impl DeliverySettings {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -348,6 +348,8 @@ pub enum PermissionPane {
     Notifications,
     /// Windows: the network settings, to switch a Public Wi-Fi to Private.
     Network,
+    /// macOS: Privacy & Security > Screen Recording, for screenshots.
+    ScreenRecording,
 }
 
 pub trait Permissions: Send + Sync {

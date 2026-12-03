@@ -395,6 +395,9 @@ pub fn write_clipboard(input: &PasteInput) -> anyhow::Result<()> {
             cb.set(u32::from(CF_UNICODETEXT.0), &win_rules::unicode_text(&path))
                 .context("could not write the photo to the clipboard")?;
         }
+        CaptureKind::Screenshot => {
+            anyhow::bail!("screenshots are copied by the screenshot session")
+        }
         CaptureKind::Video | CaptureKind::File => {
             let what = if input.kind == CaptureKind::File {
                 "file"
@@ -434,7 +437,7 @@ impl Permissions for WinPermissions {
         let uri = match which {
             PermissionPane::Notifications => "ms-settings:notifications",
             PermissionPane::Network => "ms-settings:network-status",
-            PermissionPane::Accessibility => return,
+            PermissionPane::Accessibility | PermissionPane::ScreenRecording => return,
         };
         crate::platform::reveal(Path::new(uri));
     }

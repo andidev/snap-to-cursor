@@ -2,6 +2,7 @@
 //! [`picker`] are pure and platform-neutral; OS capture backends build on these types.
 
 pub mod picker;
+pub mod settings;
 
 use serde::{Deserialize, Serialize};
 

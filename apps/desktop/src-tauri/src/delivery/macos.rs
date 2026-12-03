@@ -40,6 +40,8 @@ const KEY_V: u16 = 9;
 
 const ACCESSIBILITY_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+const SCREEN_RECORDING_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
 const NOTIFICATIONS_URL: &str =
     "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
 
@@ -216,6 +218,9 @@ pub fn write_clipboard(input: &PasteInput) -> anyhow::Result<()> {
                     && pb.setString_forType(&url, unsafe { NSPasteboardTypeFileURL });
                 anyhow::ensure!(ok, "could not write the photo to the clipboard");
             }
+            CaptureKind::Screenshot => {
+                anyhow::bail!("screenshots are copied by the screenshot session")
+            }
             CaptureKind::Video | CaptureKind::File => {
                 let what = if input.kind == CaptureKind::File {
                     "file"
@@ -308,6 +313,7 @@ impl Permissions for MacPermissions {
             PermissionPane::Accessibility => ACCESSIBILITY_URL,
             PermissionPane::Notifications => NOTIFICATIONS_URL,
             // macOS has no Public/Private network setting.
+            PermissionPane::ScreenRecording => SCREEN_RECORDING_URL,
             PermissionPane::Network => return,
         };
         if let Err(e) = std::process::Command::new("open").arg(url).status() {

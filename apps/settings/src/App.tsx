@@ -43,7 +43,7 @@ interface Status {
 
 
 type DeliveryMode = "paste" | "folder";
-type PermissionPane = "accessibility" | "notifications" | "network";
+type PermissionPane = "accessibility" | "notifications" | "network" | "screen_recording";
 
 const MASK = "••••••";
 const maskToken = (url: string) => url.replace(/([?&]t=)[^&#\s]*/, `$1${MASK}`);
