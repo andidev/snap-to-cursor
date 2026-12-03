@@ -7,7 +7,7 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context};
 use image::{DynamicImage, ImageDecoder, ImageReader};
@@ -22,12 +22,14 @@ use crate::config::MEDIA_TOOL_TIMEOUT;
 /// Finds and runs the tools on a search path (`$PATH` for the app, a temp dir in tests).
 pub(crate) struct Tools {
     search_path: Option<OsString>,
+    timeout: Duration,
 }
 
 impl Tools {
     pub(crate) fn from_env() -> Self {
         Self {
             search_path: std::env::var_os("PATH"),
+            timeout: MEDIA_TOOL_TIMEOUT,
         }
     }
 
@@ -35,7 +37,14 @@ impl Tools {
     pub(crate) fn with_search_path(search_path: OsString) -> Self {
         Self {
             search_path: Some(search_path),
+            timeout: MEDIA_TOOL_TIMEOUT,
         }
+    }
+
+    #[cfg(test)]
+    fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
     }
 
     fn find(&self, name: &str) -> Option<PathBuf> {
@@ -54,7 +63,7 @@ impl Tools {
         let tool = self
             .find(name)
             .ok_or_else(|| anyhow::Error::new(MissingCodec(missing.to_string())))?;
-        run_tool(&tool, name, args)
+        run_tool(&tool, name, args, self.timeout)
     }
 
     fn duration(&self, path: &Path) -> anyhow::Result<f64> {
@@ -89,8 +98,8 @@ impl Tools {
     }
 }
 
-/// Runs one tool by absolute path; kills it after `MEDIA_TOOL_TIMEOUT`.
-fn run_tool(tool: &Path, name: &str, args: &[OsString]) -> anyhow::Result<Vec<u8>> {
+/// Runs one tool by absolute path; kills it after `timeout`.
+fn run_tool(tool: &Path, name: &str, args: &[OsString], timeout: Duration) -> anyhow::Result<Vec<u8>> {
     let mut child = Command::new(tool)
         .args(args)
         .stdin(Stdio::null())
@@ -114,12 +123,12 @@ fn run_tool(tool: &Path, name: &str, args: &[OsString]) -> anyhow::Result<Vec<u8
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if started.elapsed() >= MEDIA_TOOL_TIMEOUT {
+        if started.elapsed() >= timeout {
             let _ = child.kill();
             let _ = child.wait();
             return Err(anyhow!(
-                "{name} timed out after {}s",
-                MEDIA_TOOL_TIMEOUT.as_secs()
+                "{name} timed out after {:.1}s",
+                timeout.as_secs_f32()
             ));
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -209,5 +218,22 @@ mod tests {
         let err = tools.duration(Path::new("/v.mov")).unwrap_err();
         assert!(err.downcast_ref::<MissingCodec>().is_none());
         assert!(err.to_string().contains("boom"), "{err:#}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hung_tool_is_killed_at_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("ffprobe");
+        std::fs::write(&script, "#!/bin/sh
+sleep 30
+").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let tools =
+            Tools::with_search_path(dir.path().into()).with_timeout(Duration::from_millis(300));
+        let started = Instant::now();
+        let err = tools.duration(Path::new("/v.mov")).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(err.to_string().contains("timed out"), "{err:#}");
     }
 }

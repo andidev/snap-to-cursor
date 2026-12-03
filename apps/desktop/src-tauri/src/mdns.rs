@@ -172,6 +172,12 @@ pub fn standard_answer(query: &[u8], host: &str, addr: Ipv4Addr) -> Option<Vec<u
         })
 }
 
+/// Whether `query` asks for `<host>.local`: a cheap check, before any interface lookup.
+pub fn asks_for(query: &[u8], host: &str) -> bool {
+    let ours = format!("{}.local", host.to_ascii_lowercase());
+    parse_query(query).is_some_and(|(_, qs)| qs.iter().any(|q| q.name == ours))
+}
+
 /// The address to answer with: the computer's own IPv4 address on the asker's subnet, so a PC on
 /// both Ethernet and Wi-Fi names the one the phone can reach. `own` is (address, prefix length).
 pub fn address_for(peer: Ipv4Addr, own: &[(Ipv4Addr, u8)]) -> Option<Ipv4Addr> {
@@ -187,6 +193,14 @@ pub fn address_for(peer: Ipv4Addr, own: &[(Ipv4Addr, u8)]) -> Option<Ipv4Addr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asks_for_matches_only_our_name() {
+        let q = query(1, "Box.local", TYPE_A, 1);
+        assert!(asks_for(&q, "box"));
+        assert!(!asks_for(&q, "other"));
+        assert!(!asks_for(&[1, 2, 3], "box"));
+    }
 
     /// A one-shot query as the moto g(60) sends it (QM, one question).
     fn query(id: u16, name: &str, qtype: u16, class: u16) -> Vec<u8> {

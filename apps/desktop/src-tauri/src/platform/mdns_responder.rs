@@ -52,13 +52,26 @@ fn ipv6_with(_v4: Ipv4Addr) -> Vec<std::net::Ipv6Addr> {
     Vec::new()
 }
 
-fn bind() -> io::Result<UdpSocket> {
+/// At most one standard (multicast) answer a second, so a chatty LAN can't make us flood it.
+const ANSWER_EVERY: Duration = Duration::from_secs(1);
+
+fn may_answer(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t) >= ANSWER_EVERY)
+}
+
+fn bind(scope: ResponderScope) -> io::Result<UdpSocket> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     // Windows' own responder holds 5353 too; multicast queries reach every socket on it.
     socket.set_reuse_address(true)?;
     // Linux only shares a port between sockets that all ask for it.
     #[cfg(target_os = "linux")]
     socket.set_reuse_port(true)?;
+    // RFC 6762 section 11: mDNS packets go out with TTL 255. Only the full-mDNS answers need it;
+    // Windows' one-shot replies keep the system default, as before.
+    if scope == ResponderScope::All {
+        socket.set_multicast_ttl_v4(255)?;
+        socket.set_ttl_v4(255)?;
+    }
     socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, MDNS_PORT).into())?;
     let socket: UdpSocket = socket.into();
     socket.set_read_timeout(Some(REJOIN_EVERY))?;
@@ -66,7 +79,8 @@ fn bind() -> io::Result<UdpSocket> {
 }
 
 fn run(host: &str, scope: ResponderScope) -> io::Result<()> {
-    let socket = bind()?;
+    let socket = bind(scope)?;
+    let mut last_answer: Option<Instant> = None;
     let mut joined: HashSet<Ipv4Addr> = HashSet::new();
     let mut last_join: Option<Instant> = None;
     let mut buf = [0u8; 1500];
@@ -97,16 +111,27 @@ fn run(host: &str, scope: ResponderScope) -> io::Result<()> {
             Err(e) => return Err(e),
         };
         let SocketAddr::V4(from) = from else { continue };
+        let full = from.port() == MDNS_PORT;
+        // A full mDNS client: Windows' responder answers it, so skip it before anything costly.
+        if full && scope == ResponderScope::OneShotOnly {
+            continue;
+        }
+        if !crate::mdns::asks_for(&buf[..n], host) {
+            continue;
+        }
+        let now = Instant::now();
+        if full && !may_answer(last_answer, now) {
+            continue;
+        }
         let Some(v4) = address_for(*from.ip(), &super::own_ipv4_prefixes()) else {
             continue;
         };
-        if from.port() == MDNS_PORT {
-            // A full mDNS client: Windows' responder answers it; with `All`, we do, to the
-            // group, out of the interface the asker is on.
-            if scope == ResponderScope::All {
-                if let Some(reply) = standard_answer(&buf[..n], host, v4) {
-                    let _ = SockRef::from(&socket).set_multicast_if_v4(&v4);
-                    let _ = socket.send_to(&reply, (MDNS_GROUP, MDNS_PORT));
+        if full {
+            // With `All`, we answer to the group, out of the interface the asker is on.
+            if let Some(reply) = standard_answer(&buf[..n], host, v4) {
+                let _ = SockRef::from(&socket).set_multicast_if_v4(&v4);
+                if socket.send_to(&reply, (MDNS_GROUP, MDNS_PORT)).is_ok() {
+                    last_answer = Some(now);
                 }
             }
             continue;
@@ -121,6 +146,14 @@ fn run(host: &str, scope: ResponderScope) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standard_answers_are_limited_to_one_a_second() {
+        let t0 = Instant::now();
+        assert!(may_answer(None, t0));
+        assert!(!may_answer(Some(t0), t0 + Duration::from_millis(999)));
+        assert!(may_answer(Some(t0), t0 + Duration::from_secs(1)));
+    }
 
     /// End to end, as the moto g(60) asks: a one-shot A lookup of this PC's name from a random
     /// port to the mDNS group gets a direct reply from port 5353 with the LAN address.
