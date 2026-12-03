@@ -38,25 +38,8 @@
         </div>
         <p class="fine">Free · Apache-2.0 · macOS and Windows 10/11 · <a href="#install">How to open it the first time</a></p>
       </div>
-      <figure class="picture" aria-label="A photo taken on the phone appears in a chat box on the computer">
-        <svg viewBox="0 0 420 260" role="img">
-          <rect x="18" y="40" width="112" height="208" rx="20" fill="#f2f3f5" stroke="#15171c" stroke-width="4"/>
-          <rect x="54" y="52" width="40" height="6" rx="3" fill="#15171c"/>
-          <rect x="34" y="74" width="80" height="96" rx="8" fill="#fff" stroke="#e4e6ea" stroke-width="2"/>
-          <path d="M44 156 l18 -22 14 14 10 -10 18 18 z" fill="#c9d3ff"/>
-          <circle cx="96" cy="94" r="7" fill="#c9d3ff"/>
-          <circle cx="74" cy="212" r="18" fill="#fff" stroke="#15171c" stroke-width="4"/>
-          <path d="M150 140 h44" stroke="#3b5bff" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 10"/>
-          <path d="M196 132 l10 8 -10 8" fill="none" stroke="#3b5bff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-          <rect x="222" y="54" width="190" height="168" rx="12" fill="#fff" stroke="#e4e6ea" stroke-width="2"/>
-          <circle cx="240" cy="70" r="4" fill="#e4e6ea"/><circle cx="254" cy="70" r="4" fill="#e4e6ea"/><circle cx="268" cy="70" r="4" fill="#e4e6ea"/>
-          <rect x="236" y="90" width="110" height="10" rx="5" fill="#f2f3f5"/>
-          <rect x="236" y="108" width="80" height="10" rx="5" fill="#f2f3f5"/>
-          <rect x="236" y="136" width="162" height="72" rx="10" fill="#f2f3f5"/>
-          <rect x="246" y="146" width="64" height="48" rx="6" fill="#c9d3ff"/>
-          <path d="M252 188 l14 -16 10 10 8 -8 14 14 z" fill="#3b5bff" opacity=".35"/>
-          <rect x="318" y="150" width="3" height="40" rx="1" fill="#3b5bff"/>
-        </svg>
+      <figure class="picture">
+        <video src="media/demo-paste.mp4" poster="media/demo-paste.jpg" autoplay muted loop playsinline width="1608" height="1150" aria-label="A photo of a printer label, taken on the phone, is pasted into a Claude chat on the computer, and Claude answers which paper rolls fit."></video>
       </figure>
     </section>
 
@@ -76,6 +59,9 @@
         <li><b>Scan</b><span>Choose <i>Connect a phone…</i> and scan the QR code with your phone's camera.</span></li>
         <li><b>Snap</b><span>Put your cursor where the photo should go and tap the shutter on your phone.</span></li>
       </ol>
+      <figure class="picture pairing">
+        <img src="media/pairing.png" width="1446" height="1150" loading="lazy" alt="The Connect a Phone window on the Mac shows a QR code and Phone connected; the phone next to it shows the SnapToCursor page with Connected.">
+      </figure>
     </section>
 
     <section id="install" class="install wrap">
@@ -117,6 +103,9 @@
     <section id="agents" class="agents wrap">
       <h2>Let your AI agent ask for photos</h2>
       <p>Agents increasingly need to see the real world: <i>is the LED green now? what does the label on the router say?</i> SnapToCursor runs a local MCP server, so any MCP client can ask you. The request shows up on your phone, and Video, Photo and File all answer it, so you can also send a screenshot or photo you took earlier. The agent is told when it got something other than what it asked for. Videos come back as still frames plus the file.</p>
+      <figure class="picture">
+        <video src="media/demo-agent.mp4" poster="media/demo-agent.jpg" autoplay muted loop playsinline width="1608" height="1150" aria-label="Claude Code prints a receipt, asks for a photo of it, the photo is taken on the phone, and Claude reports that the printed total of 139.00 doesn't match the items, which add up to 129.00."></video>
+      </figure>
       <p>For Claude Code:</p>
       <div class="code"><code>claude mcp add --transport http --scope user snaptocursor http://127.0.0.1:47801/mcp</code><button type="button" class="copy">Copy</button></div>
       <p>For other clients, as an HTTP server:</p>
