@@ -97,16 +97,40 @@ struct DataControlOwner {
     last: Mutex<Option<JoinHandle<()>>>,
 }
 
+/// The MIME types offered over data-control: `targets` plus the old X11 text names the X11 owner
+/// adds (`STRING` and `TEXT`, plain ASCII only). wl-clipboard-rs would add its own text names,
+/// but from the first text-like target, which here is `text/uri-list`, so that is turned off.
+fn data_control_targets(mut targets: Vec<(&'static str, Vec<u8>)>) -> Vec<(&'static str, Vec<u8>)> {
+    let text = targets
+        .iter()
+        .find(|(name, _)| name.starts_with("text/plain") || *name == "UTF8_STRING")
+        .map(|(_, data)| data.clone());
+    if let Some(text) = text.filter(|t| t.is_ascii()) {
+        for name in ["STRING", "TEXT"] {
+            if !targets.iter().any(|(n, _)| *n == name) {
+                targets.push((name, text.clone()));
+            }
+        }
+    }
+    targets
+}
+
 impl DataControlOwner {
     fn set(&self, targets: Vec<(&'static str, Vec<u8>)>) -> anyhow::Result<()> {
         use wl_clipboard_rs::copy::{MimeSource, MimeType, Options, Source};
-        let sources: Vec<MimeSource> = targets
+        let sources: Vec<MimeSource> = data_control_targets(targets)
             .into_iter()
             .map(|(mime, data)| MimeSource {
                 source: Source::Bytes(data.into_boxed_slice()),
                 mime_type: MimeType::Specific(mime.to_string()),
             })
             .collect();
+        // `prepare_copy_multi` requires foreground mode (it asserts it): we already run it on our
+        // own thread, and "foreground" only means the crate spawns none of its own.
+        let mut options = Options::new();
+        options
+            .foreground(true)
+            .omit_additional_text_mime_types(true);
         let (tx, rx) = sync_channel::<Result<(), String>>(1);
         let cancelled = Arc::new(AtomicBool::new(false));
         let skip = cancelled.clone();
@@ -116,7 +140,7 @@ impl DataControlOwner {
             if skip.load(Ordering::SeqCst) {
                 return;
             }
-            match Options::new().prepare_copy_multi(sources) {
+            match options.prepare_copy_multi(sources) {
                 Ok(copy) => {
                     if tx.send(Ok(())).is_ok() {
                         let _ = copy.serve();
@@ -133,7 +157,10 @@ impl DataControlOwner {
                 Ok(())
             }
             Ok(Err(e)) => Err(anyhow!("the clipboard refused the data: {e}")),
-            Err(_) => {
+            Err(RecvTimeoutError::Disconnected) => Err(anyhow!(
+                "the clipboard thread stopped before taking the clipboard"
+            )),
+            Err(RecvTimeoutError::Timeout) => {
                 cancelled.store(true, Ordering::SeqCst);
                 Err(anyhow!("the clipboard did not accept the data in time"))
             }
@@ -722,6 +749,73 @@ mod tests {
         assert!(ClipboardOwner::start(SessionKind::None).is_err());
     }
 
+    fn names(targets: &[(&'static str, Vec<u8>)]) -> Vec<&'static str> {
+        targets.iter().map(|(n, _)| *n).collect()
+    }
+
+    #[test]
+    fn data_control_adds_old_text_names_from_the_path() {
+        let path = Path::new("/home/u/Pictures/a.jpg");
+        let out = data_control_targets(photo(path, 10));
+        assert_eq!(
+            names(&out),
+            [
+                "image/png",
+                "image/jpeg",
+                "text/uri-list",
+                "x-special/gnome-copied-files",
+                "text/plain;charset=utf-8",
+                "UTF8_STRING",
+                "text/plain",
+                "STRING",
+                "TEXT",
+            ]
+        );
+        let string = &out.iter().find(|(n, _)| *n == "STRING").unwrap().1;
+        assert_eq!(string.as_slice(), path.to_string_lossy().as_bytes());
+    }
+
+    #[test]
+    fn data_control_offers_no_latin1_names_for_non_ascii_text() {
+        let path = Path::new("/home/u/Bilder/größe.jpg");
+        let out = data_control_targets(photo(path, 10));
+        assert!(!names(&out).contains(&"STRING"));
+        assert!(!names(&out).contains(&"TEXT"));
+        assert!(names(&out).contains(&"UTF8_STRING"));
+    }
+
+    /// Over data-control the clipboard lists the same names the X11 owner answers `TARGETS` with.
+    #[test]
+    #[ignore = "needs a desktop session"]
+    fn data_control_offers_the_x11_targets() {
+        let _guard = CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
+        if session() != SessionKind::Wayland || !data_control_available() {
+            eprintln!("no data-control here; skipped");
+            return;
+        }
+        let owner = ClipboardOwner::start(session()).unwrap();
+        let path = std::env::temp_dir().join("snap-clip-targets.jpg");
+        owner.set(photo(&path, 100)).unwrap();
+        let out = Command::new("wl-paste")
+            .arg("--list-types")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let mut got: Vec<String> = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        got.sort();
+        let mut want: Vec<String> = names(&data_control_targets(photo(&path, 100)))
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        want.sort();
+        assert_eq!(got, want);
+        assert_eq!(read("STRING"), path.to_string_lossy().as_bytes());
+    }
+
     #[test]
     #[ignore = "needs a desktop session"]
     fn clipboard_survives_second_read() {
@@ -761,7 +855,12 @@ mod tests {
         assert_eq!(read("text/plain"), a.to_string_lossy().as_bytes());
         // Another app copies.
         let mut other = if session() == SessionKind::Wayland {
-            Command::new("wl-copy").stdin(Stdio::piped()).spawn()
+            // In the foreground, so `kill` below ends the process that serves the copy. The type
+            // is given: wl-copy 2.2.1 on KDE offers a garbled MIME name when it guesses.
+            Command::new("wl-copy")
+                .args(["--foreground", "--type", "text/plain"])
+                .stdin(Stdio::piped())
+                .spawn()
         } else {
             Command::new("xclip")
                 .args(["-selection", "clipboard", "-i"])
