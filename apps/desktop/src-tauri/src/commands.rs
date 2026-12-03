@@ -13,7 +13,7 @@ use crate::delivery::{
 };
 use crate::hostname;
 use crate::pair_requests::{PairRequestView, PairRequests};
-use crate::pairing::{pairing_urls_here, Pairing};
+use crate::pairing::{pairing_urls, Pairing};
 use crate::phone_name::{PhoneName, FALLBACK_NAME, MAX_NAME_CHARS};
 use crate::phone_server::Presence;
 use crate::queue::Queue;
@@ -144,7 +144,7 @@ pub(crate) fn build_status(
     stdio_command: &str,
 ) -> Status {
     Status {
-        pairing_urls: pairing_urls_here(host, ip, s.ports.phone, &s.pairing.token()),
+        pairing_urls: pairing_urls(host, ip, s.ports.phone, &s.pairing.token()),
         phone_connected: s.presence.connected(),
         mcp_url: format!("http://127.0.0.1:{}/mcp", s.ports.mcp),
         stdio_command: stdio_command.to_string(),
@@ -186,7 +186,7 @@ fn revoke_urls(
 ) -> std::io::Result<Vec<String>> {
     s.pairing.revoke()?;
     s.presence.forget();
-    Ok(pairing_urls_here(host, ip, s.ports.phone, &s.pairing.token()))
+    Ok(pairing_urls(host, ip, s.ports.phone, &s.pairing.token()))
 }
 
 /// Async so it never runs on the main thread: the notification check blocks for up to 2 s and
@@ -471,14 +471,13 @@ mod tests {
             "/Apps/snaptocursor",
         );
         assert_eq!(st.mcp_url, "http://127.0.0.1:47801/mcp");
-        let mut want = vec![
-            format!("http://Mac.local:47800/?t={token}"),
-            format!("http://192.168.1.5:47800/?t={token}"),
-        ];
-        if cfg!(windows) {
-            want.reverse();
-        }
-        assert_eq!(st.pairing_urls, want);
+        assert_eq!(
+            st.pairing_urls,
+            vec![
+                format!("http://Mac.local:47800/?t={token}"),
+                format!("http://192.168.1.5:47800/?t={token}")
+            ]
+        );
         assert!(!st.phone_connected);
         assert_eq!(st.stdio_command, "/Apps/snaptocursor");
         assert!(st.launch_at_login);

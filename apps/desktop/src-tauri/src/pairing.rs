@@ -89,40 +89,6 @@ impl Pairing {
     }
 }
 
-/// The pairing URLs in the order this platform's QR code uses: see [`pairing_urls_for`].
-pub fn pairing_urls_here(
-    host_local: Option<&str>,
-    ip: Option<IpAddr>,
-    port: u16,
-    token: &str,
-) -> Vec<String> {
-    pairing_urls_for(
-        crate::platform::Platform::current(),
-        host_local,
-        ip,
-        port,
-        token,
-    )
-}
-
-/// The first URL goes in the QR code. A Mac answers `<name>.local` to iPhones and Android
-/// alike, and the name survives a new IP address, so it comes first. Android doesn't resolve a
-/// Windows PC's `.local` name (DNS_PROBE_FINISHED_NXDOMAIN on the moto g(60), 2026-12-03, while
-/// the iPhone did), so on Windows the IP comes first.
-pub fn pairing_urls_for(
-    platform: crate::platform::Platform,
-    host_local: Option<&str>,
-    ip: Option<IpAddr>,
-    port: u16,
-    token: &str,
-) -> Vec<String> {
-    let mut urls = pairing_urls(host_local, ip, port, token);
-    if platform == crate::platform::Platform::Windows {
-        urls.reverse();
-    }
-    urls
-}
-
 /// `.local` URL first, then the IP URL.
 pub fn pairing_urls(
     host_local: Option<&str>,
@@ -194,28 +160,6 @@ mod tests {
         assert_eq!(
             std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
             0o600
-        );
-    }
-
-    #[test]
-    fn windows_puts_the_ip_first() {
-        use crate::platform::Platform;
-        let ip = Some("192.168.86.69".parse().unwrap());
-        assert_eq!(
-            pairing_urls_for(Platform::Windows, Some("hpomenmax"), ip, 47800, "t"),
-            vec![
-                "http://192.168.86.69:47800/?t=t".to_string(),
-                "http://hpomenmax.local:47800/?t=t".to_string(),
-            ]
-        );
-        assert_eq!(
-            pairing_urls_for(Platform::Mac, Some("Mac"), ip, 47800, "t")[0],
-            "http://Mac.local:47800/?t=t"
-        );
-        // Only a name, or only an IP: that one URL either way.
-        assert_eq!(
-            pairing_urls_for(Platform::Windows, Some("pc"), None, 1, "t"),
-            vec!["http://pc.local:1/?t=t".to_string()]
         );
     }
 
