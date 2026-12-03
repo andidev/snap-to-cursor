@@ -8,7 +8,8 @@
 //! ever waits for a dialog:
 //!
 //! - at start, a saved token is restored silently, giving up after `RESTORE_TIMEOUT` (the
-//!   session is closed, which dismisses the unseen dialog; the token file is deleted);
+//!   request is closed, which dismisses the unseen dialog, and the session with it; the token
+//!   file is deleted);
 //! - with no token there is no dialog at start; only `ask` (the first paste, or the Settings
 //!   button) may wait on one, for `ASK_TIMEOUT`;
 //! - `press` gives up after `PRESS_TIMEOUT`, and a press nobody waits for any more is skipped,
@@ -26,7 +27,8 @@ use futures_util::StreamExt;
 use tokio::sync::{mpsc, oneshot};
 
 use super::linux_rules::{
-    keyboard_status_from_start, pending_releases, x11_key_sequence, KeyboardStatus, StartOutcome,
+    introspect_child_nodes, keyboard_status_from_start, pending_releases, portal_request_dir,
+    x11_key_sequence, KeyboardStatus, StartOutcome,
 };
 use super::paste_keys::PasteKey;
 
@@ -148,6 +150,43 @@ impl Drop for Live {
 /// Closes a session, giving up after `CLOSE_TIMEOUT`.
 async fn close_session(session: &Session<RemoteDesktop>) {
     let _ = tokio::time::timeout(CLOSE_TIMEOUT, session.close()).await;
+}
+
+const PORTAL: &str = "org.freedesktop.portal.Desktop";
+
+/// Closes every request this connection still has pending at the portal
+/// (`org.freedesktop.portal.Request.Close`). Closing the session does not take down a Start
+/// dialog nobody answered on GNOME; closing its request does. This connection only ever has
+/// the one start in flight, so whatever is listed is it. Bounded; failures are ignored.
+async fn dismiss_requests(conn: &zbus6::Connection) {
+    async fn work(conn: &zbus6::Connection) -> Option<()> {
+        let dir = portal_request_dir(conn.unique_name()?.as_str());
+        let reply = conn
+            .call_method(
+                Some(PORTAL),
+                dir.as_str(),
+                Some("org.freedesktop.DBus.Introspectable"),
+                "Introspect",
+                &(),
+            )
+            .await
+            .ok()?;
+        let xml: String = reply.body().deserialize().ok()?;
+        for node in introspect_child_nodes(&xml) {
+            let path = format!("{dir}/{node}");
+            let _ = conn
+                .call_method(
+                    Some(PORTAL),
+                    path.as_str(),
+                    Some("org.freedesktop.portal.Request"),
+                    "Close",
+                    &(),
+                )
+                .await;
+        }
+        Some(())
+    }
+    let _ = tokio::time::timeout(CLOSE_TIMEOUT, work(conn)).await;
 }
 
 /// How a press ended.
@@ -359,10 +398,17 @@ async fn connect(
     } else {
         CALL_TIMEOUT
     };
-    let portal = match tokio::time::timeout(setup, RemoteDesktop::new()).await {
-        Ok(Ok(portal)) => portal,
+    // Our own connection (not ashpd's shared one), so the pending request can be closed on it.
+    let opened = tokio::time::timeout(setup, async {
+        let conn = zbus6::Connection::session().await.ok()?;
+        let portal = RemoteDesktop::with_connection(conn.clone()).await.ok()?;
+        Some((conn, portal))
+    })
+    .await;
+    let (conn, portal) = match opened {
+        Ok(Some(opened)) => opened,
         // An error (no such service, no owner for the name) is a real "no portal".
-        Ok(Err(_)) => return (StartOutcome::NoPortal, None, None),
+        Ok(None) => return (StartOutcome::NoPortal, None, None),
         Err(_) if silent => return (StartOutcome::TimedOut, None, None),
         Err(_) => return (StartOutcome::NoPortal, None, None),
     };
@@ -401,7 +447,9 @@ async fn connect(
             return (failed(&e), None, None);
         }
         Err(_elapsed) => {
-            // Closing the session dismisses a dialog nobody is looking at.
+            // Close the request to dismiss a dialog nobody is looking at (the session close
+            // alone leaves it on screen).
+            dismiss_requests(&conn).await;
             close_session(&session).await;
             return (StartOutcome::TokenRejected, None, None);
         }

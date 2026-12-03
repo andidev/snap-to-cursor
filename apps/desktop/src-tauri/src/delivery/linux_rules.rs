@@ -290,6 +290,32 @@ pub fn pending_releases(sent: &[(Keysym, bool)]) -> Vec<Keysym> {
     down
 }
 
+/// The portal object path that holds the pending requests of the D-Bus connection with this
+/// unique name (`:1.219` is `/org/freedesktop/portal/desktop/request/1_219`).
+pub fn portal_request_dir(unique_name: &str) -> String {
+    let sender = unique_name.trim_start_matches(':').replace('.', "_");
+    format!("/org/freedesktop/portal/desktop/request/{sender}")
+}
+
+/// The child node names an `Introspect` reply lists (`<node name="ashpd_x"/>`). The
+/// interface and method entries (`<interface name=`) are not nodes.
+pub fn introspect_child_nodes(xml: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find("<node name=\"") {
+        rest = &rest[i + "<node name=\"".len()..];
+        let Some(end) = rest.find('"') else {
+            break;
+        };
+        let name = &rest[..end];
+        if !name.is_empty() && !name.contains('/') {
+            out.push(name.to_string());
+        }
+        rest = &rest[end..];
+    }
+    out
+}
+
 /// Whether logind says the screen is locked: `LockedHint` true, or the session not `Active`.
 /// Anything unknown is not locked.
 pub fn is_locked(locked_hint: Option<bool>, active: Option<bool>) -> bool {
@@ -392,6 +418,29 @@ mod tests {
         // Cut after v came up: only the modifiers.
         assert_eq!(pending_releases(&full[..4]), vec![SHIFT_L, CONTROL_L]);
         assert_eq!(pending_releases(&[]), Vec::<Keysym>::new());
+    }
+
+    #[test]
+    fn portal_request_dir_escapes_the_unique_name() {
+        assert_eq!(
+            portal_request_dir(":1.219"),
+            "/org/freedesktop/portal/desktop/request/1_219"
+        );
+    }
+
+    #[test]
+    fn introspect_child_nodes_lists_only_child_nodes() {
+        let xml = r#"<!DOCTYPE node PUBLIC "x" "y">
+<node>
+  <interface name="org.freedesktop.DBus.Introspectable"/>
+  <node name="ashpd_AbC123"/>
+  <node name="ashpd_Zz"/>
+</node>"#;
+        assert_eq!(
+            introspect_child_nodes(xml),
+            vec!["ashpd_AbC123", "ashpd_Zz"]
+        );
+        assert!(introspect_child_nodes("<node></node>").is_empty());
     }
 
     #[test]
