@@ -5,6 +5,7 @@ use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use super::linux_rules;
 
@@ -23,12 +24,88 @@ pub fn downloads_dir() -> Option<PathBuf> {
 
 /// Show `dir` in the default file manager.
 pub fn reveal(dir: &Path) {
+    xdg_open(dir.as_os_str());
+}
+
+/// Open a web page in the default browser.
+pub fn open_url(url: &str) {
+    xdg_open(url.as_ref());
+}
+
+fn xdg_open(target: &std::ffi::OsStr) {
     let _ = Command::new("xdg-open")
-        .arg(dir)
+        .arg(target)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+/// How long a D-Bus lookup may take before it counts as "no".
+const DBUS_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Run `work` on its own thread and give up on it after `limit`: a stuck session bus must
+/// never hold up startup.
+fn within<T: Send + 'static>(limit: Duration, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    rx.recv_timeout(limit).ok()
+}
+
+/// Whether `name` has an owner on the session bus. Any failure (no session bus, as in CI)
+/// counts as false.
+fn session_name_has_owner(name: &'static str) -> bool {
+    within(DBUS_TIMEOUT, move || -> zbus::Result<bool> {
+        let conn = zbus::blocking::Connection::session()?;
+        let proxy = zbus::blocking::fdo::DBusProxy::new(&conn)?;
+        Ok(proxy.name_has_owner(zbus::names::BusName::try_from(name)?)?)
+    })
+    .and_then(Result::ok)
+    .unwrap_or(false)
+}
+
+/// Whether Avahi runs, which answers `<host>.local` for the computer.
+pub fn avahi_running() -> bool {
+    session_name_has_owner("org.freedesktop.Avahi")
+}
+
+/// Whether anything on the desktop shows tray icons (a StatusNotifier host). Stock GNOME
+/// does not.
+pub fn tray_host_present() -> bool {
+    session_name_has_owner("org.kde.StatusNotifierWatcher")
+}
+
+/// The `file://` URI the file manager is asked to show, or `None` for a relative path.
+fn file_uri(file: &Path) -> Option<String> {
+    url::Url::from_file_path(file).ok().map(String::from)
+}
+
+/// Show `file` selected in its folder, through the file manager's D-Bus interface. Without one
+/// that answers, open the folder instead.
+pub fn show_in_folder(file: &Path) {
+    let file = file.to_path_buf();
+    std::thread::spawn(move || {
+        let shown = file_uri(&file).is_some_and(|uri| {
+            zbus::blocking::Connection::session()
+                .and_then(|conn| {
+                    conn.call_method(
+                        Some("org.freedesktop.FileManager1"),
+                        "/org/freedesktop/FileManager1",
+                        Some("org.freedesktop.FileManager1"),
+                        "ShowItems",
+                        &(vec![uri], ""),
+                    )
+                })
+                .is_ok()
+        });
+        if !shown {
+            if let Some(parent) = file.parent() {
+                reveal(parent);
+            }
+        }
+    });
 }
 
 /// Start the app again, from the stdio shim: the `.AppImage` file when running from one, else
@@ -115,4 +192,27 @@ pub fn quarantine(_path: &Path) -> io::Result<()> {
 #[cfg(test)]
 pub(crate) fn quarantine_mark(_path: &Path) -> Option<String> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_uris_are_percent_encoded_and_absolute_only() {
+        assert_eq!(
+            file_uri(Path::new("/home/a/My Photos/a#1.jpg")).as_deref(),
+            Some("file:///home/a/My%20Photos/a%231.jpg")
+        );
+        assert_eq!(file_uri(Path::new("relative/a.jpg")), None);
+    }
+
+    #[test]
+    fn a_stuck_lookup_is_given_up_on() {
+        let slow = within(Duration::from_millis(50), || {
+            std::thread::sleep(Duration::from_secs(5))
+        });
+        assert!(slow.is_none());
+        assert_eq!(within(Duration::from_secs(1), || 7), Some(7));
+    }
 }

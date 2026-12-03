@@ -380,6 +380,24 @@ impl InstallHost for TauriInstallHost {
     }
 }
 
+/// Where an install that can't replace itself sends the owner for the new version.
+#[cfg(target_os = "linux")]
+const RELEASES_PAGE: &str = "https://github.com/andidev/snap-to-cursor/releases/latest";
+
+/// Begin installing the offered update in the background. A `.deb` install can't replace
+/// itself (the package manager owns it), so on Linux outside an AppImage this opens the
+/// releases page instead and downloads nothing.
+pub fn start_install(app: AppHandle, updates: Arc<Updates>, queue: Arc<Queue>) {
+    #[cfg(target_os = "linux")]
+    if !crate::platform::linux_rules::self_update_allowed(
+        std::env::var_os("APPIMAGE").as_deref(),
+    ) {
+        crate::platform::open_url(RELEASES_PAGE);
+        return;
+    }
+    tauri::async_runtime::spawn(install(app, updates, queue));
+}
+
 pub async fn install(app: AppHandle, updates: Arc<Updates>, queue: Arc<Queue>) {
     let host = TauriInstallHost { app, queue, update: Mutex::new(None) };
     install_with(&updates, &host).await;

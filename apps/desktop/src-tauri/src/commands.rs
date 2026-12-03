@@ -36,6 +36,8 @@ pub struct SettingsState {
     pub queue: Arc<Queue>,
     /// Update checks; the app swaps in the one with real notifications.
     pub updates: Arc<Updates>,
+    /// Linux: no tray host is running, so the menu's icon can't be seen (the app sets this).
+    pub tray_missing: bool,
     problems: Mutex<Vec<String>>,
 }
 
@@ -65,6 +67,7 @@ impl SettingsState {
             phone_name: Arc::new(PhoneName::in_memory(FALLBACK_NAME)),
             queue: Queue::new(),
             updates,
+            tray_missing: false,
             problems: Mutex::new(Vec::new()),
         }
     }
@@ -107,6 +110,9 @@ pub struct Status {
     /// Windows: the Wi-Fi the QR code's address is on is set to Public, where Windows Firewall
     /// blocks phones. Always false on macOS.
     pub network_public: bool,
+    /// Linux: the desktop shows no tray icons (stock GNOME), so Settings says so. Always false
+    /// elsewhere.
+    pub tray_missing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -167,6 +173,7 @@ pub(crate) fn build_status(
         update: s.updates.view(),
         platform: crate::platform::Platform::current(),
         network_public: false,
+        tray_missing: s.tray_missing,
     }
 }
 
@@ -174,7 +181,7 @@ pub(crate) fn build_status(
 #[tauri::command]
 pub fn install_update(app: AppHandle, state: State<'_, Arc<SettingsState>>) -> Result<(), String> {
     let s = state.inner();
-    tauri::async_runtime::spawn(crate::updates::install(app, s.updates.clone(), s.queue.clone()));
+    crate::updates::start_install(app, s.updates.clone(), s.queue.clone());
     Ok(())
 }
 
@@ -495,6 +502,15 @@ mod tests {
         s.updates.found("9.9.9");
         let st = build_status(&s, None, None, false, "x");
         assert_eq!(st.update.available.as_deref(), Some("9.9.9"));
+    }
+
+    #[test]
+    fn status_reports_a_missing_tray_only_when_the_app_found_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = state(dir.path());
+        assert!(!build_status(&s, None, None, false, "x").tray_missing);
+        s.tray_missing = true;
+        assert!(build_status(&s, None, None, false, "x").tray_missing);
     }
 
     #[test]

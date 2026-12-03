@@ -37,6 +37,8 @@ interface Status {
   platform?: "mac" | "windows" | "linux";
   /** Windows: the Wi-Fi is set to Public, where Windows Firewall keeps phones out. */
   network_public?: boolean;
+  /** Linux: the desktop shows no tray icons (stock GNOME). */
+  tray_missing?: boolean;
 }
 
 
@@ -367,6 +369,13 @@ export default function App() {
             ))}
           </Group>
         </div>
+      )}
+
+      {status.tray_missing && (
+        <p className="mb-5 text-xs text-muted">
+          Your desktop can't show SnapToCursor's icon in the top bar. On GNOME, turn on the AppIndicator
+          extension. Everything in the menu is also here.
+        </p>
       )}
 
       <Group title="Phone">

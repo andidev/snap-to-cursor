@@ -59,6 +59,7 @@ objc2-user-notifications = "0.3"
 libc = "0.2"
 dirs = "6"
 tempfile = "3"
+zbus = "5"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = [
