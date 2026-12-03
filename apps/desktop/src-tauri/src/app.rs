@@ -235,6 +235,7 @@ pub fn run() {
             commands::open_permission_settings,
             commands::install_update,
             crate::screenshot::ui::picker_hover,
+            crate::screenshot::ui::picker_log,
             crate::screenshot::ui::picker_finish,
             crate::screenshot::ui::picker_cancel,
         ])

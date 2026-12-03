@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { PICKER_STYLES, PickerHighlight, STYLE_NAMES, type PickerStyle } from "./PickerHighlight";
 
 /** A rect in overlay-local points (this display's top-left is 0, 0). */
 export interface Rect {
@@ -38,21 +39,15 @@ interface Pt {
 /** Same as Rust's `DRAG_THRESHOLD_PT`: movement of at least this much on either axis is a drag. */
 const DRAG_THRESHOLD_PT = 4;
 
-/** The grey laid over everything outside what would be taken. */
-const SHADE = "rgba(15,17,22,0.45)";
-/** The edge around what would be taken: dashed yellow, readable on light and dark content. */
-const EDGE = "#ffd60a";
-const EDGE_WIDTH = 2;
-/** How the highlight moves between windows: short enough never to lag behind the mouse. */
-const GLIDE = ["left", "top", "width", "height", "border-radius"].map((p) => `${p} 120ms ease-out`).join(", ");
 /**
- * macOS doesn't tell apps a window's corner radius; this is close to a normal window's. A window
- * that fills the display is full screen, which is square.
+ * While styles are being compared, Tab switches between them; the choice is shared by every
+ * display's overlay. The Settings choice replaces this.
  */
-const WINDOW_RADIUS = 12;
+const STYLE_KEY = "snaptocursor.pickerStyle";
 
-function windowRadius(r: Rect) {
-  return r.w >= window.innerWidth && r.h >= window.innerHeight ? 0 : WINDOW_RADIUS;
+function savedStyle(): PickerStyle {
+  const v = localStorage.getItem(STYLE_KEY);
+  return PICKER_STYLES.includes(v as PickerStyle) ? (v as PickerStyle) : "glow";
 }
 
 function isDrag(a: Pt, b: Pt) {
@@ -73,6 +68,7 @@ export default function Picker({ display }: { display: number }) {
   const [image, setImage] = useState<string | null>(null);
   const [hover, setHover] = useState<Rect | null>(null);
   const [drag, setDrag] = useState<{ start: Pt; end: Pt } | null>(null);
+  const [style, setStyle] = useState<PickerStyle>(savedStyle);
   const mouse = useRef<Pt | null>(null);
   const down = useRef<Pt | null>(null);
   const done = useRef(false);
@@ -101,6 +97,7 @@ export default function Picker({ display }: { display: number }) {
           // A new session: start clean, with or without its image yet.
           session.current = p.session;
           done.current = false;
+          setStyle(savedStyle());
           down.current = null;
           setDrag(null);
           setHover(null);
@@ -136,6 +133,13 @@ export default function Picker({ display }: { display: number }) {
         if (done.current) return;
         close();
         void invoke("picker_cancel");
+      } else if (e.key === "Tab") {
+        e.preventDefault();
+        setStyle((cur) => {
+          const next = PICKER_STYLES[(PICKER_STYLES.indexOf(cur) + 1) % PICKER_STYLES.length];
+          localStorage.setItem(STYLE_KEY, next);
+          return next;
+        });
       } else if (e.key === "Enter") {
         // Without a mouse move yet, the overlay holding the keyboard is the one under the mouse.
         const p = mouse.current ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 };
@@ -198,6 +202,7 @@ export default function Picker({ display }: { display: number }) {
 
   const area = drag ? dragRect(drag.start, drag.end) : null;
   const spot = area ?? hover;
+  useFrameLog(image !== null, style);
 
   return (
     <div
@@ -218,25 +223,9 @@ export default function Picker({ display }: { display: number }) {
           className="pointer-events-none absolute inset-0 h-full w-full"
         />
       )}
-      {/* What would be taken stays in its own colours; everything else is shaded. With nothing
-          under the mouse the whole display would be taken, so nothing is shaded. */}
-      {spot && (
-        <div
-          data-testid={area ? "area" : "hover"}
-          className="pointer-events-none absolute"
-          style={{
-            left: spot.x,
-            top: spot.y,
-            width: spot.w,
-            height: spot.h,
-            border: `${EDGE_WIDTH}px dashed ${EDGE}`,
-            borderRadius: area ? 0 : windowRadius(spot),
-            boxShadow: `0 0 0 1px rgba(0,0,0,0.35), 0 0 0 100000px ${SHADE}`,
-            // Glides from one window to the next; a dragged area follows the mouse at once.
-            transition: area ? "none" : GLIDE,
-          }}
-        />
-      )}
+      {/* What would be taken stays in its own colours; the rest is shaded or blurred. With nothing
+          under the mouse the whole display would be taken, so nothing is. */}
+      <PickerHighlight style={style} image={image} spot={spot} dragging={area !== null} />
       {area && (
         <>
           <div
@@ -247,6 +236,42 @@ export default function Picker({ display }: { display: number }) {
           </div>
         </>
       )}
+      {image && (
+        <div className="pointer-events-none absolute bottom-6 left-1/2 -translate-x-1/2 rounded-full bg-black/70 px-3 py-1 text-[12px] font-medium text-white">
+          {`${STYLE_NAMES[style]} · Tab to switch`}
+        </div>
+      )}
     </div>
   );
+}
+
+/**
+ * While the picker shows a frozen image, measures how long each frame takes and, when it closes,
+ * prints the result in the terminal (`screenshot: overlay …`), to compare the styles' cost.
+ */
+function useFrameLog(open: boolean, style: PickerStyle) {
+  useEffect(() => {
+    if (!open) return;
+    const times: number[] = [];
+    let last = performance.now();
+    const opened = last;
+    let first = 0;
+    let raf = requestAnimationFrame(function tick(now) {
+      if (!first) first = now - opened;
+      times.push(now - last);
+      last = now;
+      raf = requestAnimationFrame(tick);
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      if (times.length < 2) return;
+      const frames = times.slice(1);
+      const avg = frames.reduce((a, b) => a + b, 0) / frames.length;
+      const worst = Math.max(...frames);
+      const slow = frames.filter((t) => t > 25).length;
+      void invoke("picker_log", {
+        line: `${style}: first frame ${first.toFixed(0)} ms, ${frames.length} frames, avg ${avg.toFixed(1)} ms, worst ${worst.toFixed(0)} ms, ${slow} over 25 ms`,
+      }).catch(() => {});
+    };
+  }, [open, style]);
 }

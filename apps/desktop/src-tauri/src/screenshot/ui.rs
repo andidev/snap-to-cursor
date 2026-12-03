@@ -671,6 +671,14 @@ pub fn picker_cancel(app: AppHandle) {
     }
 }
 
+/// A timing line from the overlay (frame times while styles are being compared), printed next to
+/// the other `screenshot:` timings.
+#[tauri::command]
+pub fn picker_log(line: String) {
+    let line: String = line.chars().take(200).collect();
+    eprintln!("screenshot: overlay {line}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -12,6 +12,7 @@ let handlers: Record<string, Handler[]> = {};
 
 beforeEach(() => {
   handlers = {};
+  localStorage.clear();
   vi.mocked(listen).mockImplementation(async (event: string, h: unknown) => {
     (handlers[event] ??= []).push(h as Handler);
     return () => {};
@@ -107,9 +108,34 @@ describe("picker overlay", () => {
     expect(spot.style.boxShadow).toContain("100000px");
     // The window shows in its own colours: no tint over it.
     expect(spot.className).not.toMatch(/bg-/);
-    expect(spot.style.border).toContain("dashed");
+    expect(spot.dataset.style).toBe("glow");
+    expect(screen.getByTestId("viewfinder")).toBeTruthy();
     expect(spot.style.borderRadius).toBe("12px");
     expect(spot.style.transition).toContain("width");
+  });
+
+  it("tab_switches_to_frosted_and_remembers_it", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "picker_hover" ? { x: 100, y: 50, w: 400, h: 300 } : null,
+    );
+    const el = await renderPicker();
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(localStorage.getItem("snaptocursor.pickerStyle")).toBe("frosted");
+    fireEvent.mouseMove(el, { clientX: 200, clientY: 100 });
+    await act(async () => {
+      await new Promise((r) => requestAnimationFrame(() => r(null)));
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("hover").dataset.style).toBe("frosted");
+    const blurred = screen.getByTestId("frosted");
+    expect(blurred.style.filter).toContain("blur");
+    expect(blurred.style.opacity).toBe("1");
+    // The next session starts in the remembered style.
+    await send("picker:hide", { display: 1, session: 1 });
+    await show(2, "frozen://1?s=2");
+    expect(screen.getByText("Frosted · Tab to switch")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(localStorage.getItem("snaptocursor.pickerStyle")).toBe("glow");
   });
 
   it("drag_keeps_the_area_clear_and_shades_the_rest", async () => {
