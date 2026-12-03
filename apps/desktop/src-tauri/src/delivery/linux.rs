@@ -7,16 +7,17 @@
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context};
 
 use super::linux_clipboard::ClipboardOwner;
 use super::linux_rules::{
-    clipboard_targets, decide_paste, display_name, is_locked, parse_desktop_entry, paste_key,
-    session_kind, session_label, DesktopEntry, KeyboardStatus, LinuxStep, SessionKind,
+    clipboard_targets, decide_paste, display_name, is_locked, parse_desktop_entry,
+    paste_after_grant, paste_key, session_kind, session_label, DesktopEntry, KeyboardStatus,
+    LinuxStep, SessionKind, PASTE_AFTER_GRANT,
 };
 use super::linux_wayland::WaylandKeyboard;
 use super::linux_x11;
@@ -38,6 +39,9 @@ pub struct LinuxDelivery {
     owner: Mutex<Option<ClipboardOwner>>,
     /// On a Wayland session: the portal keyboard that presses the paste keys.
     keyboard: Option<Arc<WaylandKeyboard>>,
+    /// Counts pastes: a capture waiting on a keyboard grant is only pasted while it is still
+    /// the newest.
+    generation: Arc<AtomicU64>,
 }
 
 impl LinuxDelivery {
@@ -47,6 +51,7 @@ impl LinuxDelivery {
             dry_run: AtomicBool::new(false),
             owner: Mutex::new(None),
             keyboard: None,
+            generation: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -165,6 +170,7 @@ fn copied(reason: CopyReason) -> DeliveryResult {
 impl Delivery for LinuxDelivery {
     fn paste(&self, cap: &PasteInput) -> DeliveryResult {
         let _one_at_a_time = PASTE.lock().unwrap_or_else(|e| e.into_inner());
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let session = current_session();
         // The clipboard comes first: copying is the fallback for every path below.
         if let Err(e) = self.write_clipboard(session, cap) {
@@ -184,11 +190,28 @@ impl Delivery for LinuxDelivery {
         let step = decide_paste(session, x11_target, dry_run, screen_locked(), keyboard);
         let (wm_class, name) = match step {
             LinuxStep::Copy(reason) => {
-                // The first paste asks: the dialog shows, and the next capture pastes. This
-                // one is already copied and never waits for the answer.
+                // The first paste asks: the dialog shows. This one is already copied and never
+                // waits for the answer; if the grant comes within `PASTE_AFTER_GRANT` and no
+                // newer capture came, its keys are pressed then (the clipboard still holds it).
                 if reason == CopyReason::NoKeyboard && keyboard == KeyboardStatus::NotAsked {
                     if let Some(k) = &self.keyboard {
-                        k.ask_in_background();
+                        let key = paste_key("", cap.kind, &load_overrides(&self.overrides_file));
+                        let (k, now) = (k.clone(), self.generation.clone());
+                        let asked_at = Instant::now();
+                        tauri::async_runtime::spawn(async move {
+                            let granted = k.ask().await == KeyboardStatus::Granted;
+                            let current = now.load(Ordering::SeqCst);
+                            if granted
+                                && paste_after_grant(
+                                    asked_at.elapsed(),
+                                    PASTE_AFTER_GRANT,
+                                    generation,
+                                    current,
+                                )
+                            {
+                                let _ = k.press(key).await;
+                            }
+                        });
                     }
                 }
                 return copied(reason);

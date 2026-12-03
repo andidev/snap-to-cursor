@@ -201,6 +201,22 @@ pub fn session_label(session: SessionKind) -> Option<&'static str> {
     }
 }
 
+/// How soon after a paste that only copied (and asked for keyboard access) a grant still
+/// pastes that capture.
+pub const PASTE_AFTER_GRANT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether a grant that came `since_paste` after a copied-only paste should press the paste
+/// keys for that capture now: only within `window`, and only while no newer capture has been
+/// delivered (`generation` counts deliveries; the clipboard holds the newest).
+pub fn paste_after_grant(
+    since_paste: std::time::Duration,
+    window: std::time::Duration,
+    generation_at_paste: u64,
+    generation_now: u64,
+) -> bool {
+    since_paste <= window && generation_at_paste == generation_now
+}
+
 /// What `paste` does after the clipboard is written.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LinuxStep {
@@ -441,6 +457,16 @@ mod tests {
             vec!["ashpd_AbC123", "ashpd_Zz"]
         );
         assert!(introspect_child_nodes("<node></node>").is_empty());
+    }
+
+    #[test]
+    fn a_quick_grant_pastes_the_waiting_capture_only_if_nothing_newer() {
+        use std::time::Duration;
+        let w = PASTE_AFTER_GRANT;
+        assert!(paste_after_grant(Duration::from_secs(3), w, 4, 4));
+        assert!(paste_after_grant(w, w, 4, 4));
+        assert!(!paste_after_grant(w + Duration::from_millis(1), w, 4, 4));
+        assert!(!paste_after_grant(Duration::from_secs(3), w, 4, 5));
     }
 
     #[test]
