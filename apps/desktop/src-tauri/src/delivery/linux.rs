@@ -31,6 +31,25 @@ use crate::store::CaptureKind;
 /// One paste at a time, from the clipboard write through the keystroke.
 static PASTE: Mutex<()> = Mutex::new(());
 
+/// The paste lock, waiting at most `PASTE_LOCK_WAIT` for a paste in progress; `None` if it is
+/// still held (the capture then stays copied).
+fn lock_paste_briefly() -> Option<std::sync::MutexGuard<'static, ()>> {
+    const PASTE_LOCK_WAIT: Duration = Duration::from_secs(1);
+    let start = Instant::now();
+    loop {
+        match PASTE.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(std::sync::TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if start.elapsed() >= PASTE_LOCK_WAIT {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
 pub struct LinuxDelivery {
     overrides_file: PathBuf,
     dry_run: AtomicBool,
@@ -199,18 +218,26 @@ impl Delivery for LinuxDelivery {
                         let (k, now) = (k.clone(), self.generation.clone());
                         let asked_at = Instant::now();
                         tauri::async_runtime::spawn(async move {
-                            let granted = k.ask().await == KeyboardStatus::Granted;
-                            let current = now.load(Ordering::SeqCst);
-                            if granted
-                                && paste_after_grant(
+                            if k.ask().await != KeyboardStatus::Granted {
+                                return;
+                            }
+                            // On a blocking thread, holding the paste lock: no newer paste
+                            // can start between the check and the key press, and this press
+                            // can't land in the middle of one.
+                            let _ = tauri::async_runtime::spawn_blocking(move || {
+                                let Some(_one_at_a_time) = lock_paste_briefly() else {
+                                    return;
+                                };
+                                if paste_after_grant(
                                     asked_at.elapsed(),
                                     PASTE_AFTER_GRANT,
                                     generation,
-                                    current,
-                                )
-                            {
-                                let _ = k.press(key).await;
-                            }
+                                    now.load(Ordering::SeqCst),
+                                ) {
+                                    let _ = tauri::async_runtime::block_on(k.press(key));
+                                }
+                            })
+                            .await;
                         });
                     }
                 }
