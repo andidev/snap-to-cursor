@@ -58,23 +58,31 @@ iPhone (Safari or Chrome) and Android (Chrome). Nothing to install from an app s
 
 ### macOS
 
-1. Download `SnapToCursor.dmg` from the [latest release](https://github.com/andidev/snap-to-cursor/releases/latest), open it and drag **SnapToCursor** into **Applications**.
-2. Open SnapToCursor from Applications. macOS stops it the first time (see below).
+1. Download the `.dmg` from the [latest release](https://github.com/andidev/snap-to-cursor/releases/latest) and open it. macOS stops it the first time (see below).
+2. Drag **SnapToCursor** into **Applications** and open it from there. macOS stops it once more, the same way.
 3. Once it's running, SnapToCursor lives in the **menu bar**.
 4. Allow **Accessibility** when asked. It's needed to paste into other apps. Without it, captures are only copied to the clipboard.
 
 ### "Apple could not verify SnapToCursor is free of malware"
 
-SnapToCursor is free and open source, and it isn't notarized by Apple yet (notarization requires a paid Apple developer account). So the first time you open it, macOS shows this warning and refuses. You only have to get past it once:
+SnapToCursor is free and open source, and it isn't notarized by Apple yet (notarization requires a paid Apple developer account). So macOS shows this warning twice: first for the downloaded `.dmg`, then for the app. Each time:
 
-1. Click **Done** in the warning.
+1. Click **Done** in the warning (not **Move to Trash**).
 2. Open **System Settings → Privacy & Security** and scroll down to **Security**.
-3. Next to *"SnapToCursor" was blocked to protect your Mac*, click **Open Anyway**, then confirm with your password or Touch ID.
+3. Next to *was blocked to protect your Mac*, click **Open Anyway**, then confirm with your password or Touch ID.
+
+After that, SnapToCursor opens normally, and updates from the menu bar don't ask again.
 
 <details>
 <summary>Prefer the Terminal?</summary>
 
-This removes the "downloaded from the internet" mark, so macOS opens the app without asking:
+Before opening the downloaded `.dmg`, remove its "downloaded from the internet" mark. Then neither the `.dmg` nor the app asks:
+
+```sh
+xattr -d com.apple.quarantine ~/Downloads/SnapToCursor_*.dmg
+```
+
+Already copied the app? This does the same for it:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/SnapToCursor.app

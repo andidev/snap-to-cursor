@@ -33,7 +33,7 @@ problem.
 
 Updates are signed with SnapToCursor's own updater key, and the app checks the signature
 before installing. The app is signed with a self-made certificate (not Apple's), so macOS asks
-you to click **Open Anyway** the first time; it keeps its permissions across updates because
+you to click **Open Anyway** the first time (for the `.dmg`, then the app); it keeps its permissions across updates because
 every release carries the same signature. The Windows installer isn't code-signed, so
 SmartScreen asks you to click **More info → Run anyway** the first time.
 
