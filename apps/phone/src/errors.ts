@@ -50,7 +50,7 @@ export interface DeliveryResult {
   folder?: string | null;
   message?: string | null;
   /** "elevated": Windows, the app in front runs as administrator and won't take the keys. */
-  reason?: "not_trusted" | "no_target" | "locked" | "elevated" | null;
+  reason?: "not_trusted" | "no_target" | "locked" | "elevated" | "no_keyboard" | null;
   /** Set on `failed`: "config" means a setting needs fixing, "os" that the OS refused. */
   kind?: "config" | "os" | null;
 }
@@ -89,6 +89,9 @@ export function describeDelivery(r: DeliveryResult): string {
       if (r.reason === "elevated") {
         const app = r.app ?? "The app in front";
         return withNote(`Copied on your ${pc}. ${app} runs as administrator, so press ${keys} there yourself.`);
+      }
+      if (r.reason === "no_keyboard") {
+        return withNote(`Copied on your ${pc}. Allow keyboard access in SnapToCursor's Settings to paste for you.`);
       }
       return withNote(`Copied on your ${pc}. Press ${keys} to paste.`);
     case "saved":

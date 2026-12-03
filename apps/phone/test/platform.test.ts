@@ -62,6 +62,13 @@ describe("Windows wording", () => {
     );
   });
 
+  it("says when keyboard access is missing", () => {
+    servedBy("linux");
+    expect(describeDelivery({ mode: "paste", result: "copied", reason: "no_keyboard" })).toBe(
+      "Copied on your PC. Allow keyboard access in SnapToCursor's Settings to paste for you.",
+    );
+  });
+
   it("adds a note to a paste, such as a photo that went as a file", () => {
     servedBy("windows");
     const note = "Windows can't read HEIC photos without the HEIF Image Extensions, so it went as a file.";

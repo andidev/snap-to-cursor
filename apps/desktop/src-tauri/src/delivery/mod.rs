@@ -5,6 +5,7 @@
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod linux_rules;
 pub mod paste_keys;
 pub mod win_rules;
 #[cfg(target_os = "windows")]
@@ -188,6 +189,8 @@ pub enum CopyReason {
     Locked,
     /// Windows: the app in front runs as administrator, and Windows drops keys sent into it.
     Elevated,
+    /// Linux on Wayland: the keyboard access for pasting has not been granted.
+    NoKeyboard,
 }
 
 /// Why a delivery failed, so the phone knows whether the capture-folder note applies.

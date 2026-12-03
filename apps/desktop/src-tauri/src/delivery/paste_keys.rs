@@ -12,6 +12,8 @@ pub enum PasteKey {
     Ctrl,
     /// Windows only: Alt+V, which Claude Code in a Windows terminal reads an image on.
     Alt,
+    /// Linux only: Ctrl+Shift+V, the paste shortcut of most terminals.
+    CtrlShift,
 }
 
 /// Terminals where a photo is pasted with Ctrl+V (the terminal then hands the
@@ -133,5 +135,13 @@ mod tests {
         assert!(load_overrides(&p).is_empty());
         std::fs::write(&p, r#"{"a.b":"ctrl"}"#).unwrap();
         assert_eq!(load_overrides(&p).get("a.b"), Some(&PasteKey::Ctrl));
+    }
+
+    #[test]
+    fn paste_keys_json_accepts_ctrlshift() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("k.json");
+        std::fs::write(&p, r#"{"x":"ctrlshift"}"#).unwrap();
+        assert_eq!(load_overrides(&p).get("x"), Some(&PasteKey::CtrlShift));
     }
 }

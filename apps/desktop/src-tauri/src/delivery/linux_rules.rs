@@ -1,0 +1,488 @@
+//! The Linux paste rules that don't need Linux: which session we are in, which keys to press,
+//! when to copy only, and the clipboard formats' bytes. Plain functions, so they are tested
+//! on every OS; the X11 and Wayland calls that use them live in the Linux backend.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use super::paste_keys::PasteKey;
+use super::CopyReason;
+use crate::store::CaptureKind;
+
+/// Which display server the desktop session runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionKind {
+    X11,
+    Wayland,
+    None,
+}
+
+/// `XDG_SESSION_TYPE` wins when it is `x11` or `wayland`. Otherwise `WAYLAND_DISPLAY` set means
+/// Wayland, `DISPLAY` set means X11, and neither means no graphical session.
+pub fn session_kind(
+    xdg_session_type: Option<&str>,
+    wayland_display: Option<&str>,
+    display: Option<&str>,
+) -> SessionKind {
+    match xdg_session_type.map(str::to_ascii_lowercase).as_deref() {
+        Some("x11") => return SessionKind::X11,
+        Some("wayland") => return SessionKind::Wayland,
+        _ => {}
+    }
+    if wayland_display.is_some_and(|v| !v.is_empty()) {
+        SessionKind::Wayland
+    } else if display.is_some_and(|v| !v.is_empty()) {
+        SessionKind::X11
+    } else {
+        SessionKind::None
+    }
+}
+
+/// Terminal windows' `WM_CLASS` / app ids, lower case. Their paste shortcut is Ctrl+Shift+V
+/// for anything but an image.
+pub const TERMINAL_CLASSES: [&str; 14] = [
+    "gnome-terminal-server",
+    "org.gnome.console",
+    "kgx",
+    "konsole",
+    "kitty",
+    "alacritty",
+    "org.wezfurlong.wezterm",
+    "com.mitchellh.ghostty",
+    "xterm",
+    "tilix",
+    "terminator",
+    "xfce4-terminal",
+    "foot",
+    "warp",
+];
+
+/// The paste keys for the window with class `wm_class`. In a known terminal a photo is Ctrl+V
+/// (the agent reads the image from the clipboard) and a video or file Ctrl+Shift+V (a text
+/// paste of the path). Everything else is Ctrl+V. `paste-keys.json` can name a class to
+/// override every kind (case-insensitive; `"cmd"` means Ctrl here).
+pub fn paste_key(
+    wm_class: &str,
+    kind: CaptureKind,
+    overrides: &HashMap<String, PasteKey>,
+) -> PasteKey {
+    let class = wm_class.to_ascii_lowercase();
+    if let Some(k) = overrides
+        .iter()
+        .find(|(name, _)| name.to_ascii_lowercase() == class)
+        .map(|(_, k)| *k)
+    {
+        return if k == PasteKey::Cmd {
+            PasteKey::Ctrl
+        } else {
+            k
+        };
+    }
+    if TERMINAL_CLASSES.contains(&class.as_str()) && kind != CaptureKind::Photo {
+        PasteKey::CtrlShift
+    } else {
+        PasteKey::Ctrl
+    }
+}
+
+fn file_urls(paths: &[&Path]) -> Vec<String> {
+    paths
+        .iter()
+        .filter_map(|p| Url::from_file_path(p).ok())
+        .map(String::from)
+        .collect()
+}
+
+/// `text/uri-list`: one `file://` URL per line, each line ending `\r\n`.
+pub fn uri_list(paths: &[&Path]) -> String {
+    file_urls(paths)
+        .iter()
+        .map(|u| format!("{u}\r\n"))
+        .collect()
+}
+
+/// `x-special/gnome-copied-files`: `copy`, then the URLs, one per line, no trailing newline.
+pub fn gnome_copied_files(paths: &[&Path]) -> String {
+    let mut s = String::from("copy");
+    for u in file_urls(paths) {
+        s.push('\n');
+        s.push_str(&u);
+    }
+    s
+}
+
+/// What to offer on the clipboard, in order. `path` is the agent JPEG for a photo, otherwise
+/// the original file. The images come first (only for a photo), then the file formats, then
+/// the path as text.
+pub fn clipboard_targets(
+    kind: CaptureKind,
+    path: &Path,
+    png: Option<Vec<u8>>,
+    jpeg: Option<Vec<u8>>,
+) -> Vec<(&'static str, Vec<u8>)> {
+    let mut out: Vec<(&'static str, Vec<u8>)> = Vec::new();
+    if kind == CaptureKind::Photo {
+        if let Some(png) = png {
+            out.push(("image/png", png));
+        }
+        if let Some(jpeg) = jpeg {
+            out.push(("image/jpeg", jpeg));
+        }
+    }
+    let paths = [path];
+    out.push(("text/uri-list", uri_list(&paths).into_bytes()));
+    out.push((
+        "x-special/gnome-copied-files",
+        gnome_copied_files(&paths).into_bytes(),
+    ));
+    let text = path.to_string_lossy().into_owned().into_bytes();
+    for name in ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"] {
+        out.push((name, text.clone()));
+    }
+    out
+}
+
+/// The X11 window in front: its class and the name the phone shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct X11Target {
+    pub wm_class: String,
+    pub name: String,
+}
+
+/// Whether SnapToCursor may send key presses on Wayland.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyboardStatus {
+    Granted,
+    NotAsked,
+    Refused,
+}
+
+/// What `paste` does after the clipboard is written.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LinuxStep {
+    /// Copy only, with this reason.
+    Copy(CopyReason),
+    /// Press the paste keys in the X11 window of this class.
+    PressX11 { wm_class: String, name: String },
+    /// Press the paste keys through the Wayland keyboard portal.
+    PressWayland,
+}
+
+/// Pure paste decision. A locked screen comes first. X11 needs a window in front and no dry
+/// run; Wayland needs no dry run and a granted keyboard. No graphical session only copies.
+pub fn decide_paste(
+    session: SessionKind,
+    x11_target: Option<X11Target>,
+    dry_run: bool,
+    locked: bool,
+    keyboard: KeyboardStatus,
+) -> LinuxStep {
+    if locked {
+        return LinuxStep::Copy(CopyReason::Locked);
+    }
+    match session {
+        SessionKind::X11 => match x11_target {
+            Some(t) if !dry_run => LinuxStep::PressX11 {
+                wm_class: t.wm_class,
+                name: t.name,
+            },
+            _ => LinuxStep::Copy(CopyReason::NoTarget),
+        },
+        SessionKind::Wayland => {
+            if dry_run {
+                LinuxStep::Copy(CopyReason::NoTarget)
+            } else if keyboard != KeyboardStatus::Granted {
+                LinuxStep::Copy(CopyReason::NoKeyboard)
+            } else {
+                LinuxStep::PressWayland
+            }
+        }
+        SessionKind::None => LinuxStep::Copy(CopyReason::NoTarget),
+    }
+}
+
+/// The parts of a `.desktop` file that name an app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopEntry {
+    pub name: String,
+    pub startup_wm_class: Option<String>,
+    pub file_stem: String,
+}
+
+/// The name the phone shows for the window class: the entry whose `StartupWMClass` is the class
+/// (case-insensitive), else the entry whose file stem is, else the class itself.
+pub fn display_name(wm_class: &str, entries: &[DesktopEntry]) -> String {
+    let by_class = entries.iter().find(|e| {
+        e.startup_wm_class
+            .as_deref()
+            .is_some_and(|c| c.eq_ignore_ascii_case(wm_class))
+    });
+    let found = by_class.or_else(|| {
+        entries
+            .iter()
+            .find(|e| e.file_stem.eq_ignore_ascii_case(wm_class))
+    });
+    match found {
+        Some(e) => e.name.clone(),
+        None => wm_class.to_string(),
+    }
+}
+
+/// The unlocalised `Name=` and `StartupWMClass=` of the `[Desktop Entry]` section. `None` when
+/// there is no `Name=`.
+pub fn parse_desktop_entry(text: &str, file_stem: &str) -> Option<DesktopEntry> {
+    let mut in_entry = false;
+    let mut name = None;
+    let mut class = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        if let Some(v) = line.strip_prefix("Name=") {
+            name.get_or_insert_with(|| v.trim().to_string());
+        } else if let Some(v) = line.strip_prefix("StartupWMClass=") {
+            class.get_or_insert_with(|| v.trim().to_string());
+        }
+    }
+    let name = name.filter(|n| !n.is_empty())?;
+    Some(DesktopEntry {
+        name,
+        startup_wm_class: class.filter(|c| !c.is_empty()),
+        file_stem: file_stem.to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn session_kind_prefers_xdg_session_type() {
+        assert_eq!(
+            session_kind(Some("x11"), Some("wayland-0"), Some(":0")),
+            SessionKind::X11
+        );
+        assert_eq!(
+            session_kind(Some("tty"), Some("wayland-0"), None),
+            SessionKind::Wayland
+        );
+        assert_eq!(session_kind(None, None, Some(":0")), SessionKind::X11);
+        assert_eq!(session_kind(None, None, None), SessionKind::None);
+    }
+
+    #[test]
+    fn terminal_photo_is_ctrl_and_files_are_ctrl_shift() {
+        let none = HashMap::new();
+        for class in TERMINAL_CLASSES {
+            assert_eq!(paste_key(class, CaptureKind::Photo, &none), PasteKey::Ctrl);
+            assert_eq!(
+                paste_key(class, CaptureKind::Video, &none),
+                PasteKey::CtrlShift
+            );
+            assert_eq!(
+                paste_key(class, CaptureKind::File, &none),
+                PasteKey::CtrlShift
+            );
+        }
+        assert_eq!(
+            paste_key("Alacritty", CaptureKind::File, &none),
+            PasteKey::CtrlShift
+        );
+    }
+
+    #[test]
+    fn other_apps_use_ctrl() {
+        assert_eq!(
+            paste_key("Google-chrome", CaptureKind::Video, &HashMap::new()),
+            PasteKey::Ctrl
+        );
+    }
+
+    #[test]
+    fn override_wins_and_cmd_means_ctrl() {
+        let mut o = HashMap::new();
+        o.insert("kitty".to_string(), PasteKey::Cmd);
+        assert_eq!(paste_key("kitty", CaptureKind::Photo, &o), PasteKey::Ctrl);
+        // An override wins for every kind, so kitty's file goes Ctrl too.
+        assert_eq!(paste_key("Kitty", CaptureKind::File, &o), PasteKey::Ctrl);
+        let mut o = HashMap::new();
+        o.insert("code".to_string(), PasteKey::CtrlShift);
+        assert_eq!(
+            paste_key("Code", CaptureKind::File, &o),
+            PasteKey::CtrlShift
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uri_list_percent_encodes() {
+        let p = PathBuf::from("/home/a/My Pics/é.jpg");
+        assert_eq!(
+            uri_list(&[p.as_path()]),
+            "file:///home/a/My%20Pics/%C3%A9.jpg\r\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uri_list_has_a_line_per_path() {
+        let a = PathBuf::from("/tmp/a.jpg");
+        let b = PathBuf::from("/tmp/b.jpg");
+        assert_eq!(
+            uri_list(&[a.as_path(), b.as_path()]),
+            "file:///tmp/a.jpg\r\nfile:///tmp/b.jpg\r\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gnome_copied_files_has_copy_header() {
+        let a = PathBuf::from("/tmp/a.jpg");
+        assert_eq!(
+            gnome_copied_files(&[a.as_path()]),
+            "copy\nfile:///tmp/a.jpg"
+        );
+        let b = PathBuf::from("/tmp/b.jpg");
+        assert_eq!(
+            gnome_copied_files(&[a.as_path(), b.as_path()]),
+            "copy\nfile:///tmp/a.jpg\nfile:///tmp/b.jpg"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn photo_targets_carry_image_and_path() {
+        let p = PathBuf::from("/tmp/a.jpg");
+        let t = clipboard_targets(CaptureKind::Photo, &p, Some(vec![1]), Some(vec![2]));
+        let names: Vec<&str> = t.iter().map(|(n, _)| *n).collect();
+        assert_eq!(
+            names,
+            [
+                "image/png",
+                "image/jpeg",
+                "text/uri-list",
+                "x-special/gnome-copied-files",
+                "text/plain;charset=utf-8",
+                "UTF8_STRING",
+                "text/plain",
+            ]
+        );
+        let text = t.iter().find(|(n, _)| *n == "text/plain;charset=utf-8");
+        assert_eq!(text.unwrap().1, b"/tmp/a.jpg");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn video_targets_have_no_image() {
+        let p = PathBuf::from("/tmp/a.mp4");
+        let t = clipboard_targets(CaptureKind::Video, &p, Some(vec![1]), Some(vec![2]));
+        assert!(t.iter().all(|(n, _)| !n.starts_with("image/")));
+        assert_eq!(t.len(), 5);
+    }
+
+    fn x11() -> Option<X11Target> {
+        Some(X11Target {
+            wm_class: "kitty".into(),
+            name: "kitty".into(),
+        })
+    }
+
+    #[test]
+    fn decide_paste_orders_checks() {
+        use KeyboardStatus::*;
+        // Locked beats everything.
+        assert_eq!(
+            decide_paste(SessionKind::X11, x11(), false, true, Granted),
+            LinuxStep::Copy(CopyReason::Locked)
+        );
+        assert_eq!(
+            decide_paste(SessionKind::Wayland, None, false, true, Granted),
+            LinuxStep::Copy(CopyReason::Locked)
+        );
+        // X11.
+        assert_eq!(
+            decide_paste(SessionKind::X11, None, false, false, Granted),
+            LinuxStep::Copy(CopyReason::NoTarget)
+        );
+        assert_eq!(
+            decide_paste(SessionKind::X11, x11(), true, false, Granted),
+            LinuxStep::Copy(CopyReason::NoTarget)
+        );
+        assert_eq!(
+            decide_paste(SessionKind::X11, x11(), false, false, NotAsked),
+            LinuxStep::PressX11 {
+                wm_class: "kitty".into(),
+                name: "kitty".into()
+            }
+        );
+        // Wayland.
+        assert_eq!(
+            decide_paste(SessionKind::Wayland, None, true, false, Granted),
+            LinuxStep::Copy(CopyReason::NoTarget)
+        );
+        assert_eq!(
+            decide_paste(SessionKind::Wayland, None, false, false, NotAsked),
+            LinuxStep::Copy(CopyReason::NoKeyboard)
+        );
+        assert_eq!(
+            decide_paste(SessionKind::Wayland, None, false, false, Refused),
+            LinuxStep::Copy(CopyReason::NoKeyboard)
+        );
+        assert_eq!(
+            decide_paste(SessionKind::Wayland, None, false, false, Granted),
+            LinuxStep::PressWayland
+        );
+        // No session.
+        assert_eq!(
+            decide_paste(SessionKind::None, None, false, false, Granted),
+            LinuxStep::Copy(CopyReason::NoTarget)
+        );
+    }
+
+    fn entry(name: &str, class: Option<&str>, stem: &str) -> DesktopEntry {
+        DesktopEntry {
+            name: name.into(),
+            startup_wm_class: class.map(Into::into),
+            file_stem: stem.into(),
+        }
+    }
+
+    #[test]
+    fn display_name_matches_startup_wm_class_then_stem() {
+        let entries = [
+            entry("Google Chrome", Some("Google-chrome"), "google-chrome"),
+            entry("Kitty Terminal", None, "kitty"),
+        ];
+        assert_eq!(display_name("google-chrome", &entries), "Google Chrome");
+        assert_eq!(display_name("kitty", &entries), "Kitty Terminal");
+        assert_eq!(display_name("unknown-app", &entries), "unknown-app");
+    }
+
+    #[test]
+    fn parse_desktop_entry_ignores_localised_and_other_sections() {
+        let text = "\
+[Desktop Entry]
+Name[de]=Quatsch
+Name=Files
+StartupWMClass=nautilus
+[Desktop Action new-window]
+Name=New Window
+StartupWMClass=other
+";
+        let e = parse_desktop_entry(text, "org.gnome.Nautilus").unwrap();
+        assert_eq!(e.name, "Files");
+        assert_eq!(e.startup_wm_class.as_deref(), Some("nautilus"));
+        assert_eq!(e.file_stem, "org.gnome.Nautilus");
+        assert!(parse_desktop_entry("[Desktop Entry]\nType=Application\n", "x").is_none());
+    }
+}

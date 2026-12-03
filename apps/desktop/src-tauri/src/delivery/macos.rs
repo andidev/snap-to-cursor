@@ -272,7 +272,7 @@ fn is_trusted() -> bool {
 fn post_paste(key: PasteKey) -> anyhow::Result<()> {
     let flags = match key {
         PasteKey::Cmd => CGEventFlags::MaskCommand,
-        PasteKey::Ctrl => CGEventFlags::MaskControl,
+        PasteKey::Ctrl | PasteKey::CtrlShift => CGEventFlags::MaskControl,
         PasteKey::Alt => CGEventFlags::MaskAlternate,
     };
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
