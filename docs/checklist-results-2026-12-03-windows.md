@@ -21,13 +21,14 @@ PC: HP OMEN, Windows 11 Home 10.0.26300, host name `hpomenmax`, on Ethernet (192
 | 11 | Agent request through MCP (HTTP) | PASS | `request_photo` on `http://127.0.0.1:47801/mcp`, answered from the phone after 24.4 s: one JPEG (245 KB) and "Photo saved at C:\Users\Anders\AppData\Local\dev.andidev.snaptocursor\captures\…_photo_aep26t.jpg". |
 | 12 | MCP over stdio | PASS | The installed `snaptocursor.exe --mcp-stdio` (a GUI-subsystem release build) answers `initialize` and lists `get_latest_capture, request_photo, request_video, wait_for_capture`. |
 | 13 | Settings on Windows | PASS | "Tells this PC apart", "Show in File Explorer", no Permissions section, `.local` URL first and the IP second, **Open at login** on. |
+| 14 | Paste into an app running as administrator | PASS | Command Prompt (Run as administrator): nothing pasted; the phone said the app runs as administrator and to press Ctrl+V there. Ctrl+V pasted the file's path. The message faded too fast to read, so results that ask for action now stay until OK (c2ab6ba). |
+| 15 | Windows notification for an agent request | PASS | With both phone pages closed: a toast "An agent is asking for a photo" with the prompt, and the "An agent wants a photo" banner in Settings. The agent's text said "on the Mac"; it now says "PC" on Windows. |
+| 16 | Photo into a text-only field pastes its path | PASS | After d48ec8a (photos also carry their path as text): Notepad pastes the path, and Cursor's chat still gets the image. Chrome and the Claude Code app were not re-tested with this change. |
 
 Not checked in this round:
 
 - SmartScreen's "More info → Run anyway" (needs a downloaded, unsigned release).
-- Pasting into an app running as administrator (should copy only, with "… runs as administrator, so press Ctrl+V there yourself" on the phone). Covered by unit tests of the decision, not on a real elevated app.
 - Claude Code in Windows Terminal with Alt+V.
-- A Windows toast for an agent request while no phone page is open.
 - The Public-network warning in Settings (this PC's network is Private).
 - An update from one Windows release to the next (needs two published releases).
 - HEIC photos from the iPhone on a PC without the HEVC extension. This PC has the HEIF extension but not HEVC, so the HEIC fixture decodes with the "HEIF Image Extensions and HEVC Video Extensions" message, and a HEIC photo in Paste mode would be pasted as a file (tested with a fake backend).
