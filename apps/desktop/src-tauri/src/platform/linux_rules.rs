@@ -46,6 +46,7 @@ pub fn self_update_allowed(appimage: Option<&OsStr>) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn xdg_data_base_prefers_absolute_xdg_data_home() {
         assert_eq!(

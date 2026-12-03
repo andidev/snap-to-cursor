@@ -264,6 +264,7 @@ pub fn parse_desktop_entry(text: &str, file_stem: &str) -> Option<DesktopEntry> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::path::PathBuf;
 
     #[test]
