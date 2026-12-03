@@ -500,6 +500,12 @@ pub fn start_keyboard(token_file: PathBuf) -> Option<Arc<WaylandKeyboard>> {
     if current_session() != SessionKind::Wayland {
         return None;
     }
+    // One token per launch context: see `portal_launch_key`.
+    let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let token_file = super::linux_rules::portal_token_file(
+        &token_file,
+        super::linux_rules::portal_launch_key(&cgroup).as_deref(),
+    );
     let keyboard = WaylandKeyboard::start(token_file);
     let watched = keyboard.clone();
     let spawned = std::thread::Builder::new()

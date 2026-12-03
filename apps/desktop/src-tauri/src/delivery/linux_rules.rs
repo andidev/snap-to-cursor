@@ -433,6 +433,54 @@ pub fn lock_session_path(display: Option<&str>, fallback: String) -> String {
     }
 }
 
+/// The launch context xdg-desktop-portal files a remote-desktop grant under, from
+/// `/proc/self/cgroup`. The portal reads the app id from the process's systemd unit
+/// (`app-gnome-SnapToCursor-2088.scope` from the menu or autostart); a terminal or SSH session
+/// gives none. A grant made in one context doesn't restore in another, and a failed silent
+/// restore deletes the token, so each context keeps its own token file: otherwise starting
+/// from a terminal would cost the autostart its grant. The key is the unit name without its
+/// per-launch suffix, in file-name-safe characters; `None` outside an `app-` unit.
+pub fn portal_launch_key(cgroup: &str) -> Option<String> {
+    let path = cgroup.lines().find_map(|l| l.strip_prefix("0::"))?;
+    let unit = path.trim().rsplit('/').next()?;
+    let name = unit.strip_prefix("app-")?;
+    let name = match name.strip_suffix(".scope") {
+        // app[-<launcher>]-<app id>-<random>.scope
+        Some(scope) => scope.rsplit_once('-').map_or(scope, |(head, _)| head),
+        // app[-<launcher>]-<app id>[@<random>].service
+        None => {
+            let service = name.strip_suffix(".service")?;
+            service.split('@').next().unwrap_or(service)
+        }
+    };
+    let key: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    (!key.is_empty()).then_some(key)
+}
+
+/// The token file for a launch context (see `portal_launch_key`): `portal-token` when there
+/// is none, else `portal-token-<key>` beside it.
+pub fn portal_token_file(base: &Path, key: Option<&str>) -> std::path::PathBuf {
+    match key {
+        None => base.to_path_buf(),
+        Some(k) => {
+            let name = base
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            base.with_file_name(format!("{name}-{k}"))
+        }
+    }
+}
+
 /// The parts of a `.desktop` file that name an app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopEntry {
@@ -494,6 +542,45 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::path::PathBuf;
+
+    #[test]
+    fn portal_launch_key_follows_the_systemd_unit() {
+        let menu = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-SnapToCursor-2088.scope\n";
+        assert_eq!(
+            portal_launch_key(menu).as_deref(),
+            Some("gnome-SnapToCursor")
+        );
+        let again = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-SnapToCursor-4471.scope";
+        assert_eq!(portal_launch_key(again), portal_launch_key(menu));
+        let kde = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-SnapToCursor@a1b2.service";
+        assert_eq!(portal_launch_key(kde).as_deref(), Some("SnapToCursor"));
+        let escaped = "0::/user.slice/user@1000.service/app.slice/app-gnome-snap\\x2dto-77.scope";
+        assert_eq!(
+            portal_launch_key(escaped).as_deref(),
+            Some("gnome-snap_x2dto")
+        );
+        // A terminal tab or an SSH login: no app unit, no key.
+        let terminal =
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/vte-spawn-0f3e.scope";
+        assert_eq!(portal_launch_key(terminal), None);
+        assert_eq!(
+            portal_launch_key("0::/user.slice/user-1000.slice/session-3.scope"),
+            None
+        );
+        assert_eq!(portal_launch_key(""), None);
+        // cgroup v1 lines are ignored.
+        assert_eq!(portal_launch_key("1:name=systemd:/app-x-1.scope"), None);
+    }
+
+    #[test]
+    fn portal_token_file_per_launch_key() {
+        let base = Path::new("/home/a/.local/share/SnapToCursor/portal-token");
+        assert_eq!(portal_token_file(base, None), base);
+        assert_eq!(
+            portal_token_file(base, Some("gnome-SnapToCursor")),
+            Path::new("/home/a/.local/share/SnapToCursor/portal-token-gnome-SnapToCursor")
+        );
+    }
 
     #[test]
     fn keyboard_status_from_start_error() {

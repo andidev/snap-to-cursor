@@ -2,10 +2,10 @@
 //!
 //! One portal session lives for the whole run, owned by a single task (`WaylandKeyboard`), so
 //! asks, key presses and restores never overlap. The owner grants keyboard access once; the
-//! portal hands back a restore token, kept in `portal-token` (mode 0600), and the next run (or
-//! login) restores the session without a dialog. GNOME shows the dialog again for a token it
-//! no longer knows instead of rejecting it, so every portal call has a timeout and no paste
-//! ever waits for a dialog:
+//! portal hands back a restore token, kept in `portal-token` (mode 0600; one per launch
+//! context, see `portal_launch_key`), and the next run (or login) restores the session
+//! without a dialog. GNOME shows the dialog again for a token it no longer knows instead of
+//! rejecting it, so every portal call has a timeout and no paste ever waits for a dialog:
 //!
 //! - at start, a saved token is restored silently, giving up after `RESTORE_TIMEOUT` (the
 //!   request is closed, which dismisses the unseen dialog, and the session with it; the token
