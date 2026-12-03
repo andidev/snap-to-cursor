@@ -72,6 +72,20 @@ fn show_window(
         },
     };
     let _ = window.unminimize();
+    // GNOME Wayland (Mutter) ignores gtk_window_present on an already-mapped window that has
+    // no activation token, so an open window stays behind. A newly mapped window does get
+    // focus, so unmap it and map it again. The gap lets the compositor see the unmap; a
+    // hide and show in one main-loop turn can be coalesced.
+    #[cfg(target_os = "linux")]
+    if window.is_visible().unwrap_or(false) {
+        let _ = window.hide();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            let _ = window.show();
+            let _ = window.set_focus();
+        });
+        return;
+    }
     let _ = window.show();
     let _ = window.set_focus();
 }
