@@ -70,7 +70,12 @@ pub fn active_target() -> Option<X11Target> {
 /// Press the paste keys in the window that has the focus.
 pub fn press(key: PasteKey) -> anyhow::Result<()> {
     let (conn, screen_num) = connect()?;
-    let root = conn.setup().roots[screen_num].root;
+    let root = conn
+        .setup()
+        .roots
+        .get(screen_num)
+        .ok_or_else(|| anyhow!("the X server has no screen {screen_num}"))?
+        .root;
     conn.xtest_get_version(2, 2)
         .ok()
         .and_then(|c| c.reply().ok())
@@ -117,7 +122,16 @@ pub fn press(key: PasteKey) -> anyhow::Result<()> {
     let sequence = x11_key_sequence(&held_syms, key);
     let events = sequence
         .iter()
-        .map(|(sym, down)| Ok((keycode(*sym)?, *down)))
+        .enumerate()
+        .map(|(i, (sym, down))| {
+            // The sequence starts with one release per held key, in order: release that very
+            // keycode, even when two keys share a keysym.
+            let code = match held.get(i) {
+                Some((_, code)) => *code,
+                None => keycode(*sym)?,
+            };
+            Ok((code, *down))
+        })
         .collect::<anyhow::Result<Vec<_>>>()?;
     for (code, down) in events {
         let kind = if down {

@@ -190,29 +190,53 @@ fn desktop_dirs(
     bases.into_iter().map(|b| b.join("applications")).collect()
 }
 
+/// The desktop-file ID of `path` under `base`: the path relative to it with a slash turned into
+/// a dash and the `.desktop` suffix dropped (`kde4/foo.desktop` is `kde4-foo`).
+fn desktop_id(base: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(base).ok()?.to_str()?;
+    let id = rel.strip_suffix(".desktop")?;
+    Some(id.replace('/', "-"))
+}
+
+/// Every `.desktop` file under `dir`, subdirectories included.
+fn desktop_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = read.flatten().map(|f| f.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            desktop_files(&path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("desktop") {
+            out.push(path);
+        }
+    }
+}
+
 fn load_desktop_entries() -> Vec<DesktopEntry> {
     let home = dirs::home_dir();
     let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for dir in desktop_dirs(
         env("XDG_DATA_HOME").as_deref(),
         home.as_deref(),
         env("XDG_DATA_DIRS").as_deref(),
     ) {
-        let Ok(read) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for file in read.flatten() {
-            let path = file.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
-                continue;
-            }
-            let (Some(stem), Ok(text)) = (
-                path.file_stem().and_then(|s| s.to_str()),
-                std::fs::read_to_string(&path),
-            ) else {
+        let mut files = Vec::new();
+        desktop_files(&dir, &mut files);
+        for path in files {
+            let Some(id) = desktop_id(&dir, &path) else {
                 continue;
             };
-            if let Some(entry) = parse_desktop_entry(&text, stem) {
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            // An earlier data dir wins over a later one for the same ID.
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            if let Some(entry) = parse_desktop_entry(&text, &id) {
                 out.push(entry);
             }
         }
@@ -338,6 +362,31 @@ mod tests {
             session_object_path(Some("3")),
             "/org/freedesktop/login1/session/_33"
         );
+    }
+
+    #[test]
+    fn desktop_id_joins_subdirectories_with_dashes() {
+        let base = Path::new("/usr/share/applications");
+        assert_eq!(
+            desktop_id(base, &base.join("firefox.desktop")).as_deref(),
+            Some("firefox")
+        );
+        assert_eq!(
+            desktop_id(base, &base.join("kde4/foo.desktop")).as_deref(),
+            Some("kde4-foo")
+        );
+        assert_eq!(desktop_id(base, &base.join("readme.txt")), None);
+    }
+
+    #[test]
+    fn jpeg_becomes_png() {
+        let img = image::RgbImage::from_pixel(4, 4, image::Rgb([200, 30, 30]));
+        let mut jpeg = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+            .unwrap();
+        let png = png_from(&jpeg.into_inner()).expect("png");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 
     #[test]
