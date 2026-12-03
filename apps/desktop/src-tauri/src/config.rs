@@ -9,6 +9,8 @@ pub const MAX_UPLOAD_BYTES: u64 = 1_073_741_824;
 pub const IMAGE_LONG_EDGE: u32 = 1568;
 pub const DEFAULT_FRAMES: u32 = 6;
 pub const DEFAULT_TIMEOUT_SECS: u64 = 300;
+/// How long one `ffprobe`, `ffmpeg` or `heif-dec` run may take on Linux before it is killed.
+pub const MEDIA_TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 pub const PROGRESS_EVERY_SECS: u64 = 10;
 pub const REQUEST_TTL_SECS: u64 = 3600;
 

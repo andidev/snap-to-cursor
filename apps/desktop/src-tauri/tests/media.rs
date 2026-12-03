@@ -1,10 +1,10 @@
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use std::path::PathBuf;
 
 use image::{DynamicImage, GenericImageView, RgbImage};
 use snaptocursor::media::to_agent_jpeg;
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
@@ -16,7 +16,7 @@ fn decode_jpeg(bytes: &[u8]) -> DynamicImage {
     image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg).unwrap()
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 /// Mean (r, g, b) over all pixels.
 fn average_rgb(img: &DynamicImage) -> [f64; 3] {
     let rgb = img.to_rgb8();
@@ -30,7 +30,7 @@ fn average_rgb(img: &DynamicImage) -> [f64; 3] {
     sum.map(|s| s / n)
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn assert_color(img: &DynamicImage, want: [f64; 3], what: &str) {
     let got = average_rgb(img);
     for c in 0..3 {
@@ -48,9 +48,35 @@ fn small_image_not_upscaled() {
     assert_eq!(out.dimensions(), (800, 600));
 }
 
+/// True when none of `names` is an executable on `PATH` (Linux decodes with ffmpeg and libheif).
+#[cfg(target_os = "linux")]
+fn tool_missing(names: &[&str]) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    !names.iter().any(|name| {
+        std::env::split_paths(&path).any(|dir| {
+            dir.join(name)
+                .metadata()
+                .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+        })
+    })
+}
+
+/// Skips a fixture test (prints a note and returns) when its Linux tool is not installed.
+macro_rules! need_tools {
+    ($($name:literal),+) => {
+        #[cfg(target_os = "linux")]
+        if tool_missing(&[$($name),+]) {
+            eprintln!("skipping: {} not installed", [$($name),+].join(" / "));
+            return;
+        }
+    };
+}
+
 /// The same fixtures through this OS's backend: ImageIO and AVFoundation on macOS, WIC and
-/// Media Foundation on Windows. (Linux has no decoder yet.)
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+/// Media Foundation on Windows, the system's ffmpeg and libheif on Linux.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod platform {
     use super::*;
     use snaptocursor::media::MediaBackend;
@@ -66,6 +92,7 @@ mod platform {
 
     #[test]
     fn heic_decodes() {
+        need_tools!("heif-dec", "heif-convert");
         let img = match MacMedia.decode(&fixture("sample.heic")) {
             Ok(img) => img,
             // Windows reads HEIC only with Microsoft's HEIF Image Extensions installed.
@@ -102,6 +129,7 @@ mod platform {
 
     #[test]
     fn video_track_transform_applied() {
+        need_tools!("ffmpeg", "ffprobe");
         // Stored 640x360 with a 90-degree preferred track transform.
         let frames = MacMedia.video_frames(&fixture("rotated.mov"), 2).unwrap();
         assert_eq!(frames.len(), 2);
@@ -112,6 +140,7 @@ mod platform {
 
     #[test]
     fn six_frames_spread_over_video() {
+        need_tools!("ffmpeg", "ffprobe");
         let frames = MacMedia.video_frames(&fixture("sample.mov"), 6).unwrap();
         assert_eq!(frames.len(), 6);
         for f in &frames {
@@ -124,6 +153,7 @@ mod platform {
 
     #[test]
     fn duration_about_3s() {
+        need_tools!("ffprobe");
         let d = MacMedia
             .video_duration_secs(&fixture("sample.mov"))
             .unwrap();

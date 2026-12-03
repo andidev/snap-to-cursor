@@ -9,6 +9,7 @@ use image::DynamicImage;
 
 use crate::config::IMAGE_LONG_EDGE;
 
+pub mod cli_args;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "macos")]
