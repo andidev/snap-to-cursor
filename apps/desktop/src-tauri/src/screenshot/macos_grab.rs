@@ -13,17 +13,18 @@ use objc2::rc::{autoreleasepool, Retained};
 use objc2::AllocAnyThread;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    kCGColorSpaceSRGB, CGBitmapContextCreate, CGColorSpace, CGContext, CGDisplayBounds, CGImage,
-    CGImageAlphaInfo, CGImageByteOrderInfo, CGMainDisplayID, CGPreflightScreenCaptureAccess,
-    CGRequestScreenCaptureAccess, CGWindowListCreate, CGWindowListOption,
+    kCGColorSpaceSRGB, CGBitmapContextCreate, CGColorSpace, CGContext, CGDisplayBounds, CGEvent,
+    CGGetActiveDisplayList, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGMainDisplayID,
+    CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess, CGWindowListCreate,
+    CGWindowListOption,
 };
 use objc2_foundation::{NSArray, NSError, NSOperatingSystemVersion, NSProcessInfo};
 use objc2_screen_capture_kit::{
-    SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
-    SCWindow,
+    SCContentFilter, SCDisplay, SCRunningApplication, SCScreenshotManager, SCShareableContent,
+    SCStreamConfiguration, SCWindow,
 };
 
-use super::{CapturePermission, DisplayShot, Frozen, Rect, ScreenGrabber, WindowInfo};
+use super::{CapturePermission, DisplayShot, Frozen, Point, Rect, ScreenGrabber, WindowInfo};
 
 /// How long one ScreenCaptureKit call may take before the grab gives up.
 const TIMEOUT: Duration = Duration::from_secs(3);
@@ -84,16 +85,56 @@ fn ns_error(what: &str, error: *mut NSError) -> anyhow::Error {
     }
 }
 
+/// Fetches the shareable content once, so ScreenCaptureKit's first-use setup is paid at
+/// launch rather than on the first ⌘⇧2. Only call with permission already granted.
+pub fn warm_up() {
+    let started = Instant::now();
+    let _ = CGMainDisplayID();
+    match autoreleasepool(|_| shareable_content().map(|_| ())) {
+        Ok(()) => eprintln!("screenshot: warm-up {} ms", started.elapsed().as_millis()),
+        Err(e) => eprintln!("screenshot: warm-up failed: {e:#}"),
+    }
+}
+
+/// Every active display's id and frame in global points. Cheap and needs no permission.
+pub fn display_frames() -> Vec<(u32, Rect)> {
+    const MAX: usize = 32;
+    let mut ids = [0u32; MAX];
+    let mut count = 0u32;
+    let err = unsafe { CGGetActiveDisplayList(MAX as u32, ids.as_mut_ptr(), &mut count) };
+    if err.0 != 0 {
+        return Vec::new();
+    }
+    ids[..count as usize]
+        .iter()
+        .map(|&id| (id, to_rect(CGDisplayBounds(id))))
+        .collect()
+}
+
+/// The mouse pointer in global points (top-left origin, y down).
+pub fn mouse_location() -> Option<Point> {
+    let event = CGEvent::new(None)?;
+    let p = CGEvent::location(Some(&event));
+    Some(Point { x: p.x, y: p.y })
+}
+
 fn grab_all() -> anyhow::Result<Frozen> {
     let content = shareable_content()?;
     let sc_displays = unsafe { content.displays() };
     let sc_windows = unsafe { content.windows() };
+    // SnapToCursor's own windows (the picker overlays above all) never appear in the image.
+    let own_pid = std::process::id() as i32;
+    let own_apps: Vec<Retained<SCRunningApplication>> = unsafe { content.applications() }
+        .iter()
+        .filter(|a| unsafe { a.processID() } == own_pid)
+        .collect();
+    let own_apps = NSArray::from_retained_slice(&own_apps);
 
     // Start every display's capture, then wait for them together.
     let (tx, rx) = mpsc::channel::<(usize, anyhow::Result<Sendable<Retained<CGImage>>>)>();
     let mut pending = Vec::new();
     for (i, display) in sc_displays.iter().enumerate() {
-        let (frame, scale, filter, config) = display_capture(&display);
+        let (frame, scale, filter, config) = display_capture(&display, &own_apps);
         let tx = tx.clone();
         let handler = RcBlock::new(move |image: *mut CGImage, error: *mut NSError| {
             let result = unsafe { Retained::retain(image) }
@@ -173,9 +214,11 @@ fn to_rect(r: CGRect) -> Rect {
 }
 
 /// The display's frame in global points, its scale, and the filter and
-/// configuration that capture it at its native pixel size without the cursor.
+/// configuration that capture it at its native pixel size without the cursor
+/// and without the windows of `excluded` apps.
 fn display_capture(
     display: &SCDisplay,
+    excluded: &NSArray<SCRunningApplication>,
 ) -> (
     Rect,
     f64,
@@ -185,9 +228,10 @@ fn display_capture(
     // CGDisplayBounds is in global points with the origin at the main display's top-left.
     let frame = to_rect(CGDisplayBounds(unsafe { display.displayID() }));
     let filter = unsafe {
-        SCContentFilter::initWithDisplay_excludingWindows(
+        SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
             SCContentFilter::alloc(),
             display,
+            excluded,
             &NSArray::<SCWindow>::new(),
         )
     };

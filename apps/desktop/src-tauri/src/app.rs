@@ -206,6 +206,10 @@ fn downloads_dir() -> Option<std::path::PathBuf> {
 
 pub fn run() {
     tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol(
+            crate::screenshot::ui::SCHEME,
+            crate::screenshot::ui::serve_frozen,
+        )
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_settings(app);
         }))
@@ -230,6 +234,9 @@ pub fn run() {
             commands::reset_delivery_folder,
             commands::open_permission_settings,
             commands::install_update,
+            crate::screenshot::ui::picker_hover,
+            crate::screenshot::ui::picker_finish,
+            crate::screenshot::ui::picker_cancel,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -338,6 +345,19 @@ pub fn run() {
             let notifier = Arc::new(TauriNotifier(app.handle().clone()));
             // One latest-capture slot: the phone server sets it, the MCP tool reads it.
             let latest = Arc::new(LatestCapture::default());
+            // ⌘⇧2 (macOS 14+ only): the screenshot picker. Screenshots become the latest capture.
+            crate::screenshot::ui::setup(
+                app.handle(),
+                crate::screenshot::ui::PickerDeps {
+                    grabber: crate::screenshot::platform_grabber(),
+                    clipboard: crate::screenshot::platform_clipboard(),
+                    store: Arc::new(Store::new(paths.captures_dir.clone())),
+                    latest: latest.clone(),
+                },
+                &crate::screenshot::settings::ScreenshotSettings::load(&paths.screenshot_file)
+                    .get()
+                    .shortcut,
+            );
             let mut mcp_deps = McpDeps::new(
                 queue.clone(),
                 Arc::new(PlatformMedia),

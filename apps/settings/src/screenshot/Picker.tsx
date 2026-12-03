@@ -1,0 +1,212 @@
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+/** A rect in overlay-local points (this display's top-left is 0, 0). */
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+interface PickerShow {
+  display: number;
+  frame: Rect;
+  /** `frozen://<display>?s=<session>`, or null while the grab is still running. */
+  image: string | null;
+}
+
+type Gesture =
+  | { kind: "click"; x: number; y: number }
+  | { kind: "drag"; x: number; y: number; x2: number; y2: number }
+  | { kind: "enter"; x: number; y: number };
+
+interface Pt {
+  x: number;
+  y: number;
+}
+
+/** Same as Rust's `DRAG_THRESHOLD_PT`: movement of at least this much on either axis is a drag. */
+const DRAG_THRESHOLD_PT = 4;
+
+function isDrag(a: Pt, b: Pt) {
+  return Math.abs(b.x - a.x) >= DRAG_THRESHOLD_PT || Math.abs(b.y - a.y) >= DRAG_THRESHOLD_PT;
+}
+
+function dragRect(a: Pt, b: Pt): Rect {
+  return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
+}
+
+/**
+ * The screenshot picker: one full-screen overlay per display, above everything. Shows the frozen
+ * display (dimmed), outlines the window under the mouse, and draws a dragged area with its size.
+ * Rust shows and hides the overlay; this page only reports what the owner did.
+ */
+export default function Picker({ display }: { display: number }) {
+  const [image, setImage] = useState<string | null>(null);
+  const [hover, setHover] = useState<Rect | null>(null);
+  const [drag, setDrag] = useState<{ start: Pt; end: Pt } | null>(null);
+  const mouse = useRef<Pt | null>(null);
+  const down = useRef<Pt | null>(null);
+  const done = useRef(false);
+  const frame = useRef(0);
+  const hoverBusy = useRef(false);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let gone = false;
+    void listen<PickerShow>("picker:show", (e) => {
+      if (e.payload.display !== display) return;
+      setImage(e.payload.image);
+      // A new session starts with the overlay shown, before the image arrives.
+      if (e.payload.image === null) {
+        done.current = false;
+        down.current = null;
+        setDrag(null);
+        setHover(null);
+      }
+    }).then((u) => {
+      if (gone) u();
+      else unlisten = u;
+    });
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
+  }, [display]);
+
+  const finish = useCallback(
+    (gesture: Gesture) => {
+      if (done.current) return;
+      done.current = true;
+      void invoke("picker_finish", { display, gesture });
+    },
+    [display],
+  );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (done.current) return;
+        done.current = true;
+        void invoke("picker_cancel");
+      } else if (e.key === "Enter") {
+        // Without a mouse move yet, the overlay holding the keyboard is the one under the mouse.
+        const p = mouse.current ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+        finish({ kind: "enter", x: p.x, y: p.y });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [finish]);
+
+  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+
+  /** At most one hover query per animation frame, and one in flight. */
+  const queueHover = () => {
+    if (frame.current) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = 0;
+      const p = mouse.current;
+      if (!p || down.current || done.current || hoverBusy.current) return;
+      hoverBusy.current = true;
+      invoke<Rect | null>("picker_hover", { display, x: p.x, y: p.y })
+        .then((r) => {
+          if (!down.current) setHover(r ?? null);
+        })
+        .catch(() => setHover(null))
+        .finally(() => {
+          hoverBusy.current = false;
+        });
+    });
+  };
+
+  const point = (e: ReactMouseEvent): Pt => ({ x: e.clientX, y: e.clientY });
+
+  const onMouseMove = (e: ReactMouseEvent) => {
+    const p = point(e);
+    mouse.current = p;
+    if (down.current) {
+      if (isDrag(down.current, p)) setDrag({ start: down.current, end: p });
+      else setDrag(null);
+    } else {
+      queueHover();
+    }
+  };
+
+  const onMouseDown = (e: ReactMouseEvent) => {
+    if (e.button !== 0 || done.current) return;
+    const p = point(e);
+    mouse.current = p;
+    down.current = p;
+  };
+
+  const onMouseUp = (e: ReactMouseEvent) => {
+    if (e.button !== 0 || !down.current) return;
+    const start = down.current;
+    const end = point(e);
+    down.current = null;
+    if (isDrag(start, end)) finish({ kind: "drag", x: start.x, y: start.y, x2: end.x, y2: end.y });
+    else finish({ kind: "click", x: end.x, y: end.y });
+  };
+
+  const area = drag ? dragRect(drag.start, drag.end) : null;
+
+  return (
+    <div
+      data-testid="picker"
+      className="fixed inset-0 select-none overflow-hidden"
+      style={{ cursor: "crosshair" }}
+      onMouseMove={onMouseMove}
+      onMouseDown={onMouseDown}
+      onMouseUp={onMouseUp}
+      onMouseLeave={() => setHover(null)}
+    >
+      {image && (
+        <img
+          data-testid="frozen"
+          src={image}
+          alt=""
+          draggable={false}
+          className="pointer-events-none absolute inset-0 h-full w-full"
+        />
+      )}
+      {/* The 15% dim; inside the area being dragged the frozen image shows undimmed. */}
+      {image && !area && <div className="pointer-events-none absolute inset-0 bg-black/15" />}
+      {image && area && (
+        <div
+          className="pointer-events-none absolute"
+          style={{
+            left: area.x,
+            top: area.y,
+            width: area.w,
+            height: area.h,
+            boxShadow: "0 0 0 100000px rgba(0,0,0,0.15)",
+          }}
+        />
+      )}
+      {hover && !area && (
+        <div
+          data-testid="hover"
+          className="pointer-events-none absolute rounded-[3px] border-2 border-cursor bg-cursor/10"
+          style={{ left: hover.x, top: hover.y, width: hover.w, height: hover.h }}
+        />
+      )}
+      {area && (
+        <>
+          <div
+            className="pointer-events-none absolute border border-white outline outline-1 outline-black/50"
+            style={{ left: area.x, top: area.y, width: area.w, height: area.h }}
+          />
+          <div
+            className="pointer-events-none absolute rounded bg-black/75 px-1.5 py-0.5 font-mono text-[11px] text-white"
+            style={{ left: area.x + area.w + 6, top: area.y + area.h + 6 }}
+          >
+            {`${Math.round(area.w)} × ${Math.round(area.h)}`}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

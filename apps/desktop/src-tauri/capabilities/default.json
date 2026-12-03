@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for the settings and pair windows",
-  "windows": ["settings", "pair"],
+  "description": "Default capabilities for the settings, pair and screenshot picker windows",
+  "windows": ["settings", "pair", "picker-*"],
   "permissions": ["core:default"]
 }

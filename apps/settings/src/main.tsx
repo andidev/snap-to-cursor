@@ -3,12 +3,20 @@ import { createRoot } from "react-dom/client";
 import "./index.css";
 import App from "./App";
 import PairWindow from "./PairWindow";
+import Picker from "./screenshot/Picker";
 
-// One page serves both windows: the Mac app opens `index.html#pair` for "Connect a phone…".
-const Page = window.location.hash === "#pair" ? PairWindow : App;
+// One page serves every window: the Mac app opens `index.html#pair` for "Connect a phone…" and
+// `index.html?display=<id>#picker` for the screenshot picker on each display.
+function page() {
+  if (window.location.hash === "#pair") return <PairWindow />;
+  if (window.location.hash === "#picker") {
+    // The overlay window is transparent until the frozen image arrives.
+    document.documentElement.style.background = "transparent";
+    document.body.style.background = "transparent";
+    const display = Number(new URLSearchParams(window.location.search).get("display"));
+    return <Picker display={display} />;
+  }
+  return <App />;
+}
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <Page />
-  </StrictMode>,
-);
+createRoot(document.getElementById("root")!).render(<StrictMode>{page()}</StrictMode>);

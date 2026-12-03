@@ -8,7 +8,8 @@ license = "Apache-2.0"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+# macos-private-api: the screenshot picker overlay is a transparent window.
+tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-autostart = "2"
 serde = { version = "1", features = ["derive"] }
@@ -25,6 +26,7 @@ base64 = "0.22"
 subtle = "2"
 anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+png-fast = { path = "crates/png-fast" }
 rmcp = { version = "3.12", features = ["server", "macros", "transport-streamable-http-server", "transport-io", "client", "transport-streamable-http-client-reqwest"] }
 tauri-plugin-notification = "2"
 tokio-util = "0.7"
@@ -35,6 +37,26 @@ tauri-plugin-dialog = "2"
 tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
 tauri-plugin-process = "2"
 socket2 = { version = "0.6", features = ["all"] }
+
+# The screenshot picker encodes and crops full-display images: unoptimised, a 5K PNG takes
+# seconds in a debug build. Optimise the image crates even in dev builds (`png-fast` holds the
+# encoder's generic code, which would otherwise be compiled unoptimised in this crate).
+[profile.dev.package.png-fast]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+[profile.dev.package.simd-adler32]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.adler2]
+opt-level = 3
 
 [dev-dependencies]
 reqwest = { version = "0.12", features = ["multipart", "json", "stream"] }
@@ -55,6 +77,8 @@ objc2-foundation = "0.3"
 objc2-image-io = "0.3"
 objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "SCShareableContent", "SCScreenshotManager", "SCStream", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics"] }
 objc2-user-notifications = "0.3"
+# The screenshot shortcut (registered only on macOS 14+).
+tauri-plugin-global-shortcut = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

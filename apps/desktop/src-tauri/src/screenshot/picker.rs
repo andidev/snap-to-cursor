@@ -99,7 +99,17 @@ pub fn crop(frozen: &Frozen, sel: &Selection) -> Option<image::RgbaImage> {
     if w == 0 || h == 0 {
         return None;
     }
-    Some(image::imageops::crop_imm(&d.image, x, y, w, h).to_image())
+    // Row by row: `imageops::crop_imm` copies pixel by pixel, which takes ~400 ms for a 5K
+    // display in a debug build.
+    let (x, y, w, h) = (x as usize, y as usize, w as usize, h as usize);
+    let stride = d.image.width() as usize * 4;
+    let raw = d.image.as_raw();
+    let mut out = Vec::with_capacity(w * h * 4);
+    for row in y..y + h {
+        let start = row * stride + x * 4;
+        out.extend_from_slice(&raw[start..start + w * 4]);
+    }
+    image::RgbaImage::from_raw(w as u32, h as u32, out)
 }
 
 #[cfg(test)]

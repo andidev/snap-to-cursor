@@ -5,8 +5,11 @@
 mod macos_clipboard;
 #[cfg(target_os = "macos")]
 mod macos_grab;
+#[cfg(target_os = "macos")]
+mod macos_overlay;
 pub mod picker;
 pub mod settings;
+pub mod ui;
 #[cfg(not(target_os = "macos"))]
 mod unsupported;
 
@@ -144,4 +147,35 @@ pub fn platform_clipboard() -> Arc<dyn ScreenshotClipboard> {
     {
         Arc::new(unsupported::Unsupported)
     }
+}
+
+/// Every active display's id and frame in global points (none off macOS).
+pub fn display_frames() -> Vec<(u32, Rect)> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_grab::display_frames()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+}
+
+/// The mouse pointer in global points, when the OS can tell.
+pub fn mouse_location() -> Option<Point> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_grab::mouse_location()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// Pays the capture backend's first-use setup ahead of the first grab. Blocks; call it on a
+/// background thread, and only with permission already granted (it never prompts).
+pub fn warm_up() {
+    #[cfg(target_os = "macos")]
+    macos_grab::warm_up();
 }
