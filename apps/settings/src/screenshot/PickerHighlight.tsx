@@ -11,8 +11,9 @@ export const PICKER_STYLES: PickerStyle[] = ["glow", "frosted"];
 export const STYLE_NAMES: Record<PickerStyle, string> = { glow: "Glow", frosted: "Frosted" };
 
 /** The dark laid over everything outside what would be taken (glow style). */
-const SHADE = "rgba(8,9,12,0.72)";
-const GLOW = "0 0 28px 6px rgba(255,255,255,0.45), 0 0 2px 1px rgba(255,255,255,0.7)";
+const SHADE = "rgba(8,9,12,0.8)";
+/** A crisp hairline at the edge and only a faint, tight glow, so the edge reads sharp. */
+const GLOW = "0 0 0 1px rgba(255,255,255,0.55), 0 0 12px 1px rgba(255,255,255,0.18)";
 /** How the highlight moves between windows: short enough never to lag behind the mouse. */
 const GLIDE_MS = 120;
 const glide = (props: string[]) => props.map((p) => `${p} ${GLIDE_MS}ms ease-out`).join(", ");
@@ -101,7 +102,6 @@ function Glow({ spot, dragging, radius }: { spot: Rect | null; dragging: boolean
         className="pointer-events-none absolute"
         style={{
           ...box(frame),
-          filter: "drop-shadow(0 0 3px rgba(0,0,0,0.5))",
           transition: dragging ? "none" : glide(["left", "top", "width", "height"]),
         }}
       >

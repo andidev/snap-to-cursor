@@ -221,6 +221,14 @@ export default function Picker({ display }: { display: number }) {
           alt=""
           draggable={false}
           className="pointer-events-none absolute inset-0 h-full w-full"
+          onLoad={(e) => {
+            // The frozen image only looks sharp drawn 1:1: its pixels must equal the shown size
+            // times the overlay's pixel density.
+            const img = e.currentTarget;
+            void invoke("picker_log", {
+              line: `image ${img.naturalWidth}x${img.naturalHeight} px, shown ${img.clientWidth}x${img.clientHeight} pt, density ${window.devicePixelRatio}`,
+            }).catch(() => {});
+          }}
         />
       )}
       {/* What would be taken stays in its own colours; the rest is shaded or blurred. With nothing
