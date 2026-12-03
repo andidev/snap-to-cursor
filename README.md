@@ -58,14 +58,14 @@ iPhone (Safari or Chrome) and Android (Chrome). Nothing to install from an app s
 
 ### macOS
 
-1. Download the `.dmg` from the [latest release](https://github.com/andidev/snap-to-cursor/releases/latest) and open it. macOS stops it the first time (see below).
-2. Drag **SnapToCursor** into **Applications** and open it from there. macOS stops it once more, the same way.
+1. Download `SnapToCursor_…_macOS.zip` from the [latest release](https://github.com/andidev/snap-to-cursor/releases/latest). Your browser or Finder unzips it into **SnapToCursor**.
+2. Drag **SnapToCursor** into **Applications** and open it from there. macOS stops it the first time (see below).
 3. Once it's running, SnapToCursor lives in the **menu bar**.
 4. Allow **Accessibility** when asked. It's needed to paste into other apps. Without it, captures are only copied to the clipboard.
 
 ### "Apple could not verify SnapToCursor is free of malware"
 
-SnapToCursor is free and open source, and it isn't notarized by Apple yet (notarization requires a paid Apple developer account). So macOS shows this warning twice: first for the downloaded `.dmg`, then for the app. Each time:
+SnapToCursor is free and open source, and it isn't notarized by Apple yet (notarization requires a paid Apple developer account). So macOS shows this warning the first time you open the app:
 
 1. Click **Done** in the warning (not **Move to Trash**).
 2. Open **System Settings → Privacy & Security** and scroll down to **Security**.
@@ -76,13 +76,7 @@ After that, SnapToCursor opens normally, and updates from the menu bar don't ask
 <details>
 <summary>Prefer the Terminal?</summary>
 
-Before opening the downloaded `.dmg`, remove its "downloaded from the internet" mark. Then neither the `.dmg` nor the app asks:
-
-```sh
-xattr -d com.apple.quarantine ~/Downloads/SnapToCursor_*.dmg
-```
-
-Already copied the app? This does the same for it:
+After moving the app to **Applications**, remove its "downloaded from the internet" mark. Then macOS doesn't ask:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/SnapToCursor.app
@@ -194,7 +188,7 @@ Requires Node 24+, pnpm and Rust. On Windows, also the Visual Studio Build Tools
 
 ```sh
 pnpm install
-pnpm build      # builds the phone page, settings and the app (.dmg on macOS, setup .exe on Windows)
+pnpm build      # builds the phone page, settings and the app (.app on macOS, setup .exe on Windows)
 pnpm test
 pnpm dev        # runs the app in development
 ```

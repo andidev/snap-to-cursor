@@ -106,8 +106,8 @@ Expected:
 Steps:
 1. Quit any running SnapToCursor (debug or release).
 2. Build it: `scripts/build-mac.sh` from the repo root. It signs with the Apple Development certificate of team JY279B9GCP (override with `SNAPTOCURSOR_TEAM_ID`), so macOS keeps the Accessibility permission across updates. The first time, macOS asks whether `codesign` may use the key: click Always Allow. Without that certificate it signs ad-hoc, like `npx -y pnpm@10.29.3 build`; then every update needs Accessibility again: run `tccutil reset Accessibility dev.andidev.snaptocursor` and allow it once more.
-3. Copy `apps/desktop/src-tauri/target/release/bundle/macos/SnapToCursor.app` to `/Applications`, or open the `.dmg` in `target/release/bundle/dmg/` and drag it across.
-4. The build is not notarized, so Gatekeeper may block the first open of a copy from the `.dmg`. Right-click → Open, or System Settings → Privacy & Security → "Open Anyway". If it's quarantined, run `xattr -dr com.apple.quarantine /Applications/SnapToCursor.app` instead.
+3. Copy `apps/desktop/src-tauri/target/release/bundle/macos/SnapToCursor.app` to `/Applications`.
+4. The build is not notarized, so Gatekeeper may block the first open of a downloaded copy (the release `_macOS.zip`). Right-click → Open, or System Settings → Privacy & Security → "Open Anyway". If it's quarantined, run `xattr -dr com.apple.quarantine /Applications/SnapToCursor.app` instead.
 5. Launch it from /Applications.
 6. MCP config:
    - HTTP clients: no change. The URL stays `http://127.0.0.1:47801/mcp`.
