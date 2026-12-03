@@ -82,20 +82,20 @@
       <h2>Install</h2>
       <h3>macOS</h3>
       <ol>
-        <li>Download the <code>.dmg</code> from the <a href="https://github.com/andidev/snap-to-cursor/releases/latest">latest release</a> and open it. macOS stops it the first time (see below).</li>
-        <li>Drag <b>SnapToCursor</b> into <b>Applications</b> and open it. macOS stops it once more, the same way.</li>
+        <li>Download <code>SnapToCursor_…_macOS.zip</code> from the <a href="https://github.com/andidev/snap-to-cursor/releases/latest">latest release</a>. Your browser or Finder unzips it into <b>SnapToCursor</b>.</li>
+        <li>Drag <b>SnapToCursor</b> into <b>Applications</b> and open it. macOS stops it the first time (see below).</li>
         <li>Allow <b>Accessibility</b> when asked. It's needed to paste into other apps.</li>
       </ol>
       <div class="note">
         <h3>"Apple could not verify SnapToCursor is free of malware"</h3>
-        <p>SnapToCursor is free and open source, and isn't notarized by Apple (that requires a paid Apple developer account). macOS shows this twice, for the <code>.dmg</code> and then the app. Each time:</p>
+        <p>SnapToCursor is free and open source, and isn't notarized by Apple (that requires a paid Apple developer account). macOS shows this the first time you open the app:</p>
         <ol>
           <li>Click <b>Done</b> in the warning (not <b>Move to Trash</b>).</li>
           <li>Open <b>System Settings → Privacy &amp; Security</b> and scroll down to <b>Security</b>.</li>
           <li>Next to <i>was blocked to protect your Mac</i>, click <b>Open Anyway</b> and confirm with your password or Touch ID.</li>
         </ol>
-        <p>Prefer the Terminal? Before opening the <code>.dmg</code>, this removes its "downloaded from the internet" mark, and then nothing asks:</p>
-        <div class="code"><code>xattr -d com.apple.quarantine ~/Downloads/SnapToCursor_*.dmg</code><button type="button" class="copy">Copy</button></div>
+        <p>Prefer the Terminal? After moving the app to Applications, this removes its "downloaded from the internet" mark, and then nothing asks:</p>
+        <div class="code"><code>xattr -dr com.apple.quarantine /Applications/SnapToCursor.app</code><button type="button" class="copy">Copy</button></div>
       </div>
       <h3>Windows</h3>
       <ol>

@@ -6,6 +6,11 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The Mac download is now `SnapToCursor_X.Y.Z_macOS.zip` instead of a `.dmg`. macOS asks you to
+  click "Open Anyway" once, for the app, instead of twice (for the `.dmg` and then the app).
+
 ## [0.2.0] - 2026-12-03
 
 SnapToCursor for Windows.

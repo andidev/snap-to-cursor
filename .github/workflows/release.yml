@@ -147,6 +147,26 @@ jobs:
           ls -l apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/
           ls apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
 
+      # Mac downloads are a zip of the signed app, not a .dmg: macOS asks to "Open Anyway"
+      # for an un-notarized .dmg and then again for the app, but for a zip only for the app.
+      # ditto keeps the signature; unzipping it again checks that it survived.
+      - name: Zip the app
+        if: runner.os == 'macOS'
+        run: |
+          version="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
+          zip="$RUNNER_TEMP/SnapToCursor_${version}_macOS.zip"
+          ditto -c -k --keepParent "${{ matrix.app }}" "$zip"
+          ditto -x -k "$zip" "$RUNNER_TEMP/unzipped"
+          codesign --verify --deep --strict "$RUNNER_TEMP/unzipped/SnapToCursor.app"
+          ls -l "$zip"
+          echo "MAC_ZIP=$zip" >> "$GITHUB_ENV"
+
+      - name: Add the zip to the draft
+        if: runner.os == 'macOS' && env.IS_TAG == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" "$MAC_ZIP" --clobber
+
       # The NSIS installer doubles as the Windows update bundle; its .sig is what the updater
       # checks against the public key.
       - name: Windows installer and its updater signature exist
