@@ -27,8 +27,8 @@ use axum::{Json, Router};
 use tokio::time::Instant;
 
 use crate::commands::SettingsState;
-use crate::delivery::macos::MacDelivery;
 use crate::delivery::DeliverySettings;
+use crate::delivery::PlatformDelivery as MacDelivery;
 
 const MAX_PAUSE_SECS: u64 = 120;
 

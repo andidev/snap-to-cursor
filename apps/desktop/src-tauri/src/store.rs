@@ -139,37 +139,11 @@ fn is_invisible_format(c: char) -> bool {
     matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
 }
 
-/// Mark a file as downloaded, so Gatekeeper checks it the first time it is opened. The app
-/// writes owner-sent files itself, so they would otherwise carry no quarantine flag.
-/// A no-op outside macOS.
-#[cfg(target_os = "macos")]
+/// Mark a file as downloaded, so the OS checks it the first time it is opened: macOS's
+/// quarantine flag, or Windows' Mark of the Web. The app writes owner-sent files itself, so they
+/// would otherwise carry no such mark.
 pub fn quarantine(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    let secs = Utc::now().timestamp();
-    let value = format!("0081;{secs:x};SnapToCursor;");
-    // SAFETY: both C strings and the value buffer outlive the call; the length matches the buffer.
-    let rc = unsafe {
-        libc::setxattr(
-            c_path.as_ptr(),
-            c"com.apple.quarantine".as_ptr(),
-            value.as_ptr().cast(),
-            value.len(),
-            0,
-            0,
-        )
-    };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn quarantine(_path: &Path) -> std::io::Result<()> {
-    Ok(())
+    crate::platform::quarantine(path)
 }
 
 /// A file name that is safe to save under: no directories, control characters, `:` or leading
@@ -420,25 +394,20 @@ pub(crate) mod tests {
         assert!(!saved.ends_with(".pdf.pdf"), "{saved}");
     }
 
-    #[cfg(target_os = "macos")]
+    /// The OS's downloaded-file mark on `path`, if any.
     pub(crate) fn quarantine_attr(path: &Path) -> Option<String> {
-        use std::os::unix::ffi::OsStrExt;
-        let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-        let mut buf = [0u8; 256];
-        let n = unsafe {
-            libc::getxattr(
-                c_path.as_ptr(),
-                c"com.apple.quarantine".as_ptr(),
-                buf.as_mut_ptr().cast(),
-                buf.len(),
-                0,
-                0,
-            )
-        };
-        (n >= 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+        crate::platform::quarantine_mark(path)
     }
 
-    #[cfg(target_os = "macos")]
+    /// Whether `mark` is the one SnapToCursor writes on this OS.
+    pub(crate) fn is_our_mark(mark: &str) -> bool {
+        if cfg!(target_os = "windows") {
+            mark == crate::platform::zone_identifier_text()
+        } else {
+            mark.starts_with("0081;") && mark.ends_with(";SnapToCursor;")
+        }
+    }
+
     #[tokio::test]
     async fn file_capture_is_quarantined() {
         let dir = tempfile::tempdir().unwrap();
@@ -454,12 +423,10 @@ pub(crate) mod tests {
             .save_stream(m, ok_chunks(&[b"PK"]), 1024)
             .await
             .unwrap();
-        let attr = quarantine_attr(&rec.path).expect("quarantine xattr");
-        assert!(attr.starts_with("0081;"), "{attr}");
-        assert!(attr.ends_with(";SnapToCursor;"), "{attr}");
+        let attr = quarantine_attr(&rec.path).expect("downloaded-file mark");
+        assert!(is_our_mark(&attr), "{attr:?}");
     }
 
-    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn photo_capture_is_not_quarantined() {
         let dir = tempfile::tempdir().unwrap();

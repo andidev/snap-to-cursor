@@ -23,20 +23,20 @@ fn generate() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// Write the token atomically with mode 0600 (never briefly world-readable).
+/// Write the token atomically, with mode 0600 on macOS (never briefly world-readable).
 fn persist(file: &Path, token: &str) -> io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = file.with_extension("tmp");
     let _ = std::fs::remove_file(&tmp);
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    // Windows: the per-user app data folder is already private to the owner.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let mut f = opts.open(&tmp)?;
     f.write_all(token.as_bytes())?;
     f.sync_all()?;
     std::fs::rename(&tmp, file)
@@ -109,6 +109,7 @@ pub fn pairing_urls(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -145,6 +146,7 @@ mod tests {
         assert!(rx.has_changed().unwrap());
     }
 
+    #[cfg(unix)]
     #[test]
     fn token_file_is_0600() {
         let dir = tempfile::tempdir().unwrap();

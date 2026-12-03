@@ -363,6 +363,33 @@ describe("captures you send", () => {
     expect(screen.getByText(HINT)).toBeTruthy();
   });
 
+  it("keeps a result that asks for action until OK is tapped", async () => {
+    vi.useFakeTimers();
+    respond({ result: "copied", reason: "no_target" });
+    setup();
+    pickPhoto();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    const text = "Copied on your Mac. Press ⌘V to paste.";
+    expect(screen.getByText(text)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(screen.queryByText(text)).toBeNull();
+    expect(screen.getByText(HINT)).toBeTruthy();
+  });
+
+  it("keeps a paste with a note, and a plain paste has no OK", async () => {
+    vi.useFakeTimers();
+    respond({ result: "pasted", app: "Notepad", message: "It went as a file." });
+    setup();
+    pickPhoto();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(screen.getByText("Pasted into Notepad. It went as a file.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "OK" })).toBeTruthy();
+  });
+
   it("a new capture during the confirmation is not cut short by its timer", async () => {
     vi.useFakeTimers();
     respond({ result: "pasted", app: "Cursor" });

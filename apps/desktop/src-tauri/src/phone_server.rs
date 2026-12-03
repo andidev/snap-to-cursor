@@ -253,35 +253,10 @@ async fn require_token(State(state): State<PhoneState>, req: Request, next: Next
 /// within about this long; the stream ends and presence drops.
 pub const DROP_UNACKED_AFTER_SECS: i32 = 15;
 
-/// Darwin `TCP_RXT_CONNDROPTIME` (netinet/tcp.h); the libc crate does not export it.
-#[cfg(target_os = "macos")]
-const TCP_RXT_CONNDROPTIME: libc::c_int = 0x80;
-
-/// Applied to every accepted phone connection. Windows would use `TCP_MAXRT` here later.
+/// Applied to every accepted phone connection: `TCP_RXT_CONNDROPTIME` on macOS, `TCP_MAXRT` on
+/// Windows.
 pub fn drop_dead_connections(stream: &mut tokio::net::TcpStream) {
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::fd::AsRawFd;
-        let secs: libc::c_int = DROP_UNACKED_AFTER_SECS;
-        // SAFETY: valid socket fd for the lifetime of `stream`; value is a c_int of the given size.
-        let rc = unsafe {
-            libc::setsockopt(
-                stream.as_raw_fd(),
-                libc::IPPROTO_TCP,
-                TCP_RXT_CONNDROPTIME,
-                (&secs as *const libc::c_int).cast(),
-                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-            )
-        };
-        if rc != 0 {
-            eprintln!(
-                "could not set TCP_RXT_CONNDROPTIME: {}",
-                std::io::Error::last_os_error()
-            );
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = stream;
+    crate::platform::drop_unacked_after(stream, DROP_UNACKED_AFTER_SECS);
 }
 
 /// The phone server's sockets: `0.0.0.0:port` and, where the Mac has IPv6, `[::]:port` (IPv6
@@ -307,6 +282,10 @@ fn bind_ipv6_only(port: u16) -> std::io::Result<std::net::TcpListener> {
     use socket2::{Domain, Socket, Type};
     let socket = Socket::new(Domain::IPV6, Type::STREAM, None)?;
     socket.set_only_v6(true)?;
+    // On Windows, SO_REUSEADDR lets a socket take a port another one already holds, which would
+    // hide the conflict (and let another program share the phone port); Windows needs no
+    // TIME_WAIT workaround for a listener, so it is set elsewhere only.
+    #[cfg(not(windows))]
     socket.set_reuse_address(true)?;
     let addr = std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port));
     socket.bind(&addr.into())?;
@@ -332,34 +311,10 @@ pub fn ipv6_peer_is_local(peer: std::net::Ipv6Addr, own: &[(std::net::Ipv6Addr, 
     })
 }
 
-/// The Mac's IPv6 addresses with their prefix lengths, read now (networks change while the app
-/// runs). Empty if the interface list can't be read.
+/// The computer's IPv6 addresses with their prefix lengths, read now (networks change while the
+/// app runs). Empty if the interface list can't be read.
 pub fn own_ipv6_prefixes() -> Vec<(std::net::Ipv6Addr, u8)> {
-    let mut out = Vec::new();
-    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: getifaddrs fills `head` with a list we free with freeifaddrs below; every pointer
-    // read is checked for null and its family checked before the cast to sockaddr_in6.
-    unsafe {
-        if libc::getifaddrs(&mut head) != 0 {
-            return out;
-        }
-        let mut cur = head;
-        while !cur.is_null() {
-            let ifa = &*cur;
-            if !ifa.ifa_addr.is_null()
-                && !ifa.ifa_netmask.is_null()
-                && i32::from((*ifa.ifa_addr).sa_family) == libc::AF_INET6
-            {
-                let addr = &*(ifa.ifa_addr as *const libc::sockaddr_in6);
-                let mask = &*(ifa.ifa_netmask as *const libc::sockaddr_in6);
-                let len = u128::from_be_bytes(mask.sin6_addr.s6_addr).leading_ones() as u8;
-                out.push((std::net::Ipv6Addr::from(addr.sin6_addr.s6_addr), len));
-            }
-            cur = ifa.ifa_next;
-        }
-        libc::freeifaddrs(head);
-    }
-    out
+    crate::platform::own_ipv6_prefixes()
 }
 
 /// A listener that closes IPv6 connections from outside the Mac's network on accept (see
@@ -453,14 +408,19 @@ async fn static_asset(State(state): State<PhoneState>, req: Request) -> Response
         .unwrap()
 }
 
-/// The built page with `name` as its Home Screen title, its tab title, and a
-/// `snaptocursor-mac` meta tag the header reads.
+/// The built page with `name` as its Home Screen title, its tab title, a
+/// `snaptocursor-mac` meta tag the header reads, and a `snaptocursor-platform` meta tag
+/// (`mac` or `windows`) for the page's wording.
 pub fn named_index(html: &str, name: &str) -> String {
     let name = escape_html(name);
+    let platform = match crate::platform::Platform::current() {
+        crate::platform::Platform::Mac => "mac",
+        crate::platform::Platform::Windows => "windows",
+    };
     html.replacen(
         r#"<meta name="apple-mobile-web-app-title" content="SnapToCursor" />"#,
         &format!(
-            r#"<meta name="apple-mobile-web-app-title" content="{name}" /><meta name="snaptocursor-mac" content="{name}" />"#
+            r#"<meta name="apple-mobile-web-app-title" content="{name}" /><meta name="snaptocursor-mac" content="{name}" /><meta name="snaptocursor-platform" content="{platform}" />"#
         ),
         1,
     )
@@ -819,12 +779,21 @@ fn agent_jpeg_path(capture: &FsPath) -> PathBuf {
     capture.with_file_name(format!("{stem}.agent.jpg"))
 }
 
+/// Why a photo's agent JPEG couldn't be made.
+enum AgentJpegError {
+    /// The OS can't decode this format (e.g. HEIC without Windows' extensions): the text says
+    /// what to install.
+    MissingCodec(String),
+    /// Anything else; the text is for the owner.
+    Failed(String),
+}
+
 /// Writes the photo's agent-ready JPEG (what paste puts on the clipboard), off the async
-/// runtime: to a temp file next to it, then renamed into place. The error text is for the owner.
+/// runtime: to a temp file next to it, then renamed into place.
 async fn write_agent_jpeg(
     media: Arc<dyn MediaBackend>,
     capture: PathBuf,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, AgentJpegError> {
     let made = tokio::task::spawn_blocking(move || {
         let out = agent_jpeg_path(&capture);
         let tmp = out.with_extension("jpg.part");
@@ -840,8 +809,11 @@ async fn write_agent_jpeg(
     .await;
     match made {
         Ok(Ok(path)) => Ok(path),
-        Ok(Err(e)) => Err(format!("{e:#}")),
-        Err(e) => Err(format!("Delivery failed: {e}")),
+        Ok(Err(e)) => match e.downcast_ref::<crate::media::MissingCodec>() {
+            Some(m) => Err(AgentJpegError::MissingCodec(m.0.clone())),
+            None => Err(AgentJpegError::Failed(format!("{e:#}"))),
+        },
+        Err(e) => Err(AgentJpegError::Failed(format!("Delivery failed: {e}"))),
     }
 }
 
@@ -881,10 +853,17 @@ async fn free_capture(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let mut agent_jpeg = None;
+    let mut paste_kind = record.kind;
+    let mut note = None;
     if mode == DeliveryMode::Paste && record.kind == CaptureKind::Photo {
         match write_agent_jpeg(state.media.clone(), record.path.clone()).await {
             Ok(path) => agent_jpeg = Some(path),
-            Err(msg) => {
+            // The computer can't show this photo, but the file is fine: paste it as a file.
+            Err(AgentJpegError::MissingCodec(msg)) => {
+                paste_kind = CaptureKind::File;
+                note = Some(format!("{msg}, so it went as a file."));
+            }
+            Err(AgentJpegError::Failed(msg)) => {
                 let delivery = DeliveryResult::failed_os(DeliveryMode::Paste, msg);
                 return Json(
                     serde_json::json!({ "id": id, "kind": record.kind, "delivery": delivery }),
@@ -894,7 +873,7 @@ async fn free_capture(
         }
     }
     let input = PasteInput {
-        kind: record.kind,
+        kind: paste_kind,
         original: record.path.clone(),
         agent_jpeg,
         file_name: record.name.clone(),
@@ -912,6 +891,13 @@ async fn free_capture(
     })
     .await
     .unwrap_or_else(|e| DeliveryResult::failed_os(mode, format!("Delivery failed: {e}")));
+    let delivery = match note {
+        Some(note) if delivery.message.is_none() => DeliveryResult {
+            message: Some(note),
+            ..delivery
+        },
+        _ => delivery,
+    };
     Json(serde_json::json!({ "id": id, "kind": record.kind, "delivery": delivery })).into_response()
 }
 
@@ -1021,7 +1007,7 @@ mod tests {
             libc::getsockopt(
                 accepted.as_raw_fd(),
                 libc::IPPROTO_TCP,
-                TCP_RXT_CONNDROPTIME,
+                crate::platform::TCP_RXT_CONNDROPTIME,
                 (&mut value as *mut libc::c_int).cast(),
                 &mut len,
             )
@@ -1050,6 +1036,15 @@ mod name_tests {
         assert!(
             html.contains("<title>SnapToCursor \u{00b7} Office &quot;iMac&quot; &lt;2&gt;</title>")
         );
+    }
+
+    #[test]
+    fn index_says_which_platform_serves_it() {
+        let html = named_index(INDEX, "Laptop");
+        let want = if cfg!(windows) { "windows" } else { "mac" };
+        assert!(html.contains(&format!(
+            r#"<meta name="snaptocursor-platform" content="{want}" />"#
+        )));
     }
 
     #[test]

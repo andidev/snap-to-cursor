@@ -44,11 +44,12 @@ fn small_image_not_upscaled() {
     assert_eq!(out.dimensions(), (800, 600));
 }
 
-#[cfg(target_os = "macos")]
-mod mac {
+/// The same fixtures through this OS's backend: ImageIO and AVFoundation on macOS, WIC and
+/// Media Foundation on Windows.
+mod platform {
     use super::*;
-    use snaptocursor::media::macos::MacMedia;
     use snaptocursor::media::MediaBackend;
+    use snaptocursor::media::PlatformMedia as MacMedia;
 
     #[test]
     fn jpeg_downscaled_to_1568_long_edge() {
@@ -60,7 +61,15 @@ mod mac {
 
     #[test]
     fn heic_decodes() {
-        let img = MacMedia.decode(&fixture("sample.heic")).unwrap();
+        let img = match MacMedia.decode(&fixture("sample.heic")) {
+            Ok(img) => img,
+            // Windows reads HEIC only with Microsoft's HEIF Image Extensions installed.
+            Err(e) if cfg!(windows) && e.to_string().contains("HEIF Image Extensions") => {
+                eprintln!("skipped: {e}");
+                return;
+            }
+            Err(e) => panic!("{e:#}"),
+        };
         assert_eq!(img.dimensions(), (4032, 3024));
         // Top-left quadrant of the fixture is blue-ish (0.2, 0.3, 0.9); the generator
         // draws with CoreGraphics' bottom-left origin, so its third quadrant lands on top.

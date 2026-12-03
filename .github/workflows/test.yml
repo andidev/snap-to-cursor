@@ -7,8 +7,17 @@ on:
 
 jobs:
   test:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
+      # Keep LF line endings on Windows, so the bash scripts and embedded files are as on macOS.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -21,4 +30,6 @@ jobs:
           workspaces: apps/desktop/src-tauri
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
-      - run: bash scripts/test-release-scripts.sh
+      # The release scripts run on the macOS release job.
+      - if: runner.os == 'macOS'
+        run: bash scripts/test-release-scripts.sh

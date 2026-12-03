@@ -33,9 +33,10 @@
         <p class="sub">Photos, videos and files from your phone, pasted at your cursor or saved to a folder. Over your own Wi-Fi. No cloud, no account, no phone app.</p>
         <div class="buttons">
           <a class="button primary" href="https://github.com/andidev/snap-to-cursor/releases/latest">Download for macOS</a>
+          <a class="button primary" href="https://github.com/andidev/snap-to-cursor/releases/latest">Download for Windows</a>
           <a class="button" href="https://github.com/andidev/snap-to-cursor">View on GitHub</a>
         </div>
-        <p class="fine">Free · MIT · Windows coming soon · <a href="#install">How to open it the first time</a></p>
+        <p class="fine">Free · MIT · macOS and Windows 10/11 · <a href="#install">How to open it the first time</a></p>
       </div>
       <figure class="picture" aria-label="A photo taken on the phone appears in a chat box on the computer">
         <svg viewBox="0 0 420 260" role="img">
@@ -65,13 +66,13 @@
       <div><h3>Local only</h3><p>Your phone talks straight to your computer over your own network. Nothing goes through a server.</p></div>
       <div><h3>Photos, videos, files</h3><p>Paste at the cursor, or save to Downloads or a folder you choose, with one tap on the phone.</p></div>
       <div><h3>Pair once</h3><p>Scan a QR code and you stay connected across reboots. One phone can pair with several computers.</p></div>
-      <div><h3>The phone you have</h3><p>iPhone (Safari or Chrome) and Android (Chrome). Nothing to install from an app store.</p></div>
+      <div><h3>The phone you have</h3><p>iPhone (Safari or Chrome) and Android (Chrome). Nothing to install from an app store. On the computer: macOS or Windows.</p></div>
     </section>
 
     <section class="how wrap">
       <h2>How it works</h2>
       <ol class="steps">
-        <li><b>Install</b><span>Download SnapToCursor and open it. It lives in your menu bar.</span></li>
+        <li><b>Install</b><span>Download SnapToCursor and open it. It lives in your menu bar, or the system tray on Windows.</span></li>
         <li><b>Scan</b><span>Choose <i>Connect a phone…</i> and scan the QR code with your phone's camera.</span></li>
         <li><b>Snap</b><span>Put your cursor where the photo should go and tap the shutter on your phone.</span></li>
       </ol>
@@ -79,6 +80,7 @@
 
     <section id="install" class="install wrap">
       <h2>Install</h2>
+      <h3>macOS</h3>
       <ol>
         <li>Download <code>SnapToCursor.dmg</code> from the <a href="https://github.com/andidev/snap-to-cursor/releases/latest">latest release</a>, open it and drag <b>SnapToCursor</b> into <b>Applications</b>.</li>
         <li>Open SnapToCursor. macOS stops it the first time (see below).</li>
@@ -94,7 +96,21 @@
         </ol>
         <p>Prefer the Terminal? This removes the "downloaded from the internet" mark:</p>
         <div class="code"><code>xattr -dr com.apple.quarantine /Applications/SnapToCursor.app</code><button type="button" class="copy">Copy</button></div>
-        <p class="fine">Every release is built from the public source by GitHub Actions. Updates install from the menu bar, signed and checked by the app.</p>
+      </div>
+      <h3>Windows</h3>
+      <ol>
+        <li>Download <code>SnapToCursor_…_x64-setup.exe</code> from the <a href="https://github.com/andidev/snap-to-cursor/releases/latest">latest release</a> and open it. Windows stops it the first time (see below).</li>
+        <li>It installs for your user account, with no administrator rights, and starts. SnapToCursor lives in the <b>system tray</b>; click <b>^</b> next to the clock if you don't see it.</li>
+        <li>When Windows Firewall asks, leave <b>Private networks</b> ticked and click <b>Allow</b>, so your phone can reach it.</li>
+      </ol>
+      <div class="note">
+        <h3>"Windows protected your PC"</h3>
+        <p>SnapToCursor isn't code-signed yet (a code-signing certificate costs money every year), so Microsoft Defender SmartScreen doesn't recognise it. You only have to get past this once:</p>
+        <ol>
+          <li>Click <b>More info</b>.</li>
+          <li>Click <b>Run anyway</b>.</li>
+        </ol>
+        <p class="fine">Every release is built from the public source by GitHub Actions. Updates install from SnapToCursor's menu, signed and checked by the app.</p>
       </div>
     </section>
 
@@ -120,8 +136,9 @@
 
     <section id="faq" class="faq wrap">
       <h2>FAQ</h2>
-      <details><summary>Why doesn't it paste?</summary><p>Check that Accessibility is on for SnapToCursor in System Settings → Privacy &amp; Security → Accessibility, and that a text field has focus. Without Accessibility, captures are copied to the clipboard instead.</p></details>
-      <details><summary>The phone can't connect.</summary><p>Both devices must be on the same network; guest networks often block devices from talking to each other. Allow incoming connections if macOS asks.</p></details>
+      <details><summary>Why doesn't it paste?</summary><p>On a Mac, check that Accessibility is on for SnapToCursor in System Settings → Privacy &amp; Security → Accessibility, and that a text field has focus. Without Accessibility, captures are copied to the clipboard instead. On Windows, SnapToCursor can't paste into an app running as administrator: the capture is copied, so press Ctrl+V there yourself.</p></details>
+      <details><summary>The phone can't connect.</summary><p>Both devices must be on the same network; guest networks often block devices from talking to each other. Allow incoming connections if macOS asks. On Windows, allow SnapToCursor when Windows Firewall asks, and make sure your Wi-Fi is set to a Private network, not Public: Settings warns you when it isn't.</p></details>
+      <details><summary>Windows can't read my iPhone's HEIC photos.</summary><p>Windows needs Microsoft's HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store for HEIC photos and HEVC videos. Without them, SnapToCursor still pastes or saves the file, but can't show it as an image.</p></details>
       <details><summary>Does it work away from home?</summary><p>Not yet. Phone and computer need to be on the same network.</p></details>
       <details><summary>Why "Cursor"?</summary><p>It's the cursor where you type: SnapToCursor pastes into any app. (Yes, that includes the Cursor editor.)</p></details>
       <p class="fine">More in the <a href="https://github.com/andidev/snap-to-cursor#faq">README</a>.</p>
