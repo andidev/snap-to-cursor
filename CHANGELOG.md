@@ -6,6 +6,13 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Linux (x86_64): pasting at the cursor, saving to a folder, videos, files and agent requests,
+  as an AppImage (updates itself) or a `.deb`. Tested on Ubuntu 24.04 with GNOME on Wayland,
+  where pasting uses the RemoteDesktop portal (the desktop asks once to allow keyboard
+  access). The X11 (XTest) and KDE paths are built but not yet tested on a device.
+
 ### Changed
 
 - The Mac download is now `SnapToCursor_X.Y.Z_macOS.zip` instead of a `.dmg`. macOS asks you to

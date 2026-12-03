@@ -13,6 +13,7 @@
 <p align="center">
   <a href="https://github.com/andidev/snap-to-cursor/releases/latest"><b>Download for macOS</b></a>
   &nbsp;·&nbsp; <a href="https://github.com/andidev/snap-to-cursor/releases/latest"><b>Download for Windows</b></a>
+  &nbsp;·&nbsp; <a href="https://github.com/andidev/snap-to-cursor/releases/latest"><b>Download for Linux</b></a>
   &nbsp;·&nbsp; <a href="https://andidev.github.io/snap-to-cursor/">Website</a>
   &nbsp;·&nbsp; <a href="LICENSE">Apache-2.0 licensed</a>
 </p>
@@ -44,7 +45,7 @@ Coding agents increasingly need to see the real world: *is the LED green now? wh
 
 ### Pair once
 
-Scan a QR code from the menu bar (or the Windows system tray) and you're connected, across reboots and Wi-Fi reconnects. Add the page to your Home Screen and it opens like an app. One phone can be paired with several computers, each with its own name.
+Scan a QR code from the menu bar (or the Windows or Linux system tray) and you're connected, across reboots and Wi-Fi reconnects. Add the page to your Home Screen and it opens like an app. One phone can be paired with several computers, each with its own name.
 
 ### Stays up to date
 
@@ -52,7 +53,7 @@ When a new version is out, SnapToCursor tells you once and adds **Update** to it
 
 ### Works with the phone you have
 
-iPhone (Safari or Chrome) and Android (Chrome). Nothing to install from an app store. On the computer: macOS, or Windows 10 and 11.
+iPhone (Safari or Chrome) and Android (Chrome). Nothing to install from an app store. On the computer: macOS, Windows 10 and 11, or Linux (Ubuntu 24.04 with GNOME on Wayland is the tested setup; X11 and KDE are supported too).
 
 ## Install
 
@@ -102,10 +103,21 @@ Updates install without this warning.
 
 You can check what you're running: every release is built from this repository's source by GitHub Actions, and the build log is public.
 
+### Linux
+
+1. Download `SnapToCursor_…_amd64.AppImage` or `SnapToCursor_…_amd64.deb` from the [latest release](https://github.com/andidev/snap-to-cursor/releases/latest).
+   * **AppImage:** run `chmod +x SnapToCursor_*.AppImage`, then run it. It updates itself.
+   * **.deb:** run `sudo apt install ./SnapToCursor_*.deb`. **Update** opens the releases page instead of installing by itself.
+2. SnapToCursor lives in the **system tray**. Stock GNOME (not Ubuntu) shows no tray icons: install the *AppIndicator and KStatusNotifierItem Support* extension. Ubuntu has it built in. Settings shows a note when it can't find a tray.
+3. Optional, for video thumbnails and HEIC photos: `sudo apt install ffmpeg libheif-examples`. The `.deb` recommends them.
+4. On Wayland, allow **keyboard access** the first time a capture should paste (see below). On X11 there's nothing to allow.
+
+SnapToCursor never needs root.
+
 ## Connect your phone
 
 1. Make sure your phone and computer are on the **same Wi-Fi**.
-2. In SnapToCursor's menu (the menu bar on a Mac, the system tray on Windows), choose **Connect a phone…** and scan the QR code with your phone's camera.
+2. In SnapToCursor's menu (the menu bar on a Mac, the system tray on Windows and Linux), choose **Connect a phone…** and scan the QR code with your phone's camera.
 3. Optional: **Add to Home Screen** from the browser's share menu, so it opens like an app.
 
 On the phone, **Goes to** chooses where captures end up: **Paste** at your cursor, or a folder (Downloads unless you pick another in Settings).
@@ -151,6 +163,10 @@ On a Mac, check that **Accessibility** is on for SnapToCursor in **System Settin
 
 On Windows, SnapToCursor can't press keys in an app that runs as administrator: Windows doesn't allow it. The capture is still copied, and the phone says so: press **Ctrl+V** in that app yourself.
 
+On Linux with Wayland, the desktop has to allow SnapToCursor to press keys. The first time a capture should paste, it is copied and the desktop asks to allow remote interaction or keyboard. Click **Allow** (or **Share**). If you allow within 10 seconds, that capture pastes; after that, captures paste directly. GNOME remembers it across restarts and logins. **Settings → Keyboard access** shows the state and can ask again. If you refused, press **Ctrl+V** yourself after each capture.
+
+Wayland can't tell which window is in front, so SnapToCursor always presses **Ctrl+V**. In a plain terminal (not Claude Code), press **Ctrl+Shift+V** yourself to paste a file path. A paste goes into whatever window has focus: a file manager window would get a copy of the file. On X11, SnapToCursor reads the window in front and uses **Ctrl+Shift+V** in terminals by itself.
+
 ### How do I paste a photo into Claude Code on Windows?
 
 Claude Code in a Windows terminal reads an image from the clipboard on **Alt+V**, so SnapToCursor presses Alt+V for photos in Windows Terminal, PowerShell and the Command Prompt, and Ctrl+V everywhere else. To change it for one app, add its exe name to `paste-keys.json` in `%LOCALAPPDATA%\dev.andidev.snaptocursor`, for example `{"Cursor.exe": "alt"}`.
@@ -168,11 +184,13 @@ macOS sometimes forgets the Accessibility permission when an app that isn't nota
 * Both devices must be on the same network. Guest networks and some office Wi-Fi block devices from talking to each other.
 * Allow incoming connections if macOS asks.
 * On Windows, allow SnapToCursor when Windows Firewall asks, with **Private networks** ticked. If your Wi-Fi is set to **Public**, the firewall still keeps phones out: Settings warns about it, and **Settings → Network & internet** switches it to **Private**. Missed the prompt? Allow SnapToCursor under **Windows Security → Firewall & network protection → Allow an app through firewall**.
+* On Linux, a firewall can keep phones out. Ubuntu's `ufw` is off by default; if you turned it on: `sudo ufw allow 47800:47801/tcp`. On Fedora: `sudo firewall-cmd --add-port=47800-47801/tcp --permanent && sudo firewall-cmd --reload`.
+* The `.local` name works when Avahi runs (most desktops). Otherwise SnapToCursor answers mDNS itself. The IP address link always works.
 * SnapToCursor uses ports **47800** (phone) and **47801** (agents). If another program holds one, Settings says which.
 
 ### How do I update?
 
-When a new version is out, you get a notification and SnapToCursor's menu shows **Update to …**. Click it: SnapToCursor installs the update and restarts. Settings shows which version you have.
+When a new version is out, you get a notification and SnapToCursor's menu shows **Update to …**. (The Linux `.deb` can't update itself: **Update** opens the releases page.) Click it: SnapToCursor installs the update and restarts. Settings shows which version you have.
 
 ### Does it work away from home?
 
@@ -184,11 +202,11 @@ It's the cursor where you type: SnapToCursor pastes into any app. (Yes, that inc
 
 ## Build from source
 
-Requires Node 24+, pnpm and Rust. On Windows, also the Visual Studio Build Tools with **Desktop development with C++** (WebView2 is part of Windows 11).
+Requires Node 24+, pnpm and Rust. On Windows, also the Visual Studio Build Tools with **Desktop development with C++** (WebView2 is part of Windows 11). On Linux, the packages CI installs: `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev pkg-config file`.
 
 ```sh
 pnpm install
-pnpm build      # builds the phone page, settings and the app (.app on macOS, setup .exe on Windows)
+pnpm build      # builds the phone page, settings and the app (.app on macOS, setup .exe on Windows, AppImage and .deb on Linux)
 pnpm test
 pnpm dev        # runs the app in development
 ```
