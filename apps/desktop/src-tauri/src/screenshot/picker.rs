@@ -52,10 +52,10 @@ pub fn resolve(
         Gesture::Click(p) => {
             let d = display_at(displays, p)?;
             match window_at(windows, p, own_pid) {
-                Some(w) => w.frame.intersect(&d.frame).map(|rect| Selection::Window {
-                    display: d.id,
-                    rect,
-                }),
+                Some(w) => w
+                    .frame
+                    .intersect(&d.frame)
+                    .map(|rect| Selection::Window { display: d.id, rect }),
                 None => Some(Selection::Display { display: d.id }),
             }
         }
@@ -67,10 +67,8 @@ pub fn resolve(
                 w: (a.x - b.x).abs(),
                 h: (a.y - b.y).abs(),
             };
-            rect.intersect(&d.frame).map(|rect| Selection::Area {
-                display: d.id,
-                rect,
-            })
+            rect.intersect(&d.frame)
+                .map(|rect| Selection::Area { display: d.id, rect })
         }
     }
 }
@@ -85,12 +83,8 @@ pub fn crop_rect(sel: &Selection, d: &DisplayShot) -> (u32, u32, u32, u32) {
     let (iw, ih) = (d.image.width() as f64, d.image.height() as f64);
     let x0 = ((rect.x - d.frame.x) * d.scale).floor().clamp(0.0, iw);
     let y0 = ((rect.y - d.frame.y) * d.scale).floor().clamp(0.0, ih);
-    let x1 = ((rect.x + rect.w - d.frame.x) * d.scale)
-        .ceil()
-        .clamp(x0, iw);
-    let y1 = ((rect.y + rect.h - d.frame.y) * d.scale)
-        .ceil()
-        .clamp(y0, ih);
+    let x1 = ((rect.x + rect.w - d.frame.x) * d.scale).ceil().clamp(x0, iw);
+    let y1 = ((rect.y + rect.h - d.frame.y) * d.scale).ceil().clamp(y0, ih);
     (x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32)
 }
 
@@ -144,18 +138,12 @@ mod tests {
 
     #[test]
     fn small_move_is_a_click() {
-        assert!(matches!(
-            classify(p(10., 10.), p(13., 12.)),
-            Gesture::Click(_)
-        ));
+        assert!(matches!(classify(p(10., 10.), p(13., 12.)), Gesture::Click(_)));
     }
 
     #[test]
     fn four_points_is_a_drag() {
-        assert!(matches!(
-            classify(p(10., 10.), p(14., 10.)),
-            Gesture::Drag(..)
-        ));
+        assert!(matches!(classify(p(10., 10.), p(14., 10.)), Gesture::Drag(..)));
     }
 
     #[test]
@@ -209,28 +197,19 @@ mod tests {
         let g = Gesture::Drag(p(900., 500.), p(1100., 300.));
         assert_eq!(
             resolve(&g, &ds, &[], OWN),
-            Some(Selection::Area {
-                display: 1,
-                rect: r(900., 300., 100., 200.)
-            })
+            Some(Selection::Area { display: 1, rect: r(900., 300., 100., 200.) })
         );
         let g = Gesture::Drag(p(200., 400.), p(100., 100.));
         assert_eq!(
             resolve(&g, &ds, &[], OWN),
-            Some(Selection::Area {
-                display: 1,
-                rect: r(100., 100., 100., 300.)
-            })
+            Some(Selection::Area { display: 1, rect: r(100., 100., 100., 300.) })
         );
     }
 
     #[test]
     fn crop_rect_scales_points_to_pixels() {
         let d = shot(1, r(0., 0., 1512., 982.), 2.);
-        let sel = Selection::Area {
-            display: 1,
-            rect: r(10.5, 20., 100., 50.),
-        };
+        let sel = Selection::Area { display: 1, rect: r(10.5, 20., 100., 50.) };
         assert_eq!(crop_rect(&sel, &d), (21, 40, 200, 100));
     }
 
@@ -242,13 +221,7 @@ mod tests {
         ];
         let wins = [win(1, r(-1000., 0., 400., 300.), 8, "Safari", 0)];
         let sel = resolve(&Gesture::Click(p(-900., 10.)), &ds, &wins, OWN).unwrap();
-        assert_eq!(
-            sel,
-            Selection::Window {
-                display: 2,
-                rect: r(-1000., 0., 400., 300.)
-            }
-        );
+        assert_eq!(sel, Selection::Window { display: 2, rect: r(-1000., 0., 400., 300.) });
         assert_eq!(crop_rect(&sel, &ds[1]), (920, 200, 400, 300));
     }
 
@@ -257,24 +230,15 @@ mod tests {
         let ds = [shot(1, r(0., 0., 100., 100.), 1.)];
         assert_eq!(resolve(&Gesture::Click(p(500., 500.)), &ds, &[], OWN), None);
         assert_eq!(resolve(&Gesture::Enter(p(-1., 5.)), &ds, &[], OWN), None);
-        assert_eq!(
-            resolve(&Gesture::Drag(p(500., 500.), p(600., 600.)), &ds, &[], OWN),
-            None
-        );
+        assert_eq!(resolve(&Gesture::Drag(p(500., 500.), p(600., 600.)), &ds, &[], OWN), None);
     }
 
     #[test]
     fn crop_returns_selected_pixels() {
         let mut d = shot(1, r(0., 0., 10., 10.), 2.);
         d.image.put_pixel(4, 6, image::Rgba([1, 2, 3, 255]));
-        let frozen = Frozen {
-            displays: vec![d],
-            windows: vec![],
-        };
-        let sel = Selection::Area {
-            display: 1,
-            rect: r(2., 3., 2., 2.),
-        };
+        let frozen = Frozen { displays: vec![d], windows: vec![] };
+        let sel = Selection::Area { display: 1, rect: r(2., 3., 2., 2.) };
         let img = crop(&frozen, &sel).unwrap();
         assert_eq!(img.dimensions(), (4, 4));
         assert_eq!(img.get_pixel(0, 0).0, [1, 2, 3, 255]);

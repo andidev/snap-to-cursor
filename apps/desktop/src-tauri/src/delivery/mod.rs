@@ -3,9 +3,9 @@
 
 #[cfg(target_os = "linux")]
 pub mod linux;
-pub mod linux_rules;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod linux_rules;
 pub mod paste_keys;
 pub mod win_rules;
 #[cfg(target_os = "windows")]

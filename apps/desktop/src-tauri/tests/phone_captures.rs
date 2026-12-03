@@ -448,7 +448,8 @@ async fn paste_without_the_codec_pastes_the_photo_as_a_file() {
     assert_eq!(body["kind"], "photo", "{body}");
     assert_eq!(body["delivery"]["result"], "copied", "{body}");
     assert_eq!(
-        body["delivery"]["message"], "Windows can't read HEIC photos, so it went as a file.",
+        body["delivery"]["message"],
+        "Windows can't read HEIC photos, so it went as a file.",
         "{body}"
     );
     let calls = e.deliverer.calls.lock().unwrap();

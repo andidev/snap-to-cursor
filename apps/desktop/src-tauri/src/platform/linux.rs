@@ -46,10 +46,7 @@ const DBUS_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Run `work` on its own thread and give up on it after `limit`: a stuck session bus must
 /// never hold up startup.
-fn within<T: Send + 'static>(
-    limit: Duration,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
+fn within<T: Send + 'static>(limit: Duration, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(work());
