@@ -44,6 +44,11 @@ jobs:
             args: ""
             rust_targets: ""
             app: ""
+          # AppImage + .deb; latest.json gains linux-x86_64.
+          - platform: ubuntu-22.04
+            args: ""
+            rust_targets: ""
+            app: ""
     runs-on: ${{ matrix.platform }}
     defaults:
       run:
@@ -70,6 +75,12 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: apps/desktop/src-tauri
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev ffmpeg libheif-examples
 
       - run: pnpm install --frozen-lockfile
       - name: Tests
@@ -174,6 +185,13 @@ jobs:
         run: |
           ls -l apps/desktop/src-tauri/target/release/bundle/nsis/
           ls apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe.sig
+
+      # The AppImage doubles as the Linux update bundle; its .sig is what the updater checks.
+      - name: Linux bundles and the AppImage updater signature exist
+        if: runner.os == 'Linux'
+        run: |
+          ls -l apps/desktop/src-tauri/target/release/bundle/appimage/ apps/desktop/src-tauri/target/release/bundle/deb/
+          ls apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage.sig
 
       # Any failed check after the draft was made deletes it, so a broken build can't be
       # published by mistake. A release that is already published is never touched.
