@@ -14,9 +14,11 @@ export const STYLE_NAMES: Record<PickerStyle, string> = { glow: "Glow", frosted:
 const SHADE = "rgba(8,9,12,0.8)";
 /**
  * When the whole display would be taken: a thin translucent band along its edges that fades out
- * within a few points, so full screen reads as selected without covering anything.
+ * within about 50 points, so full screen reads as selected without covering anything.
  */
-const FULL_SCREEN_EDGE = "inset 0 0 16px 2px rgba(8,9,12,0.6)";
+// A see-through white line at the very edge shows on dark wallpapers; the dark band fading inward
+// shows on light ones.
+const FULL_SCREEN_EDGE = "inset 0 0 0 3px rgba(255,255,255,0.35), inset 0 0 40px 10px rgba(8,9,12,0.7)";
 /** How the highlight moves between windows: short enough never to lag behind the mouse. */
 const GLIDE_MS = 120;
 const glide = (props: string[]) => props.map((p) => `${p} ${GLIDE_MS}ms ease-out`).join(", ");
