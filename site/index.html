@@ -3,16 +3,40 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SnapToCursor: photos from your phone, pasted where you're typing</title>
-  <meta name="description" content="Snap a photo on your phone and it lands where you're typing on your Mac, or with your AI agent. Over your own Wi-Fi. No cloud, no account, no phone app. Free and open source.">
+  <title>SnapToCursor: send photos from your phone to your Mac or PC, pasted where you're typing</title>
+  <meta name="description" content="Send photos, videos and files from your iPhone or Android phone to your Mac or Windows PC (Linux coming soon), pasted where you're typing or handed to your AI agent over MCP. Over your own Wi-Fi: no cloud, no account, no phone app. Free and open source.">
+  <link rel="canonical" href="https://andidev.github.io/snap-to-cursor/">
   <link rel="icon" href="icon.png">
   <link rel="stylesheet" href="style.css">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://andidev.github.io/snap-to-cursor/">
-  <meta property="og:title" content="SnapToCursor">
-  <meta property="og:description" content="Snap it on your phone. It lands where you're typing. Over your own Wi-Fi, no cloud, no account.">
+  <meta property="og:site_name" content="SnapToCursor">
+  <meta property="og:title" content="SnapToCursor: phone photos, pasted where you're typing">
+  <meta property="og:description" content="Snap it on your phone. It lands where you're typing on your Mac or PC, or with your AI agent. Over your own Wi-Fi, no cloud, no account.">
   <meta property="og:image" content="https://andidev.github.io/snap-to-cursor/og.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="SnapToCursor: snap it on your phone, it lands where you're typing.">
   <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="SnapToCursor: phone photos, pasted where you're typing">
+  <meta name="twitter:description" content="Snap it on your phone. It lands where you're typing on your Mac or PC, or with your AI agent. Over your own Wi-Fi, no cloud, no account.">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "SnapToCursor",
+    "description": "Send photos, videos and files from your phone to your computer over your own Wi-Fi, pasted where you're typing or handed to your AI agent through a local MCP server.",
+    "url": "https://andidev.github.io/snap-to-cursor/",
+    "image": "https://andidev.github.io/snap-to-cursor/og.png",
+    "applicationCategory": "UtilitiesApplication",
+    "operatingSystem": "macOS, Windows 10, Windows 11",
+    "downloadUrl": "https://github.com/andidev/snap-to-cursor/releases/latest",
+    "license": "https://www.apache.org/licenses/LICENSE-2.0",
+    "isAccessibleForFree": true,
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+    "author": { "@type": "Person", "name": "andidev", "url": "https://github.com/andidev" }
+  }
+  </script>
 </head>
 <body>
   <header class="top wrap">
@@ -30,13 +54,13 @@
       <div class="pitch">
         <h1><img src="icon.png" width="64" height="64" alt="">SnapToCursor</h1>
         <p class="lead">Snap it on your phone. It lands where you're typing.</p>
-        <p class="sub">Photos, videos and files from your phone, pasted at your cursor or saved to a folder. Over your own Wi-Fi. No cloud, no account, no phone app.</p>
+        <p class="sub">Send photos, videos and files from your iPhone or Android phone to your Mac or PC, pasted at your cursor or saved to a folder. Over your own Wi-Fi. No cloud, no account, no phone app.</p>
         <div class="buttons">
           <a class="button primary" href="https://github.com/andidev/snap-to-cursor/releases/latest">Download for macOS</a>
           <a class="button primary" href="https://github.com/andidev/snap-to-cursor/releases/latest">Download for Windows</a>
           <a class="button" href="https://github.com/andidev/snap-to-cursor">View on GitHub</a>
         </div>
-        <p class="fine">Free · Apache-2.0 · macOS and Windows 10/11 · <a href="#install">How to open it the first time</a></p>
+        <p class="fine">Free · Apache-2.0 · macOS and Windows 10/11, Linux coming soon · <a href="#install">How to open it the first time</a></p>
       </div>
       <figure class="picture">
         <video src="media/demo-paste.mp4" poster="media/demo-paste.jpg" autoplay muted loop playsinline width="1608" height="1150" aria-label="A photo of a printer label, taken on the phone, is pasted into a Claude chat on the computer, and Claude answers which paper rolls fit."></video>
@@ -49,7 +73,7 @@
       <div><h3>Local only</h3><p>Your phone talks straight to your computer over your own network. Nothing goes through a server.</p></div>
       <div><h3>Photos, videos, files</h3><p>Paste at the cursor, or save to Downloads or a folder you choose, with one tap on the phone.</p></div>
       <div><h3>Pair once</h3><p>Scan a QR code and you stay connected across reboots. One phone can pair with several computers.</p></div>
-      <div><h3>The phone you have</h3><p>iPhone (Safari or Chrome) and Android (Chrome). Nothing to install from an app store. On the computer: macOS or Windows.</p></div>
+      <div><h3>The phone you have</h3><p>iPhone (Safari or Chrome) and Android (Chrome). Nothing to install from an app store. On the computer: macOS or Windows, with Linux coming soon.</p></div>
     </section>
 
     <section class="how wrap">
@@ -128,6 +152,9 @@
       <details><summary>Why doesn't it paste?</summary><p>On a Mac, check that Accessibility is on for SnapToCursor in System Settings → Privacy &amp; Security → Accessibility, and that a text field has focus. Without Accessibility, captures are copied to the clipboard instead. On Windows, SnapToCursor can't paste into an app running as administrator: the capture is copied, so press Ctrl+V there yourself.</p></details>
       <details><summary>The phone can't connect.</summary><p>Both devices must be on the same network; guest networks often block devices from talking to each other. Allow incoming connections if macOS asks. On Windows, allow SnapToCursor when Windows Firewall asks, and make sure your Wi-Fi is set to a Private network, not Public: Settings warns you when it isn't.</p></details>
       <details><summary>Windows can't read my iPhone's HEIC photos.</summary><p>Windows needs Microsoft's HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store for HEIC photos and HEVC videos. Without them, SnapToCursor still pastes or saves the file, but can't show it as an image.</p></details>
+      <details><summary>How do I get photos from my iPhone to a Windows PC without iCloud?</summary><p>Install SnapToCursor on the PC, scan its QR code with the iPhone's camera, and tap the shutter. The photo goes straight over your Wi-Fi into the app you're typing in, or into a folder. No iCloud, no cable, no app from the App Store. It works the same from an Android phone, and to a Mac.</p></details>
+      <details><summary>Is it an AirDrop alternative?</summary><p>For phone-to-computer, yes, and one that also works between an iPhone and Windows, or an Android phone and a Mac. Unlike AirDrop, it puts the photo where your cursor is instead of in Downloads, and your AI agent can ask for one. It only goes one way: from the phone to the computer.</p></details>
+      <details><summary>Does it work on Linux?</summary><p>Not yet; Linux support is coming soon. Watch the <a href="https://github.com/andidev/snap-to-cursor/releases">releases</a> to hear when it's out.</p></details>
       <details><summary>Does it work away from home?</summary><p>Not yet. Phone and computer need to be on the same network.</p></details>
       <details><summary>Why "Cursor"?</summary><p>It's the cursor where you type: SnapToCursor pastes into any app. (Yes, that includes the Cursor editor.)</p></details>
       <p class="fine">More in the <a href="https://github.com/andidev/snap-to-cursor#faq">README</a>.</p>
