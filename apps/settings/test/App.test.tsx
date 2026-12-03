@@ -557,6 +557,46 @@ describe("updates", () => {
   });
 });
 
+describe("settings App on Linux", () => {
+  const linux = { ...status, platform: "linux" };
+
+  it("says PC and your file manager, with no Accessibility row or Windows notes", async () => {
+    current = {
+      ...linux,
+      delivery: { mode: "folder", folder_name: null },
+      pairing_urls: [],
+      network_public: true,
+      permissions: { accessibility: false, notifications: "notdetermined" },
+    };
+    await renderApp();
+    expect(screen.getByText("Show in your file manager")).toBeTruthy();
+    expect(screen.getByText("No network address found. Connect this PC to Wi-Fi.")).toBeTruthy();
+    expect(screen.queryByText("Accessibility")).toBeNull();
+    expect(screen.queryByText("Permissions")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("explains a missing tray icon, and says nothing when the tray works", async () => {
+    current = { ...linux, tray_missing: true };
+    await renderApp();
+    expect(
+      screen.getByText(
+        "Your desktop can't show SnapToCursor's icon in the top bar. On GNOME, turn on the AppIndicator extension. Everything in the menu is also here.",
+      ),
+    ).toBeTruthy();
+    cleanup();
+    current = { ...linux, tray_missing: false };
+    await renderApp();
+    expect(screen.queryByText(/top bar/)).toBeNull();
+  });
+
+  it("has no administrator note in paste mode", async () => {
+    current = { ...linux };
+    await renderApp();
+    expect(screen.queryByText(/administrator/)).toBeNull();
+  });
+});
+
 describe("settings App on Windows", () => {
   const win = { ...status, platform: "windows" };
 

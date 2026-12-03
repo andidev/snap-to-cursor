@@ -295,7 +295,7 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
 fn press_paste(paste: PasteKey) -> anyhow::Result<()> {
     let modifier = match paste {
         PasteKey::Alt => VK_MENU,
-        PasteKey::Ctrl | PasteKey::Cmd => VK_CONTROL,
+        PasteKey::Ctrl | PasteKey::CtrlShift | PasteKey::Cmd => VK_CONTROL,
     };
     let mut inputs = Vec::new();
     for held in [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN] {

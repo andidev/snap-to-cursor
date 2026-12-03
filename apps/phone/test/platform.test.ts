@@ -27,6 +27,13 @@ describe("hostPlatform", () => {
     expect(pasteKeys()).toBe("Ctrl+V");
   });
 
+  it("reads Linux from the tag", () => {
+    servedBy("linux");
+    expect(hostPlatform()).toBe("linux");
+    expect(computer()).toBe("PC");
+    expect(pasteKeys()).toBe("Ctrl+V");
+  });
+
   it("treats an unknown value as a Mac", () => {
     servedBy("beos");
     expect(hostPlatform()).toBe("mac");
@@ -52,6 +59,13 @@ describe("Windows wording", () => {
     );
     expect(describeDelivery({ mode: "paste", result: "copied", reason: "elevated" })).toBe(
       "Copied on your PC. The app in front runs as administrator, so press Ctrl+V there yourself.",
+    );
+  });
+
+  it("says when keyboard access is missing", () => {
+    servedBy("linux");
+    expect(describeDelivery({ mode: "paste", result: "copied", reason: "no_keyboard" })).toBe(
+      "Copied on your PC. Allow keyboard access in SnapToCursor's Settings to paste for you.",
     );
   });
 

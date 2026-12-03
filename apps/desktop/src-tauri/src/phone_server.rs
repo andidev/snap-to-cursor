@@ -254,7 +254,7 @@ async fn require_token(State(state): State<PhoneState>, req: Request, next: Next
 pub const DROP_UNACKED_AFTER_SECS: i32 = 15;
 
 /// Applied to every accepted phone connection: `TCP_RXT_CONNDROPTIME` on macOS, `TCP_MAXRT` on
-/// Windows.
+/// Windows, `TCP_USER_TIMEOUT` on Linux.
 pub fn drop_dead_connections(stream: &mut tokio::net::TcpStream) {
     crate::platform::drop_unacked_after(stream, DROP_UNACKED_AFTER_SECS);
 }
@@ -411,12 +411,13 @@ async fn static_asset(State(state): State<PhoneState>, req: Request) -> Response
 
 /// The built page with `name` as its Home Screen title, its tab title, a
 /// `snaptocursor-mac` meta tag the header reads, and a `snaptocursor-platform` meta tag
-/// (`mac` or `windows`) for the page's wording.
+/// (`mac`, `windows` or `linux`) for the page's wording.
 pub fn named_index(html: &str, name: &str) -> String {
     let name = escape_html(name);
     let platform = match crate::platform::Platform::current() {
         crate::platform::Platform::Mac => "mac",
         crate::platform::Platform::Windows => "windows",
+        crate::platform::Platform::Linux => "linux",
     };
     html.replacen(
         r#"<meta name="apple-mobile-web-app-title" content="SnapToCursor" />"#,
@@ -1028,7 +1029,7 @@ mod listener_tests {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
     use super::*;
     use std::os::fd::AsRawFd;
@@ -1040,6 +1041,14 @@ mod tests {
         let _client = tokio::net::TcpStream::connect(addr).await.unwrap();
         let (mut accepted, _) = listener.accept().await.unwrap();
         drop_dead_connections(&mut accepted);
+        #[cfg(target_os = "macos")]
+        let (option, want) = (
+            crate::platform::TCP_RXT_CONNDROPTIME,
+            DROP_UNACKED_AFTER_SECS,
+        );
+        // TCP_USER_TIMEOUT counts milliseconds.
+        #[cfg(target_os = "linux")]
+        let (option, want) = (libc::TCP_USER_TIMEOUT, DROP_UNACKED_AFTER_SECS * 1000);
         let mut value: libc::c_int = 0;
         let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
         // SAFETY: valid fd; out-params sized for a c_int.
@@ -1047,13 +1056,13 @@ mod tests {
             libc::getsockopt(
                 accepted.as_raw_fd(),
                 libc::IPPROTO_TCP,
-                crate::platform::TCP_RXT_CONNDROPTIME,
+                option,
                 (&mut value as *mut libc::c_int).cast(),
                 &mut len,
             )
         };
         assert_eq!(rc, 0, "getsockopt: {}", std::io::Error::last_os_error());
-        assert_eq!(value, DROP_UNACKED_AFTER_SECS);
+        assert_eq!(value, want);
     }
 }
 
@@ -1081,7 +1090,13 @@ mod name_tests {
     #[test]
     fn index_says_which_platform_serves_it() {
         let html = named_index(INDEX, "Laptop");
-        let want = if cfg!(windows) { "windows" } else { "mac" };
+        let want = if cfg!(windows) {
+            "windows"
+        } else if cfg!(target_os = "linux") {
+            "linux"
+        } else {
+            "mac"
+        };
         assert!(html.contains(&format!(
             r#"<meta name="snaptocursor-platform" content="{want}" />"#
         )));

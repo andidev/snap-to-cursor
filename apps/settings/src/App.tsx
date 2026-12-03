@@ -34,9 +34,11 @@ interface Status {
   /** This app's version, and a newer one when GitHub has it. */
   update: { current: string; available: string | null; downloading: boolean };
   /** Absent from an app before Windows support: a Mac. */
-  platform?: "mac" | "windows";
+  platform?: "mac" | "windows" | "linux";
   /** Windows: the Wi-Fi is set to Public, where Windows Firewall keeps phones out. */
   network_public?: boolean;
+  /** Linux: the desktop shows no tray icons (stock GNOME). */
+  tray_missing?: boolean;
 }
 
 
@@ -236,7 +238,8 @@ export default function App() {
   const revealed = revealedKey === urlsKey;
   const { accessibility, notifications } = status.permissions;
   const windows = status.platform === "windows";
-  const pc = windows ? "PC" : "Mac";
+  const mac = !status.platform || status.platform === "mac";
+  const pc = mac ? "Mac" : "PC";
   const notificationsOk = notifications === "granted";
   const mode = status.delivery.mode;
   const folderName = status.delivery.folder_name;
@@ -259,7 +262,7 @@ export default function App() {
       text: "This Wi-Fi is set to Public, so Windows Firewall keeps phones out. Set it to Private.",
     });
   }
-  if (!windows && !accessibility && mode === "paste") {
+  if (mac && !accessibility && mode === "paste") {
     warnings.push({ which: "accessibility", text: "Accessibility is off, so SnapToCursor can't paste into your apps." });
   }
   // Only an explicit Denied warns: the notification plugin never asks for authorization,
@@ -368,6 +371,13 @@ export default function App() {
         </div>
       )}
 
+      {status.tray_missing && (
+        <p className="mb-5 text-xs text-muted">
+          Your desktop can't show SnapToCursor's icon in the top bar. On GNOME, turn on the AppIndicator
+          extension. Everything in the menu is also here.
+        </p>
+      )}
+
       <Group title="Phone">
         {status.pairing_urls.length > 0 ? (
           <div className="flex items-center gap-[18px] p-4">
@@ -446,7 +456,7 @@ export default function App() {
             <span className="flex items-center gap-2.5">
               <span className="text-muted">{folderName ?? "Downloads"}</span>
               {folderName && <MacButton onClick={useDownloads}>Use Downloads</MacButton>}
-              <MacButton onClick={showFolder}>{windows ? "Show in File Explorer" : "Show in Finder"}</MacButton>
+              <MacButton onClick={showFolder}>{mac ? "Show in Finder" : windows ? "Show in File Explorer" : "Show in your file manager"}</MacButton>
               <MacButton onClick={chooseFolder}>Change…</MacButton>
             </span>
           </Row>
@@ -500,8 +510,8 @@ export default function App() {
         </details>
       </Group>
 
-      {/* Windows has no Accessibility permission, and toasts need no permission up front. */}
-      {!windows && (
+      {/* Windows has no Accessibility permission, and toasts need no permission up front. Linux paste permissions come later. */}
+      {mac && (
         <Group title="Permissions">
           {permission(
             "Accessibility",

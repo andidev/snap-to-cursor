@@ -37,7 +37,7 @@ pub fn paste_key(exe: &str, kind: CaptureKind, overrides: &HashMap<String, Paste
         .find(|(name, _)| name.to_ascii_lowercase() == exe)
         .map(|(_, k)| *k)
     {
-        return if k == PasteKey::Cmd {
+        return if matches!(k, PasteKey::Cmd | PasteKey::CtrlShift) {
             PasteKey::Ctrl
         } else {
             k

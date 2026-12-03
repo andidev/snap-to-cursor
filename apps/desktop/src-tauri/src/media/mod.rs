@@ -9,12 +9,17 @@ use image::DynamicImage;
 
 use crate::config::IMAGE_LONG_EDGE;
 
+pub mod cli_args;
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
 /// This OS's media backend.
+#[cfg(target_os = "linux")]
+pub use linux::LinuxMedia as PlatformMedia;
 #[cfg(target_os = "macos")]
 pub use macos::MacMedia as PlatformMedia;
 #[cfg(target_os = "windows")]

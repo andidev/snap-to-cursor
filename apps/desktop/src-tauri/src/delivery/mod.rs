@@ -1,14 +1,19 @@
 //! Platform-neutral delivery core: settings, folder copy, the latest-capture
-//! record and the traits the macOS and Windows backends implement.
+//! record and the traits the macOS, Windows and Linux backends implement.
 
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod linux_rules;
 pub mod paste_keys;
 pub mod win_rules;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
 /// This OS's paste backend and permissions.
+#[cfg(target_os = "linux")]
+pub use linux::{LinuxDelivery as PlatformDelivery, LinuxPermissions as PlatformPermissions};
 #[cfg(target_os = "macos")]
 pub use macos::{MacDelivery as PlatformDelivery, MacPermissions as PlatformPermissions};
 #[cfg(target_os = "windows")]
@@ -184,6 +189,8 @@ pub enum CopyReason {
     Locked,
     /// Windows: the app in front runs as administrator, and Windows drops keys sent into it.
     Elevated,
+    /// Linux on Wayland: the keyboard access for pasting has not been granted.
+    NoKeyboard,
 }
 
 /// Why a delivery failed, so the phone knows whether the capture-folder note applies.
@@ -837,8 +844,13 @@ mod tests {
         inp.kind = CaptureKind::File;
         inp.file_name = Some("a.zip".into());
         deliver(&cfg, &inp, &Fake(Mutex::new(0)), None, at());
-        let attr = crate::store::tests::quarantine_attr(&out.join("a.zip")).expect("mark");
-        assert!(crate::store::tests::is_our_mark(&attr), "{attr:?}");
+        let attr = crate::store::tests::quarantine_attr(&out.join("a.zip"));
+        if cfg!(target_os = "linux") {
+            assert_eq!(attr, None, "Linux files carry no downloaded-file mark");
+        } else {
+            let attr = attr.expect("mark");
+            assert!(crate::store::tests::is_our_mark(&attr), "{attr:?}");
+        }
     }
 
     #[test]

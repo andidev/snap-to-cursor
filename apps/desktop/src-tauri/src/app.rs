@@ -285,7 +285,21 @@ pub fn run() {
             // responder (see `crate::mdns`), so SnapToCursor answers those lookups itself.
             #[cfg(target_os = "windows")]
             if let Some(host) = crate::hostname::local_host_name() {
-                crate::platform::start_mdns_responder(host);
+                crate::platform::start_mdns_responder(
+                    host,
+                    crate::platform::ResponderScope::OneShotOnly,
+                );
+            }
+            // Linux: Avahi answers for the name where it runs (the default on most desktops);
+            // without it SnapToCursor answers every lookup itself.
+            #[cfg(target_os = "linux")]
+            if !crate::platform::avahi_running() {
+                if let Some(host) = crate::hostname::local_host_name() {
+                    crate::platform::start_mdns_responder(
+                        host,
+                        crate::platform::ResponderScope::All,
+                    );
+                }
             }
             // One name for the phone page and Settings; the Mac's own name until the owner sets one.
             let phone_name = Arc::new(PhoneName::load(
@@ -312,6 +326,13 @@ pub fn run() {
                 Arc::new(TauriNotifier(app.handle().clone())),
             );
             settings_state.updates = app_updates.clone();
+            // Stock GNOME shows no tray icons: Settings says so, and opens at start (below).
+            #[cfg(target_os = "linux")]
+            let tray_missing = !crate::platform::tray_host_present();
+            #[cfg(target_os = "linux")]
+            {
+                settings_state.tray_missing = tray_missing;
+            }
             let settings_state = Arc::new(settings_state);
             let tray_queue = queue.clone();
             let notifier = Arc::new(TauriNotifier(app.handle().clone()));
@@ -404,13 +425,11 @@ pub fn run() {
                             1,
                         );
                     }
-                    "update" => {
-                        tauri::async_runtime::spawn(updates::install(
-                            app.clone(),
-                            tray_updates.clone(),
-                            install_queue.clone(),
-                        ));
-                    }
+                    "update" => updates::start_install(
+                        app.clone(),
+                        tray_updates.clone(),
+                        install_queue.clone(),
+                    ),
                     "quit" => app.exit(0),
                     _ => {}
                 });
@@ -430,11 +449,23 @@ pub fn run() {
                     tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
                 tray = tray.icon(tray_icon);
             }
+            // Linux: the same colour icon until the tray gets its own treatment.
+            #[cfg(target_os = "linux")]
+            {
+                let tray_icon =
+                    tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
+                tray = tray.icon(tray_icon);
+            }
             tray.build(app)?;
             // Preload both pages so the first open is instant, and so a window shown for a
             // phone or an agent (from a server thread) is never created at that moment.
             let _ = build_settings(app.handle());
             let _ = build_pair(app.handle());
+            // Without a tray icon the owner has no way in: open Settings.
+            #[cfg(target_os = "linux")]
+            if tray_missing {
+                show_settings(app.handle());
+            }
             Ok(())
         })
         .on_window_event(|window, event| {

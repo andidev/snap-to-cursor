@@ -1,0 +1,247 @@
+//! Linux: XDG paths, `xdg-open`, the AppImage-aware relaunch, and the TCP user timeout. The
+//! pure rules are in `linux_rules.rs`.
+
+use std::io;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use super::linux_rules;
+
+/// `$XDG_DATA_HOME`, or `~/.local/share`.
+pub fn data_base() -> Option<PathBuf> {
+    linux_rules::xdg_data_base(
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+}
+
+/// The owner's Downloads folder (the XDG user dir), if it exists.
+pub fn downloads_dir() -> Option<PathBuf> {
+    dirs::download_dir().filter(|d| d.is_dir())
+}
+
+/// Show `dir` in the default file manager.
+pub fn reveal(dir: &Path) {
+    xdg_open(dir.as_os_str());
+}
+
+/// Open a web page in the default browser.
+pub fn open_url(url: &str) {
+    xdg_open(url.as_ref());
+}
+
+fn xdg_open(target: &std::ffi::OsStr) {
+    let _ = Command::new("xdg-open")
+        .arg(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+/// How long a D-Bus lookup may take before it counts as "no".
+const DBUS_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Run `work` on its own thread and give up on it after `limit`: a stuck session bus must
+/// never hold up startup.
+fn within<T: Send + 'static>(limit: Duration, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    rx.recv_timeout(limit).ok()
+}
+
+/// Which D-Bus bus a service name lives on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bus {
+    System,
+    Session,
+}
+
+/// Avahi registers on the system bus; the StatusNotifier watcher is on the session bus.
+const AVAHI: &str = "org.freedesktop.Avahi";
+const STATUS_NOTIFIER_WATCHER: &str = "org.kde.StatusNotifierWatcher";
+
+fn bus_for(name: &str) -> Bus {
+    if name == AVAHI {
+        Bus::System
+    } else {
+        Bus::Session
+    }
+}
+
+/// Whether `name` has an owner on its bus. Any failure (no bus, as in CI) counts as false.
+fn name_has_owner(name: &'static str) -> bool {
+    let bus = bus_for(name);
+    within(DBUS_TIMEOUT, move || -> zbus::Result<bool> {
+        let conn = match bus {
+            Bus::System => zbus::blocking::Connection::system()?,
+            Bus::Session => zbus::blocking::Connection::session()?,
+        };
+        let proxy = zbus::blocking::fdo::DBusProxy::new(&conn)?;
+        Ok(proxy.name_has_owner(zbus::names::BusName::try_from(name)?)?)
+    })
+    .and_then(Result::ok)
+    .unwrap_or(false)
+}
+
+/// Whether Avahi runs, which answers `<host>.local` for the computer.
+pub fn avahi_running() -> bool {
+    name_has_owner(AVAHI)
+}
+
+/// Whether anything on the desktop shows tray icons (a StatusNotifier host). Stock GNOME
+/// does not.
+pub fn tray_host_present() -> bool {
+    name_has_owner(STATUS_NOTIFIER_WATCHER)
+}
+
+/// The `file://` URI the file manager is asked to show, or `None` for a relative path.
+fn file_uri(file: &Path) -> Option<String> {
+    url::Url::from_file_path(file).ok().map(String::from)
+}
+
+/// No caller yet: awaits a single-file "show in folder" (e.g. a notification action); keep it.
+/// Show `file` selected in its folder, through the file manager's D-Bus interface. Without one
+/// that answers, open the folder instead.
+pub fn show_in_folder(file: &Path) {
+    let file = file.to_path_buf();
+    std::thread::spawn(move || {
+        let shown = file_uri(&file).is_some_and(|uri| {
+            zbus::blocking::Connection::session()
+                .and_then(|conn| {
+                    conn.call_method(
+                        Some("org.freedesktop.FileManager1"),
+                        "/org/freedesktop/FileManager1",
+                        Some("org.freedesktop.FileManager1"),
+                        "ShowItems",
+                        &(vec![uri], ""),
+                    )
+                })
+                .is_ok()
+        });
+        if !shown {
+            if let Some(parent) = file.parent() {
+                reveal(parent);
+            }
+        }
+    });
+}
+
+/// Start the app again, from the stdio shim: the `.AppImage` file when running from one, else
+/// the running binary. No arguments, so it starts as the tray app.
+pub fn launch_app() -> io::Result<()> {
+    let target = linux_rules::launch_target(
+        std::env::var_os("APPIMAGE").as_deref(),
+        &std::env::current_exe()?,
+    );
+    Command::new(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+}
+
+/// The host name (e.g. `anders-laptop`); reachable as `<name>.local` where mDNS runs.
+pub fn local_host_name() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: the buffer is valid for its length, and the last byte is never written, so the
+    // name is NUL-terminated even when truncated.
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len() - 1) };
+    if rc != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&b| b == 0)?;
+    let name = String::from_utf8_lossy(&buf[..end]).trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+/// The name the owner gave the computer (`PRETTY_HOSTNAME` in `/etc/machine-info`), else the
+/// host name.
+pub fn computer_name() -> Option<String> {
+    std::fs::read_to_string("/etc/machine-info")
+        .ok()
+        .and_then(|info| linux_rules::pretty_hostname(&info))
+        .or_else(local_host_name)
+}
+
+/// The computer's IPv6 addresses with their prefix lengths, read now.
+pub fn own_ipv6_prefixes() -> Vec<(Ipv6Addr, u8)> {
+    super::ifaddrs::own_prefixes().1
+}
+
+/// The computer's IPv4 addresses with their prefix lengths, read now.
+pub fn own_ipv4_prefixes() -> Vec<(Ipv4Addr, u8)> {
+    super::ifaddrs::own_prefixes().0
+}
+
+/// Linux has no Public/Private network setting that blocks phones.
+pub fn network_is_public(_ip: Ipv4Addr) -> Option<bool> {
+    None
+}
+
+/// Drop the connection after `secs` of unacknowledged data (`TCP_USER_TIMEOUT`, in ms).
+pub fn drop_unacked_after(stream: &tokio::net::TcpStream, secs: i32) {
+    use std::os::fd::AsRawFd;
+    let millis: libc::c_uint = u32::try_from(secs).unwrap_or(0).saturating_mul(1000);
+    // SAFETY: valid socket fd for the lifetime of `stream`; value is a c_uint of the given size.
+    let rc = unsafe {
+        libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            libc::TCP_USER_TIMEOUT,
+            (&millis as *const libc::c_uint).cast(),
+            std::mem::size_of::<libc::c_uint>() as libc::socklen_t,
+        )
+    };
+    if rc != 0 {
+        eprintln!(
+            "could not set TCP_USER_TIMEOUT: {}",
+            io::Error::last_os_error()
+        );
+    }
+}
+
+/// Linux files carry no downloaded-file mark.
+pub fn quarantine(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// No mark exists on Linux, for tests.
+#[cfg(test)]
+pub(crate) fn quarantine_mark(_path: &Path) -> Option<String> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_uris_are_percent_encoded_and_absolute_only() {
+        assert_eq!(
+            file_uri(Path::new("/home/a/My Photos/a#1.jpg")).as_deref(),
+            Some("file:///home/a/My%20Photos/a%231.jpg")
+        );
+        assert_eq!(file_uri(Path::new("relative/a.jpg")), None);
+    }
+
+    #[test]
+    fn avahi_is_probed_on_the_system_bus_and_the_tray_watcher_on_the_session_bus() {
+        assert_eq!(bus_for(AVAHI), Bus::System);
+        assert_eq!(bus_for(STATUS_NOTIFIER_WATCHER), Bus::Session);
+    }
+
+    #[test]
+    fn a_stuck_lookup_is_given_up_on() {
+        let slow = within(Duration::from_millis(50), || {
+            std::thread::sleep(Duration::from_secs(5))
+        });
+        assert!(slow.is_none());
+        assert_eq!(within(Duration::from_secs(1), || 7), Some(7));
+    }
+}

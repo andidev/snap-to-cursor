@@ -401,10 +401,13 @@ pub(crate) mod tests {
 
     /// Whether `mark` is the one SnapToCursor writes on this OS.
     pub(crate) fn is_our_mark(mark: &str) -> bool {
-        if cfg!(target_os = "windows") {
-            mark == crate::platform::zone_identifier_text()
-        } else {
-            mark.starts_with("0081;") && mark.ends_with(";SnapToCursor;")
+        match crate::platform::Platform::current() {
+            crate::platform::Platform::Windows => mark == crate::platform::zone_identifier_text(),
+            crate::platform::Platform::Mac => {
+                mark.starts_with("0081;") && mark.ends_with(";SnapToCursor;")
+            }
+            // Linux files carry no downloaded-file mark.
+            crate::platform::Platform::Linux => false,
         }
     }
 
@@ -423,8 +426,13 @@ pub(crate) mod tests {
             .save_stream(m, ok_chunks(&[b"PK"]), 1024)
             .await
             .unwrap();
-        let attr = quarantine_attr(&rec.path).expect("downloaded-file mark");
-        assert!(is_our_mark(&attr), "{attr:?}");
+        let attr = quarantine_attr(&rec.path);
+        if cfg!(target_os = "linux") {
+            assert_eq!(attr, None, "Linux files carry no downloaded-file mark");
+        } else {
+            let attr = attr.expect("downloaded-file mark");
+            assert!(is_our_mark(&attr), "{attr:?}");
+        }
     }
 
     #[tokio::test]

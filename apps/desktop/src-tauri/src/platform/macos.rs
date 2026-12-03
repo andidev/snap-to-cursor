@@ -66,31 +66,7 @@ fn scutil_get(key: &str) -> Option<String> {
 /// The Mac's IPv6 addresses with their prefix lengths, read now (networks change while the app
 /// runs). Empty if the interface list can't be read.
 pub fn own_ipv6_prefixes() -> Vec<(std::net::Ipv6Addr, u8)> {
-    let mut out = Vec::new();
-    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: getifaddrs fills `head` with a list we free with freeifaddrs below; every pointer
-    // read is checked for null and its family checked before the cast to sockaddr_in6.
-    unsafe {
-        if libc::getifaddrs(&mut head) != 0 {
-            return out;
-        }
-        let mut cur = head;
-        while !cur.is_null() {
-            let ifa = &*cur;
-            if !ifa.ifa_addr.is_null()
-                && !ifa.ifa_netmask.is_null()
-                && i32::from((*ifa.ifa_addr).sa_family) == libc::AF_INET6
-            {
-                let addr = &*(ifa.ifa_addr as *const libc::sockaddr_in6);
-                let mask = &*(ifa.ifa_netmask as *const libc::sockaddr_in6);
-                let len = u128::from_be_bytes(mask.sin6_addr.s6_addr).leading_ones() as u8;
-                out.push((std::net::Ipv6Addr::from(addr.sin6_addr.s6_addr), len));
-            }
-            cur = ifa.ifa_next;
-        }
-        libc::freeifaddrs(head);
-    }
-    out
+    super::ifaddrs::own_prefixes().1
 }
 
 /// macOS has no Public/Private network setting that blocks phones.
