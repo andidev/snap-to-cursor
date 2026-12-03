@@ -884,6 +884,7 @@ mod tests {
         assert_eq!(t.len(), 5);
     }
 
+    #[cfg(unix)]
     #[test]
     fn relative_path_offers_no_empty_file_formats() {
         let p = PathBuf::from("rel/a.mp4");
