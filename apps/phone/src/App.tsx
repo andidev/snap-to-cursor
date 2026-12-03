@@ -25,6 +25,7 @@ import {
 import { useCaptureUpload } from "./useCaptureUpload";
 import { useNewestTab } from "./newestTab";
 import { computer } from "./platform";
+import { needsReload, reloadFor } from "./build";
 
 /** How long an answered request, or a delivered capture, stays on screen. A result that asks
  * the owner to do something stays until they tap OK or send again (`needsAction`). */
@@ -123,7 +124,21 @@ export default function App() {
   const { phase } = upload;
   // Only the newest tab of this page listens to the Mac; an older one waits until tapped.
   const { replaced, takeOver } = useNewestTab(phase.kind === "uploading");
-  useEffect(() => (replaced ? undefined : connectEvents(setPending, setConn, setDelivery)), [replaced]);
+  // A newer page than this one, announced by the Mac after an update.
+  const [newBuild, setNewBuild] = useState<string | null>(null);
+  useEffect(
+    () =>
+      replaced
+        ? undefined
+        : connectEvents(setPending, setConn, setDelivery, (b) => setNewBuild(needsReload(b) ? b : null)),
+    [replaced],
+  );
+  // Reload into it once nothing would be lost: no capture on screen, no reason being typed, no
+  // answered request still showing its confirmation.
+  const settled = phase.kind === "idle" && !typing && touched.length === 0;
+  useEffect(() => {
+    if (newBuild && settled) reloadFor(newBuild);
+  }, [newBuild, settled]);
 
   const pendingIds = new Set(pending.map((p) => p.id));
   const extra = touched.filter((t) => !pendingIds.has(t.id));

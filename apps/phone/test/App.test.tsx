@@ -14,7 +14,12 @@ vi.mock("../src/api", () => ({
   askToPair: vi.fn(),
   awaitPairAnswer: vi.fn(),
 }));
+vi.mock("../src/build", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/build")>()),
+  reloadFor: vi.fn(),
+}));
 import App from "../src/App";
+import { reloadFor } from "../src/build";
 import {
   askToPair,
   awaitPairAnswer,
@@ -43,12 +48,14 @@ const HINT = /Send a photo, video or file to your Mac\. When an agent asks for o
 let push: (p: PendingRequest[]) => void;
 let setConn: (s: ConnectionState) => void;
 let setDelivery: (d: DeliverySettings) => void;
+let announceBuild: (b: string) => void;
 
 beforeEach(() => {
-  vi.mocked(connectEvents).mockImplementation((onPending, onState, onDelivery) => {
+  vi.mocked(connectEvents).mockImplementation((onPending, onState, onDelivery, onBuild) => {
     push = onPending;
     setConn = onState;
     setDelivery = onDelivery ?? (() => {});
+    announceBuild = onBuild ?? (() => {});
     return () => {};
   });
   URL.createObjectURL = vi.fn(() => "blob:preview");
@@ -632,5 +639,44 @@ describe("App, which Mac", () => {
   it("shows no name when the page carries none", () => {
     render(<App />);
     expect(screen.queryByLabelText(/^Mac:/)).toBeNull();
+  });
+});
+
+describe("App, after the computer's app is updated", () => {
+  beforeEach(() => {
+    const meta = document.createElement("meta");
+    meta.name = "snaptocursor-build";
+    meta.content = "old";
+    document.head.append(meta);
+  });
+  afterEach(() => {
+    document.head.querySelector('meta[name="snaptocursor-build"]')?.remove();
+    sessionStorage.clear();
+  });
+
+  it("reloads right away when nothing is in progress", () => {
+    setup();
+    act(() => announceBuild("new"));
+    expect(reloadFor).toHaveBeenCalledWith("new");
+  });
+
+  it("stays on the build it was served", () => {
+    setup();
+    act(() => announceBuild("old"));
+    expect(reloadFor).not.toHaveBeenCalled();
+  });
+
+  it("waits for a send to finish before reloading", async () => {
+    let finish: () => void = () => {};
+    vi.mocked(uploadCapture).mockImplementation(() => new Promise<void>((r) => (finish = r)));
+    setup([photoReq]);
+    pickPhoto();
+    act(() => announceBuild("new"));
+    expect(reloadFor).not.toHaveBeenCalled();
+    act(() => finish());
+    await waitFor(() => expect(screen.getByText("Sent to the agent")).toBeTruthy());
+    expect(reloadFor).not.toHaveBeenCalled();
+    // The confirmation lingers, then the card leaves; only then does the page reload.
+    await waitFor(() => expect(reloadFor).toHaveBeenCalledWith("new"), { timeout: 6000 });
   });
 });
