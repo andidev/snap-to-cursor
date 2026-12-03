@@ -89,6 +89,36 @@ describe("picker overlay", () => {
     expect(finishCalls()).toEqual([]);
   });
 
+  it("hover_keeps_the_window_clear_and_shades_the_rest", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "picker_hover" ? { x: 100, y: 50, w: 400, h: 300 } : null,
+    );
+    const el = await renderPicker();
+    // Over the desktop nothing is shaded: the whole display would be taken.
+    expect(screen.queryByTestId("hover")).toBeNull();
+    fireEvent.mouseMove(el, { clientX: 200, clientY: 100 });
+    await act(async () => {
+      await new Promise((r) => requestAnimationFrame(() => r(null)));
+      await Promise.resolve();
+    });
+    const spot = screen.getByTestId("hover");
+    expect(spot.style.left).toBe("100px");
+    expect(spot.style.width).toBe("400px");
+    expect(spot.style.boxShadow).toContain("100000px");
+    // The window shows in its own colours: no tint over it.
+    expect(spot.className).not.toMatch(/bg-/);
+  });
+
+  it("drag_keeps_the_area_clear_and_shades_the_rest", async () => {
+    const el = await renderPicker();
+    fireEvent.mouseDown(el, { clientX: 10, clientY: 20, button: 0 });
+    fireEvent.mouseMove(el, { clientX: 110, clientY: 70 });
+    const spot = screen.getByTestId("area");
+    expect(spot.style.width).toBe("100px");
+    expect(spot.style.boxShadow).toContain("100000px");
+    expect(spot.className).not.toMatch(/bg-/);
+  });
+
   it("shows_size_while_dragging", async () => {
     const el = await renderPicker();
     fireEvent.mouseDown(el, { clientX: 300, clientY: 200, button: 0 });

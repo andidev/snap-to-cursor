@@ -38,6 +38,9 @@ interface Pt {
 /** Same as Rust's `DRAG_THRESHOLD_PT`: movement of at least this much on either axis is a drag. */
 const DRAG_THRESHOLD_PT = 4;
 
+/** The grey laid over everything outside what would be taken. */
+const SHADE = "rgba(15,17,22,0.45)";
+
 function isDrag(a: Pt, b: Pt) {
   return Math.abs(b.x - a.x) >= DRAG_THRESHOLD_PT || Math.abs(b.y - a.y) >= DRAG_THRESHOLD_PT;
 }
@@ -48,7 +51,8 @@ function dragRect(a: Pt, b: Pt): Rect {
 
 /**
  * The screenshot picker: one full-screen overlay per display, above everything. Shows the frozen
- * display (dimmed), outlines the window under the mouse, and draws a dragged area with its size.
+ * display, keeps the window under the mouse (or the dragged area, with its size) in its own colours
+ * and shades the rest.
  * Rust shows and hides the overlay; this page only reports what the owner did.
  */
 export default function Picker({ display }: { display: number }) {
@@ -179,6 +183,7 @@ export default function Picker({ display }: { display: number }) {
   };
 
   const area = drag ? dragRect(drag.start, drag.end) : null;
+  const spot = area ?? hover;
 
   return (
     <div
@@ -199,33 +204,23 @@ export default function Picker({ display }: { display: number }) {
           className="pointer-events-none absolute inset-0 h-full w-full"
         />
       )}
-      {/* The 15% dim; inside the area being dragged the frozen image shows undimmed. */}
-      {image && !area && <div className="pointer-events-none absolute inset-0 bg-black/15" />}
-      {image && area && (
+      {/* What would be taken stays in its own colours; everything else is shaded. With nothing
+          under the mouse the whole display would be taken, so nothing is shaded. */}
+      {spot && (
         <div
-          className="pointer-events-none absolute"
+          data-testid={area ? "area" : "hover"}
+          className="pointer-events-none absolute border border-white/90"
           style={{
-            left: area.x,
-            top: area.y,
-            width: area.w,
-            height: area.h,
-            boxShadow: "0 0 0 100000px rgba(0,0,0,0.15)",
+            left: spot.x,
+            top: spot.y,
+            width: spot.w,
+            height: spot.h,
+            boxShadow: `0 0 0 1px rgba(0,0,0,0.35), 0 0 0 100000px ${SHADE}`,
           }}
-        />
-      )}
-      {hover && !area && (
-        <div
-          data-testid="hover"
-          className="pointer-events-none absolute rounded-[3px] border-2 border-cursor bg-cursor/10"
-          style={{ left: hover.x, top: hover.y, width: hover.w, height: hover.h }}
         />
       )}
       {area && (
         <>
-          <div
-            className="pointer-events-none absolute border border-white outline outline-1 outline-black/50"
-            style={{ left: area.x, top: area.y, width: area.w, height: area.h }}
-          />
           <div
             className="pointer-events-none absolute rounded bg-black/75 px-1.5 py-0.5 font-mono text-[11px] text-white"
             style={{ left: area.x + area.w + 6, top: area.y + area.h + 6 }}
