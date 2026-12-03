@@ -107,6 +107,9 @@ describe("picker overlay", () => {
     expect(spot.style.boxShadow).toContain("100000px");
     // The window shows in its own colours: no tint over it.
     expect(spot.className).not.toMatch(/bg-/);
+    expect(spot.style.border).toContain("dashed");
+    expect(spot.style.borderRadius).toBe("12px");
+    expect(spot.style.transition).toContain("width");
   });
 
   it("drag_keeps_the_area_clear_and_shades_the_rest", async () => {
@@ -117,6 +120,9 @@ describe("picker overlay", () => {
     expect(spot.style.width).toBe("100px");
     expect(spot.style.boxShadow).toContain("100000px");
     expect(spot.className).not.toMatch(/bg-/);
+    // A dragged area is square and follows the mouse without easing.
+    expect(parseFloat(spot.style.borderRadius)).toBe(0);
+    expect(spot.style.transition).toBe("none");
   });
 
   it("shows_size_while_dragging", async () => {

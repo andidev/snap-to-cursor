@@ -40,6 +40,20 @@ const DRAG_THRESHOLD_PT = 4;
 
 /** The grey laid over everything outside what would be taken. */
 const SHADE = "rgba(15,17,22,0.45)";
+/** The edge around what would be taken: dashed yellow, readable on light and dark content. */
+const EDGE = "#ffd60a";
+const EDGE_WIDTH = 2;
+/** How the highlight moves between windows: short enough never to lag behind the mouse. */
+const GLIDE = ["left", "top", "width", "height", "border-radius"].map((p) => `${p} 120ms ease-out`).join(", ");
+/**
+ * macOS doesn't tell apps a window's corner radius; this is close to a normal window's. A window
+ * that fills the display is full screen, which is square.
+ */
+const WINDOW_RADIUS = 12;
+
+function windowRadius(r: Rect) {
+  return r.w >= window.innerWidth && r.h >= window.innerHeight ? 0 : WINDOW_RADIUS;
+}
 
 function isDrag(a: Pt, b: Pt) {
   return Math.abs(b.x - a.x) >= DRAG_THRESHOLD_PT || Math.abs(b.y - a.y) >= DRAG_THRESHOLD_PT;
@@ -209,13 +223,17 @@ export default function Picker({ display }: { display: number }) {
       {spot && (
         <div
           data-testid={area ? "area" : "hover"}
-          className="pointer-events-none absolute border border-white/90"
+          className="pointer-events-none absolute"
           style={{
             left: spot.x,
             top: spot.y,
             width: spot.w,
             height: spot.h,
+            border: `${EDGE_WIDTH}px dashed ${EDGE}`,
+            borderRadius: area ? 0 : windowRadius(spot),
             boxShadow: `0 0 0 1px rgba(0,0,0,0.35), 0 0 0 100000px ${SHADE}`,
+            // Glides from one window to the next; a dragged area follows the mouse at once.
+            transition: area ? "none" : GLIDE,
           }}
         />
       )}
