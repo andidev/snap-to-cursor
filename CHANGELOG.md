@@ -14,7 +14,7 @@ All notable changes to SnapToCursor are listed here. The format follows
   Windows terminals are pasted with Alt+V, for Claude Code. Apps running as administrator
   can't be pasted into; the capture is copied and the phone says so.
 
-## [0.1.0] - 2026-12-02
+## [0.1.0] - 2026-12-03
 
 The first public release, for macOS (Apple silicon and Intel).
 
