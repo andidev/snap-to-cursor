@@ -272,6 +272,21 @@ pub fn x11_key_sequence(held: &[Keysym], key: PasteKey) -> Vec<(Keysym, bool)> {
     out
 }
 
+/// The keys still held after `sent` (as (keysym, pressed) events): those pressed and not yet
+/// released, last pressed first. A press cut short sends these releases, so no key stays down.
+pub fn pending_releases(sent: &[(Keysym, bool)]) -> Vec<Keysym> {
+    let mut down: Vec<Keysym> = Vec::new();
+    for &(k, pressed) in sent {
+        if pressed {
+            down.push(k);
+        } else if let Some(i) = down.iter().rposition(|d| *d == k) {
+            down.remove(i);
+        }
+    }
+    down.reverse();
+    down
+}
+
 /// Whether logind says the screen is locked: `LockedHint` true, or the session not `Active`.
 /// Anything unknown is not locked.
 pub fn is_locked(locked_hint: Option<bool>, active: Option<bool>) -> bool {
@@ -358,6 +373,20 @@ mod tests {
         assert_eq!(session_label(SessionKind::X11), Some("x11"));
         assert_eq!(session_label(SessionKind::Wayland), Some("wayland"));
         assert_eq!(session_label(SessionKind::None), None);
+    }
+
+    #[test]
+    fn pending_releases_lists_keys_still_down_last_first() {
+        let full = x11_key_sequence(&[], PasteKey::CtrlShift);
+        assert_eq!(pending_releases(&full), Vec::<Keysym>::new());
+        // Cut after Ctrl, Shift and v went down.
+        assert_eq!(
+            pending_releases(&full[..3]),
+            vec![KEY_V, SHIFT_L, CONTROL_L]
+        );
+        // Cut after v came up: only the modifiers.
+        assert_eq!(pending_releases(&full[..4]), vec![SHIFT_L, CONTROL_L]);
+        assert_eq!(pending_releases(&[]), Vec::<Keysym>::new());
     }
 
     #[test]

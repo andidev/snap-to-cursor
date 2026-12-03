@@ -598,13 +598,15 @@ describe("settings App on Linux", () => {
   });
 
   it("shows Keyboard access on Wayland and asks through open_permission_settings", async () => {
-    current = wayland("not_asked");
+    // Folder mode shows no warning, so the row has the only Allow button.
+    current = wayland("not_asked", "folder");
     await renderApp();
     expect(screen.getByText("Keyboard access")).toBeTruthy();
     expect(screen.getByText("Not allowed")).toBeTruthy();
     expect(screen.queryByText("Accessibility")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
     await act(async () => {
-      fireEvent.click(screen.getAllByRole("button", { name: "Allow" })[0]);
+      fireEvent.click(screen.getByRole("button", { name: "Allow" }));
     });
     expect(invoke).toHaveBeenCalledWith("open_permission_settings", { which: "accessibility" });
   });

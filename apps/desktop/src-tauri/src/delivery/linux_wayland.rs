@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail};
 use ashpd::desktop::remote_desktop::{DeviceType, KeyState, RemoteDesktop, SelectDevicesOptions};
@@ -26,7 +26,7 @@ use futures_util::StreamExt;
 use tokio::sync::{mpsc, oneshot};
 
 use super::linux_rules::{
-    keyboard_status_from_start, x11_key_sequence, KeyboardStatus, StartOutcome,
+    keyboard_status_from_start, pending_releases, x11_key_sequence, KeyboardStatus, StartOutcome,
 };
 use super::paste_keys::PasteKey;
 
@@ -36,10 +36,20 @@ const RESTORE_TIMEOUT: Duration = Duration::from_secs(5);
 const ASK_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a key press may take, from the call to the last key event.
 const PRESS_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long one portal call (connect, create a session, select devices) may take. Portal
+/// calls have no reply timeout of their own: a portal that is alive but stuck never answers.
+const CALL_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long closing a session may take.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long a cut-off press may take to let go of the keys it pressed.
+const RELEASE_TIMEOUT: Duration = Duration::from_millis(500);
+/// The longest an `ask` caller waits: the dialog, plus the portal calls around it.
+const ASK_WAIT: Duration = Duration::from_secs(75);
 
 enum Command {
     Ask(oneshot::Sender<KeyboardStatus>),
-    Press(PasteKey, oneshot::Sender<anyhow::Result<()>>),
+    /// The key, the moment the caller gives up, and where to answer.
+    Press(PasteKey, Instant, oneshot::Sender<anyhow::Result<()>>),
 }
 
 /// The Wayland keyboard: the handle other threads and tasks use.
@@ -79,7 +89,11 @@ impl WaylandKeyboard {
         if self.tx.send(Command::Ask(reply)).is_err() {
             return self.status();
         }
-        answer.await.unwrap_or_else(|_| self.status())
+        // The task bounds every call, but the guard must reset even if it is wedged.
+        match tokio::time::timeout(ASK_WAIT, answer).await {
+            Ok(Ok(status)) => status,
+            _ => self.status(),
+        }
     }
 
     /// `ask` without waiting: for the first paste and the Settings button.
@@ -93,10 +107,11 @@ impl WaylandKeyboard {
     /// Presses the paste keys. Fails after 2 s, or at once when the keyboard is not allowed.
     pub async fn press(&self, key: PasteKey) -> anyhow::Result<()> {
         let (reply, answer) = oneshot::channel();
+        let deadline = Instant::now() + PRESS_TIMEOUT;
         self.tx
-            .send(Command::Press(key, reply))
+            .send(Command::Press(key, deadline, reply))
             .map_err(|_| anyhow!("the keyboard task has stopped"))?;
-        match tokio::time::timeout(PRESS_TIMEOUT, answer).await {
+        match tokio::time::timeout_at(deadline.into(), answer).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => bail!("the keyboard task has stopped"),
             Err(_) => bail!("the keyboard portal did not answer in time"),
@@ -130,23 +145,78 @@ impl Drop for Live {
     }
 }
 
+/// Closes a session, giving up after `CLOSE_TIMEOUT`.
+async fn close_session(session: &Session<RemoteDesktop>) {
+    let _ = tokio::time::timeout(CLOSE_TIMEOUT, session.close()).await;
+}
+
+/// How a press ended.
+enum Pressed {
+    Done,
+    /// The caller stopped waiting before the keys went out: the portal is not at fault.
+    CallerGone,
+    /// The portal failed or ran past the deadline: the session is no good.
+    Failed(anyhow::Error),
+}
+
 impl Live {
     async fn close(self) {
-        let _ = self.session.close().await;
+        close_session(&self.session).await;
     }
 
-    async fn press(&self, key: PasteKey) -> anyhow::Result<()> {
+    async fn notify(&self, keysym: u32, pressed: bool) -> Result<(), ashpd::Error> {
+        let state = if pressed {
+            KeyState::Pressed
+        } else {
+            KeyState::Released
+        };
+        self.portal
+            .notify_keyboard_keysym(&self.session, keysym as i32, state, Default::default())
+            .await
+    }
+
+    /// The paste keys, each event bounded by what is left of `deadline`. Stops as soon as the
+    /// caller is gone or the deadline passes. Keys already pressed are then released (best
+    /// effort, briefly) so Ctrl is never left held.
+    async fn press(
+        &self,
+        key: PasteKey,
+        deadline: Instant,
+        caller: &oneshot::Sender<anyhow::Result<()>>,
+    ) -> Pressed {
+        let mut sent: Vec<(u32, bool)> = Vec::new();
+        let mut outcome = Pressed::Done;
         for (keysym, pressed) in x11_key_sequence(&[], key) {
-            let state = if pressed {
-                KeyState::Pressed
-            } else {
-                KeyState::Released
-            };
-            self.portal
-                .notify_keyboard_keysym(&self.session, keysym as i32, state, Default::default())
-                .await?;
+            if caller.is_closed() {
+                outcome = Pressed::CallerGone;
+                break;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                outcome = Pressed::Failed(anyhow!("the keyboard portal did not answer in time"));
+                break;
+            }
+            // Counted as sent even if it times out: it may have landed.
+            sent.push((keysym, pressed));
+            match tokio::time::timeout(left, self.notify(keysym, pressed)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    outcome = Pressed::Failed(e.into());
+                    break;
+                }
+                Err(_) => {
+                    outcome =
+                        Pressed::Failed(anyhow!("the keyboard portal did not answer in time"));
+                    break;
+                }
+            }
         }
-        Ok(())
+        if !matches!(outcome, Pressed::Done) {
+            for keysym in pending_releases(&sent) {
+                let _ = tokio::time::timeout(RELEASE_TIMEOUT, self.notify(keysym, false)).await;
+            }
+        }
+        outcome
     }
 }
 
@@ -184,27 +254,29 @@ async fn run(
                 }
                 let _ = reply.send(*status.lock().unwrap_or_else(|e| e.into_inner()));
             }
-            Command::Press(key, reply) => {
+            Command::Press(key, deadline, reply) => {
                 // The caller gave up: pressing now would paste at a random later moment.
-                if reply.is_closed() {
+                if reply.is_closed() || Instant::now() >= deadline {
                     continue;
                 }
                 let Some(session) = live.as_ref() else {
                     let _ = reply.send(Err(anyhow!("keyboard access has not been allowed")));
                     continue;
                 };
-                let result = match tokio::time::timeout(PRESS_TIMEOUT, session.press(key)).await {
-                    Ok(r) => r,
-                    Err(_) => Err(anyhow!("the keyboard portal did not answer in time")),
-                };
-                let failed = result.is_err();
-                let _ = reply.send(result);
-                if failed {
-                    if let Some(dead) = live.take() {
-                        dead.close().await;
+                match session.press(key, deadline, &reply).await {
+                    Pressed::Done => {
+                        let _ = reply.send(Ok(()));
                     }
-                    set_status(&status, KeyboardStatus::NotAsked);
-                    live = establish(&token_file, RESTORE_TIMEOUT, true, &status).await;
+                    Pressed::CallerGone => {}
+                    Pressed::Failed(e) => {
+                        let _ = reply.send(Err(e));
+                        // Status first: closing a stuck portal is bounded, but never gates it.
+                        set_status(&status, KeyboardStatus::NotAsked);
+                        if let Some(dead) = live.take() {
+                            dead.close().await;
+                        }
+                        live = establish(&token_file, RESTORE_TIMEOUT, true, &status).await;
+                    }
                 }
             }
         }
@@ -253,6 +325,15 @@ async fn establish(
     live
 }
 
+/// What a portal call that never answered counts as.
+fn failed_in_time(silent: bool) -> StartOutcome {
+    if silent {
+        StartOutcome::TokenRejected
+    } else {
+        StartOutcome::Cancelled
+    }
+}
+
 /// One try at a session. Returns how it went, the session, and the token to keep.
 async fn connect(
     token: Option<String>,
@@ -268,20 +349,31 @@ async fn connect(
             _ => StartOutcome::Cancelled,
         }
     };
-    let Ok(portal) = RemoteDesktop::new().await else {
+    // A call that times out is as good as an error. A portal that never answers is as good as
+    // none.
+    let Ok(Ok(portal)) = tokio::time::timeout(CALL_TIMEOUT, RemoteDesktop::new()).await else {
         return (StartOutcome::NoPortal, None, None);
     };
-    let session = match portal.create_session(Default::default()).await {
-        Ok(s) => s,
-        Err(e) => return (failed(&e), None, None),
-    };
+    let session =
+        match tokio::time::timeout(CALL_TIMEOUT, portal.create_session(Default::default())).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => return (failed(&e), None, None),
+            Err(_) => return (failed_in_time(silent), None, None),
+        };
     let options = SelectDevicesOptions::default()
         .set_devices(DeviceType::KEYBOARD)
         .set_persist_mode(PersistMode::ExplicitlyRevoked)
         .set_restore_token(token.as_deref());
-    if let Err(e) = portal.select_devices(&session, options).await {
-        let _ = session.close().await;
-        return (failed(&e), None, None);
+    match tokio::time::timeout(CALL_TIMEOUT, portal.select_devices(&session, options)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => {
+            close_session(&session).await;
+            return (failed(&e), None, None);
+        }
+        Err(_) => {
+            close_session(&session).await;
+            return (failed_in_time(silent), None, None);
+        }
     }
     let started = tokio::time::timeout(wait, async {
         portal
@@ -293,17 +385,17 @@ async fn connect(
     let selected = match started {
         Ok(Ok(selected)) => selected,
         Ok(Err(e)) => {
-            let _ = session.close().await;
+            close_session(&session).await;
             return (failed(&e), None, None);
         }
         Err(_elapsed) => {
             // Closing the session dismisses a dialog nobody is looking at.
-            let _ = session.close().await;
+            close_session(&session).await;
             return (StartOutcome::TokenRejected, None, None);
         }
     };
     if !selected.devices().contains(DeviceType::KEYBOARD) {
-        let _ = session.close().await;
+        close_session(&session).await;
         return (StartOutcome::Cancelled, None, None);
     }
     let token = selected.restore_token().map(str::to_owned);
