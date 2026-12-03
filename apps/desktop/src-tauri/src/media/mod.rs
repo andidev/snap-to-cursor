@@ -11,10 +11,31 @@ use crate::config::IMAGE_LONG_EDGE;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(target_os = "windows")]
+pub mod windows;
+
+/// This OS's media backend.
+#[cfg(target_os = "macos")]
+pub use macos::MacMedia as PlatformMedia;
+#[cfg(target_os = "windows")]
+pub use windows::WinMedia as PlatformMedia;
 
 const JPEG_QUALITY: u8 = 85;
 
-/// Platform media decoding (macOS now, Windows later).
+/// The OS lacks the codec for a capture (Windows without the HEIF or HEVC extensions). The
+/// capture itself is fine: it is pasted or saved as a file, and the text says what to install.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingCodec(pub String);
+
+impl std::fmt::Display for MissingCodec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for MissingCodec {}
+
+/// Platform media decoding (macOS and Windows).
 pub trait MediaBackend: Send + Sync {
     /// Decodes a still image (JPEG, HEIC, PNG, ...), applying its EXIF orientation.
     fn decode(&self, path: &Path) -> anyhow::Result<DynamicImage>;
@@ -38,4 +59,54 @@ pub fn to_agent_jpeg(img: &DynamicImage) -> Vec<u8> {
         .encode_image(&img.to_rgb8())
         .expect("JPEG encoding into a Vec cannot fail");
     out
+}
+
+/// Applies an EXIF orientation (1–8) so the image displays upright. Other values leave it as is.
+pub fn orient(img: DynamicImage, orientation: u16) -> DynamicImage {
+    match orientation {
+        2 => img.fliph(),
+        3 => img.rotate180(),
+        4 => img.flipv(),
+        5 => img.rotate90().fliph(),
+        6 => img.rotate90(),
+        7 => img.rotate270().fliph(),
+        8 => img.rotate270(),
+        _ => img,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{GenericImageView, Rgb, RgbImage};
+
+    /// 2×1: left red, right blue.
+    fn strip() -> DynamicImage {
+        let mut img = RgbImage::new(2, 1);
+        img.put_pixel(0, 0, Rgb([255, 0, 0]));
+        img.put_pixel(1, 0, Rgb([0, 0, 255]));
+        DynamicImage::ImageRgb8(img)
+    }
+
+    #[test]
+    fn orientation_6_turns_clockwise() {
+        // Stored left (red) ends up on top, as the macOS backend's fixture expects.
+        let img = orient(strip(), 6);
+        assert_eq!(img.dimensions(), (1, 2));
+        assert_eq!(img.get_pixel(0, 0).0[..3], [255, 0, 0]);
+    }
+
+    #[test]
+    fn orientation_8_turns_counter_clockwise_and_1_keeps() {
+        let img = orient(strip(), 8);
+        assert_eq!(img.get_pixel(0, 0).0[..3], [0, 0, 255]);
+        assert_eq!(orient(strip(), 1).dimensions(), (2, 1));
+        assert_eq!(orient(strip(), 0).dimensions(), (2, 1));
+    }
+
+    #[test]
+    fn mirrored_orientations_flip() {
+        assert_eq!(orient(strip(), 2).get_pixel(0, 0).0[..3], [0, 0, 255]);
+        assert_eq!(orient(strip(), 3).get_pixel(0, 0).0[..3], [0, 0, 255]);
+    }
 }

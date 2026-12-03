@@ -42,8 +42,12 @@ const MAX_TIMEOUT_SECS: i64 = 3600;
 const MAX_HINT_SECS: i64 = 3600;
 const WAITING_MESSAGE: &str = "Waiting for the person to capture…";
 /// Progress while no phone has the page open: the agent can relay what to do.
-const NO_PHONE_MESSAGE: &str =
-    "No phone is connected. A QR code is showing on the Mac: scan it with the phone's camera, or open SnapToCursor from the phone's Home Screen.";
+fn no_phone_message() -> String {
+    format!(
+        "No phone is connected. A QR code is showing on the {}: scan it with the phone's camera, or open SnapToCursor from the phone's Home Screen.",
+        crate::platform::Platform::current().computer()
+    )
+}
 
 const PHOTO_DESCRIPTION: &str = "Ask the person at the computer to take a photo with their phone, for when you need to see something in the physical world. Phrase `prompt` as an instruction to a person, e.g. \"Photo of the router's front panel with all LEDs visible\". Blocks until they send it, decline, or the wait ends. They may send a video, or a file such as an earlier screenshot, instead; the result says what arrived.";
 const VIDEO_DESCRIPTION: &str = "Ask the person at the computer to record a short video with their phone, for when you need to see something in the physical world. Phrase `prompt` as an instruction to a person, e.g. \"Video of the router's LEDs while it restarts\". Blocks until they send it, decline, or the wait ends. You receive still frames spread across the video and the path to the video file. They may send a photo, or a file made earlier, instead; the result says what arrived.";
@@ -336,7 +340,7 @@ impl SnapServer {
                 let state = if self.deps.presence.connected() {
                     "the request is still open on the phone.".to_string()
                 } else {
-                    "no phone is connected, so the request has not reached a phone yet. A QR code is showing on the Mac: ask the person to scan it with their phone's camera, or to open SnapToCursor from their phone's Home Screen. The request stays open and appears as soon as the phone connects.".to_string()
+                    format!("no phone is connected, so the request has not reached a phone yet. A QR code is showing on the {}: ask the person to scan it with their phone's camera, or to open SnapToCursor from their phone's Home Screen. The request stays open and appears as soon as the phone connects.", crate::platform::Platform::current().computer())
                 };
                 CallToolResult::success(vec![ContentBlock::text(format!(
                     "No capture yet; {state} To keep waiting, call wait_for_capture with request_id \"{id}\"."
@@ -374,9 +378,9 @@ impl SnapServer {
                     let param = ProgressNotificationParam::new(token, start.elapsed().as_secs_f64())
                         .with_total(timeout.as_secs_f64())
                         .with_message(if self.deps.presence.connected() {
-                            WAITING_MESSAGE
+                            WAITING_MESSAGE.to_string()
                         } else {
-                            NO_PHONE_MESSAGE
+                            no_phone_message()
                         });
                     let _ = peer.notify_progress(param).await;
                 }

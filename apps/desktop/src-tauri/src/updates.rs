@@ -277,8 +277,8 @@ pub async fn run(app: AppHandle, updates: Arc<Updates>) {
 
 /// What `install_with` needs from the app, so tests can stand in for it.
 pub trait InstallHost: Send + Sync {
-    /// Requests an agent is waiting on.
-    fn pending_requests(&self) -> usize;
+    /// The ids of the requests agents are waiting on.
+    fn waiting_requests(&self) -> Vec<String>;
     /// Asks CONFIRM_TEXT; true to go ahead.
     fn confirm(&self) -> BoxFuture<'_, bool>;
     /// The newest version, kept for `download`.
@@ -288,8 +288,8 @@ pub trait InstallHost: Send + Sync {
     fn restart(&self);
 }
 
-/// Install the offered update and restart, asking first whenever an agent is waiting:
-/// when Update is clicked, and again before the restart.
+/// Install the offered update and restart. Asks first when an agent is waiting, and again
+/// before the restart only for a request that arrived during the download.
 pub async fn install_with(updates: &Updates, host: &dyn InstallHost) {
     let Some(_installing) = updates.try_start_install() else {
         return;
@@ -297,7 +297,10 @@ pub async fn install_with(updates: &Updates, host: &dyn InstallHost) {
     let Phase::Available { version: offered } = updates.phase() else {
         return;
     };
-    if needs_confirm(host.pending_requests()) && !host.confirm().await {
+    // The requests the owner agreed to drop by updating, so a request still waiting after
+    // the download isn't asked about twice.
+    let agreed = host.waiting_requests();
+    if needs_confirm(agreed.len()) && !host.confirm().await {
         return;
     }
     updates.downloading();
@@ -315,7 +318,8 @@ pub async fn install_with(updates: &Updates, host: &dyn InstallHost) {
     if let Err(e) = host.download().await {
         return updates.install_failed(&e);
     }
-    if needs_confirm(host.pending_requests()) && !host.confirm().await {
+    let arrived = host.waiting_requests().into_iter().filter(|id| !agreed.contains(id)).count();
+    if needs_confirm(arrived) && !host.confirm().await {
         return updates.installed_for_next_launch(&offered);
     }
     host.restart();
@@ -328,8 +332,8 @@ struct TauriInstallHost {
 }
 
 impl InstallHost for TauriInstallHost {
-    fn pending_requests(&self) -> usize {
-        self.queue.pending().len()
+    fn waiting_requests(&self) -> Vec<String> {
+        self.queue.pending().into_iter().map(|r| r.id).collect()
     }
 
     fn confirm(&self) -> BoxFuture<'_, bool> {
@@ -554,8 +558,8 @@ mod tests {
 
     /// Stands in for the app in `install_with`: answers come from the fields.
     struct FakeHost {
-        /// Pending requests, one value per call (the last repeats).
-        pending: Mutex<Vec<usize>>,
+        /// Waiting request ids, one list per call (the last repeats).
+        pending: Mutex<Vec<Vec<String>>>,
         /// Answers to the confirm dialog, in order.
         answers: Mutex<Vec<bool>>,
         asked: AtomicUsize,
@@ -565,9 +569,11 @@ mod tests {
     }
 
     impl FakeHost {
-        fn new(pending: Vec<usize>, answers: Vec<bool>, check: Result<Option<&str>, &str>) -> FakeHost {
+        fn new(pending: Vec<Vec<&str>>, answers: Vec<bool>, check: Result<Option<&str>, &str>) -> FakeHost {
             FakeHost {
-                pending: Mutex::new(pending),
+                pending: Mutex::new(
+                    pending.into_iter().map(|ids| ids.into_iter().map(String::from).collect()).collect(),
+                ),
                 answers: Mutex::new(answers),
                 asked: AtomicUsize::new(0),
                 check: check.map(|v| v.map(String::from)).map_err(String::from),
@@ -578,9 +584,9 @@ mod tests {
     }
 
     impl InstallHost for FakeHost {
-        fn pending_requests(&self) -> usize {
+        fn waiting_requests(&self) -> Vec<String> {
             let mut p = self.pending.lock().unwrap();
-            if p.len() > 1 { p.remove(0) } else { p[0] }
+            if p.len() > 1 { p.remove(0) } else { p[0].clone() }
         }
         fn confirm(&self) -> BoxFuture<'_, bool> {
             self.asked.fetch_add(1, Ordering::SeqCst);
@@ -613,7 +619,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let notifier = Arc::new(FakeNotifier::default());
         let u = offered(&dir, &notifier);
-        let host = FakeHost::new(vec![0], vec![], Ok(Some("0.2.0")));
+        let host = FakeHost::new(vec![vec![]], vec![], Ok(Some("0.2.0")));
         install_with(&u, &host).await;
         assert_eq!(host.asked.load(Ordering::SeqCst), 0);
         assert!(host.downloaded.load(Ordering::SeqCst));
@@ -626,7 +632,7 @@ mod tests {
         let notifier = Arc::new(FakeNotifier::default());
         let u = offered(&dir, &notifier);
         let sent_before = notifier.sent().len();
-        let host = FakeHost::new(vec![1], vec![false], Ok(Some("0.2.0")));
+        let host = FakeHost::new(vec![vec!["a"]], vec![false], Ok(Some("0.2.0")));
         install_with(&u, &host).await;
         assert_eq!(u.phase(), Phase::Available { version: "0.2.0".into() });
         assert!(!host.downloaded.load(Ordering::SeqCst));
@@ -640,7 +646,7 @@ mod tests {
         let notifier = Arc::new(FakeNotifier::default());
         let u = offered(&dir, &notifier);
         // Nobody waits when Update is clicked; a request arrives during the download.
-        let host = FakeHost::new(vec![0, 1], vec![false], Ok(Some("0.2.0")));
+        let host = FakeHost::new(vec![vec![], vec!["a"]], vec![false], Ok(Some("0.2.0")));
         install_with(&u, &host).await;
         assert_eq!(host.asked.load(Ordering::SeqCst), 1);
         assert!(host.downloaded.load(Ordering::SeqCst));
@@ -660,7 +666,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let notifier = Arc::new(FakeNotifier::default());
         let u = offered(&dir, &notifier);
-        let host = FakeHost::new(vec![0], vec![], Ok(None));
+        let host = FakeHost::new(vec![vec![]], vec![], Ok(None));
         install_with(&u, &host).await;
         assert_eq!(u.phase(), Phase::Idle);
         assert!(!host.downloaded.load(Ordering::SeqCst));
@@ -678,7 +684,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let notifier = Arc::new(FakeNotifier::default());
         let u = offered(&dir, &notifier);
-        let host = FakeHost::new(vec![0], vec![], Ok(Some("0.3.0")));
+        let host = FakeHost::new(vec![vec![]], vec![], Ok(Some("0.3.0")));
         install_with(&u, &host).await;
         assert_eq!(u.phase(), Phase::Available { version: "0.3.0".into() });
         assert!(!host.downloaded.load(Ordering::SeqCst));
@@ -696,5 +702,27 @@ mod tests {
         u.downloading();
         u.none_available();
         assert_eq!(u.phase(), Phase::Downloading { version: "0.2.0".into() });
+    }
+
+    #[tokio::test]
+    async fn asks_once_when_the_same_request_still_waits_after_the_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let notifier = Arc::new(FakeNotifier::default());
+        let u = offered(&dir, &notifier);
+        let host = FakeHost::new(vec![vec!["a"]], vec![true], Ok(Some("0.2.0")));
+        install_with(&u, &host).await;
+        assert_eq!(host.asked.load(Ordering::SeqCst), 1);
+        assert!(host.restarted.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn asks_again_when_another_request_arrives_during_the_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let notifier = Arc::new(FakeNotifier::default());
+        let u = offered(&dir, &notifier);
+        let host = FakeHost::new(vec![vec!["a"], vec!["a", "b"]], vec![true, false], Ok(Some("0.2.0")));
+        install_with(&u, &host).await;
+        assert_eq!(host.asked.load(Ordering::SeqCst), 2);
+        assert!(!host.restarted.load(Ordering::SeqCst));
     }
 }

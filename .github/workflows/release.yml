@@ -30,17 +30,29 @@ jobs:
     if: github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork
     strategy:
       fail-fast: false
+      # One at a time: the first job drafts the release and the next adds to that draft (and
+      # to its latest.json), so two jobs never race to create it.
+      max-parallel: 1
       matrix:
         include:
-          # Windows goes here later, e.g. { platform: windows-latest, args: "", app: … }.
           - platform: macos-latest
             args: --target universal-apple-darwin
             rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
             app: apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/SnapToCursor.app
+          # Unsigned per-user NSIS installer (owner's decision); latest.json gains windows-x86_64.
+          - platform: windows-latest
+            args: ""
+            rust_targets: ""
+            app: ""
     runs-on: ${{ matrix.platform }}
+    defaults:
+      run:
+        shell: bash
     env:
       IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
     steps:
+      # Keep LF line endings on Windows, so the bash scripts and embedded files are as on macOS.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
 
       - name: Tag matches the app version
@@ -77,6 +89,7 @@ jobs:
       # certificate is self-made. So import it here, trust it on this runner, and let Tauri
       # sign with it by name (as scripts/build-mac.sh does locally).
       - name: Import the andidev certificate
+        if: runner.os == 'macOS'
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -115,6 +128,7 @@ jobs:
           uploadUpdaterJson: true
 
       - name: Signed with the andidev certificate
+        if: runner.os == 'macOS'
         run: |
           want="$(openssl x509 -in scripts/andidev.pem -noout -fingerprint -sha1 | sed 's/.*=//; s/://g' | tr 'A-F' 'a-f')"
           requirement="$(codesign -d -r- "${{ matrix.app }}" 2>&1)"
@@ -128,9 +142,18 @@ jobs:
           fi
 
       - name: Updater bundle exists
+        if: runner.os == 'macOS'
         run: |
           ls -l apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/
           ls apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
+
+      # The NSIS installer doubles as the Windows update bundle; its .sig is what the updater
+      # checks against the public key.
+      - name: Windows installer and its updater signature exist
+        if: runner.os == 'Windows'
+        run: |
+          ls -l apps/desktop/src-tauri/target/release/bundle/nsis/
+          ls apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe.sig
 
       # Any failed check after the draft was made deletes it, so a broken build can't be
       # published by mistake. A release that is already published is never touched.

@@ -6,7 +6,8 @@ problem.
 
 ## What SnapToCursor exposes
 
-- **The phone server**, on your local network, port **47800**, over plain HTTP. The page and
+- **The phone server**, on your local network, port **47800**, over plain HTTP. On Windows,
+  Windows Firewall lets it through on Private networks only, once you allow it. The page and
   its assets load for anyone who can reach that port; everything that sends, receives or reads
   captures (`/api/*`) needs the pairing token from the QR code. A phone without the token can
   only ask to pair, and the request has to be allowed on the computer. Over IPv6, only
@@ -14,7 +15,8 @@ problem.
 - **The agent (MCP) server**, on `127.0.0.1:47801` only. It can't be reached from the network;
   any program on your computer can use it.
 - **Received files.** Files that aren't photos or videos are saved with macOS's quarantine
-  flag, so macOS checks them before they open, as with a download.
+  flag, or Windows' Mark of the Web, so the OS checks them before they open, as with a
+  download.
 
 ## What it doesn't protect against
 
@@ -32,7 +34,8 @@ problem.
 Updates are signed with SnapToCursor's own updater key, and the app checks the signature
 before installing. The app is signed with a self-made certificate (not Apple's), so macOS asks
 you to click **Open Anyway** the first time (for the `.dmg`, then the app); it keeps its permissions across updates because
-every release carries the same signature.
+every release carries the same signature. The Windows installer isn't code-signed, so
+SmartScreen asks you to click **More info → Run anyway** the first time.
 
 ## Reporting a vulnerability
 

@@ -132,6 +132,10 @@ export TAURI_SIGNING_PRIVATE_KEY_PASSWORD='…'
 
 ## Cutting a release
 
+A release can be cut from any computer with this repository, Git and `gh` (on Windows, run
+the commands in Git Bash). The apps are built and signed by the Release workflow on GitHub, not
+locally; only testing the macOS app in the draft needs a Mac.
+
 1. Set the new version in all three places: `apps/desktop/src-tauri/tauri.conf.json`,
    `apps/desktop/src-tauri/Cargo.toml` (`[package]`) and `apps/desktop/package.json`. Run
    `cargo check` once in `apps/desktop/src-tauri` so `Cargo.lock` follows.
@@ -147,6 +151,11 @@ export TAURI_SIGNING_PRIVATE_KEY_PASSWORD='…'
    `SnapToCursor X.Y.Z` with the `.dmg`, the updater bundle (`.app.tar.gz` + `.sig`) and
    `latest.json`. If any check fails (for example the app isn't signed with the `andidev`
    certificate, or the updater bundle is missing), it deletes the draft and fails.
+   A second job then builds the Windows installer (`SnapToCursor_X.Y.Z_x64-setup.exe` + `.sig`,
+   not code-signed) and adds it, and a `windows-x86_64` entry in `latest.json`, to the same
+   draft. The jobs run one after the other so they never race to create the draft. If the macOS
+   job fails it deletes the draft, and the Windows job then makes one with only Windows in it:
+   check that the draft has both before publishing.
 5. Test the draft (below), then publish it on GitHub. Only published releases reach the
    updater: the app reads `releases/latest/download/latest.json`.
 

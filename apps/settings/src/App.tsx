@@ -33,11 +33,15 @@ interface Status {
   agent_request: AgentRequest | null;
   /** This app's version, and a newer one when GitHub has it. */
   update: { current: string; available: string | null; downloading: boolean };
+  /** Absent from an app before Windows support: a Mac. */
+  platform?: "mac" | "windows";
+  /** Windows: the Wi-Fi is set to Public, where Windows Firewall keeps phones out. */
+  network_public?: boolean;
 }
 
 
 type DeliveryMode = "paste" | "folder";
-type PermissionPane = "accessibility" | "notifications";
+type PermissionPane = "accessibility" | "notifications" | "network";
 
 const MASK = "••••••";
 const maskToken = (url: string) => url.replace(/([?&]t=)[^&#\s]*/, `$1${MASK}`);
@@ -231,6 +235,8 @@ export default function App() {
   const urlsKey = status.pairing_urls.join("\n");
   const revealed = revealedKey === urlsKey;
   const { accessibility, notifications } = status.permissions;
+  const windows = status.platform === "windows";
+  const pc = windows ? "PC" : "Mac";
   const notificationsOk = notifications === "granted";
   const mode = status.delivery.mode;
   const folderName = status.delivery.folder_name;
@@ -247,7 +253,13 @@ export default function App() {
     act(() => invoke("answer_pair_request", { code: status.pair_request!.code, allow }));
 
   const warnings: { which: PermissionPane; text: string }[] = [];
-  if (!accessibility && mode === "paste") {
+  if (windows && status.network_public) {
+    warnings.push({
+      which: "network",
+      text: "This Wi-Fi is set to Public, so Windows Firewall keeps phones out. Set it to Private.",
+    });
+  }
+  if (!windows && !accessibility && mode === "paste") {
     warnings.push({ which: "accessibility", text: "Accessibility is off, so SnapToCursor can't paste into your apps." });
   }
   // Only an explicit Denied warns: the notification plugin never asks for authorization,
@@ -307,7 +319,7 @@ export default function App() {
 
       {status.pair_request && (
         <div className="mb-5">
-          <PairRequestBox request={status.pair_request} onAnswer={(allow) => answerPair(allow)} />
+          <PairRequestBox request={status.pair_request} computer={pc} onAnswer={(allow) => answerPair(allow)} />
         </div>
       )}
 
@@ -381,7 +393,7 @@ export default function App() {
           </div>
         ) : (
           <Row>
-            <span>No network address found. Connect this Mac to Wi-Fi.</span>
+            <span>No network address found. Connect this {pc} to Wi-Fi.</span>
           </Row>
         )}
         <Row>
@@ -390,7 +402,7 @@ export default function App() {
               Name on phone
             </label>
             <div className="mt-0.5 text-xs text-muted">
-              Tells this Mac apart on your Home Screen. Short names fit best; re-add the icon to rename it.
+              Tells this {pc} apart on your Home Screen. Short names fit best; re-add the icon to rename it.
             </div>
           </div>
           <NameField
@@ -423,13 +435,18 @@ export default function App() {
             ))}
           </div>
         </Row>
+        {windows && mode === "paste" && (
+          <p className="px-3.5 pb-2.5 text-xs text-muted">
+            Apps running as administrator don't take pasted captures. Press Ctrl+V there yourself.
+          </p>
+        )}
         {mode === "folder" && (
           <Row>
             <span>Folder</span>
             <span className="flex items-center gap-2.5">
               <span className="text-muted">{folderName ?? "Downloads"}</span>
               {folderName && <MacButton onClick={useDownloads}>Use Downloads</MacButton>}
-              <MacButton onClick={showFolder}>Show in Finder</MacButton>
+              <MacButton onClick={showFolder}>{windows ? "Show in File Explorer" : "Show in Finder"}</MacButton>
               <MacButton onClick={chooseFolder}>Change…</MacButton>
             </span>
           </Row>
@@ -483,21 +500,24 @@ export default function App() {
         </details>
       </Group>
 
-      <Group title="Permissions">
-        {permission(
-          "Accessibility",
-          accessibility,
-          accessibility ? "Allowed" : "Off",
-          "accessibility",
-          accessibility ? undefined : "After updating SnapToCursor you may need to allow it again.",
-        )}
-        {permission(
-          "Notifications",
-          notificationsOk,
-          notificationsOk ? "Allowed" : notifications === "denied" ? "Off" : "Not asked yet",
-          "notifications",
-        )}
-      </Group>
+      {/* Windows has no Accessibility permission, and toasts need no permission up front. */}
+      {!windows && (
+        <Group title="Permissions">
+          {permission(
+            "Accessibility",
+            accessibility,
+            accessibility ? "Allowed" : "Off",
+            "accessibility",
+            accessibility ? undefined : "After updating SnapToCursor you may need to allow it again.",
+          )}
+          {permission(
+            "Notifications",
+            notificationsOk,
+            notificationsOk ? "Allowed" : notifications === "denied" ? "Off" : "Not asked yet",
+            "notifications",
+          )}
+        </Group>
+      )}
 
       <Group title="General">
         <Row>

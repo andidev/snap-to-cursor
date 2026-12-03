@@ -87,13 +87,22 @@ export function scanHint(phoneSeen: boolean): { title: string; detail: string } 
 }
 
 /** "Pair a phone?": the code both screens show, and Allow or Deny. */
-export function PairRequestBox({ request, onAnswer }: { request: PairRequest; onAnswer: (allow: boolean) => void }) {
+export function PairRequestBox({
+  request,
+  computer = "Mac",
+  onAnswer,
+}: {
+  request: PairRequest;
+  /** "Mac" or "PC". */
+  computer?: string;
+  onAnswer: (allow: boolean) => void;
+}) {
   return (
     <div role="alertdialog" aria-label="Pair a phone?">
       <Group tone="warn">
         <div className="space-y-2.5 px-3.5 py-3 text-left">
           <p className="leading-[1.45]">
-            <b className="font-semibold">Pair a phone?</b> {request.device} is asking to send captures to this Mac. Allow
+            <b className="font-semibold">Pair a phone?</b> {request.device} is asking to send captures to this {computer}. Allow
             it only if your phone shows this code:
           </p>
           <p aria-label="Pairing code" className="font-mono text-[22px] font-semibold tracking-[0.3em]">

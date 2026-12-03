@@ -2,6 +2,7 @@ import { useId, useState, type ReactNode } from "react";
 import { getDelivery, putDelivery } from "./api";
 import { CursorIcon, FolderIcon } from "./icons";
 import type { DeliveryMode, DeliverySettings } from "./errors";
+import { computer } from "./platform";
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -95,7 +96,9 @@ export function DestinationPicker({
         {option("folder", <FolderIcon />, folder)}
       </div>
       <p className="text-center text-xs text-muted">
-        {mode === "paste" ? "Into the app your Mac's cursor is in" : `Saved to ${folder} on your Mac`}
+        {mode === "paste"
+          ? `Into the app your ${computer()}'s cursor is in`
+          : `Saved to ${folder} on your ${computer()}`}
       </p>
     </div>
   );

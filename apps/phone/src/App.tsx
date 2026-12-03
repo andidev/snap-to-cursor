@@ -20,11 +20,14 @@ import {
   describeFreeFailure,
   type DeliveryResult,
   type DeliverySettings,
+  needsAction,
 } from "./errors";
 import { useCaptureUpload } from "./useCaptureUpload";
 import { useNewestTab } from "./newestTab";
+import { computer } from "./platform";
 
-/** How long an answered request, or a delivered capture, stays on screen. */
+/** How long an answered request, or a delivered capture, stays on screen. A result that asks
+ * the owner to do something stays until they tap OK or send again (`needsAction`). */
 const LINGER_MS = 4000;
 
 /** Who a capture goes to: the agent's open request, or the owner's chosen destination. */
@@ -113,7 +116,7 @@ export default function App() {
           return;
         }
         clearTimeout(linger.current);
-        linger.current = setTimeout(upload.reset, LINGER_MS);
+        if (!needsAction(out.delivery)) linger.current = setTimeout(upload.reset, LINGER_MS);
       },
     },
   );
@@ -217,7 +220,12 @@ export default function App() {
         )}
       </>
     );
-  } else if (phase.kind === "sent" && phase.result.kind === "free") {
+  } else if (
+    phase.kind === "sent" &&
+    phase.result.kind === "free" &&
+    // A result waiting for OK gives way to an agent's request; it comes back once that's done.
+    !(activeOpen && needsAction(phase.result.delivery))
+  ) {
     const d = phase.result.delivery;
     stage = (
       <>
@@ -225,6 +233,15 @@ export default function App() {
         <p role="status" className="text-center text-[15px] leading-[1.4] font-semibold text-ok">
           {describeDelivery(d)}
         </p>
+        {needsAction(d) && (
+          <button
+            type="button"
+            className="mx-auto h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-white"
+            onClick={upload.reset}
+          >
+            OK
+          </button>
+        )}
       </>
     );
   } else if (active) {
@@ -245,7 +262,7 @@ export default function App() {
     stage = (
       <>
         <p className="mx-auto max-w-[18rem] text-center text-[15px] leading-[1.45] text-muted">
-          Send a photo, video or file to your Mac. When an agent asks for one, it shows up
+          Send a photo, video or file to your {computer()}. When an agent asks for one, it shows up
           here.
         </p>
         {conn === "connected" && <InstallHint />}
@@ -285,7 +302,7 @@ export default function App() {
             <IBeamCaret height={18} />
           </h1>
           {macName && (
-            <p aria-label={`Mac: ${macName}`} className="truncate text-[13px] text-muted">
+            <p aria-label={`${computer()}: ${macName}`} className="truncate text-[13px] text-muted">
               {macName}
             </p>
           )}

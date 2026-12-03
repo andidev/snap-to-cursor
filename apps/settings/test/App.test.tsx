@@ -556,3 +556,41 @@ describe("updates", () => {
     expect(screen.queryByRole("button", { name: /Update to/ })).toBeNull();
   });
 });
+
+describe("settings App on Windows", () => {
+  const win = { ...status, platform: "windows" };
+
+  it("says PC and File Explorer, and has no Accessibility row", async () => {
+    current = { ...win, delivery: { mode: "folder", folder_name: null }, pairing_urls: [] };
+    await renderApp();
+    expect(screen.getByText("Show in File Explorer")).toBeTruthy();
+    expect(screen.getByText("No network address found. Connect this PC to Wi-Fi.")).toBeTruthy();
+    expect(screen.queryByText("Accessibility")).toBeNull();
+    expect(screen.queryByText("Permissions")).toBeNull();
+  });
+
+  it("explains administrator apps in paste mode, with no Accessibility warning", async () => {
+    current = { ...win, permissions: { accessibility: false, notifications: "notdetermined" } };
+    await renderApp();
+    expect(screen.getByText(/Apps running as administrator don't take pasted captures/)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("warns about a Public network and opens the network settings", async () => {
+    current = { ...win, network_public: true };
+    await renderApp();
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("This Wi-Fi is set to Public");
+    await act(async () => {
+      fireEvent.click(alert.querySelector("button")!);
+    });
+    expect(invoke).toHaveBeenCalledWith("open_permission_settings", { which: "network" });
+  });
+
+  it("keeps the Mac wording when the app doesn't say", async () => {
+    current = { ...status, delivery: { mode: "folder", folder_name: null } };
+    await renderApp();
+    expect(screen.getByText("Show in Finder")).toBeTruthy();
+    expect(screen.queryByText(/administrator/)).toBeNull();
+  });
+});

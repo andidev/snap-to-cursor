@@ -6,7 +6,30 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-02
+## [0.2.0] - 2026-12-03
+
+SnapToCursor for Windows.
+
+### Added
+
+- Windows 10 and 11 (x64): pasting at the cursor, saving to a folder, videos, files and agent
+  requests, from a per-user installer that needs no administrator rights. The installer isn't
+  code-signed: SmartScreen asks you to click "More info → Run anyway" once. Photos into
+  Windows terminals are pasted with Alt+V, for Claude Code. Apps running as administrator
+  can't be pasted into; the capture is copied and the phone says so.
+- On Windows, a photo pasted into a text-only field (Notepad, a terminal) pastes its file path.
+
+### Changed
+
+- On the phone, a result that asks you to do something ("Copied… press Ctrl+V", "Unlock it",
+  a note) stays until you tap OK or send again, instead of fading after 4 seconds.
+
+### Fixed
+
+- Updating while an agent waits for a capture asks once, not twice. It asks again only for a
+  request that arrives during the download.
+
+## [0.1.0] - 2026-12-03
 
 The first public release, for macOS (Apple silicon and Intel).
 

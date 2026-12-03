@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { askToPair, awaitPairAnswer, type PairTicket } from "./api";
 import { ApiError, describePairFailure } from "./errors";
+import { computer } from "./platform";
 
 type Step =
   | { kind: "idle" }
@@ -54,7 +55,7 @@ export function PairPanel({ revoked, onPaired }: { revoked: boolean; onPaired: (
     return (
       <div role="status" className="mx-auto flex max-w-[18rem] flex-col items-center gap-3 text-center">
         <p className="text-[15px] leading-[1.45]">
-          On your Mac, click <b className="font-semibold">Allow</b> if SnapToCursor shows this code:
+          On your {computer()}, click <b className="font-semibold">Allow</b> if SnapToCursor shows this code:
         </p>
         <p aria-label="Pairing code" className="font-mono text-[34px] font-semibold tracking-[0.3em]">
           {step.ticket.code}
@@ -76,8 +77,8 @@ export function PairPanel({ revoked, onPaired }: { revoked: boolean; onPaired: (
   const lead = {
     idle: revoked ? "This phone isn't paired anymore." : "This phone isn't paired yet.",
     asking: revoked ? "This phone isn't paired anymore." : "This phone isn't paired yet.",
-    denied: "Your Mac didn't allow this phone.",
-    expired: "Nobody answered on your Mac in time.",
+    denied: `Your ${computer()} didn't allow this phone.`,
+    expired: `Nobody answered on your ${computer()} in time.`,
     failed: step.kind === "failed" ? step.message : "",
   }[step.kind];
   const again = step.kind === "denied" || step.kind === "expired" || step.kind === "failed";
@@ -88,9 +89,11 @@ export function PairPanel({ revoked, onPaired }: { revoked: boolean; onPaired: (
         {lead}
       </p>
       <button type="button" className={button} disabled={step.kind === "asking"} onClick={() => void ask()}>
-        {again ? "Ask again" : "Ask your Mac to pair"}
+        {again ? "Ask again" : `Ask your ${computer()} to pair`}
       </button>
-      <p className="text-[13px] leading-[1.4] text-muted">Or scan the QR code in SnapToCursor's Settings on your Mac.</p>
+      <p className="text-[13px] leading-[1.4] text-muted">
+        Or scan the QR code in SnapToCursor's Settings on your {computer()}.
+      </p>
     </div>
   );
 }

@@ -410,7 +410,8 @@ async fn timeout_returns_request_id_then_wait_for_capture_gets_it() {
     assert_eq!(
         texts(&r),
         vec![format!(
-            "No capture yet; no phone is connected, so the request has not reached a phone yet. A QR code is showing on the Mac: ask the person to scan it with their phone's camera, or to open SnapToCursor from their phone's Home Screen. The request stays open and appears as soon as the phone connects. To keep waiting, call wait_for_capture with request_id \"{}\".",
+            "No capture yet; no phone is connected, so the request has not reached a phone yet. A QR code is showing on the {}: ask the person to scan it with their phone's camera, or to open SnapToCursor from their phone's Home Screen. The request stays open and appears as soon as the phone connects. To keep waiting, call wait_for_capture with request_id \"{}\".",
+            snaptocursor::platform::Platform::current().computer(),
             req.id
         )]
     );

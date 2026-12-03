@@ -18,6 +18,8 @@ interface PairStatus {
   phone_seen: boolean;
   pair_request: PairRequest | null;
   agent_request: AgentRequest | null;
+  /** Absent from an app before Windows support: a Mac. */
+  platform?: "mac" | "windows";
 }
 
 const POLL_MS = 2000;
@@ -79,6 +81,7 @@ export default function PairWindow() {
   };
 
   const url = status.pairing_urls[0];
+  const pc = status.platform === "windows" ? "PC" : "Mac";
   const agent = status.agent_request && !status.phone_connected ? status.agent_request : null;
   const hint = scanHint(status.phone_seen);
   return (
@@ -90,7 +93,7 @@ export default function PairWindow() {
       )}
       {status.pair_request ? (
         <div className="w-full">
-          <PairRequestBox request={status.pair_request} onAnswer={answer} />
+          <PairRequestBox request={status.pair_request} computer={pc} onAnswer={answer} />
         </div>
       ) : url ? (
         <>
@@ -116,7 +119,7 @@ export default function PairWindow() {
           </div>
         </>
       ) : (
-        <p className="mt-10">No network address found. Connect this Mac to Wi-Fi.</p>
+        <p className="mt-10">No network address found. Connect this {pc} to Wi-Fi.</p>
       )}
       {error && <p className="mt-3 text-xs text-danger">{error}</p>}
       <p className="mt-auto flex items-center gap-1.5 pt-4 text-muted" role="status">
