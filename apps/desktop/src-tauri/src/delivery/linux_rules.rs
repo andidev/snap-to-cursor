@@ -338,6 +338,15 @@ pub fn is_locked(locked_hint: Option<bool>, active: Option<bool>) -> bool {
     locked_hint == Some(true) || active == Some(false)
 }
 
+/// The logind session to check for the lock screen: the user's display session when logind
+/// names one (an empty or `/` path is none), else `fallback`.
+pub fn lock_session_path(display: Option<&str>, fallback: String) -> String {
+    match display {
+        Some(p) if !p.is_empty() && p != "/" => p.to_string(),
+        _ => fallback,
+    }
+}
+
 /// The parts of a `.desktop` file that name an app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopEntry {
@@ -514,6 +523,18 @@ mod tests {
         assert!(is_locked(Some(false), Some(false)));
         assert!(is_locked(Some(true), None));
         assert!(is_locked(None, Some(false)));
+    }
+
+    #[test]
+    fn lock_session_path_prefers_the_display_session() {
+        let fallback = || "/org/freedesktop/login1/session/_33".to_string();
+        assert_eq!(
+            lock_session_path(Some("/org/freedesktop/login1/session/_31"), fallback()),
+            "/org/freedesktop/login1/session/_31"
+        );
+        assert_eq!(lock_session_path(Some("/"), fallback()), fallback());
+        assert_eq!(lock_session_path(Some(""), fallback()), fallback());
+        assert_eq!(lock_session_path(None, fallback()), fallback());
     }
 
     #[test]

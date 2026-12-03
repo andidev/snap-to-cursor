@@ -15,9 +15,9 @@ use anyhow::{anyhow, Context};
 
 use super::linux_clipboard::ClipboardOwner;
 use super::linux_rules::{
-    clipboard_targets, decide_paste, display_name, is_locked, parse_desktop_entry,
-    paste_after_grant, paste_key, session_kind, session_label, DesktopEntry, KeyboardStatus,
-    LinuxStep, SessionKind, PASTE_AFTER_GRANT,
+    clipboard_targets, decide_paste, display_name, is_locked, lock_session_path,
+    parse_desktop_entry, paste_after_grant, paste_key, session_kind, session_label, DesktopEntry,
+    KeyboardStatus, LinuxStep, SessionKind, PASTE_AFTER_GRANT,
 };
 use super::linux_wayland::WaylandKeyboard;
 use super::linux_x11;
@@ -368,31 +368,52 @@ fn logind_bool(proxy: &zbus::blocking::Proxy<'_>, name: &str) -> Option<bool> {
     proxy.get_property::<bool>(name).ok()
 }
 
+/// The object path of the user's graphical session, logind's `Display` on `user/self`: the
+/// session that shows the lock screen, whatever session this process was started from.
+fn logind_display_session(conn: &zbus::blocking::Connection) -> Option<String> {
+    let proxy = zbus::blocking::Proxy::new(
+        conn,
+        LOGIND,
+        "/org/freedesktop/login1/user/self",
+        "org.freedesktop.login1.User",
+    )
+    .ok()?;
+    let (_id, path) = proxy
+        .get_property::<(String, zbus::zvariant::OwnedObjectPath)>("Display")
+        .ok()?;
+    Some(path.as_str().to_string())
+}
+
+/// The session logind is asked about, and its `LockedHint` and `Active`. The user's display
+/// session first: `XDG_SESSION_ID` may name an SSH session, and an app scope has no `auto`.
+fn logind_lock_state() -> Option<(String, Option<bool>, Option<bool>)> {
+    let conn = zbus::blocking::Connection::system().ok()?;
+    let path = lock_session_path(
+        logind_display_session(&conn).as_deref(),
+        session_object_path(env("XDG_SESSION_ID").as_deref()),
+    );
+    let proxy = zbus::blocking::Proxy::new(
+        &conn,
+        LOGIND,
+        path.clone(),
+        "org.freedesktop.login1.Session",
+    )
+    .ok()?;
+    let hint = logind_bool(&proxy, "LockedHint");
+    let active = logind_bool(&proxy, "Active");
+    Some((path, hint, active))
+}
+
 /// Whether the screen is locked or the session is not the active one, per logind. Any D-Bus
 /// failure (no system bus, no session) is unknown, and unknown is not locked.
 pub fn screen_locked() -> bool {
-    let id = env("XDG_SESSION_ID");
-    let work = move || -> Option<(Option<bool>, Option<bool>)> {
-        let conn = zbus::blocking::Connection::system().ok()?;
-        let proxy = zbus::blocking::Proxy::new(
-            &conn,
-            LOGIND,
-            session_object_path(id.as_deref()),
-            "org.freedesktop.login1.Session",
-        )
-        .ok()?;
-        Some((
-            logind_bool(&proxy, "LockedHint"),
-            logind_bool(&proxy, "Active"),
-        ))
-    };
     let (tx, rx) = std::sync::mpsc::channel();
     // Its own thread, so a stuck bus cannot hold up the paste.
     std::thread::spawn(move || {
-        let _ = tx.send(work());
+        let _ = tx.send(logind_lock_state());
     });
     match rx.recv_timeout(LOGIND_TIMEOUT) {
-        Ok(Some((hint, active))) => is_locked(hint, active),
+        Ok(Some((_, hint, active))) => is_locked(hint, active),
         _ => false,
     }
 }
@@ -515,5 +536,12 @@ mod tests {
     #[test]
     fn png_from_bad_jpeg_is_none() {
         assert_eq!(png_from(b"not a jpeg"), None);
+    }
+
+    #[test]
+    #[ignore = "needs a logind session"]
+    fn prints_the_lock_session() {
+        println!("lock state: {:?}", logind_lock_state());
+        println!("screen_locked: {}", screen_locked());
     }
 }
