@@ -6,6 +6,10 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-03
+
+SnapToCursor for Linux.
+
 ### Added
 
 - Linux (x86_64): pasting at the cursor, saving to a folder, videos, files and agent requests,
@@ -16,6 +20,8 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ### Changed
 
+- The phone page reloads itself when the computer serves a newer version of it, so a
+  phone added to the Home Screen doesn't keep an old page after an update.
 - The Mac download is now `SnapToCursor_X.Y.Z_macOS.zip` instead of a `.dmg`. macOS asks you to
   click "Open Anyway" once, for the app, instead of twice (for the `.dmg` and then the app).
 
