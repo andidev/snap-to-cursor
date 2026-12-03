@@ -551,6 +551,19 @@ describe("updates", () => {
     expect(screen.queryByRole("button", { name: "Update to 0.2.0" })).toBeNull();
   });
 
+  it("a Linux package install offers the download page", async () => {
+    current = {
+      ...status,
+      update: { current: "0.1.0", available: "0.2.0", downloading: false, self_update: false },
+    };
+    await renderApp();
+    expect(screen.getByText("Opens the download page.")).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Get 0.2.0" }));
+    });
+    expect(invoke).toHaveBeenCalledWith("install_update");
+  });
+
   it("no update row when up to date", async () => {
     await renderApp();
     expect(screen.queryByRole("button", { name: /Update to/ })).toBeNull();

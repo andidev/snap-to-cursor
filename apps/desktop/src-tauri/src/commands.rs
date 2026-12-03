@@ -57,6 +57,7 @@ impl SettingsState {
             env!("CARGO_PKG_VERSION"),
             paths.update_notified_file.clone(),
             Arc::new(NoNotifier),
+            true,
         );
         SettingsState {
             paths,

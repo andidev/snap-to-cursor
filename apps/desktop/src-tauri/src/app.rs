@@ -388,6 +388,7 @@ pub fn run() {
                 env!("CARGO_PKG_VERSION"),
                 paths.update_notified_file.clone(),
                 Arc::new(TauriNotifier(app.handle().clone())),
+                updates::self_update_supported(),
             );
             settings_state.updates = app_updates.clone();
             let settings_state = Arc::new(settings_state);
@@ -563,11 +564,12 @@ fn keep_update_item_in_step(
     let separator = PredefinedMenuItem::separator(app)?;
     let menu = menu.clone();
     let mut phases = updates.subscribe();
+    let self_update = updates.self_update();
     tauri::async_runtime::spawn(async move {
         let mut shown = false;
         loop {
             let phase: Phase = phases.borrow_and_update().clone();
-            match updates::menu_label(&phase) {
+            match updates::menu_label(&phase, self_update) {
                 Some((text, enabled)) => {
                     let _ = item.set_text(text);
                     let _ = item.set_enabled(enabled);

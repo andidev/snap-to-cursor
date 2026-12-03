@@ -37,7 +37,8 @@ interface Status {
   /** The request an agent has waited on longest. */
   agent_request: AgentRequest | null;
   /** This app's version, and a newer one when GitHub has it. */
-  update: { current: string; available: string | null; downloading: boolean };
+  /** `self_update` is false for a Linux package install, which only opens the download page. */
+  update: { current: string; available: string | null; downloading: boolean; self_update?: boolean };
   /** Absent from an app before Windows support: a Mac. */
   platform?: "mac" | "windows" | "linux";
   /** Windows: the Wi-Fi is set to Public, where Windows Firewall keeps phones out. */
@@ -354,10 +355,14 @@ export default function App() {
               <>
                 <div className="flex-1">
                   SnapToCursor {status.update.available} is available
-                  <div className="mt-0.5 text-xs text-muted">Installing restarts SnapToCursor.</div>
+                  <div className="mt-0.5 text-xs text-muted">
+                    {status.update.self_update === false
+                      ? "Opens the download page."
+                      : "Installing restarts SnapToCursor."}
+                  </div>
                 </div>
                 <MacButton primary onClick={installUpdate}>
-                  Update to {status.update.available}
+                  {status.update.self_update === false ? "Get" : "Update to"} {status.update.available}
                 </MacButton>
               </>
             )}
