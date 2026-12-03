@@ -11,7 +11,7 @@ export const PICKER_STYLES: PickerStyle[] = ["glow", "frosted"];
 export const STYLE_NAMES: Record<PickerStyle, string> = { glow: "Glow", frosted: "Frosted" };
 
 /** The dark laid over everything outside what would be taken (glow style). */
-const SHADE = "rgba(8,9,12,0.6)";
+const SHADE = "rgba(8,9,12,0.72)";
 const GLOW = "0 0 28px 6px rgba(255,255,255,0.45), 0 0 2px 1px rgba(255,255,255,0.7)";
 /** How the highlight moves between windows: short enough never to lag behind the mouse. */
 const GLIDE_MS = 120;
@@ -25,6 +25,8 @@ const WINDOW_RADIUS = 12;
 const CORNER = 34;
 const CORNER_WIDTH = 4;
 const CORNER_GAP = 8;
+/** Corners never go closer to the display's edge than this, so they stay visible at full screen. */
+const EDGE_MARGIN = 6;
 const BLUR_PX = 16;
 
 export function windowRadius(r: Rect) {
@@ -49,10 +51,23 @@ export function PickerHighlight({ style, image, spot, dragging }: Props) {
   return <Glow spot={spot} dragging={dragging} radius={radius} />;
 }
 
+/** Where the viewfinder corners go around `r`: just outside it, but always on the display. */
+export function viewfinderBox(r: Rect): Rect {
+  const W = window.innerWidth;
+  const H = window.innerHeight;
+  const left = Math.max(EDGE_MARGIN, r.x - CORNER_GAP);
+  const top = Math.max(EDGE_MARGIN, r.y - CORNER_GAP);
+  const right = Math.min(W - EDGE_MARGIN, r.x + r.w + CORNER_GAP);
+  const bottom = Math.min(H - EDGE_MARGIN, r.y + r.h + CORNER_GAP);
+  return { x: left, y: top, w: Math.max(0, right - left), h: Math.max(0, bottom - top) };
+}
+
 function Glow({ spot, dragging, radius }: { spot: Rect | null; dragging: boolean; radius: number }) {
-  if (!spot) return null;
+  // Over the desktop the whole display would be taken: nothing is shaded, and the corners sit at
+  // the display's edges.
+  const frame = viewfinderBox(spot ?? { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight });
   const move = dragging ? "none" : glide(["left", "top", "width", "height", "border-radius"]);
-  const len = Math.min(CORNER, spot.w / 3 + CORNER_GAP, spot.h / 3 + CORNER_GAP);
+  const len = Math.min(CORNER, frame.w / 3, frame.h / 3);
   const corner = (pos: CSSProperties, sides: string, round: string): CSSProperties => ({
     position: "absolute",
     width: len,
@@ -66,20 +81,19 @@ function Glow({ spot, dragging, radius }: { spot: Rect | null; dragging: boolean
   const w = `${CORNER_WIDTH}px`;
   return (
     <>
-      <div
-        data-testid={dragging ? "area" : "hover"}
-        data-style="glow"
-        className="pointer-events-none absolute"
-        style={{ ...box(spot), borderRadius: radius, boxShadow: `${GLOW}, 0 0 0 100000px ${SHADE}`, transition: move }}
-      />
+      {spot && (
+        <div
+          data-testid={dragging ? "area" : "hover"}
+          data-style="glow"
+          className="pointer-events-none absolute"
+          style={{ ...box(spot), borderRadius: radius, boxShadow: `${GLOW}, 0 0 0 100000px ${SHADE}`, transition: move }}
+        />
+      )}
       <div
         data-testid="viewfinder"
         className="pointer-events-none absolute"
         style={{
-          left: spot.x - CORNER_GAP,
-          top: spot.y - CORNER_GAP,
-          width: spot.w + 2 * CORNER_GAP,
-          height: spot.h + 2 * CORNER_GAP,
+          ...box(frame),
           filter: "drop-shadow(0 0 3px rgba(0,0,0,0.5))",
           transition: dragging ? "none" : glide(["left", "top", "width", "height"]),
         }}

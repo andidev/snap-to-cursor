@@ -95,8 +95,14 @@ describe("picker overlay", () => {
       cmd === "picker_hover" ? { x: 100, y: 50, w: 400, h: 300 } : null,
     );
     const el = await renderPicker();
-    // Over the desktop nothing is shaded: the whole display would be taken.
+    // Over the desktop nothing is shaded: the whole display would be taken, and the viewfinder
+    // corners sit just inside the display's edges.
     expect(screen.queryByTestId("hover")).toBeNull();
+    const vf = screen.getByTestId("viewfinder");
+    expect(vf.style.left).toBe("6px");
+    expect(vf.style.top).toBe("6px");
+    expect(vf.style.width).toBe(`${window.innerWidth - 12}px`);
+    expect(vf.style.height).toBe(`${window.innerHeight - 12}px`);
     fireEvent.mouseMove(el, { clientX: 200, clientY: 100 });
     await act(async () => {
       await new Promise((r) => requestAnimationFrame(() => r(null)));
