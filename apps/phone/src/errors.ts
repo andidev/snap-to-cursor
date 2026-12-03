@@ -62,6 +62,14 @@ export interface DeliverySettings {
   folder_name: string | null;
 }
 
+/**
+ * Whether a result asks the owner to do something (press the paste keys, unlock, read a note),
+ * so it stays on screen until they tap OK or send again. Plain successes fade on their own.
+ */
+export function needsAction(r: DeliveryResult): boolean {
+  return r.result === "copied" || Boolean(r.message);
+}
+
 /** On-screen wording for what happened to a capture on the computer. A note on a paste (a
  * photo that went as a file, say) follows the main sentence. */
 export function describeDelivery(r: DeliveryResult): string {

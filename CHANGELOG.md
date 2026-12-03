@@ -18,6 +18,11 @@ SnapToCursor for Windows.
   Windows terminals are pasted with Alt+V, for Claude Code. Apps running as administrator
   can't be pasted into; the capture is copied and the phone says so.
 
+### Changed
+
+- On the phone, a result that asks you to do something ("Copied… press Ctrl+V", "Unlock it",
+  a note) stays until you tap OK or send again, instead of fading after 4 seconds.
+
 ### Fixed
 
 - Updating while an agent waits for a capture asks once, not twice. It asks again only for a

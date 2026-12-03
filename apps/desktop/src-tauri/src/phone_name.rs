@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 pub const MAX_NAME_CHARS: usize = 30;
 
 /// Used when the Mac reports no name at all.
-pub const FALLBACK_NAME: &str = "Mac";
+/// "Mac" on macOS, "PC" on Windows.
+pub const FALLBACK_NAME: &str = crate::platform::Platform::current().computer();
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Stored {
@@ -108,7 +109,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// A short default from the Mac's names: "Anders’s MacBook Pro" becomes "MacBook Pro", so the
 /// Home Screen label is the model rather than the owner's name, which every Mac shares.
-/// Falls back to the Bonjour host name with dashes as spaces, then to "Mac".
+/// Falls back to the Bonjour host name with dashes as spaces, then to "Mac" (or "PC").
 pub fn default_name(computer_name: Option<&str>, local_host_name: Option<&str>) -> String {
     if let Some(n) = computer_name.and_then(clean) {
         return strip_owner(&n).to_string();
@@ -150,8 +151,8 @@ mod tests {
     #[test]
     fn default_falls_back_to_host_then_mac() {
         assert_eq!(default_name(None, Some("Office-iMac")), "Office iMac");
-        assert_eq!(default_name(Some("  "), None), "Mac");
-        assert_eq!(default_name(None, None), "Mac");
+        assert_eq!(default_name(Some("  "), None), FALLBACK_NAME);
+        assert_eq!(default_name(None, None), FALLBACK_NAME);
     }
 
     #[test]

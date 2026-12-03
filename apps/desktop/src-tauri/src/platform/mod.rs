@@ -40,6 +40,14 @@ impl Platform {
             Platform::Mac
         }
     }
+
+    /// What owner- and agent-facing text calls the computer: "Mac" or "PC".
+    pub const fn computer(self) -> &'static str {
+        match self {
+            Platform::Mac => "Mac",
+            Platform::Windows => "PC",
+        }
+    }
 }
 
 /// The `Zone.Identifier` stream Windows reads to know a file came from another computer
@@ -73,5 +81,7 @@ mod tests {
             serde_json::to_string(&Platform::Windows).unwrap(),
             "\"windows\""
         );
+        assert_eq!(Platform::Mac.computer(), "Mac");
+        assert_eq!(Platform::Windows.computer(), "PC");
     }
 }
