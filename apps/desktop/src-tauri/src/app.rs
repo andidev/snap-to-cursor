@@ -94,6 +94,48 @@ fn show_settings(app: &AppHandle) {
     show_window(app, SETTINGS_LABEL, build_settings);
 }
 
+/// Linux: keep `tray_missing` in step with the desktop's tray host, off the main thread. At
+/// start a missing host gets `TRAY_HOST_GRACE` to appear (the AppIndicator extension can come
+/// up after the app at login); if it doesn't, Settings opens, since without a tray icon the
+/// owner has no way in. A host that comes or goes later only updates what Settings shows.
+#[cfg(target_os = "linux")]
+fn watch_tray_host(app: AppHandle, state: Arc<SettingsState>) {
+    use crate::platform::linux_rules::{tray_host_check, TrayHostCheck, TRAY_HOST_GRACE};
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Instant;
+
+    let start = Instant::now();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = crate::platform::watch_tray_host(|present| {
+            let _ = tx.send(present);
+        });
+    });
+    std::thread::spawn(move || {
+        let mut present = false;
+        let missing = loop {
+            match tray_host_check(present, start.elapsed(), TRAY_HOST_GRACE) {
+                TrayHostCheck::Present => break false,
+                TrayHostCheck::Missing => break true,
+                TrayHostCheck::Wait(left) => match rx.recv_timeout(left) {
+                    Ok(now) => present = now,
+                    Err(RecvTimeoutError::Timeout) => {}
+                    // No session bus to ask: the icon can't be shown either.
+                    Err(RecvTimeoutError::Disconnected) => break true,
+                },
+            }
+        };
+        state.tray_missing.store(missing, Ordering::Relaxed);
+        if missing {
+            show_settings(&app);
+        }
+        for present in rx {
+            state.tray_missing.store(!present, Ordering::Relaxed);
+        }
+    });
+}
+
 fn show_pair(app: &AppHandle) {
     show_window(app, PAIR_LABEL, build_pair);
 }
@@ -348,14 +390,10 @@ pub fn run() {
                 Arc::new(TauriNotifier(app.handle().clone())),
             );
             settings_state.updates = app_updates.clone();
-            // Stock GNOME shows no tray icons: Settings says so, and opens at start (below).
-            #[cfg(target_os = "linux")]
-            let tray_missing = !crate::platform::tray_host_present();
-            #[cfg(target_os = "linux")]
-            {
-                settings_state.tray_missing = tray_missing;
-            }
             let settings_state = Arc::new(settings_state);
+            // Stock GNOME shows no tray icons: Settings says so, and opens (watched below).
+            #[cfg(target_os = "linux")]
+            let tray_state = settings_state.clone();
             let tray_queue = queue.clone();
             let notifier = Arc::new(TauriNotifier(app.handle().clone()));
             // One latest-capture slot: the phone server sets it, the MCP tool reads it.
@@ -490,9 +528,7 @@ pub fn run() {
             let _ = build_pair(app.handle());
             // Without a tray icon the owner has no way in: open Settings.
             #[cfg(target_os = "linux")]
-            if tray_missing {
-                show_settings(app.handle());
-            }
+            watch_tray_host(app.handle().clone(), tray_state);
             Ok(())
         })
         .on_window_event(|window, event| {

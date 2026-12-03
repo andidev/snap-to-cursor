@@ -1,6 +1,7 @@
 //! Tauri commands behind the settings window.
 
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -12,12 +13,12 @@ use crate::delivery::{
     DeliveryMode, DeliverySettings, DeliveryView, NotificationStatus, PermissionPane, Permissions,
 };
 use crate::hostname;
+use crate::notify::NoNotifier;
 use crate::pair_requests::{PairRequestView, PairRequests};
 use crate::pairing::{pairing_urls, Pairing};
 use crate::phone_name::{PhoneName, FALLBACK_NAME, MAX_NAME_CHARS};
 use crate::phone_server::Presence;
 use crate::queue::Queue;
-use crate::notify::NoNotifier;
 use crate::store::CaptureKind;
 use crate::updates::{UpdateView, Updates};
 
@@ -36,8 +37,9 @@ pub struct SettingsState {
     pub queue: Arc<Queue>,
     /// Update checks; the app swaps in the one with real notifications.
     pub updates: Arc<Updates>,
-    /// Linux: no tray host is running, so the menu's icon can't be seen (the app sets this).
-    pub tray_missing: bool,
+    /// Linux: no tray host is running, so the menu's icon can't be seen. The app keeps it
+    /// current as the host comes and goes.
+    pub tray_missing: AtomicBool,
     problems: Mutex<Vec<String>>,
 }
 
@@ -67,7 +69,7 @@ impl SettingsState {
             phone_name: Arc::new(PhoneName::in_memory(FALLBACK_NAME)),
             queue: Queue::new(),
             updates,
-            tray_missing: false,
+            tray_missing: AtomicBool::new(false),
             problems: Mutex::new(Vec::new()),
         }
     }
@@ -178,7 +180,7 @@ pub(crate) fn build_status(
         update: s.updates.view(),
         platform: crate::platform::Platform::current(),
         network_public: false,
-        tray_missing: s.tray_missing,
+        tray_missing: s.tray_missing.load(Ordering::Relaxed),
         #[cfg(target_os = "linux")]
         session: crate::delivery::linux::current_session_label(),
         #[cfg(not(target_os = "linux"))]
@@ -530,10 +532,13 @@ mod tests {
     #[test]
     fn status_reports_a_missing_tray_only_when_the_app_found_none() {
         let dir = tempfile::tempdir().unwrap();
-        let mut s = state(dir.path());
+        let s = state(dir.path());
         assert!(!build_status(&s, None, None, false, "x").tray_missing);
-        s.tray_missing = true;
+        s.tray_missing.store(true, Ordering::Relaxed);
         assert!(build_status(&s, None, None, false, "x").tray_missing);
+        // A host that appears later clears it.
+        s.tray_missing.store(false, Ordering::Relaxed);
+        assert!(!build_status(&s, None, None, false, "x").tray_missing);
     }
 
     #[test]

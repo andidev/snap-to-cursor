@@ -3,6 +3,7 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// The per-user data folder the app's own folder sits in: `$XDG_DATA_HOME`, or
 /// `~/.local/share`. The XDG spec says a relative or empty `XDG_DATA_HOME` is ignored.
@@ -64,6 +65,34 @@ pub fn disable_dmabuf_renderer(
         "x11" => true,
         "wayland" => false,
         _ => wayland_display.is_none_or(|d| d.is_empty()),
+    }
+}
+
+/// How long the tray host may take to appear after the app starts before Settings says it is
+/// missing and opens. At login the app can start before GNOME's AppIndicator extension has
+/// claimed the StatusNotifier watcher (seen: 7 s after gnome-shell, before the extension).
+pub const TRAY_HOST_GRACE: Duration = Duration::from_secs(10);
+
+/// What the startup check makes of the tray host so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayHostCheck {
+    /// The tray icon can be seen.
+    Present,
+    /// Not there yet: wait this much longer for it.
+    Wait(Duration),
+    /// Still absent after the grace period: say so, and open Settings.
+    Missing,
+}
+
+/// Whether the tray host counts as present or missing after `waited` since startup, or how
+/// much longer to wait for it within `grace`.
+pub fn tray_host_check(present: bool, waited: Duration, grace: Duration) -> TrayHostCheck {
+    if present {
+        TrayHostCheck::Present
+    } else if waited >= grace {
+        TrayHostCheck::Missing
+    } else {
+        TrayHostCheck::Wait(grace - waited)
     }
 }
 
@@ -140,5 +169,23 @@ mod tests {
         // A value the owner set, either way, is left alone.
         assert!(!off(Some("0"), None, None));
         assert!(!off(Some("1"), None, None));
+    }
+    #[test]
+    fn tray_host_gets_a_grace_period_at_login() {
+        let grace = Duration::from_secs(10);
+        let s = Duration::from_secs;
+        assert_eq!(tray_host_check(true, s(0), grace), TrayHostCheck::Present);
+        assert_eq!(tray_host_check(true, s(30), grace), TrayHostCheck::Present);
+        // Not there yet: wait out what is left of the grace period.
+        assert_eq!(
+            tray_host_check(false, s(0), grace),
+            TrayHostCheck::Wait(s(10))
+        );
+        assert_eq!(
+            tray_host_check(false, s(7), grace),
+            TrayHostCheck::Wait(s(3))
+        );
+        assert_eq!(tray_host_check(false, s(10), grace), TrayHostCheck::Missing);
+        assert_eq!(tray_host_check(false, s(11), grace), TrayHostCheck::Missing);
     }
 }
