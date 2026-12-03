@@ -8,12 +8,12 @@ import { listen } from "@tauri-apps/api/event";
 import Picker from "../src/screenshot/Picker";
 
 type Handler = (e: { payload: unknown }) => void;
-let handlers: Handler[] = [];
+let handlers: Record<string, Handler[]> = {};
 
 beforeEach(() => {
-  handlers = [];
-  vi.mocked(listen).mockImplementation(async (_event: string, h: unknown) => {
-    handlers.push(h as Handler);
+  handlers = {};
+  vi.mocked(listen).mockImplementation(async (event: string, h: unknown) => {
+    (handlers[event] ??= []).push(h as Handler);
     return () => {};
   });
   vi.mocked(invoke).mockImplementation(async () => null);
@@ -25,15 +25,27 @@ afterEach(() => {
 
 const FRAME = { x: 0, y: 0, w: 1512, h: 982 };
 
+async function send(event: string, payload: object) {
+  await act(async () => {
+    for (const h of handlers[event] ?? []) h({ payload });
+  });
+}
+
+function show(session: number, image: string | null, display = 1) {
+  return send("picker:show", { display, session, frame: FRAME, image });
+}
+
 async function renderPicker() {
   render(<Picker display={1} />);
   await act(async () => {
     await Promise.resolve();
   });
-  await act(async () => {
-    for (const h of handlers) h({ payload: { display: 1, frame: FRAME, image: "frozen://1?s=1" } });
-  });
+  await show(1, "frozen://1?s=1");
   return screen.getByTestId("picker");
+}
+
+function frozenSrc() {
+  return screen.queryByTestId("frozen")?.getAttribute("src") ?? null;
 }
 
 function finishCalls() {
@@ -86,12 +98,44 @@ describe("picker overlay", () => {
 
   it("shows the frozen image for its own display only", async () => {
     await renderPicker();
-    const img = screen.getByTestId("frozen") as HTMLImageElement;
-    expect(img.getAttribute("src")).toBe("frozen://1?s=1");
-    await act(async () => {
-      for (const h of handlers) h({ payload: { display: 2, frame: FRAME, image: "frozen://2?s=2" } });
-    });
-    expect(screen.getByTestId("frozen").getAttribute("src")).toBe("frozen://1?s=1");
+    expect(frozenSrc()).toBe("frozen://1?s=1");
+    await show(2, "frozen://2?s=2", 2);
+    expect(frozenSrc()).toBe("frozen://1?s=1");
+  });
+
+  it("ignores a late null for a session whose image it already has", async () => {
+    await renderPicker();
+    await show(1, null);
+    expect(frozenSrc()).toBe("frozen://1?s=1");
+  });
+
+  it("ignores payloads of an older session", async () => {
+    await renderPicker();
+    await show(2, null);
+    expect(frozenSrc()).toBe(null);
+    await show(1, "frozen://1?s=1");
+    expect(frozenSrc()).toBe(null);
+    await show(2, "frozen://1?s=2");
+    expect(frozenSrc()).toBe("frozen://1?s=2");
+  });
+
+  it("hide clears the image and a late image of that session is ignored", async () => {
+    await renderPicker();
+    await send("picker:hide", { display: 1, session: 1 });
+    expect(frozenSrc()).toBe(null);
+    await show(1, "frozen://1?s=1");
+    expect(frozenSrc()).toBe(null);
+    // The next session starts clean and works.
+    await show(2, null);
+    await show(2, "frozen://1?s=2");
+    expect(frozenSrc()).toBe("frozen://1?s=2");
+  });
+
+  it("clears its image as soon as it finishes", async () => {
+    const el = await renderPicker();
+    fireEvent.mouseDown(el, { clientX: 5, clientY: 5, button: 0 });
+    fireEvent.mouseUp(el, { clientX: 5, clientY: 5, button: 0 });
+    expect(frozenSrc()).toBe(null);
   });
 
   it("finishes once per session", async () => {

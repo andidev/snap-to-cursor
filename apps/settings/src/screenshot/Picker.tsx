@@ -12,9 +12,17 @@ export interface Rect {
 
 interface PickerShow {
   display: number;
+  /** Increases with every ⌘⇧2; events of an older or closed session are ignored. */
+  session: number;
   frame: Rect;
   /** `frozen://<display>?s=<session>`, or null while the grab is still running. */
   image: string | null;
+}
+
+/** Rust hid the overlays: session `session` is over. */
+interface PickerHide {
+  display: number;
+  session: number;
 }
 
 type Gesture =
@@ -52,44 +60,63 @@ export default function Picker({ display }: { display: number }) {
   const done = useRef(false);
   const frame = useRef(0);
   const hoverBusy = useRef(false);
+  /** The newest session seen, and the newest one that is over (finished, cancelled, hidden). */
+  const session = useRef(0);
+  const closed = useRef(0);
+
+  /** Ends the current session here at once: the image goes, and late events for it are ignored. */
+  const close = useCallback(() => {
+    done.current = true;
+    closed.current = Math.max(closed.current, session.current);
+    down.current = null;
+    setImage(null);
+    setDrag(null);
+    setHover(null);
+  }, []);
 
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    let gone = false;
-    void listen<PickerShow>("picker:show", (e) => {
-      if (e.payload.display !== display) return;
-      setImage(e.payload.image);
-      // A new session starts with the overlay shown, before the image arrives.
-      if (e.payload.image === null) {
-        done.current = false;
-        down.current = null;
-        setDrag(null);
-        setHover(null);
-      }
-    }).then((u) => {
-      if (gone) u();
-      else unlisten = u;
-    });
+    const unlisteners: Promise<() => void>[] = [
+      listen<PickerShow>("picker:show", (e) => {
+        const p = e.payload;
+        if (p.display !== display || p.session <= closed.current || p.session < session.current) return;
+        if (p.session > session.current) {
+          // A new session: start clean, with or without its image yet.
+          session.current = p.session;
+          done.current = false;
+          down.current = null;
+          setDrag(null);
+          setHover(null);
+          setImage(p.image);
+        } else if (p.image !== null) {
+          // The same session's null (from showing the overlay) can arrive after its image: keep it.
+          setImage(p.image);
+        }
+      }),
+      listen<PickerHide>("picker:hide", (e) => {
+        if (e.payload.display !== display) return;
+        closed.current = Math.max(closed.current, e.payload.session);
+        if (e.payload.session >= session.current) close();
+      }),
+    ];
     return () => {
-      gone = true;
-      unlisten?.();
+      for (const u of unlisteners) void u.then((f) => f());
     };
-  }, [display]);
+  }, [display, close]);
 
   const finish = useCallback(
     (gesture: Gesture) => {
       if (done.current) return;
-      done.current = true;
+      close();
       void invoke("picker_finish", { display, gesture });
     },
-    [display],
+    [display, close],
   );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (done.current) return;
-        done.current = true;
+        close();
         void invoke("picker_cancel");
       } else if (e.key === "Enter") {
         // Without a mouse move yet, the overlay holding the keyboard is the one under the mouse.
@@ -99,7 +126,7 @@ export default function Picker({ display }: { display: number }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [finish]);
+  }, [finish, close]);
 
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
 

@@ -21,6 +21,8 @@ use crate::store::{CaptureKind, CaptureRecord, Origin, SaveMeta, Store};
 
 /// Rust → overlay: show this display's overlay, with its frozen image once it is ready.
 pub const SHOW_EVENT: &str = "picker:show";
+/// Rust → overlay: the session is over and the overlay hidden; drop its image.
+pub const HIDE_EVENT: &str = "picker:hide";
 /// The custom scheme serving the frozen display images: `frozen://<display id>?s=<session>`.
 pub const SCHEME: &str = "frozen";
 const LABEL_PREFIX: &str = "picker-";
@@ -98,9 +100,26 @@ pub fn to_gesture(dto: &GestureDto, frame: &Rect) -> Option<Gesture> {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ShowPayload {
     pub display: u32,
+    /// The overlay ignores events of an older or closed session.
+    pub session: u64,
     pub frame: Rect,
     /// `None` while the grab runs: the overlay stays transparent.
     pub image: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HidePayload {
+    pub display: u32,
+    pub session: u64,
+}
+
+/// What a press of the shortcut did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    /// A new session opened.
+    Started(u64),
+    /// A session was open: the press cancelled it (an escape hatch when Esc can't reach it).
+    Cancelled(u64),
 }
 
 /// A capture's PNG: fast compression, adaptive filtering for a smaller file.
@@ -180,6 +199,21 @@ impl Picker {
             ..Session::default()
         };
         Some(id)
+    }
+
+    /// The shortcut: opens a session, or cancels the open one.
+    pub fn press(&self, displays: Vec<(u32, Rect)>) -> Press {
+        if let Some(id) = self.begin(displays) {
+            return Press::Started(id);
+        }
+        let id = self.session_id();
+        self.cancel();
+        Press::Cancelled(id)
+    }
+
+    /// The newest session's id (open or not); 0 before the first.
+    pub fn session_id(&self) -> u64 {
+        self.session.lock().unwrap().id
     }
 
     /// The grab of session `id` finished. `Ok(Some)` when it is still the open session,
@@ -271,12 +305,23 @@ impl Picker {
     }
 
     /// Ends the session with the owner's pick: crop, PNG, store, clipboard, latest capture.
-    /// `Ok(None)` when the gesture picks nothing (off every display).
-    pub fn finish(&self, display: u32, dto: GestureDto) -> anyhow::Result<Option<CaptureRecord>> {
+    /// `Ok(None)` when the gesture picks nothing (off every display). Enter takes the display
+    /// under `mouse` (the pointer now) when known: the overlay's last point may be on another
+    /// display than the one the pointer has moved to.
+    pub fn finish(
+        &self,
+        display: u32,
+        dto: GestureDto,
+        mouse: Option<Point>,
+    ) -> anyhow::Result<Option<CaptureRecord>> {
         let waited = self.wait_frozen(display);
         self.cancel();
         let (_, frame, frozen) = waited?;
-        let Some(gesture) = to_gesture(&dto, &frame) else {
+        let gesture = match (dto.kind, mouse) {
+            (GestureKind::Enter, Some(p)) => Some(Gesture::Enter(p)),
+            _ => to_gesture(&dto, &frame),
+        };
+        let Some(gesture) = gesture else {
             return Ok(None);
         };
         let Some(sel) = picker::resolve(&gesture, &frozen.displays, &frozen.windows, self.own_pid)
@@ -424,8 +469,13 @@ fn on_shortcut(app: &AppHandle) {
         return;
     }
     let displays = super::display_frames();
-    let Some(session) = picker.begin(displays.clone()) else {
-        return;
+    let session = match picker.press(displays.clone()) {
+        Press::Started(id) => id,
+        Press::Cancelled(id) => {
+            eprintln!("screenshot: ⌘⇧2 again cancelled session {id}");
+            hide_overlays(app, id);
+            return;
+        }
     };
     {
         let (app, picker) = (app.clone(), picker.clone());
@@ -435,12 +485,12 @@ fn on_shortcut(app: &AppHandle) {
     let _ = app.run_on_main_thread(move || {
         // A grab that already failed has ended the session: show nothing.
         if picker.is_open(session) {
-            show_overlays(&shown, &displays, pressed);
+            show_overlays(&shown, &displays, session, pressed);
         }
     });
 }
 
-fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], pressed: Instant) {
+fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, pressed: Instant) {
     ensure_overlays(app, displays);
     let mouse = super::mouse_location();
     let mut key = None;
@@ -457,6 +507,7 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], pressed: Instant) {
             app,
             ShowPayload {
                 display: id,
+                session,
                 frame,
                 image: None,
             },
@@ -479,7 +530,7 @@ fn grab_and_publish(app: &AppHandle, picker: &Picker, session: u64, pressed: Ins
         Ok(None) => return,
         Err(e) => {
             eprintln!("screenshot: grab failed: {e}");
-            hide_overlays(app);
+            hide_overlays(app, session);
             return;
         }
     };
@@ -503,6 +554,7 @@ fn grab_and_publish(app: &AppHandle, picker: &Picker, session: u64, pressed: Ins
                                 app,
                                 ShowPayload {
                                     display: d.id,
+                                    session,
                                     frame: d.frame,
                                     image: Some(image_url(d.id, session)),
                                 },
@@ -517,9 +569,9 @@ fn grab_and_publish(app: &AppHandle, picker: &Picker, session: u64, pressed: Ins
     eprintln!("screenshot: shortcut→images sent {} ms", ms(pressed));
 }
 
-/// Hides every overlay (clearing its image for next time) and hands the keyboard back to the
-/// previous app unless a SnapToCursor window is open.
-fn hide_overlays(app: &AppHandle) {
+/// Hides every overlay, tells it session `session` is over (it drops the image, and ignores a
+/// late one), and hands the keyboard back to the previous app unless a SnapToCursor window is open.
+fn hide_overlays(app: &AppHandle, session: u64) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let mut other_open = false;
@@ -530,20 +582,10 @@ fn hide_overlays(app: &AppHandle) {
             {
                 Some(display) => {
                     let _ = w.hide();
-                    // Clear the old image now, so it never flashes at the next ⌘⇧2.
-                    let frame = Rect {
-                        x: 0.,
-                        y: 0.,
-                        w: 0.,
-                        h: 0.,
-                    };
-                    emit_show(
-                        &handle,
-                        ShowPayload {
-                            display,
-                            frame,
-                            image: None,
-                        },
+                    let _ = handle.emit_to(
+                        EventTarget::webview_window(label(display)),
+                        HIDE_EVENT,
+                        HidePayload { display, session },
                     );
                 }
                 None => other_open |= w.is_visible().unwrap_or(false),
@@ -597,11 +639,13 @@ pub async fn picker_finish(
     gesture: GestureDto,
 ) -> Result<(), String> {
     let up = Instant::now();
-    hide_overlays(&app);
     let picker = picker_state(&app).ok_or("screenshots are not available")?;
-    let result = tauri::async_runtime::spawn_blocking(move || picker.finish(display, gesture))
-        .await
-        .map_err(|e| e.to_string())?;
+    hide_overlays(&app, picker.session_id());
+    let mouse = super::mouse_location();
+    let result =
+        tauri::async_runtime::spawn_blocking(move || picker.finish(display, gesture, mouse))
+            .await
+            .map_err(|e| e.to_string())?;
     match result {
         Ok(Some(_)) => {
             eprintln!("screenshot: mouse up→clipboard {} ms", ms(up));
@@ -623,8 +667,8 @@ pub async fn picker_finish(
 pub fn picker_cancel(app: AppHandle) {
     if let Some(picker) = picker_state(&app) {
         picker.cancel();
+        hide_overlays(&app, picker.session_id());
     }
-    hide_overlays(&app);
 }
 
 #[cfg(test)]
@@ -856,12 +900,58 @@ mod tests {
     }
 
     #[test]
+    fn a_second_press_while_open_cancels() {
+        let f = fixture();
+        assert_eq!(f.picker.press(DISPLAYS.to_vec()), Press::Started(1));
+        assert_eq!(f.picker.press(DISPLAYS.to_vec()), Press::Cancelled(1));
+        assert!(!f.picker.is_active());
+        assert!(f.clipboard.0.lock().unwrap().is_empty());
+        assert_eq!(f.picker.press(DISPLAYS.to_vec()), Press::Started(2));
+    }
+
+    #[test]
+    fn enter_follows_the_mouse_not_the_overlays_last_point() {
+        let f = fixture();
+        open(&f);
+        // The overlay's last point is on the display, but the mouse has moved off it.
+        let enter = dto(GestureKind::Enter, 1., 1., None);
+        let off = Some(Point { x: 500., y: 500. });
+        assert!(f.picker.finish(1, enter, off).unwrap().is_none());
+        open(&f);
+        let on = Some(Point { x: -50., y: 25. });
+        let rec = f.picker.finish(1, enter, on).unwrap().unwrap();
+        let img = image::open(&rec.path).unwrap();
+        assert_eq!((img.width(), img.height()), (200, 100));
+    }
+
+    #[test]
+    fn payloads_carry_the_session() {
+        let show = ShowPayload {
+            display: 1,
+            session: 3,
+            frame: r(0., 0., 1., 1.),
+            image: None,
+        };
+        let v = serde_json::to_value(&show).unwrap();
+        assert_eq!(
+            (v["display"].as_u64(), v["session"].as_u64()),
+            (Some(1), Some(3))
+        );
+        let v = serde_json::to_value(HidePayload {
+            display: 1,
+            session: 3,
+        })
+        .unwrap();
+        assert_eq!(v, serde_json::json!({ "display": 1, "session": 3 }));
+    }
+
+    #[test]
     fn click_on_a_window_crops_saves_and_copies_it() {
         let f = fixture();
         open(&f);
         let rec = f
             .picker
-            .finish(1, dto(GestureKind::Click, 15., 15., None))
+            .finish(1, dto(GestureKind::Click, 15., 15., None), None)
             .unwrap()
             .unwrap();
         assert_eq!(rec.kind, CaptureKind::Screenshot);
@@ -894,7 +984,7 @@ mod tests {
         });
         let rec = f
             .picker
-            .finish(1, dto(GestureKind::Enter, 1., 1., None))
+            .finish(1, dto(GestureKind::Enter, 1., 1., None), None)
             .unwrap()
             .unwrap();
         let img = image::open(&rec.path).unwrap();
@@ -913,7 +1003,7 @@ mod tests {
         assert!(f.latest.get_since(chrono::Duration::minutes(1)).is_none());
         assert!(f
             .picker
-            .finish(1, dto(GestureKind::Enter, 1., 1., None))
+            .finish(1, dto(GestureKind::Enter, 1., 1., None), None)
             .is_err());
     }
 
@@ -936,7 +1026,7 @@ mod tests {
         assert!(f.picker.set_png(id, 1, vec![1, 2]));
         assert_eq!(f.picker.png(1).as_deref(), Some(&vec![1, 2]));
         f.picker
-            .finish(1, dto(GestureKind::Enter, 1., 1., None))
+            .finish(1, dto(GestureKind::Enter, 1., 1., None), None)
             .unwrap();
         assert_eq!(f.picker.png(1), None);
     }
@@ -948,7 +1038,11 @@ mod tests {
         // Starts right of the display (local x 150 is global 50, off the only display).
         let out = f
             .picker
-            .finish(1, dto(GestureKind::Drag, 150., 10., Some((180., 40.))))
+            .finish(
+                1,
+                dto(GestureKind::Drag, 150., 10., Some((180., 40.))),
+                None,
+            )
             .unwrap();
         assert!(out.is_none());
         assert!(f.clipboard.0.lock().unwrap().is_empty());
