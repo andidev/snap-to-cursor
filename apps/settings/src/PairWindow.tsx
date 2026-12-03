@@ -19,7 +19,7 @@ interface PairStatus {
   pair_request: PairRequest | null;
   agent_request: AgentRequest | null;
   /** Absent from an app before Windows support: a Mac. */
-  platform?: "mac" | "windows";
+  platform?: "mac" | "windows" | "linux";
 }
 
 const POLL_MS = 2000;
@@ -81,7 +81,7 @@ export default function PairWindow() {
   };
 
   const url = status.pairing_urls[0];
-  const pc = status.platform === "windows" ? "PC" : "Mac";
+  const pc = status.platform === "mac" || !status.platform ? "Mac" : "PC";
   const agent = status.agent_request && !status.phone_connected ? status.agent_request : null;
   const hint = scanHint(status.phone_seen);
   return (

@@ -27,6 +27,13 @@ describe("hostPlatform", () => {
     expect(pasteKeys()).toBe("Ctrl+V");
   });
 
+  it("reads Linux from the tag", () => {
+    servedBy("linux");
+    expect(hostPlatform()).toBe("linux");
+    expect(computer()).toBe("PC");
+    expect(pasteKeys()).toBe("Ctrl+V");
+  });
+
   it("treats an unknown value as a Mac", () => {
     servedBy("beos");
     expect(hostPlatform()).toBe("mac");
