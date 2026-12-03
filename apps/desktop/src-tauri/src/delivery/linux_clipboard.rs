@@ -11,6 +11,7 @@
 //! Never GTK: on Wayland it can't take the clipboard without a focused window.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -107,14 +108,23 @@ impl DataControlOwner {
             })
             .collect();
         let (tx, rx) = sync_channel::<Result<(), String>>(1);
-        // Prepared on the serving thread: the prepared copy is not `Send`.
-        let handle = std::thread::spawn(move || match Options::new().prepare_copy_multi(sources) {
-            Ok(copy) => {
-                let _ = tx.send(Ok(()));
-                let _ = copy.serve();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let skip = cancelled.clone();
+        // Prepared on the serving thread: the prepared copy is not `Send`. A `set` the caller
+        // gave up on is skipped if the thread has not started yet.
+        let handle = std::thread::spawn(move || {
+            if skip.load(Ordering::SeqCst) {
+                return;
             }
-            Err(e) => {
-                let _ = tx.send(Err(e.to_string()));
+            match Options::new().prepare_copy_multi(sources) {
+                Ok(copy) => {
+                    if tx.send(Ok(())).is_ok() {
+                        let _ = copy.serve();
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e.to_string()));
+                }
             }
         });
         match rx.recv_timeout(SET_TIMEOUT) {
@@ -123,7 +133,10 @@ impl DataControlOwner {
                 Ok(())
             }
             Ok(Err(e)) => Err(anyhow!("the clipboard refused the data: {e}")),
-            Err(_) => Err(anyhow!("the clipboard did not accept the data in time")),
+            Err(_) => {
+                cancelled.store(true, Ordering::SeqCst);
+                Err(anyhow!("the clipboard did not accept the data in time"))
+            }
         }
     }
 }
@@ -153,6 +166,8 @@ enum Cmd {
     Set {
         targets: Vec<(&'static str, Vec<u8>)>,
         reply: SyncSender<Result<(), String>>,
+        /// Set by the caller when it stopped waiting; the thread then skips the command.
+        cancelled: Arc<AtomicBool>,
     },
     Shutdown,
 }
@@ -211,7 +226,12 @@ impl X11Owner {
         let (conn, screen_num) =
             RustConnection::connect(None).context("could not connect to the X server")?;
         let conn = Arc::new(conn);
-        let root = conn.setup().roots[screen_num].root;
+        let root = conn
+            .setup()
+            .roots
+            .get(screen_num)
+            .context("the X server reported no such screen")?
+            .root;
         let win = conn.generate_id()?;
         conn.create_window(
             COPY_DEPTH_FROM_PARENT,
@@ -262,16 +282,24 @@ impl X11Owner {
 
     fn set(&self, targets: Vec<(&'static str, Vec<u8>)>) -> anyhow::Result<()> {
         let (reply, rx) = sync_channel(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
         self.tx
-            .send(Cmd::Set { targets, reply })
+            .send(Cmd::Set {
+                targets,
+                reply,
+                cancelled: cancelled.clone(),
+            })
             .map_err(|_| anyhow!("the clipboard thread has stopped"))?;
         self.wake();
         match rx.recv_timeout(SET_TIMEOUT) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => Err(anyhow!(e)),
-            Err(RecvTimeoutError::Timeout) => Err(anyhow!(
-                "the X server did not give us the clipboard in time"
-            )),
+            Err(RecvTimeoutError::Timeout) => {
+                cancelled.store(true, Ordering::SeqCst);
+                Err(anyhow!(
+                    "the X server did not give us the clipboard in time"
+                ))
+            }
             Err(RecvTimeoutError::Disconnected) => Err(anyhow!("the clipboard thread has stopped")),
         }
     }
@@ -335,17 +363,35 @@ impl Server {
             while let Ok(cmd) = self.rx.try_recv() {
                 match cmd {
                     Cmd::Shutdown => return,
-                    Cmd::Set { targets, reply } => {
+                    Cmd::Set {
+                        targets,
+                        reply,
+                        cancelled,
+                    } => {
+                        if cancelled.load(Ordering::SeqCst) {
+                            continue;
+                        }
                         let r = self.take_ownership(targets).map_err(|e| format!("{e:#}"));
                         let _ = reply.send(r);
                     }
                 }
             }
+            self.prune_idle();
             match self.conn.wait_for_event() {
                 Ok(ev) => self.dispatch(ev),
-                Err(_) => return,
+                Err(e) => {
+                    eprintln!("clipboard: lost the X connection: {e}");
+                    return;
+                }
             }
         }
+    }
+
+    /// Drops INCR transfers whose requestor stopped reading.
+    fn prune_idle(&mut self) {
+        let now = Instant::now();
+        self.incr
+            .retain(|t| now.duration_since(t.last_progress) < INCR_IDLE);
     }
 
     fn take_ownership(&mut self, targets: Vec<(&'static str, Vec<u8>)>) -> anyhow::Result<()> {
@@ -429,8 +475,11 @@ impl Server {
         if target == a.targets {
             let mut list = vec![a.targets, a.timestamp];
             list.extend(self.offers.iter().map(|o| o.atom));
-            if self.text().is_some() {
-                list.extend([AtomEnum::STRING.into(), a.text, a.utf8_string]);
+            if let Some(text) = self.text() {
+                if text.is_ascii() {
+                    list.extend([AtomEnum::STRING.into(), a.text]);
+                }
+                list.push(a.utf8_string);
             }
             let mut seen = HashSet::new();
             list.retain(|x| seen.insert(*x));
@@ -443,9 +492,10 @@ impl Server {
             return Some(Answer::Bytes(target, o.data.clone()));
         }
         let text = self.text()?;
-        if target == Atom::from(AtomEnum::STRING) {
+        // STRING and TEXT are Latin-1 for old clients: only offered for plain ASCII.
+        if target == Atom::from(AtomEnum::STRING) && text.is_ascii() {
             Some(Answer::Bytes(target, text))
-        } else if target == a.text || target == a.utf8_string {
+        } else if target == a.text && text.is_ascii() || target == a.utf8_string {
             Some(Answer::Bytes(a.utf8_string, text))
         } else {
             None
@@ -538,8 +588,7 @@ impl Server {
         data: Arc<Vec<u8>>,
     ) -> bool {
         let now = Instant::now();
-        self.incr
-            .retain(|t| now.duration_since(t.last_progress) < INCR_IDLE);
+        self.prune_idle();
         self.incr
             .retain(|t| !(t.requestor == requestor && t.property == property));
         // A lower bound for huge data; INCR readers only use the size as a hint.
@@ -605,10 +654,13 @@ impl Server {
         t.last_progress = Instant::now();
         if finished || !ok {
             let t = self.incr.swap_remove(i);
-            let _ = self.conn.change_window_attributes(
-                t.requestor,
-                &ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT),
-            );
+            // Keep watching the window while another transfer to it is running.
+            if !self.incr.iter().any(|o| o.requestor == t.requestor) {
+                let _ = self.conn.change_window_attributes(
+                    t.requestor,
+                    &ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT),
+                );
+            }
         }
         let _ = self.conn.flush();
     }
@@ -694,6 +746,41 @@ mod tests {
         owner.set(photo(&a, 100)).unwrap();
         owner.set(photo(&b, 100)).unwrap();
         assert_eq!(read("text/plain"), b.to_string_lossy().as_bytes());
+    }
+
+    #[test]
+    #[ignore = "needs a desktop session"]
+    fn serves_again_after_another_app_takes_it() {
+        use std::io::Write;
+        use std::process::Stdio;
+        let _guard = CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
+        let owner = ClipboardOwner::start(session()).unwrap();
+        let a = std::env::temp_dir().join("snap-clip-a.jpg");
+        let b = std::env::temp_dir().join("snap-clip-b.jpg");
+        owner.set(photo(&a, 100)).unwrap();
+        assert_eq!(read("text/plain"), a.to_string_lossy().as_bytes());
+        // Another app copies.
+        let mut other = if session() == SessionKind::Wayland {
+            Command::new("wl-copy").stdin(Stdio::piped()).spawn()
+        } else {
+            Command::new("xclip")
+                .args(["-selection", "clipboard", "-i"])
+                .stdin(Stdio::piped())
+                .spawn()
+        }
+        .expect("wl-copy or xclip is installed");
+        other
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"from another app")
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(read("text/plain"), b"from another app");
+        owner.set(photo(&b, 100)).unwrap();
+        assert_eq!(read("text/plain"), b.to_string_lossy().as_bytes());
+        let _ = other.kill();
+        let _ = other.wait();
     }
 
     #[test]
