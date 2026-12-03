@@ -33,6 +33,9 @@ use crate::platform::Com;
 
 /// `WINCODEC_ERR_COMPONENTNOTFOUND`: no WIC decoder for the file.
 const WIC_NO_DECODER: i32 = 0x88982F50_u32 as i32;
+/// `WINCODEC_ERR_COMPONENTINITIALIZEFAILURE`: a decoder is registered but can't start, as the
+/// HEIF component does on Windows Server without the HEVC decoder.
+const WIC_DECODER_FAILED: i32 = 0x88982F8B_u32 as i32;
 /// `MF_E_UNSUPPORTED_BYTESTREAM_TYPE` / `MF_E_TOPO_CODEC_NOT_FOUND` /
 /// `MF_E_INVALIDMEDIATYPE`: Media Foundation can't decode the video.
 const MF_NO_DECODER: [i32; 3] = [
@@ -58,7 +61,8 @@ fn wic() -> anyhow::Result<IWICImagingFactory> {
 
 /// WIC has no decoder for the file, or (HEIC) the HEVC decoder it needs is missing.
 fn missing_codec(e: &windows::core::Error) -> bool {
-    e.code().0 == WIC_NO_DECODER || MF_NO_DECODER.contains(&e.code().0)
+    let code = e.code().0;
+    code == WIC_NO_DECODER || code == WIC_DECODER_FAILED || MF_NO_DECODER.contains(&code)
 }
 
 fn is_heif(path: &Path) -> bool {
@@ -81,7 +85,9 @@ impl MediaBackend for WinMedia {
                 WICDecodeMetadataCacheOnDemand,
             ) {
                 Ok(d) => d,
-                Err(e) if missing_codec(&e) && is_heif(path) => return Err(MissingCodec(NO_HEIC.into()).into()),
+                Err(e) if missing_codec(&e) && is_heif(path) => {
+                    return Err(MissingCodec(NO_HEIC.into()).into())
+                }
                 Err(e) => {
                     return Err(anyhow!(e))
                         .with_context(|| format!("cannot open image {}", path.display()))
@@ -120,7 +126,9 @@ impl MediaBackend for WinMedia {
             let mut buf = vec![0u8; (stride * h) as usize];
             match converter.CopyPixels(std::ptr::null(), stride, &mut buf) {
                 Ok(()) => {}
-                Err(e) if missing_codec(&e) && is_heif(path) => return Err(MissingCodec(NO_HEIC.into()).into()),
+                Err(e) if missing_codec(&e) && is_heif(path) => {
+                    return Err(MissingCodec(NO_HEIC.into()).into())
+                }
                 Err(e) => {
                     return Err(anyhow!(e))
                         .with_context(|| format!("cannot decode image {}", path.display()))
@@ -324,6 +332,16 @@ mod tests {
         assert_eq!(img.get_pixel(0, 1).0, [0, 0, 255]);
         let img = bgrx_to_rgb(&bytes, 1, 2, 4).unwrap();
         assert_eq!(img.get_pixel(0, 0).0, [0, 0, 255]);
+    }
+
+    #[test]
+    fn a_decoder_that_cannot_start_counts_as_missing() {
+        for code in [WIC_NO_DECODER, WIC_DECODER_FAILED, MF_NO_DECODER[1]] {
+            let e = windows::core::Error::from(windows::core::HRESULT(code));
+            assert!(missing_codec(&e), "{code:#x}");
+        }
+        let other = windows::core::Error::from(windows::core::HRESULT(0x80070005_u32 as i32));
+        assert!(!missing_codec(&other));
     }
 
     #[test]
