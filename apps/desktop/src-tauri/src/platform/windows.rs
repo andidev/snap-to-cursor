@@ -193,6 +193,63 @@ pub fn own_ipv6_prefixes() -> Vec<(Ipv6Addr, u8)> {
     out
 }
 
+/// The PC's IPv4 addresses with their on-link prefix lengths, read now.
+pub fn own_ipv4_prefixes() -> Vec<(Ipv4Addr, u8)> {
+    let buf = adapters(AF_INET.0);
+    let mut out = Vec::new();
+    each_adapter(&buf, |a| {
+        let mut u = a.FirstUnicastAddress;
+        // SAFETY: as in `own_ipv6_prefixes`, for SOCKADDR_IN.
+        unsafe {
+            while !u.is_null() {
+                let sa = (*u).Address.lpSockaddr;
+                if !sa.is_null() && (*sa).sa_family == AF_INET {
+                    let v4 = &*sa.cast::<SOCKADDR_IN>();
+                    out.push((
+                        Ipv4Addr::from(u32::from_be(v4.sin_addr.S_un.S_addr)),
+                        (*u).OnLinkPrefixLength,
+                    ));
+                }
+                u = (*u).Next;
+            }
+        }
+    });
+    out
+}
+
+/// The usable IPv6 addresses (not deprecated or tentative) of the adapter that holds `ip`, for
+/// the AAAA answer: a phone that tries IPv6 first then reaches the PC on the same network.
+pub fn ipv6_on_adapter_with(ip: Ipv4Addr) -> Vec<Ipv6Addr> {
+    use windows::Win32::Networking::WinSock::IpDadStatePreferred;
+    let buf = adapters(AF_UNSPEC.0);
+    let mut out = Vec::new();
+    each_adapter(&buf, |a| {
+        let mut v4_here = false;
+        let mut v6 = Vec::new();
+        let mut u = a.FirstUnicastAddress;
+        // SAFETY: as in `own_ipv6_prefixes`; each family is checked before its cast.
+        unsafe {
+            while !u.is_null() {
+                let sa = (*u).Address.lpSockaddr;
+                if !sa.is_null() {
+                    if (*sa).sa_family == AF_INET {
+                        let v4 = &*sa.cast::<SOCKADDR_IN>();
+                        v4_here |= Ipv4Addr::from(u32::from_be(v4.sin_addr.S_un.S_addr)) == ip;
+                    } else if (*sa).sa_family == AF_INET6 && (*u).DadState == IpDadStatePreferred {
+                        let a6 = &*sa.cast::<SOCKADDR_IN6>();
+                        v6.push(Ipv6Addr::from(a6.sin6_addr.u.Byte));
+                    }
+                }
+                u = (*u).Next;
+            }
+        }
+        if v4_here {
+            out.extend(v6);
+        }
+    });
+    out
+}
+
 /// The adapter GUID (`{…}`) of the adapter that holds `ip`.
 fn adapter_name_with(ip: Ipv4Addr) -> Option<String> {
     let buf = adapters(AF_UNSPEC.0);

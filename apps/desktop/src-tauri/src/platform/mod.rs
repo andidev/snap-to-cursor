@@ -19,6 +19,10 @@ pub use macos::*;
 mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::*;
+#[cfg(target_os = "windows")]
+mod windows_mdns;
+#[cfg(target_os = "windows")]
+pub use windows_mdns::start_mdns_responder;
 
 /// What a platform calls the computer in owner-facing text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

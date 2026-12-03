@@ -7,6 +7,7 @@ pub mod debug_hooks;
 pub mod delivery;
 pub mod hostname;
 pub mod mcp_server;
+pub mod mdns;
 pub mod media;
 pub mod notify;
 pub mod pair_requests;

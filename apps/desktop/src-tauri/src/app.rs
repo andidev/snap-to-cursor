@@ -281,6 +281,12 @@ pub fn run() {
                 delivery.clone(),
             ));
             let pair_requests = Arc::new(PairRequests::default());
+            // Android can't resolve a Windows PC's `.local` name through Windows' own mDNS
+            // responder (see `crate::mdns`), so SnapToCursor answers those lookups itself.
+            #[cfg(target_os = "windows")]
+            if let Some(host) = crate::hostname::local_host_name() {
+                crate::platform::start_mdns_responder(host);
+            }
             // One name for the phone page and Settings; the Mac's own name until the owner sets one.
             let phone_name = Arc::new(PhoneName::load(
                 &paths.phone_name_file,
