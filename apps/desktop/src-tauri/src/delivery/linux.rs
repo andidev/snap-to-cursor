@@ -252,12 +252,15 @@ impl Delivery for LinuxDelivery {
                                 let Some(_one_at_a_time) = lock_paste_briefly() else {
                                     return;
                                 };
+                                // The owner may have locked the screen since: Ctrl+V would go
+                                // to the lock screen.
                                 if paste_after_grant(
                                     asked_at.elapsed(),
                                     PASTE_AFTER_GRANT,
                                     generation,
                                     now.load(Ordering::SeqCst),
-                                ) {
+                                ) && !screen_locked()
+                                {
                                     let _ = tauri::async_runtime::block_on(k.press(key));
                                 }
                             })
@@ -271,8 +274,10 @@ impl Delivery for LinuxDelivery {
             LinuxStep::PressWayland => return self.press_wayland(cap),
         };
         let key = paste_key(&wm_class, cap.kind, &load_overrides(&self.overrides_file));
+        // The capture is already on the clipboard: say so, as the Wayland path does.
         if let Err(e) = linux_x11::press(key) {
-            return DeliveryResult::failed_os(DeliveryMode::Paste, format!("{e:#}"));
+            eprintln!("X11 key press failed: {e:#}");
+            return copied(CopyReason::NoTarget);
         }
         DeliveryResult {
             mode: DeliveryMode::Paste,

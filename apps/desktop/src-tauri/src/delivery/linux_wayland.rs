@@ -497,8 +497,12 @@ async fn connect(
     .await;
     let (conn, portal) = match opened {
         Ok(Some(opened)) => opened,
-        // An error (no such service, no owner for the name) is a real "no portal".
-        Ok(None) => return (StartOutcome::NoPortal, None, None),
+        // An error (no such service, no owner for the name) is a real "no portal" for an ask.
+        // A silent restore at login may just be early (the portal not up yet): it keeps the
+        // token and stays NotAsked, so the next paste tries again.
+        Ok(None) => {
+            return (start_outcome_from_failure(PortalFailure::NoPortal, silent), None, None)
+        }
         Err(_) if silent => return (StartOutcome::TimedOut, None, None),
         Err(_) => return (StartOutcome::NoPortal, None, None),
     };
@@ -591,7 +595,10 @@ fn write_token(path: &Path, token: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("part");
+    // Appended, not `with_extension`: a dotted launch key must not share another's temp file.
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".part");
+    let tmp = PathBuf::from(tmp);
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
