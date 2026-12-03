@@ -165,6 +165,39 @@ pub enum KeyboardStatus {
     Refused,
 }
 
+/// How starting the RemoteDesktop portal session ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartOutcome {
+    /// The session started with keyboard access.
+    Granted,
+    /// The owner answered the dialog with no.
+    Cancelled,
+    /// No portal service on the bus, or none that offers RemoteDesktop.
+    NoPortal,
+    /// A saved token that no longer works: the portal failed it, or showed a dialog nobody
+    /// answered in time. An ask that runs out of time counts here too.
+    TokenRejected,
+}
+
+/// The keyboard status a start outcome leaves. A rejected token is "not asked yet" (the caller
+/// deletes the token file), so the next paste asks again instead of staying refused.
+pub fn keyboard_status_from_start(result: StartOutcome) -> KeyboardStatus {
+    match result {
+        StartOutcome::Granted => KeyboardStatus::Granted,
+        StartOutcome::Cancelled | StartOutcome::NoPortal => KeyboardStatus::Refused,
+        StartOutcome::TokenRejected => KeyboardStatus::NotAsked,
+    }
+}
+
+/// The session name Settings gets: `x11` or `wayland`; none without a graphical session.
+pub fn session_label(session: SessionKind) -> Option<&'static str> {
+    match session {
+        SessionKind::X11 => Some("x11"),
+        SessionKind::Wayland => Some("wayland"),
+        SessionKind::None => None,
+    }
+}
+
 /// What `paste` does after the clipboard is written.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LinuxStep {
@@ -306,6 +339,26 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::path::PathBuf;
+
+    #[test]
+    fn keyboard_status_from_start_error() {
+        use KeyboardStatus::*;
+        assert_eq!(keyboard_status_from_start(StartOutcome::Granted), Granted);
+        assert_eq!(keyboard_status_from_start(StartOutcome::Cancelled), Refused);
+        assert_eq!(keyboard_status_from_start(StartOutcome::NoPortal), Refused);
+        // A dead token is not a refusal: the owner is asked again on the next paste.
+        assert_eq!(
+            keyboard_status_from_start(StartOutcome::TokenRejected),
+            NotAsked
+        );
+    }
+
+    #[test]
+    fn session_label_names_the_display_server() {
+        assert_eq!(session_label(SessionKind::X11), Some("x11"));
+        assert_eq!(session_label(SessionKind::Wayland), Some("wayland"));
+        assert_eq!(session_label(SessionKind::None), None);
+    }
 
     #[test]
     fn x11_key_sequence_releases_held_alt_first() {

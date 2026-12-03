@@ -1,13 +1,14 @@
 //! Linux paste delivery: the clipboard (`linux_clipboard.rs`), the window in front and the paste
 //! keys on X11 (`linux_x11.rs`), and the screen lock (logind). The rules are in
-//! `linux_rules.rs`. On Wayland the keys are not pressed yet, so a capture is copied only.
+//! `linux_rules.rs`. On Wayland the keys are pressed through the RemoteDesktop portal
+//! (`linux_wayland.rs`).
 //!
 //! All calls block the current thread; async callers should use `spawn_blocking`.
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{anyhow, Context};
@@ -15,8 +16,9 @@ use anyhow::{anyhow, Context};
 use super::linux_clipboard::ClipboardOwner;
 use super::linux_rules::{
     clipboard_targets, decide_paste, display_name, is_locked, parse_desktop_entry, paste_key,
-    session_kind, DesktopEntry, KeyboardStatus, LinuxStep, SessionKind,
+    session_kind, session_label, DesktopEntry, KeyboardStatus, LinuxStep, SessionKind,
 };
+use super::linux_wayland::WaylandKeyboard;
 use super::linux_x11;
 use super::paste_keys::load_overrides;
 use super::{
@@ -34,6 +36,8 @@ pub struct LinuxDelivery {
     /// Created on the first paste: the session may not be ready when the app starts. One owner
     /// serves the clipboard for the app's lifetime.
     owner: Mutex<Option<ClipboardOwner>>,
+    /// On a Wayland session: the portal keyboard that presses the paste keys.
+    keyboard: Option<Arc<WaylandKeyboard>>,
 }
 
 impl LinuxDelivery {
@@ -42,12 +46,43 @@ impl LinuxDelivery {
             overrides_file,
             dry_run: AtomicBool::new(false),
             owner: Mutex::new(None),
+            keyboard: None,
         }
+    }
+
+    /// On a Wayland session: the portal keyboard that presses the paste keys.
+    pub fn with_keyboard(mut self, keyboard: Option<Arc<WaylandKeyboard>>) -> Self {
+        self.keyboard = keyboard;
+        self
     }
 
     /// Debug only: write the clipboard but never press a key.
     pub fn set_dry_run(&self, on: bool) {
         self.dry_run.store(on, Ordering::SeqCst);
+    }
+
+    /// Presses the paste keys through the portal. Wayland can't say which app is in front, so
+    /// the class is unknown (Ctrl+V unless `paste-keys.json` names the empty class). A failed
+    /// press leaves the capture copied: it is on the clipboard already.
+    fn press_wayland(&self, cap: &PasteInput) -> DeliveryResult {
+        let Some(keyboard) = &self.keyboard else {
+            return copied(CopyReason::NoKeyboard);
+        };
+        let key = paste_key("", cap.kind, &load_overrides(&self.overrides_file));
+        // `paste` runs on a blocking thread (`spawn_blocking`), never inside an async task, so
+        // blocking on the runtime here is allowed.
+        match tauri::async_runtime::block_on(keyboard.press(key)) {
+            Ok(()) => DeliveryResult {
+                mode: DeliveryMode::Paste,
+                result: DeliveryOutcome::Pasted,
+                app: None,
+                folder: None,
+                message: None,
+                reason: None,
+                kind: None,
+            },
+            Err(_) => copied(CopyReason::NoKeyboard),
+        }
     }
 
     fn write_clipboard(&self, session: SessionKind, cap: &PasteInput) -> anyhow::Result<()> {
@@ -141,18 +176,25 @@ impl Delivery for LinuxDelivery {
         } else {
             None
         };
-        // Wayland key presses come later: until then the keyboard counts as not asked.
-        let step = decide_paste(
-            session,
-            x11_target,
-            dry_run,
-            screen_locked(),
-            KeyboardStatus::NotAsked,
-        );
+        let keyboard = match (session, &self.keyboard) {
+            (SessionKind::Wayland, Some(k)) => k.status(),
+            // No portal task: the keyboard can't be asked, which reads as refused.
+            _ => KeyboardStatus::Refused,
+        };
+        let step = decide_paste(session, x11_target, dry_run, screen_locked(), keyboard);
         let (wm_class, name) = match step {
-            LinuxStep::Copy(reason) => return copied(reason),
+            LinuxStep::Copy(reason) => {
+                // The first paste asks: the dialog shows, and the next capture pastes. This
+                // one is already copied and never waits for the answer.
+                if reason == CopyReason::NoKeyboard && keyboard == KeyboardStatus::NotAsked {
+                    if let Some(k) = &self.keyboard {
+                        k.ask_in_background();
+                    }
+                }
+                return copied(reason);
+            }
             LinuxStep::PressX11 { wm_class, name } => (wm_class, name),
-            LinuxStep::PressWayland => return copied(CopyReason::NoKeyboard),
+            LinuxStep::PressWayland => return self.press_wayland(cap),
         };
         let key = paste_key(&wm_class, cap.kind, &load_overrides(&self.overrides_file));
         if let Err(e) = linux_x11::press(key) {
@@ -305,10 +347,30 @@ pub fn screen_locked() -> bool {
     }
 }
 
-pub struct LinuxPermissions;
+/// The Wayland keyboard, when this is a Wayland session: started once, shared by paste and
+/// Settings.
+pub fn start_keyboard(token_file: PathBuf) -> Option<Arc<WaylandKeyboard>> {
+    (current_session() == SessionKind::Wayland).then(|| WaylandKeyboard::start(token_file))
+}
+
+/// `x11` or `wayland` for Settings; none without a graphical session.
+pub fn current_session_label() -> Option<&'static str> {
+    session_label(current_session())
+}
+
+pub struct LinuxPermissions {
+    keyboard: Option<Arc<WaylandKeyboard>>,
+}
+
+impl LinuxPermissions {
+    pub fn new(keyboard: Option<Arc<WaylandKeyboard>>) -> Self {
+        LinuxPermissions { keyboard }
+    }
+}
 
 impl Permissions for LinuxPermissions {
-    /// Linux has no Accessibility permission to ask for.
+    /// Linux has no Accessibility permission to ask for; Wayland's keyboard access is
+    /// `keyboard`.
     fn accessibility(&self) -> bool {
         true
     }
@@ -319,7 +381,18 @@ impl Permissions for LinuxPermissions {
 
     fn prompt_accessibility(&self) {}
 
-    fn open_settings(&self, _which: PermissionPane) {}
+    /// "Accessibility" is the keyboard row on Wayland: it shows the portal dialog.
+    fn open_settings(&self, which: PermissionPane) {
+        if which == PermissionPane::Accessibility {
+            if let Some(k) = &self.keyboard {
+                k.ask_in_background();
+            }
+        }
+    }
+
+    fn keyboard(&self) -> Option<KeyboardStatus> {
+        self.keyboard.as_ref().map(|k| k.status())
+    }
 }
 
 #[cfg(test)]

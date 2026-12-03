@@ -82,6 +82,8 @@ impl SettingsState {
 pub struct PermissionsView {
     pub accessibility: bool,
     pub notifications: NotificationStatus,
+    /// Linux Wayland: whether the app may press keys through the desktop. `None` elsewhere.
+    pub keyboard: Option<crate::delivery::linux_rules::KeyboardStatus>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,6 +115,8 @@ pub struct Status {
     /// Linux: the desktop shows no tray icons (stock GNOME), so Settings says so. Always false
     /// elsewhere.
     pub tray_missing: bool,
+    /// Linux: `x11` or `wayland`. `None` elsewhere, and without a graphical session.
+    pub session: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -161,6 +165,7 @@ pub(crate) fn build_status(
         permissions: PermissionsView {
             accessibility: s.permissions.accessibility(),
             notifications: s.permissions.notifications(),
+            keyboard: s.permissions.keyboard(),
         },
         pair_request: s.pair_requests.pending(),
         phone_name: PhoneNameView::from(s.phone_name.as_ref()),
@@ -174,6 +179,10 @@ pub(crate) fn build_status(
         platform: crate::platform::Platform::current(),
         network_public: false,
         tray_missing: s.tray_missing,
+        #[cfg(target_os = "linux")]
+        session: crate::delivery::linux::current_session_label(),
+        #[cfg(not(target_os = "linux"))]
+        session: None,
     }
 }
 
@@ -463,6 +472,20 @@ mod tests {
         assert_eq!(st.delivery.folder_name.as_deref(), Some("Receipts"));
         assert!(!st.permissions.accessibility);
         assert_eq!(st.permissions.notifications, NotificationStatus::Denied);
+    }
+
+    #[test]
+    fn status_serializes_the_keyboard_and_session_as_snake_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = build_status(&state(dir.path()), None, None, false, "x");
+        // The fake has no keyboard, like macOS and Windows.
+        let v = serde_json::to_value(&st).unwrap();
+        assert!(v["permissions"]["keyboard"].is_null());
+        st.permissions.keyboard = Some(crate::delivery::linux_rules::KeyboardStatus::NotAsked);
+        st.session = Some("wayland");
+        let v = serde_json::to_value(&st).unwrap();
+        assert_eq!(v["permissions"]["keyboard"], "not_asked");
+        assert_eq!(v["session"], "wayland");
     }
 
     #[test]

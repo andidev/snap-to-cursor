@@ -23,7 +23,12 @@ interface Status {
   cleanup_days: number | null;
   problems: string[];
   delivery: { mode: DeliveryMode; folder_name: string | null };
-  permissions: { accessibility: boolean; notifications: "granted" | "denied" | "notdetermined" };
+  permissions: {
+    accessibility: boolean;
+    notifications: "granted" | "denied" | "notdetermined";
+    /** Linux Wayland: may SnapToCursor press keys through the desktop? Null elsewhere. */
+    keyboard?: KeyboardStatus | null;
+  };
   pair_request: PairRequest | null;
   /** This Mac's name on the phone; `custom` is null while the Mac's own name is used. */
   phone_name: { name: string; custom: string | null; default: string; max_chars: number };
@@ -39,11 +44,14 @@ interface Status {
   network_public?: boolean;
   /** Linux: the desktop shows no tray icons (stock GNOME). */
   tray_missing?: boolean;
+  /** Linux: which display server. Null elsewhere. */
+  session?: "x11" | "wayland" | null;
 }
 
 
 type DeliveryMode = "paste" | "folder";
 type PermissionPane = "accessibility" | "notifications" | "network";
+type KeyboardStatus = "granted" | "not_asked" | "refused";
 
 const MASK = "••••••";
 const maskToken = (url: string) => url.replace(/([?&]t=)[^&#\s]*/, `$1${MASK}`);
@@ -255,11 +263,22 @@ export default function App() {
   const answerPair = (allow: boolean) =>
     act(() => invoke("answer_pair_request", { code: status.pair_request!.code, allow }));
 
-  const warnings: { which: PermissionPane; text: string }[] = [];
+  // Wayland only: the desktop has to allow SnapToCursor to press Ctrl+V. The row's button asks
+  // through the same command as the macOS Accessibility one.
+  const keyboard = status.session === "wayland" ? (status.permissions.keyboard ?? null) : null;
+  const keyboardButton = keyboard === "refused" ? "Ask again" : "Allow";
+  const warnings: { which: PermissionPane; text: string; button?: string }[] = [];
   if (windows && status.network_public) {
     warnings.push({
       which: "network",
       text: "This Wi-Fi is set to Public, so Windows Firewall keeps phones out. Set it to Private.",
+    });
+  }
+  if (keyboard && keyboard !== "granted" && mode === "paste") {
+    warnings.push({
+      which: "accessibility",
+      text: "Keyboard access is off, so SnapToCursor can't paste into your apps.",
+      button: keyboardButton,
     });
   }
   if (mac && !accessibility && mode === "paste") {
@@ -363,7 +382,7 @@ export default function App() {
               <Row key={w.which}>
                 <span>{w.text}</span>
                 <MacButton primary onClick={() => openSettings(w.which)}>
-                  Open Settings
+                  {w.button ?? "Open Settings"}
                 </MacButton>
               </Row>
             ))}
@@ -510,7 +529,31 @@ export default function App() {
         </details>
       </Group>
 
-      {/* Windows has no Accessibility permission, and toasts need no permission up front. Linux paste permissions come later. */}
+      {/* Windows has no Accessibility permission, and toasts need no permission up front. Linux X11
+          needs none either; Wayland asks for Keyboard access. */}
+      {keyboard && (
+        <Group title="Permissions">
+          <Row>
+            <div>
+              Keyboard access
+              {keyboard === "refused" && (
+                <div className="mt-0.5 text-xs text-muted">
+                  Your desktop didn't allow it. Ask again, or press Ctrl+V yourself after each capture.
+                </div>
+              )}
+            </div>
+            <span className="flex items-center gap-3">
+              <span className="flex items-center gap-1.5">
+                <Dot color={keyboard === "granted" ? "bg-ok" : "bg-danger"} />
+                {keyboard === "granted" ? "Allowed" : "Not allowed"}
+              </span>
+              {keyboard !== "granted" && (
+                <MacButton onClick={() => openSettings("accessibility")}>{keyboardButton}</MacButton>
+              )}
+            </span>
+          </Row>
+        </Group>
+      )}
       {mac && (
         <Group title="Permissions">
           {permission(

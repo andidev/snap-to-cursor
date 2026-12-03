@@ -309,13 +309,21 @@ pub fn run() {
                     crate::hostname::local_host_name().as_deref(),
                 ),
             ));
+            // Linux Wayland: one portal keyboard for paste and the Settings row. It restores a
+            // saved grant in the background and shows no dialog at start.
+            #[cfg(target_os = "linux")]
+            let keyboard = crate::delivery::linux::start_keyboard(paths.portal_token_file.clone());
+            #[cfg(target_os = "linux")]
+            let permissions = Arc::new(PlatformPermissions::new(keyboard.clone()));
+            #[cfg(not(target_os = "linux"))]
+            let permissions = Arc::new(PlatformPermissions);
             let mut settings_state = SettingsState::new(
                 paths.clone(),
                 ports,
                 pairing.clone(),
                 presence.clone(),
                 delivery.clone(),
-                Arc::new(PlatformPermissions),
+                permissions,
                 pair_requests.clone(),
             );
             settings_state.phone_name = phone_name.clone();
@@ -349,6 +357,11 @@ pub fn run() {
             mcp_deps.on_no_phone = show_pairing_hook(app.handle());
             // The concrete handle is kept for the debug dry-run hook; the phone server only
             // sees the `Delivery` trait.
+            #[cfg(target_os = "linux")]
+            let mac_delivery = Arc::new(
+                PlatformDelivery::new(paths.paste_keys_file.clone()).with_keyboard(keyboard),
+            );
+            #[cfg(not(target_os = "linux"))]
             let mac_delivery = Arc::new(PlatformDelivery::new(paths.paste_keys_file.clone()));
             let delivery_deps = DeliveryDeps {
                 delivery: delivery.clone(),
