@@ -96,6 +96,10 @@ The owner approved all six recommendations below on 2026-12-03.
    networks), and Android resolves it to IPv6 first. `.local` survives DHCP changes; the IP
    always works on the day. **Decided:** test both on the iPhone and the Moto in week
    one; keep `.local` first if both pass, otherwise IP first on Windows (macOS unchanged).
+   (Tested 2026-12-03: the iPhone resolved `.local`, the Moto didn't. Android asks from a
+   random port and Windows answers only to port 5353. The owner then chose to have
+   SnapToCursor answer those one-shot lookups itself (`mdns.rs`, `platform/windows_mdns.rs`),
+   so `.local` stays first on Windows too. See `docs/checklist-results-2026-12-03-windows.md`.)
 2. **The firewall prompt.** The first time the phone server listens, Windows asks to allow
    SnapToCursor (Private networks ticked). Allowing needs an admin account. A per-user
    installer can't add the rule itself without asking for admin. **Decided:** rely on
