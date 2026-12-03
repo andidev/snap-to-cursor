@@ -14,7 +14,7 @@
   <a href="https://github.com/andidev/snap-to-cursor/releases/latest"><b>Download for macOS</b></a>
   &nbsp;·&nbsp; <a href="https://github.com/andidev/snap-to-cursor/releases/latest"><b>Download for Windows</b></a>
   &nbsp;·&nbsp; <a href="https://andidev.github.io/snap-to-cursor/">Website</a>
-  &nbsp;·&nbsp; <a href="LICENSE">MIT licensed</a>
+  &nbsp;·&nbsp; <a href="LICENSE">Apache-2.0 licensed</a>
 </p>
 
 <!-- Demo GIF goes here: phone takes a photo → it appears in the chat box on the Mac. -->
@@ -205,4 +205,4 @@ See [SECURITY.md](SECURITY.md) for what SnapToCursor exposes on your network and
 
 ## License
 
-[MIT](LICENSE) © Anders Steiner
+[Apache-2.0](LICENSE) © Anders Steiner
