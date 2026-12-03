@@ -133,11 +133,15 @@ pub fn clipboard_targets(
         }
     }
     let paths = [path];
-    out.push(("text/uri-list", uri_list(&paths).into_bytes()));
-    out.push((
-        "x-special/gnome-copied-files",
-        gnome_copied_files(&paths).into_bytes(),
-    ));
+    // A path that is not absolute has no file URL; offer no empty file formats then.
+    let uris = uri_list(&paths);
+    if !uris.is_empty() {
+        out.push(("text/uri-list", uris.into_bytes()));
+        out.push((
+            "x-special/gnome-copied-files",
+            gnome_copied_files(&paths).into_bytes(),
+        ));
+    }
     let text = path.to_string_lossy().into_owned().into_bytes();
     for name in ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"] {
         out.push((name, text.clone()));
@@ -389,6 +393,16 @@ mod tests {
         let t = clipboard_targets(CaptureKind::Video, &p, Some(vec![1]), Some(vec![2]));
         assert!(t.iter().all(|(n, _)| !n.starts_with("image/")));
         assert_eq!(t.len(), 5);
+    }
+
+    #[test]
+    fn relative_path_offers_no_empty_file_formats() {
+        let p = PathBuf::from("rel/a.mp4");
+        let t = clipboard_targets(CaptureKind::Video, &p, None, None);
+        assert!(t.iter().all(|(_, d)| !d.is_empty()));
+        assert!(t.iter().all(|(n, _)| *n != "text/uri-list"));
+        assert!(t.iter().all(|(n, _)| *n != "x-special/gnome-copied-files"));
+        assert_eq!(t.len(), 3);
     }
 
     fn x11() -> Option<X11Target> {
