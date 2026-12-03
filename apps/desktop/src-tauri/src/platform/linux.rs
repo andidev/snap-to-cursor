@@ -46,7 +46,10 @@ const DBUS_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Run `work` on its own thread and give up on it after `limit`: a stuck session bus must
 /// never hold up startup.
-fn within<T: Send + 'static>(limit: Duration, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+fn within<T: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(work());
@@ -93,10 +96,20 @@ pub fn avahi_running() -> bool {
     name_has_owner(AVAHI)
 }
 
-/// Whether anything on the desktop shows tray icons (a StatusNotifier host). Stock GNOME
-/// does not.
-pub fn tray_host_present() -> bool {
-    name_has_owner(STATUS_NOTIFIER_WATCHER)
+/// Follow whether anything on the desktop shows tray icons (a StatusNotifier host; stock GNOME
+/// has none). `on_change` gets the answer now, then again each time the watcher's name gains or
+/// loses its owner (e.g. the AppIndicator extension starting after the app at login, or being
+/// turned off). Blocks while the session bus is up, so run it on its own thread.
+pub fn watch_tray_host(mut on_change: impl FnMut(bool)) -> zbus::Result<()> {
+    let conn = zbus::blocking::Connection::session()?;
+    let proxy = zbus::blocking::fdo::DBusProxy::new(&conn)?;
+    // Subscribe before looking, so a watcher that appears in between is not missed.
+    let changes = proxy.receive_name_owner_changed_with_args(&[(0, STATUS_NOTIFIER_WATCHER)])?;
+    on_change(proxy.name_has_owner(zbus::names::BusName::try_from(STATUS_NOTIFIER_WATCHER)?)?);
+    for change in changes {
+        on_change(change.args()?.new_owner().is_some());
+    }
+    Ok(())
 }
 
 /// The `file://` URI the file manager is asked to show, or `None` for a relative path.

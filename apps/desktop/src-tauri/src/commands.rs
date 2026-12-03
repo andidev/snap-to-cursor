@@ -1,6 +1,7 @@
 //! Tauri commands behind the settings window.
 
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -12,12 +13,12 @@ use crate::delivery::{
     DeliveryMode, DeliverySettings, DeliveryView, NotificationStatus, PermissionPane, Permissions,
 };
 use crate::hostname;
+use crate::notify::NoNotifier;
 use crate::pair_requests::{PairRequestView, PairRequests};
 use crate::pairing::{pairing_urls, Pairing};
 use crate::phone_name::{PhoneName, FALLBACK_NAME, MAX_NAME_CHARS};
 use crate::phone_server::Presence;
 use crate::queue::Queue;
-use crate::notify::NoNotifier;
 use crate::store::CaptureKind;
 use crate::updates::{UpdateView, Updates};
 
@@ -36,8 +37,9 @@ pub struct SettingsState {
     pub queue: Arc<Queue>,
     /// Update checks; the app swaps in the one with real notifications.
     pub updates: Arc<Updates>,
-    /// Linux: no tray host is running, so the menu's icon can't be seen (the app sets this).
-    pub tray_missing: bool,
+    /// Linux: no tray host is running, so the menu's icon can't be seen. The app keeps it
+    /// current as the host comes and goes.
+    pub tray_missing: AtomicBool,
     problems: Mutex<Vec<String>>,
 }
 
@@ -55,6 +57,7 @@ impl SettingsState {
             env!("CARGO_PKG_VERSION"),
             paths.update_notified_file.clone(),
             Arc::new(NoNotifier),
+            true,
         );
         SettingsState {
             paths,
@@ -67,7 +70,7 @@ impl SettingsState {
             phone_name: Arc::new(PhoneName::in_memory(FALLBACK_NAME)),
             queue: Queue::new(),
             updates,
-            tray_missing: false,
+            tray_missing: AtomicBool::new(false),
             problems: Mutex::new(Vec::new()),
         }
     }
@@ -82,6 +85,8 @@ impl SettingsState {
 pub struct PermissionsView {
     pub accessibility: bool,
     pub notifications: NotificationStatus,
+    /// Linux Wayland: whether the app may press keys through the desktop. `None` elsewhere.
+    pub keyboard: Option<crate::delivery::linux_rules::KeyboardStatus>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,6 +118,8 @@ pub struct Status {
     /// Linux: the desktop shows no tray icons (stock GNOME), so Settings says so. Always false
     /// elsewhere.
     pub tray_missing: bool,
+    /// Linux: `x11` or `wayland`. `None` elsewhere, and without a graphical session.
+    pub session: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -161,6 +168,7 @@ pub(crate) fn build_status(
         permissions: PermissionsView {
             accessibility: s.permissions.accessibility(),
             notifications: s.permissions.notifications(),
+            keyboard: s.permissions.keyboard(),
         },
         pair_request: s.pair_requests.pending(),
         phone_name: PhoneNameView::from(s.phone_name.as_ref()),
@@ -173,7 +181,11 @@ pub(crate) fn build_status(
         update: s.updates.view(),
         platform: crate::platform::Platform::current(),
         network_public: false,
-        tray_missing: s.tray_missing,
+        tray_missing: s.tray_missing.load(Ordering::Relaxed),
+        #[cfg(target_os = "linux")]
+        session: crate::delivery::linux::current_session_label(),
+        #[cfg(not(target_os = "linux"))]
+        session: None,
     }
 }
 
@@ -466,6 +478,20 @@ mod tests {
     }
 
     #[test]
+    fn status_serializes_the_keyboard_and_session_as_snake_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = build_status(&state(dir.path()), None, None, false, "x");
+        // The fake has no keyboard, like macOS and Windows.
+        let v = serde_json::to_value(&st).unwrap();
+        assert!(v["permissions"]["keyboard"].is_null());
+        st.permissions.keyboard = Some(crate::delivery::linux_rules::KeyboardStatus::NotAsked);
+        st.session = Some("wayland");
+        let v = serde_json::to_value(&st).unwrap();
+        assert_eq!(v["permissions"]["keyboard"], "not_asked");
+        assert_eq!(v["session"], "wayland");
+    }
+
+    #[test]
     fn status_contains_mcp_url_and_urls() {
         let dir = tempfile::tempdir().unwrap();
         let s = state(dir.path());
@@ -507,10 +533,13 @@ mod tests {
     #[test]
     fn status_reports_a_missing_tray_only_when_the_app_found_none() {
         let dir = tempfile::tempdir().unwrap();
-        let mut s = state(dir.path());
+        let s = state(dir.path());
         assert!(!build_status(&s, None, None, false, "x").tray_missing);
-        s.tray_missing = true;
+        s.tray_missing.store(true, Ordering::Relaxed);
         assert!(build_status(&s, None, None, false, "x").tray_missing);
+        // A host that appears later clears it.
+        s.tray_missing.store(false, Ordering::Relaxed);
+        assert!(!build_status(&s, None, None, false, "x").tray_missing);
     }
 
     #[test]

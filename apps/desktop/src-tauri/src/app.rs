@@ -72,12 +72,68 @@ fn show_window(
         },
     };
     let _ = window.unminimize();
+    // GNOME Wayland (Mutter) ignores gtk_window_present on an already-mapped window that has
+    // no activation token, so an open window stays behind. A newly mapped window does get
+    // focus, so unmap it and map it again. The gap lets the compositor see the unmap; a
+    // hide and show in one main-loop turn can be coalesced.
+    #[cfg(target_os = "linux")]
+    if window.is_visible().unwrap_or(false) {
+        let _ = window.hide();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            let _ = window.show();
+            let _ = window.set_focus();
+        });
+        return;
+    }
     let _ = window.show();
     let _ = window.set_focus();
 }
 
 fn show_settings(app: &AppHandle) {
     show_window(app, SETTINGS_LABEL, build_settings);
+}
+
+/// Linux: keep `tray_missing` in step with the desktop's tray host, off the main thread. At
+/// start a missing host gets `TRAY_HOST_GRACE` to appear (the AppIndicator extension can come
+/// up after the app at login); if it doesn't, Settings opens, since without a tray icon the
+/// owner has no way in. A host that comes or goes later only updates what Settings shows.
+#[cfg(target_os = "linux")]
+fn watch_tray_host(app: AppHandle, state: Arc<SettingsState>) {
+    use crate::platform::linux_rules::{tray_host_check, TrayHostCheck, TRAY_HOST_GRACE};
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Instant;
+
+    let start = Instant::now();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = crate::platform::watch_tray_host(|present| {
+            let _ = tx.send(present);
+        });
+    });
+    std::thread::spawn(move || {
+        let mut present = false;
+        let missing = loop {
+            match tray_host_check(present, start.elapsed(), TRAY_HOST_GRACE) {
+                TrayHostCheck::Present => break false,
+                TrayHostCheck::Missing => break true,
+                TrayHostCheck::Wait(left) => match rx.recv_timeout(left) {
+                    Ok(now) => present = now,
+                    Err(RecvTimeoutError::Timeout) => {}
+                    // No session bus to ask: the icon can't be shown either.
+                    Err(RecvTimeoutError::Disconnected) => break true,
+                },
+            }
+        };
+        state.tray_missing.store(missing, Ordering::Relaxed);
+        if missing {
+            show_settings(&app);
+        }
+        for present in rx {
+            state.tray_missing.store(!present, Ordering::Relaxed);
+        }
+    });
 }
 
 fn show_pair(app: &AppHandle) {
@@ -309,13 +365,21 @@ pub fn run() {
                     crate::hostname::local_host_name().as_deref(),
                 ),
             ));
+            // Linux Wayland: one portal keyboard for paste and the Settings row. It restores a
+            // saved grant in the background and shows no dialog at start.
+            #[cfg(target_os = "linux")]
+            let keyboard = crate::delivery::linux::start_keyboard(paths.portal_token_file.clone());
+            #[cfg(target_os = "linux")]
+            let permissions = Arc::new(PlatformPermissions::new(keyboard.clone()));
+            #[cfg(not(target_os = "linux"))]
+            let permissions = Arc::new(PlatformPermissions);
             let mut settings_state = SettingsState::new(
                 paths.clone(),
                 ports,
                 pairing.clone(),
                 presence.clone(),
                 delivery.clone(),
-                Arc::new(PlatformPermissions),
+                permissions,
                 pair_requests.clone(),
             );
             settings_state.phone_name = phone_name.clone();
@@ -324,16 +388,13 @@ pub fn run() {
                 env!("CARGO_PKG_VERSION"),
                 paths.update_notified_file.clone(),
                 Arc::new(TauriNotifier(app.handle().clone())),
+                updates::self_update_supported(),
             );
             settings_state.updates = app_updates.clone();
-            // Stock GNOME shows no tray icons: Settings says so, and opens at start (below).
-            #[cfg(target_os = "linux")]
-            let tray_missing = !crate::platform::tray_host_present();
-            #[cfg(target_os = "linux")]
-            {
-                settings_state.tray_missing = tray_missing;
-            }
             let settings_state = Arc::new(settings_state);
+            // Stock GNOME shows no tray icons: Settings says so, and opens (watched below).
+            #[cfg(target_os = "linux")]
+            let tray_state = settings_state.clone();
             let tray_queue = queue.clone();
             let notifier = Arc::new(TauriNotifier(app.handle().clone()));
             // One latest-capture slot: the phone server sets it, the MCP tool reads it.
@@ -349,6 +410,11 @@ pub fn run() {
             mcp_deps.on_no_phone = show_pairing_hook(app.handle());
             // The concrete handle is kept for the debug dry-run hook; the phone server only
             // sees the `Delivery` trait.
+            #[cfg(target_os = "linux")]
+            let mac_delivery = Arc::new(
+                PlatformDelivery::new(paths.paste_keys_file.clone()).with_keyboard(keyboard),
+            );
+            #[cfg(not(target_os = "linux"))]
             let mac_delivery = Arc::new(PlatformDelivery::new(paths.paste_keys_file.clone()));
             let delivery_deps = DeliveryDeps {
                 delivery: delivery.clone(),
@@ -463,9 +529,7 @@ pub fn run() {
             let _ = build_pair(app.handle());
             // Without a tray icon the owner has no way in: open Settings.
             #[cfg(target_os = "linux")]
-            if tray_missing {
-                show_settings(app.handle());
-            }
+            watch_tray_host(app.handle().clone(), tray_state);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -500,11 +564,12 @@ fn keep_update_item_in_step(
     let separator = PredefinedMenuItem::separator(app)?;
     let menu = menu.clone();
     let mut phases = updates.subscribe();
+    let self_update = updates.self_update();
     tauri::async_runtime::spawn(async move {
         let mut shown = false;
         loop {
             let phase: Phase = phases.borrow_and_update().clone();
-            match updates::menu_label(&phase) {
+            match updates::menu_label(&phase, self_update) {
                 Some((text, enabled)) => {
                     let _ = item.set_text(text);
                     let _ = item.set_enabled(enabled);

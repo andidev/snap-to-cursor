@@ -12,5 +12,14 @@ fn main() {
         }
         return;
     }
+    // Before WebKitGTK starts and before any other thread exists, as `set_var` needs.
+    #[cfg(target_os = "linux")]
+    if snaptocursor::platform::linux_rules::disable_dmabuf_renderer(
+        std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").as_deref(),
+        std::env::var_os("GDK_BACKEND").as_deref(),
+        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+    ) {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
     snaptocursor::app::run();
 }

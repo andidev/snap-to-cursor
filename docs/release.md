@@ -155,9 +155,10 @@ locally; only testing the macOS app in the draft needs a Mac.
    signature doesn't verify, or the updater bundle is missing), it deletes the draft and fails.
    A second job then builds the Windows installer (`SnapToCursor_X.Y.Z_x64-setup.exe` + `.sig`,
    not code-signed) and adds it, and a `windows-x86_64` entry in `latest.json`, to the same
-   draft. The jobs run one after the other so they never race to create the draft. If the macOS
+   draft. A third job builds the Linux AppImage (`SnapToCursor_X.Y.Z_amd64.AppImage` + `.sig`) and
+   `.deb`, and adds them and a `linux-x86_64` entry in `latest.json`. The jobs run one after the other so they never race to create the draft. If the macOS
    job fails it deletes the draft, and the Windows job then makes one with only Windows in it:
-   check that the draft has both before publishing.
+   check that the draft has all three platforms before publishing. The Linux job can fail on its own without deleting the draft; if it does, re-run it or publish without Linux.
 5. Test the draft (below), then publish it on GitHub. Only published releases reach the
    updater: the app reads `releases/latest/download/latest.json`.
 
