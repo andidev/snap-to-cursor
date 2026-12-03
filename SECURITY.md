@@ -8,7 +8,8 @@ problem.
 
 - **The phone server**, on your local network, port **47800**, over plain HTTP. On Windows,
   Windows Firewall lets it through on Private networks only, once you allow it. On Linux, a
-  firewall you turned on has to allow ports 47800-47801. The page and
+  firewall you turned on has to allow port 47800 (and UDP 5353 for the `.local` name when
+  Avahi isn't running, since SnapToCursor then answers mDNS itself). The page and
   its assets load for anyone who can reach that port; everything that sends, receives or reads
   captures (`/api/*`) needs the pairing token from the QR code. A phone without the token can
   only ask to pair, and the request has to be allowed on the computer. Over IPv6, only
@@ -17,7 +18,9 @@ problem.
   any program on your computer can use it.
 - **Keyboard access on Linux (Wayland).** To paste, SnapToCursor asks the desktop for the
   RemoteDesktop portal's keyboard permission, once. It covers keyboard only (no screen or
-  mouse), and you can revoke it in your desktop's settings. SnapToCursor never needs root.
+  mouse). GNOME has no settings screen for it: to take it back, quit SnapToCursor and delete
+  the `portal-token*` files in `~/.local/share/SnapToCursor`, and it has to ask again.
+  SnapToCursor never needs root.
 - **Received files.** Files that aren't photos or videos are saved with macOS's quarantine
   flag, or Windows' Mark of the Web (Linux has no equivalent, so they are plain files), so the OS checks them before they open, as with a
   download.

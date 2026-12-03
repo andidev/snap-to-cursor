@@ -49,7 +49,7 @@ Scan a QR code from the menu bar (or the Windows or Linux system tray) and you'r
 
 ### Stays up to date
 
-When a new version is out, SnapToCursor tells you once and adds **Update** to its menu. Nothing installs until you click it.
+When a new version is out, SnapToCursor tells you once and adds **Update** to its menu (the Linux `.deb`: **Get**, which opens the download page). Nothing installs until you click it.
 
 ### Works with the phone you have
 
@@ -184,7 +184,7 @@ macOS sometimes forgets the Accessibility permission when an app that isn't nota
 * Both devices must be on the same network. Guest networks and some office Wi-Fi block devices from talking to each other.
 * Allow incoming connections if macOS asks.
 * On Windows, allow SnapToCursor when Windows Firewall asks, with **Private networks** ticked. If your Wi-Fi is set to **Public**, the firewall still keeps phones out: Settings warns about it, and **Settings → Network & internet** switches it to **Private**. Missed the prompt? Allow SnapToCursor under **Windows Security → Firewall & network protection → Allow an app through firewall**.
-* On Linux, a firewall can keep phones out. Ubuntu's `ufw` is off by default; if you turned it on: `sudo ufw allow 47800:47801/tcp`. On Fedora: `sudo firewall-cmd --add-port=47800-47801/tcp --permanent && sudo firewall-cmd --reload`.
+* On Linux, a firewall can keep phones out. Ubuntu's `ufw` is off by default; if you turned it on: `sudo ufw allow 47800/tcp`. On Fedora: `sudo firewall-cmd --add-port=47800/tcp --permanent && sudo firewall-cmd --reload`. Without Avahi, the `.local` name also needs UDP 5353 (`sudo ufw allow 5353/udp`). Port 47801 is for agents on this computer only and needs no rule.
 * The `.local` name works when Avahi runs (most desktops). Otherwise SnapToCursor answers mDNS itself. The IP address link always works.
 * SnapToCursor uses ports **47800** (phone) and **47801** (agents). If another program holds one, Settings says which.
 

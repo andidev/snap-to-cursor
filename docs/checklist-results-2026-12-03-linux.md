@@ -45,9 +45,8 @@ Most rows were run from the PC over SSH: a script in the VM uploads a capture ex
 
 | # | Item | Result | Notes |
 |---|------|--------|-------|
-| 17 | AppImage on a fresh install | PASS | Needs `libfuse2t64` (Ubuntu 22.04: `libfuse2`). |
+| 17 | AppImage on a fresh install | PASS | Needs `libfuse2t64` (Ubuntu 22.04: `libfuse2`). From the AppImage (build of the last commit), "Open save folder" opens Files in Downloads: the AppImage environment doesn't break it. |
 | 18 | `.deb` on a clean snapshot | PASS after a fix | On the snapshot from before any SnapToCursor install, `sudo apt install ./SnapToCursor_0.2.0_amd64.deb` installs package `snap-to-cursor` with `/usr/bin/snaptocursor` and the menu entry. apt ends with a note that `_apt` couldn't read the file in the home folder (13: Permission denied): harmless, apt reads it as root (README now says so). The app runs, asks for keyboard access on the first paste, then pastes into LibreOffice Writer; a second launch opens Settings in the running app; "Open at login" writes `~/.config/autostart/SnapToCursor.desktop` and after a reboot the app starts at login and pastes with no dialog. Update, with `SNAPTOCURSOR_UPDATE_URL` pointing at a local HTTPS `latest.json` offering 0.9.0: the tray item opens `https://github.com/andidev/snap-to-cursor/releases/latest` in the default browser and downloads nothing. But the item said "Update to 0.9.0… (restarts SnapToCursor)", the notification said to choose it "in the menu bar menu to install it", and Settings said "Installing restarts SnapToCursor"; fix dccab63 says "Get 0.9.0… (opens the download page)", "in SnapToCursor's menu to download it" and "Opens the download page." for a package install. |
-
 | 19 | The grant across ways of starting the app | PASS after a fix | Found with the `.deb`: xdg-desktop-portal files a grant under the app id it reads from the process's systemd unit, `SnapToCursor` when the menu or autostart started it (`app-gnome-SnapToCursor-2088.scope`), none from a terminal or SSH. The grants made in earlier rows came from SSH, so the autostarted app's silent restore failed, GNOME asked again at the first login, and the failed restore deleted the one token file. Starting the app from a terminal once did the same to the autostart's grant. Fix 842bc4d keeps a token per launch context (`portal-token-gnome-SnapToCursor`, `portal-token`). After it, alternating starts in an `app-gnome-SnapToCursor-….scope` (as the menu and autostart run it, through `systemd-run --user --scope`) and from SSH: each asked once, then each restored silently and pasted with no dialog. Autostart after a reboot was checked with the build before the fix (same scope name): it restored with no dialog. |
 
 ## Findings left open
@@ -55,7 +54,6 @@ Most rows were run from the PC over SSH: a script in the VM uploads a capture ex
 - **KDE Plasma 5.27 doesn't remember keyboard access** (row 15). The phone's "allow keyboard access" message after each start is misleading there, since the capture pastes a moment later by itself.
 - **Avahi is checked only at start** (row 10). If Avahi stops or starts while SnapToCursor runs, `.local` follows only after a restart of the app; the IP link always works.
 - **Not checked: which app id a double-clicked AppImage gets.** With 842bc4d it gets its own grant either way; the open question is only how many times GNOME asks.
-- **The menu entry has no category** (`Categories=` is empty in `SnapToCursor.desktop`). GNOME lists it anyway; other desktops may file it under "Other".
 - **VirtualBox's shared clipboard crashed the VM** when it was set to bidirectional and SnapToCursor offered a photo; host-to-guest is fine. A VirtualBox problem, noted for whoever tests in a VM next.
 
 Not checked:
