@@ -9,9 +9,10 @@ All notable changes to SnapToCursor are listed here. The format follows
 ### Added
 
 - Linux (x86_64): pasting at the cursor, saving to a folder, videos, files and agent requests,
-  as an AppImage (updates itself) or a `.deb`. Tested on Ubuntu 24.04 with GNOME on Wayland,
-  where pasting uses the RemoteDesktop portal (the desktop asks once to allow keyboard
-  access). The X11 (XTest) and KDE paths are built but not yet tested on a device.
+  as an AppImage (updates itself) or a `.deb` (its Get item opens the releases page). Tested on
+  Ubuntu 24.04 with GNOME on Wayland and on Xorg, and with KDE Plasma 5.27 on Wayland and X11.
+  On Wayland pasting uses the RemoteDesktop portal: GNOME asks once to allow keyboard access;
+  KDE 5.27 doesn't remember it, so the first capture after each start pastes a moment late.
 
 ### Changed
 

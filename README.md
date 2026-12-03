@@ -53,7 +53,7 @@ When a new version is out, SnapToCursor tells you once and adds **Update** to it
 
 ### Works with the phone you have
 
-iPhone (Safari or Chrome) and Android (Chrome). Nothing to install from an app store. On the computer: macOS, Windows 10 and 11, or Linux (Ubuntu 24.04 with GNOME on Wayland is the tested setup; X11 and KDE are supported too).
+iPhone (Safari or Chrome) and Android (Chrome). Nothing to install from an app store. On the computer: macOS, Windows 10 and 11, or Linux (tested on Ubuntu 24.04 with GNOME on Wayland and on Xorg, and with KDE Plasma 5.27 on Wayland and X11).
 
 ## Install
 
@@ -107,7 +107,7 @@ You can check what you're running: every release is built from this repository's
 
 1. Download `SnapToCursor_…_amd64.AppImage` or `SnapToCursor_…_amd64.deb` from the [latest release](https://github.com/andidev/snap-to-cursor/releases/latest).
    * **AppImage:** run `chmod +x SnapToCursor_*.AppImage`, then run it. It updates itself. On Ubuntu 24.04 it needs `sudo apt install libfuse2t64` first (22.04: `libfuse2`); without it, it won't start.
-   * **.deb:** run `sudo apt install ./SnapToCursor_*.deb`. **Update** opens the releases page instead of installing by itself.
+   * **.deb:** run `sudo apt install ./SnapToCursor_*.deb`. For a new version its menu shows **Get …**, which opens the releases page: it can't install updates by itself. If apt notes that the file couldn't be accessed by user `_apt`, that's harmless: it installs anyway.
 2. SnapToCursor lives in the **system tray**. Stock GNOME (not Ubuntu) shows no tray icons: install the *AppIndicator and KStatusNotifierItem Support* extension. Ubuntu has it built in. Settings shows a note when it can't find a tray.
 3. Optional, for video thumbnails and HEIC photos: `sudo apt install ffmpeg libheif-examples`. The `.deb` recommends them.
 4. On Wayland, allow **keyboard access** the first time a capture should paste (see below). On X11 there's nothing to allow.
@@ -163,7 +163,7 @@ On a Mac, check that **Accessibility** is on for SnapToCursor in **System Settin
 
 On Windows, SnapToCursor can't press keys in an app that runs as administrator: Windows doesn't allow it. The capture is still copied, and the phone says so: press **Ctrl+V** in that app yourself.
 
-On Linux with Wayland, the desktop has to allow SnapToCursor to press keys. The first time a capture should paste, it is copied and the desktop asks to allow remote interaction or keyboard. Click **Allow** (or **Share**). If you allow within 10 seconds, that capture pastes; after that, captures paste directly. GNOME remembers it across restarts and logins. **Settings → Keyboard access** shows the state and can ask again. If you refused, press **Ctrl+V** yourself after each capture.
+On Linux with Wayland, the desktop has to allow SnapToCursor to press keys. The first time a capture should paste, it is copied and the desktop asks to allow remote interaction or keyboard. Click **Allow** (or **Share**). If you allow within 10 seconds, that capture pastes; after that, captures paste directly. GNOME remembers it across restarts and logins. It remembers it separately for each way of starting SnapToCursor, so if you also start it from a terminal, it asks once more there. KDE Plasma 5.27 shows a notification instead of asking, and doesn't remember it: after each start of SnapToCursor, the first capture is copied and pastes a moment later. **Settings → Keyboard access** shows the state and can ask again. If you refused, press **Ctrl+V** yourself after each capture.
 
 Wayland can't tell which window is in front, so SnapToCursor always presses **Ctrl+V**. In a plain terminal (not Claude Code), press **Ctrl+Shift+V** yourself to paste a file path. A paste goes into whatever window has focus: a file manager window would get a copy of the file. On X11, SnapToCursor reads the window in front and uses **Ctrl+Shift+V** in terminals by itself.
 
@@ -190,7 +190,7 @@ macOS sometimes forgets the Accessibility permission when an app that isn't nota
 
 ### How do I update?
 
-When a new version is out, you get a notification and SnapToCursor's menu shows **Update to …**. (The Linux `.deb` can't update itself: **Update** opens the releases page.) Click it: SnapToCursor installs the update and restarts. Settings shows which version you have.
+When a new version is out, you get a notification and SnapToCursor's menu shows **Update to …**. (The Linux `.deb` can't update itself: its menu shows **Get …**, which opens the releases page.) Click it: SnapToCursor installs the update and restarts. Settings shows which version you have.
 
 ### Does it work away from home?
 
