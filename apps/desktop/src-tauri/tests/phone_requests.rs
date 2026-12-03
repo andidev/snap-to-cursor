@@ -306,3 +306,35 @@ async fn presence_true_while_sse_open_false_after() {
     .await
     .expect("presence should drop after the stream closes");
 }
+
+/// The page carries the build it was served from, and the event stream opens with the build the
+/// Mac serves now: a phone left open across an app update sees the two differ and reloads.
+#[tokio::test]
+async fn sse_opens_with_the_build_the_page_carries() {
+    let e = serve().await;
+    let html = reqwest::get(format!("{}/", e.base))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let marker = r#"<meta name="snaptocursor-build" content=""#;
+    let start = html
+        .find(marker)
+        .unwrap_or_else(|| panic!("no build tag in {html:?}"))
+        + marker.len();
+    let page_build = &html[start..start + html[start..].find('"').unwrap()];
+    assert!(!page_build.is_empty());
+
+    let mut res = reqwest::Client::new()
+        .get(format!("{}/api/events?t={}", e.base, e.token))
+        .send()
+        .await
+        .unwrap();
+    let text = read_until(&mut res, "event: pending").await;
+    let first = text.split("\n\n").next().unwrap();
+    assert!(first.contains("event: build"), "got {text:?}");
+    let data = first.lines().find(|l| l.starts_with("data:")).unwrap();
+    let sent: String = serde_json::from_str(data.trim_start_matches("data:").trim()).unwrap();
+    assert_eq!(sent, page_build);
+}
