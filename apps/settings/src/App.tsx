@@ -563,7 +563,7 @@ export default function App() {
         </Row>
       </Group>
 
-      {(mac || windows) && shots && (
+      {shots && (
         <Group title="Screenshots">
           {shots.supported ? (
             <>
@@ -602,7 +602,9 @@ export default function App() {
             </>
           ) : (
             <Row>
-              <span className="text-muted">Screenshots need macOS 14 Sonoma or later.</span>
+              <span className="text-muted">
+                {mac ? "Screenshots need macOS 14 Sonoma or later." : "Screenshots need a desktop session."}
+              </span>
             </Row>
           )}
         </Group>
