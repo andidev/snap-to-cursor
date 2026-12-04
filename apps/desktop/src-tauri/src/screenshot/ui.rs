@@ -206,7 +206,7 @@ pub fn setup(app: &AppHandle, session: Session) {
     if let Some((path, beside)) = LAUNCH_OPEN.take() {
         open_image(app, path, beside);
     }
-    // Linux: only X11 lets the plugin grab keys (see `linux_shortcut`).
+    // Linux: the plugin grabs keys only on X11 desktops other than GNOME (see `linux_shortcut`).
     #[cfg(target_os = "linux")]
     let plugin = super::linux_shortcut::route() == super::linux_shortcut::Route::Plugin;
     #[cfg(not(target_os = "linux"))]
@@ -431,12 +431,13 @@ pub fn take_screenshot(app: &AppHandle) {
     std::thread::spawn(move || start(&app, &session, pressed));
 }
 
-/// The menu's Take Screenshot. Linux grabs before anything shows, while GNOME's menu is still
-/// fading out (it was in the image): wait for it to go first.
+/// The menu's Take Screenshot. Linux grabs before anything shows, while the menu is still fading
+/// out (it was in the image): wait for it to go first. GNOME's was gone after 300 ms; KDE
+/// Plasma's still showed faintly then.
 pub fn take_screenshot_from_menu(app: &AppHandle) {
     #[cfg(target_os = "linux")]
     {
-        const MENU_FADE: std::time::Duration = std::time::Duration::from_millis(300);
+        const MENU_FADE: std::time::Duration = std::time::Duration::from_millis(500);
         let app = app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(MENU_FADE);
@@ -709,6 +710,8 @@ fn bring_to_front(w: &tauri::WebviewWindow) {
     if let Some(h) = hwnd_of(w) {
         super::windows_overlay::take_foreground(h);
     }
+    #[cfg(target_os = "linux")]
+    super::linux_overlay::present(w);
     let _ = w.set_focus();
 }
 

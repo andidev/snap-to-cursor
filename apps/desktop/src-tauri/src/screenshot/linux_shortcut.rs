@@ -1,9 +1,10 @@
-//! The screenshot shortcut on Linux. On X11 the global-shortcut plugin grabs the keys. Wayland
-//! lets no app grab keys, and GNOME 46 has no GlobalShortcuts portal, so on GNOME the app keeps
-//! its own entry among GNOME's custom keyboard shortcuts (Settings → Keyboard → Custom
-//! Shortcuts) that runs `snaptocursor --screenshot`; that command reaches the running app
-//! through the single-instance plugin's D-Bus service. Elsewhere on Wayland there is no
-//! shortcut: the tray menu's Take Screenshot still works, and Settings says so.
+//! The screenshot shortcut on Linux. On GNOME, on Wayland and X11 alike, the app keeps its own
+//! entry among GNOME's custom keyboard shortcuts (Settings → Keyboard → Custom Shortcuts) that
+//! runs `snaptocursor --screenshot`; that command reaches the running app through the
+//! single-instance plugin's D-Bus service, or starts it. Wayland lets no app grab keys and GNOME
+//! 46 has no GlobalShortcuts portal. On other X11 desktops the global-shortcut plugin grabs the
+//! keys. Elsewhere on Wayland there is no shortcut: the tray menu's Take Screenshot still works,
+//! and Settings says so.
 
 use std::process::Command;
 
@@ -13,23 +14,11 @@ use crate::delivery::linux_rules::SessionKind;
 const MEDIA_KEYS: &str = "org.gnome.settings-daemon.plugins.media-keys";
 const LIST_KEY: &str = "custom-keybindings";
 
-/// How the shortcut is registered here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route {
-    /// X11: the global-shortcut plugin.
-    Plugin,
-    /// GNOME on Wayland: a GNOME custom keyboard shortcut.
-    Gnome,
-    /// Another Wayland desktop: none.
-    None,
-}
+pub use super::linux_rules::Route;
 
 pub fn route() -> Route {
-    match super::linux_grab::session() {
-        SessionKind::X11 => Route::Plugin,
-        SessionKind::Wayland if gnome() => Route::Gnome,
-        _ => Route::None,
-    }
+    let session = super::linux_grab::session();
+    rules::shortcut_route(session, session != SessionKind::None && gnome())
 }
 
 /// GNOME, with its media-keys settings (where custom shortcuts live) installed.

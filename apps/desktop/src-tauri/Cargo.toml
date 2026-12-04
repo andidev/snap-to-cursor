@@ -94,6 +94,8 @@ wl-clipboard-rs = "0.9"
 ashpd = { version = "0.14", features = ["remote_desktop", "screencast", "screenshot"] }
 # The screenshot overlays go fullscreen on their own display.
 gtk = "0.19"
+# On X11 the overlays take the keyboard with the X server's time (focus-stealing prevention).
+gdkx11 = "0.19"
 # ashpd 0.14 uses zbus 6; the same major is needed to share one connection with it, which
 # dismissing an abandoned dialog (Request.Close) requires.
 zbus6 = { package = "zbus", version = "6", default-features = false, features = ["tokio"] }

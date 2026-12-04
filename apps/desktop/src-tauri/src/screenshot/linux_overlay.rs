@@ -19,6 +19,47 @@ pub fn configure(w: &tauri::WebviewWindow, frame: Rect) {
     }
 }
 
+/// Brings the window to the front with the keyboard. On X11 a plain present carries no time, and
+/// GNOME's focus-stealing prevention keeps the keyboard with the window the user last typed in
+/// when the shortcut came through GNOME (`snaptocursor --screenshot`): the picker showed but Esc
+/// went to that window. The X server's current time is newer than that key press. Given before
+/// the window is mapped, or while GNOME still places a just-mapped window, it can still lose (3
+/// rounds of 4, and 1 cold start of 4, in the VM), so it is given again while the window is
+/// shown without the keyboard.
+pub fn present(w: &tauri::WebviewWindow) {
+    let Ok(gw) = w.gtk_window() else {
+        return;
+    };
+    present_now(&gw);
+    retry_present(gw, PRESENT_RETRIES);
+}
+
+const PRESENT_RETRIES: u32 = 4;
+const PRESENT_RETRY_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+
+fn retry_present(gw: gtk::ApplicationWindow, left: u32) {
+    if left == 0 {
+        return;
+    }
+    gtk::glib::timeout_add_local_once(PRESENT_RETRY_EVERY, move || {
+        if gw.is_visible() && !gw.is_active() {
+            present_now(&gw);
+            retry_present(gw, left - 1);
+        }
+    });
+}
+
+fn present_now(gw: &gtk::ApplicationWindow) {
+    let time = gw
+        .window()
+        .and_then(|g| g.downcast::<gdkx11::X11Window>().ok())
+        .map(|x| gdkx11::x11_get_server_time(&x));
+    match time {
+        Some(t) => gw.present_with_time(t),
+        None => gw.present(),
+    }
+}
+
 /// A picker key the window took from the page.
 pub enum Key {
     Escape,

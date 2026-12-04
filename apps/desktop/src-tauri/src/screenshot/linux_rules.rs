@@ -4,6 +4,7 @@
 //! they are tested on every OS; the D-Bus, portal and GTK calls live in `linux_*`.
 
 use super::{CapturePermission, Rect};
+use crate::delivery::linux_rules::SessionKind;
 
 /// A display as the windowing toolkit reports it: physical pixels and its scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -312,9 +313,42 @@ pub fn same_binding(a: &str, b: &str) -> bool {
     }
 }
 
+/// How the screenshot shortcut is registered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// The global-shortcut plugin grabs the keys (X11 only).
+    Plugin,
+    /// A GNOME custom keyboard shortcut.
+    Gnome,
+    /// None: the desktop gives apps no global shortcuts.
+    None,
+}
+
+/// GNOME's own custom shortcut wherever GNOME runs, on X11 too: then one place holds the keys, a
+/// session switched between Wayland and X11 never keeps a stale second binding, and the shortcut
+/// starts the app when it isn't running. Other X11 desktops: the plugin. Other Wayland desktops:
+/// none.
+pub fn shortcut_route(session: SessionKind, gnome: bool) -> Route {
+    match session {
+        SessionKind::None => Route::None,
+        _ if gnome => Route::Gnome,
+        SessionKind::X11 => Route::Plugin,
+        SessionKind::Wayland => Route::None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gnome_keeps_the_shortcut_on_x11_too() {
+        assert_eq!(shortcut_route(SessionKind::Wayland, true), Route::Gnome);
+        assert_eq!(shortcut_route(SessionKind::X11, true), Route::Gnome);
+        assert_eq!(shortcut_route(SessionKind::X11, false), Route::Plugin);
+        assert_eq!(shortcut_route(SessionKind::Wayland, false), Route::None);
+        assert_eq!(shortcut_route(SessionKind::None, true), Route::None);
+    }
 
     fn cg(unit: &str) -> String {
         format!("0::/user.slice/user-1000.slice/user@1000.service/app.slice/{unit}\n")
