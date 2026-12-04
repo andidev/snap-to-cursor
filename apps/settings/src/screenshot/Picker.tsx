@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { PICKER_STYLES, PickerHighlight, STYLE_NAMES, type PickerStyle } from "./PickerHighlight";
+import { PICKER_STYLES, PickerHighlight, type PickerStyle } from "./PickerHighlight";
 
 /** A rect in overlay-local points (this display's top-left is 0, 0). */
 export interface Rect {
@@ -18,6 +18,8 @@ interface PickerShow {
   frame: Rect;
   /** `frozen://<display>?s=<session>`, or null while the grab is still running. */
   image: string | null;
+  /** The highlight style chosen in Settings. */
+  style: PickerStyle;
 }
 
 /** Rust hid the overlays: session `session` is over. */
@@ -39,15 +41,9 @@ interface Pt {
 /** Same as Rust's `DRAG_THRESHOLD_PT`: movement of at least this much on either axis is a drag. */
 const DRAG_THRESHOLD_PT = 4;
 
-/**
- * While styles are being compared, Tab switches between them; the choice is shared by every
- * display's overlay. The Settings choice replaces this.
- */
-const STYLE_KEY = "snaptocursor.pickerStyle";
-
-function savedStyle(): PickerStyle {
-  const v = localStorage.getItem(STYLE_KEY);
-  return PICKER_STYLES.includes(v as PickerStyle) ? (v as PickerStyle) : "glow";
+/** The style Settings chose; Glow for anything else. */
+function styleOf(p: PickerShow): PickerStyle {
+  return PICKER_STYLES.includes(p.style) ? p.style : "glow";
 }
 
 function isDrag(a: Pt, b: Pt) {
@@ -68,7 +64,7 @@ export default function Picker({ display }: { display: number }) {
   const [image, setImage] = useState<string | null>(null);
   const [hover, setHover] = useState<Rect | null>(null);
   const [drag, setDrag] = useState<{ start: Pt; end: Pt } | null>(null);
-  const [style, setStyle] = useState<PickerStyle>(savedStyle);
+  const [style, setStyle] = useState<PickerStyle>("glow");
   const mouse = useRef<Pt | null>(null);
   const down = useRef<Pt | null>(null);
   const done = useRef(false);
@@ -97,7 +93,7 @@ export default function Picker({ display }: { display: number }) {
           // A new session: start clean, with or without its image yet.
           session.current = p.session;
           done.current = false;
-          setStyle(savedStyle());
+          setStyle(styleOf(p));
           down.current = null;
           setDrag(null);
           setHover(null);
@@ -134,13 +130,6 @@ export default function Picker({ display }: { display: number }) {
         if (done.current) return;
         close();
         invoke("picker_cancel").catch(() => {});
-      } else if (e.key === "Tab") {
-        e.preventDefault();
-        setStyle((cur) => {
-          const next = PICKER_STYLES[(PICKER_STYLES.indexOf(cur) + 1) % PICKER_STYLES.length];
-          localStorage.setItem(STYLE_KEY, next);
-          return next;
-        });
       } else if (e.key === "Enter") {
         // Without a mouse move yet, the overlay holding the keyboard is the one under the mouse.
         const p = mouse.current ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 };
@@ -244,11 +233,6 @@ export default function Picker({ display }: { display: number }) {
             {`${Math.round(area.w)} × ${Math.round(area.h)}`}
           </div>
         </>
-      )}
-      {image && (
-        <div className="pointer-events-none absolute bottom-6 left-1/2 -translate-x-1/2 rounded-full bg-black/70 px-3 py-1 text-[12px] font-medium text-white">
-          {`${STYLE_NAMES[style]} · Tab to switch`}
-        </div>
       )}
     </div>
   );

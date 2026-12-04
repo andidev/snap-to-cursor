@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -11,12 +10,11 @@ import {
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ClipboardIcon, FolderIcon } from "../ui";
 import { drawDoc, flatten, strokeWidth, textFont } from "./draw";
 import { gestureMark, handleAt, handles, markBounds, type Gesture, type Tool } from "./gesture";
 import { COLORS, History, hitTest, type Action, type Box, type Color, type Doc, type Mark, type Pt } from "./marks";
 
-type GoesTo = "clipboard" | "folder";
+import { GoesToToggle, type GoesTo } from "./GoesToToggle";
 
 /** `screenshot_current`: what the editor starts from. */
 interface EditorInit {
@@ -621,7 +619,6 @@ function EditorBar({
   busy: boolean;
   onDone: () => void;
 }) {
-  const group = useId();
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const grab = useRef<{ x: number; y: number } | null>(null);
 
@@ -644,21 +641,6 @@ function EditorBar({
       window.removeEventListener("mouseup", up);
     };
   }, []);
-
-  const option = (value: GoesTo, icon: ReactNode, label: string) => (
-    <label className="flex cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] text-muted transition-colors has-[:checked]:bg-white has-[:checked]:font-semibold has-[:checked]:text-ink has-[:checked]:shadow-[0_0_0_0.5px_var(--color-line)] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-cursor">
-      <input
-        type="radio"
-        name={group}
-        value={value}
-        checked={goesTo === value}
-        onChange={() => onGoesTo(value)}
-        className="sr-only"
-      />
-      <span className="shrink-0">{icon}</span>
-      <span className="max-w-[160px] truncate">{label}</span>
-    </label>
-  );
 
   return (
     <div
@@ -687,10 +669,7 @@ function EditorBar({
         ))}
       </div>
       <div className="flex flex-col items-center gap-0.5">
-        <div role="radiogroup" aria-label="Goes to" className="flex h-7 rounded-full bg-[#eceef1] p-[3px]">
-          {option("clipboard", <ClipboardIcon />, "Clipboard")}
-          {option("folder", <FolderIcon />, folderName)}
-        </div>
+        <GoesToToggle goesTo={goesTo} folderName={folderName} onChange={onGoesTo} />
         {error ? (
           <p role="alert" className="max-w-[280px] truncate text-[11px] text-danger" title={error}>
             {error}

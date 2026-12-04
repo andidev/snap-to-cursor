@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("qrcode", () => ({
@@ -632,5 +632,145 @@ describe("settings App on Windows", () => {
     await renderApp();
     expect(screen.getByText("Show in Finder")).toBeTruthy();
     expect(screen.queryByText(/administrator/)).toBeNull();
+  });
+});
+
+describe("settings App, screenshots", () => {
+  const shots = {
+    supported: true,
+    permission: "granted",
+    shortcut: "CmdOrCtrl+Shift+2",
+    goes_to: "clipboard",
+    picker_style: "glow",
+    shortcut_error: null as string | null,
+  };
+  const withShots = { ...status, screenshots: shots };
+  beforeEach(() => {
+    current = withShots;
+  });
+
+  it("screenshots_group_shows_shortcut_and_goes_to", async () => {
+    current = { ...withShots, delivery: { mode: "paste", folder_name: "Shots" } };
+    await renderApp();
+    expect(screen.getByText("Screenshots")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Shortcut ⌘⇧2" }).textContent).toBe("⌘⇧2");
+    const goesTo = screen.getByRole("radiogroup", { name: "Screenshots go to" });
+    const clipboard = within(goesTo).getByRole("radio", { name: "Clipboard" }) as HTMLInputElement;
+    expect(clipboard.checked).toBe(true);
+    // The folder is the phone's save folder, as in the editor.
+    await act(async () => {
+      fireEvent.click(within(goesTo).getByRole("radio", { name: "Shots" }));
+    });
+    expect(invoke).toHaveBeenCalledWith("set_screenshot_goes_to", { goesTo: "folder" });
+    // The phone's own Goes to is untouched.
+    expect(invoke).not.toHaveBeenCalledWith("set_delivery_mode", expect.anything());
+  });
+
+  it("goes to shows Downloads when no folder is set", async () => {
+    current = { ...withShots, screenshots: { ...shots, goes_to: "folder" } };
+    await renderApp();
+    const goesTo = screen.getByRole("radiogroup", { name: "Screenshots go to" });
+    expect((within(goesTo).getByRole("radio", { name: "Downloads" }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("picker style row switches between Glow and Frosted", async () => {
+    await renderApp();
+    const style = screen.getByRole("radiogroup", { name: "Picker style" });
+    expect((within(style).getByRole("radio", { name: "Glow" }) as HTMLInputElement).checked).toBe(true);
+    await act(async () => {
+      fireEvent.click(within(style).getByRole("radio", { name: "Frosted" }));
+    });
+    expect(invoke).toHaveBeenCalledWith("set_screenshot_picker_style", { style: "frosted" });
+  });
+
+  it("unsupported_mac_shows_the_one_line", async () => {
+    current = { ...withShots, screenshots: { ...shots, supported: false, permission: "unsupported" } };
+    await renderApp();
+    expect(screen.getByText("Screenshots need macOS 14 Sonoma or later.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Shortcut/ })).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "Screenshots go to" })).toBeNull();
+    expect(screen.queryByText("Screen Recording")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("screen_recording_off_warns_and_opens_settings", async () => {
+    current = { ...withShots, screenshots: { ...shots, permission: "denied" } };
+    await renderApp();
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Screen Recording is off, so SnapToCursor can't take screenshots.");
+    await act(async () => {
+      fireEvent.click(within(alert).getByText("Open Settings"));
+    });
+    expect(invoke).toHaveBeenCalledWith("open_permission_settings", { which: "screen_recording" });
+    // The Permissions row says Off and opens the same pane.
+    expect(screen.getByText("Screen Recording")).toBeTruthy();
+    const buttons = screen.getAllByText("Open Settings");
+    vi.mocked(invoke).mockClear();
+    await act(async () => {
+      fireEvent.click(buttons[buttons.length - 1]);
+    });
+    expect(invoke).toHaveBeenCalledWith("open_permission_settings", { which: "screen_recording" });
+  });
+
+  it("screen recording allowed: the row says so and nothing warns", async () => {
+    await renderApp();
+    expect(screen.getByText("Screen Recording")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("Open Settings")).toBeNull();
+  });
+
+  it("recording_a_new_shortcut_calls_set_screenshot_shortcut", async () => {
+    await renderApp();
+    const recorder = screen.getByRole("button", { name: "Shortcut ⌘⇧2" });
+    fireEvent.click(recorder);
+    expect(recorder.textContent).toBe("Type a shortcut…");
+    // Modifiers alone and keys without ⌘, ⌃ or ⌥ don't make a shortcut.
+    fireEvent.keyDown(recorder, { key: "Meta", code: "MetaLeft", metaKey: true });
+    fireEvent.keyDown(recorder, { key: "5", code: "Digit5" });
+    expect(invoke).not.toHaveBeenCalledWith("set_screenshot_shortcut", expect.anything());
+    await act(async () => {
+      fireEvent.keyDown(recorder, { key: "%", code: "Digit5", metaKey: true, shiftKey: true });
+    });
+    expect(invoke).toHaveBeenCalledWith("set_screenshot_shortcut", { shortcut: "CmdOrCtrl+Shift+5" });
+  });
+
+  it("Escape stops recording without changing the shortcut", async () => {
+    await renderApp();
+    const recorder = screen.getByRole("button", { name: "Shortcut ⌘⇧2" });
+    fireEvent.click(recorder);
+    fireEvent.keyDown(recorder, { key: "Escape", code: "Escape" });
+    expect(recorder.textContent).toBe("⌘⇧2");
+    expect(invoke).not.toHaveBeenCalledWith("set_screenshot_shortcut", expect.anything());
+  });
+
+  it("shortcut_in_use_shows_the_error", async () => {
+    // Taken at launch: the saved shortcut isn't registered.
+    current = { ...withShots, screenshots: { ...shots, shortcut_error: "That shortcut is in use by another app." } };
+    await renderApp();
+    expect(screen.getByText("That shortcut is in use by another app.")).toBeTruthy();
+    cleanup();
+    // Taken when recording a new one: the old one stays, and the error shows under the row.
+    current = withShots;
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "get_status") return current;
+      if (cmd === "set_screenshot_shortcut") throw "That shortcut is in use by another app.";
+      return undefined;
+    });
+    await renderApp();
+    const recorder = screen.getByRole("button", { name: "Shortcut ⌘⇧2" });
+    fireEvent.click(recorder);
+    await act(async () => {
+      fireEvent.keyDown(recorder, { key: "k", code: "KeyK", ctrlKey: true, altKey: true });
+    });
+    expect(invoke).toHaveBeenCalledWith("set_screenshot_shortcut", { shortcut: "Ctrl+Alt+K" });
+    expect(screen.getByText("That shortcut is in use by another app.")).toBeTruthy();
+    expect(recorder.textContent).toBe("⌘⇧2");
+  });
+
+  it("no Screenshots group on Windows or Linux", async () => {
+    current = { ...withShots, platform: "windows", screenshots: { ...shots, supported: false, permission: "unsupported" } };
+    await renderApp();
+    expect(screen.queryByText("Screenshots")).toBeNull();
+    expect(screen.queryByText(/macOS 14/)).toBeNull();
   });
 });

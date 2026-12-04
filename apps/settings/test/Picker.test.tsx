@@ -12,7 +12,6 @@ let handlers: Record<string, Handler[]> = {};
 
 beforeEach(() => {
   handlers = {};
-  localStorage.clear();
   vi.mocked(listen).mockImplementation(async (event: string, h: unknown) => {
     (handlers[event] ??= []).push(h as Handler);
     return () => {};
@@ -32,8 +31,8 @@ async function send(event: string, payload: object) {
   });
 }
 
-function show(session: number, image: string | null, display = 1) {
-  return send("picker:show", { display, session, frame: FRAME, image });
+function show(session: number, image: string | null, display = 1, style = "glow") {
+  return send("picker:show", { display, session, frame: FRAME, image, style });
 }
 
 async function renderPicker() {
@@ -146,13 +145,16 @@ describe("picker overlay", () => {
     expect(vf.style.top).toBe("6px");
   });
 
-  it("tab_switches_to_frosted_and_remembers_it", async () => {
+  it("draws_in_the_style_from_settings", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd: string) =>
       cmd === "picker_hover" ? { x: 100, y: 50, w: 400, h: 300 } : null,
     );
-    const el = await renderPicker();
-    fireEvent.keyDown(window, { key: "Tab" });
-    expect(localStorage.getItem("snaptocursor.pickerStyle")).toBe("frosted");
+    render(<Picker display={1} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await show(1, "frozen://1?s=1", 1, "frosted");
+    const el = screen.getByTestId("picker");
     fireEvent.mouseMove(el, { clientX: 200, clientY: 100 });
     await act(async () => {
       await new Promise((r) => requestAnimationFrame(() => r(null)));
@@ -162,12 +164,19 @@ describe("picker overlay", () => {
     const blurred = screen.getByTestId("frosted");
     expect(blurred.style.filter).toContain("blur");
     expect(blurred.style.opacity).toBe("1");
-    // The next session starts in the remembered style.
-    await send("picker:hide", { display: 1, session: 1 });
-    await show(2, "frozen://1?s=2");
-    expect(screen.getByText("Frosted · Tab to switch")).toBeTruthy();
+    // Tab no longer switches, and there is no style chip.
     fireEvent.keyDown(window, { key: "Tab" });
-    expect(localStorage.getItem("snaptocursor.pickerStyle")).toBe("glow");
+    expect(screen.getByTestId("hover").dataset.style).toBe("frosted");
+    expect(screen.queryByText(/Tab to switch/)).toBeNull();
+    // The next session uses the style it is sent.
+    await send("picker:hide", { display: 1, session: 1 });
+    await show(2, "frozen://1?s=2", 1, "glow");
+    fireEvent.mouseMove(el, { clientX: 210, clientY: 100 });
+    await act(async () => {
+      await new Promise((r) => requestAnimationFrame(() => r(null)));
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("hover").dataset.style).toBe("glow");
   });
 
   it("drag_keeps_the_area_clear_and_shades_the_rest", async () => {

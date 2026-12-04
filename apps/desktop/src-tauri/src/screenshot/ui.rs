@@ -17,8 +17,9 @@ use tauri::{
 
 use super::picker::GestureDto;
 use super::session::{EditorInit, FinishOutcome, Session, StartOutcome};
-use super::settings::{GoesTo, ScreenshotConfig};
+use super::settings::{GoesTo, PickerStyle, ScreenshotConfig};
 use super::Rect;
+use crate::commands::ShortcutRegistrar;
 use crate::delivery::{PermissionPane, Permissions, PlatformPermissions};
 use crate::notify::{Notifier, TauriNotifier};
 
@@ -80,6 +81,8 @@ pub struct ShowPayload {
     pub frame: Rect,
     /// `None` while the grab runs: the overlay stays transparent.
     pub image: Option<String>,
+    /// The highlight style chosen in Settings.
+    pub style: PickerStyle,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -96,42 +99,75 @@ fn session_state(app: &AppHandle) -> Option<Arc<Session>> {
     app.try_state::<Arc<Session>>().map(|s| s.inner().clone())
 }
 
-/// Sets up screenshots on macOS 14+: the overlays (hidden), the shortcut from the screenshot
-/// settings, and a ScreenCaptureKit warm-up when permission is already granted. Never prompts.
-/// Call from `setup` (main thread).
+/// Sets up screenshots on macOS 14+: the overlays (hidden), the global-shortcut plugin, and a
+/// ScreenCaptureKit warm-up when permission is already granted. Never prompts. The shortcut
+/// itself is registered through [`registrar`]. Call from `setup` (main thread).
 pub fn setup(app: &AppHandle, session: Session) {
     if !super::supported() {
         return;
     }
-    let shortcut = session.settings().get().shortcut;
     if session.can_capture() {
         std::thread::spawn(super::warm_up);
     }
     app.manage(Arc::new(session));
     ensure_overlays(app, &super::display_frames());
     #[cfg(target_os = "macos")]
-    if let Err(e) = register_shortcut(app, &shortcut) {
-        eprintln!("screenshot: could not register {shortcut}: {e}");
+    if let Err(e) = install_shortcut_plugin(app) {
+        eprintln!("screenshot: could not set up the shortcut: {e}");
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = shortcut;
 }
 
+/// The plugin's handler serves whichever shortcut is registered, so changing it in Settings
+/// needs no restart.
 #[cfg(target_os = "macos")]
-fn register_shortcut(app: &AppHandle, accelerator: &str) -> anyhow::Result<()> {
-    use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
-    let shortcut: Shortcut = accelerator.parse()?;
+fn install_shortcut_plugin(app: &AppHandle) -> tauri::Result<()> {
+    use tauri_plugin_global_shortcut::ShortcutState;
     app.plugin(
         tauri_plugin_global_shortcut::Builder::new()
             .with_handler(|app, _shortcut, event| {
                 if event.state() == ShortcutState::Pressed {
-                    on_shortcut(app);
+                    take_screenshot(app);
                 }
             })
             .build(),
-    )?;
-    app.global_shortcut().register(shortcut)?;
-    Ok(())
+    )
+}
+
+/// The screenshot shortcut through the global-shortcut plugin. Its calls wait on the main
+/// thread, so call them from `setup` or a background thread.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct PluginShortcuts(AppHandle);
+
+impl ShortcutRegistrar for PluginShortcuts {
+    #[cfg(target_os = "macos")]
+    fn register(&self, accelerator: &str) -> Result<(), String> {
+        use tauri_plugin_global_shortcut::GlobalShortcutExt;
+        self.0
+            .global_shortcut()
+            .register(accelerator)
+            .map_err(|e| e.to_string())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn register(&self, _accelerator: &str) -> Result<(), String> {
+        Err("Screenshots are not available here.".into())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn unregister(&self, accelerator: &str) {
+        use tauri_plugin_global_shortcut::GlobalShortcutExt;
+        if let Err(e) = self.0.global_shortcut().unregister(accelerator) {
+            eprintln!("screenshot: could not unregister {accelerator}: {e}");
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn unregister(&self, _accelerator: &str) {}
+}
+
+/// Registers the screenshot shortcut (after [`setup`] installed the plugin).
+pub fn registrar(app: &AppHandle) -> Arc<dyn ShortcutRegistrar> {
+    Arc::new(PluginShortcuts(app.clone()))
 }
 
 fn build_overlay(
@@ -181,9 +217,9 @@ fn emit_show(app: &AppHandle, payload: ShowPayload) {
     let _ = app.emit_to(target, SHOW_EVENT, payload);
 }
 
-/// ⌘⇧2. The session may wait on a pick being saved or ask for permission, so it runs on a
-/// background thread.
-fn on_shortcut(app: &AppHandle) {
+/// ⌘⇧2 or the menu's Take Screenshot. The session may wait on a pick being saved or ask for
+/// permission, so it runs on a background thread.
+pub fn take_screenshot(app: &AppHandle) {
     let pressed = Instant::now();
     let Some(session) = session_state(app) else {
         return;
@@ -227,6 +263,8 @@ fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant) {
 fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, pressed: Instant) {
     ensure_overlays(app, displays);
     let mouse = super::mouse_location();
+    let style =
+        session_state(app).map_or_else(PickerStyle::default, |s| s.settings().get().picker_style);
     let mut key = None;
     for &(id, frame) in displays {
         let Some(w) = app.get_webview_window(&label(id)) else {
@@ -244,6 +282,7 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
                 session,
                 frame,
                 image: None,
+                style,
             },
         );
         let _ = w.show();
@@ -269,6 +308,7 @@ fn grab_and_publish(app: &AppHandle, session: &Session, id: u64, pressed: Instan
         }
     };
     eprintln!("screenshot: shortcut→frozen ready {} ms", ms(pressed));
+    let style = session.settings().get().picker_style;
     // Encode the displays side by side; each overlay gets its image as soon as it is ready.
     std::thread::scope(|scope| {
         for d in &frozen.displays {
@@ -291,6 +331,7 @@ fn grab_and_publish(app: &AppHandle, session: &Session, id: u64, pressed: Instan
                                     session: id,
                                     frame: d.frame,
                                     image: Some(image_url(d.id, id)),
+                                    style,
                                 },
                             );
                         }
@@ -604,12 +645,15 @@ mod tests {
             session: 3,
             frame: r(0., 0., 1., 1.),
             image: None,
+            style: PickerStyle::Frosted,
         };
         let v = serde_json::to_value(&show).unwrap();
         assert_eq!(
             (v["display"].as_u64(), v["session"].as_u64()),
             (Some(1), Some(3))
         );
+        // The overlay draws in the style chosen in Settings.
+        assert_eq!(v["style"], "frosted");
         let v = serde_json::to_value(HidePayload {
             display: 1,
             session: 3,

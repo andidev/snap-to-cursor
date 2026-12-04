@@ -20,11 +20,21 @@ pub enum GoesTo {
     Folder,
 }
 
+/// How the picker shows what would be taken: the rest shaded (Glow) or blurred (Frosted).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PickerStyle {
+    #[default]
+    Glow,
+    Frosted,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScreenshotConfig {
     pub goes_to: GoesTo,
     pub shortcut: String,
+    pub picker_style: PickerStyle,
 }
 
 impl Default for ScreenshotConfig {
@@ -32,6 +42,7 @@ impl Default for ScreenshotConfig {
         ScreenshotConfig {
             goes_to: GoesTo::default(),
             shortcut: DEFAULT_SHORTCUT.to_string(),
+            picker_style: PickerStyle::default(),
         }
     }
 }
@@ -70,6 +81,10 @@ impl ScreenshotSettings {
 
     pub fn set_shortcut(&self, shortcut: String) -> io::Result<ScreenshotConfig> {
         self.update(|c| c.shortcut = shortcut)
+    }
+
+    pub fn set_picker_style(&self, style: PickerStyle) -> io::Result<ScreenshotConfig> {
+        self.update(|c| c.picker_style = style)
     }
 
     fn update(&self, f: impl FnOnce(&mut ScreenshotConfig)) -> io::Result<ScreenshotConfig> {
@@ -126,5 +141,30 @@ mod tests {
         let c = ScreenshotSettings::load(&f).get();
         assert_eq!(c.goes_to, GoesTo::Folder);
         assert_eq!(c.shortcut, DEFAULT_SHORTCUT);
+    }
+
+    #[test]
+    fn picker_style_defaults_to_glow_and_persists() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("screenshot.json");
+        // A file written before the setting existed still loads, as Glow.
+        std::fs::write(
+            &f,
+            br#"{"goes_to":"folder","shortcut":"CmdOrCtrl+Shift+2"}"#,
+        )
+        .unwrap();
+        let s = ScreenshotSettings::load(&f);
+        assert_eq!(s.get().picker_style, PickerStyle::Glow);
+        assert_eq!(s.get().goes_to, GoesTo::Folder);
+        let c = s.set_picker_style(PickerStyle::Frosted).unwrap();
+        assert_eq!(c.picker_style, PickerStyle::Frosted);
+        assert_eq!(
+            ScreenshotSettings::load(&f).get().picker_style,
+            PickerStyle::Frosted
+        );
+        assert_eq!(
+            serde_json::to_value(PickerStyle::Frosted).unwrap(),
+            serde_json::json!("frosted")
+        );
     }
 }

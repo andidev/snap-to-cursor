@@ -8,7 +8,6 @@ import type { Rect } from "./Picker";
  */
 export type PickerStyle = "glow" | "frosted";
 export const PICKER_STYLES: PickerStyle[] = ["glow", "frosted"];
-export const STYLE_NAMES: Record<PickerStyle, string> = { glow: "Glow", frosted: "Frosted" };
 
 /** The dark laid over everything outside what would be taken (glow style). */
 const SHADE = "rgba(8,9,12,0.8)";
