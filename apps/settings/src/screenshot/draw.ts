@@ -3,6 +3,7 @@
 import { curveSegments, headFrom } from "./curve";
 import { markBounds } from "./gesture";
 import { arrowPoints, COLORS, normalizeBox, type ArrowMark, type Box, type Color, type Mark, type Pt } from "./marks";
+import { layoutText, LINE_HEIGHT } from "./text";
 
 const OUTLINE_DARK = "#15171c";
 const OUTLINE_LIGHT = "#ffffff";
@@ -167,13 +168,19 @@ export function drawDoc(
   ctx.font = textFont(width);
   ctx.textBaseline = "top";
   ctx.lineJoin = "round";
+  const fontPx = strokeWidth(width) * 5;
+  const lineH = fontPx * LINE_HEIGHT;
   for (const m of marks) {
     if (m.kind !== "text") continue;
     ctx.strokeStyle = outlineOf(m.color);
     ctx.lineWidth = w;
-    ctx.strokeText(m.text, m.at.x, m.at.y);
     ctx.fillStyle = COLORS[m.color];
-    ctx.fillText(m.text, m.at.x, m.at.y);
+    // Each line sits in the middle of its line height, as in the typing field.
+    layoutText(m, fontPx, (s) => ctx.measureText(s).width).lines.forEach((line, i) => {
+      const y = m.at.y + i * lineH + (lineH - fontPx) / 2;
+      ctx.strokeText(line, m.at.x, y);
+      ctx.fillText(line, m.at.x, y);
+    });
   }
   ctx.restore();
 }
@@ -230,15 +237,10 @@ export async function flatten(img: ImageBitmap, marks: Mark[]): Promise<Uint8Arr
   };
   // Text is measured with the font it is drawn in, on a scratch canvas.
   const probe = make(1, 1).ctx;
-  const measure = (m: Extract<Mark, { kind: "text" }>): Box => {
-    const h = strokeWidth(img.width) * 5;
-    let w = m.text.length * h * 0.6;
-    if (probe) {
-      probe.font = textFont(img.width);
-      w = probe.measureText(m.text).width;
-    }
-    return { x: m.at.x, y: m.at.y, w, h };
-  };
+  const fontPx = strokeWidth(img.width) * 5;
+  if (probe) probe.font = textFont(img.width);
+  const measure = (m: Extract<Mark, { kind: "text" }>): Box =>
+    layoutText(m, fontPx, (s) => (probe ? probe.measureText(s).width : s.length * fontPx * 0.6)).box;
   const r = exportRect(marks, img.width, img.height, measure);
   const { ctx, toBlob } = make(r.w, r.h);
   if (!ctx) throw new Error("no 2d context");

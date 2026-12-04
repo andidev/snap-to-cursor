@@ -11,7 +11,8 @@ type TextMark = Extract<Mark, { kind: "text" }>;
 export type Gesture =
   | { kind: "draw"; tool: "arrow" | "box" | "blur"; down: Pt; id: string; color: Color }
   | { kind: "move"; mark: Mark; down: Pt }
-  | { kind: "handle"; mark: Mark; handle: number; down: Pt }
+  /** Reshaping by a handle. For text, `mark` has its width fixed and `min` is the narrowest. */
+  | { kind: "handle"; mark: Mark; handle: number; down: Pt; min?: number }
   /** Dragging a bend spot: a new bend at `index` in the arrow's `via`, following the mouse. */
   | { kind: "bend"; mark: ArrowMark; index: number; down: Pt };
 
@@ -27,16 +28,25 @@ function corners(rect: Box): Pt[] {
 
 const between = (a: Pt, b: Pt): Box => normalizeBox({ x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y });
 
-/** The points a selected mark can be reshaped by: an arrow's ends, a box's corners (clockwise from top-left). */
-export function handles(m: Mark): Pt[] {
+/**
+ * The points a selected mark can be reshaped by: an arrow's points, a box's corners (clockwise
+ * from top-left), a text box's sides (left, right; at mid-height).
+ */
+export function handles(m: Mark, measureText: (m: TextMark) => Box): Pt[] {
   switch (m.kind) {
     case "arrow":
       return arrowPoints(m);
     case "box":
     case "blur":
       return corners(m.rect);
-    case "text":
-      return [];
+    case "text": {
+      const b = measureText(m);
+      const y = b.y + b.h / 2;
+      return [
+        { x: b.x, y },
+        { x: b.x + b.w, y },
+      ];
+    }
   }
 }
 
@@ -44,7 +54,8 @@ export function handles(m: Mark): Pt[] {
  * The pointer for handle `handle` of `m`, with that handle at `at` (where it is now, while
  * resizing): a box's corner resizes along the diagonal through the opposite corner, which
  * changes when the corner is dragged past it on one side. An arrow's end resizes along the
- * arrow (the line from its neighbouring point to the end); a bend gets the crosshair.
+ * arrow (the line from its neighbouring point to the end); a bend gets the crosshair. A text
+ * box's sides resize its width.
  */
 export function handleCursor(m: Mark, handle: number, at?: Pt): string {
   if (m.kind === "arrow") {
@@ -55,7 +66,7 @@ export function handleCursor(m: Mark, handle: number, at?: Pt): string {
     const from = pts[handle === 0 ? 1 : last - 1];
     return alongCursor(p.x - from.x, p.y - from.y);
   }
-  if (m.kind !== "box" && m.kind !== "blur") return "move";
+  if (m.kind === "text") return "ew-resize";
   const c = corners(m.rect);
   const opposite = c[(handle + 2) % 4];
   const p = at ?? c[handle];
@@ -70,10 +81,10 @@ function alongCursor(dx: number, dy: number): string {
 }
 
 /** The index of `m`'s handle within `radius` of `p` (the nearest), or -1. */
-export function handleAt(m: Mark, p: Pt, radius: number): number {
+export function handleAt(m: Mark, p: Pt, radius: number, measureText: (m: TextMark) => Box): number {
   let best = -1;
   let bestDist = radius;
-  handles(m).forEach((h, i) => {
+  handles(m, measureText).forEach((h, i) => {
     const d = Math.hypot(h.x - p.x, h.y - p.y);
     if (d <= bestDist) {
       best = i;
@@ -117,6 +128,14 @@ export function gestureMark(g: Gesture, p: Pt, shift: boolean): Mark {
       if (m.kind === "box" || m.kind === "blur") {
         // The opposite corner stays put.
         return { ...m, rect: between(corners(m.rect)[(g.handle + 2) % 4], p) };
+      }
+      if (m.kind === "text" && m.width !== undefined) {
+        // The other side stays put; the box is never narrower than `min`.
+        const min = g.min ?? 1;
+        if (g.handle === 1) return { ...m, width: Math.max(min, p.x - m.at.x) };
+        const right = m.at.x + m.width;
+        const x = Math.min(p.x, right - min);
+        return { ...m, at: { x, y: m.at.y }, width: right - x };
       }
       return m;
     }

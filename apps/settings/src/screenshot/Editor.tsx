@@ -11,6 +11,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { drawDoc, flatten, strokeWidth, textFont } from "./draw";
+import { layoutText, LINE_HEIGHT } from "./text";
 import { gestureMark, handleAt, handleCursor, handles, markBounds, withoutBend, type Gesture, type Tool } from "./gesture";
 import { bendSpots } from "./curve";
 import { arrowPoints, COLORS, History, hitTest, type Action, type Box, type Color, type Doc, type Heads, type Mark, type Pt } from "./marks";
@@ -148,15 +149,12 @@ export default function Editor() {
     setEditState(e);
   };
 
+  /** The box a text mark fills, laid out with the font it is drawn in. */
   const measure = useCallback(
     (m: TextMark): Box => {
       const ctx = canvas.current?.getContext("2d");
-      let w = m.text.length * fontPx * 0.6;
-      if (ctx) {
-        ctx.font = textFont(width);
-        w = ctx.measureText(m.text).width;
-      }
-      return { x: m.at.x, y: m.at.y, w, h: fontPx };
+      if (ctx) ctx.font = textFont(width);
+      return layoutText(m, fontPx, (s) => (ctx ? ctx.measureText(s).width : s.length * fontPx * 0.6)).box;
     },
     [width, fontPx],
   );
@@ -194,14 +192,14 @@ export default function Editor() {
       return;
     }
     const before = history.current.doc.marks.find((x) => x.id === m.id);
-    if (before && before.kind === "text" && before.text !== m.text) apply({ type: "update", mark: m });
+    if (before && before.kind === "text" && (before.text !== m.text || before.width !== m.width)) apply({ type: "update", mark: m });
     apply({ type: "select", id: m.id });
   }, [apply]);
 
   const startText = (p: Pt) => {
     if (history.current.doc.selected) apply({ type: "select", id: null });
     setEdit({
-      mark: { id: newId(), kind: "text", at: { x: p.x, y: p.y - fontPx / 2 }, text: "", color: history.current.doc.lastColor },
+      mark: { id: newId(), kind: "text", at: { x: p.x, y: p.y - (fontPx * LINE_HEIGHT) / 2 }, text: "", color: history.current.doc.lastColor },
       isNew: true,
     });
   };
@@ -319,9 +317,12 @@ export default function Editor() {
     const d = history.current.doc;
     const selected = d.marks.find((m) => m.id === d.selected);
     if (selected) {
-      const h = handleAt(selected, p, HANDLE_PT / scale);
+      const h = handleAt(selected, p, HANDLE_PT / scale, measure);
       if (h >= 0) {
-        gesture.current = { kind: "handle", mark: selected, handle: h, down: p };
+        // A text box's side fixes its width from here on: it starts at the width it shows, and
+        // stays at least about a letter wide.
+        const mark = selected.kind === "text" ? { ...selected, width: measure(selected).w } : selected;
+        gesture.current = { kind: "handle", mark, handle: h, down: p, min: selected.kind === "text" ? fontPx : undefined };
         setCursor(handleCursor(selected, h));
         return;
       }
@@ -362,8 +363,13 @@ export default function Editor() {
     // Double-clicking a bend point of the selected arrow removes that bend.
     const d = history.current.doc;
     const sel = d.marks.find((m) => m.id === d.selected);
+    // Double-clicking a text box's side lets it go back to the width of its longest line.
+    if (sel?.kind === "text" && sel.width !== undefined && handleAt(sel, p, HANDLE_PT / scale, measure) >= 0) {
+      apply({ type: "update", mark: { ...sel, width: undefined } });
+      return;
+    }
     if (sel?.kind === "arrow" && sel.via?.length) {
-      const h = handleAt(sel, p, HANDLE_PT / scale);
+      const h = handleAt(sel, p, HANDLE_PT / scale, measure);
       if (h >= 1 && h <= sel.via.length) {
         apply({ type: "update", mark: withoutBend(sel, h - 1) });
         return;
@@ -382,7 +388,7 @@ export default function Editor() {
     if (!g) {
       const d = history.current.doc;
       const sel = d.marks.find((m) => m.id === d.selected);
-      const h = sel ? handleAt(sel, p, HANDLE_PT / scale) : -1;
+      const h = sel ? handleAt(sel, p, HANDLE_PT / scale, measure) : -1;
       if (sel && h >= 0) setCursor(handleCursor(sel, h));
       else if (bendAt(sel, p) >= 0) setCursor("crosshair");
       else setCursor(sel && hitAt(p) === sel.id ? "move" : tool === "text" ? "text" : "crosshair");
@@ -496,16 +502,17 @@ export default function Editor() {
       )}
       {init && (
         <div ref={stage} data-testid="editor-image" className="relative shrink-0" style={{ width: stageW, height: stageH }}>
-          {selected && <Selection mark={selected} scale={scale} bounds={markBounds(selected, measure)} />}
+          {selected && <Selection mark={selected} scale={scale} bounds={markBounds(selected, measure)} measure={measure} />}
           {edit && (
             <TextField
               edit={edit}
               scale={scale}
               fontPx={fontPx}
               font={textFont(width)}
-              measured={measure(edit.mark).w}
+              box={measure(edit.mark)}
               onText={(text) => setEdit({ ...edit, mark: { ...edit.mark, text } })}
               onEnd={endEdit}
+              onDone={() => void doneRef.current()}
               onDiscard={discard}
             />
           )}
@@ -549,13 +556,24 @@ function menuPlace(b: Box, scale: number, stageW: number): { left: number; top: 
 }
 
 /** The selected mark's handles (or, for text, a dashed outline). Drawn over, never in, the image. */
-function Selection({ mark, scale, bounds }: { mark: Mark; scale: number; bounds: Box }) {
+function Selection({ mark, scale, bounds, measure }: { mark: Mark; scale: number; bounds: Box; measure: (m: TextMark) => Box }) {
   if (mark.kind === "text") {
+    // A dashed outline, with a handle on each side for its width.
     return (
-      <div
-        className="pointer-events-none absolute rounded-[3px] border border-dashed border-cursor"
-        style={{ left: bounds.x * scale - 4, top: bounds.y * scale - 4, width: bounds.w * scale + 8, height: bounds.h * scale + 8 }}
-      />
+      <>
+        <div
+          className="pointer-events-none absolute rounded-[3px] border border-dashed border-cursor"
+          style={{ left: bounds.x * scale - 4, top: bounds.y * scale - 4, width: bounds.w * scale + 8, height: bounds.h * scale + 8 }}
+        />
+        {handles(mark, measure).map((h, i) => (
+          <div
+            key={i}
+            data-testid="text-side"
+            className="pointer-events-none absolute h-3 w-1.5 -translate-y-1/2 rounded-full border border-cursor bg-white shadow-[0_1px_2px_rgba(0,0,0,.3)]"
+            style={{ left: h.x * scale + (i === 0 ? -4 - 3 : 4 - 3), top: h.y * scale }}
+          />
+        ))}
+      </>
     );
   }
   return (
@@ -570,7 +588,7 @@ function Selection({ mark, scale, bounds }: { mark: Mark; scale: number; bounds:
             style={{ left: q.x * scale, top: q.y * scale }}
           />
         ))}
-      {handles(mark).map((h, i) => (
+      {handles(mark, measure).map((h, i) => (
         <div
           key={i}
           className="pointer-events-none absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-[1.5px] border-cursor bg-white shadow-[0_1px_2px_rgba(0,0,0,.3)]"
@@ -582,35 +600,49 @@ function Selection({ mark, scale, bounds }: { mark: Mark; scale: number; bounds:
 }
 
 /** The text being typed: a native field (so dead keys, input methods and paste work) whose own
- *  letters are invisible; the canvas paints them in the mark's style under its caret. */
+ *  letters are invisible; the canvas paints them in the mark's style under its caret. It is laid
+ *  out like the mark (same font, line height and width; `pre-wrap` when the width is fixed) so
+ *  its lines break where the canvas breaks them. Enter is a new line; Esc ends the text and
+ *  ⌘Enter finishes the screenshot. */
 function TextField({
   edit,
   scale,
   fontPx,
   font,
-  measured,
+  box,
   onText,
   onEnd,
+  onDone,
   onDiscard,
 }: {
   edit: TextEdit;
   scale: number;
   fontPx: number;
   font: string;
-  measured: number;
+  /** The mark's box (image pixels), from the same layout the canvas uses. */
+  box: Box;
   onText: (text: string) => void;
   onEnd: () => void;
+  onDone: () => void;
   /** ⌘W: closing the window counts as Esc for the whole editor, even mid-typing. */
   onDiscard: () => void;
 }) {
-  const ref = useRef<HTMLInputElement>(null);
-  useEffect(() => ref.current?.focus(), []);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.focus();
+    // Editing a text that is already there starts at its end.
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
   const size = fontPx * scale;
+  const fixed = edit.mark.width !== undefined;
   return (
-    <input
+    <textarea
       ref={ref}
       aria-label="Text"
       value={edit.mark.text}
+      rows={1}
       spellCheck={false}
       autoComplete="off"
       onChange={(e) => onText(e.target.value)}
@@ -620,22 +652,30 @@ function TextField({
         e.stopPropagation();
         // Enter or Esc that confirms or cancels an input method's conversion belongs to it.
         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "w") {
+        const mod = e.metaKey || e.ctrlKey;
+        if (mod && e.key.toLowerCase() === "w") {
           e.preventDefault();
           onDiscard();
-        } else if (e.key === "Enter" || e.key === "Escape") {
+        } else if (mod && e.key === "Enter") {
+          e.preventDefault();
+          onDone();
+        } else if (e.key === "Escape") {
           e.preventDefault();
           onEnd();
         }
       }}
-      className="absolute m-0 border-0 bg-transparent p-0 text-transparent outline-none"
+      className="absolute m-0 resize-none overflow-hidden border-0 bg-transparent p-0 text-transparent outline-none"
       style={{
-        left: edit.mark.at.x * scale,
-        top: edit.mark.at.y * scale,
-        width: measured * scale + size,
-        height: size,
-        lineHeight: `${size}px`,
+        left: box.x * scale,
+        top: box.y * scale,
+        // Auto width: room for the next letter, so the field never wraps on its own.
+        width: fixed ? box.w * scale : box.w * scale + size,
+        height: Math.max(box.h * scale, size * LINE_HEIGHT),
+        // After `font`, which as a shorthand would reset the line height.
         font: font.replace(/[\d.]+px/, `${size}px`),
+        lineHeight: `${size * LINE_HEIGHT}px`,
+        whiteSpace: fixed ? "pre-wrap" : "pre",
+        overflowWrap: fixed ? "anywhere" : "normal",
         caretColor: COLORS[edit.mark.color],
       }}
     />

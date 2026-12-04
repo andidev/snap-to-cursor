@@ -164,7 +164,7 @@ describe("screenshot editor", () => {
     expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "Hi", color: "red" })]);
     expect((painted()[0] as Extract<Mark, { kind: "text" }>).at.x).toBe(50);
     // Typing is one undo step, taken when the edit ends.
-    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(input, { key: "Escape" });
     expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
     key("z", { metaKey: true });
     expect(painted()).toEqual([]);
@@ -197,14 +197,58 @@ describe("screenshot editor", () => {
     const stage = await renderEditor();
     fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
     fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "Hi" } });
-    fireEvent.keyDown(screen.getByRole("textbox", { name: "Text" }), { key: "Enter" });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Text" }), { key: "Escape" });
     const at = (painted()[0] as Extract<Mark, { kind: "text" }>).at;
     fireEvent.doubleClick(stage, { clientX: at.x + 5, clientY: at.y + 5 });
-    const input = screen.getByRole("textbox", { name: "Text" }) as HTMLInputElement;
+    const input = screen.getByRole("textbox", { name: "Text" }) as HTMLTextAreaElement;
     expect(input.value).toBe("Hi");
     fireEvent.change(input, { target: { value: "Hi there" } });
-    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(input, { key: "Escape" });
     expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "Hi there" })]);
+  });
+
+  it("enter_is_a_new_line_and_cmd_enter_finishes_the_screenshot", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    const input = screen.getByRole("textbox", { name: "Text" }) as HTMLTextAreaElement;
+    // The field gets Enter: the text has a line break and the field grows a line.
+    const before = parseFloat(input.style.height);
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.change(input, { target: { value: "Hi\nthere" } });
+    expect(screen.queryByRole("textbox", { name: "Text" })).not.toBeNull();
+    expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "Hi\nthere" })]);
+    expect(parseFloat(input.style.height)).toBe(2 * before);
+    // Removing the line shrinks it back.
+    fireEvent.change(input, { target: { value: "Hi" } });
+    expect(parseFloat(input.style.height)).toBe(before);
+    fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+    await flush();
+    expect(calls("screenshot_done")).toHaveLength(1);
+  });
+
+  it("dragging_a_text_side_fixes_its_width_and_double_click_lets_it_go", async () => {
+    const stage = await renderEditor();
+    // Text at (50, 47.5): 20 px font, 25 px lines, 10 px letters in the test's measure.
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    const input = screen.getByRole("textbox", { name: "Text" });
+    fireEvent.change(input, { target: { value: "one two" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.getAllByTestId("text-side")).toHaveLength(2);
+    // The right side is at x 120 (7 letters), mid-height y 60.
+    fireEvent.mouseMove(window, { clientX: 120, clientY: 60 });
+    expect(stage.style.cursor).toBe("ew-resize");
+    drag(stage, [120, 60], [90, 60]);
+    expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "one two", width: 40, at: { x: 50, y: 47.5 } })]);
+    // The left side moves the box's start; the right side stays where it is.
+    drag(stage, [50, 72.5], [60, 72.5]);
+    expect(painted()).toEqual([expect.objectContaining({ width: 30, at: { x: 60, y: 47.5 } })]);
+    // Never narrower than about a letter (the font size).
+    drag(stage, [60, 72.5], [200, 72.5]);
+    expect(painted()).toEqual([expect.objectContaining({ width: 20, at: { x: 70, y: 47.5 } })]);
+    // Wrapped to 20 px it is 4 lines ("on", "e ", "tw", "o"): 100 px tall, sides at mid-height.
+    // Double-clicking a side: back to the width of its longest line.
+    fireEvent.doubleClick(stage, { clientX: 90, clientY: 97.5 });
+    expect((painted()[0] as Extract<Mark, { kind: "text" }>).width).toBeUndefined();
   });
 
   it("rectangle_tool_drag_draws_a_box", async () => {
@@ -490,11 +534,12 @@ describe("screenshot editor", () => {
       expect.objectContaining({ kind: "arrow" }),
       expect.objectContaining({ kind: "text", text: "Hi" }),
     ]);
-    // Enter ends the edit, without Done.
+    // Enter is the field's (a new line): it neither ends the edit nor is Done.
     fireEvent.keyDown(input, { key: "Enter" });
     await flush();
-    expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Text" })).not.toBeNull();
     expect(calls("screenshot_done")).toEqual([]);
+    fireEvent.keyDown(input, { key: "Escape" });
     expect(painted()).toHaveLength(2);
     // Esc ends the edit, without discarding.
     fireEvent.doubleClick(stage, { clientX: 400, clientY: 300 });
@@ -559,15 +604,15 @@ describe("screenshot editor", () => {
     expect(calls("screenshot_discard")).toEqual([["screenshot_discard"]]);
   });
 
-  it("enter_confirming_an_input_method_keeps_typing", async () => {
+  it("esc_cancelling_an_input_method_keeps_typing", async () => {
     const stage = await renderEditor();
     fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
     const input = screen.getByRole("textbox", { name: "Text" });
     fireEvent.change(input, { target: { value: "にほん" } });
-    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
-    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
     expect(screen.queryByRole("textbox", { name: "Text" })).not.toBeNull();
-    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(input, { key: "Escape" });
     expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
     expect(painted()).toMatchObject([{ kind: "text", text: "にほん" }]);
   });

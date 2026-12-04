@@ -14,6 +14,7 @@ function fakeCtx(width = 3000, filter: "supported" | "ignored" | "sticky" = "sup
   const styles: string[] = [];
   const target: Record<string, unknown> = Object.create(filterSupported ? { filter: "none" } : {});
   target.canvas = { width, height: 2000 };
+  target.measureText = (s: string) => ({ width: s.length * 10 });
   const ctx = new Proxy(target, {
     get(t, k: string) {
       if (k === "filter" && !filterSupported) return filter === "sticky" ? t.filter ?? undefined : "none";
@@ -77,6 +78,17 @@ describe("drawDoc", () => {
     expect(new Set(order).size).toBe(5);
     expect(log.filter((e) => e === "image")).toHaveLength(2); // base + the blurred image once
     expect(log.find((e) => e.startsWith("filter:"))).toBe("filter:blur(12px)"); // max(12, w/40) for a 100px-wide region
+  });
+
+  it("text_draws_each_line_in_the_middle_of_its_line_height", () => {
+    // 3000 px wide: 10 px strokes, 50 px font, 62.5 px lines; 10 px letters in fakeCtx.
+    const { ctx, calls } = fakeCtx();
+    drawDoc(ctx, img, [{ id: "t", kind: "text", at: { x: 5, y: 100 }, text: "aa bb\ncc", width: 50, color: "red" }]);
+    const filled = calls.filter((c) => c.k === "fillText").map((c) => c.args);
+    expect(filled).toEqual([
+      ["aa bb", 5, 106.25],
+      ["cc", 5, 168.75],
+    ]);
   });
 
   it("blur uses max(12, w/40) px and scales with the region", () => {

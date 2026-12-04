@@ -14,7 +14,11 @@ export const COLORS: Record<Color, string> = {
 
 export type Pt = { x: number; y: number };
 export type Box = { x: number; y: number; w: number; h: number };
-type TextMark = { id: string; kind: "text"; at: Pt; text: string; color: Color };
+/**
+ * Text: lines split by Enter. With a `width` (set by dragging its side) it wraps to that width;
+ * without one it is as wide as its longest line. `at` is the box's top-left.
+ */
+type TextMark = { id: string; kind: "text"; at: Pt; text: string; width?: number; color: Color };
 /** Where an arrow has heads: at `to`, at both ends, or none (a plain line). */
 export type Heads = "end" | "both" | "none";
 /** An arrow: a smooth curve from `from` through its bends (`via`, in order) to `to`. */

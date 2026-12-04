@@ -59,6 +59,7 @@ A small editor opens to mark it up (going to the clipboard, the screenshot is al
 
 - pick a tool in the bar or by its letter: **A**rrow, **R**ectangle, **T**ext, **B**lur (to hide something);
 - with Arrow, ⇧-drag draws a rectangle; double-click anywhere adds text;
+- in text, Enter starts a new line, Esc ends the text and ⌘Enter is Done; drag a selected text's side to set its width and it wraps (double-click the side to go back);
 - drag the dot in the middle of a selected arrow to bend it; its menu can drop the heads for a plain line;
 - draw past the screenshot's edges too: the finished image grows to fit, transparent outside the capture;
 - click a mark to move or resize it; ⌘Z undoes.
