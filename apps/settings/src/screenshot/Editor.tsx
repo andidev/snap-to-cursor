@@ -41,6 +41,8 @@ interface EditorInit {
   image: string;
   width: number;
   height: number;
+  /** The display's pixels per point (2 on Retina). */
+  scale: number;
   goes_to: GoesTo;
   folder_name: string;
   /** ⌘⇧2 already asked to finish before this window could hear it: run Done at once. */
@@ -160,6 +162,10 @@ export default function Editor() {
   const stage = useRef<HTMLDivElement>(null);
 
   const width = init?.width ?? 1;
+  /** The capture's pixels per point, which sizes the marks. Done reads the ref: it can run as
+   *  soon as the init arrives, before a render has it. */
+  const density = init?.scale ?? 1;
+  const densityRef = useRef(1);
   const height = init?.height ?? 1;
   // Fit to the window, but never larger than the capture's own pixels.
   // Fit to the window with room around it to draw in, but never larger than the capture's own
@@ -184,7 +190,7 @@ export default function Editor() {
   const canvasW = Math.max(1, Math.round(view.w / scale));
   const canvasH = Math.max(1, Math.round(view.h / scale));
   /** A text's letter size in image pixels. */
-  const fontOf = (m: { size?: Size }) => fontSize(width, m.size);
+  const fontOf = (m: { size?: Size }) => fontSize(density, m.size);
 
   const apply = useCallback((a: Action) => setDoc(history.current.apply(a)), []);
   const setEdit = (e: TextEdit | null) => {
@@ -196,11 +202,11 @@ export default function Editor() {
   const measure = useCallback(
     (m: TextMark): Box => {
       const ctx = canvas.current?.getContext("2d");
-      const px = fontSize(width, m.size);
-      if (ctx) ctx.font = textFont(width, m.size);
+      const px = fontSize(density, m.size);
+      if (ctx) ctx.font = textFont(density, m.size);
       return layoutText(m, px, (s) => (ctx ? ctx.measureText(s).width : s.length * px * 0.6)).box;
     },
-    [width],
+    [density],
   );
 
   // What is painted: the document, with the drag or the text being typed in place.
@@ -214,10 +220,10 @@ export default function Editor() {
 
   useLayoutEffect(() => {
     const ctx = canvas.current?.getContext("2d");
-    if (ctx && bitmap) drawDoc(ctx, bitmap, shown, frame);
+    if (ctx && bitmap) drawDoc(ctx, bitmap, shown, frame, density);
     // The frame follows the window's size, which `canvasW`/`canvasH` carry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bitmap, shown, canvasW, canvasH, frame.x, frame.y]);
+  }, [bitmap, shown, canvasW, canvasH, frame.x, frame.y, density]);
 
   // ---- Text ---------------------------------------------------------------------------------
 
@@ -245,7 +251,7 @@ export default function Editor() {
     const d = history.current.doc;
     if (d.selected) apply({ type: "select", id: null });
     const size = d.lastSize ?? "m";
-    const at = { x: p.x, y: p.y - (fontSize(width, size) * LINE_HEIGHT) / 2 };
+    const at = { x: p.x, y: p.y - (fontSize(density, size) * LINE_HEIGHT) / 2 };
     setEdit({ mark: withSize({ id: newId(), kind: "text", at, text: "", color: d.lastColor }, size), isNew: true });
   };
 
@@ -261,7 +267,7 @@ export default function Editor() {
     setLive(null);
     const marks = history.current.doc.marks;
     try {
-      const png = await flatten(await ready.promise, marks);
+      const png = await flatten(await ready.promise, marks, densityRef.current);
       const out = await invoke<FinishOutcome>("screenshot_done", png);
       if (typeof out === "object" && "failed" in out) throw new Error(out.failed);
       // Copied or saved: the app closes this window.
@@ -290,6 +296,7 @@ export default function Editor() {
         if (!live || !i) return;
         setInit(i);
         setGoesTo(i.goes_to);
+        densityRef.current = i.scale;
         loadBitmap(i.image).then(
           (b) => {
             ready.resolve(b);
@@ -337,7 +344,7 @@ export default function Editor() {
     const y = (Math.max(0, Math.min(view.h, e.clientY)) - top) / scale;
     return { x, y };
   };
-  const tolerance = HIT_PT / scale + strokeWidth(width) / 2;
+  const tolerance = HIT_PT / scale + strokeWidth(density) / 2;
   const hitAt = (p: Pt) => hitTest(history.current.doc.marks, p, tolerance, measure);
 
   /** The selected arrow's bend spot (middle of a stretch) under `p`, as the index a new bend
@@ -393,7 +400,7 @@ export default function Editor() {
       if (d.selected) apply({ type: "select", id: null });
       // A click starts text as wide as its lines; a drag sets the box's width (it wraps).
       const size = d.lastSize ?? "m";
-      gesture.current = { kind: "draw", tool, down: p, id: newId(), color: d.lastColor, size, min: fontSize(width, size) };
+      gesture.current = { kind: "draw", tool, down: p, id: newId(), color: d.lastColor, size, min: fontSize(density, size) };
       return;
     }
     gesture.current = {
@@ -618,7 +625,7 @@ export default function Editor() {
               edit={edit}
               scale={scale}
               fontPx={fontOf(edit.mark)}
-              font={textFont(width, edit.mark.size)}
+              font={textFont(density, edit.mark.size)}
               box={measure(edit.mark)}
               onText={(text) => setEdit({ ...edit, mark: { ...edit.mark, text } })}
               onEnd={endEdit}

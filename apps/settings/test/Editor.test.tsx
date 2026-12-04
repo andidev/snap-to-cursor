@@ -18,11 +18,13 @@ type Handler = (e: { payload: unknown }) => void;
 let handlers: Record<string, Handler[]> = {};
 
 // 800×600 px in jsdom's 1024×768 window at density 1: shown 1:1 at the top-left, so client
-// coordinates are image pixels.
+// coordinates are image pixels. The capture is from a Retina display (2 px per point), so a
+// medium line is 6 px and medium text 30 px (37.5 px lines).
 const INIT = {
   image: "frozen://capture",
   width: 800,
   height: 600,
+  scale: 2,
   goes_to: "clipboard",
   folder_name: "Downloads",
   finish_requested: false,
@@ -221,11 +223,11 @@ describe("screenshot editor", () => {
     fireEvent.change(input, { target: { value: "aa bb cc" } });
     fireEvent.keyDown(input, { key: "Escape" });
     expect(painted()).toEqual([expect.objectContaining({ kind: "text", at: { x: 100, y: 100 }, width: 80, text: "aa bb cc" })]);
-    // A tiny drag still makes a box about a letter wide.
+    // A tiny drag still makes a box about a letter wide (the 30 px font).
     drag(stage, [400, 100], [405, 101]);
     fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "x" } });
     fireEvent.keyDown(screen.getByRole("textbox", { name: "Text" }), { key: "Escape" });
-    expect(painted()[1]).toMatchObject({ width: 20 });
+    expect(painted()[1]).toMatchObject({ width: 30 });
   });
 
   it("pencil_draws_the_path_of_the_drag_and_moves_like_any_mark", async () => {
@@ -412,7 +414,7 @@ describe("screenshot editor", () => {
 
   it("dragging_a_text_side_fixes_its_width_and_double_click_lets_it_go", async () => {
     const stage = await renderEditor();
-    // Text at (50, 47.5): 20 px font, 25 px lines, 10 px letters in the test's measure.
+    // Text at (50, 41.25): 30 px font, 37.5 px lines, 10 px letters in the test's measure.
     fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
     const input = screen.getByRole("textbox", { name: "Text" });
     fireEvent.change(input, { target: { value: "one two" } });
@@ -422,16 +424,16 @@ describe("screenshot editor", () => {
     fireEvent.mouseMove(window, { clientX: 120, clientY: 60 });
     expect(stage.style.cursor).toBe("ew-resize");
     drag(stage, [120, 60], [90, 60]);
-    expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "one two", width: 40, at: { x: 50, y: 47.5 } })]);
+    expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "one two", width: 40, at: { x: 50, y: 41.25 } })]);
+    // Now two lines ("one ", "two"): 75 px tall, sides at mid-height y 78.75.
     // The left side moves the box's start; the right side stays where it is.
-    drag(stage, [50, 72.5], [60, 72.5]);
-    expect(painted()).toEqual([expect.objectContaining({ width: 30, at: { x: 60, y: 47.5 } })]);
+    drag(stage, [50, 78.75], [55, 78.75]);
+    expect(painted()).toEqual([expect.objectContaining({ width: 35, at: { x: 55, y: 41.25 } })]);
     // Never narrower than about a letter (the font size).
-    drag(stage, [60, 72.5], [200, 72.5]);
-    expect(painted()).toEqual([expect.objectContaining({ width: 20, at: { x: 70, y: 47.5 } })]);
-    // Wrapped to 20 px it is 4 lines ("on", "e ", "tw", "o"): 100 px tall, sides at mid-height.
+    drag(stage, [55, 78.75], [200, 78.75]);
+    expect(painted()).toEqual([expect.objectContaining({ width: 30, at: { x: 60, y: 41.25 } })]);
     // Double-clicking a side: back to the width of its longest line.
-    fireEvent.doubleClick(stage, { clientX: 90, clientY: 97.5 });
+    fireEvent.doubleClick(stage, { clientX: 90, clientY: 78.75 });
     expect((painted()[0] as Extract<Mark, { kind: "text" }>).width).toBeUndefined();
   });
 
@@ -648,7 +650,7 @@ describe("screenshot editor", () => {
     doneResult = { failed: "Couldn't copy the screenshot: busy" };
     key("Enter");
     await flush();
-    expect(flatten).toHaveBeenCalledWith(BITMAP, marks);
+    expect(flatten).toHaveBeenCalledWith(BITMAP, marks, 2);
     expect(calls("screenshot_done")).toEqual([["screenshot_done", PNG]]);
     // A failure keeps the editor open with the message in the bar.
     expect(screen.getByRole("alert").textContent).toBe("Couldn't copy the screenshot: busy");
@@ -852,7 +854,7 @@ describe("screenshot editor", () => {
     await renderEditor({ finish_requested: true });
     await flush();
     expect(fetch).toHaveBeenCalledWith("frozen://capture");
-    expect(flatten).toHaveBeenCalledWith(BITMAP, []);
+    expect(flatten).toHaveBeenCalledWith(BITMAP, [], 2);
     expect(calls("screenshot_done")).toEqual([["screenshot_done", PNG]]);
   });
 });

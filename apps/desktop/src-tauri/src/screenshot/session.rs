@@ -82,6 +82,8 @@ pub struct EditorInit {
     /// The capture's size in pixels.
     pub width: u32,
     pub height: u32,
+    /// Its display's pixels per point (2 on Retina): marks are sized in points.
+    pub scale: f64,
     pub goes_to: GoesTo,
     /// Where Folder mode saves: the custom folder's name, or "Downloads".
     pub folder_name: String,
@@ -613,6 +615,7 @@ impl Session {
             image: CAPTURE_URL.into(),
             width: ed.width,
             height: ed.height,
+            scale: ed.scale,
             goes_to: self.settings.get().goes_to,
             folder_name: self
                 .delivery
@@ -951,6 +954,7 @@ mod tests {
                 image: "frozen://capture".into(),
                 width: 200,
                 height: 100,
+                scale: 2.,
                 goes_to: GoesTo::Clipboard,
                 folder_name: "Downloads".into(),
                 finish_requested: false,
@@ -1204,13 +1208,14 @@ mod tests {
             image: CAPTURE_URL.into(),
             width: 2,
             height: 1,
+            scale: 2.,
             goes_to: GoesTo::Folder,
             folder_name: "Downloads".into(),
             finish_requested: true,
         };
         assert_eq!(
             serde_json::to_value(init).unwrap(),
-            serde_json::json!({ "image": "frozen://capture", "width": 2, "height": 1,
+            serde_json::json!({ "image": "frozen://capture", "width": 2, "height": 1, "scale": 2.0,
                 "goes_to": "folder", "folder_name": "Downloads", "finish_requested": true })
         );
     }

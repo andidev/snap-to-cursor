@@ -38,9 +38,12 @@ function fakeCtx(width = 3000, filter: "supported" | "ignored" | "sticky" = "sup
 const img = {} as CanvasImageSource;
 
 describe("geometry", () => {
-  it("scales the stroke with the capture", () => {
-    expect(strokeWidth(1000)).toBe(4);
-    expect(strokeWidth(3000)).toBe(10);
+  it("sizes_marks_in_points_whatever_the_capture_s_size", () => {
+    // 3 pt lines and 15 pt text: twice the pixels on Retina (2 px per point).
+    expect(strokeWidth(1)).toBe(3);
+    expect(strokeWidth(2)).toBe(6);
+    expect(fontSize(1)).toBe(15);
+    expect(fontSize(2)).toBe(30);
   });
 
   it("arrow_head_points_at_to", () => {
@@ -81,13 +84,13 @@ describe("drawDoc", () => {
   });
 
   it("text_draws_each_line_in_the_middle_of_its_line_height", () => {
-    // 3000 px wide: 10 px strokes, 50 px font, 62.5 px lines; 10 px letters in fakeCtx.
+    // Retina (2 px per point): 30 px font, 37.5 px lines; 10 px letters in fakeCtx.
     const { ctx, calls } = fakeCtx();
-    drawDoc(ctx, img, [{ id: "t", kind: "text", at: { x: 5, y: 100 }, text: "aa bb\ncc", width: 50, color: "red" }]);
+    drawDoc(ctx, img, [{ id: "t", kind: "text", at: { x: 5, y: 100 }, text: "aa bb\ncc", width: 50, color: "red" }], undefined, 2);
     const filled = calls.filter((c) => c.k === "fillText").map((c) => c.args);
     expect(filled).toEqual([
-      ["aa bb", 5, 106.25],
-      ["cc", 5, 168.75],
+      ["aa bb", 5, 103.75],
+      ["cc", 5, 141.25],
     ]);
   });
 
@@ -112,7 +115,7 @@ describe("drawDoc", () => {
   });
 
   it("a_mark_s_size_scales_its_line_width_and_text_its_letters", () => {
-    // 3000 px wide: 10 px strokes, so small 6, large 16; text 50 px, large 80 px.
+    // Retina (2 px per point): 6 px lines, so small 3.6, large 9.6; text 30 px, large 48 px.
     const widths = (size?: "s" | "l") => {
       const { ctx } = fakeCtx();
       const seen: number[] = [];
@@ -123,15 +126,15 @@ describe("drawDoc", () => {
           o[k] = v;
           return true;
         },
-      }) as unknown as CanvasRenderingContext2D, img, [{ id: "b", kind: "box", rect: { x: 0, y: 0, w: 10, h: 10 }, color: "red", size }]);
+      }) as unknown as CanvasRenderingContext2D, img, [{ id: "b", kind: "box", rect: { x: 0, y: 0, w: 10, h: 10 }, color: "red", size }], undefined, 2);
       return seen;
     };
     // Outline pass (twice the width), then the colour pass.
-    expect(widths()).toEqual([20, 10]);
-    expect(widths("s")).toEqual([12, 6]);
-    expect(widths("l")).toEqual([32, 16]);
-    expect(fontSize(3000, "l")).toBe(80);
-    expect(textFont(3000, "s")).toContain("bold 30px");
+    expect(widths()).toEqual([12, 6]);
+    expect(widths("s")).toEqual([7.2, 3.6]);
+    expect(widths("l")).toEqual([19.2, 9.6]);
+    expect(fontSize(2, "l")).toBe(48);
+    expect(textFont(2, "s")).toContain("bold 18px");
   });
 
   it("blur uses max(12, w/40) px and scales with the region", () => {
@@ -205,14 +208,15 @@ describe("drawing outside the image", () => {
   });
 
   it("the_export_grows_to_fit_marks_past_the_edges", () => {
-    // An arrow from left of the image into it, and text below it. Room: 3 × the stroke (10 px).
+    // An arrow from left of the image into it, and text below it. Room: 3 × the stroke (on
+    // Retina 6 px, so 18 px).
     const marks: Mark[] = [
       { id: "a", kind: "arrow", from: { x: -200, y: 100 }, to: { x: 300, y: 100 }, heads: "end", color: "red" },
       { id: "t", kind: "text", at: { x: 100, y: 2050 }, text: "Hi", color: "red" },
       // A blur past the edge doesn't grow it: only the image is ever blurred.
       { id: "u", kind: "blur", rect: { x: 2900, y: 0, w: 500, h: 100 } },
     ];
-    expect(exportRect(marks, 3000, 2000, measure)).toEqual({ x: -230, y: 0, w: 3230, h: 2130 });
+    expect(exportRect(marks, 3000, 2000, measure, 2)).toEqual({ x: -218, y: 0, w: 3218, h: 2118 });
   });
 
   it("draws_the_image_at_its_frame_on_a_larger_transparent_canvas", () => {

@@ -8,23 +8,33 @@ import { layoutText, LINE_HEIGHT } from "./text";
 const OUTLINE_DARK = "#15171c";
 const OUTLINE_LIGHT = "#ffffff";
 
-/** Line width scales with the capture so marks look the same on any display. */
-export function strokeWidth(imageWidth: number): number {
-  return Math.max(4, Math.round(imageWidth / 300));
+/** Rounded to a hundredth of a pixel, so 0.6 × 6 is 3.6 and not 3.5999999999999996. */
+const hundredths = (v: number) => Math.round(v * 100) / 100;
+
+/** A medium mark's line width and letter size, in points (as macOS Markup and Figma size them). */
+export const STROKE_PT = 3;
+export const TEXT_PT = 15;
+
+/**
+ * A medium line's width in image pixels. Marks are sized in points, so they look the same on any
+ * display and whatever area was picked: `density` is the capture's pixels per point (2 on Retina).
+ */
+export function strokeWidth(density: number): number {
+  return STROKE_PT * density;
 }
 
 /** A text mark's letter size in image pixels, for its size (medium by default). */
-export function fontSize(imageWidth: number, size: Size = "m"): number {
-  return strokeWidth(imageWidth) * 5 * SIZE_SCALE[size];
+export function fontSize(density: number, size: Size = "m"): number {
+  return hundredths(TEXT_PT * density * SIZE_SCALE[size]);
 }
 
 /** The canvas font for text marks; the editor measures with this too. */
-export function textFont(imageWidth: number, size: Size = "m"): string {
-  return `bold ${fontSize(imageWidth, size)}px -apple-system, "Segoe UI", system-ui, sans-serif`;
+export function textFont(density: number, size: Size = "m"): string {
+  return `bold ${fontSize(density, size)}px -apple-system, "Segoe UI", system-ui, sans-serif`;
 }
 
-/** A mark's line width: the capture's, times its size. */
-const widthOf = (m: { size?: Size }, w: number) => w * SIZE_SCALE[m.size ?? "m"];
+/** A mark's line width: a medium line's, times its size. */
+const widthOf = (m: { size?: Size }, w: number) => hundredths(w * SIZE_SCALE[m.size ?? "m"]);
 
 const outlineOf = (c: Color) => (c === "white" ? OUTLINE_DARK : OUTLINE_LIGHT);
 
@@ -91,16 +101,17 @@ export type Frame = { x: number; y: number; w: number; h: number };
 /**
  * Paints the image and the marks. Marks are in image pixels; `frame` puts the image on a larger
  * canvas (the editor's room around it, or an export grown to fit marks drawn outside it),
- * which is transparent outside the image. Without `frame` the canvas is the image.
+ * which is transparent outside the image. Without `frame` the canvas is the image. `density` is
+ * the capture's pixels per point, which sizes the marks.
  */
 export function drawDoc(
   ctx: CanvasRenderingContext2D,
   img: CanvasImageSource,
   marks: Mark[],
   frame: Frame = { x: 0, y: 0, w: ctx.canvas.width, h: ctx.canvas.height },
+  density = 1,
 ): void {
-  const width = frame.w;
-  const w = strokeWidth(width);
+  const w = strokeWidth(density);
   const grown = frame.x !== 0 || frame.y !== 0 || frame.w !== ctx.canvas.width || frame.h !== ctx.canvas.height;
   ctx.save();
   if (grown) {
@@ -191,8 +202,8 @@ export function drawDoc(
   ctx.lineJoin = "round";
   for (const m of marks) {
     if (m.kind !== "text") continue;
-    ctx.font = textFont(width, m.size);
-    const fontPx = fontSize(width, m.size);
+    ctx.font = textFont(density, m.size);
+    const fontPx = fontSize(density, m.size);
     const lineH = fontPx * LINE_HEIGHT;
     ctx.strokeStyle = outlineOf(m.color);
     ctx.lineWidth = widthOf(m, w);
@@ -229,8 +240,14 @@ function smoothPath(ctx: CanvasRenderingContext2D, pts: Pt[]): void {
  * The area the finished image covers, in image pixels: the capture, grown to take in every mark
  * drawn past its edges (with room for strokes, outlines and heads). Whole pixels.
  */
-export function exportRect(marks: Mark[], width: number, height: number, measureText: (m: Extract<Mark, { kind: "text" }>) => Box): Box {
-  const w = strokeWidth(width);
+export function exportRect(
+  marks: Mark[],
+  width: number,
+  height: number,
+  measureText: (m: Extract<Mark, { kind: "text" }>) => Box,
+  density = 1,
+): Box {
+  const w = strokeWidth(density);
   let x0 = 0;
   let y0 = 0;
   let x1 = width;
@@ -253,7 +270,7 @@ export function exportRect(marks: Mark[], width: number, height: number, measure
  * Paints image + marks on an offscreen canvas and returns PNG bytes. The canvas grows past the
  * capture to fit marks drawn outside it; that extra area is transparent.
  */
-export async function flatten(img: ImageBitmap, marks: Mark[]): Promise<Uint8Array> {
+export async function flatten(img: ImageBitmap, marks: Mark[], density = 1): Promise<Uint8Array> {
   const make = (w: number, h: number) => {
     if (typeof OffscreenCanvas !== "undefined") {
       const c = new OffscreenCanvas(w, h);
@@ -279,13 +296,13 @@ export async function flatten(img: ImageBitmap, marks: Mark[]): Promise<Uint8Arr
   // Text is measured with the font it is drawn in, on a scratch canvas.
   const probe = make(1, 1).ctx;
   const measure = (m: Extract<Mark, { kind: "text" }>): Box => {
-    const fontPx = fontSize(img.width, m.size);
-    if (probe) probe.font = textFont(img.width, m.size);
+    const fontPx = fontSize(density, m.size);
+    if (probe) probe.font = textFont(density, m.size);
     return layoutText(m, fontPx, (s) => (probe ? probe.measureText(s).width : s.length * fontPx * 0.6)).box;
   };
-  const r = exportRect(marks, img.width, img.height, measure);
+  const r = exportRect(marks, img.width, img.height, measure, density);
   const { ctx, toBlob } = make(r.w, r.h);
   if (!ctx) throw new Error("no 2d context");
-  drawDoc(ctx, img, marks, { x: -r.x, y: -r.y, w: img.width, h: img.height });
+  drawDoc(ctx, img, marks, { x: -r.x, y: -r.y, w: img.width, h: img.height }, density);
   return new Uint8Array(await (await toBlob()).arrayBuffer());
 }
