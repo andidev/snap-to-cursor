@@ -292,19 +292,25 @@ describe("screenshot editor", () => {
 
   it("keys_while_typing_edit_the_text", async () => {
     const stage = await renderEditor();
+    // A committed, selected arrow: Backspace while typing must not delete it.
+    drag(stage, [500, 500], [700, 500]);
+    expect(menu()).not.toBeNull();
     fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
     let input = screen.getByRole("textbox", { name: "Text" });
     fireEvent.change(input, { target: { value: "Hix" } });
-    // Backspace edits the text (the field deletes the character) and keeps the mark.
+    // Backspace edits the text (the field deletes the character) and keeps the marks.
     fireEvent.keyDown(input, { key: "Backspace" });
     fireEvent.change(input, { target: { value: "Hi" } });
-    expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "Hi" })]);
+    expect(painted()).toEqual([
+      expect.objectContaining({ kind: "arrow" }),
+      expect.objectContaining({ kind: "text", text: "Hi" }),
+    ]);
     // Enter ends the edit, without Done.
     fireEvent.keyDown(input, { key: "Enter" });
     await flush();
     expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
     expect(calls("screenshot_done")).toEqual([]);
-    expect(painted()).toHaveLength(1);
+    expect(painted()).toHaveLength(2);
     // Esc ends the edit, without discarding.
     fireEvent.doubleClick(stage, { clientX: 400, clientY: 300 });
     input = screen.getByRole("textbox", { name: "Text" });
@@ -312,10 +318,84 @@ describe("screenshot editor", () => {
     fireEvent.keyDown(input, { key: "Escape" });
     expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
     expect(calls("screenshot_discard")).toEqual([]);
-    expect(painted()).toMatchObject([{ text: "Hi" }, { text: "Yo" }]);
+    expect(painted()).toMatchObject([{ kind: "arrow" }, { text: "Hi" }, { text: "Yo" }]);
     // Then the keys are the editor's again.
     key("Escape");
     expect(calls("screenshot_discard")).toHaveLength(1);
+  });
+
+  it("a_drag_starting_on_an_unselected_mark_draws_instead_of_moving_it", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 200], { shiftKey: true });
+    fireEvent.click(screen.getByRole("button", { name: "Blur" }));
+    drag(stage, [400, 300], [600, 400]);
+    fireEvent.click(screen.getByRole("button", { name: "Arrow" }));
+    click(stage, 750, 550); // deselect
+    // From the box's outline: an arrow, and the box stays put.
+    drag(stage, [100, 150], [50, 300]);
+    expect(painted()[0]).toMatchObject({ kind: "box", rect: { x: 100, y: 100, w: 200, h: 100 } });
+    expect(painted()[2]).toMatchObject({ kind: "arrow", from: { x: 100, y: 150 }, to: { x: 50, y: 300 } });
+    // From inside the blur: an arrow, and the blur stays put.
+    click(stage, 750, 550);
+    drag(stage, [500, 350], [700, 500]);
+    expect(painted()[1]).toMatchObject({ kind: "blur", rect: { x: 400, y: 300, w: 200, h: 100 } });
+    expect(painted()[3]).toMatchObject({ kind: "arrow", from: { x: 500, y: 350 }, to: { x: 700, y: 500 } });
+    // A click (no drag) on an unselected mark selects it; then a drag moves it.
+    click(stage, 750, 550);
+    expect(menu()).toBeNull();
+    click(stage, 200, 100);
+    expect(menu()).not.toBeNull();
+    expect(painted()).toHaveLength(4);
+    drag(stage, [200, 100], [210, 110]);
+    expect(painted()[0]).toMatchObject({ kind: "box", rect: { x: 110, y: 110, w: 200, h: 100 } });
+    expect(painted()).toHaveLength(4);
+  });
+
+  it("double_click_on_a_non_text_mark_adds_text", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]);
+    fireEvent.doubleClick(stage, { clientX: 200, clientY: 100 });
+    const input = screen.getByRole("textbox", { name: "Text" });
+    fireEvent.change(input, { target: { value: "Here" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(painted()).toMatchObject([{ kind: "arrow" }, { kind: "text", text: "Here" }]);
+  });
+
+  it("cmd_w_while_typing_discards", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    const input = screen.getByRole("textbox", { name: "Text" });
+    fireEvent.change(input, { target: { value: "Hi" } });
+    fireEvent.keyDown(input, { key: "w", metaKey: true });
+    expect(calls("screenshot_discard")).toEqual([["screenshot_discard"]]);
+  });
+
+  it("enter_confirming_an_input_method_keeps_typing", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    const input = screen.getByRole("textbox", { name: "Text" });
+    fireEvent.change(input, { target: { value: "にほん" } });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(screen.queryByRole("textbox", { name: "Text" })).not.toBeNull();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
+    expect(painted()).toMatchObject([{ kind: "text", text: "にほん" }]);
+  });
+
+  it("a_failed_discard_shows_the_error_and_keeps_the_editor_working", async () => {
+    await renderEditor();
+    const base = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "screenshot_discard") throw "screenshots are not available";
+      return base(cmd, args as never);
+    });
+    key("Escape");
+    await flush();
+    expect(screen.getByRole("alert").textContent).toBe("screenshots are not available");
+    key("Enter");
+    await flush();
+    expect(calls("screenshot_done")).toHaveLength(1);
   });
 
   it("toggle_calls_set_screenshot_goes_to_and_changes_the_line", async () => {

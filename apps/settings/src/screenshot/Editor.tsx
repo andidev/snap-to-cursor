@@ -87,7 +87,8 @@ export default function Editor() {
   const history = useRef(new History({ marks: [], selected: null, lastColor: "red" }));
   const [doc, setDoc] = useState<Doc>(history.current.doc);
   const [tool, setTool] = useState<Tool>("arrow");
-  const gesture = useRef<(Gesture & { moved?: boolean }) | null>(null);
+  /** `select`: the unselected mark a draw started on, selected instead if the press stays a click. */
+  const gesture = useRef<(Gesture & { moved?: boolean; select?: string }) | null>(null);
   /** The in-progress geometry of a drag; committed as one action on mouse-up. */
   const [live, setLive] = useState<Mark | null>(null);
   const [edit, setEditState] = useState<TextEdit | null>(null);
@@ -196,7 +197,10 @@ export default function Editor() {
 
   const discard = () => {
     finishing.current = true;
-    invoke("screenshot_discard").catch(() => {});
+    invoke("screenshot_discard").catch((err: unknown) => {
+      finishing.current = false;
+      setError(messageOf(err));
+    });
   };
 
   useEffect(() => {
@@ -273,17 +277,27 @@ export default function Editor() {
       }
     }
     const hit = hitAt(p);
-    if (hit) {
-      if (hit !== d.selected) apply({ type: "select", id: hit });
-      gesture.current = { kind: "move", mark: d.marks.find((m) => m.id === hit)!, down: p };
+    // Only the selected mark moves; a press on any other mark selects it if it stays a click.
+    if (hit && hit === d.selected) {
+      gesture.current = { kind: "move", mark: selected!, down: p };
       return;
     }
-    if (d.selected) apply({ type: "select", id: null });
     if (tool === "text") {
-      startText(p);
+      if (hit) apply({ type: "select", id: hit });
+      else {
+        if (d.selected) apply({ type: "select", id: null });
+        startText(p);
+      }
       return;
     }
-    gesture.current = { kind: "draw", tool: tool === "blur" ? "blur" : "arrow", down: p, id: newId(), color: d.lastColor };
+    gesture.current = {
+      kind: "draw",
+      tool: tool === "blur" ? "blur" : "arrow",
+      down: p,
+      id: newId(),
+      color: d.lastColor,
+      select: hit ?? undefined,
+    };
   };
 
   const onDoubleClick = (e: ReactMouseEvent) => {
@@ -292,7 +306,7 @@ export default function Editor() {
     const id = hitAt(p);
     const m = id ? history.current.doc.marks.find((x) => x.id === id) : undefined;
     if (m?.kind === "text") setEdit({ mark: m, isNew: false });
-    else if (!m) startText(p);
+    else startText(p);
   };
 
   const pointer = useRef({ move: (_e: MouseEvent) => {}, up: (_e: MouseEvent) => {} });
@@ -302,7 +316,7 @@ export default function Editor() {
     if (!g) {
       const d = history.current.doc;
       const sel = d.marks.find((m) => m.id === d.selected);
-      const over = (sel && handleAt(sel, p, HANDLE_PT / scale) >= 0) || hitAt(p);
+      const over = sel && (handleAt(sel, p, HANDLE_PT / scale) >= 0 || hitAt(p) === sel.id);
       setCursor(over ? "move" : tool === "text" ? "text" : "crosshair");
       return;
     }
@@ -319,7 +333,12 @@ export default function Editor() {
     setLive(null);
     const p = toImage(e);
     const moved = g.moved || Math.max(Math.abs(p.x - g.down.x), Math.abs(p.y - g.down.y)) * scale >= DRAG_MIN_PT;
-    if (!moved) return;
+    if (!moved) {
+      // A click: select the mark it was on, or nothing.
+      const id = g.kind === "draw" ? (g.select ?? null) : history.current.doc.selected;
+      if (id !== history.current.doc.selected) apply({ type: "select", id });
+      return;
+    }
     const m = gestureMark(g, p, e.shiftKey);
     apply(g.kind === "draw" ? { type: "add", mark: m } : { type: "update", mark: m });
   };
@@ -392,6 +411,7 @@ export default function Editor() {
               measured={measure(edit.mark).w}
               onText={(text) => setEdit({ ...edit, mark: { ...edit.mark, text } })}
               onEnd={endEdit}
+              onDiscard={discard}
             />
           )}
           {selected && (
@@ -458,6 +478,7 @@ function TextField({
   measured,
   onText,
   onEnd,
+  onDiscard,
 }: {
   edit: TextEdit;
   scale: number;
@@ -466,6 +487,8 @@ function TextField({
   measured: number;
   onText: (text: string) => void;
   onEnd: () => void;
+  /** ⌘W: closing the window counts as Esc for the whole editor, even mid-typing. */
+  onDiscard: () => void;
 }) {
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => ref.current?.focus(), []);
@@ -482,7 +505,12 @@ function TextField({
       onBlur={onEnd}
       onKeyDown={(e) => {
         e.stopPropagation();
-        if (e.key === "Enter" || e.key === "Escape") {
+        // Enter or Esc that confirms or cancels an input method's conversion belongs to it.
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "w") {
+          e.preventDefault();
+          onDiscard();
+        } else if (e.key === "Enter" || e.key === "Escape") {
           e.preventDefault();
           onEnd();
         }
