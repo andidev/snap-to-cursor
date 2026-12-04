@@ -128,9 +128,11 @@ fn portal_screenshot() -> anyhow::Result<std::path::PathBuf> {
         let shot = tokio::time::timeout(PORTAL_TIMEOUT, request)
             .await
             .map_err(|_| anyhow!("the screenshot portal did not answer"))?
+            // Deny answers "other", like a question GNOME refused to show; the store tells them apart.
             .map_err(|e| match e {
-                ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled) => {
-                    anyhow!("screenshots were not allowed")
+                ashpd::Error::Response(_) if denied() => anyhow!("screenshots were not allowed"),
+                ashpd::Error::Response(_) => {
+                    anyhow!("GNOME didn't let SnapToCursor ask to take screenshots")
                 }
                 e => anyhow!("the screenshot portal failed: {e}"),
             })?;
@@ -141,13 +143,19 @@ fn portal_screenshot() -> anyhow::Result<std::path::PathBuf> {
     })
 }
 
+/// The id the portals know this process by (see `rules::portal_app_id`).
+fn app_id() -> String {
+    rules::portal_app_id(&std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default())
+}
+
 const STORE: &str = "org.freedesktop.impl.portal.PermissionStore";
 const STORE_PATH: &str = "/org/freedesktop/impl/portal/PermissionStore";
 
-/// What the store holds for apps outside a sandbox; `None` when nothing (or no store).
+/// What the store holds for this app; `None` when nothing (or no store).
 fn stored_permission() -> Option<Vec<String>> {
     use std::collections::HashMap;
-    let run = || -> zbus::Result<Option<Vec<String>>> {
+    let id = app_id();
+    let run = move || -> zbus::Result<Option<Vec<String>>> {
         let conn = zbus::blocking::Connection::session()?;
         let reply = conn.call_method(
             Some(STORE),
@@ -160,7 +168,7 @@ fn stored_permission() -> Option<Vec<String>> {
             Ok(m) => {
                 let (perms, _data): (HashMap<String, Vec<String>>, zbus::zvariant::OwnedValue) =
                     m.body().deserialize()?;
-                Ok(perms.get("").cloned())
+                Ok(perms.get(&id).cloned())
             }
             // No table or entry yet: nothing stored.
             Err(_) => Ok(None),
@@ -169,16 +177,22 @@ fn stored_permission() -> Option<Vec<String>> {
     within(STORE_TIMEOUT, run).and_then(Result::ok).flatten()
 }
 
-/// Deletes the store's answer for apps outside a sandbox.
+/// Whether the owner answered Deny.
+fn denied() -> bool {
+    rules::stored_permission(stored_permission().as_deref()) == CapturePermission::Denied
+}
+
+/// Deletes the store's answer for this app.
 fn forget_permission() -> anyhow::Result<()> {
-    let run = || -> zbus::Result<()> {
+    let id = app_id();
+    let run = move || -> zbus::Result<()> {
         let conn = zbus::blocking::Connection::session()?;
         conn.call_method(
             Some(STORE),
             STORE_PATH,
             Some(STORE),
             "DeletePermission",
-            &("screenshot", "screenshot", ""),
+            &("screenshot", "screenshot", id.as_str()),
         )?;
         Ok(())
     };

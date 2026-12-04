@@ -90,9 +90,63 @@ pub fn cut_desktop(displays: &[(u32, Rect)], img_w: u32, img_h: u32) -> Vec<Cut>
         .collect()
 }
 
-/// The permission the screenshot portal has stored for apps outside a sandbox (the app id `""`
-/// in the `screenshot` table), as the store's `Lookup` returns it. Nothing stored yet counts as
-/// granted: the portal asks once, on the first grab, and remembers the answer.
+/// The app id xdg-desktop-portal gives a process outside a sandbox, from its `/proc/<pid>/cgroup`:
+/// the id in a systemd unit named `app-[<launcher>-]<id>-<random>.scope` or
+/// `app-[<launcher>-]<id>[-autostart][@<random>].service` (systemd's desktop naming), unescaped;
+/// `""` for any other unit (a terminal, ssh). GNOME's autostart and app grid start SnapToCursor
+/// in `app-gnome-SnapToCursor-<pid>.scope`, so its id is `SnapToCursor`. Portals keep their
+/// answers per id.
+pub fn portal_app_id(cgroup: &str) -> String {
+    let unit = cgroup
+        .lines()
+        .find_map(|l| l.strip_prefix("0::"))
+        .and_then(|path| path.rsplit('/').next())
+        .unwrap_or("");
+    let alnum = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric());
+    let escaped = if let Some(rest) = unit.strip_prefix("app-").and_then(|u| u.strip_suffix(".scope")) {
+        match rest.rsplit_once('-') {
+            Some((id, random)) if alnum(random) => id,
+            _ => return String::new(),
+        }
+    } else if let Some(rest) = unit.strip_prefix("app-").and_then(|u| u.strip_suffix(".service")) {
+        let rest = match rest.rsplit_once('@') {
+            Some((id, random)) if random.chars().all(|c| c.is_ascii_alphanumeric()) => id,
+            _ => rest,
+        };
+        rest.strip_suffix("-autostart").unwrap_or(rest)
+    } else {
+        return String::new();
+    };
+    // An optional launcher first ("gnome-"), when an id is left after it.
+    let id = match escaped.split_once('-') {
+        Some((launcher, id)) if alnum(launcher) && !id.is_empty() => id,
+        _ => escaped,
+    };
+    unescape_unit(id)
+}
+
+/// Undoes systemd's `\xNN` escaping in a unit name.
+fn unescape_unit(s: &str) -> String {
+    let mut out = Vec::with_capacity(s.len());
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && b.get(i + 1) == Some(&b'x') {
+            if let Some(v) = s.get(i + 2..i + 4).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 4;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The permission the screenshot portal has stored for this app (its id in the `screenshot`
+/// table), as the store's `Lookup` returns it. Nothing stored yet counts as granted: the portal
+/// asks once, on the first grab, and remembers the answer.
 pub fn stored_permission(stored: Option<&[String]>) -> CapturePermission {
     match stored.and_then(|v| v.first()).map(String::as_str) {
         Some("no") => CapturePermission::Denied,
@@ -261,6 +315,35 @@ pub fn same_binding(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cg(unit: &str) -> String {
+        format!("0::/user.slice/user-1000.slice/user@1000.service/app.slice/{unit}\n")
+    }
+
+    #[test]
+    fn the_portal_app_id_comes_from_an_app_unit() {
+        assert_eq!(portal_app_id(&cg("app-gnome-SnapToCursor-4242.scope")), "SnapToCursor");
+        assert_eq!(portal_app_id(&cg("app-gnome-sh-47265.scope")), "sh");
+        assert_eq!(portal_app_id(&cg("app-SnapToCursor-14.scope")), "SnapToCursor");
+        assert_eq!(
+            portal_app_id(&cg("app-gnome-dev.andidev.snaptocursor-12.scope")),
+            "dev.andidev.snaptocursor"
+        );
+        assert_eq!(portal_app_id(&cg("app-dev.andidev.snaptocursor-12.scope")), "dev.andidev.snaptocursor");
+        assert_eq!(portal_app_id(&cg(r"app-gnome-ubuntu\x2dreport-1922.scope")), "ubuntu-report");
+        assert_eq!(portal_app_id(&cg("app-gnome-foo-bar-77.scope")), "foo-bar");
+        assert_eq!(portal_app_id(&cg("app-gnome-SnapToCursor-autostart.service")), "SnapToCursor");
+        assert_eq!(portal_app_id(&cg("app-gnome-SnapToCursor@a1b2.service")), "SnapToCursor");
+    }
+
+    #[test]
+    fn other_units_have_no_portal_app_id() {
+        assert_eq!(portal_app_id(&cg("vte-spawn-0f3c.scope")), "");
+        assert_eq!(portal_app_id("0::/user.slice/user-1000.slice/session-3.scope\n"), "");
+        assert_eq!(portal_app_id(&cg("snaptocursor-1.scope")), "");
+        assert_eq!(portal_app_id(&cg("app-nodash.scope")), "");
+        assert_eq!(portal_app_id(""), "");
+    }
 
     fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
         Rect { x, y, w, h }
