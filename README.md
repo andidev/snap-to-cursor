@@ -50,8 +50,10 @@ Coding agents increasingly need to see the real world: *is the LED green now? wh
 Press **⌘⇧2** (changeable in Settings) and pick what to capture on any display:
 
 - hover a window and click it,
-- drag an area,
-- or click the empty desktop (or press Enter) for the whole screen. Esc cancels.
+- drag an area (hold Space while dragging to move it),
+- or click the empty desktop (or press F or Enter) for the whole screen. Esc cancels.
+
+A hint next to the pointer says what a click or a drag will take.
 
 A small editor opens to mark it up (going to the clipboard, the screenshot is already on it):
 

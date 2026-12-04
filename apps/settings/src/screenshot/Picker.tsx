@@ -65,6 +65,10 @@ export default function Picker({ display }: { display: number }) {
   const [hover, setHover] = useState<Rect | null>(null);
   const [drag, setDrag] = useState<{ start: Pt; end: Pt } | null>(null);
   const [style, setStyle] = useState<PickerStyle>("glow");
+  /** Where the hint goes: the mouse, once it has moved over this overlay. */
+  const [at, setAt] = useState<Pt | null>(null);
+  /** Space held while dragging: the whole area follows the mouse. */
+  const [moving, setMoving] = useState(false);
   const mouse = useRef<Pt | null>(null);
   const down = useRef<Pt | null>(null);
   const done = useRef(false);
@@ -79,6 +83,7 @@ export default function Picker({ display }: { display: number }) {
     done.current = true;
     closed.current = Math.max(closed.current, session.current);
     down.current = null;
+    setMoving(false);
     setImage(null);
     setDrag(null);
     setHover(null);
@@ -95,8 +100,10 @@ export default function Picker({ display }: { display: number }) {
           done.current = false;
           setStyle(styleOf(p));
           down.current = null;
+          setMoving(false);
           setDrag(null);
           setHover(null);
+          setAt(null);
           setImage(p.image);
         } else if (p.image !== null) {
           // The same session's null (from showing the overlay) can arrive after its image: keep it.
@@ -126,18 +133,30 @@ export default function Picker({ display }: { display: number }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
       if (e.key === "Escape") {
         if (done.current) return;
         close();
         invoke("picker_cancel").catch(() => {});
-      } else if (e.key === "Enter") {
-        // Without a mouse move yet, the overlay holding the keyboard is the one under the mouse.
+      } else if (e.key === "Enter" || (plain && e.key.toLowerCase() === "f" && !down.current)) {
+        // Enter or F: the whole display. Without a mouse move yet, the overlay holding the
+        // keyboard is the one under the mouse.
         const p = mouse.current ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 };
         finish({ kind: "enter", x: p.x, y: p.y });
+      } else if (e.code === "Space" || e.key === " ") {
+        e.preventDefault();
+        if (down.current) setMoving(true);
       }
     };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space" || e.key === " ") setMoving(false);
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onKeyUp);
+    };
   }, [finish, close]);
 
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
@@ -165,7 +184,13 @@ export default function Picker({ display }: { display: number }) {
 
   const onMouseMove = (e: ReactMouseEvent) => {
     const p = point(e);
+    const before = mouse.current;
     mouse.current = p;
+    setAt(p);
+    if (down.current && moving && before) {
+      // Space held: the start moves with the mouse, so the whole area slides.
+      down.current = { x: down.current.x + p.x - before.x, y: down.current.y + p.y - before.y };
+    }
     if (down.current) {
       if (isDrag(down.current, p)) setDrag({ start: down.current, end: p });
       else setDrag(null);
@@ -186,6 +211,7 @@ export default function Picker({ display }: { display: number }) {
     const start = down.current;
     const end = point(e);
     down.current = null;
+    setMoving(false);
     if (isDrag(start, end)) finish({ kind: "drag", x: start.x, y: start.y, x2: end.x, y2: end.y });
     else finish({ kind: "click", x: end.x, y: end.y });
   };
@@ -202,7 +228,10 @@ export default function Picker({ display }: { display: number }) {
       onMouseMove={onMouseMove}
       onMouseDown={onMouseDown}
       onMouseUp={onMouseUp}
-      onMouseLeave={() => setHover(null)}
+      onMouseLeave={() => {
+        setHover(null);
+        setAt(null);
+      }}
     >
       {image && (
         <img
@@ -229,10 +258,52 @@ export default function Picker({ display }: { display: number }) {
         <>
           <div
             className="pointer-events-none absolute rounded bg-black/75 px-1.5 py-0.5 font-mono text-[11px] text-white"
-            style={{ left: area.x + area.w + 6, top: area.y + area.h + 6 }}
+            // Kept on screen: near the right or bottom edge it moves in.
+            style={{
+              left: Math.min(area.x + area.w + 6, window.innerWidth - LABEL_ROOM.w),
+              top: Math.min(area.y + area.h + 6, window.innerHeight - LABEL_ROOM.h),
+            }}
           >
-            {`${Math.round(area.w)} × ${Math.round(area.h)}`}
+            <span>{`${Math.round(area.w)} × ${Math.round(area.h)}`}</span>
+            <span className="font-sans text-white/70">
+              {moving ? " · Let go of Space to resize" : " · Hold Space to move"}
+            </span>
           </div>
+        </>
+      )}
+      {!area && at && !done.current && <Hint at={at} window={hover !== null} />}
+    </div>
+  );
+}
+
+/** Room the size label needs at the screen's edge. */
+const LABEL_ROOM = { w: 250, h: 24 };
+
+/** Room the hint needs beside the mouse before it flips to the other side. */
+const HINT_ROOM = { w: 340, h: 40 };
+
+/** What a click, a drag and the keys do, next to the mouse. */
+function Hint({ at, window: overWindow }: { at: Pt; window: boolean }) {
+  const flipX = at.x + 16 + HINT_ROOM.w > window.innerWidth;
+  const flipY = at.y + 20 + HINT_ROOM.h > window.innerHeight;
+  const k = (key: string) => <b className="font-semibold text-white">{key}</b>;
+  return (
+    <div
+      data-testid="hint"
+      className="pointer-events-none absolute whitespace-nowrap rounded-md bg-black/75 px-2 py-1 text-[11px] text-white/80"
+      style={{
+        left: flipX ? at.x - 16 : at.x + 16,
+        top: flipY ? at.y - 20 : at.y + 20,
+        transform: `translate(${flipX ? "-100%" : "0"}, ${flipY ? "-100%" : "0"})`,
+      }}
+    >
+      {overWindow ? (
+        <>
+          {k("Click")} this window · {k("Drag")} an area · {k("F")} whole screen · {k("Esc")} cancel
+        </>
+      ) : (
+        <>
+          {k("Click")} or {k("F")} whole screen · {k("Drag")} an area · {k("Esc")} cancel
         </>
       )}
     </div>

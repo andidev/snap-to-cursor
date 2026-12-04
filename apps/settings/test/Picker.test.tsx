@@ -82,6 +82,80 @@ describe("picker overlay", () => {
     ]);
   });
 
+  it("f_takes_the_whole_screen_at_the_mouse", async () => {
+    const el = await renderPicker();
+    fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
+    fireEvent.keyDown(window, { key: "f", metaKey: true });
+    expect(finishCalls()).toEqual([]);
+    fireEvent.keyDown(window, { key: "F", shiftKey: true });
+    expect(finishCalls()).toEqual([
+      ["picker_finish", { display: 1, gesture: { kind: "enter", x: 30, y: 40 } }],
+    ]);
+  });
+
+  it("f_does_nothing_while_dragging", async () => {
+    const el = await renderPicker();
+    fireEvent.mouseDown(el, { clientX: 10, clientY: 20, button: 0 });
+    fireEvent.mouseMove(el, { clientX: 110, clientY: 70 });
+    fireEvent.keyDown(window, { key: "f" });
+    expect(finishCalls()).toEqual([]);
+  });
+
+  it("space_moves_the_area_while_dragging", async () => {
+    const el = await renderPicker();
+    fireEvent.mouseDown(el, { clientX: 10, clientY: 20, button: 0 });
+    fireEvent.mouseMove(el, { clientX: 110, clientY: 70 });
+    const space = fireEvent.keyDown(window, { key: " ", code: "Space" });
+    expect(space).toBe(false); // the page doesn't scroll
+    fireEvent.mouseMove(el, { clientX: 160, clientY: 100 });
+    // The whole area moved with the mouse: same size, new place.
+    let area = screen.getByTestId("area");
+    expect([area.style.left, area.style.top, area.style.width, area.style.height]).toEqual([
+      "60px",
+      "50px",
+      "100px",
+      "50px",
+    ]);
+    fireEvent.keyUp(window, { key: " ", code: "Space" });
+    // Without Space the far corner follows the mouse again.
+    fireEvent.mouseMove(el, { clientX: 200, clientY: 120 });
+    area = screen.getByTestId("area");
+    expect([area.style.left, area.style.width]).toEqual(["60px", "140px"]);
+    fireEvent.mouseUp(el, { clientX: 200, clientY: 120, button: 0 });
+    expect(finishCalls()).toEqual([
+      ["picker_finish", { display: 1, gesture: { kind: "drag", x: 60, y: 50, x2: 200, y2: 120 } }],
+    ]);
+  });
+
+  it("hint_by_the_cursor_says_what_a_click_or_drag_does", async () => {
+    let over: object | null = null;
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => (cmd === "picker_hover" ? over : null));
+    const el = await renderPicker();
+    // Before the mouse moves there is nowhere to put it.
+    expect(screen.queryByTestId("hint")).toBeNull();
+    const moveTo = async (x: number, y: number) => {
+      fireEvent.mouseMove(el, { clientX: x, clientY: y });
+      await act(async () => {
+        await new Promise((r) => requestAnimationFrame(() => r(null)));
+        await Promise.resolve();
+      });
+    };
+    await moveTo(200, 100);
+    let hint = screen.getByTestId("hint");
+    expect(hint.textContent).toContain("whole screen");
+    expect(hint.style.left).toBe("216px");
+    over = { x: 100, y: 50, w: 400, h: 300 };
+    await moveTo(210, 100);
+    hint = screen.getByTestId("hint");
+    expect(hint.textContent).toContain("this window");
+    expect(hint.textContent).toContain("F");
+    // While dragging it says how to move the area, next to the size.
+    fireEvent.mouseDown(el, { clientX: 210, clientY: 100, button: 0 });
+    fireEvent.mouseMove(el, { clientX: 300, clientY: 200 });
+    expect(screen.queryByTestId("hint")).toBeNull();
+    expect(screen.getByText(/Hold Space to move/)).toBeTruthy();
+  });
+
   it("escape_cancels", async () => {
     await renderPicker();
     fireEvent.keyDown(window, { key: "Escape" });
