@@ -5,6 +5,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::commands::{self, SettingsState};
@@ -101,7 +102,6 @@ fn show_settings(app: &AppHandle) {
 #[cfg(target_os = "linux")]
 fn watch_tray_host(app: AppHandle, state: Arc<SettingsState>) {
     use crate::platform::linux_rules::{tray_host_check, TrayHostCheck, TRAY_HOST_GRACE};
-    use std::sync::atomic::Ordering;
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::Instant;
 
@@ -542,6 +542,12 @@ pub fn run() {
             keep_update_item_in_step(app.handle(), &menu, &app_updates)?;
             if let Some(item) = take_screenshot {
                 keep_screenshot_item_in_step(&menu, item, shortcut_warning, &screenshots);
+                app.manage(EditorMenuItem {
+                    menu: menu.clone(),
+                    item: MenuItemBuilder::with_id(SHOW_EDITOR_ID, "Show Screenshot Editor")
+                        .build(app)?,
+                    shown: AtomicBool::new(false),
+                });
             }
             if updates::should_check(cfg!(debug_assertions)) {
                 tauri::async_runtime::spawn(updates::run(app.handle().clone(), app_updates));
@@ -555,6 +561,9 @@ pub fn run() {
                     "settings" => show_settings(app),
                     "take-screenshot" => crate::screenshot::ui::take_screenshot(app),
                     "edit-last-screenshot" => crate::screenshot::ui::edit_last_screenshot(app),
+                    SHOW_EDITOR_ID => {
+                        crate::screenshot::ui::bring_editor_back(app);
+                    }
                     "save-folder" => open_save_folder(&tray_delivery),
                     "test-request" => {
                         tray_queue.create(
@@ -636,8 +645,44 @@ pub fn run() {
                     crate::screenshot::ui::open_image(app, path, true);
                 }
             }
+            // A click on the Dock icon, which shows only while an editor is open.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => {
+                crate::screenshot::ui::bring_editor_back(app);
+            }
             _ => {}
         });
+}
+
+const SHOW_EDITOR_ID: &str = "show-screenshot-editor";
+
+/// The menu's "Show Screenshot Editor", which is in the menu only while an editor is open.
+struct EditorMenuItem {
+    menu: Menu<tauri::Wry>,
+    item: MenuItem<tauri::Wry>,
+    shown: AtomicBool,
+}
+
+/// Puts "Show Screenshot Editor" in the menu, just below "Take Screenshot", or takes it out.
+pub fn show_editor_menu_item(app: &AppHandle, show: bool) {
+    let Some(entry) = app.try_state::<EditorMenuItem>() else {
+        return;
+    };
+    if entry.shown.swap(show, Ordering::SeqCst) == show {
+        return;
+    }
+    if show {
+        // "Update to …" may sit above it, so its place is looked up now.
+        let at = entry
+            .menu
+            .items()
+            .ok()
+            .and_then(|items| items.iter().position(|i| i.id() == "take-screenshot"))
+            .map_or(0, |i| i + 1);
+        let _ = entry.menu.insert(&entry.item, at);
+    } else {
+        let _ = entry.menu.remove(&entry.item);
+    }
 }
 
 /// The menu's "Take Screenshot", with the shortcut as its accelerator. A shortcut the menu

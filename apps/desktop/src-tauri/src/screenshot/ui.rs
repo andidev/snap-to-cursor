@@ -599,6 +599,7 @@ fn open_editor(app: &AppHandle, session: &Arc<Session>) {
         }
         match build_editor(&handle, frame) {
             Ok(w) => {
+                editor_findable(&handle, true);
                 let _ = w.show();
                 let _ = w.set_focus();
             }
@@ -615,6 +616,37 @@ fn open_editor(app: &AppHandle, session: &Arc<Session>) {
     });
 }
 
+/// While an editor is open it can be found again once another window covers it: on macOS the
+/// menu-bar app becomes a regular one (a Dock icon, and a place in ⌘Tab) and back again when
+/// it closes; everywhere the tray menu gets "Show Screenshot Editor". Main thread only.
+fn editor_findable(app: &AppHandle, open: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let policy = if open {
+            tauri::ActivationPolicy::Regular
+        } else {
+            tauri::ActivationPolicy::Accessory
+        };
+        if let Err(e) = app.set_activation_policy(policy) {
+            eprintln!("screenshot: could not set the activation policy: {e}");
+        }
+    }
+    crate::app::show_editor_menu_item(app, open);
+}
+
+/// Brings an open editor back to the front (the tray's "Show Screenshot Editor", a click on
+/// the Dock icon). False when no editor is open. Main thread only.
+pub fn bring_editor_back(app: &AppHandle) -> bool {
+    match editor_window(app) {
+        Some(w) if w.is_visible().unwrap_or(false) => {
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Closes the editor and hands the keyboard back. Any thread.
 fn close_editor(app: &AppHandle) {
     let handle = app.clone();
@@ -623,6 +655,7 @@ fn close_editor(app: &AppHandle) {
             let _ = w.hide();
             destroy_later(w);
         }
+        editor_findable(&handle, false);
         release_keyboard(&handle);
     });
 }
