@@ -4,7 +4,7 @@ Branch `claude/screenshot-annotations-478458`, release build 0.3.0 (`scripts/bui
 
 | # | Item | Result | Notes |
 |---|------|--------|-------|
-| 1 | Two displays, one left of or above the main one | partial | Display to the right only so far: a picker on each, no margin on the shared edge, whole-display and area picks on both. A drag across the shared edge froze there and never finished; fixed in 42ace1e, and it now stops at the start display's edge both ways. Left of or above still to run. |
+| 1 | Two displays, one left of or above the main one | pass after fix | Run with the 1× display to the right, then above (at -671,-1440). A picker on each, with no margin on the shared edge; whole-display and area picks on both came out at the right size and showed the right part of the screen; each editor opened on its own display. A drag across the shared edge froze there and never finished; fixed in 42ace1e, and it now stops at the start display's edge both ways, in both arrangements. |
 | 2 | Retina and non-Retina | pass | 300×200 pt on the Retina display → 600×400 px; 600×400 pt on the 1× display → 600×400 px; the whole 1× display → 3440×1440 px. Both pickers' frozen images were sharp. |
 | 3 | A full-screen app and a second Space | pass after fix | Picker and editor show on Preview's full-screen Space. The first run's first capture there had the picker's corner brackets in it; fixed in 5796419 (see #16). Three first captures on a fresh full-screen Space after the fix were clean. |
 | 4 | Marks on a dark and on a red background | pass | Red, white, black and green marks read on both. Yellow and blue were not applied in this run. |
