@@ -260,6 +260,7 @@ fn overlay_margin(display: Rect, displays: &[Rect]) -> Margin {
 }
 
 /// The overlay window's frame for a display: the display, grown by its margin.
+#[cfg(any(target_os = "macos", test))]
 fn overlay_window_frame(display: Rect, m: Margin) -> Rect {
     Rect {
         x: display.x - m.left,
