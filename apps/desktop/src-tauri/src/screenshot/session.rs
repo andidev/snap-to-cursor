@@ -527,9 +527,11 @@ impl Session {
         if matches!(outcome, FinishOutcome::Failed(_)) {
             return outcome;
         }
-        let Phase::Editing(ed) = std::mem::replace(&mut st.phase, Phase::Idle) else {
+        let Phase::Editing(mut ed) = std::mem::replace(&mut st.phase, Phase::Idle) else {
             unreachable!()
         };
+        // Its time is Done's, not the pick's: a long edit stays within get_latest_capture's window.
+        ed.record.captured_at = chrono::Utc::now();
         self.latest.set(ed.record);
         st.start_pending = start_after_done;
         outcome
@@ -1391,6 +1393,19 @@ mod tests {
         assert_eq!(shown[1].1.chars().count(), REASON_MAX + 1);
         assert!(shown[1].1.ends_with('…'));
         assert_eq!(shown[2].1, "Something went wrong.");
+    }
+
+    #[test]
+    fn the_latest_capture_is_timed_at_done_not_at_the_pick() {
+        let f = fixture();
+        pick(&f);
+        // A 20-minute edit: the pick is older than get_latest_capture's 15 minutes.
+        if let Phase::Editing(ed) = &mut f.session.lock().phase {
+            ed.record.captured_at = chrono::Utc::now() - chrono::Duration::minutes(20);
+        }
+        assert_eq!(f.session.done(&annotated()), FinishOutcome::Copied);
+        let rec = f.latest.get_since(chrono::Duration::minutes(15)).unwrap();
+        assert!(chrono::Utc::now() - rec.captured_at < chrono::Duration::minutes(1));
     }
 
     #[test]
