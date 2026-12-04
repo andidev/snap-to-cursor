@@ -891,7 +891,7 @@ function EditorBar({
 
   return (
     <div
-      className="fixed inset-x-0 bottom-3 mx-auto flex w-fit max-w-[calc(100vw-16px)] cursor-grab flex-wrap items-center justify-center gap-2.5 whitespace-nowrap rounded-[14px] bg-white/92 px-2 py-1.5 text-ink shadow-[0_0_0_0.5px_#d3d6dc,0_6px_20px_rgba(0,0,0,.16)] backdrop-blur-[10px]"
+      className="fixed inset-x-0 bottom-3 mx-auto flex w-fit max-w-[calc(100vw-16px)] cursor-grab flex-wrap items-stretch justify-center gap-2.5 whitespace-nowrap rounded-[14px] bg-white/92 px-2 py-1.5 text-ink shadow-[0_0_0_0.5px_#d3d6dc,0_6px_20px_rgba(0,0,0,.16)] backdrop-blur-[10px]"
       style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}
       onMouseDown={(e) => {
         // The bar is never drawn on.
@@ -927,23 +927,32 @@ function EditorBar({
           </button>
         ))}
       </div>
-      <div className="flex flex-col items-center gap-0.5">
-        <GoesToToggle goesTo={goesTo} folderName={folderName} onChange={onGoesTo} />
-        {error ? (
-          <p role="alert" className="max-w-[280px] truncate text-[11px] text-danger" title={error}>
-            {error}
-          </p>
-        ) : (
-          <p className="text-[11px] text-muted">
-            {goesTo === "clipboard" ? "Copied. Press ⌘V where you want it." : `Saves to ${folderName}`}
-          </p>
-        )}
-      </div>
+      {error && (
+        // Above the bar, where it can't be missed (the bar's own captions are tooltips).
+        <p
+          role="alert"
+          title={error}
+          className="pointer-events-none absolute bottom-full left-1/2 mb-2 max-w-[min(420px,calc(100vw-32px))] -translate-x-1/2 truncate rounded-full bg-danger px-3 py-1.5 text-[12px] text-white shadow-[0_6px_18px_rgba(0,0,0,.25)]"
+        >
+          {error}
+        </p>
+      )}
+      <GoesToToggle
+        variant="bar"
+        goesTo={goesTo}
+        folderName={folderName}
+        onChange={onGoesTo}
+        hints={{
+          clipboard: "Copies it to the clipboard: press ⌘V where you want it",
+          folder: `Saves it to ${folderName}`,
+        }}
+      />
       <button
         type="button"
         disabled={busy}
         onClick={onDone}
-        className="flex h-7 cursor-default items-center gap-1 rounded-full bg-cursor px-3.5 text-[12px] font-semibold text-white disabled:opacity-60"
+        title="Done (Enter)"
+        className="flex cursor-default items-center gap-1 rounded-[9px] bg-cursor px-3.5 text-[12px] font-semibold text-white disabled:opacity-60"
       >
         Done
         <span aria-hidden="true">↵</span>
