@@ -11,8 +11,9 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { drawDoc, flatten, strokeWidth, textFont } from "./draw";
-import { gestureMark, handleAt, handleCursor, handles, markBounds, type Gesture, type Tool } from "./gesture";
-import { COLORS, History, hitTest, type Action, type Box, type Color, type Doc, type Mark, type Pt } from "./marks";
+import { gestureMark, handleAt, handleCursor, handles, markBounds, withoutBend, type Gesture, type Tool } from "./gesture";
+import { bendSpots } from "./curve";
+import { arrowPoints, COLORS, History, hitTest, type Action, type Box, type Color, type Doc, type Heads, type Mark, type Pt } from "./marks";
 
 import { GoesToToggle, type GoesTo } from "./GoesToToggle";
 
@@ -256,6 +257,14 @@ export default function Editor() {
   const tolerance = HIT_PT / scale + strokeWidth(width) / 2;
   const hitAt = (p: Pt) => hitTest(history.current.doc.marks, p, tolerance, measure);
 
+  /** The selected arrow's bend spot (middle of a stretch) under `p`, as the index a new bend
+   *  takes in its `via`; -1 if none. */
+  const bendAt = (m: Mark | undefined, p: Pt): number => {
+    if (m?.kind !== "arrow") return -1;
+    const r = HANDLE_PT / scale;
+    return bendSpots(arrowPoints(m)).findIndex((q) => Math.hypot(q.x - p.x, q.y - p.y) <= r);
+  };
+
   const onMouseDown = (e: ReactMouseEvent) => {
     if (e.button !== 0 || !init || finishing.current) return;
     // Keeps the focus (and the text field's) where it is, and stops text selection.
@@ -274,6 +283,12 @@ export default function Editor() {
       if (h >= 0) {
         gesture.current = { kind: "handle", mark: selected, handle: h, down: p };
         setCursor(handleCursor(selected, h));
+        return;
+      }
+      const b = bendAt(selected, p);
+      if (b >= 0 && selected.kind === "arrow") {
+        gesture.current = { kind: "bend", mark: selected, index: b, down: p };
+        setCursor("crosshair");
         return;
       }
     }
@@ -304,6 +319,16 @@ export default function Editor() {
   const onDoubleClick = (e: ReactMouseEvent) => {
     if (!init || finishing.current) return;
     const p = toImage(e);
+    // Double-clicking a bend point of the selected arrow removes that bend.
+    const d = history.current.doc;
+    const sel = d.marks.find((m) => m.id === d.selected);
+    if (sel?.kind === "arrow" && sel.via?.length) {
+      const h = handleAt(sel, p, HANDLE_PT / scale);
+      if (h >= 1 && h <= sel.via.length) {
+        apply({ type: "update", mark: withoutBend(sel, h - 1) });
+        return;
+      }
+    }
     const id = hitAt(p);
     const m = id ? history.current.doc.marks.find((x) => x.id === id) : undefined;
     if (m?.kind === "text") setEdit({ mark: m, isNew: false });
@@ -319,6 +344,7 @@ export default function Editor() {
       const sel = d.marks.find((m) => m.id === d.selected);
       const h = sel ? handleAt(sel, p, HANDLE_PT / scale) : -1;
       if (sel && h >= 0) setCursor(handleCursor(sel, h));
+      else if (bendAt(sel, p) >= 0) setCursor("crosshair");
       else setCursor(sel && hitAt(p) === sel.id ? "move" : tool === "text" ? "text" : "crosshair");
       return;
     }
@@ -467,6 +493,16 @@ function Selection({ mark, scale, bounds }: { mark: Mark; scale: number; bounds:
   }
   return (
     <>
+      {mark.kind === "arrow" &&
+        bendSpots(arrowPoints(mark)).map((q, i) => (
+          <div
+            key={`bend${i}`}
+            data-testid="bend-spot"
+            title="Drag to bend"
+            className="pointer-events-none absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white bg-cursor shadow-[0_1px_2px_rgba(0,0,0,.3)]"
+            style={{ left: q.x * scale, top: q.y * scale }}
+          />
+        ))}
       {handles(mark).map((h, i) => (
         <div
           key={i}
@@ -539,6 +575,13 @@ function TextField({
   );
 }
 
+/** An arrow's head choices in its menu: the last one makes it a plain line. */
+const HEADS: { heads: Heads; glyph: string; label: string }[] = [
+  { heads: "end", glyph: "→", label: "Arrowhead at the end" },
+  { heads: "both", glyph: "↔", label: "Arrowheads on both ends" },
+  { heads: "none", glyph: "—", label: "No arrowheads (a line)" },
+];
+
 /** The small dark menu of the selected mark: colours, ⇄ and ↔ for arrows, and delete. */
 function MarkMenu({
   mark,
@@ -589,7 +632,21 @@ function MarkMenu({
       {mark.kind === "arrow" && (
         <>
           {item("Flip direction", "⇄", { type: "flip", id: mark.id })}
-          {item("Arrowheads on both ends", "↔", { type: "toggleBoth", id: mark.id })}
+          {HEADS.map((h) => (
+            <button
+              key={h.heads}
+              type="button"
+              aria-label={h.label}
+              aria-pressed={mark.heads === h.heads}
+              title={h.label}
+              onClick={() => onAction({ type: "heads", id: mark.id, heads: h.heads })}
+              className={`flex h-[26px] min-w-[26px] items-center justify-center rounded-md px-1.5 text-[13px] ${
+                mark.heads === h.heads ? "bg-[#3b3f48]" : "hover:bg-[#3b3f48]"
+              }`}
+            >
+              {h.glyph}
+            </button>
+          ))}
         </>
       )}
       {item("Delete", <TrashIcon />, { type: "delete", id: mark.id })}

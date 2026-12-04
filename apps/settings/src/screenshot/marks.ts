@@ -1,5 +1,6 @@
 // Annotation marks: the model, its reducer, undo history and hit-testing.
 // Pure TypeScript shared by every OS; coordinates are image pixels.
+import { sampleCurve } from "./curve";
 
 export type Color = "red" | "blue" | "green" | "black" | "white";
 
@@ -14,8 +15,12 @@ export const COLORS: Record<Color, string> = {
 export type Pt = { x: number; y: number };
 export type Box = { x: number; y: number; w: number; h: number };
 type TextMark = { id: string; kind: "text"; at: Pt; text: string; color: Color };
+/** Where an arrow has heads: at `to`, at both ends, or none (a plain line). */
+export type Heads = "end" | "both" | "none";
+/** An arrow: a smooth curve from `from` through its bends (`via`, in order) to `to`. */
+export type ArrowMark = { id: string; kind: "arrow"; from: Pt; to: Pt; via?: Pt[]; heads: Heads; color: Color };
 export type Mark =
-  | { id: string; kind: "arrow"; from: Pt; to: Pt; both: boolean; color: Color }
+  | ArrowMark
   | { id: string; kind: "box"; rect: Box; color: Color }
   | TextMark
   | { id: string; kind: "blur"; rect: Box };
@@ -28,7 +33,7 @@ export type Action =
   | { type: "delete"; id: string }
   | { type: "select"; id: string | null }
   | { type: "flip"; id: string }
-  | { type: "toggleBoth"; id: string }
+  | { type: "heads"; id: string; heads: Heads }
   | { type: "color"; id: string; color: Color };
 
 function mapMark(doc: Doc, id: string, f: (m: Mark) => Mark): Doc {
@@ -50,9 +55,11 @@ export function reduce(doc: Doc, a: Action): Doc {
     case "select":
       return { ...doc, selected: a.id };
     case "flip":
-      return mapMark(doc, a.id, (m) => (m.kind === "arrow" ? { ...m, from: m.to, to: m.from } : m));
-    case "toggleBoth":
-      return mapMark(doc, a.id, (m) => (m.kind === "arrow" ? { ...m, both: !m.both } : m));
+      return mapMark(doc, a.id, (m) =>
+        m.kind === "arrow" ? { ...m, from: m.to, to: m.from, via: m.via && [...m.via].reverse() } : m,
+      );
+    case "heads":
+      return mapMark(doc, a.id, (m) => (m.kind === "arrow" ? { ...m, heads: a.heads } : m));
     case "color": {
       const next = mapMark(doc, a.id, (m) => (m.kind === "blur" ? m : { ...m, color: a.color }));
       return { ...next, lastColor: a.color };
@@ -117,6 +124,17 @@ function distToSegment(p: Pt, a: Pt, b: Pt): number {
   return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
 }
 
+/** An arrow's points in order: its start, its bends, its end. */
+export function arrowPoints(m: ArrowMark): Pt[] {
+  return [m.from, ...(m.via ?? []), m.to];
+}
+
+function distToPolyline(p: Pt, pts: Pt[]): number {
+  let best = Infinity;
+  for (let i = 0; i < pts.length - 1; i++) best = Math.min(best, distToSegment(p, pts[i], pts[i + 1]));
+  return best;
+}
+
 /** The same rectangle with non-negative w/h (a reverse drag gives negatives). */
 export function normalizeBox(r: Box): Box {
   return { x: Math.min(r.x, r.x + r.w), y: Math.min(r.y, r.y + r.h), w: Math.abs(r.w), h: Math.abs(r.h) };
@@ -139,7 +157,7 @@ export function hitTest(
     let hit = false;
     switch (m.kind) {
       case "arrow":
-        hit = distToSegment(p, m.from, m.to) <= tolerance;
+        hit = distToPolyline(p, m.via?.length ? sampleCurve(arrowPoints(m)) : [m.from, m.to]) <= tolerance;
         break;
       case "box": {
         const r = normalizeBox(m.rect);

@@ -1,6 +1,7 @@
 // Painting marks onto a canvas, in image pixels. Shared by the editor's live
 // canvas and the final flatten.
-import { COLORS, normalizeBox, type Color, type Mark, type Pt } from "./marks";
+import { curveSegments, headFrom } from "./curve";
+import { arrowPoints, COLORS, normalizeBox, type ArrowMark, type Color, type Mark, type Pt } from "./marks";
 
 const OUTLINE_DARK = "#15171c";
 const OUTLINE_LIGHT = "#ffffff";
@@ -31,6 +32,16 @@ export function arrowGeometry(from: Pt, to: Pt, width: number, both: boolean): {
   const heads = [head(to, from, len)];
   if (both) heads.push(head(from, to, len));
   return { shaft: [from, to], heads };
+}
+
+/** The open chevron heads of an arrow with any bends, each pointing along the curve's end. */
+export function arrowHeads(m: ArrowMark, width: number): Pt[][] {
+  if (m.heads === "none") return [];
+  const pts = arrowPoints(m);
+  const len = width * 4;
+  const out = [head(m.to, headFrom(pts, true), len)];
+  if (m.heads === "both") out.push(head(m.from, headFrom(pts, false), len));
+  return out;
 }
 
 type Pass = { style: string; extra: number };
@@ -112,14 +123,16 @@ export function drawDoc(ctx: CanvasRenderingContext2D, img: CanvasImageSource, m
 
   for (const m of marks) {
     if (m.kind !== "arrow") continue;
-    const g = arrowGeometry(m.from, m.to, w, m.both);
+    const heads = arrowHeads(m, w);
+    const segs = m.via?.length ? curveSegments(arrowPoints(m)) : [];
     for (const p of passes(m.color, w)) {
       ctx.strokeStyle = p.style;
       ctx.lineWidth = w + p.extra;
       ctx.beginPath();
-      ctx.moveTo(g.shaft[0].x, g.shaft[0].y);
-      ctx.lineTo(g.shaft[1].x, g.shaft[1].y);
-      for (const h of g.heads) {
+      ctx.moveTo(m.from.x, m.from.y);
+      if (segs.length) for (const s of segs) ctx.bezierCurveTo(s.c1.x, s.c1.y, s.c2.x, s.c2.y, s.b.x, s.b.y);
+      else ctx.lineTo(m.to.x, m.to.y);
+      for (const h of heads) {
         ctx.moveTo(h[0].x, h[0].y);
         ctx.lineTo(h[1].x, h[1].y);
         ctx.lineTo(h[2].x, h[2].y);

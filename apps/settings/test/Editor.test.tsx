@@ -129,7 +129,7 @@ describe("screenshot editor", () => {
         kind: "arrow",
         from: { x: 100, y: 100 },
         to: { x: 300, y: 200 },
-        both: false,
+        heads: "end",
         color: "red",
       }),
     ]);
@@ -268,6 +268,28 @@ describe("screenshot editor", () => {
     expect(stage.style.cursor).toBe("crosshair");
   });
 
+  it("dragging_a_bend_spot_bends_the_arrow_and_double_click_straightens_it", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 300], [500, 300]); // a selected straight arrow
+    expect(screen.getAllByTestId("bend-spot")).toHaveLength(1);
+    // Its middle (300, 300) pulled up to (300, 150): one bend, as one undo step.
+    drag(stage, [300, 300], [300, 150]);
+    expect(painted()).toEqual([
+      expect.objectContaining({ kind: "arrow", from: { x: 100, y: 300 }, to: { x: 500, y: 300 }, via: [{ x: 300, y: 150 }] }),
+    ]);
+    // Two stretches now, each with its own spot to bend further.
+    expect(screen.getAllByTestId("bend-spot")).toHaveLength(2);
+    // The bend point is a handle: dragging it moves the bend.
+    drag(stage, [300, 150], [320, 120]);
+    expect(painted()[0]).toMatchObject({ via: [{ x: 320, y: 120 }] });
+    // Double-clicking it removes the bend.
+    fireEvent.doubleClick(stage, { clientX: 320, clientY: 120 });
+    expect(painted()[0]).toMatchObject({ via: [] });
+    expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
+    key("z", { metaKey: true });
+    expect(painted()[0]).toMatchObject({ via: [{ x: 320, y: 120 }] });
+  });
+
   it("blur_tool_drag_adds_a_blur", async () => {
     const stage = await renderEditor();
     fireEvent.click(screen.getByRole("button", { name: "Blur" }));
@@ -308,8 +330,8 @@ describe("screenshot editor", () => {
   it("dragging_a_selected_mark_moves_it_and_its_handles_reshape_it", async () => {
     const stage = await renderEditor();
     drag(stage, [100, 100], [300, 100]);
-    // Grab the shaft and move it down 50.
-    drag(stage, [200, 100], [200, 150]);
+    // Grab the shaft (off its middle, which is the bend spot) and move it down 50.
+    drag(stage, [150, 100], [150, 150]);
     expect(painted()).toMatchObject([{ kind: "arrow", from: { x: 100, y: 150 }, to: { x: 300, y: 150 } }]);
     // Grab its head and pull it.
     drag(stage, [300, 150], [400, 250]);
@@ -330,9 +352,13 @@ describe("screenshot editor", () => {
     const stage = await renderEditor();
     drag(stage, [100, 100], [300, 200]);
     fireEvent.click(screen.getByRole("button", { name: "Flip direction" }));
-    expect(painted()).toMatchObject([{ from: { x: 300, y: 200 }, to: { x: 100, y: 100 }, both: false }]);
+    expect(painted()).toMatchObject([{ from: { x: 300, y: 200 }, to: { x: 100, y: 100 }, heads: "end" }]);
     fireEvent.click(screen.getByRole("button", { name: "Arrowheads on both ends" }));
-    expect(painted()).toMatchObject([{ both: true }]);
+    expect(painted()).toMatchObject([{ heads: "both" }]);
+    // No heads: a plain line.
+    fireEvent.click(screen.getByRole("button", { name: "No arrowheads (a line)" }));
+    expect(painted()).toMatchObject([{ heads: "none" }]);
+    expect(screen.getByRole("button", { name: "No arrowheads (a line)" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "Blue" }));
     expect(painted()).toMatchObject([{ color: "blue" }]);
     // The colour picked last is the next mark's.

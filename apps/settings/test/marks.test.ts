@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { History, hitTest, reduce, type Box, type Doc, type Mark } from "../src/screenshot/marks";
+import { bendSpots, curveSegments, headFrom, sampleCurve } from "../src/screenshot/curve";
 
 const empty: Doc = { marks: [], selected: null, lastColor: "red" };
-const arrow: Mark = { id: "a", kind: "arrow", from: { x: 0, y: 0 }, to: { x: 100, y: 0 }, both: false, color: "red" };
+const arrow: Mark = { id: "a", kind: "arrow", from: { x: 0, y: 0 }, to: { x: 100, y: 0 }, heads: "end", color: "red" };
 const box: Mark = { id: "b", kind: "box", rect: { x: 0, y: 0, w: 100, h: 100 }, color: "red" };
 const text: Mark = { id: "t", kind: "text", at: { x: 10, y: 10 }, text: "hi", color: "red" };
 const measure = (m: Extract<Mark, { kind: "text" }>): Box => ({ x: m.at.x, y: m.at.y, w: 40, h: 20 });
@@ -19,10 +20,23 @@ describe("reduce", () => {
     expect(d.marks[0]).toMatchObject({ from: { x: 100, y: 0 }, to: { x: 0, y: 0 } });
   });
 
-  it("toggle_both_flips_both", () => {
-    const d = reduce(reduce(empty, { type: "add", mark: arrow }), { type: "toggleBoth", id: "a" });
-    expect(d.marks[0]).toMatchObject({ both: true });
-    expect(reduce(d, { type: "toggleBoth", id: "a" }).marks[0]).toMatchObject({ both: false });
+  it("heads_sets_where_the_arrow_has_heads", () => {
+    const d = reduce(reduce(empty, { type: "add", mark: arrow }), { type: "heads", id: "a", heads: "both" });
+    expect(d.marks[0]).toMatchObject({ heads: "both" });
+    expect(reduce(d, { type: "heads", id: "a", heads: "none" }).marks[0]).toMatchObject({ heads: "none" });
+  });
+
+  it("flip_reverses_the_bends_too", () => {
+    const bent: Mark = { ...arrow, via: [{ x: 30, y: 10 }, { x: 60, y: 20 }] } as Mark;
+    const d = reduce(reduce(empty, { type: "add", mark: bent }), { type: "flip", id: "a" });
+    expect(d.marks[0]).toMatchObject({ from: { x: 100, y: 0 }, to: { x: 0, y: 0 }, via: [{ x: 60, y: 20 }, { x: 30, y: 10 }] });
+  });
+
+  it("a_bent_arrow_is_hit_along_its_curve_not_its_chord", () => {
+    // Bent up to y=-80 in the middle: the straight line between the ends is far from it.
+    const bent = { ...arrow, via: [{ x: 50, y: -80 }] } as Mark;
+    expect(hitTest([bent], { x: 50, y: -80 }, 4, measure)).toBe("a");
+    expect(hitTest([bent], { x: 50, y: 0 }, 4, measure)).toBeNull();
   });
 
   it("color_sets_last_color", () => {
@@ -70,5 +84,40 @@ describe("hitTest", () => {
   it("hits text by its measured box", () => {
     expect(hitTest([text], { x: 30, y: 20 }, 2, measure)).toBe("t");
     expect(hitTest([text], { x: 80, y: 20 }, 2, measure)).toBeNull();
+  });
+});
+
+describe("curve", () => {
+  const A = { x: 0, y: 0 };
+  const B = { x: 100, y: 0 };
+  const M = { x: 50, y: -80 };
+
+  it("two_points_make_a_straight_line", () => {
+    const [seg] = curveSegments([A, B]);
+    expect(seg.c1.y).toBe(0);
+    expect(seg.c2.y).toBe(0);
+    for (const p of sampleCurve([A, B], 4)) expect(p.y).toBeCloseTo(0);
+  });
+
+  it("the_curve_passes_through_every_point", () => {
+    const pts = sampleCurve([A, M, B], 8);
+    expect(pts[0]).toEqual(A);
+    expect(pts[8]).toEqual(M);
+    expect(pts[16]).toEqual(B);
+  });
+
+  it("bend_spots_sit_in_the_middle_of_each_stretch_on_the_curve", () => {
+    expect(bendSpots([A, B])).toEqual([{ x: 50, y: 0 }]);
+    const spots = bendSpots([A, M, B]);
+    expect(spots).toHaveLength(2);
+    // On the curve, so above the straight chord between A and M.
+    expect(spots[0].y).toBeLessThan(-40);
+  });
+
+  it("the_head_follows_the_curve_at_the_end", () => {
+    // Coming down from the bend, the head points along that slope, not along A→B.
+    const from = headFrom([A, M, B], true);
+    expect(from.y).toBeLessThan(0);
+    expect(from.x).toBeLessThan(100);
   });
 });

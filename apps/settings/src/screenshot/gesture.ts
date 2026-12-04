@@ -1,6 +1,7 @@
 // The editor's pointer gestures as pure geometry: what a drag in progress makes of a mark.
 // Coordinates are image pixels.
-import { normalizeBox, type Box, type Color, type Mark, type Pt } from "./marks";
+import { sampleCurve } from "./curve";
+import { arrowPoints, normalizeBox, type ArrowMark, type Box, type Color, type Mark, type Pt } from "./marks";
 
 export type Tool = "arrow" | "box" | "text" | "blur";
 
@@ -10,7 +11,9 @@ type TextMark = Extract<Mark, { kind: "text" }>;
 export type Gesture =
   | { kind: "draw"; tool: "arrow" | "box" | "blur"; down: Pt; id: string; color: Color }
   | { kind: "move"; mark: Mark; down: Pt }
-  | { kind: "handle"; mark: Mark; handle: number; down: Pt };
+  | { kind: "handle"; mark: Mark; handle: number; down: Pt }
+  /** Dragging a bend spot: a new bend at `index` in the arrow's `via`, following the mouse. */
+  | { kind: "bend"; mark: ArrowMark; index: number; down: Pt };
 
 function corners(rect: Box): Pt[] {
   const r = normalizeBox(rect);
@@ -28,7 +31,7 @@ const between = (a: Pt, b: Pt): Box => normalizeBox({ x: a.x, y: a.y, w: b.x - a
 export function handles(m: Mark): Pt[] {
   switch (m.kind) {
     case "arrow":
-      return [m.from, m.to];
+      return arrowPoints(m);
     case "box":
     case "blur":
       return corners(m.rect);
@@ -71,7 +74,7 @@ export function gestureMark(g: Gesture, p: Pt, shift: boolean): Mark {
     case "draw":
       if (g.tool === "blur") return { id: g.id, kind: "blur", rect: between(g.down, p) };
       if (g.tool === "box" || shift) return { id: g.id, kind: "box", rect: between(g.down, p), color: g.color };
-      return { id: g.id, kind: "arrow", from: g.down, to: p, both: false, color: g.color };
+      return { id: g.id, kind: "arrow", from: g.down, to: p, heads: "end", color: g.color };
     case "move": {
       const dx = p.x - g.down.x;
       const dy = p.y - g.down.y;
@@ -79,7 +82,7 @@ export function gestureMark(g: Gesture, p: Pt, shift: boolean): Mark {
       const m = g.mark;
       switch (m.kind) {
         case "arrow":
-          return { ...m, from: by(m.from), to: by(m.to) };
+          return { ...m, from: by(m.from), to: by(m.to), via: m.via?.map(by) };
         case "box":
         case "blur":
           return { ...m, rect: { ...m.rect, x: m.rect.x + dx, y: m.rect.y + dy } };
@@ -90,21 +93,43 @@ export function gestureMark(g: Gesture, p: Pt, shift: boolean): Mark {
     }
     case "handle": {
       const m = g.mark;
-      if (m.kind === "arrow") return g.handle === 0 ? { ...m, from: p } : { ...m, to: p };
+      if (m.kind === "arrow") {
+        const via = m.via ?? [];
+        if (g.handle === 0) return { ...m, from: p };
+        if (g.handle === via.length + 1) return { ...m, to: p };
+        return { ...m, via: via.map((q, i) => (i === g.handle - 1 ? p : q)) };
+      }
       if (m.kind === "box" || m.kind === "blur") {
         // The opposite corner stays put.
         return { ...m, rect: between(corners(m.rect)[(g.handle + 2) % 4], p) };
       }
       return m;
     }
+    case "bend": {
+      const via = [...(g.mark.via ?? [])];
+      via.splice(g.index, 0, p);
+      return { ...g.mark, via };
+    }
   }
+}
+
+/** The arrow without bend `index` (counted in `via`). */
+export function withoutBend(m: ArrowMark, index: number): ArrowMark {
+  return { ...m, via: (m.via ?? []).filter((_, i) => i !== index) };
 }
 
 /** The rectangle a mark covers, for placing its menu and selection outline. */
 export function markBounds(m: Mark, measureText: (m: TextMark) => Box): Box {
   switch (m.kind) {
-    case "arrow":
-      return between(m.from, m.to);
+    case "arrow": {
+      if (!m.via?.length) return between(m.from, m.to);
+      const pts = sampleCurve(arrowPoints(m));
+      const xs = pts.map((q) => q.x);
+      const ys = pts.map((q) => q.y);
+      const x = Math.min(...xs);
+      const y = Math.min(...ys);
+      return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+    }
     case "box":
     case "blur":
       return normalizeBox(m.rect);

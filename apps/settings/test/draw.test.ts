@@ -64,7 +64,7 @@ describe("drawDoc", () => {
   it("draw_order_is_image_blur_box_arrow_text", () => {
     const marks: Mark[] = [
       { id: "t", kind: "text", at: { x: 5, y: 5 }, text: "hello", color: "red" },
-      { id: "a", kind: "arrow", from: { x: 0, y: 0 }, to: { x: 50, y: 50 }, both: false, color: "red" },
+      { id: "a", kind: "arrow", from: { x: 0, y: 0 }, to: { x: 50, y: 50 }, heads: "end", color: "red" },
       { id: "b", kind: "box", rect: { x: 1, y: 1, w: 10, h: 10 }, color: "red" },
       { id: "u", kind: "blur", rect: { x: 2, y: 2, w: 100, h: 100 } },
     ];
