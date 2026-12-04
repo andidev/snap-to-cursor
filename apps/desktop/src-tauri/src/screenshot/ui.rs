@@ -466,16 +466,30 @@ pub fn serve_frozen(
 ) {
     let what = frozen_image(&request.uri().to_string());
     let session = session_state(ctx.app_handle());
+    // The dev server's origin counts as ours in debug builds only.
+    let dev_origin = cfg!(debug_assertions)
+        .then(|| ctx.app_handle().config().build.dev_url.as_ref())
+        .flatten()
+        .map(|u| u.origin().ascii_serialization());
+    let allow_origin = request
+        .headers()
+        .get("Origin")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|o| cors_origin(o, dev_origin.as_deref()))
+        .map(str::to_owned);
     std::thread::spawn(move || {
         let png = session.zip(what).and_then(|(s, what)| match what {
             FrozenImage::Display(d) => s.png(d).map(|p| p.to_vec()),
             FrozenImage::Capture => s.capture_png(),
         });
-        // The editor fetches the capture into a canvas it exports as PNG; without CORS the
-        // canvas would be tainted (the page's origin is not `frozen://`).
-        let builder = tauri::http::Response::builder()
-            .header("Cache-Control", "no-store")
-            .header("Access-Control-Allow-Origin", "*");
+        // The editor fetches the capture (the page's origin is not `frozen://`): without CORS
+        // that cross-origin fetch fails. Only our own pages are allowed to read it.
+        let mut builder = tauri::http::Response::builder().header("Cache-Control", "no-store");
+        if let Some(origin) = allow_origin {
+            builder = builder
+                .header("Access-Control-Allow-Origin", origin)
+                .header("Vary", "Origin");
+        }
         let response = match png {
             Some(png) => builder
                 .status(200)
@@ -487,6 +501,15 @@ pub fn serve_frozen(
             responder.respond(r);
         }
     });
+}
+
+/// The `Access-Control-Allow-Origin` for a `frozen://` response: the requesting page's own
+/// origin when it is one of the app's pages (`dev_origin`, the dev server, in debug builds),
+/// else none.
+pub fn cors_origin<'a>(origin: &'a str, dev_origin: Option<&str>) -> Option<&'a str> {
+    let ours = matches!(origin, "tauri://localhost" | "http://tauri.localhost")
+        || dev_origin.is_some_and(|d| d == origin);
+    ours.then_some(origin)
 }
 
 /// The window under the mouse, in overlay-local points, while the picker is open.
@@ -626,6 +649,29 @@ mod tests {
         );
         assert_eq!(frozen_image("frozen://localhost/1"), None);
         assert_eq!(frozen_image("https://1/"), None);
+    }
+
+    #[test]
+    fn frozen_images_are_shared_with_our_pages_only() {
+        assert_eq!(
+            cors_origin("tauri://localhost", None),
+            Some("tauri://localhost")
+        );
+        assert_eq!(
+            cors_origin("http://tauri.localhost", None),
+            Some("http://tauri.localhost")
+        );
+        let dev = Some("http://localhost:1420");
+        assert_eq!(
+            cors_origin("http://localhost:1420", dev),
+            Some("http://localhost:1420")
+        );
+        // Without a dev server (release builds) it is not ours.
+        assert_eq!(cors_origin("http://localhost:1420", None), None);
+        assert_eq!(cors_origin("http://localhost:1421", dev), None);
+        assert_eq!(cors_origin("https://example.com", dev), None);
+        assert_eq!(cors_origin("null", dev), None);
+        assert_eq!(cors_origin("tauri://localhost.example.com", None), None);
     }
 
     #[test]
