@@ -34,6 +34,10 @@ pub const CAPTURE_URL: &str = "frozen://capture";
 /// two of ScreenCaptureKit's 3 s timeouts.
 const FROZEN_WAIT: Duration = Duration::from_secs(7);
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+/// The title of the notification a failed screenshot shows; its body is the reason.
+pub const FAILURE_TITLE: &str = "Couldn't take the screenshot";
+/// A failure's reason is cut to this many characters in its notification.
+const REASON_MAX: usize = 120;
 /// The editor window never gets smaller than this (points), so its bar fits.
 const EDITOR_MIN: (f64, f64) = (640., 400.);
 /// The editor fits within this share of its display.
@@ -367,11 +371,28 @@ impl Session {
     ) -> anyhow::Result<Option<CaptureRecord>> {
         match self.select(display, dto, mouse) {
             Ok(Some(sel)) => self.pick(&sel).map(Some),
-            other => {
+            Ok(None) => {
                 self.cancel_pick();
-                other.map(|_| None)
+                Ok(None)
+            }
+            Err(e) => {
+                // Picking that already ended (cancelled, or a failed grab that said so) has
+                // nothing left to fail.
+                let mut st = self.lock();
+                if !matches!(st.phase, Phase::Picking(_)) {
+                    return Ok(None);
+                }
+                st.phase = Phase::Idle;
+                self.changed.notify_all();
+                Err(e)
             }
         }
+    }
+
+    /// Tells the owner a screenshot failed (the grab, saving the pick, or opening the editor):
+    /// one notification with a short reason.
+    pub fn notify_failure(&self, reason: &str) {
+        self.notifier.notify(FAILURE_TITLE, &short_reason(reason));
     }
 
     /// Crops the pick, saves it and (Clipboard mode) copies it, keeping what the clipboard held.
@@ -614,6 +635,21 @@ impl Session {
             Phase::Editing(ed) => Some(fit_editor(ed.display, ed.scale, ed.width, ed.height)),
             _ => None,
         }
+    }
+}
+
+/// A failure's reason for a notification: its first line, capitalised, cut to [`REASON_MAX`]
+/// characters.
+fn short_reason(reason: &str) -> String {
+    let line = reason.lines().next().unwrap_or("").trim();
+    let mut out: String = line.chars().take(REASON_MAX).collect();
+    if line.chars().count() > REASON_MAX {
+        out.push('…');
+    }
+    let mut chars = out.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars).collect(),
+        None => "Something went wrong.".into(),
     }
 }
 
@@ -1303,10 +1339,12 @@ mod tests {
         assert!(!f.session.set_png(id, 1, vec![1]));
         assert!(f.clipboard.pngs().is_empty());
         assert_eq!(latest_path(&f), None);
-        assert!(f
-            .session
-            .finish_pick(1, dto(GestureKind::Enter, 1., 1., None), None)
-            .is_err());
+        // A pick that arrives after the cancel picks nothing, and has nothing to report.
+        assert!(matches!(
+            f.session
+                .finish_pick(1, dto(GestureKind::Enter, 1., 1., None), None),
+            Ok(None)
+        ));
         assert!(f.session.pick(&Selection::Display { display: 1 }).is_err());
     }
 
@@ -1322,6 +1360,37 @@ mod tests {
             .is_err());
         assert!(!f.session.is_picking(id));
         assert_eq!(f.session.hover(1, 15., 15.), None);
+    }
+
+    #[test]
+    fn a_pick_on_a_display_that_was_not_grabbed_fails_and_ends_picking() {
+        let f = fixture();
+        let id = open(&f);
+        let err = f
+            .session
+            .finish_pick(99, dto(GestureKind::Click, 1., 1., None), None)
+            .unwrap_err();
+        assert!(err.to_string().contains("display 99"), "{err}");
+        assert!(!f.session.is_picking(id));
+        assert!(f.clipboard.pngs().is_empty());
+    }
+
+    #[test]
+    fn a_failure_notifies_once_with_a_short_reason() {
+        let f = fixture();
+        f.session
+            .notify_failure("the screen grab took too long\ncaused by: timeout");
+        f.session.notify_failure(&"x".repeat(300));
+        f.session.notify_failure("");
+        let shown = f.notifier.0.lock().unwrap().clone();
+        assert_eq!(shown.len(), 3);
+        assert!(shown
+            .iter()
+            .all(|(t, _)| t == "Couldn't take the screenshot"));
+        assert_eq!(shown[0].1, "The screen grab took too long");
+        assert_eq!(shown[1].1.chars().count(), REASON_MAX + 1);
+        assert!(shown[1].1.ends_with('…'));
+        assert_eq!(shown[2].1, "Something went wrong.");
     }
 
     #[test]

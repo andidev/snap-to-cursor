@@ -304,6 +304,7 @@ fn grab_and_publish(app: &AppHandle, session: &Session, id: u64, pressed: Instan
         Err(e) => {
             eprintln!("screenshot: grab failed: {e}");
             hide_overlays(app, id, true);
+            session.notify_failure(&e);
             return;
         }
     };
@@ -425,8 +426,12 @@ fn open_editor(app: &AppHandle, session: &Arc<Session>) {
                 let _ = w.set_focus();
             }
             Err(e) => {
+                // The capture is deleted and the clipboard put back, as on Esc.
                 eprintln!("screenshot: could not open the editor: {e}");
-                std::thread::spawn(move || session.discard());
+                std::thread::spawn(move || {
+                    session.discard();
+                    session.notify_failure(&format!("the editor didn't open: {e}"));
+                });
                 release_keyboard(&handle);
             }
         }
@@ -551,7 +556,9 @@ pub async fn picker_finish(
             Ok(())
         }
         Err(e) => {
+            // Picking has ended and nothing was copied (the clipboard is written last).
             eprintln!("screenshot: pick failed: {e:#}");
+            session.notify_failure(&format!("{e:#}"));
             release_keyboard_soon(&app);
             Err(format!("{e:#}"))
         }
