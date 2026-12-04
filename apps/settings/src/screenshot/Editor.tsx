@@ -87,8 +87,8 @@ const MARGIN_PT = 64;
 const ESC_AGAIN_MS = 3000;
 
 const FINISH_REQUEST_EVENT = "screenshot:finish-request";
-const SWATCHES: Color[] = ["red", "blue", "green", "black", "white"];
-const COLOR_NAMES: Record<Color, string> = { red: "Red", blue: "Blue", green: "Green", black: "Black", white: "White" };
+const SWATCHES: Color[] = ["red", "yellow", "blue", "green", "black", "white"];
+const COLOR_NAMES: Record<Color, string> = { red: "Red", yellow: "Yellow", blue: "Blue", green: "Green", black: "Black", white: "White" };
 const SIZE_NAMES: Record<Size, string> = { s: "Small", m: "Medium", l: "Large" };
 /**
  * How the menu shows each size, in points: a line that thick for arrows, rectangles and pencil

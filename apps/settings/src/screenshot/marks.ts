@@ -2,10 +2,11 @@
 // Pure TypeScript shared by every OS; coordinates are image pixels.
 import { sampleCurve } from "./curve";
 
-export type Color = "red" | "blue" | "green" | "black" | "white";
+export type Color = "red" | "yellow" | "blue" | "green" | "black" | "white";
 
 export const COLORS: Record<Color, string> = {
   red: "#e5484d",
+  yellow: "#f5c400",
   blue: "#3b5bff",
   green: "#1f9d55",
   black: "#15171c",

@@ -36,7 +36,8 @@ export function textFont(density: number, size: Size = "m"): string {
 /** A mark's line width: a medium line's, times its size. */
 const widthOf = (m: { size?: Size }, w: number) => hundredths(w * SIZE_SCALE[m.size ?? "m"]);
 
-const outlineOf = (c: Color) => (c === "white" ? OUTLINE_DARK : OUTLINE_LIGHT);
+/** The outline that keeps a mark readable on any image: dark around the light colours. */
+const outlineOf = (c: Color) => (c === "white" || c === "yellow" ? OUTLINE_DARK : OUTLINE_LIGHT);
 
 const HEAD_ANGLE = Math.PI / 7;
 
