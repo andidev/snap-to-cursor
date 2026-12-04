@@ -1,7 +1,8 @@
 // Painting marks onto a canvas, in image pixels. Shared by the editor's live
 // canvas and the final flatten.
 import { curveSegments, headFrom } from "./curve";
-import { arrowPoints, COLORS, normalizeBox, type ArrowMark, type Color, type Mark, type Pt } from "./marks";
+import { markBounds } from "./gesture";
+import { arrowPoints, COLORS, normalizeBox, type ArrowMark, type Box, type Color, type Mark, type Pt } from "./marks";
 
 const OUTLINE_DARK = "#15171c";
 const OUTLINE_LIGHT = "#ffffff";
@@ -75,15 +76,36 @@ function hasCanvasFilter(ctx: CanvasRenderingContext2D): boolean {
   return proto != null && "filter" in proto;
 }
 
-export function drawDoc(ctx: CanvasRenderingContext2D, img: CanvasImageSource, marks: Mark[]): void {
-  const width = ctx.canvas.width;
+/** Where the image sits on the canvas, in canvas pixels: marks may reach past it. */
+export type Frame = { x: number; y: number; w: number; h: number };
+
+/**
+ * Paints the image and the marks. Marks are in image pixels; `frame` puts the image on a larger
+ * canvas (the editor's room around it, or an export grown to fit marks drawn outside it),
+ * which is transparent outside the image. Without `frame` the canvas is the image.
+ */
+export function drawDoc(
+  ctx: CanvasRenderingContext2D,
+  img: CanvasImageSource,
+  marks: Mark[],
+  frame: Frame = { x: 0, y: 0, w: ctx.canvas.width, h: ctx.canvas.height },
+): void {
+  const width = frame.w;
   const w = strokeWidth(width);
+  const grown = frame.x !== 0 || frame.y !== 0 || frame.w !== ctx.canvas.width || frame.h !== ctx.canvas.height;
+  ctx.save();
+  if (grown) {
+    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    ctx.translate(frame.x, frame.y);
+  }
   ctx.drawImage(img, 0, 0);
 
   for (const m of marks) {
     if (m.kind !== "blur") continue;
-    const r = normalizeBox(m.rect);
-    const amount = Math.max(12, r.w / 40);
+    // Only the image is blurred: the part of a blur outside it stays as it is.
+    const r = clampToCanvas(normalizeBox(m.rect), frame.w, frame.h);
+    if (!r) continue;
+    const amount = Math.max(12, normalizeBox(m.rect).w / 40);
     ctx.save();
     ctx.beginPath();
     ctx.rect(r.x, r.y, r.w, r.h);
@@ -96,15 +118,16 @@ export function drawDoc(ctx: CanvasRenderingContext2D, img: CanvasImageSource, m
       // No canvas filter (WebKit, so every Mac): shrink the region by `amount` and stretch it back
       // smoothly. The detail is gone either way, so redaction never silently fails. The source
       // rect is kept within the image (the region may reach past its edge).
-      const c = clampToCanvas(r, ctx.canvas.width, ctx.canvas.height);
-      if (c) {
-        const sw = Math.max(1, c.w / amount);
-        const sh = Math.max(1, c.h / amount);
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = "high";
-        ctx.drawImage(img, c.x, c.y, c.w, c.h, c.x, c.y, sw, sh);
-        ctx.drawImage(ctx.canvas, c.x, c.y, sw, sh, c.x, c.y, c.w, c.h);
-      }
+      const c = r;
+      const sw = Math.max(1, c.w / amount);
+      const sh = Math.max(1, c.h / amount);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, c.x, c.y, c.w, c.h, c.x, c.y, sw, sh);
+      // Reading the canvas back ignores the translation: its source rect is in canvas pixels.
+      const ox = grown ? frame.x : 0;
+      const oy = grown ? frame.y : 0;
+      ctx.drawImage(ctx.canvas, c.x + ox, c.y + oy, sw, sh, c.x, c.y, c.w, c.h);
     }
     ctx.restore();
   }
@@ -152,29 +175,73 @@ export function drawDoc(ctx: CanvasRenderingContext2D, img: CanvasImageSource, m
     ctx.fillStyle = COLORS[m.color];
     ctx.fillText(m.text, m.at.x, m.at.y);
   }
+  ctx.restore();
 }
 
-/** Paint image + marks on an offscreen canvas and return PNG bytes. */
-export async function flatten(img: ImageBitmap, marks: Mark[]): Promise<Uint8Array> {
-  let ctx: CanvasRenderingContext2D | null;
-  let toBlob: () => Promise<Blob>;
-  if (typeof OffscreenCanvas !== "undefined") {
-    const c = new OffscreenCanvas(img.width, img.height);
-    ctx = c.getContext("2d") as unknown as CanvasRenderingContext2D | null;
-    toBlob = () => c.convertToBlob({ type: "image/png" });
-  } else if (typeof document !== "undefined") {
-    const c = document.createElement("canvas");
-    c.width = img.width;
-    c.height = img.height;
-    ctx = c.getContext("2d");
-    toBlob = () =>
-      new Promise((resolve, reject) =>
-        c.toBlob((b) => (b ? resolve(b) : reject(new Error("PNG encoding failed"))), "image/png"),
-      );
-  } else {
-    throw new Error("no canvas available to flatten the screenshot");
+/**
+ * The area the finished image covers, in image pixels: the capture, grown to take in every mark
+ * drawn past its edges (with room for strokes, outlines and heads). Whole pixels.
+ */
+export function exportRect(marks: Mark[], width: number, height: number, measureText: (m: Extract<Mark, { kind: "text" }>) => Box): Box {
+  const pad = strokeWidth(width) * 3;
+  let x0 = 0;
+  let y0 = 0;
+  let x1 = width;
+  let y1 = height;
+  for (const m of marks) {
+    if (m.kind === "blur") continue; // only ever blurs the image itself
+    const b = markBounds(m, measureText);
+    x0 = Math.min(x0, b.x - pad);
+    y0 = Math.min(y0, b.y - pad);
+    x1 = Math.max(x1, b.x + b.w + pad);
+    y1 = Math.max(y1, b.y + b.h + pad);
   }
+  x0 = Math.floor(x0);
+  y0 = Math.floor(y0);
+  return { x: x0, y: y0, w: Math.ceil(x1) - x0, h: Math.ceil(y1) - y0 };
+}
+
+/**
+ * Paints image + marks on an offscreen canvas and returns PNG bytes. The canvas grows past the
+ * capture to fit marks drawn outside it; that extra area is transparent.
+ */
+export async function flatten(img: ImageBitmap, marks: Mark[]): Promise<Uint8Array> {
+  const make = (w: number, h: number) => {
+    if (typeof OffscreenCanvas !== "undefined") {
+      const c = new OffscreenCanvas(w, h);
+      return {
+        ctx: c.getContext("2d") as unknown as CanvasRenderingContext2D | null,
+        toBlob: () => c.convertToBlob({ type: "image/png" }),
+      };
+    }
+    if (typeof document !== "undefined") {
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      return {
+        ctx: c.getContext("2d"),
+        toBlob: () =>
+          new Promise<Blob>((resolve, reject) =>
+            c.toBlob((b) => (b ? resolve(b) : reject(new Error("PNG encoding failed"))), "image/png"),
+          ),
+      };
+    }
+    throw new Error("no canvas available to flatten the screenshot");
+  };
+  // Text is measured with the font it is drawn in, on a scratch canvas.
+  const probe = make(1, 1).ctx;
+  const measure = (m: Extract<Mark, { kind: "text" }>): Box => {
+    const h = strokeWidth(img.width) * 5;
+    let w = m.text.length * h * 0.6;
+    if (probe) {
+      probe.font = textFont(img.width);
+      w = probe.measureText(m.text).width;
+    }
+    return { x: m.at.x, y: m.at.y, w, h };
+  };
+  const r = exportRect(marks, img.width, img.height, measure);
+  const { ctx, toBlob } = make(r.w, r.h);
   if (!ctx) throw new Error("no 2d context");
-  drawDoc(ctx, img, marks);
+  drawDoc(ctx, img, marks, { x: -r.x, y: -r.y, w: img.width, h: img.height });
   return new Uint8Array(await (await toBlob()).arrayBuffer());
 }

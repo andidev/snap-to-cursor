@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arrowGeometry, clampToCanvas, drawDoc, strokeWidth } from "../src/screenshot/draw";
+import { arrowGeometry, clampToCanvas, drawDoc, exportRect, strokeWidth } from "../src/screenshot/draw";
 import type { Mark } from "../src/screenshot/marks";
 
 /**
@@ -81,7 +81,7 @@ describe("drawDoc", () => {
 
   it("blur uses max(12, w/40) px and scales with the region", () => {
     const { ctx, log } = fakeCtx();
-    drawDoc(ctx, img, [{ id: "u", kind: "blur", rect: { x: 0, y: 0, w: -800, h: 50 } }]);
+    drawDoc(ctx, img, [{ id: "u", kind: "blur", rect: { x: 800, y: 0, w: -800, h: 50 } }]); // dragged right to left
     expect(log).toContain("filter:blur(20px)");
   });
 
@@ -138,5 +138,33 @@ describe("drawDoc", () => {
     drawDoc(ctx, img, [{ id: "b", kind: "box", rect: { x: 1, y: 1, w: 10, h: 10 }, color: "red" }]);
     expect(styles[0]).toBe("#ffffff");
     expect(styles[1]).toBe("#e5484d");
+  });
+});
+
+describe("drawing outside the image", () => {
+  const measure = (m: Extract<Mark, { kind: "text" }>) => ({ x: m.at.x, y: m.at.y, w: 100, h: 50 });
+
+  it("the_export_is_the_capture_when_every_mark_is_inside", () => {
+    const marks: Mark[] = [{ id: "a", kind: "arrow", from: { x: 100, y: 100 }, to: { x: 500, y: 400 }, heads: "end", color: "red" }];
+    expect(exportRect(marks, 3000, 2000, measure)).toEqual({ x: 0, y: 0, w: 3000, h: 2000 });
+  });
+
+  it("the_export_grows_to_fit_marks_past_the_edges", () => {
+    // An arrow from left of the image into it, and text below it. Room: 3 × the stroke (10 px).
+    const marks: Mark[] = [
+      { id: "a", kind: "arrow", from: { x: -200, y: 100 }, to: { x: 300, y: 100 }, heads: "end", color: "red" },
+      { id: "t", kind: "text", at: { x: 100, y: 2050 }, text: "Hi", color: "red" },
+      // A blur past the edge doesn't grow it: only the image is ever blurred.
+      { id: "u", kind: "blur", rect: { x: 2900, y: 0, w: 500, h: 100 } },
+    ];
+    expect(exportRect(marks, 3000, 2000, measure)).toEqual({ x: -230, y: 0, w: 3230, h: 2130 });
+  });
+
+  it("draws_the_image_at_its_frame_on_a_larger_transparent_canvas", () => {
+    const { ctx, calls } = fakeCtx(3460, "supported");
+    drawDoc(ctx, img, [], { x: 230, y: 0, w: 3000, h: 2000 });
+    const ks = calls.map((c) => c.k);
+    expect(ks.indexOf("clearRect")).toBeLessThan(ks.indexOf("drawImage"));
+    expect(calls.find((c) => c.k === "translate")?.args).toEqual([230, 0]);
   });
 });

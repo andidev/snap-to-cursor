@@ -42,6 +42,9 @@ const REASON_MAX: usize = 120;
 const EDITOR_MIN: (f64, f64) = (640., 400.);
 /// The editor fits within this share of its display.
 const EDITOR_SHARE: f64 = 0.9;
+/// Room around the capture in the editor (points per side), to draw outside it. The editor
+/// page uses the same margin.
+const EDITOR_MARGIN: f64 = 64.;
 
 /// What a press of the shortcut did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -655,14 +658,16 @@ fn short_reason(reason: &str) -> String {
     }
 }
 
-/// The editor window's frame: the capture at its size in points, shrunk to fit within 90% of its
-/// display (never below [`EDITOR_MIN`] unless the display is that small), centred on the display.
+/// The editor window's frame: the capture at its size in points with [`EDITOR_MARGIN`] around
+/// it, shrunk to fit within 90% of its display (never below [`EDITOR_MIN`] unless the display is
+/// that small), centred on the display.
 pub fn fit_editor(display: Rect, scale: f64, width: u32, height: u32) -> Rect {
     let (max_w, max_h) = (display.w * EDITOR_SHARE, display.h * EDITOR_SHARE);
     let (w, h) = (width as f64 / scale, height as f64 / scale);
-    let f = (max_w / w).min(max_h / h).min(1.0);
-    let w = (w * f).max(EDITOR_MIN.0).min(max_w);
-    let h = (h * f).max(EDITOR_MIN.1).min(max_h);
+    let room = 2. * EDITOR_MARGIN;
+    let f = ((max_w - room) / w).min((max_h - room) / h).min(1.0);
+    let w = (w * f + room).max(EDITOR_MIN.0).min(max_w);
+    let h = (h * f + room).max(EDITOR_MIN.1).min(max_h);
     Rect {
         x: display.x + (display.w - w) / 2.,
         y: display.y + (display.h - h) / 2.,
@@ -1213,15 +1218,15 @@ mod tests {
     #[test]
     fn editor_fits_within_ninety_percent_of_its_display_centred() {
         let display = r(-1920., -200., 1920., 1080.);
-        // A whole Retina display, 3840×2160 px = 1920×1080 pt: shrunk to 90%.
-        assert_eq!(
-            fit_editor(display, 2., 3840, 2160),
-            r(-1824., -146., 1728., 972.)
-        );
-        // A mid-size capture keeps its size in points.
+        // A whole Retina display, 3840×2160 px = 1920×1080 pt: shrunk to fit 90% with the
+        // margin (the height limits it: 972 pt, of which 128 are margin).
+        let f = fit_editor(display, 2., 3840, 2160);
+        assert_eq!((f.h, f.y), (972., -146.));
+        assert!((f.w - (844. * 16. / 9. + 128.)).abs() < 0.01);
+        // A mid-size capture keeps its size in points, plus 64 pt of room on each side.
         assert_eq!(
             fit_editor(display, 2., 1600, 1000),
-            r(-1360., 90., 800., 500.)
+            r(-1424., 26., 928., 628.)
         );
         // A tiny one gets room for the bar.
         assert_eq!(fit_editor(display, 1., 20, 10), r(-1280., 140., 640., 400.));

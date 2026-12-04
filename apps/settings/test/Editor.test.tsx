@@ -290,6 +290,28 @@ describe("screenshot editor", () => {
     expect(painted()[0]).toMatchObject({ via: [{ x: 320, y: 120 }] });
   });
 
+  it("marks_can_be_drawn_past_the_image_up_to_the_window_edge", async () => {
+    // The image is 800×600 at scale 1 in a 1024×768 window: x 850–1100 is outside it.
+    const stage = await renderEditor();
+    drag(stage, [700, 100], [950, 200]);
+    expect(painted()).toEqual([
+      expect.objectContaining({ kind: "arrow", from: { x: 700, y: 100 }, to: { x: 950, y: 200 } }),
+    ]);
+    // Past the window's edge it stops at the edge.
+    drag(stage, [100, 700], [1100, 700]);
+    expect(painted()[1]).toMatchObject({ to: { x: window.innerWidth, y: 700 } });
+  });
+
+  it("pressing_on_the_bar_never_draws", async () => {
+    const stage = await renderEditor();
+    const bar = screen.getByRole("button", { name: "Done" }).parentElement!;
+    fireEvent.mouseDown(bar, { clientX: 500, clientY: 740, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 600, clientY: 700 });
+    fireEvent.mouseUp(window, { clientX: 600, clientY: 700, button: 0 });
+    expect(painted()).toEqual([]);
+    expect(stage).toBeTruthy();
+  });
+
   it("blur_tool_drag_adds_a_blur", async () => {
     const stage = await renderEditor();
     fireEvent.click(screen.getByRole("button", { name: "Blur" }));

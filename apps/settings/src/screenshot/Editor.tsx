@@ -45,6 +45,8 @@ const DRAG_MIN_PT = 4;
 /** How near, in points, the pointer must be to a mark or a handle to grab it. */
 const HIT_PT = 6;
 const HANDLE_PT = 9;
+/** Room around the image to draw in, in points per side (the app sizes the window with it). */
+const MARGIN_PT = 64;
 /** How long the "Press Esc again" warning waits for the second Esc. */
 const ESC_AGAIN_MS = 3000;
 
@@ -111,11 +113,33 @@ export default function Editor() {
   );
   const [view, setView] = useState({ w: window.innerWidth, h: window.innerHeight });
   const canvas = useRef<HTMLCanvasElement>(null);
+  /** The box exactly over the image: marks' overlays are placed relative to it. */
+  const stage = useRef<HTMLDivElement>(null);
 
   const width = init?.width ?? 1;
   const height = init?.height ?? 1;
   // Fit to the window, but never larger than the capture's own pixels.
-  const scale = Math.min(view.w / width, view.h / height, 1 / (window.devicePixelRatio || 1));
+  // Fit to the window with room around it to draw in, but never larger than the capture's own
+  // pixels.
+  const scale = Math.max(
+    0.01,
+    Math.min(
+      (view.w - 2 * MARGIN_PT) / width,
+      (view.h - 2 * MARGIN_PT) / height,
+      1 / (window.devicePixelRatio || 1),
+    ),
+  );
+  // The image sits centred in the window; the canvas fills the window, in image pixels.
+  const stageW = width * scale;
+  const stageH = height * scale;
+  const frame = {
+    x: (view.w - stageW) / 2 / scale,
+    y: (view.h - stageH) / 2 / scale,
+    w: width,
+    h: height,
+  };
+  const canvasW = Math.max(1, Math.round(view.w / scale));
+  const canvasH = Math.max(1, Math.round(view.h / scale));
   const fontPx = strokeWidth(width) * 5;
 
   const apply = useCallback((a: Action) => setDoc(history.current.apply(a)), []);
@@ -148,8 +172,10 @@ export default function Editor() {
 
   useLayoutEffect(() => {
     const ctx = canvas.current?.getContext("2d");
-    if (ctx && bitmap) drawDoc(ctx, bitmap, shown);
-  }, [bitmap, shown]);
+    if (ctx && bitmap) drawDoc(ctx, bitmap, shown, frame);
+    // The frame follows the window's size, which `canvasW`/`canvasH` carry.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bitmap, shown, canvasW, canvasH, frame.x, frame.y]);
 
   // ---- Text ---------------------------------------------------------------------------------
 
@@ -259,11 +285,14 @@ export default function Editor() {
 
   // ---- Pointer ------------------------------------------------------------------------------
 
+  /** A window point in image pixels. Marks may go past the image, up to the window's edges. */
   const toImage = (e: { clientX: number; clientY: number }): Pt => {
-    const r = canvas.current?.getBoundingClientRect();
-    const x = (e.clientX - (r?.left ?? 0)) / scale;
-    const y = (e.clientY - (r?.top ?? 0)) / scale;
-    return { x: Math.max(0, Math.min(width, x)), y: Math.max(0, Math.min(height, y)) };
+    const r = stage.current?.getBoundingClientRect();
+    const left = r?.left ?? 0;
+    const top = r?.top ?? 0;
+    const x = (Math.max(0, Math.min(view.w, e.clientX)) - left) / scale;
+    const y = (Math.max(0, Math.min(view.h, e.clientY)) - top) / scale;
+    return { x, y };
   };
   const tolerance = HIT_PT / scale + strokeWidth(width) / 2;
   const hitAt = (p: Pt) => hitTest(history.current.doc.marks, p, tolerance, measure);
@@ -445,20 +474,28 @@ export default function Editor() {
   // ---- Render -------------------------------------------------------------------------------
 
   const selected = !live && !edit ? doc.marks.find((m) => m.id === doc.selected) : undefined;
-  const stageW = width * scale;
-  const stageH = height * scale;
 
   return (
-    <div className="fixed inset-0 flex select-none items-center justify-center overflow-hidden bg-[#dfe3ea]">
+    // The whole window is for drawing: marks may go past the image's edges, and the finished
+    // image grows to fit them (transparent outside the capture).
+    <div
+      data-testid="editor-stage"
+      className="fixed inset-0 flex select-none items-center justify-center overflow-hidden bg-[#dfe3ea]"
+      style={{ cursor }}
+      onMouseDown={onMouseDown}
+      onDoubleClick={onDoubleClick}
+    >
       {init && (
-        <div
-          data-testid="editor-stage"
-          className="relative shrink-0"
-          style={{ width: stageW, height: stageH, cursor }}
-          onMouseDown={onMouseDown}
-          onDoubleClick={onDoubleClick}
-        >
-          <canvas ref={canvas} width={width} height={height} className="block h-full w-full" />
+        <canvas
+          ref={canvas}
+          width={canvasW}
+          height={canvasH}
+          className="pointer-events-none fixed inset-0 block"
+          style={{ width: view.w, height: view.h }}
+        />
+      )}
+      {init && (
+        <div ref={stage} data-testid="editor-image" className="relative shrink-0" style={{ width: stageW, height: stageH }}>
           {selected && <Selection mark={selected} scale={scale} bounds={markBounds(selected, measure)} />}
           {edit && (
             <TextField
@@ -748,6 +785,8 @@ function EditorBar({
       className="fixed inset-x-0 bottom-3 mx-auto flex w-fit max-w-[calc(100vw-16px)] cursor-grab flex-wrap items-center justify-center gap-2.5 whitespace-nowrap rounded-[14px] bg-white/92 px-2 py-1.5 text-ink shadow-[0_0_0_0.5px_#d3d6dc,0_6px_20px_rgba(0,0,0,.16)] backdrop-blur-[10px]"
       style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}
       onMouseDown={(e) => {
+        // The bar is never drawn on.
+        e.stopPropagation();
         if ((e.target as HTMLElement).closest("button,label,input")) return;
         e.preventDefault();
         grab.current = { x: e.clientX - offset.x, y: e.clientY - offset.y };
