@@ -8,10 +8,11 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ### Added
 
-- Screenshots on the Mac: press ⌘⇧2 to pick a window, an area or the whole screen, mark it up
-  with arrows, boxes, text and blur, then copy it to the clipboard or save it to your save
-  folder. Agents get it from `get_latest_capture`. Needs macOS 14 and Screen Recording
-  permission.
+- Screenshots on the Mac: press ⌘⇧2 to pick a window, an area or the whole screen, and mark it
+  up with arrows, boxes, text and blur. Going to the clipboard, it's there as soon as you pick,
+  and Done replaces it with the marked-up image; going to a folder, Done saves it to your save
+  folder. The editor's own toggle chooses. Agents get it from `get_latest_capture`. Needs
+  macOS 14 and Screen Recording permission.
 
 ## [0.3.0] - 2026-12-03
 

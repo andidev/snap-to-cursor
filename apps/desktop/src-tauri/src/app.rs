@@ -648,7 +648,12 @@ fn keep_screenshot_item_in_step(
         while changes.changed().await.is_ok() {
             let shortcut = changes.borrow_and_update().shortcut.clone();
             if shortcut != shown {
-                let _ = item.set_accelerator(Some(shortcut.as_str()));
+                // Tauri already drops an accelerator muda can't parse; if setting it still
+                // fails, the item shows none rather than the old shortcut.
+                if let Err(e) = item.set_accelerator(Some(shortcut.as_str())) {
+                    eprintln!("screenshot: the menu can't show {shortcut}: {e}");
+                    let _ = item.set_accelerator(None::<&str>);
+                }
                 shown = shortcut;
             }
             if screenshots.is_registered() {

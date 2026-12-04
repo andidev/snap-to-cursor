@@ -573,7 +573,11 @@ export default function App() {
                     <div className="mt-0.5 text-xs text-danger">{shortcutError ?? shots.shortcut_error}</div>
                   )}
                 </div>
-                <ShortcutRecorder shortcut={shots.shortcut} onRecord={recordShortcut} />
+                <ShortcutRecorder
+                  shortcut={shots.shortcut}
+                  onRecord={recordShortcut}
+                  retry={Boolean(shortcutError ?? shots.shortcut_error)}
+                />
               </Row>
               <Row>
                 <span>Goes to</span>

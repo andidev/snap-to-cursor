@@ -47,7 +47,18 @@ Coding agents increasingly need to see the real world: *is the LED green now? wh
 
 ### Screenshots (Mac)
 
-Press **⌘⇧2** (changeable in Settings) and pick what to capture on any display: hover a window and click, drag an area, or click the empty desktop (or press Enter) for the whole screen. Esc cancels. A small editor opens: drag to draw an arrow, ⇧-drag for a box, double-click to add text, or use Blur to hide something. Click a mark to move or resize it, and ⌘Z undoes. **Done** (Enter) puts the screenshot on the clipboard, or saves it to your save folder, as you choose in Settings. It never pastes by itself, and Esc leaves no trace. Your agent gets it from `get_latest_capture`. Needs macOS 14 Sonoma or later and Screen Recording permission. Windows and Linux: not yet.
+Press **⌘⇧2** (changeable in Settings) and pick what to capture on any display:
+
+- hover a window and click it,
+- drag an area,
+- or click the empty desktop (or press Enter) for the whole screen. Esc cancels.
+
+A small editor opens to mark it up (going to the clipboard, the screenshot is already on it):
+
+- drag to draw an arrow, ⇧-drag for a box, double-click to add text, or use Blur to hide something;
+- click a mark to move or resize it; ⌘Z undoes.
+
+**Done** (Enter) replaces the clipboard's screenshot with the marked-up one, or saves it to your save folder: the editor's own toggle (**Clipboard** or the folder's name) chooses, and Settings has the same choice. It never pastes by itself, and Esc deletes the screenshot and puts back what the clipboard held before. Your agent gets it from `get_latest_capture`. Needs macOS 14 Sonoma or later and Screen Recording permission. Windows and Linux: not yet.
 
 ### Pair once
 

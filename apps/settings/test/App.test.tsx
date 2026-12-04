@@ -841,6 +841,27 @@ describe("settings App, screenshots", () => {
     expect(recorder.textContent).toBe("⌘⇧2");
   });
 
+  it("recording_the_same_shortcut_retries_only_after_it_failed", async () => {
+    // Registered: pressing the same shortcut changes nothing.
+    await renderApp();
+    let recorder = screen.getByRole("button", { name: "Shortcut ⌘⇧2" });
+    fireEvent.click(recorder);
+    await act(async () => {
+      fireEvent.keyDown(recorder, { key: "@", code: "Digit2", metaKey: true, shiftKey: true });
+    });
+    expect(invoke).not.toHaveBeenCalledWith("set_screenshot_shortcut", expect.anything());
+    cleanup();
+    // Taken at launch: the same shortcut is tried again.
+    current = { ...withShots, screenshots: { ...shots, shortcut_error: "That shortcut is in use by another app." } };
+    await renderApp();
+    recorder = screen.getByRole("button", { name: "Shortcut ⌘⇧2" });
+    fireEvent.click(recorder);
+    await act(async () => {
+      fireEvent.keyDown(recorder, { key: "@", code: "Digit2", metaKey: true, shiftKey: true });
+    });
+    expect(invoke).toHaveBeenCalledWith("set_screenshot_shortcut", { shortcut: "CmdOrCtrl+Shift+2" });
+  });
+
   it("no Screenshots group on Windows or Linux", async () => {
     current = { ...withShots, platform: "windows", screenshots: { ...shots, supported: false, permission: "unsupported" } };
     await renderApp();
