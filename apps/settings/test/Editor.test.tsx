@@ -360,6 +360,24 @@ describe("screenshot editor", () => {
     expect(painted()).toEqual([]);
   });
 
+  it("sizes_show_as_lines_for_shapes_and_letters_for_text", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]);
+    // An arrow: lines that get thicker, no letters.
+    const large = screen.getByRole("button", { name: "Large" });
+    expect(large.textContent).toBe("");
+    const thickness = (name: string) =>
+      parseFloat((screen.getByRole("button", { name }).firstElementChild as HTMLElement).style.height);
+    expect(thickness("Small")).toBeLessThan(thickness("Medium"));
+    expect(thickness("Medium")).toBeLessThan(thickness("Large"));
+    // Text: letters that get bigger.
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 400 });
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "Hi" } });
+    const letter = (name: string) => screen.getByRole("button", { name }).firstElementChild as HTMLElement;
+    expect(letter("Small").textContent).toBe("A");
+    expect(parseFloat(letter("Small").style.fontSize)).toBeLessThan(parseFloat(letter("Large").style.fontSize));
+  });
+
   it("sizes_in_the_menu_and_cmd_shift_angle_brackets_resize_and_are_remembered", async () => {
     const stage = await renderEditor();
     drag(stage, [100, 100], [300, 100]);

@@ -87,8 +87,23 @@ const FINISH_REQUEST_EVENT = "screenshot:finish-request";
 const SWATCHES: Color[] = ["red", "blue", "green", "black", "white"];
 const COLOR_NAMES: Record<Color, string> = { red: "Red", blue: "Blue", green: "Green", black: "Black", white: "White" };
 const SIZE_NAMES: Record<Size, string> = { s: "Small", m: "Medium", l: "Large" };
-/** The size dots' diameters in the menu, in points. */
-const SIZE_DOT: Record<Size, number> = { s: 4, m: 7, l: 10 };
+/**
+ * How the menu shows each size, in points: a line that thick for arrows, rectangles and pencil
+ * lines, a letter that big for text (not dots, which read as more colour swatches).
+ */
+const SIZE_LINE: Record<Size, number> = { s: 1.5, m: 2.5, l: 4 };
+const SIZE_LETTER: Record<Size, number> = { s: 10, m: 13, l: 17 };
+
+/** A size button's picture: a line of that thickness, or for text a letter of that size. */
+function SizeIcon({ size, text }: { size: Size; text: boolean }) {
+  if (text)
+    return (
+      <span aria-hidden="true" className="font-bold leading-none" style={{ fontSize: SIZE_LETTER[size] }}>
+        A
+      </span>
+    );
+  return <span aria-hidden="true" className="block w-3.5 rounded-full bg-white" style={{ height: SIZE_LINE[size] }} />;
+}
 
 /** ⌘⇧> (bigger) or ⌘⇧< (smaller), as in Figma: 1, -1, or 0 for any other key. */
 function sizeStepOf(e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; key: string; code: string }): 1 | -1 | 0 {
@@ -904,7 +919,7 @@ function MarkMenu({
                 sizeOf(mark) === sz ? "bg-[#3b3f48]" : "hover:bg-[#3b3f48]"
               }`}
             >
-              <span className="block rounded-full bg-white" style={{ width: SIZE_DOT[sz], height: SIZE_DOT[sz] }} />
+              <SizeIcon size={sz} text={mark.kind === "text"} />
             </button>
           ))}
           <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-white/20" />
