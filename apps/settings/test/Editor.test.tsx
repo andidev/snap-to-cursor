@@ -170,6 +170,29 @@ describe("screenshot editor", () => {
     expect(painted()).toEqual([]);
   });
 
+  it("a_drag_from_empty_space_while_typing_keeps_the_text_and_draws", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 50 });
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "Hi" } });
+    // No click elsewhere first: the drag both ends the typing and draws the arrow.
+    drag(stage, [300, 200], [500, 300]);
+    expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
+    expect(painted()).toEqual([
+      expect.objectContaining({ kind: "text", text: "Hi" }),
+      expect.objectContaining({ kind: "arrow", from: { x: 300, y: 200 }, to: { x: 500, y: 300 } }),
+    ]);
+  });
+
+  it("with_the_text_tool_a_press_while_typing_only_ends_the_typing", async () => {
+    const stage = await renderEditor();
+    key("t");
+    click(stage, 50, 50);
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "Hi" } });
+    click(stage, 300, 200);
+    expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
+    expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "Hi" })]);
+  });
+
   it("double_click_on_text_edits_it_again", async () => {
     const stage = await renderEditor();
     fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });

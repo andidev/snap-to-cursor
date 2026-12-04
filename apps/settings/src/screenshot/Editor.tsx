@@ -261,8 +261,10 @@ export default function Editor() {
     // Keeps the focus (and the text field's) where it is, and stops text selection.
     e.preventDefault();
     if (editRef.current) {
+      // The press ends the typing and, with Arrow, Rectangle or Blur, goes on as any press:
+      // a drag from empty space draws without a click elsewhere first.
       endEdit();
-      return;
+      if (tool === "text") return;
     }
     const p = toImage(e);
     const d = history.current.doc;
