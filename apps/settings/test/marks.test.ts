@@ -60,6 +60,13 @@ describe("hitTest", () => {
     expect(hitTest([arrow], { x: 120, y: 0 }, 4, measure)).toBeNull();
   });
 
+  it("hits boxes and blurs dragged backwards", () => {
+    const rb: Mark = { id: "r", kind: "box", rect: { x: 100, y: 100, w: -100, h: -100 }, color: "red" };
+    const ru: Mark = { id: "u", kind: "blur", rect: { x: 100, y: 100, w: -100, h: -100 } };
+    expect(hitTest([rb], { x: 0, y: 50 }, 4, measure)).toBe("r");
+    expect(hitTest([ru], { x: 50, y: 50 }, 4, measure)).toBe("u");
+  });
+
   it("hits text by its measured box", () => {
     expect(hitTest([text], { x: 30, y: 20 }, 2, measure)).toBe("t");
     expect(hitTest([text], { x: 80, y: 20 }, 2, measure)).toBeNull();

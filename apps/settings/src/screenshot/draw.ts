@@ -1,6 +1,6 @@
 // Painting marks onto a canvas, in image pixels. Shared by the editor's live
 // canvas and the final flatten.
-import { COLORS, type Color, type Mark, type Pt } from "./marks";
+import { COLORS, normalizeBox, type Color, type Mark, type Pt } from "./marks";
 
 const OUTLINE_DARK = "#15171c";
 const OUTLINE_LIGHT = "#ffffff";
@@ -49,13 +49,25 @@ export function drawDoc(ctx: CanvasRenderingContext2D, img: CanvasImageSource, m
 
   for (const m of marks) {
     if (m.kind !== "blur") continue;
+    const r = normalizeBox(m.rect);
+    const amount = Math.max(12, r.w / 40);
     ctx.save();
     ctx.beginPath();
-    ctx.rect(m.rect.x, m.rect.y, m.rect.w, m.rect.h);
+    ctx.rect(r.x, r.y, r.w, r.h);
     ctx.clip();
-    ctx.filter = `blur(${Math.max(12, Math.round(m.rect.w / 40))}px)`;
-    ctx.drawImage(img, 0, 0);
-    ctx.drawImage(img, 0, 0); // twice, so the blur is too strong to read through
+    const filter = `blur(${amount}px)`;
+    ctx.filter = filter;
+    if (ctx.filter === filter) {
+      ctx.drawImage(img, 0, 0);
+      ctx.drawImage(img, 0, 0); // twice, so the blur is too strong to read through
+    } else {
+      // No canvas filter here: pixelate instead, so redaction never silently fails.
+      const sw = Math.max(1, r.w / amount);
+      const sh = Math.max(1, r.h / amount);
+      ctx.drawImage(img, r.x, r.y, r.w, r.h, r.x, r.y, sw, sh);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(ctx.canvas, r.x, r.y, sw, sh, r.x, r.y, r.w, r.h);
+    }
     ctx.restore();
   }
 
@@ -104,10 +116,25 @@ export function drawDoc(ctx: CanvasRenderingContext2D, img: CanvasImageSource, m
 
 /** Paint image + marks on an offscreen canvas and return PNG bytes. */
 export async function flatten(img: ImageBitmap, marks: Mark[]): Promise<Uint8Array> {
-  const canvas = new OffscreenCanvas(img.width, img.height);
-  const ctx = canvas.getContext("2d");
+  let ctx: CanvasRenderingContext2D | null;
+  let toBlob: () => Promise<Blob>;
+  if (typeof OffscreenCanvas !== "undefined") {
+    const c = new OffscreenCanvas(img.width, img.height);
+    ctx = c.getContext("2d") as unknown as CanvasRenderingContext2D | null;
+    toBlob = () => c.convertToBlob({ type: "image/png" });
+  } else if (typeof document !== "undefined") {
+    const c = document.createElement("canvas");
+    c.width = img.width;
+    c.height = img.height;
+    ctx = c.getContext("2d");
+    toBlob = () =>
+      new Promise((resolve, reject) =>
+        c.toBlob((b) => (b ? resolve(b) : reject(new Error("PNG encoding failed"))), "image/png"),
+      );
+  } else {
+    throw new Error("no canvas available to flatten the screenshot");
+  }
   if (!ctx) throw new Error("no 2d context");
-  drawDoc(ctx as unknown as CanvasRenderingContext2D, img, marks);
-  const blob = await canvas.convertToBlob({ type: "image/png" });
-  return new Uint8Array(await blob.arrayBuffer());
+  drawDoc(ctx, img, marks);
+  return new Uint8Array(await (await toBlob()).arrayBuffer());
 }

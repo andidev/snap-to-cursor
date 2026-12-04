@@ -2,25 +2,29 @@ import { describe, expect, it } from "vitest";
 import { arrowGeometry, drawDoc, strokeWidth } from "../src/screenshot/draw";
 import type { Mark } from "../src/screenshot/marks";
 
-function fakeCtx(width = 3000) {
+function fakeCtx(width = 3000, filterSupported = true) {
   const log: string[] = [];
+  const calls: { k: string; args: unknown[] }[] = [];
   const styles: string[] = [];
   const target: Record<string, unknown> = { canvas: { width, height: 2000 } };
   const ctx = new Proxy(target, {
     get(t, k: string) {
+      if (k === "filter" && !filterSupported) return "none";
       if (k in t) return t[k];
       return (...args: unknown[]) => {
-        log.push(k === "drawImage" ? "image" : k === "strokeText" || k === "fillText" ? `${k}:${args[0]}` : k);
+        log.push(k === "drawImage" ? "image" : k);
+        calls.push({ k, args });
         if (k === "stroke" || k === "strokeRect" || k === "strokeText") styles.push(String(t.strokeStyle));
       };
     },
     set(t, k: string, v) {
+      if (k === "filter" && !filterSupported) return true;
       t[k] = v;
       if (k === "filter") log.push(`filter:${v}`);
       return true;
     },
   });
-  return { ctx: ctx as unknown as CanvasRenderingContext2D, log, styles };
+  return { ctx: ctx as unknown as CanvasRenderingContext2D, log, styles, calls };
 }
 
 const img = {} as CanvasImageSource;
@@ -59,12 +63,29 @@ describe("drawDoc", () => {
     ];
     const { ctx, log } = fakeCtx();
     drawDoc(ctx, img, marks);
-    const first = (s: string) => log.findIndex((e) => e === s || e.startsWith(s));
-    const order = [first("image"), first("filter:blur"), first("strokeRect"), first("stroke"), first("strokeText:hello")];
+    const at = (s: string) => log.indexOf(s);
+    const order = [at("image"), log.findIndex((e) => e.startsWith("filter:blur")), at("strokeRect"), at("stroke"), at("strokeText")];
     expect(order.every((i) => i >= 0)).toBe(true);
-    expect([...order].sort((x, y) => x - y)).toEqual(order);
+    expect(order).toEqual([...order].sort((x, y) => x - y));
+    expect(new Set(order).size).toBe(5);
     expect(log.filter((e) => e === "image")).toHaveLength(3); // base + blur drawn twice
-    expect(log.find((e) => e.startsWith("filter:"))).toBe("filter:blur(12px)") // max(12, w/40) for a 100px-wide region;
+    expect(log.find((e) => e.startsWith("filter:"))).toBe("filter:blur(12px)"); // max(12, w/40) for a 100px-wide region
+  });
+
+  it("blur uses max(12, w/40) px and scales with the region", () => {
+    const { ctx, log } = fakeCtx();
+    drawDoc(ctx, img, [{ id: "u", kind: "blur", rect: { x: 0, y: 0, w: -800, h: 50 } }]);
+    expect(log).toContain("filter:blur(20px)");
+  });
+
+  it("falls back to a pixelate mosaic when the canvas has no filter", () => {
+    const { ctx, log, calls } = fakeCtx(3000, false);
+    drawDoc(ctx, img, [{ id: "u", kind: "blur", rect: { x: 10, y: 20, w: 400, h: 200 } }]);
+    expect(log.some((e) => e.startsWith("filter:"))).toBe(false);
+    const draws = calls.filter((c) => c.k === "drawImage");
+    expect(draws).toHaveLength(3); // base, downscale, upscale
+    expect(draws[1].args.slice(5)).toEqual([10, 20, 400 / 12, 200 / 12]);
+    expect(draws[2].args.slice(5)).toEqual([10, 20, 400, 200]);
   });
 
   it("white_marks_get_a_dark_outline", () => {

@@ -117,7 +117,13 @@ function distToSegment(p: Pt, a: Pt, b: Pt): number {
   return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
 }
 
-function inBox(p: Pt, r: Box, pad: number): boolean {
+/** The same rectangle with non-negative w/h (a reverse drag gives negatives). */
+export function normalizeBox(r: Box): Box {
+  return { x: Math.min(r.x, r.x + r.w), y: Math.min(r.y, r.y + r.h), w: Math.abs(r.w), h: Math.abs(r.h) };
+}
+
+function inBox(p: Pt, rect: Box, pad: number): boolean {
+  const r = normalizeBox(rect);
   return p.x >= r.x - pad && p.x <= r.x + r.w + pad && p.y >= r.y - pad && p.y <= r.y + r.h + pad;
 }
 
@@ -135,11 +141,13 @@ export function hitTest(
       case "arrow":
         hit = distToSegment(p, m.from, m.to) <= tolerance;
         break;
-      case "box":
+      case "box": {
+        const r = normalizeBox(m.rect);
         hit =
-          inBox(p, m.rect, tolerance) &&
-          !inBox(p, { x: m.rect.x + tolerance, y: m.rect.y + tolerance, w: m.rect.w - 2 * tolerance, h: m.rect.h - 2 * tolerance }, 0);
+          inBox(p, r, tolerance) &&
+          !inBox(p, { x: r.x + tolerance, y: r.y + tolerance, w: r.w - 2 * tolerance, h: r.h - 2 * tolerance }, 0);
         break;
+      }
       case "blur":
         hit = inBox(p, m.rect, 0);
         break;
