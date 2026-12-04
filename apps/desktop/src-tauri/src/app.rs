@@ -267,6 +267,14 @@ pub fn run() {
             crate::screenshot::ui::serve_frozen,
         )
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // Windows' Open With starts a second instance with the image as an argument.
+            #[cfg(target_os = "windows")]
+            if let Some(path) =
+                crate::screenshot::open::image_in_args(&_args, std::path::Path::new(&_cwd))
+            {
+                crate::screenshot::ui::open_image(app, path, true);
+                return;
+            }
             show_settings(app);
         }))
         .plugin(tauri_plugin_autostart::init(
@@ -427,9 +435,16 @@ pub fn run() {
             let notifier = Arc::new(TauriNotifier(app.handle().clone()));
             // One latest-capture slot: the phone server sets it, the MCP tool reads it.
             let latest = Arc::new(LatestCapture::default());
-            // ⌘⇧2 (macOS 14+ only): pick, mark up, then copy or save. Screenshots become the
+            // ⌘⇧2 (macOS 14+ and Windows): pick, mark up, then copy or save. Screenshots become the
             // latest capture; they save to the phone's save folder but never change its setting.
             let grabber = crate::screenshot::platform_grabber();
+            // Launched by Windows' Open With: the image opens once screenshots are set up.
+            #[cfg(target_os = "windows")]
+            if let Some(path) = std::env::current_dir().ok().and_then(|cwd| {
+                crate::screenshot::open::image_in_args(std::env::args_os(), &cwd)
+            }) {
+                crate::screenshot::ui::open_image(app.handle(), path, true);
+            }
             crate::screenshot::ui::setup(
                 app.handle(),
                 crate::screenshot::session::Session::new(

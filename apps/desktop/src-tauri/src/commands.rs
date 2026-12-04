@@ -89,7 +89,10 @@ impl SettingsState {
 /// What Settings says when another app holds the shortcut.
 pub const SHORTCUT_IN_USE: &str = "That shortcut is in use by another app.";
 /// What Settings says about a shortcut that can't be a global shortcut.
+#[cfg(not(target_os = "windows"))]
 pub const INVALID_SHORTCUT: &str = "That shortcut can't be used. Hold ⌘, ⌃ or ⌥ and press a key.";
+#[cfg(target_os = "windows")]
+pub const INVALID_SHORTCUT: &str = "That shortcut can't be used. Hold Ctrl or Alt and press a key.";
 const SHORTCUT_PROBLEM_PREFIX: &str = "Screenshot shortcut ";
 
 /// An accelerator as the Mac writes it, in the accelerator's own order: `CmdOrCtrl+Shift+2` is
@@ -114,18 +117,50 @@ pub fn shortcut_symbols(accelerator: &str) -> String {
         .collect()
 }
 
+/// An accelerator as Windows writes it: `CmdOrCtrl+Shift+2` is `Ctrl+Shift+2`.
+pub fn shortcut_words(accelerator: &str) -> String {
+    accelerator
+        .split('+')
+        .map(|part| match part.trim().to_uppercase().as_str() {
+            "CMDORCTRL" | "CMDORCONTROL" | "COMMANDORCONTROL" | "COMMANDORCTRL" | "CTRL"
+            | "CONTROL" => "Ctrl".to_string(),
+            "CMD" | "COMMAND" | "SUPER" | "META" => "Win".to_string(),
+            "ALT" | "OPTION" => "Alt".to_string(),
+            "SHIFT" => "Shift".to_string(),
+            _ => {
+                let p = part.trim();
+                p.strip_prefix("Key")
+                    .or_else(|| p.strip_prefix("Digit"))
+                    .unwrap_or(p)
+                    .to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// An accelerator as this OS writes it: [`shortcut_symbols`] on the Mac, [`shortcut_words`]
+/// on Windows.
+pub fn shortcut_text(accelerator: &str) -> String {
+    if cfg!(target_os = "windows") {
+        shortcut_words(accelerator)
+    } else {
+        shortcut_symbols(accelerator)
+    }
+}
+
 /// The menu and Settings line for a shortcut another app held at launch.
 pub fn shortcut_problem(accelerator: &str) -> String {
     format!(
         "{SHORTCUT_PROBLEM_PREFIX}{} is in use by another app",
-        shortcut_symbols(accelerator)
+        shortcut_text(accelerator)
     )
 }
 
 /// Whether `accelerator` can be the screenshot shortcut: the global-shortcut plugin parses it,
 /// and it holds ⌘, ⌃ or ⌥ (a bare key or Shift+key would take that key from every app).
 pub fn validate_shortcut(accelerator: &str) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         use tauri_plugin_global_shortcut::{Modifiers, Shortcut};
         let parsed: Shortcut = accelerator
@@ -140,7 +175,7 @@ pub fn validate_shortcut(accelerator: &str) -> Result<(), String> {
             Err(INVALID_SHORTCUT.into())
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         let _ = accelerator;
         Err("Screenshots are not available here.".into())
@@ -876,9 +911,27 @@ mod tests {
         assert_eq!(shortcut_symbols("Cmd+Digit5"), "⌘5");
         assert_eq!(shortcut_symbols("Super+F5"), "⌘F5");
         assert_eq!(
-            shortcut_problem("CmdOrCtrl+Shift+2"),
-            "Screenshot shortcut ⌘⇧2 is in use by another app"
+            shortcut_problem(DEFAULT_SHORTCUT),
+            format!(
+                "Screenshot shortcut {} is in use by another app",
+                DEFAULT_SHORTCUT_TEXT
+            )
         );
+    }
+
+    /// The default shortcut as this OS writes it.
+    const DEFAULT_SHORTCUT_TEXT: &str = if cfg!(target_os = "windows") {
+        "Alt+Shift+2"
+    } else {
+        "⌘⇧2"
+    };
+
+    #[test]
+    fn shortcuts_show_as_windows_words() {
+        assert_eq!(shortcut_words("CmdOrCtrl+Shift+2"), "Ctrl+Shift+2");
+        assert_eq!(shortcut_words("Ctrl+Alt+KeyA"), "Ctrl+Alt+A");
+        assert_eq!(shortcut_words("Super+Digit5"), "Win+5");
+        assert_eq!(shortcut_words("Alt+F5"), "Alt+F5");
     }
 
     /// The global-shortcut plugin, faked: `taken` are held by other apps.
@@ -946,7 +999,7 @@ mod tests {
         let v = build_status(&s, None, None, false, "x").screenshots;
         assert!(v.supported);
         assert_eq!(v.permission, CapturePermission::Denied);
-        assert_eq!(v.shortcut, "CmdOrCtrl+Shift+2");
+        assert_eq!(v.shortcut, DEFAULT_SHORTCUT);
         assert_eq!(v.goes_to, GoesTo::Folder);
         assert_eq!(v.picker_style, PickerStyle::Glow);
         assert_eq!(v.shortcut_error, None);
@@ -1047,7 +1100,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn taken_shortcut_keeps_the_old_one() {
         let dir = tempfile::tempdir().unwrap();
@@ -1055,14 +1108,14 @@ mod tests {
         shots.register_saved().unwrap();
         let err = apply_screenshot_shortcut(&s, "CmdOrCtrl+Shift+5").unwrap_err();
         assert_eq!(err, "That shortcut is in use by another app.");
-        assert_eq!(*reg.registered.lock().unwrap(), vec!["CmdOrCtrl+Shift+2"]);
-        assert_eq!(shots.settings.get().shortcut, "CmdOrCtrl+Shift+2");
+        assert_eq!(*reg.registered.lock().unwrap(), vec![DEFAULT_SHORTCUT]);
+        assert_eq!(shots.settings.get().shortcut, DEFAULT_SHORTCUT);
         let v = build_status(&s, None, None, false, "x").screenshots;
-        assert_eq!(v.shortcut, "CmdOrCtrl+Shift+2");
+        assert_eq!(v.shortcut, DEFAULT_SHORTCUT);
         assert_eq!(v.shortcut_error, None);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn a_new_shortcut_replaces_the_old_one_at_once() {
         let dir = tempfile::tempdir().unwrap();
@@ -1080,7 +1133,7 @@ mod tests {
         assert!(shots.is_registered());
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn an_invalid_shortcut_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -1099,17 +1152,17 @@ mod tests {
             assert_eq!(err, INVALID_SHORTCUT, "{bad:?}");
         }
         assert!(reg.calls.lock().unwrap().is_empty());
-        assert_eq!(*reg.registered.lock().unwrap(), vec!["CmdOrCtrl+Shift+2"]);
-        assert_eq!(shots.settings.get().shortcut, "CmdOrCtrl+Shift+2");
+        assert_eq!(*reg.registered.lock().unwrap(), vec![DEFAULT_SHORTCUT]);
+        assert_eq!(shots.settings.get().shortcut, DEFAULT_SHORTCUT);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn a_shortcut_taken_at_launch_is_reported_until_another_is_chosen() {
         let dir = tempfile::tempdir().unwrap();
-        let (s, shots, reg) = with_screenshots(dir.path(), &["CmdOrCtrl+Shift+2"]);
+        let (s, shots, reg) = with_screenshots(dir.path(), &[DEFAULT_SHORTCUT]);
         assert!(shots.register_saved().is_err());
-        s.add_problem(shortcut_problem("CmdOrCtrl+Shift+2"));
+        s.add_problem(shortcut_problem(DEFAULT_SHORTCUT));
         let st = build_status(&s, None, None, false, "x");
         assert_eq!(
             st.screenshots.shortcut_error.as_deref(),
@@ -1117,7 +1170,9 @@ mod tests {
         );
         assert_eq!(
             st.problems,
-            vec!["Screenshot shortcut ⌘⇧2 is in use by another app"]
+            vec![format!(
+                "Screenshot shortcut {DEFAULT_SHORTCUT_TEXT} is in use by another app"
+            )]
         );
         // Nothing was registered, so nothing is unregistered.
         apply_screenshot_shortcut(&s, "CmdOrCtrl+Shift+6").unwrap();
@@ -1132,18 +1187,18 @@ mod tests {
         assert!(st.problems.is_empty());
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn choosing_the_same_shortcut_again_retries_it() {
         let dir = tempfile::tempdir().unwrap();
-        let (s, shots, reg) = with_screenshots(dir.path(), &["CmdOrCtrl+Shift+2"]);
+        let (s, shots, reg) = with_screenshots(dir.path(), &[DEFAULT_SHORTCUT]);
         assert!(shots.register_saved().is_err());
         reg.taken.lock().unwrap().clear();
-        apply_screenshot_shortcut(&s, "CmdOrCtrl+Shift+2").unwrap();
-        assert_eq!(*reg.registered.lock().unwrap(), vec!["CmdOrCtrl+Shift+2"]);
+        apply_screenshot_shortcut(&s, DEFAULT_SHORTCUT).unwrap();
+        assert_eq!(*reg.registered.lock().unwrap(), vec![DEFAULT_SHORTCUT]);
         // Already registered: nothing to do.
         reg.calls.lock().unwrap().clear();
-        apply_screenshot_shortcut(&s, "CmdOrCtrl+Shift+2").unwrap();
+        apply_screenshot_shortcut(&s, DEFAULT_SHORTCUT).unwrap();
         assert!(reg.calls.lock().unwrap().is_empty());
     }
 

@@ -15,6 +15,11 @@ All notable changes to SnapToCursor are listed here. The format follows
   and Done replaces it with the marked-up image; going to a folder, Done saves it to your save
   folder. The editor's own toggle chooses. Agents get it from `get_latest_capture`. Needs
   macOS 14 and Screen Recording permission.
+- Screenshots on Windows too: Alt+Shift+2 (Alt is where ⌘ is on a Mac keyboard), the same
+  picker and editor (in the editor, Ctrl stands for ⌘).
+  Every display at its own scale; windows are picked by their visible frame; the clipboard gets
+  PNG and a bitmap, kept out of clipboard history so Esc leaves no trace. Opening a PNG or JPEG
+  with SnapToCursor (Open with) edits it.
 - While a screenshot is being edited, SnapToCursor shows in the Dock and in ⌘Tab, and the menu
   has Show Screenshot Editor, so an editor behind another window is easy to bring back.
 - "Report an issue…" in the menu (and at the bottom of Settings) opens a bug report on GitHub

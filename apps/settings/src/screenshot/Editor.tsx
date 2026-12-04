@@ -14,6 +14,7 @@ import { drawDoc, flatten, fontSize, strokeWidth, textFont } from "./draw";
 import { layoutText, LINE_HEIGHT } from "./text";
 import { gestureMark, gestureMarks, handleAt, handleCursor, handles, markBounds, moveBy, withoutBend, type Gesture, type Mods, type Tool } from "./gesture";
 import { bendSpots } from "./curve";
+import { modPrefix, shiftPrefix } from "./platform";
 import {
   arrowPoints,
   COLORS,
@@ -1024,7 +1025,7 @@ function MarkMenu({
               type="button"
               aria-label={SIZE_NAMES[sz]}
               aria-pressed={size === sz}
-              title={`${SIZE_NAMES[sz]} (⌘⇧> bigger, ⌘⇧< smaller)`}
+              title={`${SIZE_NAMES[sz]} (${modPrefix()}${shiftPrefix()}> bigger, ${modPrefix()}${shiftPrefix()}< smaller)`}
               onClick={() => onActions(styled.map((m): Action => ({ type: "size", id: m.id, size: sz })))}
               className={`flex h-[26px] w-[24px] items-center justify-center rounded-md ${
                 size === sz ? "bg-[#3b3f48]" : "hover:bg-[#3b3f48]"
@@ -1184,7 +1185,7 @@ function EditorBar({
         folderName={folderName}
         onChange={onGoesTo}
         hints={{
-          clipboard: "Copies it to the clipboard: press ⌘V where you want it",
+          clipboard: `Copies it to the clipboard: press ${modPrefix()}V where you want it`,
           folder: `Saves it to ${folderName}`,
         }}
       />

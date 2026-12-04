@@ -45,13 +45,13 @@ Record a **video** or send **any file** from your phone the same way. Prefer fil
 
 Coding agents increasingly need to see the real world: *is the LED green now? what does the label on the router say?* SnapToCursor gives any MCP-capable agent (Claude Code, Cursor, Codex CLI, Gemini CLI, VS Code, Zed and more) a tool to **ask you for a photo or video**. The request shows up on your phone, you tap, the agent gets it. Answer with whatever fits: a photo, a video, or a screenshot or file you already have; the agent is told when it got something other than what it asked for. Agents can't watch video, so they receive **still frames** plus the path to the file.
 
-### Screenshots (Mac)
+### Screenshots (Mac and Windows)
 
 <p align="center">
   <img src="site/media/demo-screenshot.gif" width="960" alt="On a Mac, ⌘⇧2 picks an area of a web page with a misaligned Send invite button; in the editor an arrow points at the button, a note says Button overflows and the email address is blurred; the marked-up screenshot is then pasted into an agent's chat box with Can you fix this?">
 </p>
 
-Press **⌘⇧2** (changeable in Settings) and pick what to capture on any display:
+Press **⌘⇧2** on the Mac or **Alt+Shift+2** on Windows (changeable in Settings) and pick what to capture on any display:
 
 - hover a window and click it,
 - drag an area (hold Space while dragging to move it),
@@ -69,7 +69,7 @@ A small editor opens to mark it up (going to the clipboard, the screenshot is al
 - a mark's menu has its colour and size (small, medium, large: letters for text, thickness for lines), also while you type; ⌘⇧> and ⌘⇧< step the size, as in Figma; the next mark, and the next screenshot's, gets the last colour and size;
 - click a mark to move or resize it; ⇧-click adds or removes marks and ⌘A selects them all: they move, nudge, duplicate and delete together, and the menu changes whatever they have (colour, size, arrowheads); ⌘Z undoes.
 
-**Done** (Enter) replaces the clipboard's screenshot with the marked-up one, or saves it to your save folder: the editor's own toggle (**Clipboard** or the folder's name) chooses, and Settings has the same choice. It never pastes by itself, and Esc deletes the screenshot and puts back what the clipboard held before (with a mark selected, Esc first lets go of it; with marks drawn, it asks for a second Esc). Your agent gets it from `get_latest_capture`. Needs macOS 14 Sonoma or later and Screen Recording permission. Windows and Linux: not yet.
+**Done** (Enter) replaces the clipboard's screenshot with the marked-up one, or saves it to your save folder: the editor's own toggle (**Clipboard** or the folder's name) chooses, and Settings has the same choice. It never pastes by itself, and Esc deletes the screenshot and puts back what the clipboard held before (with a mark selected, Esc first lets go of it; with marks drawn, it asks for a second Esc). Your agent gets it from `get_latest_capture`. On Windows, Ctrl stands for ⌘ (Ctrl+Z, Ctrl+D, Ctrl+V). Needs macOS 14 Sonoma or later and Screen Recording permission on the Mac; any Windows 10 or 11 (no permission needed). Linux: not yet.
 
 ### Pair once
 
@@ -215,6 +215,8 @@ Claude Code in a Windows terminal reads an image from the clipboard on **Alt+V**
 Windows needs Microsoft's **HEIF Image Extensions** and **HEVC Video Extensions** from the Microsoft Store to read HEIC photos and HEVC videos. Without them, SnapToCursor still pastes or saves the file, but can't show it as an image, and an agent gets only the file's path.
 
 ### ⌘⇧2 doesn't take a screenshot.
+
+On Windows, another app may hold Alt+Shift+2: Settings → Screenshots then says so; pick a different shortcut there.
 
 Screenshots need **Screen Recording** permission: turn SnapToCursor on in **System Settings → Privacy & Security → Screen & System Audio Recording** (on macOS 14: **Screen Recording**). Settings shows a warning with an **Open Settings** button when it's off. If the screenshot shows the desktop without your windows, the permission is missing too. If another app uses ⌘⇧2, pick a different shortcut in **Settings → Screenshots**. Screenshots need macOS 14 Sonoma or later.
 

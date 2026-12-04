@@ -13,8 +13,16 @@ pub mod picker;
 pub mod session;
 pub mod settings;
 pub mod ui;
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 mod unsupported;
+#[cfg(target_os = "windows")]
+mod windows_clipboard;
+#[cfg(target_os = "windows")]
+mod windows_grab;
+#[cfg(target_os = "windows")]
+mod windows_overlay;
+#[cfg(any(target_os = "windows", test))]
+mod windows_rules;
 
 /// The picker overlays' window title. The grab leaves windows with this title out of the image;
 /// SnapToCursor's other windows (Settings, pairing) appear like any app's.
@@ -24,7 +32,9 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-/// A global point in points: origin at the main display's top-left, y down.
+/// A global point in points: origin at the main display's top-left, y down. On Windows a
+/// display's points are its physical pixels divided by its scale, from its physical top-left
+/// (see `windows_rules`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Point {
     pub x: f64,
@@ -122,13 +132,18 @@ pub trait ScreenshotClipboard: Send + Sync {
     fn restore(&self, snap: &ClipboardSnapshot) -> anyhow::Result<()>;
 }
 
-/// Screenshots need macOS 14 (ScreenCaptureKit's screenshot API); false on other OSes.
+/// Screenshots need macOS 14 (ScreenCaptureKit's screenshot API); every supported Windows has
+/// them; Linux doesn't yet.
 pub fn supported() -> bool {
     #[cfg(target_os = "macos")]
     {
         macos_grab::os_supported()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        true
+    }
+    #[cfg(target_os = "linux")]
     {
         false
     }
@@ -139,7 +154,11 @@ pub fn platform_grabber() -> Arc<dyn ScreenGrabber> {
     {
         Arc::new(macos_grab::MacGrabber)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        Arc::new(windows_grab::WinGrabber)
+    }
+    #[cfg(target_os = "linux")]
     {
         Arc::new(unsupported::Unsupported)
     }
@@ -150,31 +169,44 @@ pub fn platform_clipboard() -> Arc<dyn ScreenshotClipboard> {
     {
         Arc::new(macos_clipboard::MacClipboard::general())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        Arc::new(windows_clipboard::WinClipboard)
+    }
+    #[cfg(target_os = "linux")]
     {
         Arc::new(unsupported::Unsupported)
     }
 }
 
-/// Every active display's id and frame in global points (none off macOS).
+/// Every active display's id and frame in global points (none on Linux).
 pub fn display_frames() -> Vec<(u32, Rect)> {
     #[cfg(target_os = "macos")]
     {
         macos_grab::display_frames()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        windows_grab::display_frames()
+    }
+    #[cfg(target_os = "linux")]
     {
         Vec::new()
     }
 }
 
-/// A display's pixels per point (2 on Retina); 1 off macOS or when unknown.
+/// A display's pixels per point (2 on Retina, 1.5 at 150% on Windows); 1 on Linux or when
+/// unknown.
 pub fn display_scale(display: u32) -> f64 {
     #[cfg(target_os = "macos")]
     {
         macos_grab::display_scale(display)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        windows_grab::display_scale(display)
+    }
+    #[cfg(target_os = "linux")]
     {
         let _ = display;
         1.0
@@ -187,7 +219,11 @@ pub fn mouse_location() -> Option<Point> {
     {
         macos_grab::mouse_location()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        windows_grab::mouse_location()
+    }
+    #[cfg(target_os = "linux")]
     {
         None
     }

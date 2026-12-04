@@ -28,8 +28,12 @@ use crate::delivery::{
 use crate::notify::{NoNotifier, Notifier};
 use crate::store::{CaptureKind, CaptureRecord, Origin, SaveMeta, Store};
 
-/// The editor's image: the capture's current file, served on the overlays' `frozen://` scheme.
+/// The editor's image: the capture's current file, served on the overlays' `frozen://` scheme
+/// (which WebView2, on Windows, serves as `http://frozen.localhost/`).
+#[cfg(not(target_os = "windows"))]
 pub const CAPTURE_URL: &str = "frozen://capture";
+#[cfg(target_os = "windows")]
+pub const CAPTURE_URL: &str = "http://frozen.localhost/capture";
 /// How long a hover or a pick waits for the frozen state. The grab gives up by itself after
 /// two of ScreenCaptureKit's 3 s timeouts.
 const FROZEN_WAIT: Duration = Duration::from_secs(7);
@@ -1127,7 +1131,7 @@ mod tests {
         assert_eq!(
             init,
             EditorInit {
-                image: "frozen://capture".into(),
+                image: CAPTURE_URL.into(),
                 width: 200,
                 height: 100,
                 scale: 2.,
@@ -1395,7 +1399,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_value(init).unwrap(),
-            serde_json::json!({ "image": "frozen://capture", "width": 2, "height": 1, "scale": 2.0,
+            serde_json::json!({ "image": CAPTURE_URL, "width": 2, "height": 1, "scale": 2.0,
                 "goes_to": "folder", "mark_color": "blue", "mark_size": null,
                 "folder_name": "Downloads", "finish_requested": true })
         );

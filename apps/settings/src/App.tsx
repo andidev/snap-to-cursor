@@ -563,7 +563,7 @@ export default function App() {
         </Row>
       </Group>
 
-      {mac && shots && (
+      {(mac || windows) && shots && (
         <Group title="Screenshots">
           {shots.supported ? (
             <>
