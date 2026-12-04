@@ -151,7 +151,8 @@ fn portal_screenshot() -> anyhow::Result<std::path::PathBuf> {
 /// an AppImage started at login never does, so the app could never be allowed. Call first
 /// thing, before any thread or child process.
 pub fn leave_app_scope() {
-    if app_id().is_empty() {
+    let id = app_id();
+    if id.is_empty() {
         return;
     }
     let pid = std::process::id();
@@ -173,9 +174,10 @@ pub fn leave_app_scope() {
         Ok(())
     };
     match within(STORE_TIMEOUT, run) {
-        Some(Ok(())) => {}
-        Some(Err(e)) => eprintln!("screenshot: could not leave the app scope: {e}"),
-        None => eprintln!("screenshot: systemd did not answer"),
+        Some(Ok(())) => eprintln!("screenshot: left the scope of app id {id}"),
+        // The app stays where it was: screenshots then need the README's manual command.
+        Some(Err(e)) => eprintln!("screenshot: could not leave the scope of app id {id}: {e}"),
+        None => eprintln!("screenshot: systemd did not answer; still in the scope of app id {id}"),
     }
 }
 

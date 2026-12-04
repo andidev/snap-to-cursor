@@ -221,6 +221,12 @@ On Windows, another app may hold Alt+Shift+2: Settings → Screenshots then says
 
 On Linux with Wayland, apps can't grab keys. On GNOME, SnapToCursor adds its shortcut to GNOME's custom keyboard shortcuts. Pick keys no other GNOME shortcut uses: GNOME takes those keys before SnapToCursor's Settings sees them, so recording them does nothing, and if another custom shortcut takes SnapToCursor's keys later, Settings → Screenshots says they're in use. Other Wayland desktops get no shortcut: use **Take Screenshot** in the tray menu, or add a shortcut in your desktop's keyboard settings that runs `snaptocursor --screenshot`. If you clicked **Deny** when GNOME asked about screenshots, SnapToCursor says so and asks again the next time you press the shortcut.
 
+GNOME keeps the screenshot answer per app, and knows an app by the systemd unit it was started in (from the app grid or at login: `SnapToCursor`). It asks only while a window of that app is in front, never from a shortcut pressed in another app. So SnapToCursor moves itself into a unit of its own when it starts, and GNOME then knows it the way it knows an app started from a terminal and asks from anywhere. If that move fails (SnapToCursor's log says "could not leave the scope"), screenshots fail with "GNOME didn't let SnapToCursor ask to take screenshots". Then allow them yourself in a terminal (`SnapToCursor` is the app id the log names):
+
+```sh
+gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot SnapToCursor "['yes']"
+```
+
 Screenshots need **Screen Recording** permission: turn SnapToCursor on in **System Settings → Privacy & Security → Screen & System Audio Recording** (on macOS 14: **Screen Recording**). Settings shows a warning with an **Open Settings** button when it's off. If the screenshot shows the desktop without your windows, the permission is missing too. If another app uses ⌘⇧2, pick a different shortcut in **Settings → Screenshots**. Screenshots need macOS 14 Sonoma or later.
 
 After an update, macOS can forget the permission even though the switch still looks on: select SnapToCursor in that list, remove it with **−**, then press the shortcut again and allow it.

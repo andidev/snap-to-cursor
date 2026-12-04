@@ -29,7 +29,57 @@ from SSH and in `app-gnome-SnapToCursor-<n>.scope`, the unit GNOME's autostart a
   pressed in another app, and never for an AppImage started at login. So SnapToCursor moves
   itself into a scope of its own (`snaptocursor-<pid>.scope`) at start. The portal then knows
   it by no id, as it knows an app started from a terminal, and GNOME asks from anywhere.
-  **For the owner to confirm** (see the PR).
+  Decided with the parent session (option A): GNOME's own dialog stays the one that decides;
+  the app never writes a grant for itself. **For the owner to confirm** (see the PR).
+
+## The app id finding
+
+xdg-desktop-portal 1.18 names a host app after its systemd unit
+(`app-[<launcher>-]<id>-<random>.scope`) and keeps the screenshot answer per name. Grabs made
+from these units (`systemd-run --user --scope --unit=<unit> python3 shot.py`, the empty id
+already allowed):
+
+| Unit | App id | Grab |
+|------|--------|------|
+| `app-gnome-foo-11.scope` | `foo` | refused (GNOME won't ask: not focused) |
+| `app-gnome-dev.andidev.test-12.scope` | `dev.andidev.test` | refused |
+| `app-gnome-snaptocursor-13.scope` | `snaptocursor` | refused |
+| `app-SnapToCursor-14.scope` | `SnapToCursor` | refused |
+| `session-test-15.scope` | none | taken, 348 ms |
+
+gnome-shell refuses the portal's question ("Only the focused app is allowed to show a system
+access dialog") unless the focused window belongs to `<id>.desktop`. With the app started in
+`app-gnome-SnapToCursor-<n>.scope` and its own Settings window in front, it still refused:
+without a `SnapToCursor.desktop` installed, its windows belong to no app. Started by the
+shortcut while not running, the app was `sh`.
+
+**Manual fallback** (if the scope move fails; the app logs "could not leave the scope of app
+id …"), verified in the VM: after this, a grab as `SnapToCursor` passed without a dialog
+(227 ms):
+
+```sh
+gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot SnapToCursor "['yes']"
+```
+
+## Launch paths with the scope move
+
+An app-grid entry like the v0.3.0 `.deb`'s (`SnapToCursor.desktop`, `StartupWMClass=snaptocursor`)
+pointed at the debug build; for autostart, `~/.config/autostart/SnapToCursor.desktop` pointed
+at it for one boot (restored afterwards).
+
+| Started from | Unit before → after | Tray, Settings, shortcut | Dock |
+|--------------|--------------------|--------------------------|------|
+| Autostart (VM rebooted) | `app-gnome-SnapToCursor-1958` → `snaptocursor-1958` | Pass | SnapToCursor's icon on the Settings window |
+| App grid | `app-gnome-SnapToCursor-9202` → `snaptocursor-9202` | Pass | SnapToCursor's icon |
+| App grid again while running | GNOME brings the running app forward; still one process | Pass | — |
+| Shortcut, app not running | `app-gnome-sh-…` → `snaptocursor-…` | Pass, picker 465 ms after the key | — |
+| Terminal (GNOME Terminal) | stays in `vte-spawn-….scope` (no app id: nothing to move) | Pass | Terminal's icon (as before) |
+| Second copy from SSH while running | hands over to the first and exits (code 0) | Pass | — |
+
+The dock matches windows by `StartupWMClass`, not by the unit: without that line the entry got
+GNOME's generic icon with and without the move alike. Keyboard access is kept per app id too:
+started from the grid without the move, Settings showed "Keyboard access is off" (this VM's
+grant is for the empty id). After this update people are asked once more for it.
 
 ## Results
 
@@ -76,8 +126,11 @@ from SSH and in `app-gnome-SnapToCursor-<n>.scope`, the unit GNOME's autostart a
   GNOME's autostart uses).
 - Open With on Linux: the `.desktop` file's `Exec` has no `%F` yet, so a file opened with
   SnapToCursor doesn't reach it. A follow-up.
-- Keyboard access (pasting phone captures) after the scope move was not tested end to end; this
-  VM's grants were already stored for the empty app id.
+- Keyboard access (pasting phone captures) after the scope move was not tested end to end with
+  a phone; the remote-desktop session started without asking, as this VM's grant is stored for
+  the empty app id.
+- The move failing (systemd not answering): only read in the code, which logs it and carries on
+  in the unit the app was started in.
 
 During the run the VM froze for about four minutes (kernel RCU stall, all CPUs); systemd's
 watchdog then restarted logind, which ended the GNOME session. Not caused by the app; the VM was
