@@ -204,6 +204,15 @@ fn install_shortcut_plugin(app: &AppHandle) -> tauri::Result<()> {
         tauri_plugin_global_shortcut::Builder::new()
             .with_handler(|app, _shortcut, event| {
                 if event.state() == ShortcutState::Pressed {
+                    // Releasing Alt (or Win) after the shortcut would otherwise open a menu
+                    // bar (or Start).
+                    #[cfg(target_os = "windows")]
+                    {
+                        use tauri_plugin_global_shortcut::Modifiers;
+                        if _shortcut.mods.intersects(Modifiers::ALT | Modifiers::SUPER) {
+                            super::windows_overlay::break_alt_menu();
+                        }
+                    }
                     take_screenshot(app);
                 }
             })
@@ -1191,12 +1200,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             s,
-            // ⌘⇧2 on the Mac, Ctrl+Shift+2 on Windows.
+            // ⌘⇧2 on the Mac, Alt+Shift+2 on Windows.
             Shortcut::new(
                 Some(if cfg!(target_os = "macos") {
                     Modifiers::SUPER | Modifiers::SHIFT
                 } else {
-                    Modifiers::CONTROL | Modifiers::SHIFT
+                    Modifiers::ALT | Modifiers::SHIFT
                 }),
                 Code::Digit2
             )

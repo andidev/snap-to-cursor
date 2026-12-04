@@ -99,6 +99,32 @@ pub fn take_foreground(window: HWND) {
     }
 }
 
+/// Presses and releases an unassigned key. A shortcut with Alt takes its key from every app, so
+/// the window with the keyboard sees Alt go down and up with nothing between: Windows then
+/// opens that window's menu bar, which keeps Esc and Enter from the picker (or leaves the
+/// previous app in its menu). A key between them stops that. Call when the shortcut fires,
+/// while Alt is still held.
+pub fn break_alt_menu() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+    };
+    /// Unassigned, so no app acts on it (PowerToys uses it for the same reason).
+    const UNASSIGNED: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+    let key = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: UNASSIGNED,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    let inputs = [key(Default::default()), key(KEYEVENTF_KEYUP)];
+    // SAFETY: a plain call with a correctly sized array of keyboard inputs.
+    unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+}
+
 /// Shows the crosshair as soon as the overlays are up; the page asks for it too, but the web
 /// view only applies it once the mouse moves.
 pub fn crosshair() {

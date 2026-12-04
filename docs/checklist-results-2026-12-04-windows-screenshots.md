@@ -31,6 +31,9 @@ could not run here (no C compiler for `objc2-exception-helper`); macOS CI covers
 | 12 | Record a new shortcut | PASS | Ctrl+Shift+3 saved as `CmdOrCtrl+Shift+3`; the old one stops working, the new one opens the picker; set back to Ctrl+Shift+2. |
 | 13 | Open With (an image as an argument) | PASS | First launch with a PNG argument opens it in the editor. A second instance forwards it (same code path; not separately run). |
 
+After the run, the owner chose **Alt+Shift+2** as the Windows default (Alt is where ⌘ is on a Mac
+keyboard); the rows above were run with Ctrl+Shift+2, and Alt+Shift+2 was checked the same way.
+
 Not checked (needs the owner or other hardware):
 
 - How the picker looks: the overlay is excluded from every capture, mine included, so its

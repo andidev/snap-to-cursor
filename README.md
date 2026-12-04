@@ -51,7 +51,7 @@ Coding agents increasingly need to see the real world: *is the LED green now? wh
   <img src="site/media/demo-screenshot.gif" width="960" alt="On a Mac, ⌘⇧2 picks an area of a web page with a misaligned Send invite button; in the editor an arrow points at the button, a note says Button overflows and the email address is blurred; the marked-up screenshot is then pasted into an agent's chat box with Can you fix this?">
 </p>
 
-Press **⌘⇧2** on the Mac or **Ctrl+Shift+2** on Windows (changeable in Settings) and pick what to capture on any display:
+Press **⌘⇧2** on the Mac or **Alt+Shift+2** on Windows (changeable in Settings) and pick what to capture on any display:
 
 - hover a window and click it,
 - drag an area (hold Space while dragging to move it),
@@ -216,7 +216,7 @@ Windows needs Microsoft's **HEIF Image Extensions** and **HEVC Video Extensions*
 
 ### ⌘⇧2 doesn't take a screenshot.
 
-On Windows, another app may hold Ctrl+Shift+2: Settings → Screenshots then says so; pick a different shortcut there.
+On Windows, another app may hold Alt+Shift+2: Settings → Screenshots then says so; pick a different shortcut there.
 
 Screenshots need **Screen Recording** permission: turn SnapToCursor on in **System Settings → Privacy & Security → Screen & System Audio Recording** (on macOS 14: **Screen Recording**). Settings shows a warning with an **Open Settings** button when it's off. If the screenshot shows the desktop without your windows, the permission is missing too. If another app uses ⌘⇧2, pick a different shortcut in **Settings → Screenshots**. Screenshots need macOS 14 Sonoma or later.
 
