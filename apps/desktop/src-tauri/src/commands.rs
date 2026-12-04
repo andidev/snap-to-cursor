@@ -623,7 +623,21 @@ pub fn set_screenshot_picker_style(
 
 #[tauri::command]
 pub fn open_permission_settings(state: State<'_, Arc<SettingsState>>, which: PermissionPane) {
-    state.permissions.open_settings(which);
+    open_permission_pane(&state, which);
+}
+
+/// Opens a permission's pane in System Settings. macOS lists an app under Screen Recording only
+/// once it has asked for access, so for that pane the screenshot permission is requested first
+/// (only while it is denied, and only where screenshots are supported).
+fn open_permission_pane(s: &SettingsState, which: PermissionPane) {
+    if which == PermissionPane::ScreenRecording {
+        if let Some(shots) = s.screenshots.as_ref().filter(|shots| shots.supported) {
+            if shots.grabber.permission() == CapturePermission::Denied {
+                shots.grabber.request_permission();
+            }
+        }
+    }
+    s.permissions.open_settings(which);
 }
 
 #[cfg(test)]
@@ -934,6 +948,83 @@ mod tests {
         assert_eq!(json["permission"], "denied");
         assert_eq!(json["goes_to"], "folder");
         assert_eq!(json["picker_style"], "glow");
+    }
+
+    /// Logs what the Screen Recording button does, in order.
+    #[derive(Default)]
+    struct PaneLog(Mutex<Vec<String>>);
+    struct LoggingPermissions(Arc<PaneLog>);
+    impl Permissions for LoggingPermissions {
+        fn accessibility(&self) -> bool {
+            false
+        }
+        fn notifications(&self) -> NotificationStatus {
+            NotificationStatus::Denied
+        }
+        fn prompt_accessibility(&self) {}
+        fn open_settings(&self, which: PermissionPane) {
+            self.0 .0.lock().unwrap().push(format!("open {which:?}"));
+        }
+    }
+    struct LoggingGrabber(CapturePermission, Arc<PaneLog>);
+    impl crate::screenshot::ScreenGrabber for LoggingGrabber {
+        fn permission(&self) -> CapturePermission {
+            self.0
+        }
+        fn request_permission(&self) {
+            self.1 .0.lock().unwrap().push("request".into());
+        }
+        fn grab(&self) -> anyhow::Result<crate::screenshot::Frozen> {
+            anyhow::bail!("not in tests")
+        }
+    }
+
+    fn pane_log(
+        supported: bool,
+        permission: CapturePermission,
+        which: PermissionPane,
+    ) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Arc::new(PaneLog::default());
+        let mut s = state(dir.path());
+        s.permissions = Arc::new(LoggingPermissions(log.clone()));
+        s.screenshots = Some(Arc::new(Screenshots::new(
+            supported,
+            ScreenshotSettings::load(&dir.path().join("screenshot.json")),
+            Arc::new(LoggingGrabber(permission, log.clone())),
+            Arc::new(FakeRegistrar::default()),
+        )));
+        open_permission_pane(&s, which);
+        let v = log.0.lock().unwrap().clone();
+        v
+    }
+
+    #[test]
+    fn screen_recording_button_asks_for_access_before_opening_the_pane() {
+        use CapturePermission::*;
+        use PermissionPane::*;
+        // macOS lists the app under Screen Recording only after it asked.
+        assert_eq!(
+            pane_log(true, Denied, ScreenRecording),
+            ["request", "open ScreenRecording"]
+        );
+        // Already granted, unsupported OS, or another pane: no request.
+        assert_eq!(
+            pane_log(true, Granted, ScreenRecording),
+            ["open ScreenRecording"]
+        );
+        assert_eq!(
+            pane_log(false, Denied, ScreenRecording),
+            ["open ScreenRecording"]
+        );
+        assert_eq!(
+            pane_log(true, Unsupported, ScreenRecording),
+            ["open ScreenRecording"]
+        );
+        assert_eq!(
+            pane_log(true, Denied, Accessibility),
+            ["open Accessibility"]
+        );
     }
 
     #[test]
