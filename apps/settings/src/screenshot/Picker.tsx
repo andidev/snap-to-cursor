@@ -141,6 +141,12 @@ export default function Picker({ display }: { display: number }) {
   );
 
   useEffect(() => {
+    /** Enter or F: the whole display. Without a mouse move yet, the overlay holding the
+     *  keyboard is the one under the mouse. */
+    const wholeDisplay = () => {
+      const p = mouse.current ?? { x: pickerSize().w / 2, y: pickerSize().h / 2 };
+      finish({ kind: "enter", x: p.x, y: p.y });
+    };
     const onKey = (e: KeyboardEvent) => {
       const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
       if (e.key === "Escape") {
@@ -148,10 +154,7 @@ export default function Picker({ display }: { display: number }) {
         close();
         invoke("picker_cancel").catch(() => {});
       } else if (e.key === "Enter" || (plain && e.key.toLowerCase() === "f" && !down.current)) {
-        // Enter or F: the whole display. Without a mouse move yet, the overlay holding the
-        // keyboard is the one under the mouse.
-        const p = mouse.current ?? { x: pickerSize().w / 2, y: pickerSize().h / 2 };
-        finish({ kind: "enter", x: p.x, y: p.y });
+        wholeDisplay();
       } else if (e.code === "Space" || e.key === " ") {
         e.preventDefault();
         if (down.current) setMoving(true);
@@ -162,9 +165,14 @@ export default function Picker({ display }: { display: number }) {
     };
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onKeyUp);
+    // Linux: the window takes Enter and F from the page (WebKitGTK may drop them) and sends them.
+    const unlisten = listen<string>("picker:key", (e) => {
+      if (e.payload === "Enter" || (e.payload === "f" && !down.current)) wholeDisplay();
+    });
     return () => {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("keyup", onKeyUp);
+      void unlisten.then((f) => f());
     };
   }, [finish, close]);
 

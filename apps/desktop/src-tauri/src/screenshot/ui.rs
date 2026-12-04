@@ -31,6 +31,10 @@ use crate::notify::{Notifier, TauriNotifier};
 pub const SHOW_EVENT: &str = "picker:show";
 /// Rust → overlay: the session is over and the overlay hidden; drop its image.
 pub const HIDE_EVENT: &str = "picker:hide";
+/// Rust → overlay (Linux): Enter or F reached the window; the page acts on it (see
+/// `linux_overlay::handle_keys`).
+#[cfg(target_os = "linux")]
+pub const KEY_EVENT: &str = "picker:key";
 /// Rust → editor: ⌘⇧2 while editing; finish as if Done were pressed.
 pub const FINISH_REQUEST_EVENT: &str = "screenshot:finish-request";
 /// The custom scheme serving the frozen display images (`frozen://<display id>?s=<session>`) and
@@ -370,6 +374,17 @@ fn build_overlay(
         }
     })
     .build()?;
+    #[cfg(target_os = "linux")]
+    super::linux_overlay::handle_keys(&w, {
+        let app = app.clone();
+        let target = w.label().to_string();
+        move |key| match key {
+            super::linux_overlay::Key::Escape => cancel_pick(&app),
+            super::linux_overlay::Key::Page(name) => {
+                let _ = app.emit_to(EventTarget::webview_window(&target), KEY_EVENT, name);
+            }
+        }
+    });
     // macOS makes the app active a moment after the overlays show, which resets the cursor.
     let shown = w.clone();
     w.on_window_event(move |e| {
@@ -965,9 +980,13 @@ pub async fn picker_finish(
 /// being saved meanwhile never blocks the main thread.
 #[tauri::command]
 pub async fn picker_cancel(app: AppHandle) {
-    if let Some(session) = session_state(&app) {
+    cancel_pick(&app);
+}
+
+fn cancel_pick(app: &AppHandle) {
+    if let Some(session) = session_state(app) {
         session.cancel_pick();
-        hide_overlays(&app, session.last_id(), true);
+        hide_overlays(app, session.last_id(), true);
     }
 }
 

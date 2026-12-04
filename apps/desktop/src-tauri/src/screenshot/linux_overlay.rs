@@ -19,3 +19,39 @@ pub fn configure(w: &tauri::WebviewWindow, frame: Rect) {
     }
 }
 
+/// A picker key the window took from the page.
+pub enum Key {
+    Escape,
+    /// Sent to the page as an event: `"Enter"` or `"f"`.
+    Page(&'static str),
+}
+
+/// Takes Esc, Enter and F before the page sees them and hands them to `on_key`. WebKitGTK
+/// sometimes drops a key its window got (one Esc or Enter in three or four on a just-shown
+/// overlay, in the VM), which left the picker up; the window itself always sees it. Space
+/// (move the area while dragging) still goes to the page.
+pub fn handle_keys(w: &tauri::WebviewWindow, on_key: impl Fn(Key) + 'static) {
+    use gtk::gdk::keys::constants as k;
+    use gtk::gdk::ModifierType as M;
+    let Ok(gw) = w.gtk_window() else {
+        return;
+    };
+    gw.connect_key_press_event(move |_, ev| {
+        let plain = !ev
+            .state()
+            .intersects(M::CONTROL_MASK | M::MOD1_MASK | M::SUPER_MASK | M::META_MASK);
+        let key = ev.keyval();
+        let taken = if key == k::Escape {
+            Key::Escape
+        } else if key == k::Return || key == k::KP_Enter {
+            Key::Page("Enter")
+        } else if plain && (key == k::f || key == k::F) {
+            Key::Page("f")
+        } else {
+            return gtk::glib::Propagation::Proceed;
+        };
+        on_key(taken);
+        gtk::glib::Propagation::Stop
+    });
+}
+
