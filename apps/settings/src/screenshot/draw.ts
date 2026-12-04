@@ -2,7 +2,7 @@
 // canvas and the final flatten.
 import { curveSegments, headFrom } from "./curve";
 import { markBounds } from "./gesture";
-import { arrowPoints, COLORS, normalizeBox, type ArrowMark, type Box, type Color, type Mark, type Pt } from "./marks";
+import { arrowPoints, COLORS, normalizeBox, SIZE_SCALE, type ArrowMark, type Box, type Color, type Mark, type Pt, type Size } from "./marks";
 import { layoutText, LINE_HEIGHT } from "./text";
 
 const OUTLINE_DARK = "#15171c";
@@ -13,10 +13,18 @@ export function strokeWidth(imageWidth: number): number {
   return Math.max(4, Math.round(imageWidth / 300));
 }
 
-/** The canvas font for text marks; the editor measures with this too. */
-export function textFont(imageWidth: number): string {
-  return `bold ${strokeWidth(imageWidth) * 5}px -apple-system, "Segoe UI", system-ui, sans-serif`;
+/** A text mark's letter size in image pixels, for its size (medium by default). */
+export function fontSize(imageWidth: number, size: Size = "m"): number {
+  return strokeWidth(imageWidth) * 5 * SIZE_SCALE[size];
 }
+
+/** The canvas font for text marks; the editor measures with this too. */
+export function textFont(imageWidth: number, size: Size = "m"): string {
+  return `bold ${fontSize(imageWidth, size)}px -apple-system, "Segoe UI", system-ui, sans-serif`;
+}
+
+/** A mark's line width: the capture's, times its size. */
+const widthOf = (m: { size?: Size }, w: number) => w * SIZE_SCALE[m.size ?? "m"];
 
 const outlineOf = (c: Color) => (c === "white" ? OUTLINE_DARK : OUTLINE_LIGHT);
 
@@ -138,20 +146,22 @@ export function drawDoc(
 
   for (const m of marks) {
     if (m.kind !== "box") continue;
-    for (const p of passes(m.color, w)) {
+    const mw = widthOf(m, w);
+    for (const p of passes(m.color, mw)) {
       ctx.strokeStyle = p.style;
-      ctx.lineWidth = w + p.extra;
+      ctx.lineWidth = mw + p.extra;
       ctx.strokeRect(m.rect.x, m.rect.y, m.rect.w, m.rect.h);
     }
   }
 
   for (const m of marks) {
     if (m.kind !== "arrow") continue;
-    const heads = arrowHeads(m, w);
+    const mw = widthOf(m, w);
+    const heads = arrowHeads(m, mw);
     const segs = m.via?.length ? curveSegments(arrowPoints(m)) : [];
-    for (const p of passes(m.color, w)) {
+    for (const p of passes(m.color, mw)) {
       ctx.strokeStyle = p.style;
-      ctx.lineWidth = w + p.extra;
+      ctx.lineWidth = mw + p.extra;
       ctx.beginPath();
       ctx.moveTo(m.from.x, m.from.y);
       if (segs.length) for (const s of segs) ctx.bezierCurveTo(s.c1.x, s.c1.y, s.c2.x, s.c2.y, s.b.x, s.b.y);
@@ -167,24 +177,25 @@ export function drawDoc(
 
   for (const m of marks) {
     if (m.kind !== "pencil") continue;
-    for (const p of passes(m.color, w)) {
+    const mw = widthOf(m, w);
+    for (const p of passes(m.color, mw)) {
       ctx.strokeStyle = p.style;
-      ctx.lineWidth = w + p.extra;
+      ctx.lineWidth = mw + p.extra;
       ctx.beginPath();
       smoothPath(ctx, m.points);
       ctx.stroke();
     }
   }
 
-  ctx.font = textFont(width);
   ctx.textBaseline = "top";
   ctx.lineJoin = "round";
-  const fontPx = strokeWidth(width) * 5;
-  const lineH = fontPx * LINE_HEIGHT;
   for (const m of marks) {
     if (m.kind !== "text") continue;
+    ctx.font = textFont(width, m.size);
+    const fontPx = fontSize(width, m.size);
+    const lineH = fontPx * LINE_HEIGHT;
     ctx.strokeStyle = outlineOf(m.color);
-    ctx.lineWidth = w;
+    ctx.lineWidth = widthOf(m, w);
     ctx.fillStyle = COLORS[m.color];
     // Each line sits in the middle of its line height, as in the typing field.
     layoutText(m, fontPx, (s) => ctx.measureText(s).width).lines.forEach((line, i) => {
@@ -219,7 +230,7 @@ function smoothPath(ctx: CanvasRenderingContext2D, pts: Pt[]): void {
  * drawn past its edges (with room for strokes, outlines and heads). Whole pixels.
  */
 export function exportRect(marks: Mark[], width: number, height: number, measureText: (m: Extract<Mark, { kind: "text" }>) => Box): Box {
-  const pad = strokeWidth(width) * 3;
+  const w = strokeWidth(width);
   let x0 = 0;
   let y0 = 0;
   let x1 = width;
@@ -227,6 +238,7 @@ export function exportRect(marks: Mark[], width: number, height: number, measure
   for (const m of marks) {
     if (m.kind === "blur") continue; // only ever blurs the image itself
     const b = markBounds(m, measureText);
+    const pad = widthOf(m, w) * 3;
     x0 = Math.min(x0, b.x - pad);
     y0 = Math.min(y0, b.y - pad);
     x1 = Math.max(x1, b.x + b.w + pad);
@@ -266,10 +278,11 @@ export async function flatten(img: ImageBitmap, marks: Mark[]): Promise<Uint8Arr
   };
   // Text is measured with the font it is drawn in, on a scratch canvas.
   const probe = make(1, 1).ctx;
-  const fontPx = strokeWidth(img.width) * 5;
-  if (probe) probe.font = textFont(img.width);
-  const measure = (m: Extract<Mark, { kind: "text" }>): Box =>
-    layoutText(m, fontPx, (s) => (probe ? probe.measureText(s).width : s.length * fontPx * 0.6)).box;
+  const measure = (m: Extract<Mark, { kind: "text" }>): Box => {
+    const fontPx = fontSize(img.width, m.size);
+    if (probe) probe.font = textFont(img.width, m.size);
+    return layoutText(m, fontPx, (s) => (probe ? probe.measureText(s).width : s.length * fontPx * 0.6)).box;
+  };
   const r = exportRect(marks, img.width, img.height, measure);
   const { ctx, toBlob } = make(r.w, r.h);
   if (!ctx) throw new Error("no 2d context");

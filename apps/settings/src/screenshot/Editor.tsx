@@ -10,11 +10,28 @@ import {
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { drawDoc, flatten, strokeWidth, textFont } from "./draw";
+import { drawDoc, flatten, fontSize, strokeWidth, textFont } from "./draw";
 import { layoutText, LINE_HEIGHT } from "./text";
 import { gestureMark, handleAt, handleCursor, handles, markBounds, moveBy, withoutBend, type Gesture, type Mods, type Tool } from "./gesture";
 import { bendSpots } from "./curve";
-import { arrowPoints, COLORS, History, hitTest, type Action, type Box, type Color, type Doc, type Heads, type Mark, type Pt } from "./marks";
+import {
+  arrowPoints,
+  COLORS,
+  History,
+  hitTest,
+  SIZES,
+  sizeOf,
+  stepSize,
+  withSize,
+  type Action,
+  type Box,
+  type Color,
+  type Doc,
+  type Heads,
+  type Mark,
+  type Pt,
+  type Size,
+} from "./marks";
 
 import { GoesToToggle, type GoesTo } from "./GoesToToggle";
 
@@ -67,6 +84,17 @@ const ESC_AGAIN_MS = 3000;
 const FINISH_REQUEST_EVENT = "screenshot:finish-request";
 const SWATCHES: Color[] = ["red", "blue", "green", "black", "white"];
 const COLOR_NAMES: Record<Color, string> = { red: "Red", blue: "Blue", green: "Green", black: "Black", white: "White" };
+const SIZE_NAMES: Record<Size, string> = { s: "Small", m: "Medium", l: "Large" };
+/** The size dots' diameters in the menu, in points. */
+const SIZE_DOT: Record<Size, number> = { s: 4, m: 7, l: 10 };
+
+/** ⌘⇧> (bigger) or ⌘⇧< (smaller), as in Figma: 1, -1, or 0 for any other key. */
+function sizeStepOf(e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; key: string; code: string }): 1 | -1 | 0 {
+  if (!(e.metaKey || e.ctrlKey) || !e.shiftKey) return 0;
+  if (e.key === ">" || e.code === "Period") return 1;
+  if (e.key === "<" || e.code === "Comma") return -1;
+  return 0;
+}
 
 let lastId = 0;
 const newId = () => `mark-${++lastId}`;
@@ -101,7 +129,7 @@ export default function Editor() {
   const [init, setInit] = useState<EditorInit | null>(null);
   const [bitmap, setBitmap] = useState<ImageBitmap | null>(null);
   const [ready] = useState(() => deferred<ImageBitmap>());
-  const history = useRef(new History({ marks: [], selected: null, lastColor: "red" }));
+  const history = useRef(new History({ marks: [], selected: null, lastColor: "red", lastSize: "m" }));
   const [doc, setDoc] = useState<Doc>(history.current.doc);
   const [tool, setTool] = useState<Tool>("arrow");
   /** `select`: the unselected mark a draw started on, selected instead if the press stays a click. */
@@ -155,7 +183,8 @@ export default function Editor() {
   };
   const canvasW = Math.max(1, Math.round(view.w / scale));
   const canvasH = Math.max(1, Math.round(view.h / scale));
-  const fontPx = strokeWidth(width) * 5;
+  /** A text's letter size in image pixels. */
+  const fontOf = (m: { size?: Size }) => fontSize(width, m.size);
 
   const apply = useCallback((a: Action) => setDoc(history.current.apply(a)), []);
   const setEdit = (e: TextEdit | null) => {
@@ -167,10 +196,11 @@ export default function Editor() {
   const measure = useCallback(
     (m: TextMark): Box => {
       const ctx = canvas.current?.getContext("2d");
-      if (ctx) ctx.font = textFont(width);
-      return layoutText(m, fontPx, (s) => (ctx ? ctx.measureText(s).width : s.length * fontPx * 0.6)).box;
+      const px = fontSize(width, m.size);
+      if (ctx) ctx.font = textFont(width, m.size);
+      return layoutText(m, px, (s) => (ctx ? ctx.measureText(s).width : s.length * px * 0.6)).box;
     },
-    [width, fontPx],
+    [width],
   );
 
   // What is painted: the document, with the drag or the text being typed in place.
@@ -212,11 +242,11 @@ export default function Editor() {
   }, [apply]);
 
   const startText = (p: Pt) => {
-    if (history.current.doc.selected) apply({ type: "select", id: null });
-    setEdit({
-      mark: { id: newId(), kind: "text", at: { x: p.x, y: p.y - (fontPx * LINE_HEIGHT) / 2 }, text: "", color: history.current.doc.lastColor },
-      isNew: true,
-    });
+    const d = history.current.doc;
+    if (d.selected) apply({ type: "select", id: null });
+    const size = d.lastSize ?? "m";
+    const at = { x: p.x, y: p.y - (fontSize(width, size) * LINE_HEIGHT) / 2 };
+    setEdit({ mark: withSize({ id: newId(), kind: "text", at, text: "", color: d.lastColor }, size), isNew: true });
   };
 
   // ---- Done and discard ---------------------------------------------------------------------
@@ -337,7 +367,7 @@ export default function Editor() {
         // A text box's side fixes its width from here on: it starts at the width it shows, and
         // stays at least about a letter wide.
         const mark = selected.kind === "text" ? { ...selected, width: measure(selected).w } : selected;
-        gesture.current = { kind: "handle", mark, handle: h, down: p, min: selected.kind === "text" ? fontPx : undefined };
+        gesture.current = { kind: "handle", mark, handle: h, down: p, min: selected.kind === "text" ? fontOf(selected) : undefined };
         setCursor(handleCursor(selected, h));
         return;
       }
@@ -362,7 +392,8 @@ export default function Editor() {
       }
       if (d.selected) apply({ type: "select", id: null });
       // A click starts text as wide as its lines; a drag sets the box's width (it wraps).
-      gesture.current = { kind: "draw", tool, down: p, id: newId(), color: d.lastColor, min: fontPx };
+      const size = d.lastSize ?? "m";
+      gesture.current = { kind: "draw", tool, down: p, id: newId(), color: d.lastColor, size, min: fontSize(width, size) };
       return;
     }
     gesture.current = {
@@ -371,6 +402,7 @@ export default function Editor() {
       down: p,
       id: newId(),
       color: d.lastColor,
+      size: d.lastSize,
       select: hit ?? undefined,
     };
   };
@@ -481,6 +513,14 @@ export default function Editor() {
       apply({ type: "update", mark: moveBy(sel, nudge.x * by, nudge.y * by) });
       return;
     }
+    const step = sizeStepOf(e);
+    if (step) {
+      e.preventDefault();
+      // Past small or large it stays put, without an undo step.
+      const next = sel && sel.kind !== "blur" && !gesture.current ? stepSize(sizeOf(sel)!, step) : undefined;
+      if (sel && next && next !== sizeOf(sel)) apply({ type: "size", id: sel.id, size: next });
+      return;
+    }
     if (mod && k === "d") {
       // ⌘D: a copy of the selected mark, a little down and to the right, selected.
       e.preventDefault();
@@ -577,12 +617,13 @@ export default function Editor() {
             <TextField
               edit={edit}
               scale={scale}
-              fontPx={fontPx}
-              font={textFont(width)}
+              fontPx={fontOf(edit.mark)}
+              font={textFont(width, edit.mark.size)}
               box={measure(edit.mark)}
               onText={(text) => setEdit({ ...edit, mark: { ...edit.mark, text } })}
               onEnd={endEdit}
               onDone={() => void doneRef.current()}
+              onSize={(by) => setEdit({ ...edit, mark: withSize(edit.mark, stepSize(sizeOf(edit.mark)!, by)) })}
               onDiscard={discard}
             />
           )}
@@ -601,6 +642,7 @@ export default function Editor() {
               place={menuPlace(measure(edit.mark), scale, stageW)}
               onAction={(a) => {
                 if (a.type === "color") setEdit({ ...edit, mark: { ...edit.mark, color: a.color } });
+                else if (a.type === "size") setEdit({ ...edit, mark: withSize(edit.mark, a.size) });
                 else if (a.type === "delete") {
                   setEdit(null);
                   if (!edit.isNew) apply(a);
@@ -706,6 +748,7 @@ function TextField({
   onText,
   onEnd,
   onDone,
+  onSize,
   onDiscard,
 }: {
   edit: TextEdit;
@@ -717,6 +760,8 @@ function TextField({
   onText: (text: string) => void;
   onEnd: () => void;
   onDone: () => void;
+  /** ⌘⇧> or ⌘⇧<: the text one size bigger (1) or smaller (-1). */
+  onSize: (by: 1 | -1) => void;
   /** ⌘W: closing the window counts as Esc for the whole editor, even mid-typing. */
   onDiscard: () => void;
 }) {
@@ -746,7 +791,11 @@ function TextField({
         // Enter or Esc that confirms or cancels an input method's conversion belongs to it.
         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         const mod = e.metaKey || e.ctrlKey;
-        if (mod && e.key.toLowerCase() === "w") {
+        const step = sizeStepOf(e);
+        if (step) {
+          e.preventDefault();
+          onSize(step);
+        } else if (mod && e.key.toLowerCase() === "w") {
           e.preventDefault();
           onDiscard();
         } else if (mod && e.key === "Enter") {
@@ -833,6 +882,27 @@ function MarkMenu({
             />
           </button>
         ))}
+      {mark.kind !== "blur" && (
+        <>
+          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-white/20" />
+          {SIZES.map((sz) => (
+            <button
+              key={sz}
+              type="button"
+              aria-label={SIZE_NAMES[sz]}
+              aria-pressed={sizeOf(mark) === sz}
+              title={`${SIZE_NAMES[sz]} (⌘⇧> bigger, ⌘⇧< smaller)`}
+              onClick={() => onAction({ type: "size", id: mark.id, size: sz })}
+              className={`flex h-[26px] w-[24px] items-center justify-center rounded-md ${
+                sizeOf(mark) === sz ? "bg-[#3b3f48]" : "hover:bg-[#3b3f48]"
+              }`}
+            >
+              <span className="block rounded-full bg-white" style={{ width: SIZE_DOT[sz], height: SIZE_DOT[sz] }} />
+            </button>
+          ))}
+          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-white/20" />
+        </>
+      )}
       {mark.kind === "arrow" && (
         <>
           {item("Flip direction", "⇄", { type: "flip", id: mark.id })}

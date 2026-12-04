@@ -13,26 +13,34 @@ export const COLORS: Record<Color, string> = {
 };
 
 export type Pt = { x: number; y: number };
+/**
+ * A mark's size: small, medium (the default, left out of the mark) or large. Text gets that letter
+ * size, lines that thickness, both relative to the capture's width.
+ */
+export type Size = "s" | "m" | "l";
+export const SIZES: Size[] = ["s", "m", "l"];
+export const SIZE_SCALE: Record<Size, number> = { s: 0.6, m: 1, l: 1.6 };
 export type Box = { x: number; y: number; w: number; h: number };
 /**
  * Text: lines split by Enter. With a `width` (set by dragging its side) it wraps to that width;
  * without one it is as wide as its longest line. `at` is the box's top-left.
  */
-type TextMark = { id: string; kind: "text"; at: Pt; text: string; width?: number; color: Color };
+type TextMark = { id: string; kind: "text"; at: Pt; text: string; width?: number; color: Color; size?: Size };
 /** Where an arrow has heads: at `to`, at both ends, or none (a plain line). */
 export type Heads = "end" | "both" | "none";
 /** An arrow: a smooth curve from `from` through its bends (`via`, in order) to `to`. */
-export type ArrowMark = { id: string; kind: "arrow"; from: Pt; to: Pt; via?: Pt[]; heads: Heads; color: Color };
+export type ArrowMark = { id: string; kind: "arrow"; from: Pt; to: Pt; via?: Pt[]; heads: Heads; color: Color; size?: Size };
 /** A freehand line (Figma's Pencil): the pointer's path, drawn smoothed. */
-export type PencilMark = { id: string; kind: "pencil"; points: Pt[]; color: Color };
+export type PencilMark = { id: string; kind: "pencil"; points: Pt[]; color: Color; size?: Size };
 export type Mark =
   | ArrowMark
   | PencilMark
-  | { id: string; kind: "box"; rect: Box; color: Color }
+  | { id: string; kind: "box"; rect: Box; color: Color; size?: Size }
   | TextMark
   | { id: string; kind: "blur"; rect: Box };
 
-export type Doc = { marks: Mark[]; selected: string | null; lastColor: Color };
+/** `lastColor` and `lastSize`: what the next mark gets (the last one picked). */
+export type Doc = { marks: Mark[]; selected: string | null; lastColor: Color; lastSize?: Size };
 
 export type Action =
   | { type: "add"; mark: Mark }
@@ -41,23 +49,49 @@ export type Action =
   | { type: "select"; id: string | null }
   | { type: "flip"; id: string }
   | { type: "heads"; id: string; heads: Heads }
-  | { type: "color"; id: string; color: Color };
+  | { type: "color"; id: string; color: Color }
+  | { type: "size"; id: string; size: Size };
 
 function mapMark(doc: Doc, id: string, f: (m: Mark) => Mark): Doc {
   return { ...doc, marks: doc.marks.map((m) => (m.id === id ? f(m) : m)) };
 }
 
 const colorOf = (m: Mark): Color | undefined => (m.kind === "blur" ? undefined : m.color);
+/** A mark's size; none for blur. */
+export const sizeOf = (m: Mark): Size | undefined => (m.kind === "blur" ? undefined : (m.size ?? "m"));
+
+/** `m` at `size` (medium is left out, as the default). Blur has no size. */
+export function withSize<M extends Mark>(m: M, size: Size): M {
+  if (m.kind === "blur") return m;
+  const { size: _old, ...rest } = m as M & { size?: Size };
+  return (size === "m" ? rest : { ...rest, size }) as M;
+}
+
+/** The size one step bigger (`by` 1) or smaller (-1), staying within small…large. */
+export function stepSize(size: Size, by: 1 | -1): Size {
+  return SIZES[Math.max(0, Math.min(SIZES.length - 1, SIZES.indexOf(size) + by))];
+}
 
 export function reduce(doc: Doc, a: Action): Doc {
   switch (a.type) {
     case "add":
       // A mark given its own colour (text coloured while typing) makes that the next one's too.
-      return { ...doc, marks: [...doc.marks, a.mark], selected: a.mark.id, lastColor: colorOf(a.mark) ?? doc.lastColor };
+      return {
+        ...doc,
+        marks: [...doc.marks, a.mark],
+        selected: a.mark.id,
+        lastColor: colorOf(a.mark) ?? doc.lastColor,
+        lastSize: sizeOf(a.mark) ?? doc.lastSize,
+      };
     case "update": {
       const before = doc.marks.find((m) => m.id === a.mark.id);
       const recoloured = before && colorOf(before) !== colorOf(a.mark) ? colorOf(a.mark) : undefined;
-      return { ...mapMark(doc, a.mark.id, () => a.mark), lastColor: recoloured ?? doc.lastColor };
+      const resized = before && sizeOf(before) !== sizeOf(a.mark) ? sizeOf(a.mark) : undefined;
+      return {
+        ...mapMark(doc, a.mark.id, () => a.mark),
+        lastColor: recoloured ?? doc.lastColor,
+        lastSize: resized ?? doc.lastSize,
+      };
     }
     case "delete":
       return {
@@ -76,6 +110,10 @@ export function reduce(doc: Doc, a: Action): Doc {
     case "color": {
       const next = mapMark(doc, a.id, (m) => (m.kind === "blur" ? m : { ...m, color: a.color }));
       return { ...next, lastColor: a.color };
+    }
+    case "size": {
+      const next = mapMark(doc, a.id, (m) => withSize(m, a.size));
+      return { ...next, lastSize: a.size };
     }
   }
 }

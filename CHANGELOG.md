@@ -9,8 +9,8 @@ All notable changes to SnapToCursor are listed here. The format follows
 ### Added
 
 - Screenshots on the Mac: press ⌘⇧2 to pick a window, an area or the whole screen, and mark it
-  up with arrows, rectangles, multi-line text, pencil and blur (keys A or L, R, T, P, B; ⇧, ⌥, ⌘D and the
-  arrow keys work as in Figma). Going to the clipboard, it's there as soon as you pick,
+  up with arrows, rectangles, multi-line text, pencil and blur in three sizes (keys A or L, R, T, P, B;
+  ⇧, ⌥, ⌘D, ⌘⇧> / ⌘⇧< and the arrow keys work as in Figma). Going to the clipboard, it's there as soon as you pick,
   and Done replaces it with the marked-up image; going to a folder, Done saves it to your save
   folder. The editor's own toggle chooses. Agents get it from `get_latest_capture`. Needs
   macOS 14 and Screen Recording permission.

@@ -358,6 +358,49 @@ describe("screenshot editor", () => {
     expect(painted()).toEqual([]);
   });
 
+  it("sizes_in_the_menu_and_cmd_shift_angle_brackets_resize_and_are_remembered", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]);
+    const pressedSize = () =>
+      ["Small", "Medium", "Large"].filter((n) => screen.getByRole("button", { name: n }).getAttribute("aria-pressed") === "true");
+    expect(pressedSize()).toEqual(["Medium"]);
+    expect(painted()[0]).not.toHaveProperty("size"); // medium is the default, left out
+    fireEvent.click(screen.getByRole("button", { name: "Large" }));
+    expect(painted()[0]).toMatchObject({ size: "l" });
+    // ⌘⇧< and ⌘⇧> step down and up, and stop at the ends.
+    fireEvent.keyDown(window, { key: "<", code: "Comma", metaKey: true, shiftKey: true });
+    expect(painted()[0]).not.toHaveProperty("size");
+    fireEvent.keyDown(window, { key: "<", code: "Comma", metaKey: true, shiftKey: true });
+    fireEvent.keyDown(window, { key: "<", code: "Comma", metaKey: true, shiftKey: true });
+    expect(painted()[0]).toMatchObject({ size: "s" });
+    expect(pressedSize()).toEqual(["Small"]);
+    // The next mark gets the last size picked.
+    key("r");
+    drag(stage, [400, 300], [500, 400]);
+    expect(painted()[1]).toMatchObject({ kind: "box", size: "s" });
+    // Each change is one undo step (the extra ⌘⇧< at small made none).
+    key("z", { metaKey: true });
+    key("z", { metaKey: true });
+    expect(painted()).toHaveLength(1);
+    expect(painted()[0]).not.toHaveProperty("size");
+  });
+
+  it("text_size_changes_while_typing_and_the_field_follows", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    const input = screen.getByRole("textbox", { name: "Text" });
+    fireEvent.change(input, { target: { value: "Hi" } });
+    const before = parseFloat(input.style.lineHeight);
+    fireEvent.keyDown(input, { key: ">", code: "Period", metaKey: true, shiftKey: true });
+    expect(screen.queryByRole("textbox", { name: "Text" })).not.toBeNull();
+    expect(painted()).toEqual([expect.objectContaining({ text: "Hi", size: "l" })]);
+    expect(parseFloat(input.style.lineHeight)).toBeCloseTo(before * 1.6);
+    fireEvent.click(screen.getByRole("button", { name: "Small" }));
+    expect(painted()).toEqual([expect.objectContaining({ text: "Hi", size: "s" })]);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "Hi", size: "s" })]);
+  });
+
   it("delete_in_the_menu_while_typing_drops_the_text", async () => {
     const stage = await renderEditor();
     fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });

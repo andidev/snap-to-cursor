@@ -1,7 +1,7 @@
 // The editor's pointer gestures as pure geometry: what a drag in progress makes of a mark.
 // Coordinates are image pixels.
 import { sampleCurve } from "./curve";
-import { arrowPoints, normalizeBox, type ArrowMark, type Box, type Color, type Mark, type Pt } from "./marks";
+import { arrowPoints, normalizeBox, withSize, type ArrowMark, type Box, type Color, type Mark, type Pt, type Size } from "./marks";
 
 export type Tool = "arrow" | "box" | "text" | "pencil" | "blur";
 
@@ -13,7 +13,7 @@ export type Gesture =
    * Drawing a new mark. With Text, the drag sets the width of a new text box (`min` the narrowest);
    * with Pencil, `points` collects the path after `down`.
    */
-  | { kind: "draw"; tool: Tool; down: Pt; id: string; color: Color; min?: number; points?: Pt[] }
+  | { kind: "draw"; tool: Tool; down: Pt; id: string; color: Color; size?: Size; min?: number; points?: Pt[] }
   /** Moving the selected mark; with `copy` (⌥ held at the press), a copy with that id moves instead. */
   | { kind: "move"; mark: Mark; down: Pt; copy?: string }
   /** Reshaping by a handle. For text, `mark` has its width fixed and `min` is the narrowest. */
@@ -134,31 +134,8 @@ const mirror = (c: Pt, p: Pt): Pt => ({ x: 2 * c.x - p.x, y: 2 * c.y - p.y });
  */
 export function gestureMark(g: Gesture, p: Pt, mods: Mods = {}): Mark {
   switch (g.kind) {
-    case "draw": {
-      let q = p;
-      if (mods.shift && g.tool === "arrow") q = snap45(g.down, p);
-      else if (mods.shift && (g.tool === "box" || g.tool === "blur")) q = keepRatio(g.down, p, 1, 1);
-      const a = mods.alt ? mirror(g.down, q) : g.down;
-      switch (g.tool) {
-        case "pencil": {
-          const pts = [g.down, ...(g.points ?? [])];
-          const last = pts[pts.length - 1];
-          if (last.x !== p.x || last.y !== p.y) pts.push(p);
-          return { id: g.id, kind: "pencil", points: pts, color: g.color };
-        }
-        case "arrow":
-          return { id: g.id, kind: "arrow", from: a, to: q, heads: "end", color: g.color };
-        case "box":
-          return { id: g.id, kind: "box", rect: between(a, q), color: g.color };
-        case "blur":
-          return { id: g.id, kind: "blur", rect: between(a, q) };
-        case "text": {
-          const r = between(a, q);
-          return { id: g.id, kind: "text", at: { x: r.x, y: r.y }, text: "", width: Math.max(g.min ?? 1, r.w), color: g.color };
-        }
-      }
-      break;
-    }
+    case "draw":
+      return withSize(drawn(g, p, mods), g.size ?? "m");
     case "move": {
       let dx = p.x - g.down.x;
       let dy = p.y - g.down.y;
@@ -206,6 +183,32 @@ export function gestureMark(g: Gesture, p: Pt, mods: Mods = {}): Mark {
       const via = [...(g.mark.via ?? [])];
       via.splice(g.index, 0, p);
       return { ...g.mark, via };
+    }
+  }
+}
+
+/** The new mark a draw gesture makes (at medium size; `gestureMark` gives it the gesture's). */
+function drawn(g: Extract<Gesture, { kind: "draw" }>, p: Pt, mods: Mods): Mark {
+  let q = p;
+  if (mods.shift && g.tool === "arrow") q = snap45(g.down, p);
+  else if (mods.shift && (g.tool === "box" || g.tool === "blur")) q = keepRatio(g.down, p, 1, 1);
+  const a = mods.alt ? mirror(g.down, q) : g.down;
+  switch (g.tool) {
+    case "pencil": {
+      const pts = [g.down, ...(g.points ?? [])];
+      const last = pts[pts.length - 1];
+      if (last.x !== p.x || last.y !== p.y) pts.push(p);
+      return { id: g.id, kind: "pencil", points: pts, color: g.color };
+    }
+    case "arrow":
+      return { id: g.id, kind: "arrow", from: a, to: q, heads: "end", color: g.color };
+    case "box":
+      return { id: g.id, kind: "box", rect: between(a, q), color: g.color };
+    case "blur":
+      return { id: g.id, kind: "blur", rect: between(a, q) };
+    case "text": {
+      const r = between(a, q);
+      return { id: g.id, kind: "text", at: { x: r.x, y: r.y }, text: "", width: Math.max(g.min ?? 1, r.w), color: g.color };
     }
   }
 }

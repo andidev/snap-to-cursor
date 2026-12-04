@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arrowGeometry, clampToCanvas, drawDoc, exportRect, strokeWidth } from "../src/screenshot/draw";
+import { arrowGeometry, clampToCanvas, drawDoc, exportRect, fontSize, strokeWidth, textFont } from "../src/screenshot/draw";
 import type { Mark } from "../src/screenshot/marks";
 
 /**
@@ -109,6 +109,29 @@ describe("drawDoc", () => {
     ]);
     // Two passes: an outline, then the colour.
     expect(styles.length).toBe(2);
+  });
+
+  it("a_mark_s_size_scales_its_line_width_and_text_its_letters", () => {
+    // 3000 px wide: 10 px strokes, so small 6, large 16; text 50 px, large 80 px.
+    const widths = (size?: "s" | "l") => {
+      const { ctx } = fakeCtx();
+      const seen: number[] = [];
+      const t = ctx as unknown as Record<string, unknown>;
+      drawDoc(new Proxy(t, {
+        set(o, k: string, v) {
+          if (k === "lineWidth") seen.push(v as number);
+          o[k] = v;
+          return true;
+        },
+      }) as unknown as CanvasRenderingContext2D, img, [{ id: "b", kind: "box", rect: { x: 0, y: 0, w: 10, h: 10 }, color: "red", size }]);
+      return seen;
+    };
+    // Outline pass (twice the width), then the colour pass.
+    expect(widths()).toEqual([20, 10]);
+    expect(widths("s")).toEqual([12, 6]);
+    expect(widths("l")).toEqual([32, 16]);
+    expect(fontSize(3000, "l")).toBe(80);
+    expect(textFont(3000, "s")).toContain("bold 30px");
   });
 
   it("blur uses max(12, w/40) px and scales with the region", () => {
