@@ -165,6 +165,9 @@ fn build_targets(cap: &PasteInput) -> anyhow::Result<Vec<(&'static str, Vec<u8>)
             None,
             None,
         )),
+        CaptureKind::Screenshot => {
+            anyhow::bail!("screenshots are copied by the screenshot session")
+        }
     }
 }
 
