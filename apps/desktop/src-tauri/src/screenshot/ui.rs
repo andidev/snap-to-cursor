@@ -462,6 +462,14 @@ fn discard_editor(app: &AppHandle) {
     });
 }
 
+/// The app is quitting, or restarting for an update: an open editor counts as Esc (the capture
+/// is deleted and the clipboard put back if it still holds ours). Blocks briefly.
+pub fn discard_on_exit(app: &AppHandle) {
+    if let Some(session) = session_state(app) {
+        session.discard();
+    }
+}
+
 /// Serves `frozen://<display id>` (the picking session's PNG of that display) and
 /// `frozen://capture` (the edited capture's current file). Looked up off the main thread: the
 /// session can be busy saving a pick.

@@ -611,13 +611,16 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error building tauri app")
-        .run(|_app, event| {
+        .run(|app, event| match event {
             // Menu-bar app: keep running when the settings window closes.
-            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
                 if code.is_none() {
                     api.prevent_exit();
                 }
             }
+            // Quit, or a restart for an update: a screenshot being edited is discarded.
+            tauri::RunEvent::Exit => crate::screenshot::ui::discard_on_exit(app),
+            _ => {}
         });
 }
 
