@@ -58,6 +58,67 @@ fn build_pair(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
         .build()
 }
 
+/// Whether a screenshot editor is open, for `sync_dock`.
+static EDITOR_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// macOS: SnapToCursor shows in the Dock and ⌘Tab while any of its windows is open (Settings,
+/// Connect a Phone, a screenshot editor), and is a menu-bar-only app otherwise.
+pub fn wants_dock(settings: bool, pair: bool, editor: bool) -> bool {
+    settings || pair || editor
+}
+
+/// Sets the activation policy from the windows open now. Without a Dock icon and a place in
+/// ⌘Tab, every app the owner switches to lifts its windows above ours, and nothing can lift
+/// ours back: they sink under everything. Main thread only.
+pub fn sync_dock(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let visible = |label: &str| {
+            app.get_webview_window(label)
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false)
+        };
+        let dock = wants_dock(
+            visible(SETTINGS_LABEL),
+            visible(PAIR_LABEL),
+            EDITOR_OPEN.load(Ordering::SeqCst),
+        );
+        let policy = if dock {
+            tauri::ActivationPolicy::Regular
+        } else {
+            tauri::ActivationPolicy::Accessory
+        };
+        if let Err(e) = app.set_activation_policy(policy) {
+            eprintln!("could not set the activation policy: {e}");
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
+/// A screenshot editor opened or closed. Main thread only.
+pub fn set_editor_open(app: &AppHandle, open: bool) {
+    EDITOR_OPEN.store(open, Ordering::SeqCst);
+    sync_dock(app);
+}
+
+/// A click on the Dock icon: the editor first, then Settings, then Connect a Phone. Main
+/// thread only.
+fn bring_back(app: &AppHandle) {
+    if crate::screenshot::ui::bring_editor_back(app) {
+        return;
+    }
+    for label in [SETTINGS_LABEL, PAIR_LABEL] {
+        if let Some(w) = app.get_webview_window(label) {
+            if w.is_visible().unwrap_or(false) {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+                return;
+            }
+        }
+    }
+}
+
 /// Show a window and bring the app forward: as an Accessory (no Dock icon) app,
 /// a window that is only shown opens behind whatever app is in front.
 fn show_window(
@@ -88,6 +149,7 @@ fn show_window(
         return;
     }
     let _ = window.show();
+    sync_dock(app);
     let _ = window.set_focus();
 }
 
@@ -624,6 +686,7 @@ pub fn run() {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
+                    sync_dock(window.app_handle());
                 }
             }
         })
@@ -649,11 +712,9 @@ pub fn run() {
                     crate::screenshot::ui::open_image(app, path, true);
                 }
             }
-            // A click on the Dock icon, which shows only while an editor is open.
+            // A click on the Dock icon, which shows only while one of our windows is open.
             #[cfg(target_os = "macos")]
-            tauri::RunEvent::Reopen { .. } => {
-                crate::screenshot::ui::bring_editor_back(app);
-            }
+            tauri::RunEvent::Reopen { .. } => bring_back(app),
             _ => {}
         });
 }
@@ -775,6 +836,17 @@ fn keep_update_item_in_step(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn in_the_dock_while_any_window_is_open() {
+        assert!(!wants_dock(false, false, false));
+        assert!(wants_dock(true, false, false));
+        assert!(wants_dock(false, true, false));
+        assert!(wants_dock(false, false, true));
+        // Closing the editor keeps the Dock icon while Settings is still open.
+        assert!(wants_dock(true, false, false));
+    }
+
     use super::*;
 
     #[test]

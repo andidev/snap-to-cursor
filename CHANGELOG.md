@@ -24,6 +24,12 @@ All notable changes to SnapToCursor are listed here. The format follows
 - "Report an issue…" in the menu (and at the bottom of Settings) opens a bug report on GitHub
   with your SnapToCursor version and system already filled in.
 
+### Fixed
+
+- On a Mac, Settings and Connect a Phone no longer sink under every other window. While one
+  is open, SnapToCursor shows in the Dock and in ⌘Tab, as it already did for the screenshot
+  editor, so it can be brought back to the front.
+
 ## [0.3.0] - 2026-12-03
 
 SnapToCursor for Linux.
