@@ -16,7 +16,7 @@ use tauri::{
 };
 
 use super::picker::GestureDto;
-use super::session::{EditorInit, FinishOutcome, Session, StartOutcome};
+use super::session::{EditorInit, FinishOutcome, OpenOutcome, Pending, Session, StartOutcome};
 use super::settings::{GoesTo, PickerStyle, ScreenshotConfig};
 use super::Rect;
 use crate::commands::ShortcutRegistrar;
@@ -38,6 +38,9 @@ const LABEL_PREFIX: &str = "picker-";
 const PERMISSION_TITLE: &str = "Screen Recording permission needed";
 const PERMISSION_MESSAGE: &str =
     "SnapToCursor needs Screen Recording permission to take screenshots.";
+const OPEN_FAILED_TITLE: &str = "Couldn't open the image";
+const NOTHING_TO_EDIT_TITLE: &str = "No screenshot to edit";
+const NOTHING_TO_EDIT_MESSAGE: &str = "Take a screenshot first.";
 
 /// The overlay window's label for a display.
 pub fn label(display: u32) -> String {
@@ -300,6 +303,49 @@ pub fn take_screenshot(app: &AppHandle) {
     };
     let app = app.clone();
     std::thread::spawn(move || start(&app, &session, pressed));
+}
+
+/// Open With (an image file) or Edit Last Screenshot: the image opens in the editor on the
+/// display under the mouse. `beside`: Folder mode saves next to the file. Any thread.
+pub fn open_image(app: &AppHandle, path: std::path::PathBuf, beside: bool) {
+    let Some(session) = session_state(app) else {
+        return;
+    };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let displays = super::display_frames();
+        let mouse = super::mouse_location();
+        let Some(&(id, frame)) = displays
+            .iter()
+            .find(|(_, f)| mouse.is_some_and(|p| f.contains(p)))
+            .or(displays.first())
+        else {
+            eprintln!("screenshot: no display to open {} on", path.display());
+            return;
+        };
+        match session.open_image(&path, beside, frame, super::display_scale(id)) {
+            OpenOutcome::Editing => open_editor(&app, &session),
+            OpenOutcome::FinishingEditor => {
+                let target = EventTarget::webview_window(EDITOR_LABEL);
+                let _ = app.emit_to(target, FINISH_REQUEST_EVENT, ());
+            }
+            OpenOutcome::Busy => eprintln!("screenshot: picking; ignored {}", path.display()),
+            OpenOutcome::Failed(reason) => {
+                TauriNotifier(app.clone()).notify(OPEN_FAILED_TITLE, &reason)
+            }
+        }
+    });
+}
+
+/// The menu's Edit Last Screenshot: the latest screenshot in the editor, or a notification.
+pub fn edit_last_screenshot(app: &AppHandle) {
+    let Some(session) = session_state(app) else {
+        return;
+    };
+    match session.latest_screenshot() {
+        Some(path) => open_image(app, path, false),
+        None => TauriNotifier(app.clone()).notify(NOTHING_TO_EDIT_TITLE, NOTHING_TO_EDIT_MESSAGE),
+    }
 }
 
 /// Runs the shortcut: show the overlays and grab meanwhile, or whatever else the session says.
@@ -720,9 +766,13 @@ pub async fn screenshot_done(
         .map_err(|e| e.to_string())?;
     if !matches!(outcome, FinishOutcome::Failed(_)) {
         close_editor(&app);
-        if session.take_pending() == Some(super::session::Pending::Pick) {
-            let app = app.clone();
-            std::thread::spawn(move || start(&app, &session, Instant::now()));
+        match session.take_pending() {
+            Some(Pending::Pick) => {
+                let app = app.clone();
+                std::thread::spawn(move || start(&app, &session, Instant::now()));
+            }
+            Some(Pending::Open { path, beside }) => open_image(&app, path, beside),
+            None => {}
         }
     }
     Ok(outcome)
