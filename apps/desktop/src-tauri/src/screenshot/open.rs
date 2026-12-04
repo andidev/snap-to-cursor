@@ -33,7 +33,11 @@ pub fn load_image(path: &Path) -> Result<LoadedImage, String> {
     if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
         return Err(not_image());
     }
-    let img = image::load_from_memory_with_format(&bytes, format)
+    // A JPEG cut short still decodes, its missing part grey: refuse it as the broken file it is.
+    if format == image::ImageFormat::Jpeg && !ends_with_eoi(&bytes) {
+        return Err(not_image());
+    }
+    let img = decode_upright(&bytes, format)
         .map_err(|_| not_image())?
         .to_rgba8();
     let png = super::encode::encode_png(&img).map_err(|e| format!("{name}: {e}"))?;
@@ -43,6 +47,30 @@ pub fn load_image(path: &Path) -> Result<LoadedImage, String> {
         scale: png_scale(&bytes),
         png,
     })
+}
+
+/// Decodes, turned the way its EXIF orientation says (a portrait camera photo is stored
+/// sideways), as Preview shows it.
+fn decode_upright(
+    bytes: &[u8],
+    format: image::ImageFormat,
+) -> image::ImageResult<image::DynamicImage> {
+    use image::ImageDecoder;
+    let mut decoder =
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), format).into_decoder()?;
+    let orientation = decoder.orientation()?;
+    let mut img = image::DynamicImage::from_decoder(decoder)?;
+    img.apply_orientation(orientation);
+    Ok(img)
+}
+
+/// Whether a JPEG ends with its End Of Image marker (trailing padding allowed).
+fn ends_with_eoi(jpeg: &[u8]) -> bool {
+    let end = jpeg
+        .iter()
+        .rposition(|&b| b != 0 && b != b'\n' && b != b'\r')
+        .map_or(0, |i| i + 1);
+    jpeg[..end].ends_with(&[0xff, 0xd9])
 }
 
 /// Pixels per point from a PNG's `pHYs` chunk (metre unit): dpi / 72, to the nearest 0.5,
@@ -168,10 +196,60 @@ mod tests {
         std::fs::create_dir(d.path().join("t")).unwrap();
         std::fs::write(&text, b"hello, not an image").unwrap();
         let missing = d.path().join("m").join("x.png");
-        for p in [empty, text, missing] {
+        // A JPEG cut short: its decoder would fill the rest with grey.
+        let cut = d.path().join("c").join("x.png");
+        std::fs::create_dir(d.path().join("c")).unwrap();
+        let full = jpeg_bytes(64, 48);
+        std::fs::write(&cut, &full[..full.len() / 2]).unwrap();
+        for p in [empty, text, missing, cut] {
             let e = load_image(&p).unwrap_err();
             assert!(e.contains("x.png"), "{e}");
         }
+    }
+
+    /// A `w`×`h` JPEG of noise (so it has real scan data to cut).
+    fn jpeg_bytes(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbImage::from_fn(w, h, |x, y| {
+            image::Rgb([
+                (x * 37 % 256) as u8,
+                (y * 91 % 256) as u8,
+                ((x ^ y) * 13 % 256) as u8,
+            ])
+        });
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+        out.into_inner()
+    }
+
+    /// `jpeg` with an EXIF APP1 segment right after SOI saying Orientation = `o`.
+    fn with_orientation(jpeg: Vec<u8>, o: u16) -> Vec<u8> {
+        let mut tiff = b"MM\x00\x2a\x00\x00\x00\x08".to_vec();
+        tiff.extend_from_slice(&1u16.to_be_bytes()); // one IFD entry
+        tiff.extend_from_slice(&0x0112u16.to_be_bytes()); // Orientation
+        tiff.extend_from_slice(&3u16.to_be_bytes()); // SHORT
+        tiff.extend_from_slice(&1u32.to_be_bytes());
+        tiff.extend_from_slice(&o.to_be_bytes());
+        tiff.extend_from_slice(&[0, 0]);
+        tiff.extend_from_slice(&0u32.to_be_bytes()); // no next IFD
+        let mut app1 = b"Exif\x00\x00".to_vec();
+        app1.extend_from_slice(&tiff);
+        let mut seg = vec![0xff, 0xe1];
+        seg.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
+        seg.extend_from_slice(&app1);
+        let mut out = jpeg[..2].to_vec();
+        out.extend_from_slice(&seg);
+        out.extend_from_slice(&jpeg[2..]);
+        out
+    }
+
+    #[test]
+    fn load_image_applies_jpeg_orientation() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("portrait.jpg");
+        // Stored 64×48 and tagged "rotate 90° clockwise": shown 48×64, as Preview shows it.
+        std::fs::write(&path, with_orientation(jpeg_bytes(64, 48), 6)).unwrap();
+        let img = load_image(&path).unwrap();
+        assert_eq!((img.width, img.height), (48, 64));
     }
 
     #[test]
