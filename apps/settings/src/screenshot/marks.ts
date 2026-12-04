@@ -15,12 +15,12 @@ export const COLORS: Record<Color, string> = {
 export type Pt = { x: number; y: number };
 /**
  * A mark's size: small, medium (the default, left out of the mark) or large. Text gets that letter
- * size, lines that thickness, in points (see draw.ts): 15, 24 and 37.5 pt text, 3, 4.8 and 7.5 pt
+ * size, lines that thickness, in points (see draw.ts): 15, 28 and 42 pt text, 3, 5.6 and 8.4 pt
  * lines.
  */
 export type Size = "s" | "m" | "l";
 export const SIZES: Size[] = ["s", "m", "l"];
-export const SIZE_SCALE: Record<Size, number> = { s: 0.625, m: 1, l: 1.5625 };
+export const SIZE_SCALE: Record<Size, number> = { s: 15 / 28, m: 1, l: 1.5 };
 export type Box = { x: number; y: number; w: number; h: number };
 /**
  * Text: lines split by Enter. With a `width` (set by dragging its side) it wraps to that width;

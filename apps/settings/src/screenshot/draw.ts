@@ -12,8 +12,8 @@ const OUTLINE_LIGHT = "#ffffff";
 const hundredths = (v: number) => Math.round(v * 100) / 100;
 
 /** A medium mark's line width and letter size, in points: bold enough to read in a shared screenshot. */
-export const STROKE_PT = 4.8;
-export const TEXT_PT = 24;
+export const STROKE_PT = 5.6;
+export const TEXT_PT = 28;
 
 /**
  * A medium line's width in image pixels. Marks are sized in points, so they look the same on any

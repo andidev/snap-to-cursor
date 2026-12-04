@@ -223,11 +223,11 @@ describe("screenshot editor", () => {
     fireEvent.change(input, { target: { value: "aa bb cc" } });
     fireEvent.keyDown(input, { key: "Escape" });
     expect(painted()).toEqual([expect.objectContaining({ kind: "text", at: { x: 100, y: 100 }, width: 80, text: "aa bb cc" })]);
-    // A tiny drag still makes a box about a letter wide (the 48 px font).
+    // A tiny drag still makes a box about a letter wide (the 56 px font).
     drag(stage, [400, 100], [405, 101]);
     fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "x" } });
     fireEvent.keyDown(screen.getByRole("textbox", { name: "Text" }), { key: "Escape" });
-    expect(painted()[1]).toMatchObject({ width: 48 });
+    expect(painted()[1]).toMatchObject({ width: 56 });
   });
 
   it("pencil_draws_the_path_of_the_drag_and_moves_like_any_mark", async () => {
@@ -414,7 +414,7 @@ describe("screenshot editor", () => {
     fireEvent.keyDown(input, { key: ">", code: "Period", metaKey: true, shiftKey: true });
     expect(screen.queryByRole("textbox", { name: "Text" })).not.toBeNull();
     expect(painted()).toEqual([expect.objectContaining({ text: "Hi", size: "l" })]);
-    expect(parseFloat(input.style.lineHeight)).toBeCloseTo(before * 1.5625);
+    expect(parseFloat(input.style.lineHeight)).toBeCloseTo(before * 1.5);
     fireEvent.click(screen.getByRole("button", { name: "Small" }));
     expect(painted()).toEqual([expect.objectContaining({ text: "Hi", size: "s" })]);
     fireEvent.keyDown(input, { key: "Escape" });
@@ -432,7 +432,7 @@ describe("screenshot editor", () => {
 
   it("dragging_a_text_side_fixes_its_width_and_double_click_lets_it_go", async () => {
     const stage = await renderEditor();
-    // Text at (50, 30): 48 px font, 60 px lines, 10 px letters in the test's measure.
+    // Text at (50, 25): 56 px font, 70 px lines, 10 px letters in the test's measure.
     fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
     const input = screen.getByRole("textbox", { name: "Text" });
     fireEvent.change(input, { target: { value: "one two three" } });
@@ -442,17 +442,17 @@ describe("screenshot editor", () => {
     fireEvent.mouseMove(window, { clientX: 180, clientY: 60 });
     expect(stage.style.cursor).toBe("ew-resize");
     drag(stage, [180, 60], [150, 60]);
-    expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "one two three", width: 100, at: { x: 50, y: 30 } })]);
-    // Now two lines ("one two ", "three"): 120 px tall, sides at mid-height y 90.
+    expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "one two three", width: 100, at: { x: 50, y: 25 } })]);
+    // Now two lines ("one two ", "three"): 140 px tall, sides at mid-height y 95.
     // The left side moves the box's start; the right side stays where it is.
-    drag(stage, [50, 90], [60, 90]);
-    expect(painted()).toEqual([expect.objectContaining({ width: 90, at: { x: 60, y: 30 } })]);
+    drag(stage, [50, 95], [60, 95]);
+    expect(painted()).toEqual([expect.objectContaining({ width: 90, at: { x: 60, y: 25 } })]);
     // Never narrower than about a letter (the font size).
-    drag(stage, [60, 90], [200, 90]);
-    expect(painted()).toEqual([expect.objectContaining({ width: 48, at: { x: 102, y: 30 } })]);
-    // Double-clicking a side: back to the width of its longest line. Four lines now ("one ",
-    // "two ", "thre", "e"), so mid-height is y 150.
-    fireEvent.doubleClick(stage, { clientX: 150, clientY: 150 });
+    drag(stage, [60, 95], [200, 95]);
+    expect(painted()).toEqual([expect.objectContaining({ width: 56, at: { x: 94, y: 25 } })]);
+    // Double-clicking a side: back to the width of its longest line. Three lines now ("one ",
+    // "two ", "three"), so mid-height is y 130.
+    fireEvent.doubleClick(stage, { clientX: 150, clientY: 130 });
     expect((painted()[0] as Extract<Mark, { kind: "text" }>).width).toBeUndefined();
   });
 
