@@ -190,9 +190,9 @@ export default function Picker({ display }: { display: number }) {
   };
 
   // Points on the display: the overlay's margin past it counts as its edge.
-  const point = (e: ReactMouseEvent): Pt => toDisplay(e.clientX, e.clientY);
+  const point = (e: { clientX: number; clientY: number }): Pt => toDisplay(e.clientX, e.clientY);
 
-  const onMouseMove = (e: ReactMouseEvent) => {
+  const onMouseMove = (e: MouseEvent) => {
     const p = point(e);
     const before = mouse.current;
     mouse.current = p;
@@ -216,7 +216,7 @@ export default function Picker({ display }: { display: number }) {
     down.current = p;
   };
 
-  const onMouseUp = (e: ReactMouseEvent) => {
+  const onMouseUp = (e: MouseEvent) => {
     if (e.button !== 0 || !down.current) return;
     const start = down.current;
     const end = point(e);
@@ -225,6 +225,22 @@ export default function Picker({ display }: { display: number }) {
     if (isDrag(start, end)) finish({ kind: "drag", x: start.x, y: start.y, x2: end.x, y2: end.y });
     else finish({ kind: "click", x: end.x, y: end.y });
   };
+
+  // Moves and the release are followed on the whole window, not just the picker: once a drag
+  // goes past the web view's edge (onto the next display) they reach the page, not the picker,
+  // and a release out there would leave the drag stuck.
+  const follow = useRef({ onMouseMove, onMouseUp });
+  follow.current = { onMouseMove, onMouseUp };
+  useEffect(() => {
+    const move = (e: MouseEvent) => follow.current.onMouseMove(e);
+    const up = (e: MouseEvent) => follow.current.onMouseUp(e);
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+    return () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+  }, []);
 
   const area = drag ? dragRect(drag.start, drag.end) : null;
   const spot = area ?? hover;
@@ -235,9 +251,7 @@ export default function Picker({ display }: { display: number }) {
       data-testid="picker"
       className="fixed inset-0 select-none overflow-hidden"
       style={{ cursor: "crosshair" }}
-      onMouseMove={onMouseMove}
       onMouseDown={onMouseDown}
-      onMouseUp={onMouseUp}
       onMouseLeave={() => {
         setHover(null);
         setAt(null);

@@ -66,6 +66,22 @@ describe("picker overlay", () => {
     ]);
   });
 
+  it("a_drag_onto_another_display_keeps_going_and_stops_at_this_one_s_edge", async () => {
+    // Past the web view's edge (onto the next display) the moves and the release reach the
+    // page, not the picker: the drag still follows them, held to this display.
+    const el = await renderPicker();
+    fireEvent.mouseDown(el, { clientX: 900, clientY: 20, button: 0 });
+    fireEvent.mouseMove(document.documentElement, { clientX: 1100, clientY: 70 });
+    expect(screen.getByText(/× 50/)).toBeTruthy();
+    fireEvent.mouseUp(document.documentElement, { clientX: 1200, clientY: 90, button: 0 });
+    expect(finishCalls()).toEqual([
+      [
+        "picker_finish",
+        { display: 1, gesture: { kind: "drag", x: 900, y: 20, x2: window.innerWidth - 0.01, y2: 90 } },
+      ],
+    ]);
+  });
+
   it("click_reports_a_click", async () => {
     const el = await renderPicker();
     fireEvent.mouseDown(el, { clientX: 50, clientY: 60, button: 0 });
