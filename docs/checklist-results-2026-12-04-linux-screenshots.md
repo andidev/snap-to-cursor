@@ -161,6 +161,32 @@ ignored clipboard hardware tests fail at random there (a different one each run;
 clipboard suddenly held Plasma's own file-manager types between two of the test's copies):
 Klipper takes the clipboard over between quick back-to-back copies. They pass on GNOME.
 
+## Two displays (GNOME 46 on Wayland)
+
+The VM was given a second virtual display (VirtualBox `--monitor-count 2`), to the right of the
+first.
+
+**Same scale** (two 1280×800 displays at scale 1): pass.
+- The grab covers both displays (image 2560×800, about 760 ms), and both get an overlay.
+- A drag on display 2 opens the editor on display 2 with display 2's pixels; Enter gave a
+  500×300 PNG.
+- A click on display 2 takes display 2 at 1280×800.
+- Esc closed the picker in 24 of 25 rounds (one loss in the first batch, then 20 of 20).
+
+**Mixed scale** (display 1 at scale 1, display 2 at 2560×1600 at scale 2): **fails, not fixed.**
+- The grab and the cut are right: the image is 3840×1600, display 1 is cut at 1280×800 and
+  display 2 at 2560×1600 (about 1.5 s).
+- The overlay on display 2 draws twice too large: only its top-left quarter shows, at double
+  size. Display 1 showed no overlay in one round and a quarter-size one in another.
+- Cause: GNOME without fractional scaling lays displays out in physical pixels. GTK then gives
+  display 2's geometry as 2560×1600 at scale 2, and tao multiplies by the scale again. So the
+  display's frame in points is 2560×1600 where its window is 1280×800. (Checked with
+  `Gdk.Monitor.get_geometry()` in the VM.)
+- The fix belongs in `linux_grab.rs`: in Mutter's physical layout mode (DisplayConfig
+  `layout-mode` 2), a display's size in points is its geometry divided by its scale, at the
+  geometry's position. Not done in this PR.
+- Fractional scaling (Mutter's logical layout) was not tried.
+
 ## Fixed during the run
 
 - **Lost keys on the picker:** WebKitGTK sometimes drops a key its just-shown window got. The
@@ -183,8 +209,8 @@ Klipper takes the clipboard over between quick back-to-back copies. They pass on
 
 ## Not tested
 
-- Several displays and fractional scaling (the VM has one display at scale 1). The cutting is
-  unit-tested.
+- Fractional scaling, and real hardware with several displays (two displays were tried in
+  the VM; see above).
 - Other Wayland desktops (Sway, Hyprland, …) and Plasma 6.
 - Pasting a screenshot into an app on Plasma Wayland (LibreOffice didn't open there in that
   session); the clipboard was read with `wl-paste`. Pasting into Writer on Plasma Wayland
