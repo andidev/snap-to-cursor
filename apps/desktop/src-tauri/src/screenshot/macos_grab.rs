@@ -138,20 +138,41 @@ fn grab_all() -> anyhow::Result<(Frozen, GrabTimes)> {
     let content_ms = started.elapsed().as_millis();
     let sc_displays = unsafe { content.displays() };
     let sc_windows = unsafe { content.windows() };
-    // SnapToCursor's own windows (the picker overlays above all) never appear in the image.
+    // The picker overlays never appear in the image; SnapToCursor's other windows (Settings,
+    // pairing, its menu bar icon) do. The filter leaves out our whole app except those windows,
+    // so an overlay that isn't listed yet (still being shown) stays out too.
     let own_pid = std::process::id() as i32;
     let own_apps: Vec<Retained<SCRunningApplication>> = unsafe { content.applications() }
         .iter()
         .filter(|a| unsafe { a.processID() } == own_pid)
         .collect();
     let own_apps = NSArray::from_retained_slice(&own_apps);
+    let listed: Vec<(i32, String)> = sc_windows
+        .iter()
+        .map(|w| unsafe {
+            (
+                w.owningApplication().map_or(0, |a| a.processID()),
+                w.title().map_or_else(String::new, |t| t.to_string()),
+            )
+        })
+        .collect();
+    let (kept, overlays) = own_windows_to_keep(&listed, own_pid);
+    if overlays == 0 {
+        eprintln!("grab: no picker overlay listed yet; leaving all of SnapToCursor out");
+    }
+    let kept: Vec<Retained<SCWindow>> = if overlays == 0 {
+        Vec::new()
+    } else {
+        kept.iter().map(|&i| sc_windows.objectAtIndex(i)).collect()
+    };
+    let kept = NSArray::from_retained_slice(&kept);
 
     // Start every display's capture, then wait for them together.
     let shots_started = Instant::now();
     let (tx, rx) = mpsc::channel::<(usize, anyhow::Result<Sendable<Retained<CGImage>>>)>();
     let mut pending = Vec::new();
     for (i, display) in sc_displays.iter().enumerate() {
-        let (frame, scale, filter, config) = display_capture(&display, &own_apps);
+        let (frame, scale, filter, config) = display_capture(&display, &own_apps, &kept);
         let tx = tx.clone();
         let handler = RcBlock::new(move |image: *mut CGImage, error: *mut NSError| {
             let result = unsafe { Retained::retain(image) }
@@ -240,12 +261,31 @@ fn to_rect(r: CGRect) -> Rect {
     }
 }
 
+/// Which of our own listed windows (`(pid, title)` per window) to keep in the image: their
+/// indexes, all but the picker overlays, and how many overlays were found.
+fn own_windows_to_keep(windows: &[(i32, String)], own_pid: i32) -> (Vec<usize>, usize) {
+    let mut kept = Vec::new();
+    let mut overlays = 0;
+    for (i, (pid, title)) in windows.iter().enumerate() {
+        if *pid != own_pid {
+            continue;
+        }
+        if title == super::OVERLAY_TITLE {
+            overlays += 1;
+        } else {
+            kept.push(i);
+        }
+    }
+    (kept, overlays)
+}
+
 /// The display's frame in global points, its scale, and the filter and
 /// configuration that capture it at its native pixel size without the cursor
-/// and without the windows of `excluded` apps.
+/// and without the windows of `excluded` apps, except the `excepted` windows.
 fn display_capture(
     display: &SCDisplay,
     excluded: &NSArray<SCRunningApplication>,
+    excepted: &NSArray<SCWindow>,
 ) -> (
     Rect,
     f64,
@@ -259,7 +299,7 @@ fn display_capture(
             SCContentFilter::alloc(),
             display,
             excluded,
-            &NSArray::<SCWindow>::new(),
+            excepted,
         )
     };
     let scale = unsafe { SCShareableContent::infoForFilter(&filter).pointPixelScale() } as f64;
@@ -343,6 +383,26 @@ fn to_rgba(image: &CGImage) -> anyhow::Result<image::RgbaImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_picker_overlays_are_left_out() {
+        let own = 7;
+        let w = |pid: i32, title: &str| (pid, title.to_string());
+        let listed = [
+            w(own, crate::screenshot::OVERLAY_TITLE),
+            w(own, "SnapToCursor Settings"),
+            w(3, "Safari"),
+            w(own, ""),
+            w(own, crate::screenshot::OVERLAY_TITLE),
+            w(3, crate::screenshot::OVERLAY_TITLE),
+        ];
+        assert_eq!(own_windows_to_keep(&listed, own), (vec![1, 3], 2));
+        // No overlay listed: the caller leaves the whole app out.
+        assert_eq!(
+            own_windows_to_keep(&[w(own, "SnapToCursor Settings")], own),
+            (vec![0], 0)
+        );
+    }
 
     /// Run by hand on a Mac with Screen Recording permission:
     /// `cargo test grabs_every_display -- --ignored --nocapture`.

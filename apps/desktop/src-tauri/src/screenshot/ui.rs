@@ -180,7 +180,8 @@ fn build_overlay(
         label(display),
         WebviewUrl::App(format!("index.html?display={display}#picker").into()),
     )
-    .title("SnapToCursor Screenshot")
+    // The grab finds the overlays by this title, to leave them out of the image.
+    .title(super::OVERLAY_TITLE)
     .decorations(false)
     .transparent(true)
     .shadow(false)

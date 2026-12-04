@@ -15,6 +15,10 @@ pub mod ui;
 #[cfg(not(target_os = "macos"))]
 mod unsupported;
 
+/// The picker overlays' window title. The grab leaves windows with this title out of the image;
+/// SnapToCursor's other windows (Settings, pairing) appear like any app's.
+pub const OVERLAY_TITLE: &str = "SnapToCursor Picker";
+
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
