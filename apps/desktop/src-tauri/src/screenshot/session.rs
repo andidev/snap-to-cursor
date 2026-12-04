@@ -1861,6 +1861,8 @@ mod tests {
         assert!(dir.join("Shot edited (2).png").is_file());
     }
 
+    // Read-only by Unix mode bits; Windows has no such folder permission to set here.
+    #[cfg(unix)]
     #[test]
     fn folder_done_falls_back_when_the_original_folder_is_read_only() {
         use std::os::unix::fs::PermissionsExt;
