@@ -1,11 +1,11 @@
 # Mac screenshots checklist results, 2026-12-04
 
-Branch `claude/screenshot-annotations-478458`, release build 0.3.0 (`scripts/build-mac.sh`), MacBook Air (MacBookAir10,1), macOS 27.2.1, one built-in Retina display. Claude ran the items with synthetic key and mouse input and read the results from screen captures and the app's log; the owner handled permission prompts.
+Branch `claude/screenshot-annotations-478458`, release build 0.3.0 (`scripts/build-mac.sh`), MacBook Air (MacBookAir10,1), macOS 27.2.1, the built-in Retina display, and from item 12 on a 3440×1440 non-Retina display connected while the app was running. Claude ran the items with synthetic key and mouse input and read the results from screen captures and the app's log; the owner handled permission prompts.
 
 | # | Item | Result | Notes |
 |---|------|--------|-------|
-| 1 | Two displays, one left of or above the main one | not run | Needs a second display. |
-| 2 | Retina and non-Retina | not run | Needs a non-Retina display. Retina only so far. |
+| 1 | Two displays, one left of or above the main one | partial | Display to the right only so far: a picker on each, no margin on the shared edge, whole-display and area picks on both. A drag across the shared edge froze there and never finished; fixed in 42ace1e, and it now stops at the start display's edge both ways. Left of or above still to run. |
+| 2 | Retina and non-Retina | pass | 300×200 pt on the Retina display → 600×400 px; 600×400 pt on the 1× display → 600×400 px; the whole 1× display → 3440×1440 px. Both pickers' frozen images were sharp. |
 | 3 | A full-screen app and a second Space | pass after fix | Picker and editor show on Preview's full-screen Space. The first run's first capture there had the picker's corner brackets in it; fixed in 5796419 (see #16). Three first captures on a fresh full-screen Space after the fix were clean. |
 | 4 | Marks on a dark and on a red background | pass | Red, white, black and green marks read on both. Yellow and blue were not applied in this run. |
 | 5 | ⌘V into Claude Code (terminal), Cursor, Slack, Mail and a browser chat box | pending | For the owner (Terminal, Cursor, a browser). Slack and Mail skipped, to avoid any chance of sending. |
@@ -15,7 +15,7 @@ Branch `claude/screenshot-annotations-478458`, release build 0.3.0 (`scripts/bui
 | 9 | ⌘⇧2 while the editor is open | pass | Finished the open screenshot and showed a new picker. |
 | 10 | `get_latest_capture` from an agent | pass | Returned the annotated capture. |
 | 11 | Blur near the image's edge, and large text, on macOS 14 | not run | Needs macOS 14. |
-| 12 | A display connected after the app started | not run | Needs a second display. |
+| 12 | A display connected after the app started | pass | The next ⌘⇧2 showed a picker on the new display, and its picks and editor worked. That grab needed the window-list retry from 5796419 (2 tries). |
 | 13 | ⌘Q while the editor is open (capture gone, clipboard back) | pass | |
 | 14 | Screen Recording "Open Settings" before the first ⌘⇧2 (app is listed) | not run | Needs the permission removed. |
 | 15 | macOS 15 capture prompts | not run | Needs macOS 15. |
