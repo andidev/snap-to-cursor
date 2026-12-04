@@ -43,15 +43,30 @@ export function handles(m: Mark): Pt[] {
 /**
  * The pointer for handle `handle` of `m`, with that handle at `at` (where it is now, while
  * resizing): a box's corner resizes along the diagonal through the opposite corner, which
- * changes when the corner is dragged past it on one side. An arrow's end gets the crosshair.
+ * changes when the corner is dragged past it on one side. An arrow's end resizes along the
+ * arrow (the line from its neighbouring point to the end); a bend gets the crosshair.
  */
 export function handleCursor(m: Mark, handle: number, at?: Pt): string {
-  if (m.kind === "arrow") return "crosshair";
+  if (m.kind === "arrow") {
+    const pts = arrowPoints(m);
+    const last = pts.length - 1;
+    if (handle !== 0 && handle !== last) return "crosshair";
+    const p = at ?? pts[handle];
+    const from = pts[handle === 0 ? 1 : last - 1];
+    return alongCursor(p.x - from.x, p.y - from.y);
+  }
   if (m.kind !== "box" && m.kind !== "blur") return "move";
   const c = corners(m.rect);
   const opposite = c[(handle + 2) % 4];
   const p = at ?? c[handle];
   return (p.x - opposite.x) * (p.y - opposite.y) >= 0 ? "nwse-resize" : "nesw-resize";
+}
+
+/** The two-headed resize pointer nearest the direction (dx, dy), in screen axes (y down). */
+function alongCursor(dx: number, dy: number): string {
+  // The angle folded into 0…180°, then the nearest of the four pointers 45° apart.
+  const deg = ((Math.atan2(dy, dx) * 180) / Math.PI + 180) % 180;
+  return ["ew-resize", "nwse-resize", "ns-resize", "nesw-resize"][Math.round(deg / 45) % 4];
 }
 
 /** The index of `m`'s handle within `radius` of `p` (the nearest), or -1. */

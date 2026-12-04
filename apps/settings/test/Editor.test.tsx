@@ -268,6 +268,25 @@ describe("screenshot editor", () => {
     expect(stage.style.cursor).toBe("crosshair");
   });
 
+  it("arrow_ends_show_a_resize_pointer_along_the_arrow_and_keep_it_while_resizing", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 300], [500, 300]); // a selected level arrow
+    const hover = (x: number, y: number) => fireEvent.mouseMove(window, { clientX: x, clientY: y });
+    hover(100, 300);
+    expect(stage.style.cursor).toBe("ew-resize");
+    hover(500, 300);
+    expect(stage.style.cursor).toBe("ew-resize");
+    // Dragging the head: the pointer follows the arrow's new direction.
+    fireEvent.mouseDown(stage, { clientX: 500, clientY: 300, button: 0 });
+    hover(100, 500); // straight down from the tail
+    expect(stage.style.cursor).toBe("ns-resize");
+    hover(300, 500); // down and right
+    expect(stage.style.cursor).toBe("nwse-resize");
+    hover(300, 100); // up and right
+    expect(stage.style.cursor).toBe("nesw-resize");
+    fireEvent.mouseUp(window, { clientX: 300, clientY: 100, button: 0 });
+  });
+
   it("dragging_a_bend_spot_bends_the_arrow_and_double_click_straightens_it", async () => {
     const stage = await renderEditor();
     drag(stage, [100, 300], [500, 300]); // a selected straight arrow
