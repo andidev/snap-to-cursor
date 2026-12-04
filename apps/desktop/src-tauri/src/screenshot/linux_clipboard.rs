@@ -348,7 +348,9 @@ mod tests {
 
         clip.restore(&snap).unwrap();
         std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(paste("text/plain"), b"before the screenshot");
+        // A type the snapshot holds: over data-control (KDE) the types come back exactly as they
+        // were, and `text/plain` alone isn't one of them; X11 converts.
+        assert_eq!(paste("UTF8_STRING"), b"before the screenshot");
 
         // Another app copying moves the change count.
         let before = clip.change_count();

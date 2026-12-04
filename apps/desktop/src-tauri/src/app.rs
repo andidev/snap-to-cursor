@@ -484,6 +484,11 @@ pub fn run() {
                 if let Err(e) = screenshots.register_saved() {
                     let shortcut = screenshot_settings.get().shortcut;
                     eprintln!("screenshot: could not register {shortcut}: {e}");
+                }
+                // A desktop with no global shortcuts (Linux: Wayland other than GNOME) isn't
+                // another app holding it: Settings says why, and the menu has Take Screenshot.
+                if !screenshots.is_registered() && screenshots.shortcut_unavailable().is_none() {
+                    let shortcut = screenshot_settings.get().shortcut;
                     let label = commands::shortcut_problem(&shortcut);
                     settings_state.add_problem(label.clone());
                     let separator = PredefinedMenuItem::separator(app)?;

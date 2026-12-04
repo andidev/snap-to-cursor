@@ -182,6 +182,11 @@ pub fn validate_shortcut(accelerator: &str) -> Result<(), String> {
 pub trait ShortcutRegistrar: Send + Sync {
     fn register(&self, accelerator: &str) -> Result<(), String>;
     fn unregister(&self, accelerator: &str);
+    /// Why this desktop gives apps no global shortcut at all, if it gives none (Linux: Wayland
+    /// desktops other than GNOME). Then no shortcut is "in use by another app".
+    fn unavailable(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The screenshot side of Settings: its settings, permission and the shortcut registered now.
@@ -218,6 +223,11 @@ impl Screenshots {
         self.registrar.register(&shortcut)?;
         *registered = Some(shortcut);
         Ok(())
+    }
+
+    /// Why this desktop has no screenshot shortcut, if it has none.
+    pub fn shortcut_unavailable(&self) -> Option<String> {
+        self.registrar.unavailable()
     }
 
     /// Whether the saved shortcut is registered now.
@@ -266,8 +276,11 @@ impl Screenshots {
 
     pub fn view(&self) -> ScreenshotsView {
         let cfg = self.settings.get();
-        let shortcut_error =
-            (self.supported && !self.is_registered()).then(|| SHORTCUT_IN_USE.into());
+        let shortcut_error = (self.supported && !self.is_registered()).then(|| {
+            self.registrar
+                .unavailable()
+                .unwrap_or_else(|| SHORTCUT_IN_USE.into())
+        });
         ScreenshotsView {
             supported: self.supported,
             permission: if self.supported {
@@ -935,16 +948,23 @@ mod tests {
     /// The global-shortcut plugin, faked: `taken` are held by other apps.
     #[derive(Default)]
     struct FakeRegistrar {
+        none_here: Option<String>,
         taken: Mutex<Vec<String>>,
         registered: Mutex<Vec<String>>,
         calls: Mutex<Vec<String>>,
     }
     impl ShortcutRegistrar for FakeRegistrar {
+        fn unavailable(&self) -> Option<String> {
+            self.none_here.clone()
+        }
         fn register(&self, accelerator: &str) -> Result<(), String> {
             self.calls
                 .lock()
                 .unwrap()
                 .push(format!("register {accelerator}"));
+            if let Some(why) = &self.none_here {
+                return Err(why.clone());
+            }
             if self.taken.lock().unwrap().iter().any(|t| t == accelerator) {
                 return Err("already registered".into());
             }
@@ -1149,6 +1169,34 @@ mod tests {
         assert!(reg.calls.lock().unwrap().is_empty());
         assert_eq!(*reg.registered.lock().unwrap(), vec![DEFAULT_SHORTCUT]);
         assert_eq!(shots.settings.get().shortcut, DEFAULT_SHORTCUT);
+    }
+
+    #[test]
+    fn a_desktop_without_shortcuts_says_so_instead_of_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = state(dir.path());
+        let registrar = Arc::new(FakeRegistrar {
+            none_here: Some("This desktop gives apps no global shortcuts.".into()),
+            ..Default::default()
+        });
+        let shots = Arc::new(Screenshots::new(
+            true,
+            ScreenshotSettings::load(&dir.path().join("screenshot.json")),
+            Arc::new(FakeGrabber(CapturePermission::Denied)),
+            registrar,
+        ));
+        s.screenshots = Some(shots.clone());
+        assert!(shots.register_saved().is_err());
+        assert_eq!(
+            shots.shortcut_unavailable().as_deref(),
+            Some("This desktop gives apps no global shortcuts.")
+        );
+        let st = build_status(&s, None, None, false, "x");
+        assert_eq!(
+            st.screenshots.shortcut_error.as_deref(),
+            Some("This desktop gives apps no global shortcuts.")
+        );
+        assert!(st.problems.is_empty());
     }
 
     #[test]

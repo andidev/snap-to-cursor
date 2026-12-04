@@ -280,6 +280,12 @@ impl ShortcutRegistrar for PluginShortcuts {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn unavailable(&self) -> Option<String> {
+        use super::linux_shortcut::{route, Route, NO_SHORTCUT_HERE};
+        (route() == Route::None).then(|| NO_SHORTCUT_HERE.into())
+    }
+
     #[cfg(not(target_os = "linux"))]
     fn unregister(&self, accelerator: &str) {
         self.plugin_unregister(accelerator);
