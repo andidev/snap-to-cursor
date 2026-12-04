@@ -28,6 +28,10 @@ use super::{CapturePermission, DisplayShot, Frozen, Point, Rect, ScreenGrabber, 
 
 /// How long one ScreenCaptureKit call may take before the grab gives up.
 const TIMEOUT: Duration = Duration::from_secs(3);
+/// How many times the grab asks for the window list before going on without every overlay
+/// in it, and how long it waits between asks.
+const LIST_ATTEMPTS: u32 = 8;
+const LIST_RETRY: Duration = Duration::from_millis(25);
 
 pub struct MacGrabber;
 
@@ -134,29 +138,52 @@ struct GrabTimes {
 
 fn grab_all() -> anyhow::Result<(Frozen, GrabTimes)> {
     let started = Instant::now();
-    let content = shareable_content()?;
-    let content_ms = started.elapsed().as_millis();
-    let sc_displays = unsafe { content.displays() };
-    let sc_windows = unsafe { content.windows() };
     // The picker overlays never appear in the image; SnapToCursor's other windows (Settings,
     // pairing, its menu bar icon) do. The filter leaves out our whole app except those windows,
     // so an overlay that isn't listed yet (still being shown) stays out too.
+    // ScreenCaptureKit can list the windows from just before the overlays were shown: then it
+    // has no overlay (and Settings would be left out with the rest of the app), or, on a
+    // full-screen Space, not our app at all (and the overlay would be in the image). The grab
+    // runs right after the overlays are shown, so ask again, briefly, until all are listed.
     let own_pid = std::process::id() as i32;
-    let own_apps: Vec<Retained<SCRunningApplication>> = unsafe { content.applications() }
-        .iter()
-        .filter(|a| unsafe { a.processID() } == own_pid)
-        .collect();
+    let mut attempt = 1;
+    let (content, own_apps, kept, overlays) = loop {
+        let content = shareable_content()?;
+        let own_apps: Vec<Retained<SCRunningApplication>> = unsafe { content.applications() }
+            .iter()
+            .filter(|a| unsafe { a.processID() } == own_pid)
+            .collect();
+        let listed: Vec<(i32, String)> = unsafe { content.windows() }
+            .iter()
+            .map(|w| unsafe {
+                (
+                    w.owningApplication().map_or(0, |a| a.processID()),
+                    w.title().map_or_else(String::new, |t| t.to_string()),
+                )
+            })
+            .collect();
+        let (kept, overlays) = own_windows_to_keep(&listed, own_pid);
+        let displays = unsafe { content.displays() }.count();
+        if listing_complete(overlays, displays, !own_apps.is_empty()) || attempt == LIST_ATTEMPTS {
+            break (content, own_apps, kept, overlays);
+        }
+        attempt += 1;
+        std::thread::sleep(LIST_RETRY);
+    };
+    let content_ms = started.elapsed().as_millis();
+    if attempt > 1 {
+        eprintln!(
+            "grab: overlays listed after {attempt} tries ({overlays} overlays, our app {})",
+            if own_apps.is_empty() {
+                "missing"
+            } else {
+                "found"
+            }
+        );
+    }
+    let sc_displays = unsafe { content.displays() };
+    let sc_windows = unsafe { content.windows() };
     let own_apps = NSArray::from_retained_slice(&own_apps);
-    let listed: Vec<(i32, String)> = sc_windows
-        .iter()
-        .map(|w| unsafe {
-            (
-                w.owningApplication().map_or(0, |a| a.processID()),
-                w.title().map_or_else(String::new, |t| t.to_string()),
-            )
-        })
-        .collect();
-    let (kept, overlays) = own_windows_to_keep(&listed, own_pid);
     if overlays == 0 {
         eprintln!("grab: no picker overlay listed yet; leaving all of SnapToCursor out");
     }
@@ -259,6 +286,12 @@ fn to_rect(r: CGRect) -> Rect {
         w: r.size.width,
         h: r.size.height,
     }
+}
+
+/// Whether the window list is the one from after the overlays were shown: our app is in it,
+/// with an overlay on every display.
+fn listing_complete(overlays: usize, displays: usize, own_app_listed: bool) -> bool {
+    own_app_listed && overlays >= displays.max(1)
 }
 
 /// Which of our own listed windows (`(pid, title)` per window) to keep in the image: their
@@ -402,6 +435,19 @@ mod tests {
             own_windows_to_keep(&[w(own, "SnapToCursor Settings")], own),
             (vec![0], 0)
         );
+    }
+
+    #[test]
+    fn the_list_is_complete_once_our_app_and_every_overlay_are_in_it() {
+        assert!(listing_complete(2, 2, true));
+        assert!(listing_complete(1, 1, true));
+        // An overlay still being shown: ask again.
+        assert!(!listing_complete(1, 2, true));
+        assert!(!listing_complete(0, 1, true));
+        // Our app not listed yet (a new full-screen Space): ask again.
+        assert!(!listing_complete(1, 1, false));
+        // No displays listed: still needs an overlay.
+        assert!(!listing_complete(0, 0, true));
     }
 
     /// Run by hand on a Mac with Screen Recording permission:
