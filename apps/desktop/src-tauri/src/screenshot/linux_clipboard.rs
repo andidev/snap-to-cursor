@@ -192,10 +192,7 @@ impl Reader<'_> {
         let Some(list) = self.convert(targets)? else {
             return Ok(Vec::new());
         };
-        let atoms: Vec<Atom> = list
-            .chunks_exact(4)
-            .map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]]))
-            .collect();
+        let atoms: Vec<Atom> = list.as_chunks::<4>().0.iter().map(|c| u32::from_ne_bytes(*c)).collect();
         let mut out = Vec::new();
         let mut total = 0;
         for atom in atoms {
