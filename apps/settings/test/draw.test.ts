@@ -192,11 +192,11 @@ describe("drawDoc", () => {
     expect(styles[1]).toBe("#ffffff");
   });
 
-  it("yellow_marks_get_a_dark_outline_too", () => {
-    // White around yellow would vanish on a light page.
+  it("yellow_marks_get_a_white_outline_like_the_other_colours", () => {
+    // The owner's pick, comparing both in the app: white, though yellow is fainter on a light page.
     const { ctx, styles } = fakeCtx();
     drawDoc(ctx, img, [{ id: "b", kind: "box", rect: { x: 1, y: 1, w: 10, h: 10 }, color: "yellow" }]);
-    expect(styles[0]).toBe("#15171c");
+    expect(styles[0]).toBe("#ffffff");
     expect(styles[1]).toBe("#f5c400");
   });
 
