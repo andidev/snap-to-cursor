@@ -90,7 +90,7 @@ function drag(
   stage: HTMLElement,
   from: [number, number],
   to: [number, number],
-  opts: { shiftKey?: boolean } = {},
+  opts: { shiftKey?: boolean; altKey?: boolean } = {},
 ) {
   fireEvent.mouseDown(stage, { clientX: from[0], clientY: from[1], button: 0, ...opts });
   fireEvent.mouseMove(window, { clientX: (from[0] + to[0]) / 2, clientY: (from[1] + to[1]) / 2, ...opts });
@@ -139,14 +139,103 @@ describe("screenshot editor", () => {
     expect(painted()).toEqual([]);
   });
 
-  it("shift_drag_draws_a_box", async () => {
+  it("rectangle_dragged_up_left_is_stored_the_right_way_round", async () => {
     const stage = await renderEditor();
-    // Dragged up-left: the box is stored the right way round.
-    drag(stage, [300, 200], [100, 100], { shiftKey: true });
+    key("r");
+    drag(stage, [300, 200], [100, 100]);
     expect(painted()).toEqual([
       expect.objectContaining({ kind: "box", rect: { x: 100, y: 100, w: 200, h: 100 }, color: "red" }),
     ]);
     expect(menu()).not.toBeNull();
+  });
+
+  it("shift_while_drawing_keeps_arrows_at_45_degrees_and_rectangles_square", async () => {
+    const stage = await renderEditor();
+    // Arrow: (100,100) → (300,120) is nearly level, so it snaps level at the same length.
+    drag(stage, [100, 100], [300, 120], { shiftKey: true });
+    const len = Math.hypot(200, 20);
+    expect(painted()[0]).toMatchObject({ kind: "arrow", from: { x: 100, y: 100 }, to: { x: Math.round((100 + len) * 1000) / 1000, y: 100 } });
+    // Rectangle: the larger side wins.
+    key("r");
+    drag(stage, [400, 300], [500, 340], { shiftKey: true });
+    expect(painted()[1]).toMatchObject({ kind: "box", rect: { x: 400, y: 300, w: 100, h: 100 } });
+  });
+
+  it("alt_while_drawing_draws_from_the_center", async () => {
+    const stage = await renderEditor();
+    key("r");
+    fireEvent.mouseDown(stage, { clientX: 300, clientY: 300, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 350, clientY: 320, button: 0 });
+    // Pressing ⌥ mid-drag reshapes at once, without moving the mouse.
+    fireEvent.keyDown(window, { key: "Alt", altKey: true });
+    fireEvent.mouseUp(window, { clientX: 350, clientY: 320, button: 0, altKey: true });
+    expect(painted()).toEqual([expect.objectContaining({ kind: "box", rect: { x: 250, y: 280, w: 100, h: 40 } })]);
+  });
+
+  it("shift_resizing_keeps_proportions_and_alt_resizes_from_the_center", async () => {
+    const stage = await renderEditor();
+    key("r");
+    drag(stage, [100, 100], [300, 200]); // 200 × 100, selected
+    drag(stage, [300, 200], [500, 220], { shiftKey: true });
+    expect(painted()[0]).toMatchObject({ rect: { x: 100, y: 100, w: 400, h: 200 } });
+    // ⌥: the center (300, 200) stays put.
+    drag(stage, [500, 300], [450, 260], { altKey: true });
+    expect(painted()[0]).toMatchObject({ rect: { x: 150, y: 140, w: 300, h: 120 } });
+  });
+
+  it("shift_moving_keeps_to_one_axis_and_alt_drag_moves_a_copy", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]); // a selected level arrow
+    // (Not the middle, (200, 100): that is the spot that bends it.)
+    drag(stage, [150, 100], [210, 110], { shiftKey: true });
+    expect(painted()).toMatchObject([{ from: { x: 160, y: 100 }, to: { x: 360, y: 100 } }]);
+    drag(stage, [200, 100], [200, 200], { altKey: true });
+    expect(painted()).toMatchObject([
+      { from: { x: 160, y: 100 }, to: { x: 360, y: 100 } },
+      { from: { x: 160, y: 200 }, to: { x: 360, y: 200 } },
+    ]);
+    expect(painted()[0].id).not.toBe(painted()[1].id);
+    // One undo step takes the copy away.
+    key("z", { metaKey: true });
+    expect(painted()).toHaveLength(1);
+  });
+
+  it("arrow_keys_nudge_the_selection_and_cmd_d_duplicates_it", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]);
+    key("ArrowRight");
+    key("ArrowDown", { shiftKey: true });
+    expect(painted()).toMatchObject([{ from: { x: 101, y: 110 }, to: { x: 301, y: 110 } }]);
+    key("d", { metaKey: true });
+    // 16 points down and right (1 point is 1 pixel here), and the copy is selected.
+    expect(painted()).toMatchObject([{ from: { x: 101, y: 110 } }, { from: { x: 117, y: 126 } }]);
+    key("ArrowLeft");
+    expect(painted()).toMatchObject([{ from: { x: 101, y: 110 } }, { from: { x: 116, y: 126 } }]);
+  });
+
+  it("dragging_with_the_text_tool_makes_a_box_that_wraps", async () => {
+    const stage = await renderEditor();
+    key("t");
+    drag(stage, [100, 100], [180, 140]);
+    const input = screen.getByRole("textbox", { name: "Text" });
+    fireEvent.change(input, { target: { value: "aa bb cc" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(painted()).toEqual([expect.objectContaining({ kind: "text", at: { x: 100, y: 100 }, width: 80, text: "aa bb cc" })]);
+    // A tiny drag still makes a box about a letter wide.
+    drag(stage, [400, 100], [405, 101]);
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "x" } });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Text" }), { key: "Escape" });
+    expect(painted()[1]).toMatchObject({ width: 20 });
+  });
+
+  it("l_picks_the_arrow_tool_like_figma", async () => {
+    await renderEditor();
+    key("r");
+    key("l");
+    expect(screen.getByRole("button", { name: "Arrow" }).getAttribute("aria-pressed")).toBe("true");
+    key("r");
+    key("L", { shiftKey: true });
+    expect(screen.getByRole("button", { name: "Arrow" }).getAttribute("aria-pressed")).toBe("true");
   });
 
   it("a_click_without_a_drag_draws_nothing", async () => {
@@ -274,7 +363,8 @@ describe("screenshot editor", () => {
       key(k);
       expect(pressed()).toEqual([name]);
       const button = screen.getByRole("button", { name });
-      expect(button.getAttribute("aria-keyshortcuts")).toBe(name[0]);
+      // Arrow also answers to Figma's L.
+      expect(button.getAttribute("aria-keyshortcuts")).toBe(name === "Arrow" ? "A L" : name[0]);
       expect(button.textContent).toContain(name[0]);
     }
     // With ⌘ (or another modifier) a letter is not a tool.
@@ -292,7 +382,8 @@ describe("screenshot editor", () => {
 
   it("corner_handles_show_a_resize_pointer_and_keep_it_while_resizing", async () => {
     const stage = await renderEditor();
-    drag(stage, [100, 100], [300, 200], { shiftKey: true }); // a selected box 100,100 → 300,200
+    key("r");
+    drag(stage, [100, 100], [300, 200]); // a selected box 100,100 → 300,200
     const hover = (x: number, y: number) => fireEvent.mouseMove(window, { clientX: x, clientY: y });
     hover(100, 100);
     expect(stage.style.cursor).toBe("nwse-resize");
@@ -422,7 +513,9 @@ describe("screenshot editor", () => {
     drag(stage, [300, 150], [400, 250]);
     expect(painted()).toMatchObject([{ kind: "arrow", from: { x: 100, y: 150 }, to: { x: 400, y: 250 } }]);
     // A box's corner.
-    drag(stage, [500, 300], [600, 400], { shiftKey: true });
+    key("r");
+    drag(stage, [500, 300], [600, 400]);
+    key("a");
     drag(stage, [600, 400], [700, 450]);
     expect(painted()[1]).toMatchObject({ kind: "box", rect: { x: 500, y: 300, w: 200, h: 150 } });
     // Each gesture was one undo step.
@@ -560,7 +653,8 @@ describe("screenshot editor", () => {
 
   it("a_drag_starting_on_an_unselected_mark_draws_instead_of_moving_it", async () => {
     const stage = await renderEditor();
-    drag(stage, [100, 100], [300, 200], { shiftKey: true });
+    key("r");
+    drag(stage, [100, 100], [300, 200]);
     fireEvent.click(screen.getByRole("button", { name: "Blur" }));
     drag(stage, [400, 300], [600, 400]);
     fireEvent.click(screen.getByRole("button", { name: "Arrow" }));

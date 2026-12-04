@@ -12,7 +12,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { drawDoc, flatten, strokeWidth, textFont } from "./draw";
 import { layoutText, LINE_HEIGHT } from "./text";
-import { gestureMark, handleAt, handleCursor, handles, markBounds, withoutBend, type Gesture, type Tool } from "./gesture";
+import { gestureMark, handleAt, handleCursor, handles, markBounds, moveBy, withoutBend, type Gesture, type Mods, type Tool } from "./gesture";
 import { bendSpots } from "./curve";
 import { arrowPoints, COLORS, History, hitTest, type Action, type Box, type Color, type Doc, type Heads, type Mark, type Pt } from "./marks";
 
@@ -46,6 +46,17 @@ const DRAG_MIN_PT = 4;
 /** How near, in points, the pointer must be to a mark or a handle to grab it. */
 const HIT_PT = 6;
 const HANDLE_PT = 9;
+/** How far down and right ⌘D puts the copy, in points. */
+const DUPLICATE_PT = 16;
+/** The arrow keys' directions, for nudging the selected mark. */
+const NUDGE: Record<string, Pt> = {
+  ArrowLeft: { x: -1, y: 0 },
+  ArrowRight: { x: 1, y: 0 },
+  ArrowUp: { x: 0, y: -1 },
+  ArrowDown: { x: 0, y: 1 },
+};
+/** The modifiers of a mouse or key event that shape a gesture. */
+const modsOf = (e: { shiftKey: boolean; altKey: boolean }): Mods => ({ shift: e.shiftKey, alt: e.altKey });
 /** Room around the image to draw in, in points per side (the app sizes the window with it). */
 const MARGIN_PT = 64;
 /** How long the "Press Esc again" warning waits for the second Esc. */
@@ -92,7 +103,8 @@ export default function Editor() {
   const [doc, setDoc] = useState<Doc>(history.current.doc);
   const [tool, setTool] = useState<Tool>("arrow");
   /** `select`: the unselected mark a draw started on, selected instead if the press stays a click. */
-  const gesture = useRef<(Gesture & { moved?: boolean; select?: string }) | null>(null);
+  /** The gesture in progress; `last` is where the pointer last was, to redraw when ⇧ or ⌥ change. */
+  const gesture = useRef<(Gesture & { moved?: boolean; select?: string; last?: Pt }) | null>(null);
   /** The in-progress geometry of a drag; committed as one action on mouse-up. */
   const [live, setLive] = useState<Mark | null>(null);
   const [edit, setEditState] = useState<TextEdit | null>(null);
@@ -336,15 +348,18 @@ export default function Editor() {
     const hit = hitAt(p);
     // Only the selected mark moves; a press on any other mark selects it if it stays a click.
     if (hit && hit === d.selected) {
-      gesture.current = { kind: "move", mark: selected!, down: p };
+      // With ⌥, the drag leaves the mark where it is and moves a copy of it.
+      gesture.current = { kind: "move", mark: selected!, down: p, copy: e.altKey ? newId() : undefined };
       return;
     }
     if (tool === "text") {
-      if (hit) apply({ type: "select", id: hit });
-      else {
-        if (d.selected) apply({ type: "select", id: null });
-        startText(p);
+      if (hit) {
+        apply({ type: "select", id: hit });
+        return;
       }
+      if (d.selected) apply({ type: "select", id: null });
+      // A click starts text as wide as its lines; a drag sets the box's width (it wraps).
+      gesture.current = { kind: "draw", tool, down: p, id: newId(), color: d.lastColor, min: fontPx };
       return;
     }
     gesture.current = {
@@ -400,7 +415,8 @@ export default function Editor() {
       g.moved = Math.max(Math.abs(p.x - g.down.x), Math.abs(p.y - g.down.y)) * scale >= DRAG_MIN_PT;
       if (!g.moved) return;
     }
-    setLive(gestureMark(g, p, e.shiftKey));
+    g.last = p;
+    setLive(gestureMark(g, p, modsOf(e)));
   };
   pointer.current.up = (e) => {
     const g = gesture.current;
@@ -409,24 +425,62 @@ export default function Editor() {
     setLive(null);
     const p = toImage(e);
     const moved = g.moved || Math.max(Math.abs(p.x - g.down.x), Math.abs(p.y - g.down.y)) * scale >= DRAG_MIN_PT;
+    if (g.kind === "draw" && g.tool === "text") {
+      if (!moved) startText(g.down);
+      else {
+        const m = gestureMark(g, p, modsOf(e));
+        if (m.kind === "text") setEdit({ mark: m, isNew: true });
+      }
+      return;
+    }
     if (!moved) {
       // A click: select the mark it was on, or nothing.
       const id = g.kind === "draw" ? (g.select ?? null) : history.current.doc.selected;
       if (id !== history.current.doc.selected) apply({ type: "select", id });
       return;
     }
-    const m = gestureMark(g, p, e.shiftKey);
-    apply(g.kind === "draw" ? { type: "add", mark: m } : { type: "update", mark: m });
+    const m = gestureMark(g, p, modsOf(e));
+    const adds = g.kind === "draw" || (g.kind === "move" && g.copy);
+    apply(adds ? { type: "add", mark: m } : { type: "update", mark: m });
+  };
+
+  /** ⇧ or ⌥ pressed or let go mid-drag: the shape follows at once, as in Figma. */
+  const modsChanged = (e: KeyboardEvent): boolean => {
+    const g = gesture.current;
+    if (e.key !== "Shift" && e.key !== "Alt") return false;
+    if (g?.moved && g.last) setLive(gestureMark(g, g.last, modsOf(e)));
+    return true;
   };
 
   // ---- Keys ---------------------------------------------------------------------------------
 
   const keys = useRef((_e: KeyboardEvent) => {});
+  const modsUp = useRef((_e: KeyboardEvent) => {});
+  modsUp.current = (e) => void modsChanged(e);
   keys.current = (e) => {
-    // While typing, the text field has the keys (it ends the edit on Enter and Esc itself).
+    if (modsChanged(e)) return;
+    // While typing, the text field has the keys (it ends the edit on Esc itself).
     if (editRef.current || finishing.current) return;
     const mod = e.metaKey || e.ctrlKey;
     const k = e.key.toLowerCase();
+    const sel = history.current.doc.marks.find((m) => m.id === history.current.doc.selected);
+    const nudge = NUDGE[e.key];
+    if (nudge && sel && !mod && !gesture.current) {
+      // Arrow keys move the selected mark 1 pixel, or 10 with ⇧.
+      e.preventDefault();
+      const by = e.shiftKey ? 10 : 1;
+      apply({ type: "update", mark: moveBy(sel, nudge.x * by, nudge.y * by) });
+      return;
+    }
+    if (mod && k === "d") {
+      // ⌘D: a copy of the selected mark, a little down and to the right, selected.
+      e.preventDefault();
+      if (sel && !gesture.current) {
+        const off = DUPLICATE_PT / scale;
+        apply({ type: "add", mark: { ...moveBy(sel, off, off), id: newId() } });
+      }
+      return;
+    }
     if (mod && k === "w") {
       e.preventDefault();
       discard();
@@ -455,7 +509,7 @@ export default function Editor() {
       e.preventDefault();
       apply({ type: "delete", id: history.current.doc.selected });
     } else if (!mod && !e.altKey) {
-      const t = TOOLS.find((t) => t.key === e.key.toUpperCase());
+      const t = TOOLS.find((t) => t.key === e.key.toUpperCase() || t.alias === e.key.toUpperCase());
       if (t) {
         e.preventDefault();
         setTool(t.tool);
@@ -467,13 +521,16 @@ export default function Editor() {
     const move = (e: MouseEvent) => pointer.current.move(e);
     const up = (e: MouseEvent) => pointer.current.up(e);
     const key = (e: KeyboardEvent) => keys.current(e);
+    const keyUp = (e: KeyboardEvent) => modsUp.current(e);
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
     window.addEventListener("keydown", key);
+    window.addEventListener("keyup", keyUp);
     return () => {
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
       window.removeEventListener("keydown", key);
+      window.removeEventListener("keyup", keyUp);
     };
   }, []);
 
@@ -502,6 +559,10 @@ export default function Editor() {
       )}
       {init && (
         <div ref={stage} data-testid="editor-image" className="relative shrink-0" style={{ width: stageW, height: stageH }}>
+          {live?.kind === "text" && (
+            // The text box being dragged out: its width, one line tall.
+            <TextOutline box={measure(live)} scale={scale} />
+          )}
           {selected && <Selection mark={selected} scale={scale} bounds={markBounds(selected, measure)} measure={measure} />}
           {edit && (
             <TextField
@@ -555,16 +616,23 @@ function menuPlace(b: Box, scale: number, stageW: number): { left: number; top: 
   return { left, top: above >= 8 ? above : (b.y + b.h) * scale + 12 };
 }
 
+/** A text box's dashed outline, a little outside its letters. */
+function TextOutline({ box, scale }: { box: Box; scale: number }) {
+  return (
+    <div
+      className="pointer-events-none absolute rounded-[3px] border border-dashed border-cursor"
+      style={{ left: box.x * scale - 4, top: box.y * scale - 4, width: box.w * scale + 8, height: box.h * scale + 8 }}
+    />
+  );
+}
+
 /** The selected mark's handles (or, for text, a dashed outline). Drawn over, never in, the image. */
 function Selection({ mark, scale, bounds, measure }: { mark: Mark; scale: number; bounds: Box; measure: (m: TextMark) => Box }) {
   if (mark.kind === "text") {
     // A dashed outline, with a handle on each side for its width.
     return (
       <>
-        <div
-          className="pointer-events-none absolute rounded-[3px] border border-dashed border-cursor"
-          style={{ left: bounds.x * scale - 4, top: bounds.y * scale - 4, width: bounds.w * scale + 8, height: bounds.h * scale + 8 }}
-        />
+        <TextOutline box={bounds} scale={scale} />
         {handles(mark, measure).map((h, i) => (
           <div
             key={i}
@@ -770,8 +838,9 @@ function TrashIcon() {
 }
 
 /** The bar's tools, each with the letter key that picks it. */
-const TOOLS: { tool: Tool; glyph: string; label: string; key: string }[] = [
-  { tool: "arrow", glyph: "↗", label: "Arrow", key: "A" },
+/** The tools, each with its key; Arrow also answers to Figma's L (line) and ⇧L (arrow). */
+const TOOLS: { tool: Tool; glyph: string; label: string; key: string; alias?: string }[] = [
+  { tool: "arrow", glyph: "↗", label: "Arrow", key: "A", alias: "L" },
   { tool: "box", glyph: "▢", label: "Rectangle", key: "R" },
   { tool: "text", glyph: "T", label: "Text", key: "T" },
   { tool: "blur", glyph: "▦", label: "Blur", key: "B" },
@@ -839,7 +908,7 @@ function EditorBar({
             type="button"
             aria-pressed={tool === t.tool}
             aria-label={t.label}
-            aria-keyshortcuts={t.key}
+            aria-keyshortcuts={t.alias ? `${t.key} ${t.alias}` : t.key}
             title={`${t.label} (${t.key})`}
             onClick={() => onTool(t.tool)}
             className={`flex cursor-default items-center gap-1 rounded-[7px] px-2.5 py-1 text-[12px] ${

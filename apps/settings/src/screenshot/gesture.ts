@@ -9,8 +9,10 @@ type TextMark = Extract<Mark, { kind: "text" }>;
 
 /** A mouse-down on the image until its mouse-up. `down` is where it started. */
 export type Gesture =
-  | { kind: "draw"; tool: "arrow" | "box" | "blur"; down: Pt; id: string; color: Color }
-  | { kind: "move"; mark: Mark; down: Pt }
+  /** Drawing a new mark. With Text, the drag sets the width of a new text box (`min` the narrowest). */
+  | { kind: "draw"; tool: Tool; down: Pt; id: string; color: Color; min?: number }
+  /** Moving the selected mark; with `copy` (⌥ held at the press), a copy with that id moves instead. */
+  | { kind: "move"; mark: Mark; down: Pt; copy?: string }
   /** Reshaping by a handle. For text, `mark` has its width fixed and `min` is the narrowest. */
   | { kind: "handle"; mark: Mark; handle: number; down: Pt; min?: number }
   /** Dragging a bend spot: a new bend at `index` in the arrow's `via`, following the mouse. */
@@ -94,44 +96,93 @@ export function handleAt(m: Mark, p: Pt, radius: number, measureText: (m: TextMa
   return best;
 }
 
-/** The mark a gesture makes with the pointer at `p`. ⇧ while drawing with Arrow makes a box too. */
-export function gestureMark(g: Gesture, p: Pt, shift: boolean): Mark {
+/** Modifier keys held during a gesture, as in Figma. */
+export type Mods = { shift?: boolean; alt?: boolean };
+
+/** `p` turned about `o` to the nearest multiple of 45°, at the same distance. */
+function snap45(o: Pt, p: Pt): Pt {
+  const step = Math.PI / 4;
+  const a = Math.round(Math.atan2(p.y - o.y, p.x - o.x) / step) * step;
+  const len = Math.hypot(p.x - o.x, p.y - o.y);
+  const round = (v: number) => Math.round(v * 1000) / 1000;
+  return { x: round(o.x + len * Math.cos(a)), y: round(o.y + len * Math.sin(a)) };
+}
+
+/** `p` moved so the box from `o` to it has the proportions `w`:`h` (a square for 1:1), as big as
+ *  the larger of its two sides asks for. */
+function keepRatio(o: Pt, p: Pt, w: number, h: number): Pt {
+  const dx = p.x - o.x;
+  const dy = p.y - o.y;
+  const s = Math.max(Math.abs(dx) / w, Math.abs(dy) / h);
+  return { x: o.x + (dx < 0 ? -1 : 1) * w * s, y: o.y + (dy < 0 ? -1 : 1) * h * s };
+}
+
+/** `p` mirrored through `c`: the other end of a shape drawn or resized from its center. */
+const mirror = (c: Pt, p: Pt): Pt => ({ x: 2 * c.x - p.x, y: 2 * c.y - p.y });
+
+/**
+ * The mark a gesture makes with the pointer at `p`. The modifiers work as in Figma: while
+ * drawing, ⇧ makes a square or keeps an arrow at 45° steps, ⌥ draws from the center; while
+ * resizing, ⇧ keeps a box's proportions or an arrow end's 45° steps, ⌥ resizes from the center;
+ * while moving, ⇧ keeps to one axis.
+ */
+export function gestureMark(g: Gesture, p: Pt, mods: Mods = {}): Mark {
   switch (g.kind) {
-    case "draw":
-      if (g.tool === "blur") return { id: g.id, kind: "blur", rect: between(g.down, p) };
-      if (g.tool === "box" || shift) return { id: g.id, kind: "box", rect: between(g.down, p), color: g.color };
-      return { id: g.id, kind: "arrow", from: g.down, to: p, heads: "end", color: g.color };
-    case "move": {
-      const dx = p.x - g.down.x;
-      const dy = p.y - g.down.y;
-      const by = (q: Pt): Pt => ({ x: q.x + dx, y: q.y + dy });
-      const m = g.mark;
-      switch (m.kind) {
+    case "draw": {
+      let q = p;
+      if (mods.shift && g.tool === "arrow") q = snap45(g.down, p);
+      else if (mods.shift && (g.tool === "box" || g.tool === "blur")) q = keepRatio(g.down, p, 1, 1);
+      const a = mods.alt ? mirror(g.down, q) : g.down;
+      switch (g.tool) {
         case "arrow":
-          return { ...m, from: by(m.from), to: by(m.to), via: m.via?.map(by) };
+          return { id: g.id, kind: "arrow", from: a, to: q, heads: "end", color: g.color };
         case "box":
+          return { id: g.id, kind: "box", rect: between(a, q), color: g.color };
         case "blur":
-          return { ...m, rect: { ...m.rect, x: m.rect.x + dx, y: m.rect.y + dy } };
-        case "text":
-          return { ...m, at: by(m.at) };
+          return { id: g.id, kind: "blur", rect: between(a, q) };
+        case "text": {
+          const r = between(a, q);
+          return { id: g.id, kind: "text", at: { x: r.x, y: r.y }, text: "", width: Math.max(g.min ?? 1, r.w), color: g.color };
+        }
       }
       break;
+    }
+    case "move": {
+      let dx = p.x - g.down.x;
+      let dy = p.y - g.down.y;
+      if (mods.shift) {
+        if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
+        else dx = 0;
+      }
+      const m = moveBy(g.mark, dx, dy);
+      return g.copy ? { ...m, id: g.copy } : m;
     }
     case "handle": {
       const m = g.mark;
       if (m.kind === "arrow") {
+        const pts = arrowPoints(m);
+        const last = pts.length - 1;
         const via = m.via ?? [];
-        if (g.handle === 0) return { ...m, from: p };
-        if (g.handle === via.length + 1) return { ...m, to: p };
+        if (g.handle === 0) return { ...m, from: mods.shift ? snap45(pts[1], p) : p };
+        if (g.handle === last) return { ...m, to: mods.shift ? snap45(pts[last - 1], p) : p };
         return { ...m, via: via.map((q, i) => (i === g.handle - 1 ? p : q)) };
       }
       if (m.kind === "box" || m.kind === "blur") {
-        // The opposite corner stays put.
-        return { ...m, rect: between(corners(m.rect)[(g.handle + 2) % 4], p) };
+        // The opposite corner stays put, or with ⌥ the center does.
+        const r = normalizeBox(m.rect);
+        const center = { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+        const o = mods.alt ? center : corners(m.rect)[(g.handle + 2) % 4];
+        const q = mods.shift && r.w > 0 && r.h > 0 ? keepRatio(o, p, r.w, r.h) : p;
+        return { ...m, rect: between(mods.alt ? mirror(center, q) : o, q) };
       }
       if (m.kind === "text" && m.width !== undefined) {
-        // The other side stays put; the box is never narrower than `min`.
+        // The other side stays put, or with ⌥ the middle does; never narrower than `min`.
         const min = g.min ?? 1;
+        if (mods.alt) {
+          const mid = m.at.x + m.width / 2;
+          const half = Math.max(min / 2, Math.abs(p.x - mid));
+          return { ...m, at: { x: mid - half, y: m.at.y }, width: 2 * half };
+        }
         if (g.handle === 1) return { ...m, width: Math.max(min, p.x - m.at.x) };
         const right = m.at.x + m.width;
         const x = Math.min(p.x, right - min);
@@ -144,6 +195,20 @@ export function gestureMark(g: Gesture, p: Pt, shift: boolean): Mark {
       via.splice(g.index, 0, p);
       return { ...g.mark, via };
     }
+  }
+}
+
+/** `m` moved by (dx, dy): for dragging, nudging with the arrow keys and placing a duplicate. */
+export function moveBy(m: Mark, dx: number, dy: number): Mark {
+  const by = (q: Pt): Pt => ({ x: q.x + dx, y: q.y + dy });
+  switch (m.kind) {
+    case "arrow":
+      return { ...m, from: by(m.from), to: by(m.to), via: m.via?.map(by) };
+    case "box":
+    case "blur":
+      return { ...m, rect: { ...m.rect, x: m.rect.x + dx, y: m.rect.y + dy } };
+    case "text":
+      return { ...m, at: by(m.at) };
   }
 }
 
