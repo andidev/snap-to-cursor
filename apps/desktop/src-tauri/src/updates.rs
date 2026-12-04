@@ -45,7 +45,9 @@ pub async fn with_timeout<T>(
     what: &str,
     fut: impl Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
-    tokio::time::timeout(limit, fut).await.unwrap_or_else(|_| Err(format!("{what} timed out.")))
+    tokio::time::timeout(limit, fut)
+        .await
+        .unwrap_or_else(|_| Err(format!("{what} timed out.")))
 }
 
 /// The update endpoint: the override when it is an http(s) URL, else the default.
@@ -101,12 +103,14 @@ pub fn self_update_supported() -> bool {
 pub fn menu_label(phase: &Phase, self_update: bool) -> Option<(String, bool)> {
     match phase {
         Phase::Idle => None,
-        Phase::Available { version } if self_update => {
-            Some((format!("Update to {version}\u{2026} (restarts SnapToCursor)"), true))
-        }
-        Phase::Available { version } => {
-            Some((format!("Get {version}\u{2026} (opens the download page)"), true))
-        }
+        Phase::Available { version } if self_update => Some((
+            format!("Update to {version}\u{2026} (restarts SnapToCursor)"),
+            true,
+        )),
+        Phase::Available { version } => Some((
+            format!("Get {version}\u{2026} (opens the download page)"),
+            true,
+        )),
         Phase::Downloading { .. } => Some(("Downloading update\u{2026}".into(), false)),
     }
 }
@@ -202,7 +206,12 @@ impl Updates {
             Phase::Available { version } => (Some(version), false),
             Phase::Downloading { version } => (Some(version), true),
         };
-        UpdateView { current: self.current.clone(), available, downloading, self_update: self.self_update }
+        UpdateView {
+            current: self.current.clone(),
+            available,
+            downloading,
+            self_update: self.self_update,
+        }
     }
 
     /// A newer version exists: offer it, and notify once per version across restarts.
@@ -211,7 +220,9 @@ impl Updates {
         if matches!(self.phase(), Phase::Downloading { .. }) {
             return;
         }
-        self.phase.send_replace(Phase::Available { version: version.to_string() });
+        self.phase.send_replace(Phase::Available {
+            version: version.to_string(),
+        });
         let announced = std::fs::read_to_string(&self.notified_file).unwrap_or_default();
         if announced.trim() == version {
             return;
@@ -252,7 +263,10 @@ impl Updates {
     /// The offered release was taken back while installing.
     pub fn withdrawn(&self) {
         self.stop_downloading();
-        self.notifier.notify("SnapToCursor couldn't update", "The update is no longer available.");
+        self.notifier.notify(
+            "SnapToCursor couldn't update",
+            "The update is no longer available.",
+        );
     }
 
     /// Downloaded, but the owner chose not to restart now.
@@ -360,7 +374,11 @@ pub async fn install_with(updates: &Updates, host: &dyn InstallHost) {
     if let Err(e) = host.download().await {
         return updates.install_failed(&e);
     }
-    let arrived = host.waiting_requests().into_iter().filter(|id| !agreed.contains(id)).count();
+    let arrived = host
+        .waiting_requests()
+        .into_iter()
+        .filter(|id| !agreed.contains(id))
+        .count();
     if needs_confirm(arrived) && !host.confirm().await {
         return updates.installed_for_next_launch(&offered);
     }
@@ -409,9 +427,17 @@ impl InstallHost for TauriInstallHost {
 
     fn download(&self) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            let update = self.update.lock().unwrap().take().ok_or("No update was checked.")?;
+            let update = self
+                .update
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or("No update was checked.")?;
             with_timeout(DOWNLOAD_TIMEOUT, "The download", async {
-                update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())
+                update
+                    .download_and_install(|_, _| {}, || {})
+                    .await
+                    .map_err(|e| e.to_string())
             })
             .await
         })
@@ -441,7 +467,11 @@ pub fn start_install(app: AppHandle, updates: Arc<Updates>, queue: Arc<Queue>) {
 }
 
 pub async fn install(app: AppHandle, updates: Arc<Updates>, queue: Arc<Queue>) {
-    let host = TauriInstallHost { app, queue, update: Mutex::new(None) };
+    let host = TauriInstallHost {
+        app,
+        queue,
+        update: Mutex::new(None),
+    };
     install_with(&updates, &host).await;
 }
 
@@ -467,17 +497,35 @@ mod tests {
     }
 
     fn updates(dir: &tempfile::TempDir, notifier: &Arc<FakeNotifier>) -> Arc<Updates> {
-        Updates::new("0.1.0", dir.path().join("update-notified"), notifier.clone(), true)
+        Updates::new(
+            "0.1.0",
+            dir.path().join("update-notified"),
+            notifier.clone(),
+            true,
+        )
     }
 
     #[test]
     fn menu_shows_available_and_downloading() {
         assert_eq!(
-            menu_label(&Phase::Available { version: "0.2.0".into() }, true),
-            Some(("Update to 0.2.0\u{2026} (restarts SnapToCursor)".into(), true))
+            menu_label(
+                &Phase::Available {
+                    version: "0.2.0".into()
+                },
+                true
+            ),
+            Some((
+                "Update to 0.2.0\u{2026} (restarts SnapToCursor)".into(),
+                true
+            ))
         );
         assert_eq!(
-            menu_label(&Phase::Downloading { version: "0.2.0".into() }, true),
+            menu_label(
+                &Phase::Downloading {
+                    version: "0.2.0".into()
+                },
+                true
+            ),
             Some(("Downloading update\u{2026}".into(), false))
         );
         assert_eq!(menu_label(&Phase::Idle, true), None);
@@ -486,7 +534,12 @@ mod tests {
     #[test]
     fn a_package_install_offers_the_download_page() {
         assert_eq!(
-            menu_label(&Phase::Available { version: "0.2.0".into() }, false),
+            menu_label(
+                &Phase::Available {
+                    version: "0.2.0".into()
+                },
+                false
+            ),
             Some(("Get 0.2.0\u{2026} (opens the download page)".into(), true))
         );
         assert_eq!(
@@ -511,14 +564,21 @@ mod tests {
             notifier.sent(),
             vec![(
                 "SnapToCursor 0.2.0 is available".to_string(),
-                format!("Choose \u{201c}Update to 0.2.0\u{2026}\u{201d} in {MENU_NAME} to install it.")
+                format!(
+                    "Choose \u{201c}Update to 0.2.0\u{2026}\u{201d} in {MENU_NAME} to install it."
+                )
             )]
         );
         // The app restarts: a new `Updates` reads what was announced from the file.
         let again = updates(&dir, &notifier);
         again.found("0.2.0");
         assert_eq!(notifier.sent().len(), 1);
-        assert_eq!(again.phase(), Phase::Available { version: "0.2.0".into() });
+        assert_eq!(
+            again.phase(),
+            Phase::Available {
+                version: "0.2.0".into()
+            }
+        );
         again.found("0.3.0");
         assert_eq!(notifier.sent().len(), 2);
     }
@@ -540,12 +600,25 @@ mod tests {
         let u = updates(&dir, &notifier);
         u.found("0.2.0");
         u.downloading();
-        assert_eq!(u.phase(), Phase::Downloading { version: "0.2.0".into() });
+        assert_eq!(
+            u.phase(),
+            Phase::Downloading {
+                version: "0.2.0".into()
+            }
+        );
         u.install_failed("network");
-        assert_eq!(u.phase(), Phase::Available { version: "0.2.0".into() });
+        assert_eq!(
+            u.phase(),
+            Phase::Available {
+                version: "0.2.0".into()
+            }
+        );
         assert_eq!(
             notifier.sent().last().unwrap(),
-            &("SnapToCursor couldn't update".to_string(), "network".to_string())
+            &(
+                "SnapToCursor couldn't update".to_string(),
+                "network".to_string()
+            )
         );
     }
 
@@ -573,7 +646,10 @@ mod tests {
             "http://127.0.0.1:8765/latest.json"
         );
         assert_eq!(endpoint(Some("not a url")).as_str(), DEFAULT_ENDPOINT);
-        assert_eq!(endpoint(Some("file:///tmp/latest.json")).as_str(), DEFAULT_ENDPOINT);
+        assert_eq!(
+            endpoint(Some("file:///tmp/latest.json")).as_str(),
+            DEFAULT_ENDPOINT
+        );
         assert_eq!(OVERRIDE_ENV, "SNAPTOCURSOR_UPDATE_URL");
     }
 
@@ -611,7 +687,12 @@ mod tests {
         let mut rx = u.subscribe();
         u.found("0.2.0");
         assert!(rx.has_changed().unwrap());
-        assert_eq!(*rx.borrow_and_update(), Phase::Available { version: "0.2.0".into() });
+        assert_eq!(
+            *rx.borrow_and_update(),
+            Phase::Available {
+                version: "0.2.0".into()
+            }
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -624,7 +705,10 @@ mod tests {
     #[test]
     fn checks_daily_by_the_clock_and_retries_failures_within_the_hour() {
         let now = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-        assert_eq!(next_check(true, now), now + Duration::from_secs(24 * 60 * 60));
+        assert_eq!(
+            next_check(true, now),
+            now + Duration::from_secs(24 * 60 * 60)
+        );
         assert_eq!(next_check(false, now), now + Duration::from_secs(60 * 60));
     }
 
@@ -653,10 +737,17 @@ mod tests {
     }
 
     impl FakeHost {
-        fn new(pending: Vec<Vec<&str>>, answers: Vec<bool>, check: Result<Option<&str>, &str>) -> FakeHost {
+        fn new(
+            pending: Vec<Vec<&str>>,
+            answers: Vec<bool>,
+            check: Result<Option<&str>, &str>,
+        ) -> FakeHost {
             FakeHost {
                 pending: Mutex::new(
-                    pending.into_iter().map(|ids| ids.into_iter().map(String::from).collect()).collect(),
+                    pending
+                        .into_iter()
+                        .map(|ids| ids.into_iter().map(String::from).collect())
+                        .collect(),
                 ),
                 answers: Mutex::new(answers),
                 asked: AtomicUsize::new(0),
@@ -670,7 +761,11 @@ mod tests {
     impl InstallHost for FakeHost {
         fn waiting_requests(&self) -> Vec<String> {
             let mut p = self.pending.lock().unwrap();
-            if p.len() > 1 { p.remove(0) } else { p[0].clone() }
+            if p.len() > 1 {
+                p.remove(0)
+            } else {
+                p[0].clone()
+            }
         }
         fn confirm(&self) -> BoxFuture<'_, bool> {
             self.asked.fetch_add(1, Ordering::SeqCst);
@@ -718,7 +813,12 @@ mod tests {
         let sent_before = notifier.sent().len();
         let host = FakeHost::new(vec![vec!["a"]], vec![false], Ok(Some("0.2.0")));
         install_with(&u, &host).await;
-        assert_eq!(u.phase(), Phase::Available { version: "0.2.0".into() });
+        assert_eq!(
+            u.phase(),
+            Phase::Available {
+                version: "0.2.0".into()
+            }
+        );
         assert!(!host.downloaded.load(Ordering::SeqCst));
         assert!(!host.restarted.load(Ordering::SeqCst));
         assert_eq!(notifier.sent().len(), sent_before);
@@ -770,9 +870,17 @@ mod tests {
         let u = offered(&dir, &notifier);
         let host = FakeHost::new(vec![vec![]], vec![], Ok(Some("0.3.0")));
         install_with(&u, &host).await;
-        assert_eq!(u.phase(), Phase::Available { version: "0.3.0".into() });
+        assert_eq!(
+            u.phase(),
+            Phase::Available {
+                version: "0.3.0".into()
+            }
+        );
         assert!(!host.downloaded.load(Ordering::SeqCst));
-        assert_eq!(notifier.sent().last().unwrap().0, "SnapToCursor 0.3.0 is available");
+        assert_eq!(
+            notifier.sent().last().unwrap().0,
+            "SnapToCursor 0.3.0 is available"
+        );
     }
 
     #[test]
@@ -785,7 +893,12 @@ mod tests {
         u.found("0.2.0");
         u.downloading();
         u.none_available();
-        assert_eq!(u.phase(), Phase::Downloading { version: "0.2.0".into() });
+        assert_eq!(
+            u.phase(),
+            Phase::Downloading {
+                version: "0.2.0".into()
+            }
+        );
     }
 
     #[tokio::test]
@@ -804,7 +917,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let notifier = Arc::new(FakeNotifier::default());
         let u = offered(&dir, &notifier);
-        let host = FakeHost::new(vec![vec!["a"], vec!["a", "b"]], vec![true, false], Ok(Some("0.2.0")));
+        let host = FakeHost::new(
+            vec![vec!["a"], vec!["a", "b"]],
+            vec![true, false],
+            Ok(Some("0.2.0")),
+        );
         install_with(&u, &host).await;
         assert_eq!(host.asked.load(Ordering::SeqCst), 2);
         assert!(!host.restarted.load(Ordering::SeqCst));

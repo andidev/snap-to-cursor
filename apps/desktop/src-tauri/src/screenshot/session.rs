@@ -75,6 +75,28 @@ pub enum FinishOutcome {
     Failed(String),
 }
 
+/// What runs once the open editor finishes with Done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pending {
+    /// ⌘⇧2 while editing: picking starts.
+    Pick,
+    /// An image opened while editing: it opens next (`beside`: Folder mode saves next to it).
+    Open { path: PathBuf, beside: bool },
+}
+
+/// What opening an image file did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenOutcome {
+    /// The editor shows it: open the editor window.
+    Editing,
+    /// An editor is open: it is asked to finish; the image opens after its Done.
+    FinishingEditor,
+    /// The picker is showing: ignored.
+    Busy,
+    /// The file couldn't be opened; the reason is for the owner.
+    Failed(String),
+}
+
 /// What the editor window starts from.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct EditorInit {
@@ -116,10 +138,18 @@ struct Editing {
     scale: f64,
     width: u32,
     height: u32,
-    /// Set when the pick copied the raw screenshot.
-    clip: Option<Clip>,
-    /// ⌘⇧2 while editing: picking starts again after Done.
-    start_after_done: bool,
+    source: Source,
+    /// ⌘⇧2 or an opened image while editing: what runs after Done.
+    after_done: Option<Pending>,
+}
+
+/// Where the image being edited came from.
+enum Source {
+    /// A fresh ⌘⇧2 capture. `clip` is set when the pick copied the raw screenshot.
+    Capture { clip: Option<Clip> },
+    /// An image file opened in the editor, copied into the store. `beside`: Folder mode saves
+    /// next to `original`; otherwise to the save folder.
+    File { original: PathBuf, beside: bool },
 }
 
 enum Phase {
@@ -133,7 +163,7 @@ struct State {
     last_id: u64,
     phase: Phase,
     /// Done finished an editor that ⌘⇧2 asked to finish: the glue starts picking.
-    start_pending: bool,
+    pending: Option<Pending>,
 }
 
 /// `deliver()` needs a paste backend; a screenshot is only ever saved to a folder.
@@ -184,7 +214,7 @@ impl Session {
             state: Mutex::new(State {
                 last_id: 0,
                 phase: Phase::Idle,
-                start_pending: false,
+                pending: None,
             }),
             changed: Condvar::new(),
         }
@@ -221,7 +251,7 @@ impl Session {
         let mut st = self.lock();
         match &mut st.phase {
             Phase::Editing(ed) => {
-                ed.start_after_done = true;
+                ed.after_done = Some(Pending::Pick);
                 return StartOutcome::FinishingEditor;
             }
             Phase::Picking(p) => {
@@ -242,7 +272,7 @@ impl Session {
             }
         }
         st.last_id += 1;
-        st.start_pending = false;
+        st.pending = None;
         st.phase = Phase::Picking(Picking {
             id: st.last_id,
             frozen: None,
@@ -457,8 +487,8 @@ impl Session {
             scale,
             width: img.width(),
             height: img.height(),
-            clip,
-            start_after_done: false,
+            source: Source::Capture { clip },
+            after_done: None,
         });
         Ok(record)
     }
@@ -503,8 +533,8 @@ impl Session {
         let Phase::Editing(ed) = &mut st.phase else {
             return FinishOutcome::Failed("No screenshot is being edited.".into());
         };
-        // Only a Done that succeeds starts the next pick.
-        let start_after_done = std::mem::take(&mut ed.start_after_done);
+        // Only a Done that succeeds runs what waits for it.
+        let after_done = ed.after_done.take();
         if !annotated_png.starts_with(PNG_SIGNATURE) {
             return FinishOutcome::Failed("The marked-up screenshot is not a PNG.".into());
         }
@@ -516,7 +546,11 @@ impl Session {
             GoesTo::Clipboard => {
                 // What to put back if the write fails: what the clipboard held before ⌘⇧2 while
                 // it still holds our raw copy, otherwise what it holds now.
-                let before = match ed.clip.take() {
+                let clip = match &mut ed.source {
+                    Source::Capture { clip } => clip.take(),
+                    Source::File { .. } => None,
+                };
+                let before = match clip {
                     Some(c) if self.clipboard.change_count() == c.ours => c.before,
                     _ => self.clipboard.snapshot(),
                 };
@@ -527,7 +561,9 @@ impl Session {
             }
             GoesTo::Folder => {
                 let outcome = self.save_to_folder(&ed.record.path);
-                if let (FinishOutcome::Saved { .. }, Some(clip)) = (&outcome, &ed.clip) {
+                if let (FinishOutcome::Saved { .. }, Source::Capture { clip: Some(clip) }) =
+                    (&outcome, &ed.source)
+                {
                     self.put_back(clip);
                 }
                 outcome
@@ -542,7 +578,7 @@ impl Session {
         // Its time is Done's, not the pick's: a long edit stays within get_latest_capture's window.
         ed.record.captured_at = chrono::Utc::now();
         self.latest.set(ed.record);
-        st.start_pending = start_after_done;
+        st.pending = after_done;
         outcome
     }
 
@@ -584,9 +620,82 @@ impl Session {
         }
     }
 
-    /// Done ran for an editor that ⌘⇧2 asked to finish: start picking now (once).
-    pub fn take_start_pending(&self) -> bool {
-        std::mem::take(&mut self.lock().start_pending)
+    /// Done ran for an editor that ⌘⇧2 or an opened image asked to finish: what runs now (once).
+    pub fn take_pending(&self) -> Option<Pending> {
+        self.lock().pending.take()
+    }
+
+    /// Opens an image file in the editor (see [`OpenOutcome`]). Never touches the clipboard.
+    /// `display` and `display_scale`: where the editor goes, and the scale when the file has none.
+    pub fn open_image(
+        &self,
+        path: &Path,
+        beside: bool,
+        display: Rect,
+        display_scale: f64,
+    ) -> OpenOutcome {
+        // Decoding a large photo takes a while: not under the lock.
+        {
+            let mut st = self.lock();
+            match &mut st.phase {
+                Phase::Idle => {}
+                Phase::Picking(_) => return OpenOutcome::Busy,
+                Phase::Editing(ed) => {
+                    ed.after_done = Some(Pending::Open {
+                        path: path.to_path_buf(),
+                        beside,
+                    });
+                    return OpenOutcome::FinishingEditor;
+                }
+            }
+        }
+        let loaded = match super::open::load_image(path) {
+            Ok(l) => l,
+            Err(reason) => return OpenOutcome::Failed(reason),
+        };
+        let original_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Image.png".into());
+        let record = match self.store.save_bytes(
+            SaveMeta {
+                request_id: None,
+                kind: CaptureKind::Screenshot,
+                mime: "image/png".into(),
+                original_name,
+                prompt: None,
+                origin: Origin::Owner,
+            },
+            &loaded.png,
+        ) {
+            Ok(r) => r,
+            Err(e) => return OpenOutcome::Failed(format!("Couldn't copy the image: {e:?}")),
+        };
+        let mut st = self.lock();
+        if !matches!(st.phase, Phase::Idle) {
+            // ⌘⇧2 or another open won the race while this one decoded.
+            let _ = std::fs::remove_file(&record.path);
+            return OpenOutcome::Busy;
+        }
+        st.phase = Phase::Editing(Editing {
+            record,
+            display,
+            scale: loaded.scale.unwrap_or(display_scale),
+            width: loaded.width,
+            height: loaded.height,
+            source: Source::File {
+                original: path.to_path_buf(),
+                beside,
+            },
+            after_done: None,
+        });
+        OpenOutcome::Editing
+    }
+
+    /// The latest capture when it is a screenshot whose file still exists.
+    pub fn latest_screenshot(&self) -> Option<PathBuf> {
+        let rec = self.latest.get()?;
+        (rec.kind == CaptureKind::Screenshot && rec.path.is_file()).then_some(rec.path)
     }
 
     /// Esc, or the editor window closed: the capture is deleted and the clipboard put back,
@@ -605,7 +714,7 @@ impl Session {
                 ed.record.path.display()
             );
         }
-        if let Some(clip) = &ed.clip {
+        if let Source::Capture { clip: Some(clip) } = &ed.source {
             self.put_back(clip);
         }
     }
@@ -624,14 +733,23 @@ impl Session {
             goes_to: cfg.goes_to,
             mark_color: cfg.mark_color,
             mark_size: cfg.mark_size,
-            folder_name: self
-                .delivery
-                .get()
-                .folder
-                .as_deref()
-                .map(folder_display_name)
-                .unwrap_or_else(|| "Downloads".into()),
-            finish_requested: ed.start_after_done,
+            folder_name: match &ed.source {
+                Source::File {
+                    original,
+                    beside: true,
+                } => original
+                    .parent()
+                    .map(folder_display_name)
+                    .unwrap_or_else(|| "Downloads".into()),
+                _ => self
+                    .delivery
+                    .get()
+                    .folder
+                    .as_deref()
+                    .map(folder_display_name)
+                    .unwrap_or_else(|| "Downloads".into()),
+            },
+            finish_requested: ed.after_done.is_some(),
         })
     }
 
@@ -1001,7 +1119,7 @@ mod tests {
         // Nothing to restore: the annotated image stays on the clipboard.
         assert_eq!(f.clipboard.restores.load(Ordering::SeqCst), 0);
         // Nothing else happens after Done.
-        assert!(!f.session.take_start_pending());
+        assert_eq!(f.session.take_pending(), None);
     }
 
     #[test]
@@ -1084,8 +1202,8 @@ mod tests {
         assert_eq!(f.grabber.grabs.load(Ordering::SeqCst), 1);
         assert_eq!(f.session.done(&annotated()), FinishOutcome::Copied);
         // Done tells the glue to start picking, once.
-        assert!(f.session.take_start_pending());
-        assert!(!f.session.take_start_pending());
+        assert_eq!(f.session.take_pending(), Some(Pending::Pick));
+        assert_eq!(f.session.take_pending(), None);
         assert!(matches!(f.session.start(), StartOutcome::Picking(_)));
     }
 
@@ -1099,7 +1217,7 @@ mod tests {
         assert_eq!(f.session.start(), StartOutcome::FinishingEditor);
         assert!(f.session.current().unwrap().finish_requested);
         assert_eq!(f.session.done(&annotated()), FinishOutcome::Copied);
-        assert!(f.session.take_start_pending());
+        assert_eq!(f.session.take_pending(), Some(Pending::Pick));
     }
 
     #[test]
@@ -1458,5 +1576,176 @@ mod tests {
         assert!(out.is_none());
         assert!(f.clipboard.pngs().is_empty());
         assert!(!f.session.is_picking(f.session.last_id()));
+    }
+
+    // --- Opening an image file -------------------------------------------------------------------
+
+    /// A `w`×`h` PNG written at `dir/name`, 144 dpi when `retina`.
+    fn image_file(dir: &Path, name: &str, w: u32, h: u32, retina: bool) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let mut png = encode_png(&image::RgbaImage::from_pixel(
+            w,
+            h,
+            image::Rgba([1, 2, 3, 255]),
+        ))
+        .unwrap();
+        if retina {
+            // A pHYs chunk of 5669 px/m (144 dpi) right after IHDR; png_scale ignores its CRC.
+            let at = 8 + 4 + 4 + 13 + 4;
+            let mut chunk = 9u32.to_be_bytes().to_vec();
+            chunk.extend_from_slice(b"pHYs");
+            chunk.extend_from_slice(&5669u32.to_be_bytes());
+            chunk.extend_from_slice(&5669u32.to_be_bytes());
+            chunk.push(1);
+            chunk.extend_from_slice(&[0, 0, 0, 0]);
+            png.splice(at..at, chunk);
+        }
+        let path = dir.join(name);
+        std::fs::write(&path, png).unwrap();
+        path
+    }
+
+    fn screen() -> Rect {
+        r(0., 0., 1440., 900.)
+    }
+
+    fn store_files(f: &Fixture) -> usize {
+        std::fs::read_dir(f.dir.path().join("captures"))
+            .map(|d| d.count())
+            .unwrap_or(0)
+    }
+
+    fn clipboard_untouched(f: &Fixture) {
+        assert!(f.clipboard.pngs().is_empty());
+        assert_eq!(f.clipboard.restores.load(Ordering::SeqCst), 0);
+        assert_eq!(f.clipboard.text().as_deref(), Some("before"));
+    }
+
+    #[test]
+    fn open_image_enters_editing_without_touching_the_clipboard() {
+        let f = fixture();
+        let original = image_file(&f.dir.path().join("Desk"), "a.png", 30, 20, false);
+        assert_eq!(
+            f.session.open_image(&original, true, screen(), 2.),
+            OpenOutcome::Editing
+        );
+        let init = f.session.current().unwrap();
+        assert_eq!((init.width, init.height), (30, 20));
+        clipboard_untouched(&f);
+        let served = f.session.capture_png().unwrap();
+        assert!(served.starts_with(PNG_SIGNATURE));
+        assert_eq!(store_files(&f), 1);
+        // The original is not what the editor works on.
+        assert!(std::fs::read(&original).unwrap().len() > 0);
+    }
+
+    #[test]
+    fn open_image_uses_the_files_scale_then_the_displays() {
+        let f = fixture();
+        let shot = image_file(f.dir.path(), "shot.png", 300, 200, true);
+        assert_eq!(
+            f.session.open_image(&shot, true, screen(), 1.),
+            OpenOutcome::Editing
+        );
+        assert_eq!(f.session.current().unwrap().scale, 2.);
+        assert_eq!(
+            f.session.editor_frame(),
+            Some(fit_editor(screen(), 2., 300, 200))
+        );
+        f.session.discard();
+        let jpeg = f.dir.path().join("p.jpg");
+        image::RgbImage::from_pixel(8, 6, image::Rgb([9, 9, 9]))
+            .save_with_format(&jpeg, image::ImageFormat::Jpeg)
+            .unwrap();
+        assert_eq!(
+            f.session.open_image(&jpeg, true, screen(), 2.),
+            OpenOutcome::Editing
+        );
+        assert_eq!(f.session.current().unwrap().scale, 2.);
+    }
+
+    #[test]
+    fn open_image_failure_leaves_no_store_file() {
+        let f = fixture();
+        let bad = f.dir.path().join("bad.png");
+        std::fs::write(&bad, b"not an image").unwrap();
+        match f.session.open_image(&bad, true, screen(), 2.) {
+            OpenOutcome::Failed(reason) => assert!(reason.contains("bad.png"), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(f.session.current().is_none());
+        assert_eq!(store_files(&f), 0);
+    }
+
+    #[test]
+    fn open_while_editing_finishes_then_opens() {
+        let f = fixture();
+        pick(&f);
+        let next = image_file(f.dir.path(), "next.png", 10, 10, false);
+        assert_eq!(
+            f.session.open_image(&next, true, screen(), 2.),
+            OpenOutcome::FinishingEditor
+        );
+        assert!(f.session.current().unwrap().finish_requested);
+        assert_eq!(f.session.done(&annotated()), FinishOutcome::Copied);
+        assert_eq!(
+            f.session.take_pending(),
+            Some(Pending::Open {
+                path: next,
+                beside: true
+            })
+        );
+        assert_eq!(f.session.take_pending(), None);
+    }
+
+    #[test]
+    fn open_while_picking_is_ignored() {
+        let f = fixture();
+        let id = open(&f);
+        let img = image_file(f.dir.path(), "a.png", 10, 10, false);
+        assert_eq!(
+            f.session.open_image(&img, true, screen(), 2.),
+            OpenOutcome::Busy
+        );
+        assert!(f.session.is_picking(id));
+        assert_eq!(store_files(&f), 0);
+    }
+
+    #[test]
+    fn discard_of_an_opened_file_touches_neither_original_nor_clipboard() {
+        let f = fixture();
+        let original = image_file(f.dir.path(), "keep.png", 12, 12, false);
+        let before = std::fs::read(&original).unwrap();
+        assert_eq!(
+            f.session.open_image(&original, true, screen(), 2.),
+            OpenOutcome::Editing
+        );
+        f.session.discard();
+        assert_eq!(std::fs::read(&original).unwrap(), before);
+        assert_eq!(store_files(&f), 0);
+        clipboard_untouched(&f);
+        assert!(f.session.current().is_none());
+    }
+
+    #[test]
+    fn folder_name_is_the_originals_folder_when_beside() {
+        let f = fixture();
+        let img = image_file(&f.dir.path().join("Desktopish"), "a.png", 10, 10, false);
+        f.session.open_image(&img, true, screen(), 2.);
+        assert_eq!(f.session.current().unwrap().folder_name, "Desktopish");
+        f.session.discard();
+        f.session.open_image(&img, false, screen(), 2.);
+        assert_eq!(f.session.current().unwrap().folder_name, "Downloads");
+    }
+
+    #[test]
+    fn latest_screenshot_needs_an_existing_screenshot() {
+        let f = fixture();
+        assert_eq!(f.session.latest_screenshot(), None);
+        let rec = pick(&f);
+        f.session.done(&annotated());
+        assert_eq!(f.session.latest_screenshot(), Some(rec.path.clone()));
+        std::fs::remove_file(&rec.path).unwrap();
+        assert_eq!(f.session.latest_screenshot(), None);
     }
 }

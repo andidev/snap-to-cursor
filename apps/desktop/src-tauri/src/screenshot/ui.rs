@@ -720,7 +720,7 @@ pub async fn screenshot_done(
         .map_err(|e| e.to_string())?;
     if !matches!(outcome, FinishOutcome::Failed(_)) {
         close_editor(&app);
-        if session.take_start_pending() {
+        if session.take_pending() == Some(super::session::Pending::Pick) {
             let app = app.clone();
             std::thread::spawn(move || start(&app, &session, Instant::now()));
         }

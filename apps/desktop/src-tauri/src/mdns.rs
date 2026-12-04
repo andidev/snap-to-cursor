@@ -252,7 +252,10 @@ mod tests {
         let rest = &r[12 + name.len()..];
         assert_eq!(u16_at(rest, 0), TYPE_A);
         assert_eq!(u16_at(rest, 2), CLASS_IN | 0x8000);
-        assert_eq!(u32::from_be_bytes([rest[4], rest[5], rest[6], rest[7]]), 120);
+        assert_eq!(
+            u32::from_be_bytes([rest[4], rest[5], rest[6], rest[7]]),
+            120
+        );
         assert_eq!(&rest[10..14], &[192, 168, 86, 69]);
     }
 

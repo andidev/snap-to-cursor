@@ -99,7 +99,12 @@ impl Tools {
 }
 
 /// Runs one tool by absolute path; kills it after `timeout`.
-fn run_tool(tool: &Path, name: &str, args: &[OsString], timeout: Duration) -> anyhow::Result<Vec<u8>> {
+fn run_tool(
+    tool: &Path,
+    name: &str,
+    args: &[OsString],
+    timeout: Duration,
+) -> anyhow::Result<Vec<u8>> {
     let mut child = Command::new(tool)
         .args(args)
         .stdin(Stdio::null())
@@ -225,9 +230,13 @@ mod tests {
     fn hung_tool_is_killed_at_timeout() {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("ffprobe");
-        std::fs::write(&script, "#!/bin/sh
+        std::fs::write(
+            &script,
+            "#!/bin/sh
 sleep 30
-").unwrap();
+",
+        )
+        .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let tools =
             Tools::with_search_path(dir.path().into()).with_timeout(Duration::from_millis(300));

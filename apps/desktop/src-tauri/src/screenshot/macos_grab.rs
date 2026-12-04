@@ -13,11 +13,10 @@ use objc2::rc::{autoreleasepool, Retained};
 use objc2::AllocAnyThread;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    kCGColorSpaceSRGB, CGBitmapContextCreate, CGColorSpace, CGContext, CGDisplayBounds, CGDisplayCopyDisplayMode,
-    CGDisplayMode, CGEvent,
-    CGGetActiveDisplayList, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGMainDisplayID,
-    CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess, CGWindowListCreate,
-    CGWindowListOption,
+    kCGColorSpaceSRGB, CGBitmapContextCreate, CGColorSpace, CGContext, CGDisplayBounds,
+    CGDisplayCopyDisplayMode, CGDisplayMode, CGEvent, CGGetActiveDisplayList, CGImage,
+    CGImageAlphaInfo, CGImageByteOrderInfo, CGMainDisplayID, CGPreflightScreenCaptureAccess,
+    CGRequestScreenCaptureAccess, CGWindowListCreate, CGWindowListOption,
 };
 use objc2_foundation::{NSArray, NSError, NSOperatingSystemVersion, NSProcessInfo};
 use objc2_screen_capture_kit::{

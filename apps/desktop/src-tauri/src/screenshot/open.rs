@@ -94,7 +94,11 @@ mod tests {
         for &b in bytes {
             crc ^= b as u32;
             for _ in 0..8 {
-                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
             }
         }
         !crc
@@ -173,10 +177,15 @@ mod tests {
     #[test]
     fn edited_name_cases() {
         assert_eq!(edited_name(Path::new("/a/Photo.JPG")), "Photo edited.png");
-        assert_eq!(edited_name(Path::new("my shot.v2.png")), "my shot.v2 edited.png");
+        assert_eq!(
+            edited_name(Path::new("my shot.v2.png")),
+            "my shot.v2 edited.png"
+        );
         assert_eq!(edited_name(Path::new("noext")), "noext edited.png");
         assert_eq!(
-            edited_name(Path::new("Captura de pantalla 2026-12-04 a las 9.41.00.png")),
+            edited_name(Path::new(
+                "Captura de pantalla 2026-12-04 a las 9.41.00.png"
+            )),
             "Captura de pantalla 2026-12-04 a las 9.41.00 edited.png"
         );
     }

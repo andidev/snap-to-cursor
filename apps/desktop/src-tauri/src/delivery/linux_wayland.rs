@@ -501,7 +501,11 @@ async fn connect(
         // A silent restore at login may just be early (the portal not up yet): it keeps the
         // token and stays NotAsked, so the next paste tries again.
         Ok(None) => {
-            return (start_outcome_from_failure(PortalFailure::NoPortal, silent), None, None)
+            return (
+                start_outcome_from_failure(PortalFailure::NoPortal, silent),
+                None,
+                None,
+            )
         }
         Err(_) if silent => return (StartOutcome::TimedOut, None, None),
         Err(_) => return (StartOutcome::NoPortal, None, None),
