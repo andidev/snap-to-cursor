@@ -560,7 +560,13 @@ impl Session {
                 }
             }
             GoesTo::Folder => {
-                let outcome = self.save_to_folder(&ed.record.path);
+                let outcome = match &ed.source {
+                    Source::File {
+                        original,
+                        beside: true,
+                    } => self.save_beside(&ed.record.path, original),
+                    _ => self.save_to_folder(&ed.record.path),
+                };
                 if let (FinishOutcome::Saved { .. }, Source::Capture { clip: Some(clip) }) =
                     (&outcome, &ed.source)
                 {
@@ -617,6 +623,51 @@ impl Session {
                 r.message
                     .unwrap_or_else(|| "Couldn't save the screenshot.".into()),
             ),
+        }
+    }
+
+    /// Folder-mode Done for an opened image: `<stem> edited.png` next to `original`, never
+    /// overwriting. When that folder can't be written, the save folder instead, saying why.
+    fn save_beside(&self, path: &Path, original: &Path) -> FinishOutcome {
+        let dir = original.parent().unwrap_or(Path::new("."));
+        match delivery::copy_to_folder_as(path, dir, &super::open::edited_name(original)) {
+            Ok(saved) => {
+                let folder = folder_display_name(dir);
+                let file = saved
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.notifier
+                    .notify("Image saved", &format!("{file} is in {folder}."));
+                FinishOutcome::Saved {
+                    folder,
+                    message: None,
+                }
+            }
+            Err(e) => {
+                eprintln!(
+                    "screenshot: saving beside {} failed: {e}",
+                    original.display()
+                );
+                let name = original
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                match self.save_to_folder(path) {
+                    FinishOutcome::Saved { folder, message } => {
+                        let why =
+                            format!("Couldn't save next to {name}; saved to {folder} instead.");
+                        FinishOutcome::Saved {
+                            message: Some(match message {
+                                Some(m) => format!("{why} {m}"),
+                                None => why,
+                            }),
+                            folder,
+                        }
+                    }
+                    failed => failed,
+                }
+            }
         }
     }
 
@@ -1635,8 +1686,9 @@ mod tests {
         let served = f.session.capture_png().unwrap();
         assert!(served.starts_with(PNG_SIGNATURE));
         assert_eq!(store_files(&f), 1);
-        // The original is not what the editor works on.
-        assert!(std::fs::read(&original).unwrap().len() > 0);
+        // The editor works on a copy in the store, not on the original.
+        assert!(!f.dir.path().join("captures").join("a.png").exists());
+        assert!(original.is_file());
     }
 
     #[test]
@@ -1747,5 +1799,117 @@ mod tests {
         assert_eq!(f.session.latest_screenshot(), Some(rec.path.clone()));
         std::fs::remove_file(&rec.path).unwrap();
         assert_eq!(f.session.latest_screenshot(), None);
+    }
+
+    // --- Done for an opened file ---------------------------------------------------------------
+
+    /// A PNG of the given size, distinct from any `image_file`.
+    fn marked(w: u32, h: u32) -> Vec<u8> {
+        encode_png(&image::RgbaImage::from_pixel(
+            w,
+            h,
+            image::Rgba([0, 200, 0, 255]),
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn clipboard_done_of_an_opened_file_copies_and_sets_latest() {
+        let f = fixture();
+        let original = image_file(f.dir.path(), "Shot.png", 10, 10, false);
+        let before = std::fs::read(&original).unwrap();
+        f.session.open_image(&original, true, screen(), 2.);
+        let png = marked(10, 10);
+        assert_eq!(f.session.done(&png), FinishOutcome::Copied);
+        assert_eq!(f.clipboard.pngs(), vec![png.clone()]);
+        let latest = latest_path(&f).unwrap();
+        assert_eq!(std::fs::read(&latest).unwrap(), png);
+        assert_ne!(latest, original);
+        assert_eq!(std::fs::read(&original).unwrap(), before);
+    }
+
+    #[test]
+    fn folder_done_saves_beside_the_original() {
+        let f = fixture();
+        f.settings.set_goes_to(GoesTo::Folder).unwrap();
+        let dir = f.dir.path().join("a");
+        let original = image_file(&dir, "Shot.png", 10, 10, false);
+        let before = std::fs::read(&original).unwrap();
+        f.session.open_image(&original, true, screen(), 2.);
+        let png = marked(10, 10);
+        assert_eq!(
+            f.session.done(&png),
+            FinishOutcome::Saved {
+                folder: "a".into(),
+                message: None
+            }
+        );
+        assert_eq!(std::fs::read(dir.join("Shot edited.png")).unwrap(), png);
+        assert_eq!(std::fs::read(&original).unwrap(), before);
+        assert!(f.clipboard.pngs().is_empty());
+        let shown = f.notifier.0.lock().unwrap().clone();
+        assert_eq!(
+            shown,
+            vec![(
+                "Image saved".to_string(),
+                "Shot edited.png is in a.".to_string()
+            )]
+        );
+        // Again: never overwrites.
+        f.session.open_image(&original, true, screen(), 2.);
+        f.session.done(&png);
+        assert!(dir.join("Shot edited (2).png").is_file());
+    }
+
+    #[test]
+    fn folder_done_falls_back_when_the_original_folder_is_read_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = fixture();
+        f.settings.set_goes_to(GoesTo::Folder).unwrap();
+        let dir = f.dir.path().join("a");
+        let original = image_file(&dir, "Shot.png", 10, 10, false);
+        f.session.open_image(&original, true, screen(), 2.);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let outcome = f.session.done(&marked(10, 10));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        match outcome {
+            FinishOutcome::Saved {
+                folder,
+                message: Some(m),
+            } => {
+                assert_eq!(folder, "Downloads");
+                assert!(m.contains("Couldn't save next to Shot.png"), "{m}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(f
+            .downloads
+            .join("SnapToCursor 2026-12-01 at 23.20.03.png")
+            .is_file());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn folder_done_of_the_last_screenshot_goes_to_the_save_folder() {
+        let f = fixture();
+        pick(&f);
+        f.session.done(&annotated());
+        f.settings.set_goes_to(GoesTo::Folder).unwrap();
+        let last = f.session.latest_screenshot().unwrap();
+        assert_eq!(
+            f.session.open_image(&last, false, screen(), 2.),
+            OpenOutcome::Editing
+        );
+        assert_eq!(
+            f.session.done(&annotated()),
+            FinishOutcome::Saved {
+                folder: "Downloads".into(),
+                message: None
+            }
+        );
+        assert!(f
+            .downloads
+            .join("SnapToCursor 2026-12-01 at 23.20.03.png")
+            .is_file());
     }
 }
