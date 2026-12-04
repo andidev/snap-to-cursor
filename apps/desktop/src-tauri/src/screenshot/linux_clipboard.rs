@@ -352,13 +352,23 @@ mod tests {
 
         // Another app copying moves the change count.
         let before = clip.change_count();
-        let status = Command::new("sh")
-            .args(["-c", "printf other | timeout 2 wl-copy --foreground --type text/plain || printf other | xclip -selection clipboard -i"])
+        // In the foreground (`-quiet`), so `kill` below ends the process that serves the copy.
+        let mut other = Command::new("xclip")
+            .args(["-selection", "clipboard", "-i", "-quiet"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
             .spawn()
-            .unwrap();
+            .expect("xclip is installed");
+        {
+            use std::io::Write;
+            let mut stdin = other.stdin.take().unwrap();
+            stdin.write_all(b"other").unwrap();
+        }
         std::thread::sleep(Duration::from_millis(500));
-        assert_ne!(clip.change_count(), before);
-        drop(status);
+        let moved = clip.change_count() != before;
+        let _ = other.kill();
+        let _ = other.wait();
+        assert!(moved, "another app's copy did not move the change count");
 
         clip.restore(&original).unwrap();
     }
