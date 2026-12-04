@@ -295,6 +295,8 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
     if let Some(w) = key {
         let _ = w.set_focus();
     }
+    #[cfg(target_os = "macos")]
+    super::macos_overlay::overlays_shown();
     eprintln!("screenshot: shortcut→overlay visible {} ms", ms(pressed));
 }
 
@@ -361,6 +363,8 @@ fn hide_overlays(app: &AppHandle, session: u64, release: bool) {
                 );
             }
         }
+        #[cfg(target_os = "macos")]
+        super::macos_overlay::overlays_hidden();
         if release {
             release_keyboard(&handle);
         }

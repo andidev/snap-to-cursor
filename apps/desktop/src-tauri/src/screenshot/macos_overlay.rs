@@ -4,7 +4,7 @@
 use std::ffi::c_void;
 
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSWindow, NSWindowCollectionBehavior};
+use objc2_app_kit::{NSApplication, NSCursor, NSWindow, NSWindowCollectionBehavior};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID};
 
@@ -43,6 +43,33 @@ pub unsafe fn configure(ns_window: *mut c_void, frame: Rect) {
     let main_height = CGDisplayBounds(CGMainDisplayID()).size.height;
     // Set directly: AppKit would otherwise keep the window below the menu bar.
     window.setFrame_display(cocoa_frame(frame, main_height), false);
+}
+
+/// Shows the crosshair as soon as the overlays are up. The page asks for it too, but the web
+/// view only applies a page's cursor once the mouse moves, and only while the app is active:
+/// macOS may refuse to make a background app active, which left the arrow showing. Main
+/// thread only.
+pub fn overlays_shown() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    NSCursor::crosshairCursor().set();
+    if cfg!(debug_assertions) {
+        let app = NSApplication::sharedApplication(mtm);
+        let key = app.keyWindow().is_some();
+        eprintln!(
+            "screenshot: overlays shown, app active {}, key window {key}",
+            app.isActive()
+        );
+    }
+}
+
+/// Puts the arrow back when the overlays go, so a crosshair never lingers over another app
+/// until the mouse moves. Main thread only.
+pub fn overlays_hidden() {
+    if MainThreadMarker::new().is_some() {
+        NSCursor::arrowCursor().set();
+    }
 }
 
 /// Hides the app, which hands the keyboard back to the app that was in front before ⌘⇧2.
