@@ -1005,7 +1005,13 @@ function MarkMenu({
           >
             <span
               className={`block h-3.5 w-3.5 rounded-full ${color === c ? "outline-2 outline-offset-2 outline-white" : ""}`}
-              style={{ background: COLORS[c], boxShadow: `inset 0 0 0 1.5px ${c === "white" ? "#9aa0a8" : "#fff"}` }}
+              // A border, not an inset shadow: on a 1× display WebKit rounds an inset shadow's
+              // inner edge one way, so the ring came out thicker on two sides.
+              style={{
+                background: COLORS[c],
+                backgroundClip: "padding-box",
+                border: `1.5px solid ${c === "white" ? "#9aa0a8" : "#fff"}`,
+              }}
             />
           </button>
         ))}
