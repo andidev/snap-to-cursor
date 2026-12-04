@@ -71,14 +71,14 @@ impl Monitor {
         }
     }
 
-    fn to_points(&self, x: f64, y: f64) -> Point {
+    fn to_points(self, x: f64, y: f64) -> Point {
         Point {
             x: self.phys.x as f64 + (x - self.phys.x as f64) / self.scale,
             y: self.phys.y as f64 + (y - self.phys.y as f64) / self.scale,
         }
     }
 
-    fn to_physical(&self, p: Point) -> (f64, f64) {
+    fn to_physical(self, p: Point) -> (f64, f64) {
         (
             self.phys.x as f64 + (p.x - self.phys.x as f64) * self.scale,
             self.phys.y as f64 + (p.y - self.phys.y as f64) * self.scale,

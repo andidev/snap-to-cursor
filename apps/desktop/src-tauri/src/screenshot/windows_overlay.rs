@@ -67,6 +67,38 @@ pub fn restore_foreground() {
     }
 }
 
+/// Brings `window` to the foreground so it gets the keyboard (Esc, Enter). Windows refuses
+/// `SetForegroundWindow` to a process that isn't in front, even right after its hotkey; joining
+/// the foreground window's input queue for the call lifts that. Main thread only.
+pub fn take_foreground(window: HWND) {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows::Win32::UI::WindowsAndMessaging::{BringWindowToTop, GetWindowThreadProcessId};
+    // SAFETY: plain calls; the input queues are detached again before returning.
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg == window {
+            return;
+        }
+        let me = GetCurrentThreadId();
+        let theirs = if fg.is_invalid() {
+            0
+        } else {
+            GetWindowThreadProcessId(fg, None)
+        };
+        let attached = theirs != 0 && theirs != me && AttachThreadInput(me, theirs, true).as_bool();
+        let _ = BringWindowToTop(window);
+        let ok = SetForegroundWindow(window).as_bool();
+        let _ = SetFocus(Some(window));
+        if attached {
+            let _ = AttachThreadInput(me, theirs, false);
+        }
+        if !ok {
+            eprintln!("screenshot: Windows kept the keyboard with another app");
+        }
+    }
+}
+
 /// Shows the crosshair as soon as the overlays are up; the page asks for it too, but the web
 /// view only applies it once the mouse moves.
 pub fn crosshair() {

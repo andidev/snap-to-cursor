@@ -97,7 +97,12 @@ pub fn display_of_label(label: &str) -> Option<u32> {
 
 /// The URL the overlay loads its frozen image from; the session number defeats caching.
 pub fn image_url(display: u32, session: u64) -> String {
-    format!("{SCHEME}://{display}?s={session}")
+    if cfg!(target_os = "windows") {
+        // WebView2 serves a custom scheme as `http://<scheme>.localhost/`.
+        format!("http://{SCHEME}.localhost/{display}?s={session}")
+    } else {
+        format!("{SCHEME}://{display}?s={session}")
+    }
 }
 
 /// What a `frozen://` URL asks for.
@@ -111,12 +116,22 @@ pub enum FrozenImage {
 
 pub fn frozen_image(uri: &str) -> Option<FrozenImage> {
     let url = url::Url::parse(uri).ok()?;
-    if url.scheme() != SCHEME {
+    // `frozen://<what>`; on Windows the page asks for `http://frozen.localhost/<what>`, which
+    // reaches the handler as `frozen://localhost/<what>`.
+    let what = if url.scheme() == SCHEME && url.host_str() == Some("localhost") {
+        url.path_segments()?.next()?.to_string()
+    } else if url.scheme() == SCHEME {
+        url.host_str()?.to_string()
+    } else if matches!(url.scheme(), "http" | "https")
+        && url.host_str() == Some(&format!("{SCHEME}.localhost"))
+    {
+        url.path_segments()?.next()?.to_string()
+    } else {
         return None;
-    }
-    match url.host_str()? {
+    };
+    match what.as_str() {
         "capture" => Some(FrozenImage::Capture),
-        host => host.parse().ok().map(FrozenImage::Display),
+        what => what.parse().ok().map(FrozenImage::Display),
     }
 }
 
@@ -480,7 +495,7 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
     }
     // The overlay under the mouse takes the keyboard (Esc, Enter).
     if let Some(w) = key {
-        let _ = w.set_focus();
+        bring_to_front(&w);
     }
     #[cfg(target_os = "macos")]
     super::macos_overlay::overlays_shown();
@@ -543,6 +558,10 @@ fn grab_and_publish(app: &AppHandle, session: &Session, id: u64, pressed: Instan
 fn hide_overlays(app: &AppHandle, session: u64, release: bool) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
+        // Windows lets only the app in front hand the keyboard on: do it while we still are.
+        if release && cfg!(target_os = "windows") {
+            release_keyboard(&handle, None);
+        }
         for (l, w) in handle.webview_windows() {
             if let Some(display) = display_of_label(&l) {
                 let _ = w.hide();
@@ -555,19 +574,21 @@ fn hide_overlays(app: &AppHandle, session: u64, release: bool) {
         }
         #[cfg(target_os = "macos")]
         super::macos_overlay::overlays_hidden();
-        if release {
-            release_keyboard(&handle);
+        if release && !cfg!(target_os = "windows") {
+            release_keyboard(&handle, None);
         }
     });
 }
 
 /// Hands the keyboard back to the app that was in front before ⌘⇧2, unless a SnapToCursor
-/// window (Settings, pairing, the editor) is on screen. Main thread only.
-fn release_keyboard(app: &AppHandle) {
-    let other_open = app
-        .webview_windows()
-        .iter()
-        .any(|(l, w)| display_of_label(l).is_none() && w.is_visible().unwrap_or(false));
+/// window (Settings, pairing, the editor) is on screen; `closing` is a window about to hide,
+/// which doesn't count. Main thread only.
+fn release_keyboard(app: &AppHandle, closing: Option<&str>) {
+    let other_open = app.webview_windows().iter().any(|(l, w)| {
+        display_of_label(l).is_none()
+            && Some(l.as_str()) != closing
+            && w.is_visible().unwrap_or(false)
+    });
     #[cfg(target_os = "macos")]
     if !other_open {
         super::macos_overlay::hide_app();
@@ -578,6 +599,16 @@ fn release_keyboard(app: &AppHandle) {
     }
     #[cfg(target_os = "linux")]
     let _ = other_open;
+}
+
+/// Gives a window the keyboard. On Windows it first takes the foreground, which Windows
+/// otherwise keeps with the app in front. Main thread only.
+fn bring_to_front(w: &tauri::WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    if let Some(h) = hwnd_of(w) {
+        super::windows_overlay::take_foreground(h);
+    }
+    let _ = w.set_focus();
 }
 
 /// A window's handle as this crate's `windows` version types it.
@@ -591,7 +622,7 @@ fn hwnd_of(w: &tauri::WebviewWindow) -> Option<windows::Win32::Foundation::HWND>
 /// [`release_keyboard`] from any thread.
 fn release_keyboard_soon(app: &AppHandle) {
     let handle = app.clone();
-    let _ = app.run_on_main_thread(move || release_keyboard(&handle));
+    let _ = app.run_on_main_thread(move || release_keyboard(&handle, None));
 }
 
 fn build_editor(app: &AppHandle, frame: Rect) -> tauri::Result<tauri::WebviewWindow> {
@@ -609,7 +640,19 @@ fn build_editor(app: &AppHandle, frame: Rect) -> tauri::Result<tauri::WebviewWin
     if let Some(p) = super::windows_grab::to_physical(frame) {
         // Moved first: a move to a display of another scale resizes the window.
         let _ = w.set_position(tauri::PhysicalPosition::new(p.x, p.y));
-        let _ = w.set_size(tauri::PhysicalSize::new(p.w.max(1) as u32, p.h.max(1) as u32));
+        // The frame is the whole window: its title bar and borders come out of the content,
+        // so the window stays clear of the taskbar.
+        let deco = match (w.outer_size(), w.inner_size()) {
+            (Ok(o), Ok(i)) => (
+                o.width.saturating_sub(i.width) as i32,
+                o.height.saturating_sub(i.height) as i32,
+            ),
+            _ => (0, 0),
+        };
+        let _ = w.set_size(tauri::PhysicalSize::new(
+            (p.w - deco.0).max(1) as u32,
+            (p.h - deco.1).max(1) as u32,
+        ));
     }
     *CURRENT_EDITOR.lock().unwrap() = label;
     // The close button (and ⌘W) count as Esc.
@@ -639,7 +682,7 @@ fn open_editor(app: &AppHandle, session: &Arc<Session>) {
             Ok(w) => {
                 editor_findable(&handle, true);
                 let _ = w.show();
-                let _ = w.set_focus();
+                bring_to_front(&w);
             }
             Err(e) => {
                 // The capture is deleted and the clipboard put back, as on Esc.
@@ -648,7 +691,7 @@ fn open_editor(app: &AppHandle, session: &Arc<Session>) {
                     session.discard();
                     session.notify_failure(&format!("the editor didn't open: {e}"));
                 });
-                release_keyboard(&handle);
+                release_keyboard(&handle, None);
             }
         }
     });
@@ -678,7 +721,7 @@ pub fn bring_editor_back(app: &AppHandle) -> bool {
     match editor_window(app) {
         Some(w) if w.is_visible().unwrap_or(false) => {
             let _ = w.unminimize();
-            let _ = w.set_focus();
+            bring_to_front(&w);
             true
         }
         _ => false,
@@ -689,12 +732,19 @@ pub fn bring_editor_back(app: &AppHandle) -> bool {
 fn close_editor(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        if let Some(w) = editor_window(&handle) {
+        let editor = editor_window(&handle);
+        // Windows lets only the app in front hand the keyboard on: do it while we still are.
+        if cfg!(target_os = "windows") {
+            release_keyboard(&handle, editor.as_ref().map(|w| w.label()));
+        }
+        if let Some(w) = editor {
             let _ = w.hide();
             destroy_later(w);
         }
         editor_findable(&handle, false);
-        release_keyboard(&handle);
+        if !cfg!(target_os = "windows") {
+            release_keyboard(&handle, None);
+        }
     });
 }
 
@@ -743,6 +793,9 @@ pub fn serve_frozen(
     responder: tauri::UriSchemeResponder,
 ) {
     let what = frozen_image(&request.uri().to_string());
+    if what.is_none() {
+        eprintln!("screenshot: no frozen image at {}", request.uri());
+    }
     let session = session_state(ctx.app_handle());
     // The dev server's origin counts as ours in debug builds only.
     let dev_origin = cfg!(debug_assertions)
@@ -988,16 +1041,39 @@ mod tests {
 
     #[test]
     fn frozen_urls_carry_the_display_or_the_capture() {
-        assert_eq!(image_url(69733378, 3), "frozen://69733378?s=3");
+        assert_eq!(
+            frozen_image(&image_url(69733378, 3)),
+            Some(FrozenImage::Display(69733378))
+        );
         assert_eq!(
             frozen_image("frozen://69733378?s=3"),
             Some(FrozenImage::Display(69733378))
         );
+        // As WebView2 (Windows) asks for them.
+        assert_eq!(
+            frozen_image("http://frozen.localhost/2?s=3"),
+            Some(FrozenImage::Display(2))
+        );
+        assert_eq!(
+            frozen_image("http://frozen.localhost/capture"),
+            Some(FrozenImage::Capture)
+        );
+        assert_eq!(frozen_image("http://tauri.localhost/capture"), None);
+        assert_eq!(frozen_image("http://frozen.localhost.evil/2"), None);
         assert_eq!(
             frozen_image(crate::screenshot::session::CAPTURE_URL),
             Some(FrozenImage::Capture)
         );
-        assert_eq!(frozen_image("frozen://localhost/1"), None);
+        // How Windows hands the request to the handler.
+        assert_eq!(
+            frozen_image("frozen://localhost/1"),
+            Some(FrozenImage::Display(1))
+        );
+        assert_eq!(
+            frozen_image("frozen://localhost/capture"),
+            Some(FrozenImage::Capture)
+        );
+        assert_eq!(frozen_image("frozen://localhost/"), None);
         assert_eq!(frozen_image("https://1/"), None);
     }
 
