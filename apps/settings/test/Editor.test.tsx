@@ -336,6 +336,37 @@ describe("screenshot editor", () => {
     expect(calls("screenshot_done")).toHaveLength(1);
   });
 
+  it("typing_shows_the_text_menu_and_a_colour_applies_while_typing_goes_on", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    const input = screen.getByRole("textbox", { name: "Text" });
+    // A new, empty text already has its menu.
+    expect(menu()).not.toBeNull();
+    fireEvent.change(input, { target: { value: "Hi" } });
+    const blue = screen.getByRole("button", { name: "Blue" });
+    // Pressing the menu keeps the focus in the text.
+    expect(fireEvent.mouseDown(blue)).toBe(false);
+    fireEvent.click(blue);
+    expect(screen.queryByRole("textbox", { name: "Text" })).not.toBeNull();
+    expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "Hi", color: "blue" })]);
+    fireEvent.keyDown(input, { key: "Escape" });
+    // One undo step for the whole text, and blue is the colour for what comes next.
+    drag(stage, [300, 300], [500, 300]);
+    expect(painted()).toMatchObject([{ kind: "text", color: "blue" }, { kind: "arrow", color: "blue" }]);
+    key("z", { metaKey: true });
+    key("z", { metaKey: true });
+    expect(painted()).toEqual([]);
+  });
+
+  it("delete_in_the_menu_while_typing_drops_the_text", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "Hi" } });
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
+    expect(painted()).toEqual([]);
+  });
+
   it("dragging_a_text_side_fixes_its_width_and_double_click_lets_it_go", async () => {
     const stage = await renderEditor();
     // Text at (50, 47.5): 20 px font, 25 px lines, 10 px letters in the test's measure.

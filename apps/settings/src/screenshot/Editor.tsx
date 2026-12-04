@@ -206,7 +206,8 @@ export default function Editor() {
       return;
     }
     const before = history.current.doc.marks.find((x) => x.id === m.id);
-    if (before && before.kind === "text" && (before.text !== m.text || before.width !== m.width)) apply({ type: "update", mark: m });
+    if (before && before.kind === "text" && (before.text !== m.text || before.width !== m.width || before.color !== m.color))
+      apply({ type: "update", mark: m });
     apply({ type: "select", id: m.id });
   }, [apply]);
 
@@ -592,6 +593,21 @@ export default function Editor() {
               onAction={apply}
             />
           )}
+          {edit && (
+            // While typing, the text's own menu: a colour applies at once, Delete drops the text.
+            // The typing (and its one undo step) goes on until the edit ends.
+            <MarkMenu
+              mark={edit.mark}
+              place={menuPlace(measure(edit.mark), scale, stageW)}
+              onAction={(a) => {
+                if (a.type === "color") setEdit({ ...edit, mark: { ...edit.mark, color: a.color } });
+                else if (a.type === "delete") {
+                  setEdit(null);
+                  if (!edit.isNew) apply(a);
+                }
+              }}
+            />
+          )}
         </div>
       )}
       {escArmed && (
@@ -793,7 +809,11 @@ function MarkMenu({
       aria-label="Mark"
       className="absolute flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-[#15171c] p-1 text-white shadow-[0_6px_18px_rgba(0,0,0,.25)]"
       style={{ left: place.left, top: place.top, cursor: "default" }}
-      onMouseDown={(e) => e.stopPropagation()}
+      onMouseDown={(e) => {
+        e.stopPropagation();
+        // Keeps the focus where it is: typing goes on after picking a colour.
+        e.preventDefault();
+      }}
       onDoubleClick={(e) => e.stopPropagation()}
     >
       {mark.kind !== "blur" &&

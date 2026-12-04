@@ -47,12 +47,18 @@ function mapMark(doc: Doc, id: string, f: (m: Mark) => Mark): Doc {
   return { ...doc, marks: doc.marks.map((m) => (m.id === id ? f(m) : m)) };
 }
 
+const colorOf = (m: Mark): Color | undefined => (m.kind === "blur" ? undefined : m.color);
+
 export function reduce(doc: Doc, a: Action): Doc {
   switch (a.type) {
     case "add":
-      return { ...doc, marks: [...doc.marks, a.mark], selected: a.mark.id };
-    case "update":
-      return mapMark(doc, a.mark.id, () => a.mark);
+      // A mark given its own colour (text coloured while typing) makes that the next one's too.
+      return { ...doc, marks: [...doc.marks, a.mark], selected: a.mark.id, lastColor: colorOf(a.mark) ?? doc.lastColor };
+    case "update": {
+      const before = doc.marks.find((m) => m.id === a.mark.id);
+      const recoloured = before && colorOf(before) !== colorOf(a.mark) ? colorOf(a.mark) : undefined;
+      return { ...mapMark(doc, a.mark.id, () => a.mark), lastColor: recoloured ?? doc.lastColor };
+    }
     case "delete":
       return {
         ...doc,
