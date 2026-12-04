@@ -551,6 +551,19 @@ describe("updates", () => {
     expect(screen.queryByRole("button", { name: "Update to 0.2.0" })).toBeNull();
   });
 
+  it("a Linux package install offers the download page", async () => {
+    current = {
+      ...status,
+      update: { current: "0.1.0", available: "0.2.0", downloading: false, self_update: false },
+    };
+    await renderApp();
+    expect(screen.getByText("Opens the download page.")).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Get 0.2.0" }));
+    });
+    expect(invoke).toHaveBeenCalledWith("install_update");
+  });
+
   it("no update row when up to date", async () => {
     await renderApp();
     expect(screen.queryByRole("button", { name: /Update to/ })).toBeNull();
@@ -588,6 +601,67 @@ describe("settings App on Linux", () => {
     current = { ...linux, tray_missing: false };
     await renderApp();
     expect(screen.queryByText(/top bar/)).toBeNull();
+  });
+
+  const wayland = (keyboard: string, mode = "paste") => ({
+    ...linux,
+    session: "wayland",
+    delivery: { mode, folder_name: null },
+    permissions: { accessibility: true, notifications: "notdetermined", keyboard },
+  });
+
+  it("shows Keyboard access on Wayland and asks through open_permission_settings", async () => {
+    // Folder mode shows no warning, so the row has the only Allow button.
+    current = wayland("not_asked", "folder");
+    await renderApp();
+    expect(screen.getByText("Keyboard access")).toBeTruthy();
+    expect(screen.getByText("Not allowed")).toBeTruthy();
+    expect(screen.queryByText("Accessibility")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    });
+    expect(invoke).toHaveBeenCalledWith("open_permission_settings", { which: "accessibility" });
+  });
+
+  it("explains a refused keyboard and offers to ask again", async () => {
+    current = wayland("refused");
+    await renderApp();
+    expect(
+      screen.getByText("Your desktop didn't allow it. Ask again, or press Ctrl+V yourself after each capture."),
+    ).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Ask again" }).length).toBeGreaterThan(0);
+  });
+
+  it("shows a granted keyboard as Allowed, with no button or warning", async () => {
+    current = wayland("granted");
+    await renderApp();
+    expect(screen.getByText("Keyboard access")).toBeTruthy();
+    expect(screen.getByText("Allowed")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("warns about the keyboard only in paste mode", async () => {
+    current = wayland("not_asked");
+    await renderApp();
+    expect(screen.getByRole("alert").textContent).toContain("Keyboard access");
+    cleanup();
+    current = wayland("not_asked", "folder");
+    await renderApp();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("has no Accessibility or Keyboard access row on X11", async () => {
+    current = {
+      ...linux,
+      session: "x11",
+      permissions: { accessibility: true, notifications: "notdetermined", keyboard: null },
+    };
+    await renderApp();
+    expect(screen.queryByText("Accessibility")).toBeNull();
+    expect(screen.queryByText("Keyboard access")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("has no administrator note in paste mode", async () => {

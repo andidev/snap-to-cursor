@@ -13,8 +13,22 @@ All notable changes to SnapToCursor are listed here. The format follows
   folder. Agents get it from `get_latest_capture`. Needs macOS 14 and Screen Recording
   permission.
 
+## [0.3.0] - 2026-12-03
+
+SnapToCursor for Linux.
+
+### Added
+
+- Linux (x86_64): pasting at the cursor, saving to a folder, videos, files and agent requests,
+  as an AppImage (updates itself) or a `.deb` (its Get item opens the releases page). Tested on
+  Ubuntu 24.04 with GNOME on Wayland and on Xorg, and with KDE Plasma 5.27 on Wayland and X11.
+  On Wayland pasting uses the RemoteDesktop portal: GNOME asks once to allow keyboard access;
+  KDE 5.27 doesn't remember it, so the first capture after each start pastes a moment late.
+
 ### Changed
 
+- The phone page reloads itself when the computer serves a newer version of it, so a
+  phone added to the Home Screen doesn't keep an old page after an update.
 - The Mac download is now `SnapToCursor_X.Y.Z_macOS.zip` instead of a `.dmg`. macOS asks you to
   click "Open Anyway" once, for the app, instead of twice (for the `.dmg` and then the app).
 

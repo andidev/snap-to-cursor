@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "SnapToCursor",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "dev.andidev.snaptocursor",
   "build": {
     "beforeDevCommand": "pnpm --filter @snaptocursor/settings dev",

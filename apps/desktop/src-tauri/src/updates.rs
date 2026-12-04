@@ -80,15 +80,45 @@ pub enum Phase {
     Downloading { version: String },
 }
 
-/// The menu bar item for a phase: its text and whether it can be clicked.
-pub fn menu_label(phase: &Phase) -> Option<(String, bool)> {
+/// Where the app's menu lives, as the update notification names it.
+#[cfg(target_os = "linux")]
+const MENU_NAME: &str = "SnapToCursor\u{2019}s menu";
+#[cfg(not(target_os = "linux"))]
+const MENU_NAME: &str = "the menu bar menu";
+
+/// Whether this install can replace itself. A Linux package install can't (the package
+/// manager owns it): there the update opens the release page instead.
+pub fn self_update_supported() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::platform::linux_rules::self_update_allowed(
+        std::env::var_os("APPIMAGE").as_deref(),
+    );
+    #[cfg(not(target_os = "linux"))]
+    true
+}
+
+/// The menu item for a phase: its text and whether it can be clicked.
+pub fn menu_label(phase: &Phase, self_update: bool) -> Option<(String, bool)> {
     match phase {
         Phase::Idle => None,
-        Phase::Available { version } => {
+        Phase::Available { version } if self_update => {
             Some((format!("Update to {version}\u{2026} (restarts SnapToCursor)"), true))
+        }
+        Phase::Available { version } => {
+            Some((format!("Get {version}\u{2026} (opens the download page)"), true))
         }
         Phase::Downloading { .. } => Some(("Downloading update\u{2026}".into(), false)),
     }
+}
+
+/// The notification for a newly found version: its title and text.
+pub fn announcement(version: &str, self_update: bool) -> (String, String) {
+    let text = if self_update {
+        format!("Choose \u{201c}Update to {version}\u{2026}\u{201d} in {MENU_NAME} to install it.")
+    } else {
+        format!("Choose \u{201c}Get {version}\u{2026}\u{201d} in {MENU_NAME} to download it.")
+    };
+    (format!("SnapToCursor {version} is available"), text)
 }
 
 /// What Settings shows.
@@ -97,6 +127,8 @@ pub struct UpdateView {
     pub current: String,
     pub available: Option<String>,
     pub downloading: bool,
+    /// False for a Linux package install: Settings offers the download page, not an install.
+    pub self_update: bool,
 }
 
 pub struct Updates {
@@ -109,6 +141,8 @@ pub struct Updates {
     announce: Mutex<()>,
     /// Set while an install runs, so a second click (menu and Settings) can't start another.
     installing: AtomicBool,
+    /// See `self_update_supported`.
+    self_update: bool,
 }
 
 /// Held while an install runs; dropping it lets the next one start.
@@ -121,7 +155,12 @@ impl Drop for InstallGuard<'_> {
 }
 
 impl Updates {
-    pub fn new(current: &str, notified_file: PathBuf, notifier: Arc<dyn Notifier>) -> Arc<Updates> {
+    pub fn new(
+        current: &str,
+        notified_file: PathBuf,
+        notifier: Arc<dyn Notifier>,
+        self_update: bool,
+    ) -> Arc<Updates> {
         Arc::new(Updates {
             current: current.to_string(),
             notified_file,
@@ -129,7 +168,12 @@ impl Updates {
             phase: watch::Sender::new(Phase::Idle),
             announce: Mutex::new(()),
             installing: AtomicBool::new(false),
+            self_update,
         })
+    }
+
+    pub fn self_update(&self) -> bool {
+        self.self_update
     }
 
     /// None while another install runs.
@@ -158,7 +202,7 @@ impl Updates {
             Phase::Available { version } => (Some(version), false),
             Phase::Downloading { version } => (Some(version), true),
         };
-        UpdateView { current: self.current.clone(), available, downloading }
+        UpdateView { current: self.current.clone(), available, downloading, self_update: self.self_update }
     }
 
     /// A newer version exists: offer it, and notify once per version across restarts.
@@ -172,10 +216,8 @@ impl Updates {
         if announced.trim() == version {
             return;
         }
-        self.notifier.notify(
-            &format!("SnapToCursor {version} is available"),
-            &format!("Choose \u{201c}Update to {version}\u{2026}\u{201d} in the menu bar menu to install it."),
-        );
+        let (title, text) = announcement(version, self.self_update);
+        self.notifier.notify(&title, &text);
         if let Err(e) = std::fs::write(&self.notified_file, version) {
             eprintln!("could not save {}: {e}", self.notified_file.display());
         }
@@ -389,9 +431,7 @@ const RELEASES_PAGE: &str = "https://github.com/andidev/snap-to-cursor/releases/
 /// releases page instead and downloads nothing.
 pub fn start_install(app: AppHandle, updates: Arc<Updates>, queue: Arc<Queue>) {
     #[cfg(target_os = "linux")]
-    if !crate::platform::linux_rules::self_update_allowed(
-        std::env::var_os("APPIMAGE").as_deref(),
-    ) {
+    if !updates.self_update() {
         crate::platform::open_url(RELEASES_PAGE);
         return;
     }
@@ -425,20 +465,39 @@ mod tests {
     }
 
     fn updates(dir: &tempfile::TempDir, notifier: &Arc<FakeNotifier>) -> Arc<Updates> {
-        Updates::new("0.1.0", dir.path().join("update-notified"), notifier.clone())
+        Updates::new("0.1.0", dir.path().join("update-notified"), notifier.clone(), true)
     }
 
     #[test]
     fn menu_shows_available_and_downloading() {
         assert_eq!(
-            menu_label(&Phase::Available { version: "0.2.0".into() }),
+            menu_label(&Phase::Available { version: "0.2.0".into() }, true),
             Some(("Update to 0.2.0\u{2026} (restarts SnapToCursor)".into(), true))
         );
         assert_eq!(
-            menu_label(&Phase::Downloading { version: "0.2.0".into() }),
+            menu_label(&Phase::Downloading { version: "0.2.0".into() }, true),
             Some(("Downloading update\u{2026}".into(), false))
         );
-        assert_eq!(menu_label(&Phase::Idle), None);
+        assert_eq!(menu_label(&Phase::Idle, true), None);
+    }
+
+    #[test]
+    fn a_package_install_offers_the_download_page() {
+        assert_eq!(
+            menu_label(&Phase::Available { version: "0.2.0".into() }, false),
+            Some(("Get 0.2.0\u{2026} (opens the download page)".into(), true))
+        );
+        assert_eq!(
+            announcement("0.2.0", false),
+            (
+                "SnapToCursor 0.2.0 is available".to_string(),
+                format!("Choose \u{201c}Get 0.2.0\u{2026}\u{201d} in {MENU_NAME} to download it.")
+            )
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let notifier = Arc::new(FakeNotifier::default());
+        let u = Updates::new("0.1.0", dir.path().join("n"), notifier.clone(), false);
+        assert!(!u.view().self_update);
     }
 
     #[test]
@@ -450,8 +509,7 @@ mod tests {
             notifier.sent(),
             vec![(
                 "SnapToCursor 0.2.0 is available".to_string(),
-                "Choose \u{201c}Update to 0.2.0\u{2026}\u{201d} in the menu bar menu to install it."
-                    .to_string()
+                format!("Choose \u{201c}Update to 0.2.0\u{2026}\u{201d} in {MENU_NAME} to install it.")
             )]
         );
         // The app restarts: a new `Updates` reads what was announced from the file.
@@ -524,7 +582,12 @@ mod tests {
         let u = updates(&dir, &notifier);
         assert_eq!(
             u.view(),
-            UpdateView { current: "0.1.0".into(), available: None, downloading: false }
+            UpdateView {
+                current: "0.1.0".into(),
+                available: None,
+                downloading: false,
+                self_update: true
+            }
         );
         u.found("0.2.0");
         assert_eq!(
@@ -532,7 +595,8 @@ mod tests {
             UpdateView {
                 current: "0.1.0".into(),
                 available: Some("0.2.0".into()),
-                downloading: false
+                downloading: false,
+                self_update: true
             }
         );
     }

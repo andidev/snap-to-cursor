@@ -28,6 +28,8 @@ pub struct Paths {
     pub phone_seen_file: PathBuf,
     /// The last update version announced with a notification.
     pub update_notified_file: PathBuf,
+    /// Linux Wayland: the RemoteDesktop portal's restore token (mode 0600).
+    pub portal_token_file: PathBuf,
 }
 
 impl Paths {
@@ -43,6 +45,7 @@ impl Paths {
             phone_name_file: root.join("phone-name.json"),
             phone_seen_file: root.join("phone-seen"),
             update_notified_file: root.join("update-notified"),
+            portal_token_file: root.join("portal-token"),
         }
     }
 
@@ -139,6 +142,7 @@ mod tests {
         assert_eq!(p.captures_dir, Path::new("/tmp/x/captures"));
         assert_eq!(p.token_file, Path::new("/tmp/x/pairing-token"));
         assert_eq!(p.settings_file, Path::new("/tmp/x/settings.json"));
+        assert_eq!(p.portal_token_file, Path::new("/tmp/x/portal-token"));
     }
 
     #[test]

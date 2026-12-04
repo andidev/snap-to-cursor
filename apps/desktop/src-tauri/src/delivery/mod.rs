@@ -3,6 +3,12 @@
 
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(target_os = "linux")]
+pub mod linux_clipboard;
+#[cfg(target_os = "linux")]
+pub mod linux_wayland;
+#[cfg(target_os = "linux")]
+pub mod linux_x11;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod linux_rules;
@@ -357,6 +363,11 @@ pub trait Permissions: Send + Sync {
     fn notifications(&self) -> NotificationStatus;
     fn prompt_accessibility(&self);
     fn open_settings(&self, which: PermissionPane);
+    /// Linux Wayland: whether the app may press keys through the desktop. `None` everywhere
+    /// else.
+    fn keyboard(&self) -> Option<linux_rules::KeyboardStatus> {
+        None
+    }
 }
 
 /// The most recent owner-initiated capture, for `get_latest_capture`.

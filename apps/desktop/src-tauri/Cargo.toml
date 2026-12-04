@@ -1,6 +1,6 @@
 [package]
 name = "snaptocursor"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -85,6 +85,14 @@ libc = "0.2"
 dirs = "6"
 tempfile = "3"
 zbus = "5"
+x11rb = { version = "0.14", features = ["xtest"] }
+wl-clipboard-rs = "0.9"
+# The RemoteDesktop portal presses Ctrl+V on Wayland. Both features are needed: remote_desktop
+# alone does not compile (it uses the screencast types).
+ashpd = { version = "0.14", features = ["remote_desktop", "screencast"] }
+# ashpd 0.14 uses zbus 6; the same major is needed to share one connection with it, which
+# dismissing an abandoned dialog (Request.Close) requires.
+zbus6 = { package = "zbus", version = "6", default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = [
