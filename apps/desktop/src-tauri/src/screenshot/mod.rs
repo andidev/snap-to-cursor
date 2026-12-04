@@ -34,6 +34,8 @@ mod windows_rules;
 
 /// The argument that takes a screenshot (Linux: what GNOME's custom shortcut runs).
 #[cfg(target_os = "linux")]
+pub use linux_grab::leave_app_scope;
+#[cfg(target_os = "linux")]
 pub use linux_rules::SCREENSHOT_ARG;
 
 /// The picker overlays' window title. The grab leaves windows with this title out of the image;

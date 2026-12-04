@@ -143,6 +143,42 @@ fn portal_screenshot() -> anyhow::Result<std::path::PathBuf> {
     })
 }
 
+/// Moves the app out of the unit GNOME started it in (`app-gnome-SnapToCursor-<pid>.scope`)
+/// into one of its own, `snaptocursor-<pid>.scope`, as a terminal does for each shell. The
+/// portals then know it by no app id, like an app started from a terminal: GNOME asks to allow
+/// screenshots once, whichever way the app was started, and from the shortcut too. With an app
+/// id GNOME shows that question only while the focused window belongs to `<id>.desktop`, which
+/// an AppImage started at login never does, so the app could never be allowed. Call first
+/// thing, before any thread or child process.
+pub fn leave_app_scope() {
+    if app_id().is_empty() {
+        return;
+    }
+    let pid = std::process::id();
+    let run = move || -> zbus::Result<()> {
+        use zbus::zvariant::Value;
+        let conn = zbus::blocking::Connection::session()?;
+        let props: Vec<(&str, Value)> = vec![
+            ("PIDs", Value::from(vec![pid])),
+            ("Description", Value::from("SnapToCursor")),
+        ];
+        let aux: Vec<(&str, Vec<(&str, Value)>)> = Vec::new();
+        conn.call_method(
+            Some("org.freedesktop.systemd1"),
+            "/org/freedesktop/systemd1",
+            Some("org.freedesktop.systemd1.Manager"),
+            "StartTransientUnit",
+            &(format!("snaptocursor-{pid}.scope"), "fail", props, aux),
+        )?;
+        Ok(())
+    };
+    match within(STORE_TIMEOUT, run) {
+        Some(Ok(())) => {}
+        Some(Err(e)) => eprintln!("screenshot: could not leave the app scope: {e}"),
+        None => eprintln!("screenshot: systemd did not answer"),
+    }
+}
+
 /// The id the portals know this process by (see `rules::portal_app_id`).
 fn app_id() -> String {
     rules::portal_app_id(&std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default())

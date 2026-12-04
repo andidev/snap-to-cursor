@@ -261,6 +261,8 @@ fn downloads_dir() -> Option<std::path::PathBuf> {
 }
 
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    crate::screenshot::leave_app_scope();
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol(
             crate::screenshot::ui::SCHEME,
