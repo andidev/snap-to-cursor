@@ -1,0 +1,386 @@
+//! The Linux screenshot rules that don't need Linux: displays in points, cutting the portal's
+//! one image of the whole desktop into displays, the portal's stored permission, and the GNOME
+//! custom keyboard shortcut that stands in for a global shortcut on Wayland. Plain functions, so
+//! they are tested on every OS; the D-Bus, portal and GTK calls live in `linux_*`.
+
+use super::{CapturePermission, Rect};
+
+/// A display as the windowing toolkit reports it: physical pixels and its scale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Monitor {
+    pub id: u32,
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+    pub scale: f64,
+}
+
+impl Monitor {
+    /// The display's frame in points: GTK's logical pixels (physical divided by the scale).
+    pub fn frame(&self) -> Rect {
+        let s = if self.scale > 0.0 { self.scale } else { 1.0 };
+        Rect {
+            x: self.x as f64 / s,
+            y: self.y as f64 / s,
+            w: self.w as f64 / s,
+            h: self.h as f64 / s,
+        }
+    }
+}
+
+/// The smallest rectangle around every frame; `None` for none.
+pub fn union(frames: &[Rect]) -> Option<Rect> {
+    let first = frames.first()?;
+    let (mut x0, mut y0) = (first.x, first.y);
+    let (mut x1, mut y1) = (first.x + first.w, first.y + first.h);
+    for f in &frames[1..] {
+        x0 = x0.min(f.x);
+        y0 = y0.min(f.y);
+        x1 = x1.max(f.x + f.w);
+        y1 = y1.max(f.y + f.h);
+    }
+    Some(Rect {
+        x: x0,
+        y: y0,
+        w: x1 - x0,
+        h: y1 - y0,
+    })
+}
+
+/// One display's part of the desktop image.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cut {
+    pub id: u32,
+    pub frame: Rect,
+    /// Image pixels per point.
+    pub scale: f64,
+    /// The crop in image pixels: x, y, width, height.
+    pub px: (u32, u32, u32, u32),
+}
+
+/// Cuts the portal's image of the whole desktop (every display, laid out as in the display
+/// settings, at one pixel density) into one image per display. The image spans the displays'
+/// union, so its width over the union's width is its pixels per point. Crops are clamped to the
+/// image; a display left with nothing is skipped.
+pub fn cut_desktop(displays: &[(u32, Rect)], img_w: u32, img_h: u32) -> Vec<Cut> {
+    let frames: Vec<Rect> = displays.iter().map(|&(_, f)| f).collect();
+    let Some(all) = union(&frames) else {
+        return Vec::new();
+    };
+    if all.w <= 0.0 || all.h <= 0.0 || img_w == 0 || img_h == 0 {
+        return Vec::new();
+    }
+    let scale = img_w as f64 / all.w;
+    let px = |v: f64, max: u32| ((v * scale).round().max(0.0) as u32).min(max);
+    displays
+        .iter()
+        .filter_map(|&(id, f)| {
+            let x0 = px(f.x - all.x, img_w);
+            let y0 = px(f.y - all.y, img_h);
+            let x1 = px(f.x + f.w - all.x, img_w);
+            let y1 = px(f.y + f.h - all.y, img_h);
+            (x1 > x0 && y1 > y0).then_some(Cut {
+                id,
+                frame: f,
+                scale,
+                px: (x0, y0, x1 - x0, y1 - y0),
+            })
+        })
+        .collect()
+}
+
+/// The permission the screenshot portal has stored for apps outside a sandbox (the app id `""`
+/// in the `screenshot` table), as the store's `Lookup` returns it. Nothing stored yet counts as
+/// granted: the portal asks once, on the first grab, and remembers the answer.
+pub fn stored_permission(stored: Option<&[String]>) -> CapturePermission {
+    match stored.and_then(|v| v.first()).map(String::as_str) {
+        Some("no") => CapturePermission::Denied,
+        _ => CapturePermission::Granted,
+    }
+}
+
+/// Where SnapToCursor keeps its GNOME custom shortcut.
+pub const GNOME_BINDING_PATH: &str =
+    "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/snaptocursor-screenshot/";
+/// The name GNOME's Keyboard settings show for it.
+pub const GNOME_BINDING_NAME: &str = "SnapToCursor: Take Screenshot";
+/// The argument that takes a screenshot in the running app (or starts it and takes one).
+pub const SCREENSHOT_ARG: &str = "--screenshot";
+
+/// A Tauri accelerator (`Alt+Shift+2`) as GNOME writes a key binding (`<Alt><Shift>2`); `None`
+/// when GNOME can't bind it (no key, or a key it has no name for).
+pub fn gnome_binding(accelerator: &str) -> Option<String> {
+    let mut mods = String::new();
+    let mut key = None;
+    for part in accelerator.split('+').map(str::trim) {
+        match part.to_ascii_uppercase().as_str() {
+            // Ctrl stands where the Mac has ⌘.
+            "CMDORCTRL" | "CMDORCONTROL" | "COMMANDORCONTROL" | "COMMANDORCTRL" | "CTRL"
+            | "CONTROL" => mods.push_str("<Control>"),
+            "SUPER" | "CMD" | "COMMAND" | "META" => mods.push_str("<Super>"),
+            "ALT" | "OPTION" => mods.push_str("<Alt>"),
+            "SHIFT" => mods.push_str("<Shift>"),
+            _ => {
+                if key.is_some() {
+                    return None;
+                }
+                key = Some(gnome_key(part)?);
+            }
+        }
+    }
+    Some(format!("{mods}{}", key?))
+}
+
+/// A key as an X keysym name.
+fn gnome_key(key: &str) -> Option<String> {
+    let k = key
+        .strip_prefix("Key")
+        .or_else(|| key.strip_prefix("Digit"))
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(key);
+    if k.len() == 1 && k.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Some(k.to_ascii_lowercase());
+    }
+    if let Some(n) = k.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()) {
+        return (1..=24).contains(&n).then(|| format!("F{n}"));
+    }
+    let named = match k {
+        "Minus" | "-" => "minus",
+        "Equal" | "=" => "equal",
+        "BracketLeft" | "[" => "bracketleft",
+        "BracketRight" | "]" => "bracketright",
+        "Backslash" | "\\" => "backslash",
+        "Semicolon" | ";" => "semicolon",
+        "Quote" | "'" => "apostrophe",
+        "Comma" | "," => "comma",
+        "Period" | "." => "period",
+        "Slash" | "/" => "slash",
+        "Backquote" | "`" => "grave",
+        "Space" => "space",
+        "Up" | "ArrowUp" => "Up",
+        "Down" | "ArrowDown" => "Down",
+        "Left" | "ArrowLeft" => "Left",
+        "Right" | "ArrowRight" => "Right",
+        "PrintScreen" | "Print" => "Print",
+        "Home" => "Home",
+        "End" => "End",
+        "PageUp" => "Page_Up",
+        "PageDown" => "Page_Down",
+        "Insert" => "Insert",
+        "Delete" => "Delete",
+        _ => return None,
+    };
+    Some(named.to_string())
+}
+
+/// Quotes a word for the shell GNOME parses a shortcut's command with (`g_shell_parse_argv`).
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// The command GNOME runs on the shortcut: tell the running app over D-Bus (through the
+/// single-instance plugin's own service, so no second copy has to start, which is slow for an
+/// AppImage), or start the app with `--screenshot` when none runs.
+pub fn gnome_command(exe: &str, dbus_name: &str, dbus_path: &str) -> String {
+    let call = format!(
+        "gdbus call --session --dest {dbus_name} --object-path {dbus_path} --method org.SingleInstance.DBus.ExecuteCallback \"['snaptocursor', '{SCREENSHOT_ARG}']\" '' >/dev/null 2>&1 || exec {} {SCREENSHOT_ARG}",
+        sh_quote(exe),
+    );
+    format!("sh -c {}", sh_quote(&call))
+}
+
+/// The single-instance plugin's D-Bus name and object path for an app identifier.
+pub fn single_instance_bus(identifier: &str) -> (String, String) {
+    let name = format!("{identifier}.SingleInstance");
+    let path = format!("/{}", name.replace('.', "/").replace('-', "_"));
+    (name, path)
+}
+
+/// A GSettings string list as `gsettings get` prints it (`@as []`, `['/a/', '/b/']`).
+pub fn parse_string_list(s: &str) -> Vec<String> {
+    let s = s.trim();
+    let s = s.strip_prefix("@as").unwrap_or(s).trim();
+    let inner = s
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or("");
+    inner
+        .split(',')
+        .map(|p| p.trim().trim_matches('\'').trim_matches('"').to_string())
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// A string list as `gsettings set` takes it.
+pub fn format_string_list(items: &[String]) -> String {
+    let quoted: Vec<String> = items.iter().map(|i| format!("'{i}'")).collect();
+    format!("[{}]", quoted.join(", "))
+}
+
+/// A string as `gsettings set` takes it: a GVariant string literal, so quotes and backslashes
+/// in it are kept as they are.
+pub fn gvariant_string(s: &str) -> String {
+    format!("'{}'", s.replace('\\', r"\\").replace('\'', r"\'"))
+}
+
+/// A GSettings string as `gsettings get` prints it (`'<Alt>2'`), unquoted.
+pub fn parse_string(s: &str) -> String {
+    let s = s.trim();
+    s.strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .unwrap_or(s)
+        .to_string()
+}
+
+/// Two GNOME bindings for the same keys, written either way (`<Shift><Alt>2` = `<Alt><Shift>2`,
+/// `<Ctrl>` = `<Control>` = `<Primary>`).
+pub fn same_binding(a: &str, b: &str) -> bool {
+    fn norm(s: &str) -> Option<(Vec<String>, String)> {
+        let mut mods = Vec::new();
+        let mut rest = s.trim();
+        while let Some(r) = rest.strip_prefix('<') {
+            let end = r.find('>')?;
+            let m = r[..end].to_ascii_lowercase();
+            mods.push(match m.as_str() {
+                "ctrl" | "primary" => "control".to_string(),
+                _ => m,
+            });
+            rest = &r[end + 1..];
+        }
+        mods.sort();
+        mods.dedup();
+        (!rest.is_empty()).then(|| (mods, rest.to_ascii_lowercase()))
+    }
+    match (norm(a), norm(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn monitors_are_points_from_physical_pixels() {
+        let m = Monitor {
+            id: 1,
+            x: 2560,
+            y: 0,
+            w: 2560,
+            h: 1600,
+            scale: 2.0,
+        };
+        assert_eq!(m.frame(), r(1280., 0., 1280., 800.));
+        let odd = Monitor { scale: 0.0, ..m };
+        assert_eq!(odd.frame().w, 2560.);
+    }
+
+    #[test]
+    fn one_display_is_the_whole_image() {
+        let cuts = cut_desktop(&[(1, r(0., 0., 1278., 798.))], 1278, 798);
+        assert_eq!(
+            cuts,
+            [Cut {
+                id: 1,
+                frame: r(0., 0., 1278., 798.),
+                scale: 1.0,
+                px: (0, 0, 1278, 798)
+            }]
+        );
+    }
+
+    #[test]
+    fn two_displays_are_cut_at_the_images_density() {
+        // A 1920x1080 display left of a 1280x800 one placed lower; the image is at 2x.
+        let ds = [(1, r(0., 0., 1920., 1080.)), (2, r(1920., 200., 1280., 800.))];
+        let cuts = cut_desktop(&ds, 6400, 2160);
+        assert_eq!(cuts.len(), 2);
+        assert_eq!(cuts[0].scale, 2.0);
+        assert_eq!(cuts[0].px, (0, 0, 3840, 2160));
+        assert_eq!(cuts[1].px, (3840, 400, 2560, 1600));
+    }
+
+    #[test]
+    fn displays_left_of_or_above_zero_are_measured_from_the_union() {
+        let ds = [(1, r(0., 0., 100., 100.)), (2, r(-50., -20., 50., 50.))];
+        let cuts = cut_desktop(&ds, 150, 120);
+        assert_eq!(cuts[0].px, (50, 20, 100, 100));
+        assert_eq!(cuts[1].px, (0, 0, 50, 50));
+    }
+
+    #[test]
+    fn crops_stay_inside_a_short_image() {
+        let cuts = cut_desktop(&[(1, r(0., 0., 100., 100.))], 100, 90);
+        assert_eq!(cuts[0].px, (0, 0, 100, 90));
+        assert!(cut_desktop(&[], 10, 10).is_empty());
+        assert!(cut_desktop(&[(1, r(0., 0., 100., 100.))], 0, 0).is_empty());
+    }
+
+    #[test]
+    fn only_a_stored_no_denies() {
+        let v = |s: &str| vec![s.to_string()];
+        assert_eq!(stored_permission(None), CapturePermission::Granted);
+        assert_eq!(stored_permission(Some(&v("yes"))), CapturePermission::Granted);
+        assert_eq!(stored_permission(Some(&v("no"))), CapturePermission::Denied);
+        assert_eq!(stored_permission(Some(&[])), CapturePermission::Granted);
+    }
+
+    #[test]
+    fn accelerators_become_gnome_bindings() {
+        assert_eq!(gnome_binding("Alt+Shift+2").as_deref(), Some("<Alt><Shift>2"));
+        assert_eq!(
+            gnome_binding("CmdOrCtrl+Shift+KeyS").as_deref(),
+            Some("<Control><Shift>s")
+        );
+        assert_eq!(gnome_binding("Super+Digit5").as_deref(), Some("<Super>5"));
+        assert_eq!(gnome_binding("Ctrl+Alt+F12").as_deref(), Some("<Control><Alt>F12"));
+        assert_eq!(gnome_binding("Alt+Slash").as_deref(), Some("<Alt>slash"));
+        assert_eq!(
+            gnome_binding("Alt+Shift+Backquote").as_deref(),
+            Some("<Alt><Shift>grave")
+        );
+        assert_eq!(gnome_binding("Alt+Shift"), None);
+        assert_eq!(gnome_binding("Alt+2+3"), None);
+        assert_eq!(gnome_binding("Alt+F30"), None);
+        assert_eq!(gnome_binding("Alt+Nope"), None);
+    }
+
+    #[test]
+    fn the_command_asks_the_running_app_first() {
+        let (name, path) = single_instance_bus("dev.andidev.snaptocursor");
+        assert_eq!(name, "dev.andidev.snaptocursor.SingleInstance");
+        assert_eq!(path, "/dev/andidev/snaptocursor/SingleInstance");
+        let cmd = gnome_command("/home/u/Apps/Snap'To.AppImage", &name, &path);
+        assert!(cmd.starts_with("sh -c '"));
+        assert!(cmd.contains("--dest dev.andidev.snaptocursor.SingleInstance"));
+        assert!(cmd.contains("--object-path /dev/andidev/snaptocursor/SingleInstance"));
+        assert!(cmd.contains("ExecuteCallback"));
+        assert!(cmd.ends_with("--screenshot'"));
+    }
+
+    #[test]
+    fn gsettings_lists_and_strings_round_trip() {
+        assert!(parse_string_list("@as []").is_empty());
+        let l = parse_string_list("['/a/', '/b/']\n");
+        assert_eq!(l, ["/a/", "/b/"]);
+        assert_eq!(format_string_list(&l), "['/a/', '/b/']");
+        assert_eq!(format_string_list(&[]), "[]");
+        assert_eq!(parse_string("'<Alt>2'\n"), "<Alt>2");
+        assert_eq!(gvariant_string(r"sh -c 'a\b'"), r"'sh -c \'a\\b\''");
+    }
+
+    #[test]
+    fn bindings_compare_however_they_are_written() {
+        assert!(same_binding("<Shift><Alt>2", "<Alt><Shift>2"));
+        assert!(same_binding("<Ctrl>s", "<Control>S"));
+        assert!(same_binding("<Primary>s", "<Control>s"));
+        assert!(!same_binding("<Alt>2", "<Alt><Shift>2"));
+        assert!(!same_binding("", ""));
+    }
+}

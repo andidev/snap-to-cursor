@@ -10,8 +10,9 @@
 //!
 //! Never GTK: on Wayland it can't take the clipboard without a focused window.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -41,6 +42,9 @@ const INCR_CHUNK: usize = 64 * 1024;
 const INCR_IDLE: Duration = Duration::from_secs(30);
 /// Kept free in a request for its header when sizing property writes.
 const REQUEST_MARGIN: usize = 1024;
+
+/// One offered type: its MIME (or X11 target) name and its bytes.
+pub type Target = (Cow<'static, str>, Vec<u8>);
 
 /// Owns the clipboard and serves the latest `set` until another client takes it.
 pub struct ClipboardOwner {
@@ -72,10 +76,35 @@ impl ClipboardOwner {
         if targets.is_empty() {
             bail!("nothing to put on the clipboard");
         }
+        self.set_targets(
+            targets
+                .into_iter()
+                .map(|(name, data)| (Cow::Borrowed(name), data))
+                .collect(),
+        )
+    }
+
+    /// [`set`](Self::set) with names known only at run time (a clipboard put back). No targets
+    /// empties the clipboard: it is owned, offering nothing.
+    pub fn set_targets(&self, targets: Vec<Target>) -> anyhow::Result<()> {
         match &self.inner {
             Inner::X11(x) => x.set(targets),
             Inner::DataControl(d) => d.set(targets),
         }
+    }
+
+    /// Goes up whenever this owner takes the clipboard and whenever it loses it to another
+    /// app, so an unchanged value means the clipboard still holds what was set last.
+    pub fn generation(&self) -> i64 {
+        match &self.inner {
+            Inner::X11(x) => x.generation.load(Ordering::SeqCst),
+            Inner::DataControl(d) => d.generation(),
+        }
+    }
+
+    /// Whether the clipboard is read over data-control (else from the X11 `CLIPBOARD`).
+    pub fn uses_data_control(&self) -> bool {
+        matches!(self.inner, Inner::DataControl(_))
     }
 }
 
@@ -95,20 +124,21 @@ fn data_control_available() -> bool {
 #[derive(Default)]
 struct DataControlOwner {
     last: Mutex<Option<JoinHandle<()>>>,
+    sets: AtomicI64,
 }
 
 /// The MIME types offered over data-control: `targets` plus the old X11 text names the X11 owner
 /// adds (`STRING` and `TEXT`, plain ASCII only). wl-clipboard-rs would add its own text names,
 /// but from the first text-like target, which here is `text/uri-list`, so that is turned off.
-fn data_control_targets(mut targets: Vec<(&'static str, Vec<u8>)>) -> Vec<(&'static str, Vec<u8>)> {
+fn data_control_targets(mut targets: Vec<Target>) -> Vec<Target> {
     let text = targets
         .iter()
         .find(|(name, _)| name.starts_with("text/plain") || *name == "UTF8_STRING")
         .map(|(_, data)| data.clone());
     if let Some(text) = text.filter(|t| t.is_ascii()) {
         for name in ["STRING", "TEXT"] {
-            if !targets.iter().any(|(n, _)| *n == name) {
-                targets.push((name, text.clone()));
+            if !targets.iter().any(|(n, _)| n == name) {
+                targets.push((Cow::Borrowed(name), text.clone()));
             }
         }
     }
@@ -116,8 +146,26 @@ fn data_control_targets(mut targets: Vec<(&'static str, Vec<u8>)>) -> Vec<(&'sta
 }
 
 impl DataControlOwner {
-    fn set(&self, targets: Vec<(&'static str, Vec<u8>)>) -> anyhow::Result<()> {
+    /// Two per set: odd once the latest set's serve has ended (another app took the clipboard).
+    fn generation(&self) -> i64 {
+        let lost = self
+            .last
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|h| h.is_finished());
+        self.sets.load(Ordering::SeqCst) * 2 + i64::from(lost)
+    }
+
+    fn set(&self, targets: Vec<Target>) -> anyhow::Result<()> {
         use wl_clipboard_rs::copy::{MimeSource, MimeType, Options, Source};
+        if targets.is_empty() {
+            use wl_clipboard_rs::copy::{clear, ClipboardType, Seat};
+            clear(ClipboardType::Regular, Seat::All)
+                .map_err(|e| anyhow!("could not empty the clipboard: {e}"))?;
+            self.sets.fetch_add(1, Ordering::SeqCst);
+            return Ok(());
+        }
         let sources: Vec<MimeSource> = data_control_targets(targets)
             .into_iter()
             .map(|(mime, data)| MimeSource {
@@ -154,6 +202,7 @@ impl DataControlOwner {
         match rx.recv_timeout(SET_TIMEOUT) {
             Ok(Ok(())) => {
                 *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+                self.sets.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             }
             Ok(Err(e)) => Err(anyhow!("the clipboard refused the data: {e}")),
@@ -182,6 +231,7 @@ impl Drop for DataControlOwner {
 // ---------------------------------------------------------------- X11 selection owner
 
 struct X11Owner {
+    generation: Arc<AtomicI64>,
     conn: Arc<RustConnection>,
     win: Window,
     wake: Atom,
@@ -191,7 +241,7 @@ struct X11Owner {
 
 enum Cmd {
     Set {
-        targets: Vec<(&'static str, Vec<u8>)>,
+        targets: Vec<Target>,
         reply: SyncSender<Result<(), String>>,
         /// Set by the caller when it stopped waiting; the thread then skips the command.
         cancelled: Arc<AtomicBool>,
@@ -276,7 +326,9 @@ impl X11Owner {
         let atoms = Atoms::intern(&conn)?;
         conn.flush()?;
         let (tx, rx) = channel();
+        let generation = Arc::new(AtomicI64::new(0));
         let server = Server {
+            generation: generation.clone(),
             conn: conn.clone(),
             win,
             atoms,
@@ -290,6 +342,7 @@ impl X11Owner {
             .name("clipboard-x11".into())
             .spawn(move || server.run())?;
         Ok(X11Owner {
+            generation,
             conn,
             win,
             wake: atoms.wake,
@@ -307,7 +360,7 @@ impl X11Owner {
         let _ = self.conn.flush();
     }
 
-    fn set(&self, targets: Vec<(&'static str, Vec<u8>)>) -> anyhow::Result<()> {
+    fn set(&self, targets: Vec<Target>) -> anyhow::Result<()> {
         let (reply, rx) = sync_channel(1);
         let cancelled = Arc::new(AtomicBool::new(false));
         self.tx
@@ -344,7 +397,7 @@ impl Drop for X11Owner {
 
 /// One offered target.
 struct Offer {
-    name: &'static str,
+    name: Cow<'static, str>,
     atom: Atom,
     data: Arc<Vec<u8>>,
 }
@@ -368,6 +421,8 @@ enum Answer {
 
 /// The state of the thread that owns the connection.
 struct Server {
+    /// See [`ClipboardOwner::generation`].
+    generation: Arc<AtomicI64>,
     conn: Arc<RustConnection>,
     win: Window,
     atoms: Atoms,
@@ -421,7 +476,7 @@ impl Server {
             .retain(|t| now.duration_since(t.last_progress) < INCR_IDLE);
     }
 
-    fn take_ownership(&mut self, targets: Vec<(&'static str, Vec<u8>)>) -> anyhow::Result<()> {
+    fn take_ownership(&mut self, targets: Vec<Target>) -> anyhow::Result<()> {
         let cookies: Vec<_> = targets
             .iter()
             .map(|(name, _)| self.conn.intern_atom(false, name.as_bytes()))
@@ -448,6 +503,7 @@ impl Server {
         self.offers = offers;
         self.timestamp = time;
         self.owned = true;
+        self.generation.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
@@ -486,6 +542,7 @@ impl Server {
             // under way hold their own data.
             self.owned = false;
             self.offers.clear();
+            self.generation.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -749,14 +806,18 @@ mod tests {
         assert!(ClipboardOwner::start(SessionKind::None).is_err());
     }
 
-    fn names(targets: &[(&'static str, Vec<u8>)]) -> Vec<&'static str> {
-        targets.iter().map(|(n, _)| *n).collect()
+    fn names(targets: &[Target]) -> Vec<&str> {
+        targets.iter().map(|(n, _)| n.as_ref()).collect()
+    }
+
+    fn owned(targets: Vec<(&'static str, Vec<u8>)>) -> Vec<Target> {
+        targets.into_iter().map(|(n, d)| (Cow::Borrowed(n), d)).collect()
     }
 
     #[test]
     fn data_control_adds_old_text_names_from_the_path() {
         let path = Path::new("/home/u/Pictures/a.jpg");
-        let out = data_control_targets(photo(path, 10));
+        let out = data_control_targets(owned(photo(path, 10)));
         assert_eq!(
             names(&out),
             [
@@ -778,7 +839,7 @@ mod tests {
     #[test]
     fn data_control_offers_no_latin1_names_for_non_ascii_text() {
         let path = Path::new("/home/u/Bilder/größe.jpg");
-        let out = data_control_targets(photo(path, 10));
+        let out = data_control_targets(owned(photo(path, 10)));
         assert!(!names(&out).contains(&"STRING"));
         assert!(!names(&out).contains(&"TEXT"));
         assert!(names(&out).contains(&"UTF8_STRING"));
@@ -807,7 +868,7 @@ mod tests {
             .map(str::to_string)
             .collect();
         got.sort();
-        let mut want: Vec<String> = names(&data_control_targets(photo(&path, 100)))
+        let mut want: Vec<String> = names(&data_control_targets(owned(photo(&path, 100))))
             .into_iter()
             .map(str::to_string)
             .collect();

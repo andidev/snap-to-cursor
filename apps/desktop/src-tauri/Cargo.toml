@@ -38,6 +38,10 @@ tauri-plugin-updater = { version = "2", default-features = false, features = ["n
 tauri-plugin-process = "2"
 socket2 = { version = "0.6", features = ["all"] }
 
+# The screenshot shortcut (macOS 14+, Windows and Linux on X11; GNOME on Wayland gets a custom
+# keyboard shortcut instead).
+tauri-plugin-global-shortcut = "2"
+
 # The screenshot picker encodes and crops full-display images: unoptimised, a 5K PNG takes
 # seconds in a debug build. Optimise the image crates even in dev builds (`png-fast` holds the
 # encoder's generic code, which would otherwise be compiled unoptimised in this crate).
@@ -78,10 +82,6 @@ objc2-image-io = "0.3"
 objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "SCShareableContent", "SCScreenshotManager", "SCStream", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics"] }
 objc2-user-notifications = "0.3"
 
-# The screenshot shortcut (macOS 14+ and Windows).
-[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-tauri-plugin-global-shortcut = "2"
-
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 dirs = "6"
@@ -91,7 +91,9 @@ x11rb = { version = "0.14", features = ["xtest"] }
 wl-clipboard-rs = "0.9"
 # The RemoteDesktop portal presses Ctrl+V on Wayland. Both features are needed: remote_desktop
 # alone does not compile (it uses the screencast types).
-ashpd = { version = "0.14", features = ["remote_desktop", "screencast"] }
+ashpd = { version = "0.14", features = ["remote_desktop", "screencast", "screenshot"] }
+# The screenshot overlays go fullscreen on their own display.
+gtk = "0.19"
 # ashpd 0.14 uses zbus 6; the same major is needed to share one connection with it, which
 # dismissing an abandoned dialog (Request.Close) requires.
 zbus6 = { package = "zbus", version = "6", default-features = false, features = ["tokio"] }

@@ -267,6 +267,13 @@ pub fn run() {
             crate::screenshot::ui::serve_frozen,
         )
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // GNOME's screenshot shortcut on Wayland runs `snaptocursor --screenshot`, which
+            // reaches the running app here (see `screenshot::linux_shortcut`).
+            #[cfg(target_os = "linux")]
+            if _args.iter().any(|a| a == crate::screenshot::SCREENSHOT_ARG) {
+                crate::screenshot::ui::take_screenshot(app);
+                return;
+            }
             // Windows' Open With starts a second instance with the image as an argument.
             #[cfg(target_os = "windows")]
             if let Some(path) =
@@ -458,6 +465,11 @@ pub fn run() {
                 )
                 .with_notifier(Arc::new(TauriNotifier(app.handle().clone()))),
             );
+            // Started by the shortcut while the app wasn't running: take the screenshot now.
+            #[cfg(target_os = "linux")]
+            if std::env::args().any(|a| a == crate::screenshot::SCREENSHOT_ARG) {
+                crate::screenshot::ui::take_screenshot(app.handle());
+            }
             let screenshots = Arc::new(commands::Screenshots::new(
                 crate::screenshot::supported(),
                 screenshot_settings.clone(),
