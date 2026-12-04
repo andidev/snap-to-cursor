@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import { pickerSize } from "./edge";
 import type { Rect } from "./Picker";
 
 /**
@@ -28,7 +29,7 @@ const EDGE_MARGIN = 6;
 const BLUR_PX = 16;
 
 export function windowRadius(r: Rect) {
-  return r.w >= window.innerWidth && r.h >= window.innerHeight ? 0 : WINDOW_RADIUS;
+  return r.w >= pickerSize().w && r.h >= pickerSize().h ? 0 : WINDOW_RADIUS;
 }
 
 const box = (r: Rect): CSSProperties => ({ left: r.x, top: r.y, width: r.w, height: r.h });
@@ -55,8 +56,8 @@ export function PickerHighlight({ style, image, spot, dragging }: Props) {
  * moved inside, since there would be nothing left of them.
  */
 export function viewfinderBox(r: Rect): Rect {
-  const W = window.innerWidth;
-  const H = window.innerHeight;
+  const W = pickerSize().w;
+  const H = pickerSize().h;
   if (r.w < W || r.h < H) {
     return { x: r.x - CORNER_GAP, y: r.y - CORNER_GAP, w: r.w + 2 * CORNER_GAP, h: r.h + 2 * CORNER_GAP };
   }
@@ -70,7 +71,7 @@ export function viewfinderBox(r: Rect): Rect {
 function Glow({ spot, dragging, radius }: { spot: Rect | null; dragging: boolean; radius: number }) {
   // Over the desktop the whole display would be taken: nothing is shaded, and the corners sit at
   // the display's edges.
-  const frame = viewfinderBox(spot ?? { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight });
+  const frame = viewfinderBox(spot ?? { x: 0, y: 0, w: pickerSize().w, h: pickerSize().h });
   const move = dragging ? "none" : glide(["left", "top", "width", "height", "border-radius"]);
   const len = Math.min(CORNER, frame.w / 3, frame.h / 3);
   const corner = (pos: CSSProperties, sides: string, round: string): CSSProperties => ({
@@ -112,8 +113,8 @@ function Glow({ spot, dragging, radius }: { spot: Rect | null; dragging: boolean
 }
 
 function Frosted({ image, spot, dragging, radius }: { image: string; spot: Rect | null; dragging: boolean; radius: number }) {
-  const W = window.innerWidth;
-  const H = window.innerHeight;
+  const W = pickerSize().w;
+  const H = pickerSize().h;
   const clip = spot
     ? `inset(${spot.y}px ${W - spot.x - spot.w}px ${H - spot.y - spot.h}px ${spot.x}px round ${radius}px)`
     : "inset(0px 0px 0px 0px round 0px)";

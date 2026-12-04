@@ -83,6 +83,19 @@ pub struct ShowPayload {
     pub image: Option<String>,
     /// The highlight style chosen in Settings.
     pub style: PickerStyle,
+    /// How far the overlay reaches past the display on each side; sent when the overlay
+    /// shows, not with its image.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub margin: Option<Margin>,
+}
+
+/// An overlay's reach past its display on each side, in points.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct Margin {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -170,11 +183,49 @@ pub fn registrar(app: &AppHandle) -> Arc<dyn ShortcutRegistrar> {
     Arc::new(PluginShortcuts(app.clone()))
 }
 
+/// How far an overlay reaches past its display, in points, on each side with no display
+/// next to it. macOS counts a window's top and right edges as outside it, and the pointer can
+/// sit exactly on the screen's edge: there a click went to the menu bar (opening a menu hidden
+/// under the overlay, which then took the Esc). And the web view ignores clicks within about a
+/// point of its window's edge. Reaching further puts the screen's edges well inside the page,
+/// which counts a click in the margin as on the edge. Sides that touch another display get
+/// none, so a click there stays on the display under it.
+const OVERLAY_EDGE_PT: f64 = if cfg!(target_os = "macos") { 8.0 } else { 0.0 };
+
+/// The overlay's margin for `display`, among all the displays (itself included).
+fn overlay_margin(display: Rect, displays: &[Rect]) -> Margin {
+    const NEAR: f64 = 0.5;
+    let a = display;
+    let others = || displays.iter().filter(move |o| **o != a);
+    // Another display along a side: on its line, overlapping it.
+    let across = |o: &Rect| o.x < a.x + a.w && o.x + o.w > a.x;
+    let along = |o: &Rect| o.y < a.y + a.h && o.y + o.h > a.y;
+    let side = |touched: bool| if touched { 0. } else { OVERLAY_EDGE_PT };
+    Margin {
+        left: side(others().any(|o| (o.x + o.w - a.x).abs() < NEAR && along(o))),
+        top: side(others().any(|o| (o.y + o.h - a.y).abs() < NEAR && across(o))),
+        right: side(others().any(|o| (o.x - (a.x + a.w)).abs() < NEAR && along(o))),
+        bottom: side(others().any(|o| (o.y - (a.y + a.h)).abs() < NEAR && across(o))),
+    }
+}
+
+/// The overlay window's frame for a display: the display, grown by its margin.
+fn overlay_window_frame(display: Rect, m: Margin) -> Rect {
+    Rect {
+        x: display.x - m.left,
+        y: display.y - m.top,
+        w: display.w + m.left + m.right,
+        h: display.h + m.top + m.bottom,
+    }
+}
+
 fn build_overlay(
     app: &AppHandle,
     display: u32,
     frame: Rect,
 ) -> tauri::Result<tauri::WebviewWindow> {
+    // The display's frame; on macOS each show then grows it by the margin (see `configure`).
+    let window = frame;
     let w = WebviewWindowBuilder::new(
         app,
         label(display),
@@ -191,8 +242,8 @@ fn build_overlay(
     .accept_first_mouse(true)
     .focused(false)
     .visible(false)
-    .position(frame.x, frame.y)
-    .inner_size(frame.w, frame.h)
+    .position(window.x, window.y)
+    .inner_size(window.w, window.h)
     // A page that finishes loading resets the cursor: if the overlay is already up (the
     // first ⌘⇧2 after launch builds it), show the crosshair again.
     .on_page_load(|w, payload| {
@@ -288,14 +339,16 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
     let style =
         session_state(app).map_or_else(PickerStyle::default, |s| s.settings().get().picker_style);
     let mut key = None;
+    let frames: Vec<Rect> = displays.iter().map(|&(_, f)| f).collect();
     for &(id, frame) in displays {
         let Some(w) = app.get_webview_window(&label(id)) else {
             continue;
         };
+        let margin = overlay_margin(frame, &frames);
         #[cfg(target_os = "macos")]
         if let Ok(ns) = w.ns_window() {
             // SAFETY: the NSWindow of a live window, on the main thread.
-            unsafe { super::macos_overlay::configure(ns, frame) };
+            unsafe { super::macos_overlay::configure(ns, overlay_window_frame(frame, margin)) };
         }
         emit_show(
             app,
@@ -305,6 +358,7 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
                 frame,
                 image: None,
                 style,
+                margin: Some(margin),
             },
         );
         let _ = w.show();
@@ -357,6 +411,7 @@ fn grab_and_publish(app: &AppHandle, session: &Session, id: u64, pressed: Instan
                                     frame: d.frame,
                                     image: Some(image_url(d.id, id)),
                                     style,
+                                    margin: None,
                                 },
                             );
                         }
@@ -681,6 +736,54 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn overlays_reach_past_their_display_except_toward_another_display() {
+        let e = OVERLAY_EDGE_PT;
+        let main = r(0., 0., 1512., 982.);
+        // Alone: every side, the menu bar's top edge included.
+        let alone = overlay_margin(main, &[main]);
+        assert_eq!(
+            alone,
+            Margin {
+                left: e,
+                top: e,
+                right: e,
+                bottom: e,
+            }
+        );
+        assert_eq!(
+            overlay_window_frame(main, alone),
+            r(-e, -e, 1512. + 2. * e, 982. + 2. * e)
+        );
+        // A second display to the right, lower down, and one above: those sides stay put.
+        let right = r(1512., 200., 1920., 1080.);
+        let above = r(0., -1080., 1920., 1080.);
+        let all = [main, right, above];
+        assert_eq!(
+            overlay_margin(main, &all),
+            Margin {
+                left: e,
+                top: 0.,
+                right: 0.,
+                bottom: e,
+            }
+        );
+        assert_eq!(
+            overlay_margin(right, &all),
+            Margin {
+                left: 0.,
+                top: e,
+                right: e,
+                bottom: e,
+            }
+        );
+        // Diagonal neighbours (corner to corner) share no side.
+        let corner = r(1512., 982., 800., 600.);
+        assert_eq!(overlay_margin(corner, &[main, corner]).top, e);
+        assert_eq!(overlay_margin(corner, &[main, corner]).left, e);
+    }
+
+    #[test]
     fn frozen_urls_carry_the_display_or_the_capture() {
         assert_eq!(image_url(69733378, 3), "frozen://69733378?s=3");
         assert_eq!(
@@ -736,6 +839,12 @@ mod tests {
             frame: r(0., 0., 1., 1.),
             image: None,
             style: PickerStyle::Frosted,
+            margin: Some(Margin {
+                left: 8.,
+                top: 8.,
+                right: 0.,
+                bottom: 8.,
+            }),
         };
         let v = serde_json::to_value(&show).unwrap();
         assert_eq!(
@@ -744,6 +853,10 @@ mod tests {
         );
         // The overlay draws in the style chosen in Settings.
         assert_eq!(v["style"], "frosted");
+        assert_eq!(
+            v["margin"],
+            serde_json::json!({ "left": 8., "top": 8., "right": 0., "bottom": 8. })
+        );
         let v = serde_json::to_value(HidePayload {
             display: 1,
             session: 3,

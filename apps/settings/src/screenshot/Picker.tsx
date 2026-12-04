@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { pickerMargin, pickerSize, setPickerMargin, toDisplay, type Margin } from "./edge";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { PICKER_STYLES, PickerHighlight, type PickerStyle } from "./PickerHighlight";
@@ -20,6 +21,8 @@ interface PickerShow {
   image: string | null;
   /** The highlight style chosen in Settings. */
   style: PickerStyle;
+  /** How far the overlay reaches past the display; sent when it shows, not with the image. */
+  margin?: Margin;
 }
 
 /** Rust hid the overlays: session `session` is over. */
@@ -69,6 +72,8 @@ export default function Picker({ display }: { display: number }) {
   const [at, setAt] = useState<Pt | null>(null);
   /** Space held while dragging: the whole area follows the mouse. */
   const [moving, setMoving] = useState(false);
+  /** The overlay's reach past the display (see edge.ts), kept here to redraw when it changes. */
+  const [margin, setMargin] = useState<Margin>(pickerMargin);
   const mouse = useRef<Pt | null>(null);
   const down = useRef<Pt | null>(null);
   const done = useRef(false);
@@ -94,6 +99,10 @@ export default function Picker({ display }: { display: number }) {
       listen<PickerShow>("picker:show", (e) => {
         const p = e.payload;
         if (p.display !== display || p.session <= closed.current || p.session < session.current) return;
+        if (p.margin) {
+          setPickerMargin(p.margin);
+          setMargin(pickerMargin());
+        }
         if (p.session > session.current) {
           // A new session: start clean, with or without its image yet.
           session.current = p.session;
@@ -141,7 +150,7 @@ export default function Picker({ display }: { display: number }) {
       } else if (e.key === "Enter" || (plain && e.key.toLowerCase() === "f" && !down.current)) {
         // Enter or F: the whole display. Without a mouse move yet, the overlay holding the
         // keyboard is the one under the mouse.
-        const p = mouse.current ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+        const p = mouse.current ?? { x: pickerSize().w / 2, y: pickerSize().h / 2 };
         finish({ kind: "enter", x: p.x, y: p.y });
       } else if (e.code === "Space" || e.key === " ") {
         e.preventDefault();
@@ -180,7 +189,8 @@ export default function Picker({ display }: { display: number }) {
     });
   };
 
-  const point = (e: ReactMouseEvent): Pt => ({ x: e.clientX, y: e.clientY });
+  // Points on the display: the overlay's margin past it counts as its edge.
+  const point = (e: ReactMouseEvent): Pt => toDisplay(e.clientX, e.clientY);
 
   const onMouseMove = (e: ReactMouseEvent) => {
     const p = point(e);
@@ -233,6 +243,8 @@ export default function Picker({ display }: { display: number }) {
         setAt(null);
       }}
     >
+      {/* The display, inside the overlay's margin past it. */}
+      <div className="absolute overflow-hidden" style={{ left: margin.left, top: margin.top, ...sizeStyle(pickerSize()) }}>
       {image && (
         <img
           data-testid="frozen"
@@ -260,8 +272,8 @@ export default function Picker({ display }: { display: number }) {
             className="pointer-events-none absolute rounded bg-black/75 px-1.5 py-0.5 font-mono text-[11px] text-white"
             // Kept on screen: near the right or bottom edge it moves in.
             style={{
-              left: Math.min(area.x + area.w + 6, window.innerWidth - LABEL_ROOM.w),
-              top: Math.min(area.y + area.h + 6, window.innerHeight - LABEL_ROOM.h),
+              left: Math.min(area.x + area.w + 6, pickerSize().w - LABEL_ROOM.w),
+              top: Math.min(area.y + area.h + 6, pickerSize().h - LABEL_ROOM.h),
             }}
           >
             <span>{`${Math.round(area.w)} × ${Math.round(area.h)}`}</span>
@@ -272,9 +284,12 @@ export default function Picker({ display }: { display: number }) {
         </>
       )}
       {!area && at && !done.current && <Hint at={at} window={hover !== null} />}
+      </div>
     </div>
   );
 }
+
+const sizeStyle = (z: { w: number; h: number }) => ({ width: z.w, height: z.h });
 
 /** Room the size label needs at the screen's edge. */
 const LABEL_ROOM = { w: 250, h: 24 };
@@ -284,8 +299,8 @@ const HINT_ROOM = { w: 340, h: 40 };
 
 /** What a click, a drag and the keys do, next to the mouse. */
 function Hint({ at, window: overWindow }: { at: Pt; window: boolean }) {
-  const flipX = at.x + 16 + HINT_ROOM.w > window.innerWidth;
-  const flipY = at.y + 20 + HINT_ROOM.h > window.innerHeight;
+  const flipX = at.x + 16 + HINT_ROOM.w > pickerSize().w;
+  const flipY = at.y + 20 + HINT_ROOM.h > pickerSize().h;
   const k = (key: string) => <b className="font-semibold text-white">{key}</b>;
   return (
     <div

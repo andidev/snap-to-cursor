@@ -6,6 +6,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import Picker from "../src/screenshot/Picker";
+import { setPickerMargin } from "../src/screenshot/edge";
 
 type Handler = (e: { payload: unknown }) => void;
 let handlers: Record<string, Handler[]> = {};
@@ -20,6 +21,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  setPickerMargin(null);
   vi.resetAllMocks();
 });
 
@@ -71,6 +73,31 @@ describe("picker overlay", () => {
     expect(finishCalls()).toEqual([
       ["picker_finish", { display: 1, gesture: { kind: "click", x: 52, y: 61 } }],
     ]);
+  });
+
+  it("a_click_in_the_overlay_s_margin_is_on_the_screen_s_edge", async () => {
+    // The app makes the overlay reach past its display on the sides with no display next to it
+    // (here all but the right), so the very edge is well inside the page: macOS gave a click
+    // there to the menu bar, and the web view ignores clicks at its window's edge.
+    const margin = { left: 8, top: 8, right: 0, bottom: 8 };
+    // jsdom's window is 1024×768: the display is 1016×752, 8 points in from the left and top.
+    const clickAt = async (x: number, y: number) => {
+      cleanup();
+      vi.mocked(invoke).mockClear();
+      const el = await renderPicker();
+      await send("picker:show", { display: 1, session: 2, frame: FRAME, image: null, style: "glow", margin });
+      fireEvent.mouseDown(el, { clientX: x, clientY: y, button: 0 });
+      fireEvent.mouseUp(el, { clientX: x, clientY: y, button: 0 });
+      return finishCalls()[0]?.[1];
+    };
+    // The top-left corner of the window, in the margin: the display's corner.
+    expect(await clickAt(0, 0)).toEqual({ display: 1, gesture: { kind: "click", x: 0, y: 0 } });
+    // Inside, points move by the margin.
+    expect(await clickAt(508, 308)).toEqual({ display: 1, gesture: { kind: "click", x: 500, y: 300 } });
+    // The far edges: kept just inside the display (its right and bottom edges are the next one's).
+    expect(await clickAt(1024, 768)).toEqual({ display: 1, gesture: { kind: "click", x: 1015.99, y: 751.99 } });
+    // The right side has no margin: a click near it is a click there.
+    expect(await clickAt(1020, 400)).toEqual({ display: 1, gesture: { kind: "click", x: 1012, y: 392 } });
   });
 
   it("enter_reports_enter_at_the_mouse", async () => {

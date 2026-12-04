@@ -23,7 +23,8 @@ fn cocoa_frame(frame: Rect, main_height: f64) -> CGRect {
 }
 
 /// Puts the overlay at the screen-saver level on every Space (full-screen apps included),
-/// without a shadow, exactly over `frame`. Main thread only.
+/// without a shadow, exactly over `frame` (the display grown by the overlay's margin). Main
+/// thread only.
 ///
 /// # Safety
 /// `ns_window` must be the `NSWindow` of a live Tauri window.
