@@ -122,7 +122,8 @@ export default function Picker({ display }: { display: number }) {
     (gesture: Gesture) => {
       if (done.current) return;
       close();
-      void invoke("picker_finish", { display, gesture });
+      // A failure is already logged by the app, and the overlay is closed either way.
+      invoke("picker_finish", { display, gesture }).catch(() => {});
     },
     [display, close],
   );
@@ -132,7 +133,7 @@ export default function Picker({ display }: { display: number }) {
       if (e.key === "Escape") {
         if (done.current) return;
         close();
-        void invoke("picker_cancel");
+        invoke("picker_cancel").catch(() => {});
       } else if (e.key === "Tab") {
         e.preventDefault();
         setStyle((cur) => {

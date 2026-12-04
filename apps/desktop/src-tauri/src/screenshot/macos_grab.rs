@@ -62,11 +62,16 @@ impl ScreenGrabber for MacGrabber {
         let started = Instant::now();
         // Connects this process to the window server before ScreenCaptureKit is used.
         let _ = CGMainDisplayID();
-        let frozen = autoreleasepool(|_| grab_all())?;
+        let (frozen, t) = autoreleasepool(|_| grab_all())?;
         eprintln!(
-            "grab: {} displays in {} ms",
+            "grab: {} displays in {} ms (shareable content {} ms, window list {} ms, \
+             screenshots {} ms, to RGBA {} ms)",
             frozen.displays.len(),
-            started.elapsed().as_millis()
+            started.elapsed().as_millis(),
+            t.content,
+            t.window_list,
+            t.screenshots,
+            t.convert,
         );
         Ok(frozen)
     }
@@ -118,8 +123,19 @@ pub fn mouse_location() -> Option<Point> {
     Some(Point { x: p.x, y: p.y })
 }
 
-fn grab_all() -> anyhow::Result<Frozen> {
+/// Where a grab's time went, in ms, to find out why grabs slow down over a session. The window
+/// list runs while the screenshots are taken: `screenshots` counts from their start to the last.
+struct GrabTimes {
+    content: u128,
+    window_list: u128,
+    screenshots: u128,
+    convert: u128,
+}
+
+fn grab_all() -> anyhow::Result<(Frozen, GrabTimes)> {
+    let started = Instant::now();
     let content = shareable_content()?;
+    let content_ms = started.elapsed().as_millis();
     let sc_displays = unsafe { content.displays() };
     let sc_windows = unsafe { content.windows() };
     // SnapToCursor's own windows (the picker overlays above all) never appear in the image.
@@ -131,6 +147,7 @@ fn grab_all() -> anyhow::Result<Frozen> {
     let own_apps = NSArray::from_retained_slice(&own_apps);
 
     // Start every display's capture, then wait for them together.
+    let shots_started = Instant::now();
     let (tx, rx) = mpsc::channel::<(usize, anyhow::Result<Sendable<Retained<CGImage>>>)>();
     let mut pending = Vec::new();
     for (i, display) in sc_displays.iter().enumerate() {
@@ -154,7 +171,9 @@ fn grab_all() -> anyhow::Result<Frozen> {
     drop(tx);
 
     // Meanwhile, the window list, frontmost first.
+    let list_started = Instant::now();
     let windows = window_list(&sc_windows);
+    let window_list_ms = list_started.elapsed().as_millis();
 
     let deadline = Instant::now() + TIMEOUT;
     let mut images: Vec<Option<Retained<CGImage>>> = vec![None; pending.len()];
@@ -165,6 +184,8 @@ fn grab_all() -> anyhow::Result<Frozen> {
             .map_err(|_| anyhow!("capturing the displays timed out"))?;
         images[i] = Some(result?.0);
     }
+    let screenshots_ms = shots_started.elapsed().as_millis();
+    let convert_started = Instant::now();
 
     let displays = pending
         .into_iter()
@@ -179,7 +200,13 @@ fn grab_all() -> anyhow::Result<Frozen> {
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    Ok(Frozen { displays, windows })
+    let times = GrabTimes {
+        content: content_ms,
+        window_list: window_list_ms,
+        screenshots: screenshots_ms,
+        convert: convert_started.elapsed().as_millis(),
+    };
+    Ok((Frozen { displays, windows }, times))
 }
 
 /// On-screen windows only, without desktop windows.

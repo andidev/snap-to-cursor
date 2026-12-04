@@ -1,6 +1,7 @@
 //! Screenshot feature: shared geometry and capture types. The picker rules in
 //! [`picker`] are pure and platform-neutral; OS capture backends build on these types.
 
+mod encode;
 #[cfg(target_os = "macos")]
 mod macos_clipboard;
 #[cfg(target_os = "macos")]
@@ -8,6 +9,7 @@ mod macos_grab;
 #[cfg(target_os = "macos")]
 mod macos_overlay;
 pub mod picker;
+pub mod session;
 pub mod settings;
 pub mod ui;
 #[cfg(not(target_os = "macos"))]

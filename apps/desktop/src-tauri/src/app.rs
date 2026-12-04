@@ -238,6 +238,10 @@ pub fn run() {
             crate::screenshot::ui::picker_log,
             crate::screenshot::ui::picker_finish,
             crate::screenshot::ui::picker_cancel,
+            crate::screenshot::ui::screenshot_current,
+            crate::screenshot::ui::screenshot_done,
+            crate::screenshot::ui::screenshot_discard,
+            crate::screenshot::ui::set_screenshot_goes_to,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -346,18 +350,20 @@ pub fn run() {
             let notifier = Arc::new(TauriNotifier(app.handle().clone()));
             // One latest-capture slot: the phone server sets it, the MCP tool reads it.
             let latest = Arc::new(LatestCapture::default());
-            // ⌘⇧2 (macOS 14+ only): the screenshot picker. Screenshots become the latest capture.
+            // ⌘⇧2 (macOS 14+ only): pick, mark up, then copy or save. Screenshots become the
+            // latest capture; they save to the phone's save folder but never change its setting.
             crate::screenshot::ui::setup(
                 app.handle(),
-                crate::screenshot::ui::PickerDeps {
-                    grabber: crate::screenshot::platform_grabber(),
-                    clipboard: crate::screenshot::platform_clipboard(),
-                    store: Arc::new(Store::new(paths.captures_dir.clone())),
-                    latest: latest.clone(),
-                },
-                &crate::screenshot::settings::ScreenshotSettings::load(&paths.screenshot_file)
-                    .get()
-                    .shortcut,
+                crate::screenshot::session::Session::new(
+                    crate::screenshot::platform_grabber(),
+                    crate::screenshot::platform_clipboard(),
+                    Arc::new(Store::new(paths.captures_dir.clone())),
+                    crate::screenshot::settings::ScreenshotSettings::load(&paths.screenshot_file),
+                    delivery.clone(),
+                    latest.clone(),
+                    downloads_dir(),
+                )
+                .with_notifier(Arc::new(TauriNotifier(app.handle().clone()))),
             );
             let mut mcp_deps = McpDeps::new(
                 queue.clone(),

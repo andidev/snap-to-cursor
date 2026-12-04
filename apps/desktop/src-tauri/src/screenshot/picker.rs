@@ -1,6 +1,8 @@
 //! Picker rules: turning pointer gestures into a selection and cropping it
 //! out of the frozen displays. Pure; no OS calls.
 
+use serde::Deserialize;
+
 use super::{DisplayShot, Frozen, Point, Rect, WindowInfo};
 
 /// Movement of at least this many points on either axis makes a drag.
@@ -19,6 +21,65 @@ pub enum Selection {
     Window { display: u32, rect: Rect },
     Area { display: u32, rect: Rect },
     Display { display: u32 },
+}
+
+impl Selection {
+    /// The display the selection is on.
+    pub fn display(&self) -> u32 {
+        match self {
+            Selection::Window { display, .. }
+            | Selection::Area { display, .. }
+            | Selection::Display { display } => *display,
+        }
+    }
+}
+
+/// An overlay-local point (the display's top-left is 0, 0) in global points.
+pub fn to_global(frame: &Rect, x: f64, y: f64) -> Point {
+    Point {
+        x: frame.x + x,
+        y: frame.y + y,
+    }
+}
+
+/// A global rect in overlay-local points.
+pub fn to_local(frame: &Rect, r: Rect) -> Rect {
+    Rect {
+        x: r.x - frame.x,
+        y: r.y - frame.y,
+        ..r
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GestureKind {
+    Click,
+    Drag,
+    Enter,
+}
+
+/// What the overlay reports, in overlay-local points.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+pub struct GestureDto {
+    pub kind: GestureKind,
+    pub x: f64,
+    pub y: f64,
+    #[serde(default)]
+    pub x2: Option<f64>,
+    #[serde(default)]
+    pub y2: Option<f64>,
+}
+
+/// The overlay's gesture in global points. A drag is classified again by the same threshold,
+/// so a too-short "drag" is a click; a drag without an end point is `None`.
+pub fn to_gesture(dto: &GestureDto, frame: &Rect) -> Option<Gesture> {
+    let p = to_global(frame, dto.x, dto.y);
+    Some(match dto.kind {
+        GestureKind::Click => Gesture::Click(p),
+        GestureKind::Enter => Gesture::Enter(p),
+        GestureKind::Drag => classify(p, to_global(frame, dto.x2?, dto.y2?)),
+    })
 }
 
 /// A press and release within the threshold is a click, otherwise a drag.
@@ -89,12 +150,7 @@ pub fn crop_rect(sel: &Selection, d: &DisplayShot) -> (u32, u32, u32, u32) {
 }
 
 pub fn crop(frozen: &Frozen, sel: &Selection) -> Option<image::RgbaImage> {
-    let id = match sel {
-        Selection::Window { display, .. }
-        | Selection::Area { display, .. }
-        | Selection::Display { display } => *display,
-    };
-    let d = frozen.displays.iter().find(|d| d.id == id)?;
+    let d = frozen.displays.iter().find(|d| d.id == sel.display())?;
     let (x, y, w, h) = crop_rect(sel, d);
     if w == 0 || h == 0 {
         return None;
@@ -144,6 +200,65 @@ mod tests {
             title: String::new(),
             layer,
         }
+    }
+
+    fn dto(kind: GestureKind, x: f64, y: f64, end: Option<(f64, f64)>) -> GestureDto {
+        GestureDto {
+            kind,
+            x,
+            y,
+            x2: end.map(|e| e.0),
+            y2: end.map(|e| e.1),
+        }
+    }
+
+    #[test]
+    fn local_and_global_points_convert_both_ways() {
+        let frame = r(-1920., -200., 1920., 1080.);
+        assert_eq!(to_global(&frame, 20., 30.), p(-1900., -170.));
+        assert_eq!(
+            to_local(&frame, r(-1900., -170., 50., 60.)),
+            r(20., 30., 50., 60.)
+        );
+    }
+
+    #[test]
+    fn gesture_dto_adds_the_frame_origin() {
+        let frame = r(1512., 0., 1920., 1080.);
+        assert_eq!(
+            to_gesture(&dto(GestureKind::Click, 5., 6., None), &frame),
+            Some(Gesture::Click(p(1517., 6.)))
+        );
+        assert_eq!(
+            to_gesture(&dto(GestureKind::Enter, 5., 6., None), &frame),
+            Some(Gesture::Enter(p(1517., 6.)))
+        );
+        assert_eq!(
+            to_gesture(&dto(GestureKind::Drag, 10., 20., Some((110., 70.))), &frame),
+            Some(Gesture::Drag(p(1522., 20.), p(1622., 70.)))
+        );
+    }
+
+    #[test]
+    fn short_drag_is_a_click_and_a_drag_needs_an_end() {
+        let frame = r(0., 0., 100., 100.);
+        assert_eq!(
+            to_gesture(&dto(GestureKind::Drag, 10., 10., Some((12., 11.))), &frame),
+            Some(Gesture::Click(p(12., 11.)))
+        );
+        assert_eq!(
+            to_gesture(&dto(GestureKind::Drag, 10., 10., None), &frame),
+            None
+        );
+    }
+
+    #[test]
+    fn gesture_dto_parses_the_overlays_json() {
+        let g: GestureDto =
+            serde_json::from_str(r#"{"kind":"drag","x":1,"y":2,"x2":3,"y2":4}"#).unwrap();
+        assert_eq!(g, dto(GestureKind::Drag, 1., 2., Some((3., 4.))));
+        let g: GestureDto = serde_json::from_str(r#"{"kind":"enter","x":1,"y":2}"#).unwrap();
+        assert_eq!(g, dto(GestureKind::Enter, 1., 2., None));
     }
 
     #[test]

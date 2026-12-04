@@ -232,6 +232,30 @@ describe("picker overlay", () => {
     expect(frozenSrc()).toBe(null);
   });
 
+  it("a_failed_finish_or_cancel_is_caught", async () => {
+    // Vitest's mock adds its own `.then` to every promise it returns, so an unhandled rejection
+    // never surfaces here: check that the overlay itself catches.
+    const failed: Promise<unknown>[] = [];
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd !== "picker_finish" && cmd !== "picker_cancel") return Promise.resolve(null);
+      const p = Promise.reject(new Error("no picker is open"));
+      p.catch(() => {});
+      vi.spyOn(p, "catch");
+      failed.push(p);
+      return p;
+    });
+    const el = await renderPicker();
+    fireEvent.mouseDown(el, { clientX: 5, clientY: 5, button: 0 });
+    fireEvent.mouseUp(el, { clientX: 5, clientY: 5, button: 0 });
+    await show(2, "frozen://1?s=2");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(vi.mocked(invoke).mock.calls.map(([cmd]) => cmd)).toEqual(
+      expect.arrayContaining(["picker_finish", "picker_cancel"]),
+    );
+    expect(failed.length).toBe(2);
+    for (const p of failed) expect(p.catch).toHaveBeenCalled();
+  });
+
   it("finishes once per session", async () => {
     const el = await renderPicker();
     fireEvent.mouseDown(el, { clientX: 5, clientY: 5, button: 0 });
