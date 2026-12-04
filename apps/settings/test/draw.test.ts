@@ -91,6 +91,26 @@ describe("drawDoc", () => {
     ]);
   });
 
+  it("pencil_is_smoothed_through_the_midpoints_and_outlined_like_arrows", () => {
+    const { ctx, calls, styles } = fakeCtx();
+    const points = [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 20, y: 10 },
+      { x: 30, y: 10 },
+    ];
+    drawDoc(ctx, img, [{ id: "p", kind: "pencil", points, color: "red" }]);
+    const path = calls.filter((c) => ["moveTo", "quadraticCurveTo", "lineTo"].includes(c.k)).slice(0, 4);
+    expect(path).toEqual([
+      { k: "moveTo", args: [0, 0] },
+      { k: "quadraticCurveTo", args: [10, 0, 15, 5] },
+      { k: "quadraticCurveTo", args: [20, 10, 25, 10] },
+      { k: "lineTo", args: [30, 10] },
+    ]);
+    // Two passes: an outline, then the colour.
+    expect(styles.length).toBe(2);
+  });
+
   it("blur uses max(12, w/40) px and scales with the region", () => {
     const { ctx, log } = fakeCtx();
     drawDoc(ctx, img, [{ id: "u", kind: "blur", rect: { x: 800, y: 0, w: -800, h: 50 } }]); // dragged right to left

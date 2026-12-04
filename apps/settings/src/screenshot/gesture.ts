@@ -3,14 +3,17 @@
 import { sampleCurve } from "./curve";
 import { arrowPoints, normalizeBox, type ArrowMark, type Box, type Color, type Mark, type Pt } from "./marks";
 
-export type Tool = "arrow" | "box" | "text" | "blur";
+export type Tool = "arrow" | "box" | "text" | "pencil" | "blur";
 
 type TextMark = Extract<Mark, { kind: "text" }>;
 
 /** A mouse-down on the image until its mouse-up. `down` is where it started. */
 export type Gesture =
-  /** Drawing a new mark. With Text, the drag sets the width of a new text box (`min` the narrowest). */
-  | { kind: "draw"; tool: Tool; down: Pt; id: string; color: Color; min?: number }
+  /**
+   * Drawing a new mark. With Text, the drag sets the width of a new text box (`min` the narrowest);
+   * with Pencil, `points` collects the path after `down`.
+   */
+  | { kind: "draw"; tool: Tool; down: Pt; id: string; color: Color; min?: number; points?: Pt[] }
   /** Moving the selected mark; with `copy` (⌥ held at the press), a copy with that id moves instead. */
   | { kind: "move"; mark: Mark; down: Pt; copy?: string }
   /** Reshaping by a handle. For text, `mark` has its width fixed and `min` is the narrowest. */
@@ -41,6 +44,8 @@ export function handles(m: Mark, measureText: (m: TextMark) => Box): Pt[] {
     case "box":
     case "blur":
       return corners(m.rect);
+    case "pencil":
+      return [];
     case "text": {
       const b = measureText(m);
       const y = b.y + b.h / 2;
@@ -69,6 +74,7 @@ export function handleCursor(m: Mark, handle: number, at?: Pt): string {
     return alongCursor(p.x - from.x, p.y - from.y);
   }
   if (m.kind === "text") return "ew-resize";
+  if (m.kind === "pencil") return "move"; // it has no handles
   const c = corners(m.rect);
   const opposite = c[(handle + 2) % 4];
   const p = at ?? c[handle];
@@ -134,6 +140,12 @@ export function gestureMark(g: Gesture, p: Pt, mods: Mods = {}): Mark {
       else if (mods.shift && (g.tool === "box" || g.tool === "blur")) q = keepRatio(g.down, p, 1, 1);
       const a = mods.alt ? mirror(g.down, q) : g.down;
       switch (g.tool) {
+        case "pencil": {
+          const pts = [g.down, ...(g.points ?? [])];
+          const last = pts[pts.length - 1];
+          if (last.x !== p.x || last.y !== p.y) pts.push(p);
+          return { id: g.id, kind: "pencil", points: pts, color: g.color };
+        }
         case "arrow":
           return { id: g.id, kind: "arrow", from: a, to: q, heads: "end", color: g.color };
         case "box":
@@ -209,6 +221,8 @@ export function moveBy(m: Mark, dx: number, dy: number): Mark {
       return { ...m, rect: { ...m.rect, x: m.rect.x + dx, y: m.rect.y + dy } };
     case "text":
       return { ...m, at: by(m.at) };
+    case "pencil":
+      return { ...m, points: m.points.map(by) };
   }
 }
 
@@ -225,6 +239,13 @@ export function markBounds(m: Mark, measureText: (m: TextMark) => Box): Box {
       const pts = sampleCurve(arrowPoints(m));
       const xs = pts.map((q) => q.x);
       const ys = pts.map((q) => q.y);
+      const x = Math.min(...xs);
+      const y = Math.min(...ys);
+      return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+    }
+    case "pencil": {
+      const xs = m.points.map((q) => q.x);
+      const ys = m.points.map((q) => q.y);
       const x = Math.min(...xs);
       const y = Math.min(...ys);
       return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };

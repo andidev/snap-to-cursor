@@ -23,8 +23,11 @@ type TextMark = { id: string; kind: "text"; at: Pt; text: string; width?: number
 export type Heads = "end" | "both" | "none";
 /** An arrow: a smooth curve from `from` through its bends (`via`, in order) to `to`. */
 export type ArrowMark = { id: string; kind: "arrow"; from: Pt; to: Pt; via?: Pt[]; heads: Heads; color: Color };
+/** A freehand line (Figma's Pencil): the pointer's path, drawn smoothed. */
+export type PencilMark = { id: string; kind: "pencil"; points: Pt[]; color: Color };
 export type Mark =
   | ArrowMark
+  | PencilMark
   | { id: string; kind: "box"; rect: Box; color: Color }
   | TextMark
   | { id: string; kind: "blur"; rect: Box };
@@ -162,6 +165,9 @@ export function hitTest(
     switch (m.kind) {
       case "arrow":
         hit = distToPolyline(p, m.via?.length ? sampleCurve(arrowPoints(m)) : [m.from, m.to]) <= tolerance;
+        break;
+      case "pencil":
+        hit = distToPolyline(p, m.points) <= tolerance;
         break;
       case "box": {
         const r = normalizeBox(m.rect);

@@ -57,7 +57,7 @@ A hint next to the pointer says what a click or a drag will take.
 
 A small editor opens to mark it up (going to the clipboard, the screenshot is already on it):
 
-- pick a tool in the bar or by its letter: **A**rrow (or L, as in Figma), **R**ectangle, **T**ext, **B**lur (to hide something);
+- pick a tool in the bar or by its letter: **A**rrow (or L, as in Figma), **R**ectangle, **T**ext, **P**encil (to draw freehand), **B**lur (to hide something);
 - the keys work as in Figma: ⇧ keeps arrows at 45° and rectangles square (and keeps proportions while resizing, or one direction while moving), ⌥ draws or resizes from the center, ⌥-drag moves a copy, ⌘D duplicates, the arrow keys nudge (⇧ for 10 pixels);
 - double-click anywhere adds text; with Text, click to start or drag to set a width it wraps to. Enter starts a new line, Esc ends the text and ⌘Enter is Done; drag a selected text's side to change its width (double-click the side to go back);
 - drag the dot in the middle of a selected arrow to bend it; its menu can drop the heads for a plain line;

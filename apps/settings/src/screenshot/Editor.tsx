@@ -46,6 +46,8 @@ const DRAG_MIN_PT = 4;
 /** How near, in points, the pointer must be to a mark or a handle to grab it. */
 const HIT_PT = 6;
 const HANDLE_PT = 9;
+/** Pencil records a point each time the pointer has travelled this far, in points. */
+const PENCIL_STEP_PT = 2;
 /** How far down and right ⌘D puts the copy, in points. */
 const DUPLICATE_PT = 16;
 /** The arrow keys' directions, for nudging the selected mark. */
@@ -416,6 +418,12 @@ export default function Editor() {
       if (!g.moved) return;
     }
     g.last = p;
+    // Pencil keeps the path, a point every couple of points' travel.
+    if (g.kind === "draw" && g.tool === "pencil") {
+      const pts = (g.points ??= []);
+      const prev = pts[pts.length - 1] ?? g.down;
+      if (Math.hypot(p.x - prev.x, p.y - prev.y) * scale >= PENCIL_STEP_PT) pts.push(p);
+    }
     setLive(gestureMark(g, p, modsOf(e)));
   };
   pointer.current.up = (e) => {
@@ -561,7 +569,7 @@ export default function Editor() {
         <div ref={stage} data-testid="editor-image" className="relative shrink-0" style={{ width: stageW, height: stageH }}>
           {live?.kind === "text" && (
             // The text box being dragged out: its width, one line tall.
-            <TextOutline box={measure(live)} scale={scale} />
+            <DashedOutline box={measure(live)} scale={scale} />
           )}
           {selected && <Selection mark={selected} scale={scale} bounds={markBounds(selected, measure)} measure={measure} />}
           {edit && (
@@ -616,8 +624,8 @@ function menuPlace(b: Box, scale: number, stageW: number): { left: number; top: 
   return { left, top: above >= 8 ? above : (b.y + b.h) * scale + 12 };
 }
 
-/** A text box's dashed outline, a little outside its letters. */
-function TextOutline({ box, scale }: { box: Box; scale: number }) {
+/** A dashed outline a little outside a text box's letters or a pencil line. */
+function DashedOutline({ box, scale }: { box: Box; scale: number }) {
   return (
     <div
       className="pointer-events-none absolute rounded-[3px] border border-dashed border-cursor"
@@ -628,11 +636,12 @@ function TextOutline({ box, scale }: { box: Box; scale: number }) {
 
 /** The selected mark's handles (or, for text, a dashed outline). Drawn over, never in, the image. */
 function Selection({ mark, scale, bounds, measure }: { mark: Mark; scale: number; bounds: Box; measure: (m: TextMark) => Box }) {
+  if (mark.kind === "pencil") return <DashedOutline box={bounds} scale={scale} />;
   if (mark.kind === "text") {
     // A dashed outline, with a handle on each side for its width.
     return (
       <>
-        <TextOutline box={bounds} scale={scale} />
+        <DashedOutline box={bounds} scale={scale} />
         {handles(mark, measure).map((h, i) => (
           <div
             key={i}
@@ -843,6 +852,7 @@ const TOOLS: { tool: Tool; glyph: string; label: string; key: string; alias?: st
   { tool: "arrow", glyph: "↗", label: "Arrow", key: "A", alias: "L" },
   { tool: "box", glyph: "▢", label: "Rectangle", key: "R" },
   { tool: "text", glyph: "T", label: "Text", key: "T" },
+  { tool: "pencil", glyph: "✎", label: "Pencil", key: "P" },
   { tool: "blur", glyph: "▦", label: "Blur", key: "B" },
 ];
 

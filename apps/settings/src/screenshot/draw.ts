@@ -165,6 +165,17 @@ export function drawDoc(
     }
   }
 
+  for (const m of marks) {
+    if (m.kind !== "pencil") continue;
+    for (const p of passes(m.color, w)) {
+      ctx.strokeStyle = p.style;
+      ctx.lineWidth = w + p.extra;
+      ctx.beginPath();
+      smoothPath(ctx, m.points);
+      ctx.stroke();
+    }
+  }
+
   ctx.font = textFont(width);
   ctx.textBaseline = "top";
   ctx.lineJoin = "round";
@@ -183,6 +194,24 @@ export function drawDoc(
     });
   }
   ctx.restore();
+}
+
+/**
+ * A freehand path, smoothed: straight to the first midpoint, then a curve through each midpoint
+ * with the recorded point as its control, so a shaky hand draws a soft line. One point is a dot.
+ */
+function smoothPath(ctx: CanvasRenderingContext2D, pts: Pt[]): void {
+  ctx.moveTo(pts[0].x, pts[0].y);
+  if (pts.length === 1) {
+    ctx.lineTo(pts[0].x, pts[0].y);
+    return;
+  }
+  for (let i = 1; i < pts.length - 1; i++) {
+    const mid = { x: (pts[i].x + pts[i + 1].x) / 2, y: (pts[i].y + pts[i + 1].y) / 2 };
+    ctx.quadraticCurveTo(pts[i].x, pts[i].y, mid.x, mid.y);
+  }
+  const last = pts[pts.length - 1];
+  ctx.lineTo(last.x, last.y);
 }
 
 /**

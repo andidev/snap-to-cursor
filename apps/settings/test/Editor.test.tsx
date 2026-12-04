@@ -228,6 +228,27 @@ describe("screenshot editor", () => {
     expect(painted()[1]).toMatchObject({ width: 20 });
   });
 
+  it("pencil_draws_the_path_of_the_drag_and_moves_like_any_mark", async () => {
+    const stage = await renderEditor();
+    key("p");
+    expect(screen.getByRole("button", { name: "Pencil" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.mouseDown(stage, { clientX: 100, clientY: 100, button: 0 });
+    for (const [x, y] of [[101, 100], [110, 105], [130, 120], [160, 110]]) fireEvent.mouseMove(window, { clientX: x, clientY: y });
+    fireEvent.mouseUp(window, { clientX: 160, clientY: 110, button: 0 });
+    // (101, 100) is under 2 points from the start, so it is skipped.
+    expect(painted()).toEqual([
+      expect.objectContaining({
+        kind: "pencil",
+        color: "red",
+        points: [{ x: 100, y: 100 }, { x: 110, y: 105 }, { x: 130, y: 120 }, { x: 160, y: 110 }],
+      }),
+    ]);
+    expect(menu()).not.toBeNull();
+    // Selected, it moves when dragged by its line.
+    drag(stage, [130, 120], [130, 220]);
+    expect((painted()[0] as Extract<Mark, { kind: "pencil" }>).points[0]).toEqual({ x: 100, y: 200 });
+  });
+
   it("l_picks_the_arrow_tool_like_figma", async () => {
     await renderEditor();
     key("r");
