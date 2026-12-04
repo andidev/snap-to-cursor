@@ -300,6 +300,7 @@ pub fn run() {
             crate::screenshot::ui::screenshot_done,
             crate::screenshot::ui::screenshot_discard,
             crate::screenshot::ui::set_screenshot_goes_to,
+            crate::screenshot::ui::set_screenshot_mark_style,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]

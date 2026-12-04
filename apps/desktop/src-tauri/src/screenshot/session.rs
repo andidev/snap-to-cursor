@@ -85,6 +85,9 @@ pub struct EditorInit {
     /// Its display's pixels per point (2 on Retina): marks are sized in points.
     pub scale: f64,
     pub goes_to: GoesTo,
+    /// The colour and size the last screenshot's marks had (see [`super::settings::ScreenshotConfig`]).
+    pub mark_color: Option<String>,
+    pub mark_size: Option<String>,
     /// Where Folder mode saves: the custom folder's name, or "Downloads".
     pub folder_name: String,
     /// ⌘⇧2 already asked to finish (possibly before the window existed, when the
@@ -611,12 +614,15 @@ impl Session {
         let Phase::Editing(ed) = &st.phase else {
             return None;
         };
+        let cfg = self.settings.get();
         Some(EditorInit {
             image: CAPTURE_URL.into(),
             width: ed.width,
             height: ed.height,
             scale: ed.scale,
-            goes_to: self.settings.get().goes_to,
+            goes_to: cfg.goes_to,
+            mark_color: cfg.mark_color,
+            mark_size: cfg.mark_size,
             folder_name: self
                 .delivery
                 .get()
@@ -956,6 +962,8 @@ mod tests {
                 height: 100,
                 scale: 2.,
                 goes_to: GoesTo::Clipboard,
+                mark_color: None,
+                mark_size: None,
                 folder_name: "Downloads".into(),
                 finish_requested: false,
             }
@@ -1210,13 +1218,16 @@ mod tests {
             height: 1,
             scale: 2.,
             goes_to: GoesTo::Folder,
+            mark_color: Some("blue".into()),
+            mark_size: None,
             folder_name: "Downloads".into(),
             finish_requested: true,
         };
         assert_eq!(
             serde_json::to_value(init).unwrap(),
             serde_json::json!({ "image": "frozen://capture", "width": 2, "height": 1, "scale": 2.0,
-                "goes_to": "folder", "folder_name": "Downloads", "finish_requested": true })
+                "goes_to": "folder", "mark_color": "blue", "mark_size": null,
+                "folder_name": "Downloads", "finish_requested": true })
         );
     }
 

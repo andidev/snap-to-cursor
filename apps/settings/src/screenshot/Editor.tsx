@@ -44,6 +44,9 @@ interface EditorInit {
   /** The display's pixels per point (2 on Retina). */
   scale: number;
   goes_to: GoesTo;
+  /** The colour and size the last screenshot's marks had; null the first time. */
+  mark_color?: string | null;
+  mark_size?: string | null;
   folder_name: string;
   /** ⌘⇧2 already asked to finish before this window could hear it: run Done at once. */
   finish_requested: boolean;
@@ -111,6 +114,13 @@ function sizeStepOf(e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; 
   if (e.key === ">" || e.code === "Period") return 1;
   if (e.key === "<" || e.code === "Comma") return -1;
   return 0;
+}
+
+/** The remembered colour and size, if they are ones this editor knows; red and medium if not. */
+function rememberedStyle(i: EditorInit): { lastColor: Color; lastSize: Size } {
+  const color = i.mark_color && Object.hasOwn(COLORS, i.mark_color) ? (i.mark_color as Color) : "red";
+  const size = SIZES.find((s) => s === i.mark_size) ?? "m";
+  return { lastColor: color, lastSize: size };
 }
 
 let lastId = 0;
@@ -208,6 +218,17 @@ export default function Editor() {
   const fontOf = (m: { size?: Size }) => fontSize(density, m.size);
 
   const apply = useCallback((a: Action) => setDoc(history.current.apply(a)), []);
+
+  /** The colour and size the app has on file; a change is saved for the next screenshot. */
+  const savedStyle = useRef<{ lastColor: Color; lastSize: Size } | null>(null);
+  useEffect(() => {
+    const saved = savedStyle.current;
+    const size = doc.lastSize ?? "m";
+    if (!saved || (saved.lastColor === doc.lastColor && saved.lastSize === size)) return;
+    savedStyle.current = { lastColor: doc.lastColor, lastSize: size };
+    // Not worth an error: the next screenshot would just start in the older colour.
+    invoke("set_screenshot_mark_style", { color: doc.lastColor, size }).catch(() => {});
+  }, [doc.lastColor, doc.lastSize]);
   const setEdit = (e: TextEdit | null) => {
     editRef.current = e;
     setEditState(e);
@@ -309,6 +330,11 @@ export default function Editor() {
     invoke<EditorInit | null>("screenshot_current")
       .then((i) => {
         if (!live || !i) return;
+        // Marks start in the colour and size the last screenshot's had.
+        const remembered = rememberedStyle(i);
+        history.current = new History({ marks: [], selected: null, ...remembered });
+        setDoc(history.current.doc);
+        savedStyle.current = remembered;
         setInit(i);
         setGoesTo(i.goes_to);
         densityRef.current = i.scale;

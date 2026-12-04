@@ -727,6 +727,21 @@ pub async fn set_screenshot_goes_to(
         .map_err(|e| e.to_string())
 }
 
+/// The colour and size the editor's marks last had: the next screenshot starts with them.
+#[tauri::command]
+pub async fn set_screenshot_mark_style(
+    app: AppHandle,
+    color: String,
+    size: String,
+) -> Result<(), String> {
+    let session = session_state(&app).ok_or("screenshots are not available")?;
+    session
+        .settings()
+        .set_mark_style(color, size)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -19,13 +19,15 @@ let handlers: Record<string, Handler[]> = {};
 
 // 800×600 px in jsdom's 1024×768 window at density 1: shown 1:1 at the top-left, so client
 // coordinates are image pixels. The capture is from a Retina display (2 px per point), so a
-// medium line is 6 px and medium text 30 px (37.5 px lines).
+// medium line is 11.2 px and medium text 56 px (70 px lines).
 const INIT = {
   image: "frozen://capture",
   width: 800,
   height: 600,
   scale: 2,
   goes_to: "clipboard",
+  mark_color: null as string | null,
+  mark_size: null as string | null,
   folder_name: "Downloads",
   finish_requested: false,
 };
@@ -358,6 +360,26 @@ describe("screenshot editor", () => {
     key("z", { metaKey: true });
     key("z", { metaKey: true });
     expect(painted()).toEqual([]);
+  });
+
+  it("marks_start_in_the_last_screenshot_s_colour_and_size_and_changes_are_saved", async () => {
+    const saves = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "set_screenshot_mark_style");
+    const stage = await renderEditor({ mark_color: "blue", mark_size: "l" });
+    drag(stage, [100, 100], [300, 100]);
+    expect(painted()[0]).toMatchObject({ kind: "arrow", color: "blue", size: "l" });
+    // Starting from them saves nothing; picking another colour or size saves both.
+    expect(saves()).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Green" }));
+    expect(saves()).toEqual([["set_screenshot_mark_style", { color: "green", size: "l" }]]);
+    fireEvent.click(screen.getByRole("button", { name: "Small" }));
+    expect(saves()[1]).toEqual(["set_screenshot_mark_style", { color: "green", size: "s" }]);
+  });
+
+  it("an_unknown_remembered_colour_or_size_starts_red_and_medium", async () => {
+    const stage = await renderEditor({ mark_color: "toString", mark_size: "xl" });
+    drag(stage, [100, 100], [300, 100]);
+    expect(painted()[0]).toMatchObject({ kind: "arrow", color: "red" });
+    expect(painted()[0]).not.toHaveProperty("size");
   });
 
   it("sizes_show_as_lines_for_shapes_and_letters_for_text", async () => {

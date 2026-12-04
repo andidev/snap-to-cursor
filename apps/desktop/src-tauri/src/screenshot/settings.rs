@@ -35,6 +35,11 @@ pub struct ScreenshotConfig {
     pub goes_to: GoesTo,
     pub shortcut: String,
     pub picker_style: PickerStyle,
+    /// The colour and size the editor's marks last had, for the next screenshot to start with.
+    /// Kept as the editor names them (it checks them), so a name this version doesn't know
+    /// never makes the whole file unreadable.
+    pub mark_color: Option<String>,
+    pub mark_size: Option<String>,
 }
 
 impl Default for ScreenshotConfig {
@@ -43,6 +48,8 @@ impl Default for ScreenshotConfig {
             goes_to: GoesTo::default(),
             shortcut: DEFAULT_SHORTCUT.to_string(),
             picker_style: PickerStyle::default(),
+            mark_color: None,
+            mark_size: None,
         }
     }
 }
@@ -85,6 +92,13 @@ impl ScreenshotSettings {
 
     pub fn set_picker_style(&self, style: PickerStyle) -> io::Result<ScreenshotConfig> {
         self.update(|c| c.picker_style = style)
+    }
+
+    pub fn set_mark_style(&self, color: String, size: String) -> io::Result<ScreenshotConfig> {
+        self.update(|c| {
+            c.mark_color = Some(color);
+            c.mark_size = Some(size);
+        })
     }
 
     fn update(&self, f: impl FnOnce(&mut ScreenshotConfig)) -> io::Result<ScreenshotConfig> {
@@ -141,6 +155,20 @@ mod tests {
         let c = ScreenshotSettings::load(&f).get();
         assert_eq!(c.goes_to, GoesTo::Folder);
         assert_eq!(c.shortcut, DEFAULT_SHORTCUT);
+    }
+
+    #[test]
+    fn mark_style_starts_unset_and_persists() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("screenshot.json");
+        let s = ScreenshotSettings::load(&f);
+        assert_eq!((s.get().mark_color, s.get().mark_size), (None, None));
+        s.set_mark_style("blue".into(), "l".into()).unwrap();
+        let again = ScreenshotSettings::load(&f).get();
+        assert_eq!(
+            (again.mark_color.as_deref(), again.mark_size.as_deref()),
+            (Some("blue"), Some("l"))
+        );
     }
 
     #[test]
