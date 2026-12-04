@@ -524,9 +524,26 @@ fn close_editor(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(w) = handle.get_webview_window(EDITOR_LABEL) {
-            let _ = w.destroy();
+            let _ = w.hide();
+            destroy_later(w);
         }
         release_keyboard(&handle);
+    });
+}
+
+/// How long a closed editor stays hidden before it is destroyed.
+const RETIRE_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Destroys a window that was just hidden, a moment later. WebKit crashed (in its scrolling
+/// tree, from a display refresh) when the editor's web view was torn down while still on
+/// screen, as ⌘⇧2 showed the pickers. A new editor destroys a hidden one at once.
+fn destroy_later(w: tauri::WebviewWindow) {
+    std::thread::spawn(move || {
+        std::thread::sleep(RETIRE_AFTER);
+        let handle = w.app_handle().clone();
+        let _ = handle.run_on_main_thread(move || {
+            let _ = w.destroy();
+        });
     });
 }
 
