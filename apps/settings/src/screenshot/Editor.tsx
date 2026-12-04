@@ -652,8 +652,8 @@ function EditorBar({
 
   return (
     <div
-      className="fixed bottom-3 left-1/2 flex cursor-grab items-center gap-2.5 whitespace-nowrap rounded-[14px] bg-white/92 px-2 py-1.5 text-ink shadow-[0_0_0_0.5px_#d3d6dc,0_6px_20px_rgba(0,0,0,.16)] backdrop-blur-[10px]"
-      style={{ transform: `translate(calc(-50% + ${offset.x}px), ${offset.y}px)` }}
+      className="fixed inset-x-0 bottom-3 mx-auto flex w-fit max-w-[calc(100vw-16px)] cursor-grab flex-wrap items-center justify-center gap-2.5 whitespace-nowrap rounded-[14px] bg-white/92 px-2 py-1.5 text-ink shadow-[0_0_0_0.5px_#d3d6dc,0_6px_20px_rgba(0,0,0,.16)] backdrop-blur-[10px]"
+      style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}
       onMouseDown={(e) => {
         if ((e.target as HTMLElement).closest("button,label,input")) return;
         e.preventDefault();
@@ -675,7 +675,8 @@ function EditorBar({
             }`}
           >
             <span aria-hidden="true">{t.glyph}</span>
-            {t.label}
+            {/* In a narrow window only the icon and key stay; the name is in the tooltip. */}
+            <span className="max-[720px]:hidden">{t.label}</span>
             <kbd
               aria-hidden="true"
               className="ml-0.5 rounded-[4px] bg-black/[.06] px-1 font-sans text-[10px] font-medium leading-[15px] text-muted"
