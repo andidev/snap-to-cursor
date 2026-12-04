@@ -632,10 +632,13 @@ pub fn open_permission_settings(state: State<'_, Arc<SettingsState>>, which: Per
     open_permission_pane(&state, which);
 }
 
-/// Opens a permission's pane in System Settings. macOS lists an app under Screen Recording only
-/// once it has asked for access, so for that pane the screenshot permission is requested first
-/// (only while it is denied, and only where screenshots are supported).
+/// Opens a permission's pane in System Settings. macOS lists an app under Screen Recording or
+/// Accessibility only once it has asked for access, so while one is off it is asked for first
+/// (Screen Recording only where screenshots are supported).
 fn open_permission_pane(s: &SettingsState, which: PermissionPane) {
+    if which == PermissionPane::Accessibility && !s.permissions.accessibility() {
+        s.permissions.prompt_accessibility();
+    }
     if which == PermissionPane::ScreenRecording {
         if let Some(shots) = s.screenshots.as_ref().filter(|shots| shots.supported) {
             if shots.grabber.permission() == CapturePermission::Denied {
@@ -956,18 +959,21 @@ mod tests {
         assert_eq!(json["picker_style"], "glow");
     }
 
-    /// Logs what the Screen Recording button does, in order.
+    /// Logs what a permission button does, in order.
     #[derive(Default)]
     struct PaneLog(Mutex<Vec<String>>);
-    struct LoggingPermissions(Arc<PaneLog>);
+    /// The log, and whether Accessibility is allowed.
+    struct LoggingPermissions(Arc<PaneLog>, bool);
     impl Permissions for LoggingPermissions {
         fn accessibility(&self) -> bool {
-            false
+            self.1
         }
         fn notifications(&self) -> NotificationStatus {
             NotificationStatus::Denied
         }
-        fn prompt_accessibility(&self) {}
+        fn prompt_accessibility(&self) {
+            self.0 .0.lock().unwrap().push("prompt".into());
+        }
         fn open_settings(&self, which: PermissionPane) {
             self.0 .0.lock().unwrap().push(format!("open {which:?}"));
         }
@@ -990,10 +996,19 @@ mod tests {
         permission: CapturePermission,
         which: PermissionPane,
     ) -> Vec<String> {
+        pane_log_trusted(supported, permission, which, true)
+    }
+
+    fn pane_log_trusted(
+        supported: bool,
+        permission: CapturePermission,
+        which: PermissionPane,
+        trusted: bool,
+    ) -> Vec<String> {
         let dir = tempfile::tempdir().unwrap();
         let log = Arc::new(PaneLog::default());
         let mut s = state(dir.path());
-        s.permissions = Arc::new(LoggingPermissions(log.clone()));
+        s.permissions = Arc::new(LoggingPermissions(log.clone(), trusted));
         s.screenshots = Some(Arc::new(Screenshots::new(
             supported,
             ScreenshotSettings::load(&dir.path().join("screenshot.json")),
@@ -1030,6 +1045,27 @@ mod tests {
         assert_eq!(
             pane_log(true, Denied, Accessibility),
             ["open Accessibility"]
+        );
+    }
+
+    #[test]
+    fn accessibility_button_asks_before_opening_the_pane_until_allowed() {
+        use CapturePermission::*;
+        use PermissionPane::*;
+        // macOS lists the app under Accessibility only after it asked, and its own prompt
+        // explains what to do there.
+        assert_eq!(
+            pane_log_trusted(true, Granted, Accessibility, false),
+            ["prompt", "open Accessibility"]
+        );
+        assert_eq!(
+            pane_log_trusted(true, Granted, Accessibility, true),
+            ["open Accessibility"]
+        );
+        // Other panes never prompt for Accessibility.
+        assert_eq!(
+            pane_log_trusted(true, Granted, Notifications, false),
+            ["open Notifications"]
         );
     }
 

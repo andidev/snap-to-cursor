@@ -15,6 +15,7 @@ import { RequestPrompt, type RequestOutcome } from "./RequestPrompt";
 import { Shutter, type ShutterKind } from "./Shutter";
 import { CheckIcon, FileIcon, IBeamCaret } from "./icons";
 import {
+  canPasteAgain,
   describeDelivery,
   describeFailure,
   describeFreeFailure,
@@ -248,14 +249,34 @@ export default function App() {
         <p role="status" className="text-center text-[15px] leading-[1.4] font-semibold text-ok">
           {describeDelivery(d)}
         </p>
-        {needsAction(d) && (
-          <button
-            type="button"
-            className="mx-auto h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-white"
-            onClick={upload.reset}
-          >
-            OK
-          </button>
+        {canPasteAgain(d) ? (
+          <div className="mx-auto flex gap-3">
+            <button
+              type="button"
+              className="h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-white disabled:opacity-40"
+              onClick={upload.resend}
+              disabled={conn !== "connected"}
+            >
+              Paste again
+            </button>
+            <button
+              type="button"
+              className="h-[42px] rounded-full px-6 text-[15px] font-semibold text-ink shadow-[inset_0_0_0_1px_rgba(0,0,0,.15)]"
+              onClick={upload.reset}
+            >
+              OK
+            </button>
+          </div>
+        ) : (
+          needsAction(d) && (
+            <button
+              type="button"
+              className="mx-auto h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-white"
+              onClick={upload.reset}
+            >
+              OK
+            </button>
+          )
         )}
       </>
     );

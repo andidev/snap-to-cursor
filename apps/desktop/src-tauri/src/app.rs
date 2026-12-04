@@ -50,7 +50,7 @@ fn build_settings(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
 fn build_pair(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     WebviewWindowBuilder::new(app, PAIR_LABEL, WebviewUrl::App("index.html#pair".into()))
         .title("Connect a Phone")
-        .inner_size(340.0, 480.0)
+        .inner_size(340.0, 540.0)
         .resizable(false)
         .minimizable(false)
         .maximizable(false)

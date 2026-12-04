@@ -80,6 +80,11 @@ export function useCaptureUpload<T>(
     if (phase.kind === "failed") send(phase.file, phase.url);
   };
 
+  /** Sends a capture the computer already took again (to paste it once allowed to). */
+  const resend = () => {
+    if (phase.kind === "sent") send(phase.file, phase.url);
+  };
+
   // Aborting the XHR cuts the stream; the Mac discards the partial file.
   const cancel = () => {
     inFlight.current?.abort();
@@ -94,5 +99,5 @@ export function useCaptureUpload<T>(
     setPhase({ kind: "idle" });
   }, []);
 
-  return { phase, error, setError, previewUrl, pick, retry, cancel, reset };
+  return { phase, error, setError, previewUrl, pick, retry, resend, cancel, reset };
 }

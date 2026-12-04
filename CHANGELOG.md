@@ -17,6 +17,10 @@ All notable changes to SnapToCursor are listed here. The format follows
   macOS 14 and Screen Recording permission.
 - While a screenshot is being edited, SnapToCursor shows in the Dock and in ⌘Tab, and the menu
   has Show Screenshot Editor, so an editor behind another window is easy to bring back.
+- Connect a phone asks for Accessibility on a Mac before the first photo, with an Allow… button
+  and a check once it's on, so the first photo is pasted rather than only copied.
+- A photo the Mac could only copy because Accessibility was off has Paste again on the phone:
+  allow it, click where the photo goes, and tap Paste again instead of taking it again.
 - "Report an issue…" in the menu (and at the bottom of Settings) opens a bug report on GitHub
   with your SnapToCursor version and system already filled in.
 
