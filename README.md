@@ -55,7 +55,8 @@ Press **⌘⇧2** (changeable in Settings) and pick what to capture on any displ
 
 A small editor opens to mark it up (going to the clipboard, the screenshot is already on it):
 
-- drag to draw an arrow, ⇧-drag for a box, double-click to add text, or use Blur to hide something;
+- pick a tool in the bar or by its letter: **A**rrow, **R**ectangle, **T**ext, **B**lur (to hide something);
+- with Arrow, ⇧-drag draws a rectangle; double-click anywhere adds text;
 - click a mark to move or resize it; ⌘Z undoes.
 
 **Done** (Enter) replaces the clipboard's screenshot with the marked-up one, or saves it to your save folder: the editor's own toggle (**Clipboard** or the folder's name) chooses, and Settings has the same choice. It never pastes by itself, and Esc deletes the screenshot and puts back what the clipboard held before. Your agent gets it from `get_latest_capture`. Needs macOS 14 Sonoma or later and Screen Recording permission. Windows and Linux: not yet.

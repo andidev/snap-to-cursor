@@ -2,13 +2,13 @@
 // Coordinates are image pixels.
 import { normalizeBox, type Box, type Color, type Mark, type Pt } from "./marks";
 
-export type Tool = "arrow" | "text" | "blur";
+export type Tool = "arrow" | "box" | "text" | "blur";
 
 type TextMark = Extract<Mark, { kind: "text" }>;
 
 /** A mouse-down on the image until its mouse-up. `down` is where it started. */
 export type Gesture =
-  | { kind: "draw"; tool: "arrow" | "blur"; down: Pt; id: string; color: Color }
+  | { kind: "draw"; tool: "arrow" | "box" | "blur"; down: Pt; id: string; color: Color }
   | { kind: "move"; mark: Mark; down: Pt }
   | { kind: "handle"; mark: Mark; handle: number; down: Pt };
 
@@ -51,12 +51,12 @@ export function handleAt(m: Mark, p: Pt, radius: number): number {
   return best;
 }
 
-/** The mark a gesture makes with the pointer at `p`. ⇧ while drawing with Arrow makes a box. */
+/** The mark a gesture makes with the pointer at `p`. ⇧ while drawing with Arrow makes a box too. */
 export function gestureMark(g: Gesture, p: Pt, shift: boolean): Mark {
   switch (g.kind) {
     case "draw":
       if (g.tool === "blur") return { id: g.id, kind: "blur", rect: between(g.down, p) };
-      if (shift) return { id: g.id, kind: "box", rect: between(g.down, p), color: g.color };
+      if (g.tool === "box" || shift) return { id: g.id, kind: "box", rect: between(g.down, p), color: g.color };
       return { id: g.id, kind: "arrow", from: g.down, to: p, both: false, color: g.color };
     case "move": {
       const dx = p.x - g.down.x;

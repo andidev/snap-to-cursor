@@ -184,6 +184,45 @@ describe("screenshot editor", () => {
     expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "Hi there" })]);
   });
 
+  it("rectangle_tool_drag_draws_a_box", async () => {
+    const stage = await renderEditor();
+    fireEvent.click(screen.getByRole("button", { name: "Rectangle" }));
+    expect(screen.getByRole("button", { name: "Rectangle" }).getAttribute("aria-pressed")).toBe("true");
+    drag(stage, [300, 200], [100, 100]);
+    expect(painted()).toEqual([
+      expect.objectContaining({ kind: "box", rect: { x: 100, y: 100, w: 200, h: 100 }, color: "red" }),
+    ]);
+  });
+
+  it("letter_keys_pick_the_tool_and_the_buttons_show_them", async () => {
+    await renderEditor();
+    const pressed = () => screen.getAllByRole("button", { pressed: true }).map((b) => b.getAttribute("aria-label"));
+    for (const [k, name] of [
+      ["r", "Rectangle"],
+      ["t", "Text"],
+      ["b", "Blur"],
+      ["a", "Arrow"],
+      ["R", "Rectangle"],
+    ] as const) {
+      key(k);
+      expect(pressed()).toEqual([name]);
+      const button = screen.getByRole("button", { name });
+      expect(button.getAttribute("aria-keyshortcuts")).toBe(name[0]);
+      expect(button.textContent).toContain(name[0]);
+    }
+    // With ⌘ (or another modifier) a letter is not a tool.
+    key("b", { metaKey: true });
+    expect(pressed()).toEqual(["Rectangle"]);
+  });
+
+  it("letter_keys_type_while_editing_text", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 50 });
+    const input = screen.getByRole("textbox", { name: "Text" });
+    fireEvent.keyDown(input, { key: "b" });
+    expect(screen.getByRole("button", { name: "Arrow" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("blur_tool_drag_adds_a_blur", async () => {
     const stage = await renderEditor();
     fireEvent.click(screen.getByRole("button", { name: "Blur" }));

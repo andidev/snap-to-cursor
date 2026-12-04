@@ -290,7 +290,7 @@ export default function Editor() {
     }
     gesture.current = {
       kind: "draw",
-      tool: tool === "blur" ? "blur" : "arrow",
+      tool,
       down: p,
       id: newId(),
       color: d.lastColor,
@@ -365,6 +365,12 @@ export default function Editor() {
     } else if ((e.key === "Backspace" || e.key === "Delete") && history.current.doc.selected) {
       e.preventDefault();
       apply({ type: "delete", id: history.current.doc.selected });
+    } else if (!mod && !e.altKey) {
+      const t = TOOLS.find((t) => t.key === e.key.toUpperCase());
+      if (t) {
+        e.preventDefault();
+        setTool(t.tool);
+      }
     }
   };
 
@@ -593,10 +599,12 @@ function TrashIcon() {
   );
 }
 
-const TOOLS: { tool: Tool; glyph: string; label: string }[] = [
-  { tool: "arrow", glyph: "↗", label: "Arrow" },
-  { tool: "text", glyph: "T", label: "Text" },
-  { tool: "blur", glyph: "▦", label: "Blur" },
+/** The bar's tools, each with the letter key that picks it. */
+const TOOLS: { tool: Tool; glyph: string; label: string; key: string }[] = [
+  { tool: "arrow", glyph: "↗", label: "Arrow", key: "A" },
+  { tool: "box", glyph: "▢", label: "Rectangle", key: "R" },
+  { tool: "text", glyph: "T", label: "Text", key: "T" },
+  { tool: "blur", glyph: "▦", label: "Blur", key: "B" },
 ];
 
 /** The floating bar: tools, Clipboard | folder with its line, and Done. Drag it by its background. */
@@ -658,6 +666,9 @@ function EditorBar({
             key={t.tool}
             type="button"
             aria-pressed={tool === t.tool}
+            aria-label={t.label}
+            aria-keyshortcuts={t.key}
+            title={`${t.label} (${t.key})`}
             onClick={() => onTool(t.tool)}
             className={`flex cursor-default items-center gap-1 rounded-[7px] px-2.5 py-1 text-[12px] ${
               tool === t.tool ? "bg-white font-semibold text-ink shadow-[0_0_0_0.5px_var(--color-line)]" : "text-muted"
@@ -665,6 +676,12 @@ function EditorBar({
           >
             <span aria-hidden="true">{t.glyph}</span>
             {t.label}
+            <kbd
+              aria-hidden="true"
+              className="ml-0.5 rounded-[4px] bg-black/[.06] px-1 font-sans text-[10px] font-medium leading-[15px] text-muted"
+            >
+              {t.key}
+            </kbd>
           </button>
         ))}
       </div>
