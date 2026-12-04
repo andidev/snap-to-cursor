@@ -175,7 +175,7 @@ fn build_overlay(
     display: u32,
     frame: Rect,
 ) -> tauri::Result<tauri::WebviewWindow> {
-    WebviewWindowBuilder::new(
+    let w = WebviewWindowBuilder::new(
         app,
         label(display),
         WebviewUrl::App(format!("index.html?display={display}#picker").into()),
@@ -193,7 +193,28 @@ fn build_overlay(
     .visible(false)
     .position(frame.x, frame.y)
     .inner_size(frame.w, frame.h)
-    .build()
+    // A page that finishes loading resets the cursor: if the overlay is already up (the
+    // first ⌘⇧2 after launch builds it), show the crosshair again.
+    .on_page_load(|w, payload| {
+        if payload.event() == tauri::webview::PageLoadEvent::Finished
+            && w.is_visible().unwrap_or(false)
+        {
+            #[cfg(target_os = "macos")]
+            let _ = w.run_on_main_thread(|| super::macos_overlay::crosshair_again("page loaded"));
+        }
+    })
+    .build()?;
+    // macOS makes the app active a moment after the overlays show, which resets the cursor.
+    let shown = w.clone();
+    w.on_window_event(move |e| {
+        if let WindowEvent::Focused(true) = e {
+            if shown.is_visible().unwrap_or(false) {
+                #[cfg(target_os = "macos")]
+                super::macos_overlay::crosshair_again("overlay became active");
+            }
+        }
+    });
+    Ok(w)
 }
 
 /// One overlay per display: builds the missing ones and closes those of displays that are

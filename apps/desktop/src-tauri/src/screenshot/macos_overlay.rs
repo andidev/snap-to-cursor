@@ -64,6 +64,20 @@ pub fn overlays_shown() {
     }
 }
 
+/// Sets the crosshair again after something reset the cursor: the app finishing becoming
+/// active (macOS does that a moment after the overlays show), or a picker page finishing
+/// loading (the first ⌘⇧2 after launch builds the overlays). `why` goes to the dev log.
+/// Main thread only.
+pub fn crosshair_again(why: &str) {
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    NSCursor::crosshairCursor().set();
+    if cfg!(debug_assertions) {
+        eprintln!("screenshot: crosshair again ({why})");
+    }
+}
+
 /// Puts the arrow back when the overlays go, so a crosshair never lingers over another app
 /// until the mouse moves. Main thread only.
 pub fn overlays_hidden() {
