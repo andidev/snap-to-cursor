@@ -38,8 +38,9 @@ const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 pub const FAILURE_TITLE: &str = "Couldn't take the screenshot";
 /// A failure's reason is cut to this many characters in its notification.
 const REASON_MAX: usize = 120;
-/// The editor window never gets smaller than this (points), so its bar fits.
-const EDITOR_MIN: (f64, f64) = (640., 400.);
+/// The editor window never gets smaller than this (points), so its bar fits on one line
+/// (it needs about 780 pt with the Downloads label).
+const EDITOR_MIN: (f64, f64) = (840., 400.);
 /// The editor fits within this share of its display.
 const EDITOR_SHARE: f64 = 0.9;
 /// Room around the capture in the editor (points per side), to draw outside it. The editor
@@ -1244,11 +1245,11 @@ mod tests {
             fit_editor(display, 2., 1600, 1000),
             r(-1424., 26., 928., 628.)
         );
-        // A tiny one gets room for the bar.
-        assert_eq!(fit_editor(display, 1., 20, 10), r(-1280., 140., 640., 400.));
+        // A tiny one gets room for the bar on one line.
+        assert_eq!(fit_editor(display, 1., 20, 10), r(-1380., 140., 840., 400.));
         // A tall one fits the height.
         let f = fit_editor(display, 1., 500, 2000);
-        assert_eq!((f.h, f.w), (972., 640.));
+        assert_eq!((f.h, f.w), (972., 840.));
     }
 
     #[test]
