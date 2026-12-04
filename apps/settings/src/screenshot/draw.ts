@@ -42,6 +42,19 @@ function passes(color: Color, w: number): Pass[] {
   ];
 }
 
+/** The part of `r` inside a `width`×`height` image; `null` when none of it is. */
+export function clampToCanvas(
+  r: { x: number; y: number; w: number; h: number },
+  width: number,
+  height: number,
+): { x: number; y: number; w: number; h: number } | null {
+  const x = Math.max(0, r.x);
+  const y = Math.max(0, r.y);
+  const w = Math.min(width, r.x + r.w) - x;
+  const h = Math.min(height, r.y + r.h) - y;
+  return w > 0 && h > 0 ? { x, y, w, h } : null;
+}
+
 export function drawDoc(ctx: CanvasRenderingContext2D, img: CanvasImageSource, marks: Mark[]): void {
   const width = ctx.canvas.width;
   const w = strokeWidth(width);
@@ -58,15 +71,19 @@ export function drawDoc(ctx: CanvasRenderingContext2D, img: CanvasImageSource, m
     const filter = `blur(${amount}px)`;
     ctx.filter = filter;
     if (ctx.filter === filter) {
+      // Once: drawing the same blurred image again over itself changes nothing.
       ctx.drawImage(img, 0, 0);
-      ctx.drawImage(img, 0, 0); // twice, so the blur is too strong to read through
     } else {
-      // No canvas filter here: pixelate instead, so redaction never silently fails.
-      const sw = Math.max(1, r.w / amount);
-      const sh = Math.max(1, r.h / amount);
-      ctx.drawImage(img, r.x, r.y, r.w, r.h, r.x, r.y, sw, sh);
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(ctx.canvas, r.x, r.y, sw, sh, r.x, r.y, r.w, r.h);
+      // No canvas filter here: pixelate instead, so redaction never silently fails. The source
+      // rect is kept within the image (the region may reach past its edge).
+      const c = clampToCanvas(r, ctx.canvas.width, ctx.canvas.height);
+      if (c) {
+        const sw = Math.max(1, c.w / amount);
+        const sh = Math.max(1, c.h / amount);
+        ctx.drawImage(img, c.x, c.y, c.w, c.h, c.x, c.y, sw, sh);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(ctx.canvas, c.x, c.y, sw, sh, c.x, c.y, c.w, c.h);
+      }
     }
     ctx.restore();
   }

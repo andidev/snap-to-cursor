@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arrowGeometry, drawDoc, strokeWidth } from "../src/screenshot/draw";
+import { arrowGeometry, clampToCanvas, drawDoc, strokeWidth } from "../src/screenshot/draw";
 import type { Mark } from "../src/screenshot/marks";
 
 function fakeCtx(width = 3000, filterSupported = true) {
@@ -68,7 +68,7 @@ describe("drawDoc", () => {
     expect(order.every((i) => i >= 0)).toBe(true);
     expect(order).toEqual([...order].sort((x, y) => x - y));
     expect(new Set(order).size).toBe(5);
-    expect(log.filter((e) => e === "image")).toHaveLength(3); // base + blur drawn twice
+    expect(log.filter((e) => e === "image")).toHaveLength(2); // base + the blurred image once
     expect(log.find((e) => e.startsWith("filter:"))).toBe("filter:blur(12px)"); // max(12, w/40) for a 100px-wide region
   });
 
@@ -86,6 +86,19 @@ describe("drawDoc", () => {
     expect(draws).toHaveLength(3); // base, downscale, upscale
     expect(draws[1].args.slice(5)).toEqual([10, 20, 400 / 12, 200 / 12]);
     expect(draws[2].args.slice(5)).toEqual([10, 20, 400, 200]);
+  });
+
+  it("the pixelate fallback reads only inside the image", () => {
+    // A 3000×2000 canvas; the region reaches past the right and bottom edges.
+    const { ctx, calls } = fakeCtx(3000, false);
+    drawDoc(ctx, img, [{ id: "u", kind: "blur", rect: { x: 2800, y: 1900, w: 400, h: 200 } }]);
+    const draws = calls.filter((c) => c.k === "drawImage");
+    expect(draws).toHaveLength(3);
+    // The amount still comes from the region's width (max(12, 400/40)); the source is clamped.
+    expect(draws[1].args.slice(1)).toEqual([2800, 1900, 200, 100, 2800, 1900, 200 / 12, 100 / 12]);
+    expect(draws[2].args.slice(1)).toEqual([2800, 1900, 200 / 12, 100 / 12, 2800, 1900, 200, 100]);
+    expect(clampToCanvas({ x: -10, y: -5, w: 30, h: 20 }, 100, 100)).toEqual({ x: 0, y: 0, w: 20, h: 15 });
+    expect(clampToCanvas({ x: 120, y: 0, w: 30, h: 20 }, 100, 100)).toBeNull();
   });
 
   it("white_marks_get_a_dark_outline", () => {
