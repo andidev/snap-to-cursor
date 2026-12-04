@@ -103,7 +103,7 @@ grant is for the empty id). After this update people are asked once more for it.
 | 15 | First use, started like autostart: Alt+Shift+2 → GNOME asks; Deny → "Screenshots were not allowed"; Alt+Shift+2 → "Screenshots are turned off" (the Deny is forgotten); Alt+Shift+2 → GNOME asks; Allow → picker, the dialog not in the image | Pass after the scope fix; before it, GNOME refused to ask even with Settings in front |
 | 16 | The portal's file in `~/Pictures` is deleted after each grab | Pass |
 | 17 | Repeated grabs (10 in a row in one run, over 30 in all) | Pass after the fix below (before: the second grab hung) |
-| 18 | `cargo test` (358 unit tests and the integration tests), `cargo clippy --all-targets` | Pass; clippy shows only the four earlier warnings (win_rules, ifaddrs, windows_rules) |
+| 18 | `cargo test` (359 unit tests and the integration tests), `cargo clippy --all-targets` | Pass; clippy shows only the four earlier warnings (win_rules, ifaddrs, windows_rules) |
 | 19 | Ignored hardware tests: `linux_clipboard` round trip and restore, `the_portal_takes_a_screenshot` | Pass |
 | 20 | Settings `pnpm test` (196) and `tsc` | Pass |
 
@@ -138,6 +138,29 @@ The same build in the "Plasma (X11)" session. KDE's portal takes the screenshot 
 | K5 | Tray → Take Screenshot → picker; Esc, 11 rounds | Pass after the fix below (before: the fading menu was faintly in the image); 10 of 11 closed: one Esc right after a restart of the app was lost |
 | K6 | Settings → record Alt+Shift+3; it opens the picker and Alt+Shift+2 doesn't; back to Alt+Shift+2 | Pass |
 
+## KDE Plasma 5.27 on Wayland
+
+The VM's `task10-tested` snapshot (it has `plasma-workspace-wayland`), the same branch built
+there. Plasma 5.27 has no GlobalShortcuts portal either, so there is no shortcut: Settings says
+so, and the tray and `snaptocursor --screenshot` (a shortcut people can add in KDE's settings)
+take screenshots. KDE's portal takes the screenshot without asking.
+
+| # | Check | Result |
+|---|-------|--------|
+| W1 | Tray and Settings with no shortcut | Pass after the fix below (before: the tray said "Screenshot shortcut Alt+Shift+2 is in use by another app"). Settings → Shortcut now reads "This desktop gives apps no global shortcuts…" |
+| W2 | Tray → Take Screenshot → picker (740 ms), Esc | Pass |
+| W3 | `snaptocursor --screenshot` from outside, then Esc, 6 rounds | Pass |
+| W4 | Drag → editor; arrow + Enter → 600×450 PNG on the clipboard (`wl-paste`) | Pass |
+| W5 | Text on the clipboard, then Enter → PNG, then Esc → the text is back with all its types, 6 rounds | Pass after restarting plasmashell; see below |
+| W6 | `cargo test` (359) and clippy | Pass, clippy only the four earlier warnings |
+
+Plasma's clipboard (Klipper, over data-control) broke once during the run: every copy, also
+plain `wl-copy` text after text with SnapToCursor stopped, showed a garbled type name and no
+content, until plasmashell was restarted. It was not seen again, in 6 rounds of W5. The
+ignored clipboard hardware tests fail at random there (a different one each run; once the
+clipboard suddenly held Plasma's own file-manager types between two of the test's copies):
+Klipper takes the clipboard over between quick back-to-back copies. They pass on GNOME.
+
 ## Fixed during the run
 
 - **Lost keys on the picker:** WebKitGTK sometimes drops a key its just-shown window got. The
@@ -150,6 +173,9 @@ The same build in the "Plasma (X11)" session. KDE's portal takes the screenshot 
   overlay is now presented with the X server's current time, and again (every 100 ms, up to 4
   times) while it is shown without the keyboard.
 - **Shortcut on GNOME with Xorg:** GNOME's custom shortcut, as on Wayland (above).
+- **"In use by another app" where no shortcut can exist:** on a Wayland desktop without global
+  shortcuts the tray and Settings said another app held the shortcut. Now the tray says nothing
+  and Settings gives the reason.
 - **Tray menu in the image on KDE:** Take Screenshot from the menu now waits 500 ms (300 ms was
   enough for GNOME, not for Plasma).
 - **Permission:** read and reset for the app's own portal id, not always the empty id. Deny now
@@ -159,7 +185,10 @@ The same build in the "Plasma (X11)" session. KDE's portal takes the screenshot 
 
 - Several displays and fractional scaling (the VM has one display at scale 1). The cutting is
   unit-tested.
-- KDE Plasma and other Wayland desktops.
+- Other Wayland desktops (Sway, Hyprland, …) and Plasma 6.
+- Pasting a screenshot into an app on Plasma Wayland (LibreOffice didn't open there in that
+  session); the clipboard was read with `wl-paste`. Pasting into Writer on Plasma Wayland
+  was tested for 0.3.0.
 - A real `.deb` or AppImage of this branch (the run used a debug build, started in the unit
   GNOME's autostart uses).
 - Open With on Linux: the `.desktop` file's `Exec` has no `%F` yet, so a file opened with
@@ -170,6 +199,6 @@ The same build in the "Plasma (X11)" session. KDE's portal takes the screenshot 
 - The move failing (systemd not answering): only read in the code, which logs it and carries on
   in the unit the app was started in.
 
-During the run the VM froze for about four minutes (kernel RCU stall, all CPUs); systemd's
-watchdog then restarted logind, which ended the GNOME session. Not caused by the app; the VM was
+During the run the VM froze for about four minutes, twice (kernel RCU stall, all CPUs); systemd's
+watchdog then restarted logind, which ended the desktop session. Not caused by the app; the VM was
 reset and the run went on.
