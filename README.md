@@ -47,6 +47,10 @@ Coding agents increasingly need to see the real world: *is the LED green now? wh
 
 ### Screenshots (Mac)
 
+<p align="center">
+  <img src="site/media/demo-screenshot.gif" width="960" alt="On a Mac, ⌘⇧2 picks an area of a web page with a misaligned Send invite button; in the editor an arrow points at the button, a note says Button overflows and the email address is blurred; the marked-up screenshot is then pasted into an agent's chat box with Can you fix this?">
+</p>
+
 Press **⌘⇧2** (changeable in Settings) and pick what to capture on any display:
 
 - hover a window and click it,
