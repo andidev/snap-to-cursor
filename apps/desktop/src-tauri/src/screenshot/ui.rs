@@ -431,6 +431,22 @@ pub fn take_screenshot(app: &AppHandle) {
     std::thread::spawn(move || start(&app, &session, pressed));
 }
 
+/// The menu's Take Screenshot. Linux grabs before anything shows, while GNOME's menu is still
+/// fading out (it was in the image): wait for it to go first.
+pub fn take_screenshot_from_menu(app: &AppHandle) {
+    #[cfg(target_os = "linux")]
+    {
+        const MENU_FADE: std::time::Duration = std::time::Duration::from_millis(300);
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(MENU_FADE);
+            take_screenshot(&app);
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    take_screenshot(app);
+}
+
 /// Open With (an image file) or Edit Last Screenshot: the image opens in the editor on the
 /// display under the mouse. `beside`: Folder mode saves next to the file. Any thread.
 pub fn open_image(app: &AppHandle, path: std::path::PathBuf, beside: bool) {

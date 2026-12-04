@@ -589,7 +589,7 @@ pub fn run() {
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "connect-phone" => show_pair(app),
                     "settings" => show_settings(app),
-                    "take-screenshot" => crate::screenshot::ui::take_screenshot(app),
+                    "take-screenshot" => crate::screenshot::ui::take_screenshot_from_menu(app),
                     "edit-last-screenshot" => crate::screenshot::ui::edit_last_screenshot(app),
                     SHOW_EDITOR_ID => {
                         crate::screenshot::ui::bring_editor_back(app);
