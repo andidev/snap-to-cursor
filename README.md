@@ -87,6 +87,7 @@ iPhone (Safari or Chrome) and Android (Chrome). Nothing to install from an app s
 2. Drag **SnapToCursor** into **Applications** and open it from there. macOS stops it the first time (see below).
 3. Once it's running, SnapToCursor lives in the **menu bar**.
 4. Allow **Accessibility** when asked. It's needed to paste into other apps. Without it, captures are only copied to the clipboard.
+5. The first time you press **⌘⇧2**, allow **Screen Recording**. It's only needed for screenshots.
 
 ### "Apple could not verify SnapToCursor is free of malware"
 
@@ -185,7 +186,9 @@ If you ignore or decline a request, the agent is told so. It never hangs.
 * **Paired phones only.** The phone page needs the pairing token from the QR code. A phone without it has to be allowed on the computer first.
 * **The agent connection stays on your computer.** The MCP server only listens on `127.0.0.1` and can't be reached from the network.
 * **Plain HTTP on your LAN.** Traffic between phone and computer isn't encrypted, so use SnapToCursor on networks you trust (home, office), not on public Wi-Fi.
-* **Clean up automatically.** Settings can delete old captures after a number of days.
+* **Screenshots stay on your computer.** SnapToCursor captures the screen only when you press the screenshot shortcut or choose **Take Screenshot**, never in the background. Screenshots are kept with your other captures.
+* **Agents on your computer can read your latest capture.** Any program on your computer can ask the agent connection for the latest capture, a screenshot included, from up to the last 24 hours (15 minutes unless it asks for longer).
+* **Clean up automatically.** Settings can delete old captures after a number of days, screenshots included.
 
 ## FAQ
 
@@ -206,6 +209,12 @@ Claude Code in a Windows terminal reads an image from the clipboard on **Alt+V**
 ### Windows can't read my iPhone's HEIC photos.
 
 Windows needs Microsoft's **HEIF Image Extensions** and **HEVC Video Extensions** from the Microsoft Store to read HEIC photos and HEVC videos. Without them, SnapToCursor still pastes or saves the file, but can't show it as an image, and an agent gets only the file's path.
+
+### ⌘⇧2 doesn't take a screenshot.
+
+Screenshots need **Screen Recording** permission: turn SnapToCursor on in **System Settings → Privacy & Security → Screen & System Audio Recording** (on macOS 14: **Screen Recording**). Settings shows a warning with an **Open Settings** button when it's off. If the screenshot shows the desktop without your windows, the permission is missing too. If another app uses ⌘⇧2, pick a different shortcut in **Settings → Screenshots**. Screenshots need macOS 14 Sonoma or later.
+
+After an update, macOS can forget the permission even though the switch still looks on: select SnapToCursor in that list, remove it with **−**, then press the shortcut again and allow it.
 
 ### Pasting stopped working after an update.
 

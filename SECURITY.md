@@ -21,6 +21,11 @@ problem.
   mouse). GNOME has no settings screen for it: to take it back, quit SnapToCursor and delete
   the `portal-token*` files in `~/.local/share/SnapToCursor`, and it has to ask again.
   SnapToCursor never needs root.
+- **Screen Recording on the Mac.** Used only for screenshots: SnapToCursor captures the screen
+  when you press the screenshot shortcut or choose Take Screenshot, never in the background.
+  The screenshot is saved with your other captures, so, like them, any program on your computer
+  can read the latest one through the agent server for up to 24 hours after it is taken. Settings
+  can delete old captures after a number of days.
 - **Received files.** Files that aren't photos or videos are saved with macOS's quarantine
   flag, or Windows' Mark of the Web (Linux has no equivalent, so they are plain files), so the OS checks them before they open, as with a
   download.

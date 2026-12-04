@@ -96,6 +96,7 @@
         <li>Download <code>SnapToCursor_…_macOS.zip</code> from the <a href="https://github.com/andidev/snap-to-cursor/releases/latest">latest release</a>. Your browser or Finder unzips it into <b>SnapToCursor</b>.</li>
         <li>Drag <b>SnapToCursor</b> into <b>Applications</b> and open it. macOS stops it the first time (see below).</li>
         <li>Allow <b>Accessibility</b> when asked. It's needed to paste into other apps.</li>
+        <li>The first time you press <b>⌘⇧2</b>, allow <b>Screen Recording</b>. It's only needed for screenshots.</li>
       </ol>
       <div class="note">
         <h3>"Apple could not verify SnapToCursor is free of malware"</h3>
@@ -157,6 +158,7 @@
     <section id="faq" class="faq wrap">
       <h2>FAQ</h2>
       <details><summary>Why doesn't it paste?</summary><p>On a Mac, check that Accessibility is on for SnapToCursor in System Settings → Privacy &amp; Security → Accessibility, and that a text field has focus. Without Accessibility, captures are copied to the clipboard instead. On Windows, SnapToCursor can't paste into an app running as administrator: the capture is copied, so press Ctrl+V there yourself.</p></details>
+      <details><summary>⌘⇧2 doesn't take a screenshot.</summary><p>Screenshots need Screen Recording permission: turn SnapToCursor on in System Settings → Privacy &amp; Security → Screen &amp; System Audio Recording (on macOS 14: Screen Recording). If the screenshot shows the desktop without your windows, it's missing too. After an update, macOS can forget it while the switch still looks on: remove SnapToCursor from the list with −, then press the shortcut again and allow it. If another app uses ⌘⇧2, pick another shortcut in Settings. Screenshots need macOS 14 or later.</p></details>
       <details><summary>Why doesn't it paste on Linux?</summary><p>On Wayland, allow keyboard access when the desktop asks (Settings → Keyboard access can ask again). If you refused, press Ctrl+V yourself after each capture. Wayland can't tell which window is in front, so SnapToCursor always presses Ctrl+V: in a plain terminal use Ctrl+Shift+V yourself.</p></details>
       <details><summary>The phone can't connect.</summary><p>Both devices must be on the same network; guest networks often block devices from talking to each other. Allow incoming connections if macOS asks. On Windows, allow SnapToCursor when Windows Firewall asks, and make sure your Wi-Fi is set to a Private network, not Public: Settings warns you when it isn't. On Linux with a firewall, run <code>sudo ufw allow 47800/tcp</code> (Fedora: <code>sudo firewall-cmd --add-port=47800/tcp --permanent &amp;&amp; sudo firewall-cmd --reload</code>).</p></details>
       <details><summary>Windows can't read my iPhone's HEIC photos.</summary><p>Windows needs Microsoft's HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store for HEIC photos and HEVC videos. Without them, SnapToCursor still pastes or saves the file, but can't show it as an image.</p></details>
