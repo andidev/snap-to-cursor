@@ -330,7 +330,10 @@ pub fn run() {
             // "Take Screenshot", showing the shortcut (macOS 14+ only).
             let take_screenshot = if crate::screenshot::supported() {
                 let item = take_screenshot_item(app.handle(), &screenshot_settings.get().shortcut)?;
-                menu = menu.separator().item(&item);
+                let edit_last =
+                    MenuItemBuilder::with_id("edit-last-screenshot", "Edit Last Screenshot")
+                        .build(app)?;
+                menu = menu.separator().item(&item).item(&edit_last);
                 Some(item)
             } else {
                 None
@@ -560,6 +563,7 @@ pub fn run() {
                     "connect-phone" => show_pair(app),
                     "settings" => show_settings(app),
                     "take-screenshot" => crate::screenshot::ui::take_screenshot(app),
+                    "edit-last-screenshot" => crate::screenshot::ui::edit_last_screenshot(app),
                     SHOW_EDITOR_ID => {
                         crate::screenshot::ui::bring_editor_back(app);
                     }
@@ -634,6 +638,17 @@ pub fn run() {
             }
             // Quit, or a restart for an update: a screenshot being edited is discarded.
             tauri::RunEvent::Exit => crate::screenshot::ui::discard_on_exit(app),
+            // Finder's Open With: the first image opens in the screenshot editor.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Opened { urls } => {
+                let image = urls
+                    .iter()
+                    .filter_map(|u| u.to_file_path().ok())
+                    .find(|p| crate::screenshot::open::is_editable_image(p));
+                if let Some(path) = image {
+                    crate::screenshot::ui::open_image(app, path, true);
+                }
+            }
             // A click on the Dock icon, which shows only while an editor is open.
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => {

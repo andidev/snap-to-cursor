@@ -8,6 +8,7 @@ mod macos_clipboard;
 mod macos_grab;
 #[cfg(target_os = "macos")]
 mod macos_overlay;
+pub mod open;
 pub mod picker;
 pub mod session;
 pub mod settings;
@@ -164,6 +165,19 @@ pub fn display_frames() -> Vec<(u32, Rect)> {
     #[cfg(not(target_os = "macos"))]
     {
         Vec::new()
+    }
+}
+
+/// A display's pixels per point (2 on Retina); 1 off macOS or when unknown.
+pub fn display_scale(display: u32) -> f64 {
+    #[cfg(target_os = "macos")]
+    {
+        macos_grab::display_scale(display)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = display;
+        1.0
     }
 }
 
