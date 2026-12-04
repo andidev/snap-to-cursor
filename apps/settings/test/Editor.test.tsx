@@ -1,0 +1,353 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+vi.mock("../src/screenshot/draw", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/screenshot/draw")>()),
+  drawDoc: vi.fn(),
+  flatten: vi.fn(),
+}));
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { drawDoc, flatten } from "../src/screenshot/draw";
+import type { Mark } from "../src/screenshot/marks";
+import Editor from "../src/screenshot/Editor";
+
+type Handler = (e: { payload: unknown }) => void;
+let handlers: Record<string, Handler[]> = {};
+
+// 800×600 px in jsdom's 1024×768 window at density 1: shown 1:1 at the top-left, so client
+// coordinates are image pixels.
+const INIT = {
+  image: "frozen://capture",
+  width: 800,
+  height: 600,
+  goes_to: "clipboard",
+  folder_name: "Downloads",
+  finish_requested: false,
+};
+const BITMAP = { width: 800, height: 600, close() {} };
+const PNG = new Uint8Array([137, 80, 78, 71]);
+let doneResult: unknown = "copied";
+
+const fakeCtx = {
+  font: "",
+  measureText: (s: string) => ({ width: s.length * 10 }),
+};
+
+beforeEach(() => {
+  handlers = {};
+  doneResult = "copied";
+  vi.mocked(listen).mockImplementation(async (event: string, h: unknown) => {
+    (handlers[event] ??= []).push(h as Handler);
+    return () => {};
+  });
+  vi.mocked(flatten).mockResolvedValue(PNG);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({ ok: true, blob: async () => new Blob([PNG]) })),
+  );
+  vi.stubGlobal("createImageBitmap", vi.fn(async () => BITMAP));
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+    () => fakeCtx as unknown as CanvasRenderingContext2D,
+  );
+});
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+async function flush() {
+  await act(async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  });
+}
+
+async function renderEditor(init: Partial<typeof INIT> = {}) {
+  vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+    if (cmd === "screenshot_current") return { ...INIT, ...init };
+    if (cmd === "screenshot_done") return doneResult;
+    if (cmd === "set_screenshot_goes_to") {
+      return { goes_to: (args as { goesTo: string }).goesTo, shortcut: "CmdOrCtrl+Shift+2" };
+    }
+    return null;
+  });
+  render(<Editor />);
+  await flush();
+  return screen.getByTestId("editor-stage");
+}
+
+/** The marks last painted on the editor's canvas. */
+function painted(): Mark[] {
+  const calls = vi.mocked(drawDoc).mock.calls;
+  return calls.length ? (calls[calls.length - 1][2] as Mark[]) : [];
+}
+
+function drag(
+  stage: HTMLElement,
+  from: [number, number],
+  to: [number, number],
+  opts: { shiftKey?: boolean } = {},
+) {
+  fireEvent.mouseDown(stage, { clientX: from[0], clientY: from[1], button: 0, ...opts });
+  fireEvent.mouseMove(window, { clientX: (from[0] + to[0]) / 2, clientY: (from[1] + to[1]) / 2, ...opts });
+  fireEvent.mouseMove(window, { clientX: to[0], clientY: to[1], ...opts });
+  fireEvent.mouseUp(window, { clientX: to[0], clientY: to[1], button: 0, ...opts });
+}
+
+function click(stage: HTMLElement, x: number, y: number) {
+  fireEvent.mouseDown(stage, { clientX: x, clientY: y, button: 0 });
+  fireEvent.mouseUp(window, { clientX: x, clientY: y, button: 0 });
+}
+
+function key(k: string, mods: { metaKey?: boolean; shiftKey?: boolean } = {}) {
+  fireEvent.keyDown(window, { key: k, ...mods });
+}
+
+function calls(cmd: string) {
+  return vi.mocked(invoke).mock.calls.filter(([c]) => c === cmd);
+}
+
+const menu = () => screen.queryByRole("toolbar", { name: "Mark" });
+
+describe("screenshot editor", () => {
+  it("drag_draws_an_arrow_and_opens_its_menu", async () => {
+    const stage = await renderEditor();
+    expect(menu()).toBeNull();
+    fireEvent.mouseDown(stage, { clientX: 100, clientY: 100, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 200, clientY: 150 });
+    // While dragging the arrow is drawn live, without a menu.
+    expect(painted()).toMatchObject([{ kind: "arrow", from: { x: 100, y: 100 }, to: { x: 200, y: 150 } }]);
+    expect(menu()).toBeNull();
+    fireEvent.mouseMove(window, { clientX: 300, clientY: 200 });
+    fireEvent.mouseUp(window, { clientX: 300, clientY: 200, button: 0 });
+    expect(painted()).toEqual([
+      expect.objectContaining({
+        kind: "arrow",
+        from: { x: 100, y: 100 },
+        to: { x: 300, y: 200 },
+        both: false,
+        color: "red",
+      }),
+    ]);
+    expect(menu()).not.toBeNull();
+    // The whole drag is one undo step.
+    key("z", { metaKey: true });
+    expect(painted()).toEqual([]);
+  });
+
+  it("shift_drag_draws_a_box", async () => {
+    const stage = await renderEditor();
+    // Dragged up-left: the box is stored the right way round.
+    drag(stage, [300, 200], [100, 100], { shiftKey: true });
+    expect(painted()).toEqual([
+      expect.objectContaining({ kind: "box", rect: { x: 100, y: 100, w: 200, h: 100 }, color: "red" }),
+    ]);
+    expect(menu()).not.toBeNull();
+  });
+
+  it("a_click_without_a_drag_draws_nothing", async () => {
+    const stage = await renderEditor();
+    click(stage, 100, 100);
+    expect(painted()).toEqual([]);
+  });
+
+  it("double_click_adds_text_in_edit_mode", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    const input = screen.getByRole("textbox", { name: "Text" });
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: "Hi" } });
+    expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "Hi", color: "red" })]);
+    expect((painted()[0] as Extract<Mark, { kind: "text" }>).at.x).toBe(50);
+    // Typing is one undo step, taken when the edit ends.
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
+    key("z", { metaKey: true });
+    expect(painted()).toEqual([]);
+  });
+
+  it("double_click_on_text_edits_it_again", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "Hi" } });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Text" }), { key: "Enter" });
+    const at = (painted()[0] as Extract<Mark, { kind: "text" }>).at;
+    fireEvent.doubleClick(stage, { clientX: at.x + 5, clientY: at.y + 5 });
+    const input = screen.getByRole("textbox", { name: "Text" }) as HTMLInputElement;
+    expect(input.value).toBe("Hi");
+    fireEvent.change(input, { target: { value: "Hi there" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "Hi there" })]);
+  });
+
+  it("blur_tool_drag_adds_a_blur", async () => {
+    const stage = await renderEditor();
+    fireEvent.click(screen.getByRole("button", { name: "Blur" }));
+    expect(screen.getByRole("button", { name: "Blur" }).getAttribute("aria-pressed")).toBe("true");
+    drag(stage, [10, 20], [110, 70]);
+    expect(painted()).toEqual([{ id: expect.any(String), kind: "blur", rect: { x: 10, y: 20, w: 100, h: 50 } }]);
+  });
+
+  it("backspace_deletes_the_selected_mark", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]);
+    key("Backspace");
+    expect(painted()).toEqual([]);
+    expect(calls("screenshot_discard")).toEqual([]);
+    // Clicking a mark selects it; clicking nothing deselects it.
+    drag(stage, [100, 300], [300, 300]);
+    click(stage, 600, 500);
+    expect(menu()).toBeNull();
+    key("Delete");
+    expect(painted()).toHaveLength(1);
+    click(stage, 200, 301);
+    expect(menu()).not.toBeNull();
+    key("Delete");
+    expect(painted()).toEqual([]);
+  });
+
+  it("cmd_z_undoes", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]);
+    drag(stage, [100, 300], [300, 300]);
+    expect(painted()).toHaveLength(2);
+    key("z", { metaKey: true });
+    expect(painted()).toHaveLength(1);
+    key("Z", { metaKey: true, shiftKey: true });
+    expect(painted()).toHaveLength(2);
+  });
+
+  it("dragging_a_selected_mark_moves_it_and_its_handles_reshape_it", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]);
+    // Grab the shaft and move it down 50.
+    drag(stage, [200, 100], [200, 150]);
+    expect(painted()).toMatchObject([{ kind: "arrow", from: { x: 100, y: 150 }, to: { x: 300, y: 150 } }]);
+    // Grab its head and pull it.
+    drag(stage, [300, 150], [400, 250]);
+    expect(painted()).toMatchObject([{ kind: "arrow", from: { x: 100, y: 150 }, to: { x: 400, y: 250 } }]);
+    // A box's corner.
+    drag(stage, [500, 300], [600, 400], { shiftKey: true });
+    drag(stage, [600, 400], [700, 450]);
+    expect(painted()[1]).toMatchObject({ kind: "box", rect: { x: 500, y: 300, w: 200, h: 150 } });
+    // Each gesture was one undo step.
+    key("z", { metaKey: true });
+    expect(painted()[1]).toMatchObject({ kind: "box", rect: { x: 500, y: 300, w: 100, h: 100 } });
+    key("z", { metaKey: true });
+    key("z", { metaKey: true });
+    expect(painted()).toMatchObject([{ kind: "arrow", from: { x: 100, y: 150 }, to: { x: 300, y: 150 } }]);
+  });
+
+  it("menu_flip_and_both_and_color", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 200]);
+    fireEvent.click(screen.getByRole("button", { name: "Flip direction" }));
+    expect(painted()).toMatchObject([{ from: { x: 300, y: 200 }, to: { x: 100, y: 100 }, both: false }]);
+    fireEvent.click(screen.getByRole("button", { name: "Arrowheads on both ends" }));
+    expect(painted()).toMatchObject([{ both: true }]);
+    fireEvent.click(screen.getByRole("button", { name: "Blue" }));
+    expect(painted()).toMatchObject([{ color: "blue" }]);
+    // The colour picked last is the next mark's.
+    drag(stage, [100, 400], [300, 400]);
+    expect(painted()[1]).toMatchObject({ kind: "arrow", color: "blue" });
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(painted()).toHaveLength(1);
+  });
+
+  it("enter_flattens_and_calls_screenshot_done", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 200]);
+    const marks = painted();
+    doneResult = { failed: "Couldn't copy the screenshot: busy" };
+    key("Enter");
+    await flush();
+    expect(flatten).toHaveBeenCalledWith(BITMAP, marks);
+    expect(calls("screenshot_done")).toEqual([["screenshot_done", PNG]]);
+    // A failure keeps the editor open with the message in the bar.
+    expect(screen.getByRole("alert").textContent).toBe("Couldn't copy the screenshot: busy");
+    doneResult = "copied";
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await flush();
+    expect(calls("screenshot_done")).toHaveLength(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(calls("screenshot_discard")).toEqual([]);
+  });
+
+  it("escape_calls_screenshot_discard", async () => {
+    await renderEditor();
+    key("Escape");
+    expect(calls("screenshot_discard")).toEqual([["screenshot_discard"]]);
+    expect(calls("screenshot_done")).toEqual([]);
+  });
+
+  it("cmd_w_discards", async () => {
+    await renderEditor();
+    key("w", { metaKey: true });
+    expect(calls("screenshot_discard")).toEqual([["screenshot_discard"]]);
+  });
+
+  it("keys_while_typing_edit_the_text", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    let input = screen.getByRole("textbox", { name: "Text" });
+    fireEvent.change(input, { target: { value: "Hix" } });
+    // Backspace edits the text (the field deletes the character) and keeps the mark.
+    fireEvent.keyDown(input, { key: "Backspace" });
+    fireEvent.change(input, { target: { value: "Hi" } });
+    expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "Hi" })]);
+    // Enter ends the edit, without Done.
+    fireEvent.keyDown(input, { key: "Enter" });
+    await flush();
+    expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
+    expect(calls("screenshot_done")).toEqual([]);
+    expect(painted()).toHaveLength(1);
+    // Esc ends the edit, without discarding.
+    fireEvent.doubleClick(stage, { clientX: 400, clientY: 300 });
+    input = screen.getByRole("textbox", { name: "Text" });
+    fireEvent.change(input, { target: { value: "Yo" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
+    expect(calls("screenshot_discard")).toEqual([]);
+    expect(painted()).toMatchObject([{ text: "Hi" }, { text: "Yo" }]);
+    // Then the keys are the editor's again.
+    key("Escape");
+    expect(calls("screenshot_discard")).toHaveLength(1);
+  });
+
+  it("toggle_calls_set_screenshot_goes_to_and_changes_the_line", async () => {
+    await renderEditor({ folder_name: "Shots" });
+    expect(screen.getByText("Copied. Press ⌘V where you want it.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: "Shots" }));
+    await flush();
+    expect(calls("set_screenshot_goes_to")).toEqual([["set_screenshot_goes_to", { goesTo: "folder" }]]);
+    expect(screen.getByText("Saves to Shots")).toBeTruthy();
+    expect((screen.getByRole("radio", { name: "Shots" }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByRole("radio", { name: "Clipboard" }));
+    await flush();
+    expect(calls("set_screenshot_goes_to")[1]).toEqual(["set_screenshot_goes_to", { goesTo: "clipboard" }]);
+    expect(screen.getByText("Copied. Press ⌘V where you want it.")).toBeTruthy();
+  });
+
+  it("finish_request_event_runs_done", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 200]);
+    await act(async () => {
+      for (const h of handlers["screenshot:finish-request"] ?? []) h({ payload: null });
+    });
+    await flush();
+    expect(flatten).toHaveBeenCalledTimes(1);
+    expect(calls("screenshot_done")).toEqual([["screenshot_done", PNG]]);
+  });
+
+  it("finish_requested_at_load_runs_done", async () => {
+    await renderEditor({ finish_requested: true });
+    await flush();
+    expect(fetch).toHaveBeenCalledWith("frozen://capture");
+    expect(flatten).toHaveBeenCalledWith(BITMAP, []);
+    expect(calls("screenshot_done")).toEqual([["screenshot_done", PNG]]);
+  });
+});

@@ -78,6 +78,9 @@ pub struct EditorInit {
     pub goes_to: GoesTo,
     /// Where Folder mode saves: the custom folder's name, or "Downloads".
     pub folder_name: String,
+    /// ⌘⇧2 already asked to finish (possibly before the window existed, when the
+    /// finish-request event had no one to reach): the editor runs Done as soon as it loads.
+    pub finish_requested: bool,
 }
 
 struct Picking {
@@ -592,6 +595,7 @@ impl Session {
                 .as_deref()
                 .map(folder_display_name)
                 .unwrap_or_else(|| "Downloads".into()),
+            finish_requested: ed.start_after_done,
         })
     }
 
@@ -906,6 +910,7 @@ mod tests {
                 height: 100,
                 goes_to: GoesTo::Clipboard,
                 folder_name: "Downloads".into(),
+                finish_requested: false,
             }
         );
         // Copied, but not yet the latest capture: that waits for Done.
@@ -1029,6 +1034,19 @@ mod tests {
     }
 
     #[test]
+    fn a_finish_asked_before_the_editor_opened_reaches_it_on_load() {
+        // ⌘⇧2 while the pick is still being saved: the finish-request event goes out before the
+        // editor window exists, so the editor learns of it from `current()` instead.
+        let f = fixture();
+        pick(&f);
+        assert!(!f.session.current().unwrap().finish_requested);
+        assert_eq!(f.session.start(), StartOutcome::FinishingEditor);
+        assert!(f.session.current().unwrap().finish_requested);
+        assert_eq!(f.session.done(&annotated()), FinishOutcome::Copied);
+        assert!(f.session.take_start_pending());
+    }
+
+    #[test]
     fn discard_never_sets_latest() {
         let f = fixture();
         pick(&f);
@@ -1145,11 +1163,12 @@ mod tests {
             height: 1,
             goes_to: GoesTo::Folder,
             folder_name: "Downloads".into(),
+            finish_requested: true,
         };
         assert_eq!(
             serde_json::to_value(init).unwrap(),
             serde_json::json!({ "image": "frozen://capture", "width": 2, "height": 1,
-                "goes_to": "folder", "folder_name": "Downloads" })
+                "goes_to": "folder", "folder_name": "Downloads", "finish_requested": true })
         );
     }
 

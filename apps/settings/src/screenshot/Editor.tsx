@@ -1,0 +1,687 @@
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { ClipboardIcon, FolderIcon } from "../ui";
+import { drawDoc, flatten, strokeWidth, textFont } from "./draw";
+import { gestureMark, handleAt, handles, markBounds, type Gesture, type Tool } from "./gesture";
+import { COLORS, History, hitTest, type Action, type Box, type Color, type Doc, type Mark, type Pt } from "./marks";
+
+type GoesTo = "clipboard" | "folder";
+
+/** `screenshot_current`: what the editor starts from. */
+interface EditorInit {
+  /** `frozen://capture`. */
+  image: string;
+  width: number;
+  height: number;
+  goes_to: GoesTo;
+  folder_name: string;
+  /** ⌘⇧2 already asked to finish before this window could hear it: run Done at once. */
+  finish_requested: boolean;
+}
+
+/** `screenshot_done`'s answer. Copied or saved, the app closes this window. */
+type FinishOutcome = "copied" | { saved: { folder: string; message: string | null } } | { failed: string };
+
+type TextMark = Extract<Mark, { kind: "text" }>;
+
+/** The text being typed: not in the document (or its undo history) until the edit ends. */
+interface TextEdit {
+  mark: TextMark;
+  isNew: boolean;
+}
+
+/** A drag shorter than this, in points, on both axes is a click. */
+const DRAG_MIN_PT = 4;
+/** How near, in points, the pointer must be to a mark or a handle to grab it. */
+const HIT_PT = 6;
+const HANDLE_PT = 9;
+
+const FINISH_REQUEST_EVENT = "screenshot:finish-request";
+const SWATCHES: Color[] = ["red", "blue", "green", "black", "white"];
+const COLOR_NAMES: Record<Color, string> = { red: "Red", blue: "Blue", green: "Green", black: "Black", white: "White" };
+
+let lastId = 0;
+const newId = () => `mark-${++lastId}`;
+
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((a, b) => {
+    resolve = a;
+    reject = b;
+  });
+  promise.catch(() => {}); // a failed load is reported where it happens
+  return { promise, resolve, reject };
+}
+
+async function loadBitmap(url: string): Promise<ImageBitmap> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`The screenshot didn't load (${res.status}).`);
+  return createImageBitmap(await res.blob());
+}
+
+/**
+ * The screenshot editor (layout A): the capture fit to the window, marks drawn on it, and a
+ * floating bar with the tools, Clipboard | folder and Done. Done flattens the marks into a PNG
+ * for the app; Esc (or closing the window) discards everything.
+ */
+export default function Editor() {
+  const [init, setInit] = useState<EditorInit | null>(null);
+  const [bitmap, setBitmap] = useState<ImageBitmap | null>(null);
+  const [ready] = useState(() => deferred<ImageBitmap>());
+  const history = useRef(new History({ marks: [], selected: null, lastColor: "red" }));
+  const [doc, setDoc] = useState<Doc>(history.current.doc);
+  const [tool, setTool] = useState<Tool>("arrow");
+  const gesture = useRef<(Gesture & { moved?: boolean }) | null>(null);
+  /** The in-progress geometry of a drag; committed as one action on mouse-up. */
+  const [live, setLive] = useState<Mark | null>(null);
+  const [edit, setEditState] = useState<TextEdit | null>(null);
+  const editRef = useRef<TextEdit | null>(null);
+  const [goesTo, setGoesTo] = useState<GoesTo>("clipboard");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  /** Done is running, or the editor is going away: input is ignored. */
+  const finishing = useRef(false);
+  const [cursor, setCursor] = useState("crosshair");
+  const [view, setView] = useState({ w: window.innerWidth, h: window.innerHeight });
+  const canvas = useRef<HTMLCanvasElement>(null);
+
+  const width = init?.width ?? 1;
+  const height = init?.height ?? 1;
+  // Fit to the window, but never larger than the capture's own pixels.
+  const scale = Math.min(view.w / width, view.h / height, 1 / (window.devicePixelRatio || 1));
+  const fontPx = strokeWidth(width) * 5;
+
+  const apply = useCallback((a: Action) => setDoc(history.current.apply(a)), []);
+  const setEdit = (e: TextEdit | null) => {
+    editRef.current = e;
+    setEditState(e);
+  };
+
+  const measure = useCallback(
+    (m: TextMark): Box => {
+      const ctx = canvas.current?.getContext("2d");
+      let w = m.text.length * fontPx * 0.6;
+      if (ctx) {
+        ctx.font = textFont(width);
+        w = ctx.measureText(m.text).width;
+      }
+      return { x: m.at.x, y: m.at.y, w, h: fontPx };
+    },
+    [width, fontPx],
+  );
+
+  // What is painted: the document, with the drag or the text being typed in place.
+  const shown = useMemo(() => {
+    const extra = live ?? edit?.mark ?? null;
+    if (!extra) return doc.marks;
+    return doc.marks.some((m) => m.id === extra.id)
+      ? doc.marks.map((m) => (m.id === extra.id ? extra : m))
+      : [...doc.marks, extra];
+  }, [doc.marks, live, edit]);
+
+  useLayoutEffect(() => {
+    const ctx = canvas.current?.getContext("2d");
+    if (ctx && bitmap) drawDoc(ctx, bitmap, shown);
+  }, [bitmap, shown]);
+
+  // ---- Text ---------------------------------------------------------------------------------
+
+  /** Ends the text edit: the typed text becomes one undo step (or none, if nothing changed). */
+  const endEdit = useCallback(() => {
+    const e = editRef.current;
+    if (!e) return;
+    setEdit(null);
+    const m = e.mark;
+    if (!m.text.trim()) {
+      if (!e.isNew) apply({ type: "delete", id: m.id });
+      return;
+    }
+    if (e.isNew) {
+      apply({ type: "add", mark: m });
+      return;
+    }
+    const before = history.current.doc.marks.find((x) => x.id === m.id);
+    if (before && before.kind === "text" && before.text !== m.text) apply({ type: "update", mark: m });
+    apply({ type: "select", id: m.id });
+  }, [apply]);
+
+  const startText = (p: Pt) => {
+    if (history.current.doc.selected) apply({ type: "select", id: null });
+    setEdit({
+      mark: { id: newId(), kind: "text", at: { x: p.x, y: p.y - fontPx / 2 }, text: "", color: history.current.doc.lastColor },
+      isNew: true,
+    });
+  };
+
+  // ---- Done and discard ---------------------------------------------------------------------
+
+  const done = useCallback(async () => {
+    if (finishing.current) return;
+    finishing.current = true;
+    setBusy(true);
+    setError(null);
+    endEdit();
+    gesture.current = null;
+    setLive(null);
+    const marks = history.current.doc.marks;
+    try {
+      const png = await flatten(await ready.promise, marks);
+      const out = await invoke<FinishOutcome>("screenshot_done", png);
+      if (typeof out === "object" && "failed" in out) throw new Error(out.failed);
+      // Copied or saved: the app closes this window.
+    } catch (err) {
+      finishing.current = false;
+      setBusy(false);
+      setError(messageOf(err));
+    }
+  }, [endEdit, ready]);
+  const doneRef = useRef(done);
+  doneRef.current = done;
+
+  const discard = () => {
+    finishing.current = true;
+    invoke("screenshot_discard").catch(() => {});
+  };
+
+  useEffect(() => {
+    let live = true;
+    const unlisten = listen(FINISH_REQUEST_EVENT, () => void doneRef.current());
+    invoke<EditorInit | null>("screenshot_current")
+      .then((i) => {
+        if (!live || !i) return;
+        setInit(i);
+        setGoesTo(i.goes_to);
+        loadBitmap(i.image).then(
+          (b) => {
+            ready.resolve(b);
+            if (live) setBitmap(b);
+          },
+          (err: unknown) => {
+            ready.reject(err);
+            if (live) setError(messageOf(err));
+          },
+        );
+        if (i.finish_requested) void doneRef.current();
+      })
+      .catch((err: unknown) => live && setError(messageOf(err)));
+    const onResize = () => setView({ w: window.innerWidth, h: window.innerHeight });
+    window.addEventListener("resize", onResize);
+    return () => {
+      live = false;
+      void unlisten.then((f) => f());
+      window.removeEventListener("resize", onResize);
+    };
+  }, [ready]);
+
+  const changeGoesTo = (next: GoesTo) => {
+    if (next === goesTo) return;
+    const prev = goesTo;
+    setGoesTo(next);
+    setError(null);
+    invoke<{ goes_to: GoesTo }>("set_screenshot_goes_to", { goesTo: next }).then(
+      (cfg) => setGoesTo(cfg.goes_to),
+      (err: unknown) => {
+        setGoesTo(prev);
+        setError(messageOf(err));
+      },
+    );
+  };
+
+  // ---- Pointer ------------------------------------------------------------------------------
+
+  const toImage = (e: { clientX: number; clientY: number }): Pt => {
+    const r = canvas.current?.getBoundingClientRect();
+    const x = (e.clientX - (r?.left ?? 0)) / scale;
+    const y = (e.clientY - (r?.top ?? 0)) / scale;
+    return { x: Math.max(0, Math.min(width, x)), y: Math.max(0, Math.min(height, y)) };
+  };
+  const tolerance = HIT_PT / scale + strokeWidth(width) / 2;
+  const hitAt = (p: Pt) => hitTest(history.current.doc.marks, p, tolerance, measure);
+
+  const onMouseDown = (e: ReactMouseEvent) => {
+    if (e.button !== 0 || !init || finishing.current) return;
+    // Keeps the focus (and the text field's) where it is, and stops text selection.
+    e.preventDefault();
+    if (editRef.current) {
+      endEdit();
+      return;
+    }
+    const p = toImage(e);
+    const d = history.current.doc;
+    const selected = d.marks.find((m) => m.id === d.selected);
+    if (selected) {
+      const h = handleAt(selected, p, HANDLE_PT / scale);
+      if (h >= 0) {
+        gesture.current = { kind: "handle", mark: selected, handle: h, down: p };
+        return;
+      }
+    }
+    const hit = hitAt(p);
+    if (hit) {
+      if (hit !== d.selected) apply({ type: "select", id: hit });
+      gesture.current = { kind: "move", mark: d.marks.find((m) => m.id === hit)!, down: p };
+      return;
+    }
+    if (d.selected) apply({ type: "select", id: null });
+    if (tool === "text") {
+      startText(p);
+      return;
+    }
+    gesture.current = { kind: "draw", tool: tool === "blur" ? "blur" : "arrow", down: p, id: newId(), color: d.lastColor };
+  };
+
+  const onDoubleClick = (e: ReactMouseEvent) => {
+    if (!init || finishing.current) return;
+    const p = toImage(e);
+    const id = hitAt(p);
+    const m = id ? history.current.doc.marks.find((x) => x.id === id) : undefined;
+    if (m?.kind === "text") setEdit({ mark: m, isNew: false });
+    else if (!m) startText(p);
+  };
+
+  const pointer = useRef({ move: (_e: MouseEvent) => {}, up: (_e: MouseEvent) => {} });
+  pointer.current.move = (e) => {
+    const g = gesture.current;
+    const p = toImage(e);
+    if (!g) {
+      const d = history.current.doc;
+      const sel = d.marks.find((m) => m.id === d.selected);
+      const over = (sel && handleAt(sel, p, HANDLE_PT / scale) >= 0) || hitAt(p);
+      setCursor(over ? "move" : tool === "text" ? "text" : "crosshair");
+      return;
+    }
+    if (!g.moved) {
+      g.moved = Math.max(Math.abs(p.x - g.down.x), Math.abs(p.y - g.down.y)) * scale >= DRAG_MIN_PT;
+      if (!g.moved) return;
+    }
+    setLive(gestureMark(g, p, e.shiftKey));
+  };
+  pointer.current.up = (e) => {
+    const g = gesture.current;
+    if (!g || e.button !== 0) return;
+    gesture.current = null;
+    setLive(null);
+    const p = toImage(e);
+    const moved = g.moved || Math.max(Math.abs(p.x - g.down.x), Math.abs(p.y - g.down.y)) * scale >= DRAG_MIN_PT;
+    if (!moved) return;
+    const m = gestureMark(g, p, e.shiftKey);
+    apply(g.kind === "draw" ? { type: "add", mark: m } : { type: "update", mark: m });
+  };
+
+  // ---- Keys ---------------------------------------------------------------------------------
+
+  const keys = useRef((_e: KeyboardEvent) => {});
+  keys.current = (e) => {
+    // While typing, the text field has the keys (it ends the edit on Enter and Esc itself).
+    if (editRef.current || finishing.current) return;
+    const mod = e.metaKey || e.ctrlKey;
+    const k = e.key.toLowerCase();
+    if (mod && k === "w") {
+      e.preventDefault();
+      discard();
+    } else if (mod && k === "z") {
+      e.preventDefault();
+      if (gesture.current) return;
+      setDoc(e.shiftKey ? history.current.redo() : history.current.undo());
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      void done();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      discard();
+    } else if ((e.key === "Backspace" || e.key === "Delete") && history.current.doc.selected) {
+      e.preventDefault();
+      apply({ type: "delete", id: history.current.doc.selected });
+    }
+  };
+
+  useEffect(() => {
+    const move = (e: MouseEvent) => pointer.current.move(e);
+    const up = (e: MouseEvent) => pointer.current.up(e);
+    const key = (e: KeyboardEvent) => keys.current(e);
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      window.removeEventListener("keydown", key);
+    };
+  }, []);
+
+  // ---- Render -------------------------------------------------------------------------------
+
+  const selected = !live && !edit ? doc.marks.find((m) => m.id === doc.selected) : undefined;
+  const stageW = width * scale;
+  const stageH = height * scale;
+
+  return (
+    <div className="fixed inset-0 flex select-none items-center justify-center overflow-hidden bg-[#dfe3ea]">
+      {init && (
+        <div
+          data-testid="editor-stage"
+          className="relative shrink-0"
+          style={{ width: stageW, height: stageH, cursor }}
+          onMouseDown={onMouseDown}
+          onDoubleClick={onDoubleClick}
+        >
+          <canvas ref={canvas} width={width} height={height} className="block h-full w-full" />
+          {selected && <Selection mark={selected} scale={scale} bounds={markBounds(selected, measure)} />}
+          {edit && (
+            <TextField
+              edit={edit}
+              scale={scale}
+              fontPx={fontPx}
+              font={textFont(width)}
+              measured={measure(edit.mark).w}
+              onText={(text) => setEdit({ ...edit, mark: { ...edit.mark, text } })}
+              onEnd={endEdit}
+            />
+          )}
+          {selected && (
+            <MarkMenu
+              mark={selected}
+              place={menuPlace(markBounds(selected, measure), scale, stageW)}
+              onAction={apply}
+            />
+          )}
+        </div>
+      )}
+      <EditorBar
+        tool={tool}
+        onTool={setTool}
+        goesTo={goesTo}
+        folderName={init?.folder_name ?? "Downloads"}
+        onGoesTo={changeGoesTo}
+        error={error}
+        busy={busy}
+        onDone={() => void done()}
+      />
+    </div>
+  );
+}
+
+/** Above the mark, or below it when there is no room; kept inside the image sideways. */
+function menuPlace(b: Box, scale: number, stageW: number): { left: number; top: number } {
+  const half = Math.min(120, stageW / 2);
+  const left = Math.max(half, Math.min(stageW - half, (b.x + b.w / 2) * scale));
+  const above = b.y * scale - 44;
+  return { left, top: above >= 8 ? above : (b.y + b.h) * scale + 12 };
+}
+
+/** The selected mark's handles (or, for text, a dashed outline). Drawn over, never in, the image. */
+function Selection({ mark, scale, bounds }: { mark: Mark; scale: number; bounds: Box }) {
+  if (mark.kind === "text") {
+    return (
+      <div
+        className="pointer-events-none absolute rounded-[3px] border border-dashed border-cursor"
+        style={{ left: bounds.x * scale - 4, top: bounds.y * scale - 4, width: bounds.w * scale + 8, height: bounds.h * scale + 8 }}
+      />
+    );
+  }
+  return (
+    <>
+      {handles(mark).map((h, i) => (
+        <div
+          key={i}
+          className="pointer-events-none absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-[1.5px] border-cursor bg-white shadow-[0_1px_2px_rgba(0,0,0,.3)]"
+          style={{ left: h.x * scale, top: h.y * scale }}
+        />
+      ))}
+    </>
+  );
+}
+
+/** The text being typed: a native field (so dead keys, input methods and paste work) whose own
+ *  letters are invisible; the canvas paints them in the mark's style under its caret. */
+function TextField({
+  edit,
+  scale,
+  fontPx,
+  font,
+  measured,
+  onText,
+  onEnd,
+}: {
+  edit: TextEdit;
+  scale: number;
+  fontPx: number;
+  font: string;
+  measured: number;
+  onText: (text: string) => void;
+  onEnd: () => void;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => ref.current?.focus(), []);
+  const size = fontPx * scale;
+  return (
+    <input
+      ref={ref}
+      aria-label="Text"
+      value={edit.mark.text}
+      spellCheck={false}
+      autoComplete="off"
+      onChange={(e) => onText(e.target.value)}
+      onMouseDown={(e) => e.stopPropagation()}
+      onBlur={onEnd}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === "Enter" || e.key === "Escape") {
+          e.preventDefault();
+          onEnd();
+        }
+      }}
+      className="absolute m-0 border-0 bg-transparent p-0 text-transparent outline-none"
+      style={{
+        left: edit.mark.at.x * scale,
+        top: edit.mark.at.y * scale,
+        width: measured * scale + size,
+        height: size,
+        lineHeight: `${size}px`,
+        font: font.replace(/[\d.]+px/, `${size}px`),
+        caretColor: COLORS[edit.mark.color],
+      }}
+    />
+  );
+}
+
+/** The small dark menu of the selected mark: colours, ⇄ and ↔ for arrows, and delete. */
+function MarkMenu({
+  mark,
+  place,
+  onAction,
+}: {
+  mark: Mark;
+  place: { left: number; top: number };
+  onAction: (a: Action) => void;
+}) {
+  const item = (label: string, glyph: ReactNode, a: Action) => (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={() => onAction(a)}
+      className="flex h-[26px] min-w-[26px] items-center justify-center rounded-md px-1.5 text-[13px] hover:bg-[#3b3f48]"
+    >
+      {glyph}
+    </button>
+  );
+  return (
+    <div
+      role="toolbar"
+      aria-label="Mark"
+      className="absolute flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-[#15171c] p-1 text-white shadow-[0_6px_18px_rgba(0,0,0,.25)]"
+      style={{ left: place.left, top: place.top, cursor: "default" }}
+      onMouseDown={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+    >
+      {mark.kind !== "blur" &&
+        SWATCHES.map((c) => (
+          <button
+            key={c}
+            type="button"
+            aria-label={COLOR_NAMES[c]}
+            aria-pressed={mark.color === c}
+            title={COLOR_NAMES[c]}
+            onClick={() => onAction({ type: "color", id: mark.id, color: c })}
+            className="flex h-[26px] w-[22px] items-center justify-center"
+          >
+            <span
+              className={`block h-3.5 w-3.5 rounded-full ${mark.color === c ? "outline-2 outline-offset-2 outline-white" : ""}`}
+              style={{ background: COLORS[c], boxShadow: `inset 0 0 0 1.5px ${c === "white" ? "#9aa0a8" : "#fff"}` }}
+            />
+          </button>
+        ))}
+      {mark.kind === "arrow" && (
+        <>
+          {item("Flip direction", "⇄", { type: "flip", id: mark.id })}
+          {item("Arrowheads on both ends", "↔", { type: "toggleBoth", id: mark.id })}
+        </>
+      )}
+      {item("Delete", <TrashIcon />, { type: "delete", id: mark.id })}
+    </div>
+  );
+}
+
+function TrashIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" />
+    </svg>
+  );
+}
+
+const TOOLS: { tool: Tool; glyph: string; label: string }[] = [
+  { tool: "arrow", glyph: "↗", label: "Arrow" },
+  { tool: "text", glyph: "T", label: "Text" },
+  { tool: "blur", glyph: "▦", label: "Blur" },
+];
+
+/** The floating bar: tools, Clipboard | folder with its line, and Done. Drag it by its background. */
+function EditorBar({
+  tool,
+  onTool,
+  goesTo,
+  folderName,
+  onGoesTo,
+  error,
+  busy,
+  onDone,
+}: {
+  tool: Tool;
+  onTool: (t: Tool) => void;
+  goesTo: GoesTo;
+  folderName: string;
+  onGoesTo: (g: GoesTo) => void;
+  error: string | null;
+  busy: boolean;
+  onDone: () => void;
+}) {
+  const group = useId();
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const grab = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    const move = (e: MouseEvent) => {
+      if (!grab.current) return;
+      const x = e.clientX - grab.current.x;
+      const y = e.clientY - grab.current.y;
+      // Never dragged out of the window.
+      const maxX = window.innerWidth / 2 - 40;
+      setOffset({ x: Math.max(-maxX, Math.min(maxX, x)), y: Math.max(-(window.innerHeight - 70), Math.min(0, y)) });
+    };
+    const up = () => {
+      grab.current = null;
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+    return () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+  }, []);
+
+  const option = (value: GoesTo, icon: ReactNode, label: string) => (
+    <label className="flex cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] text-muted transition-colors has-[:checked]:bg-white has-[:checked]:font-semibold has-[:checked]:text-ink has-[:checked]:shadow-[0_0_0_0.5px_var(--color-line)] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-cursor">
+      <input
+        type="radio"
+        name={group}
+        value={value}
+        checked={goesTo === value}
+        onChange={() => onGoesTo(value)}
+        className="sr-only"
+      />
+      <span className="shrink-0">{icon}</span>
+      <span className="max-w-[160px] truncate">{label}</span>
+    </label>
+  );
+
+  return (
+    <div
+      className="fixed bottom-3 left-1/2 flex cursor-grab items-center gap-2.5 whitespace-nowrap rounded-[14px] bg-white/92 px-2 py-1.5 text-ink shadow-[0_0_0_0.5px_#d3d6dc,0_6px_20px_rgba(0,0,0,.16)] backdrop-blur-[10px]"
+      style={{ transform: `translate(calc(-50% + ${offset.x}px), ${offset.y}px)` }}
+      onMouseDown={(e) => {
+        if ((e.target as HTMLElement).closest("button,label,input")) return;
+        e.preventDefault();
+        grab.current = { x: e.clientX - offset.x, y: e.clientY - offset.y };
+      }}
+    >
+      <div className="flex gap-0.5 rounded-[9px] bg-[#eceef1] p-[3px]">
+        {TOOLS.map((t) => (
+          <button
+            key={t.tool}
+            type="button"
+            aria-pressed={tool === t.tool}
+            onClick={() => onTool(t.tool)}
+            className={`flex cursor-default items-center gap-1 rounded-[7px] px-2.5 py-1 text-[12px] ${
+              tool === t.tool ? "bg-white font-semibold text-ink shadow-[0_0_0_0.5px_var(--color-line)]" : "text-muted"
+            }`}
+          >
+            <span aria-hidden="true">{t.glyph}</span>
+            {t.label}
+          </button>
+        ))}
+      </div>
+      <div className="flex flex-col items-center gap-0.5">
+        <div role="radiogroup" aria-label="Goes to" className="flex h-7 rounded-full bg-[#eceef1] p-[3px]">
+          {option("clipboard", <ClipboardIcon />, "Clipboard")}
+          {option("folder", <FolderIcon />, folderName)}
+        </div>
+        {error ? (
+          <p role="alert" className="max-w-[280px] truncate text-[11px] text-danger" title={error}>
+            {error}
+          </p>
+        ) : (
+          <p className="text-[11px] text-muted">
+            {goesTo === "clipboard" ? "Copied. Press ⌘V where you want it." : `Saves to ${folderName}`}
+          </p>
+        )}
+      </div>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={onDone}
+        className="flex h-7 cursor-default items-center gap-1 rounded-full bg-cursor px-3.5 text-[12px] font-semibold text-white disabled:opacity-60"
+      >
+        Done
+        <span aria-hidden="true">↵</span>
+      </button>
+    </div>
+  );
+}

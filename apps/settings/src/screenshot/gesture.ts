@@ -1,0 +1,100 @@
+// The editor's pointer gestures as pure geometry: what a drag in progress makes of a mark.
+// Coordinates are image pixels.
+import { normalizeBox, type Box, type Color, type Mark, type Pt } from "./marks";
+
+export type Tool = "arrow" | "text" | "blur";
+
+type TextMark = Extract<Mark, { kind: "text" }>;
+
+/** A mouse-down on the image until its mouse-up. `down` is where it started. */
+export type Gesture =
+  | { kind: "draw"; tool: "arrow" | "blur"; down: Pt; id: string; color: Color }
+  | { kind: "move"; mark: Mark; down: Pt }
+  | { kind: "handle"; mark: Mark; handle: number; down: Pt };
+
+function corners(rect: Box): Pt[] {
+  const r = normalizeBox(rect);
+  return [
+    { x: r.x, y: r.y },
+    { x: r.x + r.w, y: r.y },
+    { x: r.x + r.w, y: r.y + r.h },
+    { x: r.x, y: r.y + r.h },
+  ];
+}
+
+const between = (a: Pt, b: Pt): Box => normalizeBox({ x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y });
+
+/** The points a selected mark can be reshaped by: an arrow's ends, a box's corners (clockwise from top-left). */
+export function handles(m: Mark): Pt[] {
+  switch (m.kind) {
+    case "arrow":
+      return [m.from, m.to];
+    case "box":
+    case "blur":
+      return corners(m.rect);
+    case "text":
+      return [];
+  }
+}
+
+/** The index of `m`'s handle within `radius` of `p` (the nearest), or -1. */
+export function handleAt(m: Mark, p: Pt, radius: number): number {
+  let best = -1;
+  let bestDist = radius;
+  handles(m).forEach((h, i) => {
+    const d = Math.hypot(h.x - p.x, h.y - p.y);
+    if (d <= bestDist) {
+      best = i;
+      bestDist = d;
+    }
+  });
+  return best;
+}
+
+/** The mark a gesture makes with the pointer at `p`. ⇧ while drawing with Arrow makes a box. */
+export function gestureMark(g: Gesture, p: Pt, shift: boolean): Mark {
+  switch (g.kind) {
+    case "draw":
+      if (g.tool === "blur") return { id: g.id, kind: "blur", rect: between(g.down, p) };
+      if (shift) return { id: g.id, kind: "box", rect: between(g.down, p), color: g.color };
+      return { id: g.id, kind: "arrow", from: g.down, to: p, both: false, color: g.color };
+    case "move": {
+      const dx = p.x - g.down.x;
+      const dy = p.y - g.down.y;
+      const by = (q: Pt): Pt => ({ x: q.x + dx, y: q.y + dy });
+      const m = g.mark;
+      switch (m.kind) {
+        case "arrow":
+          return { ...m, from: by(m.from), to: by(m.to) };
+        case "box":
+        case "blur":
+          return { ...m, rect: { ...m.rect, x: m.rect.x + dx, y: m.rect.y + dy } };
+        case "text":
+          return { ...m, at: by(m.at) };
+      }
+      break;
+    }
+    case "handle": {
+      const m = g.mark;
+      if (m.kind === "arrow") return g.handle === 0 ? { ...m, from: p } : { ...m, to: p };
+      if (m.kind === "box" || m.kind === "blur") {
+        // The opposite corner stays put.
+        return { ...m, rect: between(corners(m.rect)[(g.handle + 2) % 4], p) };
+      }
+      return m;
+    }
+  }
+}
+
+/** The rectangle a mark covers, for placing its menu and selection outline. */
+export function markBounds(m: Mark, measureText: (m: TextMark) => Box): Box {
+  switch (m.kind) {
+    case "arrow":
+      return between(m.from, m.to);
+    case "box":
+    case "blur":
+      return normalizeBox(m.rect);
+    case "text":
+      return measureText(m);
+  }
+}

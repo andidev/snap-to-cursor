@@ -430,7 +430,11 @@ pub fn serve_frozen(
             FrozenImage::Display(d) => s.png(d).map(|p| p.to_vec()),
             FrozenImage::Capture => s.capture_png(),
         });
-        let builder = tauri::http::Response::builder().header("Cache-Control", "no-store");
+        // The editor fetches the capture into a canvas it exports as PNG; without CORS the
+        // canvas would be tainted (the page's origin is not `frozen://`).
+        let builder = tauri::http::Response::builder()
+            .header("Cache-Control", "no-store")
+            .header("Access-Control-Allow-Origin", "*");
         let response = match png {
             Some(png) => builder
                 .status(200)

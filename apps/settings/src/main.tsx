@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import "./index.css";
 import App from "./App";
 import PairWindow from "./PairWindow";
+import Editor from "./screenshot/Editor";
 import Picker from "./screenshot/Picker";
 
 // One page serves every window: the Mac app opens `index.html#pair` for "Connect a phone…" and
@@ -10,8 +11,7 @@ import Picker from "./screenshot/Picker";
 // `index.html#editor` for the screenshot editor.
 function page() {
   if (window.location.hash === "#pair") return <PairWindow />;
-  // The editor itself comes later; until then its window stays empty.
-  if (window.location.hash === "#editor") return null;
+  if (window.location.hash === "#editor") return <Editor />;
   if (window.location.hash === "#picker") {
     // The overlay window is transparent until the frozen image arrives.
     document.documentElement.style.background = "transparent";
