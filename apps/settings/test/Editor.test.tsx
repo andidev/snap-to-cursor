@@ -394,6 +394,40 @@ describe("screenshot editor", () => {
     expect(calls("screenshot_done")).toEqual([]);
   });
 
+  it("escape_first_deselects_then_asks_again_before_losing_marks", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 200]); // a selected arrow
+    expect(menu()).not.toBeNull();
+    key("Escape");
+    // Deselected, nothing discarded.
+    expect(menu()).toBeNull();
+    expect(calls("screenshot_discard")).toEqual([]);
+    // With marks drawn, Esc only warns.
+    key("Escape");
+    expect(calls("screenshot_discard")).toEqual([]);
+    expect(screen.getByRole("status").textContent).toContain("Press Esc again");
+    // A second Esc discards.
+    key("Escape");
+    expect(calls("screenshot_discard")).toEqual([["screenshot_discard"]]);
+  });
+
+  it("the_discard_warning_goes_away_and_esc_warns_again", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 200]);
+    key("Escape"); // deselect
+    vi.useFakeTimers();
+    try {
+      key("Escape");
+      expect(screen.queryByRole("status")).not.toBeNull();
+      act(() => vi.advanceTimersByTime(4000));
+      expect(screen.queryByRole("status")).toBeNull();
+      key("Escape");
+      expect(calls("screenshot_discard")).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("cmd_w_discards", async () => {
     await renderEditor();
     key("w", { metaKey: true });
@@ -429,7 +463,11 @@ describe("screenshot editor", () => {
     expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
     expect(calls("screenshot_discard")).toEqual([]);
     expect(painted()).toMatchObject([{ kind: "arrow" }, { text: "Hi" }, { text: "Yo" }]);
-    // Then the keys are the editor's again.
+    // Then the keys are the editor's again: Esc lets go of the selected text, then (with
+    // marks drawn) asks for a second Esc before discarding.
+    key("Escape");
+    key("Escape");
+    expect(calls("screenshot_discard")).toHaveLength(0);
     key("Escape");
     expect(calls("screenshot_discard")).toHaveLength(1);
   });

@@ -45,6 +45,8 @@ const DRAG_MIN_PT = 4;
 /** How near, in points, the pointer must be to a mark or a handle to grab it. */
 const HIT_PT = 6;
 const HANDLE_PT = 9;
+/** How long the "Press Esc again" warning waits for the second Esc. */
+const ESC_AGAIN_MS = 3000;
 
 const FINISH_REQUEST_EVENT = "screenshot:finish-request";
 const SWATCHES: Color[] = ["red", "blue", "green", "black", "white"];
@@ -98,6 +100,15 @@ export default function Editor() {
   /** Done is running, or the editor is going away: input is ignored. */
   const finishing = useRef(false);
   const [cursor, setCursor] = useState("crosshair");
+  /** Esc was pressed once with marks drawn: a second Esc, while this shows, discards. */
+  const [escArmed, setEscArmed] = useState(false);
+  const escTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (escTimer.current) clearTimeout(escTimer.current);
+    },
+    [],
+  );
   const [view, setView] = useState({ w: window.innerWidth, h: window.innerHeight });
   const canvas = useRef<HTMLCanvasElement>(null);
 
@@ -393,7 +404,18 @@ export default function Editor() {
       void done();
     } else if (e.key === "Escape") {
       e.preventDefault();
-      discard();
+      const d = history.current.doc;
+      if (d.selected) {
+        // First, Esc only lets go of the selected mark.
+        apply({ type: "select", id: null });
+      } else if (d.marks.length && !escArmed) {
+        // Marks would be lost: ask for a second Esc.
+        setEscArmed(true);
+        if (escTimer.current) clearTimeout(escTimer.current);
+        escTimer.current = setTimeout(() => setEscArmed(false), ESC_AGAIN_MS);
+      } else {
+        discard();
+      }
     } else if ((e.key === "Backspace" || e.key === "Delete") && history.current.doc.selected) {
       e.preventDefault();
       apply({ type: "delete", id: history.current.doc.selected });
@@ -457,6 +479,14 @@ export default function Editor() {
               onAction={apply}
             />
           )}
+        </div>
+      )}
+      {escArmed && (
+        <div
+          role="status"
+          className="pointer-events-none fixed inset-x-0 bottom-[72px] mx-auto w-fit rounded-full bg-[#15171c]/90 px-3 py-1.5 text-[12px] text-white shadow-[0_6px_18px_rgba(0,0,0,.25)]"
+        >
+          Press <b>Esc</b> again to discard this screenshot and your marks
         </div>
       )}
       <EditorBar
