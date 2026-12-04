@@ -379,6 +379,11 @@ impl LatestCapture {
         *self.0.lock().unwrap() = Some(rec);
     }
 
+    /// The latest capture, however old.
+    pub fn get(&self) -> Option<CaptureRecord> {
+        self.0.lock().unwrap().clone()
+    }
+
     pub fn get_since(&self, max_age: chrono::Duration) -> Option<CaptureRecord> {
         let rec = self.0.lock().unwrap().clone()?;
         (Utc::now() - rec.captured_at <= max_age).then_some(rec)

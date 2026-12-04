@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capabilities for the settings, pair, screenshot picker and screenshot editor windows",
-  "windows": ["settings", "pair", "picker-*", "screenshot-editor"],
+  "windows": ["settings", "pair", "picker-*", "screenshot-editor-*"],
   "permissions": ["core:default"]
 }

@@ -16,7 +16,7 @@ use tauri::{
 };
 
 use super::picker::GestureDto;
-use super::session::{EditorInit, FinishOutcome, Session, StartOutcome};
+use super::session::{EditorInit, FinishOutcome, OpenOutcome, Pending, Session, StartOutcome};
 use super::settings::{GoesTo, PickerStyle, ScreenshotConfig};
 use super::Rect;
 use crate::commands::ShortcutRegistrar;
@@ -33,11 +33,57 @@ pub const FINISH_REQUEST_EVENT: &str = "screenshot:finish-request";
 /// The custom scheme serving the frozen display images (`frozen://<display id>?s=<session>`) and
 /// the editor's capture (`frozen://capture`).
 pub const SCHEME: &str = "frozen";
-pub const EDITOR_LABEL: &str = "screenshot-editor";
+/// Editor windows are `screenshot-editor-<n>`: see [`next_editor_label`].
+const EDITOR_LABEL_PREFIX: &str = "screenshot-editor-";
+
+/// A new editor window's label. Unique, because a closed editor is destroyed a moment later
+/// and keeps its label until then: a new editor opened meanwhile can't reuse it.
+fn next_editor_label() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{EDITOR_LABEL_PREFIX}{n}")
+}
+
+/// The label of the newest editor window (empty before the first).
+static CURRENT_EDITOR: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// The open (or just closed, not yet destroyed) editor window.
+fn editor_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    let label = CURRENT_EDITOR.lock().unwrap().clone();
+    app.get_webview_window(&label)
+}
+
+/// Asks the open editor to finish as if Done were pressed.
+fn request_finish(app: &AppHandle) {
+    let label = CURRENT_EDITOR.lock().unwrap().clone();
+    let _ = app.emit_to(EventTarget::webview_window(label), FINISH_REQUEST_EVENT, ());
+}
+
+/// An image opened before setup managed the session, for setup to open.
+static LAUNCH_OPEN: LaunchOpen = LaunchOpen::new();
+
+/// An Open With that arrived before setup managed the session (a launch by opening a file).
+#[derive(Default)]
+pub struct LaunchOpen(std::sync::Mutex<Option<(std::path::PathBuf, bool)>>);
+
+impl LaunchOpen {
+    pub const fn new() -> Self {
+        LaunchOpen(std::sync::Mutex::new(None))
+    }
+    pub fn hold(&self, path: std::path::PathBuf, beside: bool) {
+        *self.0.lock().unwrap() = Some((path, beside));
+    }
+    pub fn take(&self) -> Option<(std::path::PathBuf, bool)> {
+        self.0.lock().unwrap().take()
+    }
+}
 const LABEL_PREFIX: &str = "picker-";
 const PERMISSION_TITLE: &str = "Screen Recording permission needed";
 const PERMISSION_MESSAGE: &str =
     "SnapToCursor needs Screen Recording permission to take screenshots.";
+const OPEN_FAILED_TITLE: &str = "Couldn't open the image";
+const NOTHING_TO_EDIT_TITLE: &str = "No screenshot to edit";
+const NOTHING_TO_EDIT_MESSAGE: &str = "Take a screenshot first.";
 
 /// The overlay window's label for a display.
 pub fn label(display: u32) -> String {
@@ -125,6 +171,9 @@ pub fn setup(app: &AppHandle, session: Session) {
     }
     app.manage(Arc::new(session));
     ensure_overlays(app, &super::display_frames());
+    if let Some((path, beside)) = LAUNCH_OPEN.take() {
+        open_image(app, path, beside);
+    }
     #[cfg(target_os = "macos")]
     if let Err(e) = install_shortcut_plugin(app) {
         eprintln!("screenshot: could not set up the shortcut: {e}");
@@ -211,6 +260,7 @@ fn overlay_margin(display: Rect, displays: &[Rect]) -> Margin {
 }
 
 /// The overlay window's frame for a display: the display, grown by its margin.
+#[cfg(any(target_os = "macos", test))]
 fn overlay_window_frame(display: Rect, m: Margin) -> Rect {
     Rect {
         x: display.x - m.left,
@@ -302,6 +352,50 @@ pub fn take_screenshot(app: &AppHandle) {
     std::thread::spawn(move || start(&app, &session, pressed));
 }
 
+/// Open With (an image file) or Edit Last Screenshot: the image opens in the editor on the
+/// display under the mouse. `beside`: Folder mode saves next to the file. Any thread.
+pub fn open_image(app: &AppHandle, path: std::path::PathBuf, beside: bool) {
+    let Some(session) = session_state(app) else {
+        // Launched by opening the file: setup hasn't run yet, and opens it when it does.
+        LAUNCH_OPEN.hold(path, beside);
+        return;
+    };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let displays = super::display_frames();
+        let mouse = super::mouse_location();
+        let Some(&(id, frame)) = displays
+            .iter()
+            .find(|(_, f)| mouse.is_some_and(|p| f.contains(p)))
+            .or(displays.first())
+        else {
+            eprintln!("screenshot: no display to open {} on", path.display());
+            return;
+        };
+        match session.open_image(&path, beside, frame, super::display_scale(id)) {
+            OpenOutcome::Editing => open_editor(&app, &session),
+            OpenOutcome::FinishingEditor => {
+                request_finish(&app);
+            }
+            OpenOutcome::Busy => eprintln!("screenshot: picking; ignored {}", path.display()),
+            OpenOutcome::Failed(reason) => {
+                TauriNotifier(app.clone()).notify(OPEN_FAILED_TITLE, &reason)
+            }
+        }
+    });
+}
+
+/// The menu's Edit Last Screenshot: the latest screenshot in the editor, or a notification.
+pub fn edit_last_screenshot(app: &AppHandle) {
+    let Some(session) = session_state(app) else {
+        return;
+    };
+    match session.latest_screenshot() {
+        Some(path) => open_image(app, path, false),
+        None => TauriNotifier(app.clone()).notify(NOTHING_TO_EDIT_TITLE, NOTHING_TO_EDIT_MESSAGE),
+    }
+}
+
 /// Runs the shortcut: show the overlays and grab meanwhile, or whatever else the session says.
 /// Background thread.
 fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant) {
@@ -330,8 +424,7 @@ fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant) {
         }
         StartOutcome::Unsupported => eprintln!("screenshot: not supported here"),
         StartOutcome::FinishingEditor => {
-            let target = EventTarget::webview_window(EDITOR_LABEL);
-            let _ = app.emit_to(target, FINISH_REQUEST_EVENT, ());
+            request_finish(app);
         }
     }
 }
@@ -472,17 +565,15 @@ fn release_keyboard_soon(app: &AppHandle) {
 }
 
 fn build_editor(app: &AppHandle, frame: Rect) -> tauri::Result<tauri::WebviewWindow> {
-    let w = WebviewWindowBuilder::new(
-        app,
-        EDITOR_LABEL,
-        WebviewUrl::App("index.html#editor".into()),
-    )
-    .title("SnapToCursor Screenshot")
-    .minimizable(false)
-    .visible(false)
-    .position(frame.x, frame.y)
-    .inner_size(frame.w, frame.h)
-    .build()?;
+    let label = next_editor_label();
+    let w = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html#editor".into()))
+        .title("SnapToCursor Screenshot")
+        .minimizable(false)
+        .visible(false)
+        .position(frame.x, frame.y)
+        .inner_size(frame.w, frame.h)
+        .build()?;
+    *CURRENT_EDITOR.lock().unwrap() = label;
     // The close button (and ⌘W) count as Esc.
     let handle = app.clone();
     w.on_window_event(move |event| {
@@ -501,7 +592,9 @@ fn open_editor(app: &AppHandle, session: &Arc<Session>) {
     };
     let (handle, session) = (app.clone(), session.clone());
     let _ = app.run_on_main_thread(move || {
-        if let Some(old) = handle.get_webview_window(EDITOR_LABEL) {
+        // A just-closed editor is hidden and waits to be destroyed; the new one has its own
+        // label, so it needn't wait.
+        if let Some(old) = editor_window(&handle) {
             let _ = old.destroy();
         }
         match build_editor(&handle, frame) {
@@ -544,7 +637,7 @@ fn editor_findable(app: &AppHandle, open: bool) {
 /// Brings an open editor back to the front (the tray's "Show Screenshot Editor", a click on
 /// the Dock icon). False when no editor is open. Main thread only.
 pub fn bring_editor_back(app: &AppHandle) -> bool {
-    match app.get_webview_window(EDITOR_LABEL) {
+    match editor_window(app) {
         Some(w) if w.is_visible().unwrap_or(false) => {
             let _ = w.unminimize();
             let _ = w.set_focus();
@@ -558,7 +651,7 @@ pub fn bring_editor_back(app: &AppHandle) -> bool {
 fn close_editor(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        if let Some(w) = handle.get_webview_window(EDITOR_LABEL) {
+        if let Some(w) = editor_window(&handle) {
             let _ = w.hide();
             destroy_later(w);
         }
@@ -753,9 +846,13 @@ pub async fn screenshot_done(
         .map_err(|e| e.to_string())?;
     if !matches!(outcome, FinishOutcome::Failed(_)) {
         close_editor(&app);
-        if session.take_start_pending() {
-            let app = app.clone();
-            std::thread::spawn(move || start(&app, &session, Instant::now()));
+        match session.take_pending() {
+            Some(Pending::Pick) => {
+                let app = app.clone();
+                std::thread::spawn(move || start(&app, &session, Instant::now()));
+            }
+            Some(Pending::Open { path, beside }) => open_image(&app, path, beside),
+            None => {}
         }
     }
     Ok(outcome)
@@ -894,9 +991,47 @@ mod tests {
         assert_eq!(label(7), "picker-7");
         assert_eq!(display_of_label(&label(69733378)), Some(69733378));
         assert_eq!(display_of_label("settings"), None);
-        assert_eq!(display_of_label(EDITOR_LABEL), None);
+        assert_eq!(display_of_label(&next_editor_label()), None);
         assert_eq!(display_of_label("picker-"), None);
         assert_eq!(display_of_label("picker-x"), None);
+    }
+
+    #[test]
+    fn every_editor_window_gets_its_own_label() {
+        // A closed editor is destroyed only later, and its label stays taken until then.
+        let (a, b) = (next_editor_label(), next_editor_label());
+        assert_ne!(a, b);
+        let caps: serde_json::Value =
+            serde_json::from_str(include_str!("../../capabilities/default.json")).unwrap();
+        let windows: Vec<&str> = caps["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w.as_str().unwrap())
+            .collect();
+        for l in [&a, &b] {
+            assert!(l.starts_with("screenshot-editor-"), "{l}");
+            assert!(
+                windows.iter().any(|w| w
+                    .strip_suffix('*')
+                    .map_or(*w == l.as_str(), |p| l.starts_with(p))),
+                "{l} has no capability in {windows:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_open_before_setup_is_held_until_setup() {
+        let held = LaunchOpen::default();
+        assert_eq!(held.take(), None);
+        held.hold(std::path::PathBuf::from("/a.png"), true);
+        // Only the newest is kept, as Open With opens one image.
+        held.hold(std::path::PathBuf::from("/b.png"), true);
+        assert_eq!(
+            held.take(),
+            Some((std::path::PathBuf::from("/b.png"), true))
+        );
+        assert_eq!(held.take(), None);
     }
 
     #[test]
