@@ -1,0 +1,59 @@
+name: Bug report
+description: Something in SnapToCursor doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! "Report an issue…" in the SnapToCursor menu fills in the version and system for you.
+
+        **Don't paste your pairing link or QR code here**: it lets anyone on your network send files to your computer.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you see? Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Take a photo on the phone
+        2. …
+  - type: input
+    id: version
+    attributes:
+      label: SnapToCursor version
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Computer
+      description: Operating system and version.
+      placeholder: "macOS 15.2 (aarch64)"
+    validations:
+      required: true
+  - type: input
+    id: phone
+    attributes:
+      label: Phone and browser
+      placeholder: "iPhone 15, Safari"
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Where were the captures going?
+      options:
+        - Pasted into an app
+        - Saved to a folder
+        - An agent over MCP (Claude Code, Cursor, …)
+        - Not sure

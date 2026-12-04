@@ -535,6 +535,14 @@ describe("updates", () => {
     expect(screen.getByText("SnapToCursor 0.1.0")).toBeTruthy();
   });
 
+  it("reports an issue from the footer", async () => {
+    await renderApp();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Report an issue" }));
+    });
+    expect(invoke).toHaveBeenCalledWith("report_issue");
+  });
+
   it("offers an available update", async () => {
     current = { ...status, update: { current: "0.1.0", available: "0.2.0", downloading: false } };
     await renderApp();

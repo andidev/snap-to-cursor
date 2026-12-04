@@ -15,6 +15,8 @@ All notable changes to SnapToCursor are listed here. The format follows
   and Done replaces it with the marked-up image; going to a folder, Done saves it to your save
   folder. The editor's own toggle chooses. Agents get it from `get_latest_capture`. Needs
   macOS 14 and Screen Recording permission.
+- "Report an issue…" in the menu (and at the bottom of Settings) opens a bug report on GitHub
+  with your SnapToCursor version and system already filled in.
 
 ## [0.3.0] - 2026-12-03
 
