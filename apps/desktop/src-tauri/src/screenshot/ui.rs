@@ -20,6 +20,7 @@ use super::session::{EditorInit, FinishOutcome, Session, StartOutcome};
 use super::settings::{GoesTo, PickerStyle, ScreenshotConfig};
 use super::Rect;
 use crate::commands::ShortcutRegistrar;
+#[cfg(not(target_os = "linux"))]
 use crate::delivery::{PermissionPane, Permissions, PlatformPermissions};
 use crate::notify::{Notifier, TauriNotifier};
 
@@ -322,6 +323,8 @@ fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant) {
         }
         StartOutcome::NeedsPermission => {
             eprintln!("screenshot: no Screen Recording permission");
+            // Linux's permissions need the keyboard grant, and Linux never asks for this one.
+            #[cfg(not(target_os = "linux"))]
             PlatformPermissions.open_settings(PermissionPane::ScreenRecording);
             TauriNotifier(app.clone()).notify(PERMISSION_TITLE, PERMISSION_MESSAGE);
         }
