@@ -401,6 +401,12 @@ pub fn install_update(app: AppHandle, state: State<'_, Arc<SettingsState>>) -> R
     Ok(())
 }
 
+/// Open a new GitHub issue on the bug report form, with the version and system filled in.
+#[tauri::command]
+pub fn report_issue() {
+    crate::report_issue::open();
+}
+
 /// Rotate the pairing token and return the new URLs.
 fn revoke_urls(
     s: &SettingsState,

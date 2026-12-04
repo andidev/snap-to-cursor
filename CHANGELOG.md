@@ -17,6 +17,8 @@ All notable changes to SnapToCursor are listed here. The format follows
   macOS 14 and Screen Recording permission.
 - While a screenshot is being edited, SnapToCursor shows in the Dock and in ⌘Tab, and the menu
   has Show Screenshot Editor, so an editor behind another window is easy to bring back.
+- "Report an issue…" in the menu (and at the bottom of Settings) opens a bug report on GitHub
+  with your SnapToCursor version and system already filled in.
 
 ## [0.3.0] - 2026-12-03
 

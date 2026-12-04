@@ -4,6 +4,7 @@
 //! - `data_base()`: the per-user folder the app's data folder sits in.
 //! - `downloads_dir()`: where "Save to folder" saves until a custom folder is chosen.
 //! - `reveal(dir)`: show a folder in Finder or File Explorer.
+//! - `open_url(url)`: open a web page in the default browser.
 //! - `launch_app()`: start the app from the stdio shim.
 //! - `local_host_name()`, `computer_name()`: the computer's network and display names.
 //! - `own_ipv6_prefixes()`: the computer's IPv6 addresses and prefix lengths.

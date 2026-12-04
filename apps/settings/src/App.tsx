@@ -313,6 +313,7 @@ export default function App() {
   const showFolder = () => act(() => invoke("open_save_folder"));
   const setCleanup = (days: number | null) => act(() => invoke("set_cleanup_days", { days }));
   const installUpdate = () => act(() => invoke("install_update"));
+  const reportIssue = () => act(() => invoke("report_issue"));
   const setMode = (next: DeliveryMode) => act(() => invoke("set_delivery_mode", { mode: next }));
   const setPhoneName = (name: string) => act(() => invoke("set_phone_name", { name }));
   const shots = status.screenshots;
@@ -723,7 +724,13 @@ export default function App() {
         )}
       </Group>
 
-      <footer className="mt-2 text-center text-xs text-muted">SnapToCursor {status.update.current}</footer>
+      <footer className="mt-2 text-center text-xs text-muted">
+        <span>SnapToCursor {status.update.current}</span>
+        {" · "}
+        <button type="button" className="underline underline-offset-2 hover:text-ink" onClick={reportIssue}>
+          Report an issue
+        </button>
+      </footer>
     </main>
   );
 }

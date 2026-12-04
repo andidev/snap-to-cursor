@@ -290,6 +290,7 @@ pub fn run() {
             commands::reset_delivery_folder,
             commands::open_permission_settings,
             commands::install_update,
+            commands::report_issue,
             commands::set_screenshot_shortcut,
             commands::set_screenshot_picker_style,
             crate::screenshot::ui::picker_hover,
@@ -318,6 +319,8 @@ pub fn run() {
                 MenuItemBuilder::with_id("save-folder", "Open save folder").build(app)?;
             let test_request =
                 MenuItemBuilder::with_id("test-request", "Send test request").build(app)?;
+            let report_issue =
+                MenuItemBuilder::with_id("report-issue", "Report an issue…").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
             let ports = Ports::load(&paths.settings_file);
             // One screenshot settings for the session, the menu and Settings.
@@ -334,7 +337,7 @@ pub fn run() {
             };
             let mut menu = menu
                 .separator()
-                .items(&[&settings, &save_folder, &test_request]);
+                .items(&[&settings, &save_folder, &test_request, &report_issue]);
             let pairing = Arc::new(Pairing::load_or_create(&paths.token_file)?);
             // One queue and presence for the whole app, shared by the phone and MCP servers.
             let queue = Queue::new();
@@ -574,6 +577,7 @@ pub fn run() {
                         tray_updates.clone(),
                         install_queue.clone(),
                     ),
+                    "report-issue" => crate::report_issue::open(),
                     "quit" => app.exit(0),
                     _ => {}
                 });

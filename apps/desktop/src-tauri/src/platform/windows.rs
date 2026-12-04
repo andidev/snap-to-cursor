@@ -85,6 +85,13 @@ pub fn reveal(dir: &Path) {
     let _ = Command::new("explorer.exe").arg(dir).spawn();
 }
 
+/// Open a web page in the default browser. Not `cmd /c start`, which splits the URL at `&`.
+pub fn open_url(url: &str) {
+    let _ = Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn();
+}
+
 /// Start SnapToCursor from the stdio shim: the shim is the app's own exe, so run it again
 /// without arguments, detached. If the app is already running, it only brings Settings forward.
 pub fn launch_app() -> io::Result<()> {

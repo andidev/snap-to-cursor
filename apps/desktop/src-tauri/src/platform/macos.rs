@@ -24,6 +24,11 @@ pub fn reveal(dir: &Path) {
     let _ = Command::new("open").arg(dir).spawn();
 }
 
+/// Open a web page in the default browser.
+pub fn open_url(url: &str) {
+    let _ = Command::new("open").arg(url).spawn();
+}
+
 /// `open -b dev.andidev.snaptocursor`, keeping its output off our stdout.
 pub fn launch_app() -> io::Result<()> {
     let status = Command::new("open")
