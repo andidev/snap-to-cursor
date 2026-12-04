@@ -1,0 +1,84 @@
+# Linux screenshots checklist results, 2026-12-04
+
+A debug build (`cargo build --features tauri/custom-protocol`) of branch
+`claude/screenshot-linux-impl`, run in the Ubuntu 24.04.5 VirtualBox VM (GNOME 46 on Wayland,
+session `ubuntu`, one 1278×798 display at scale 1, xdg-desktop-portal 1.18.4,
+xdg-desktop-portal-gnome 46.2). Keys were sent as scan codes (`VBoxManage controlvm …
+keyboardputscancode`), the mouse through the VirtualBox COM API
+(`IMouse.PutMouseEventAbsolute`); results were read from VM screen captures, the app log, the
+clipboard (`xclip`, `wl-paste`) and GNOME's settings (`gsettings`). The app was started both
+from SSH and in `app-gnome-SnapToCursor-<n>.scope`, the unit GNOME's autostart and app grid use.
+
+## Decisions
+
+- **Capture:** the xdg Screenshot portal, non-interactive: one image of the whole desktop, cut
+  per display. About 230–450 ms per grab. It works on GNOME and KDE, on Wayland and X11.
+- **Windows:** Wayland tells no app where other windows are, so the window list is empty. A
+  click takes the display under it, and a drag takes an area. On X11 the same holds (there is
+  no window list from the portal either).
+- **Overlays:** shown only after the grab (the portal can't leave our windows out), fullscreen
+  on their own display.
+- **Shortcut:** GNOME 46 has no GlobalShortcuts portal. On GNOME with Wayland, SnapToCursor
+  writes its own custom keyboard shortcut. Its command reaches the running app over D-Bus (the
+  single-instance plugin), or starts the app with `--screenshot`. On X11 it's a global shortcut.
+  On other Wayland desktops there's no shortcut: the tray's Take Screenshot works, or a desktop
+  shortcut for `snaptocursor --screenshot`.
+- **Permission:** GNOME asks once ("Allow Applications to Take Screenshots?"). The portal keeps
+  the answer per app id, which it takes from the app's systemd unit. GNOME shows the question
+  for an app id only while the focused window belongs to `<id>.desktop`: never from a shortcut
+  pressed in another app, and never for an AppImage started at login. So SnapToCursor moves
+  itself into a scope of its own (`snaptocursor-<pid>.scope`) at start. The portal then knows
+  it by no id, as it knows an app started from a terminal, and GNOME asks from anywhere.
+  **For the owner to confirm** (see the PR).
+
+## Results
+
+| # | Check | Result |
+|---|-------|--------|
+| 1 | Alt+Shift+2 registers as a GNOME custom shortcut (`<Alt><Shift>2`, listed in Keyboard settings) | Pass |
+| 2 | Alt+Shift+2 opens the picker with the frozen screen and the hint pill | Pass, 260–470 ms after the key |
+| 3 | Drag an area → editor with the crop; arrow + Enter → marked-up PNG on the clipboard, focus back in Writer | Pass (640×410 PNG with the arrow) |
+| 4 | Click → the whole display in the editor; Enter → 1278×798 PNG on the clipboard | Pass |
+| 5 | Paste into LibreOffice Writer (Ctrl+V) | Pass |
+| 6 | Copy text in Writer, take a screenshot, Esc in the editor → the text is back with all its types | Pass |
+| 7 | Esc on the picker, 10 rounds in a row | Pass after the fix below (before: about 1 in 4 lost) |
+| 8 | Enter on the picker (whole display), then Esc in the editor, 8 rounds | Pass after the fix below (before: 2 of 6 lost) |
+| 9 | Shortcut again while picking cancels | Pass |
+| 10 | Downloads in the editor → PNG in `~/Downloads`; switching back to Clipboard | Pass |
+| 11 | Tray → Take Screenshot | Pass after the fix below (before: the fading menu was in the image) |
+| 12 | Settings → Screenshots shows on Linux; record Alt+Shift+3 → GNOME binding `<Alt><Shift>3`; Alt+Shift+3 opens the picker, Alt+Shift+2 no longer does; back to Alt+Shift+2 | Pass |
+| 13 | Record keys another GNOME custom shortcut holds (Alt+Shift+5) | GNOME takes the keys before Settings sees them: nothing is recorded, the field keeps waiting. Documented in the README |
+| 14 | App not running: Alt+Shift+2 starts it and shows the picker | Pass (465 ms) after the scope fix; before it, the grab failed: the portal knew the app as `sh` and GNOME refused to ask |
+| 15 | First use, started like autostart: Alt+Shift+2 → GNOME asks; Deny → "Screenshots were not allowed"; Alt+Shift+2 → "Screenshots are turned off" (the Deny is forgotten); Alt+Shift+2 → GNOME asks; Allow → picker, the dialog not in the image | Pass after the scope fix; before it, GNOME refused to ask even with Settings in front |
+| 16 | The portal's file in `~/Pictures` is deleted after each grab | Pass |
+| 17 | Repeated grabs (10 in a row in one run, over 30 in all) | Pass after the fix below (before: the second grab hung) |
+| 18 | `cargo test` (357 unit tests and the integration tests), `cargo clippy --all-targets` | Pass; clippy shows only the four earlier warnings (win_rules, ifaddrs, windows_rules) |
+| 19 | Ignored hardware tests: `linux_clipboard` round trip and restore, `the_portal_takes_a_screenshot` | Pass |
+| 20 | Settings `pnpm test` (196) and `tsc` | Pass |
+
+## Fixed during the run
+
+- **Lost keys on the picker:** WebKitGTK sometimes drops a key its just-shown window got. The
+  GTK window now takes Esc (cancels there), Enter and F (sent to the page as an event) first.
+- **Second grab hung:** each grab ran on a private Tokio runtime, but ashpd keeps its D-Bus
+  connection on the first one. Grabs now run on the app's runtime.
+- **Tray menu in the image:** Take Screenshot from the menu waits 300 ms for GNOME's menu to fade.
+- **Permission:** read and reset for the app's own portal id, not always the empty id. Deny now
+  reads "screenshots were not allowed" instead of the portal's raw error. The scope move above.
+
+## Not tested
+
+- X11 sessions: "Ubuntu on Xorg" draws only black in this VM (VMSVGA without 3D).
+- Several displays and fractional scaling (the VM has one display at scale 1). The cutting is
+  unit-tested.
+- KDE Plasma and other Wayland desktops.
+- A real `.deb` or AppImage of this branch (the run used a debug build, started in the unit
+  GNOME's autostart uses).
+- Open With on Linux: the `.desktop` file's `Exec` has no `%F` yet, so a file opened with
+  SnapToCursor doesn't reach it. A follow-up.
+- Keyboard access (pasting phone captures) after the scope move was not tested end to end; this
+  VM's grants were already stored for the empty app id.
+
+During the run the VM froze for about four minutes (kernel RCU stall, all CPUs); systemd's
+watchdog then restarted logind, which ended the GNOME session. Not caused by the app; the VM was
+reset and the run went on.
