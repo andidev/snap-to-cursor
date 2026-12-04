@@ -1,0 +1,153 @@
+// Annotation marks: the model, its reducer, undo history and hit-testing.
+// Pure TypeScript shared by every OS; coordinates are image pixels.
+
+export type Color = "red" | "blue" | "green" | "black" | "white";
+
+export const COLORS: Record<Color, string> = {
+  red: "#e5484d",
+  blue: "#3b5bff",
+  green: "#1f9d55",
+  black: "#15171c",
+  white: "#ffffff",
+};
+
+export type Pt = { x: number; y: number };
+export type Box = { x: number; y: number; w: number; h: number };
+type TextMark = { id: string; kind: "text"; at: Pt; text: string; color: Color };
+export type Mark =
+  | { id: string; kind: "arrow"; from: Pt; to: Pt; both: boolean; color: Color }
+  | { id: string; kind: "box"; rect: Box; color: Color }
+  | TextMark
+  | { id: string; kind: "blur"; rect: Box };
+
+export type Doc = { marks: Mark[]; selected: string | null; lastColor: Color };
+
+export type Action =
+  | { type: "add"; mark: Mark }
+  | { type: "update"; mark: Mark }
+  | { type: "delete"; id: string }
+  | { type: "select"; id: string | null }
+  | { type: "flip"; id: string }
+  | { type: "toggleBoth"; id: string }
+  | { type: "color"; id: string; color: Color };
+
+function mapMark(doc: Doc, id: string, f: (m: Mark) => Mark): Doc {
+  return { ...doc, marks: doc.marks.map((m) => (m.id === id ? f(m) : m)) };
+}
+
+export function reduce(doc: Doc, a: Action): Doc {
+  switch (a.type) {
+    case "add":
+      return { ...doc, marks: [...doc.marks, a.mark], selected: a.mark.id };
+    case "update":
+      return mapMark(doc, a.mark.id, () => a.mark);
+    case "delete":
+      return {
+        ...doc,
+        marks: doc.marks.filter((m) => m.id !== a.id),
+        selected: doc.selected === a.id ? null : doc.selected,
+      };
+    case "select":
+      return { ...doc, selected: a.id };
+    case "flip":
+      return mapMark(doc, a.id, (m) => (m.kind === "arrow" ? { ...m, from: m.to, to: m.from } : m));
+    case "toggleBoth":
+      return mapMark(doc, a.id, (m) => (m.kind === "arrow" ? { ...m, both: !m.both } : m));
+    case "color": {
+      const next = mapMark(doc, a.id, (m) => (m.kind === "blur" ? m : { ...m, color: a.color }));
+      return { ...next, lastColor: a.color };
+    }
+  }
+}
+
+/** Undo/redo over whole docs. Selection changes are not undo steps. */
+export class History {
+  private past: Doc[] = [];
+  private future: Doc[] = [];
+  private current: Doc;
+
+  constructor(initial: Doc) {
+    this.current = initial;
+  }
+
+  get doc(): Doc {
+    return this.current;
+  }
+
+  apply(a: Action): Doc {
+    const next = reduce(this.current, a);
+    if (a.type !== "select") {
+      this.past.push(this.current);
+      this.future = [];
+    }
+    this.current = next;
+    return next;
+  }
+
+  undo(): Doc {
+    const prev = this.past.pop();
+    if (prev) {
+      this.future.push(this.current);
+      this.current = this.keepSelection(prev);
+    }
+    return this.current;
+  }
+
+  redo(): Doc {
+    const next = this.future.pop();
+    if (next) {
+      this.past.push(this.current);
+      this.current = this.keepSelection(next);
+    }
+    return this.current;
+  }
+
+  private keepSelection(target: Doc): Doc {
+    const sel = this.current.selected;
+    const selected = sel && target.marks.some((m) => m.id === sel) ? sel : null;
+    return { ...target, selected };
+  }
+}
+
+function distToSegment(p: Pt, a: Pt, b: Pt): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2));
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+function inBox(p: Pt, r: Box, pad: number): boolean {
+  return p.x >= r.x - pad && p.x <= r.x + r.w + pad && p.y >= r.y - pad && p.y <= r.y + r.h + pad;
+}
+
+/** Topmost (last) mark under `p`. Boxes are hit on their outline, not their inside. */
+export function hitTest(
+  marks: Mark[],
+  p: Pt,
+  tolerance: number,
+  measureText: (m: TextMark) => Box,
+): string | null {
+  for (let i = marks.length - 1; i >= 0; i--) {
+    const m = marks[i];
+    let hit = false;
+    switch (m.kind) {
+      case "arrow":
+        hit = distToSegment(p, m.from, m.to) <= tolerance;
+        break;
+      case "box":
+        hit =
+          inBox(p, m.rect, tolerance) &&
+          !inBox(p, { x: m.rect.x + tolerance, y: m.rect.y + tolerance, w: m.rect.w - 2 * tolerance, h: m.rect.h - 2 * tolerance }, 0);
+        break;
+      case "blur":
+        hit = inBox(p, m.rect, 0);
+        break;
+      case "text":
+        hit = inBox(p, measureText(m), tolerance);
+        break;
+    }
+    if (hit) return m.id;
+  }
+  return null;
+}
