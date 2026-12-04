@@ -44,6 +44,10 @@ Record a **video** or send **any file** from your phone the same way. Prefer fil
 
 Coding agents increasingly need to see the real world: *is the LED green now? what does the label on the router say?* SnapToCursor gives any MCP-capable agent (Claude Code, Cursor, Codex CLI, Gemini CLI, VS Code, Zed and more) a tool to **ask you for a photo or video**. The request shows up on your phone, you tap, the agent gets it. Answer with whatever fits: a photo, a video, or a screenshot or file you already have; the agent is told when it got something other than what it asked for. Agents can't watch video, so they receive **still frames** plus the path to the file.
 
+### Screenshots (Mac)
+
+Press **⌘⇧2** (changeable in Settings) and pick what to capture on any display: hover a window and click, drag an area, or click the empty desktop (or press Enter) for the whole screen. Esc cancels. A small editor opens: drag to draw an arrow, ⇧-drag for a box, double-click to add text, or use Blur to hide something. Click a mark to move or resize it, and ⌘Z undoes. **Done** (Enter) puts the screenshot on the clipboard, or saves it to your save folder, as you choose in Settings. It never pastes by itself, and Esc leaves no trace. Your agent gets it from `get_latest_capture`. Needs macOS 14 Sonoma or later and Screen Recording permission. Windows and Linux: not yet.
+
 ### Pair once
 
 Scan a QR code from the menu bar (or the Windows system tray) and you're connected, across reboots and Wi-Fi reconnects. Add the page to your Home Screen and it opens like an app. One phone can be paired with several computers, each with its own name.

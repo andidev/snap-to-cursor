@@ -6,6 +6,13 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Screenshots on the Mac: press ⌘⇧2 to pick a window, an area or the whole screen, mark it up
+  with arrows, boxes, text and blur, then copy it to the clipboard or save it to your save
+  folder. Agents get it from `get_latest_capture`. Needs macOS 14 and Screen Recording
+  permission.
+
 ### Changed
 
 - The Mac download is now `SnapToCursor_X.Y.Z_macOS.zip` instead of a `.dmg`. macOS asks you to
