@@ -21,9 +21,9 @@ All notable changes to SnapToCursor are listed here. The format follows
   PNG and a bitmap, kept out of clipboard history so Esc leaves no trace. Opening a PNG or JPEG
   with SnapToCursor (Open with) edits it.
 - Screenshots on Linux: Alt+Shift+2, the same picker and editor (Ctrl stands for ⌘). The screen
-  is taken through the screenshot portal (GNOME asks once to allow it). On GNOME with Wayland the
-  shortcut is a GNOME custom keyboard shortcut that SnapToCursor keeps up to date; on X11 it is
-  a global shortcut. Wayland doesn't tell apps where windows are, so there a click takes the
+  is taken through the screenshot portal (GNOME asks once to allow it). On GNOME (Wayland and Xorg)
+  the shortcut is a GNOME custom keyboard shortcut that SnapToCursor keeps up to date; on other
+  X11 desktops it is a global shortcut. Wayland doesn't tell apps where windows are, so there a click takes the
   whole screen and a drag an area. Esc puts back what the clipboard held. SnapToCursor now runs
   in a systemd scope of its own, so GNOME knows it the same way however it was started: it asks
   once more for keyboard access after this update, and then never again per way of starting.

@@ -18,11 +18,12 @@ from SSH and in `app-gnome-SnapToCursor-<n>.scope`, the unit GNOME's autostart a
   no window list from the portal either).
 - **Overlays:** shown only after the grab (the portal can't leave our windows out), fullscreen
   on their own display.
-- **Shortcut:** GNOME 46 has no GlobalShortcuts portal. On GNOME with Wayland, SnapToCursor
-  writes its own custom keyboard shortcut. Its command reaches the running app over D-Bus (the
-  single-instance plugin), or starts the app with `--screenshot`. On X11 it's a global shortcut.
-  On other Wayland desktops there's no shortcut: the tray's Take Screenshot works, or a desktop
-  shortcut for `snaptocursor --screenshot`.
+- **Shortcut:** GNOME 46 has no GlobalShortcuts portal. On GNOME, on Wayland and Xorg alike,
+  SnapToCursor writes its own custom keyboard shortcut. Its command reaches the running app over
+  D-Bus (the single-instance plugin), or starts the app with `--screenshot`. On other X11
+  desktops it's a global shortcut (the plugin grabs the keys). On other Wayland desktops there's
+  no shortcut: the tray's Take Screenshot works, or a desktop shortcut for
+  `snaptocursor --screenshot`. (GNOME on Xorg first used the plugin too; see below.)
 - **Permission:** GNOME asks once ("Allow Applications to Take Screenshots?"). The portal keeps
   the answer per app id, which it takes from the app's systemd unit. GNOME shows the question
   for an app id only while the focused window belongs to `<id>.desktop`: never from a shortcut
@@ -102,9 +103,40 @@ grant is for the empty id). After this update people are asked once more for it.
 | 15 | First use, started like autostart: Alt+Shift+2 → GNOME asks; Deny → "Screenshots were not allowed"; Alt+Shift+2 → "Screenshots are turned off" (the Deny is forgotten); Alt+Shift+2 → GNOME asks; Allow → picker, the dialog not in the image | Pass after the scope fix; before it, GNOME refused to ask even with Settings in front |
 | 16 | The portal's file in `~/Pictures` is deleted after each grab | Pass |
 | 17 | Repeated grabs (10 in a row in one run, over 30 in all) | Pass after the fix below (before: the second grab hung) |
-| 18 | `cargo test` (357 unit tests and the integration tests), `cargo clippy --all-targets` | Pass; clippy shows only the four earlier warnings (win_rules, ifaddrs, windows_rules) |
+| 18 | `cargo test` (358 unit tests and the integration tests), `cargo clippy --all-targets` | Pass; clippy shows only the four earlier warnings (win_rules, ifaddrs, windows_rules) |
 | 19 | Ignored hardware tests: `linux_clipboard` round trip and restore, `the_portal_takes_a_screenshot` | Pass |
 | 20 | Settings `pnpm test` (196) and `tsc` | Pass |
+
+## GNOME 46 on Xorg
+
+The same debug build, after switching the VM's session to "Ubuntu on Xorg" (VMSVGA with 3D on).
+
+| # | Check | Result |
+|---|-------|--------|
+| X1 | Alt+Shift+2 → picker with the hint pill; drag → editor; arrow + Enter → 600×450 PNG on the clipboard; Ctrl+V into Writer | Pass, 585–600 ms to the picker |
+| X2 | Esc on the picker, 10 rounds | Pass after the fix below (before: the picker never had the keyboard; Esc went to Writer) |
+| X3 | Enter on the picker → 1280×800 PNG; Esc in the editor → the text that was on the clipboard is back, no `xclip` left | Pass |
+| X4 | App not running: Alt+Shift+2 starts it and shows the picker; Esc closes it, 5 cold starts | Pass after the fix below (before: 1 in 4 kept the keyboard in Writer) |
+| X5 | Tray → Take Screenshot → picker without the menu; click → editor; Esc | Pass |
+| X6 | Settings → record Alt+Shift+3 → GNOME binding `<Alt><Shift>3`; it opens the picker and Alt+Shift+2 doesn't; back to Alt+Shift+2 | Pass |
+
+Found here: on Xorg the app grabbed the keys itself (the plugin), while the GNOME custom shortcut it
+had written under Wayland stayed, holding the same keys: a stale second binding that would keep
+the old keys working after a change in Settings. GNOME now always gets its custom shortcut, on
+Xorg too, which also lets the shortcut start the app.
+
+## KDE Plasma 5.27 on X11
+
+The same build in the "Plasma (X11)" session. KDE's portal takes the screenshot without asking.
+
+| # | Check | Result |
+|---|-------|--------|
+| K1 | Alt+Shift+2 (the plugin's key grab) → picker, 890–910 ms | Pass |
+| K2 | Esc on the picker, 10 rounds | Pass |
+| K3 | Drag → editor (with SnapToCursor's icon in the task bar); arrow + Enter → 600×450 PNG; Ctrl+V into Writer | Pass |
+| K4 | Enter → whole display; Esc in the editor → the clipboard's text is back, no `xclip` left | Pass |
+| K5 | Tray → Take Screenshot → picker; Esc, 11 rounds | Pass after the fix below (before: the fading menu was faintly in the image); 10 of 11 closed: one Esc right after a restart of the app was lost |
+| K6 | Settings → record Alt+Shift+3; it opens the picker and Alt+Shift+2 doesn't; back to Alt+Shift+2 | Pass |
 
 ## Fixed during the run
 
@@ -113,12 +145,18 @@ grant is for the empty id). After this update people are asked once more for it.
 - **Second grab hung:** each grab ran on a private Tokio runtime, but ashpd keeps its D-Bus
   connection on the first one. Grabs now run on the app's runtime.
 - **Tray menu in the image:** Take Screenshot from the menu waits 300 ms for GNOME's menu to fade.
+- **Picker without the keyboard on Xorg:** GTK presented the overlay with no time, and GNOME's
+  focus-stealing prevention kept the keyboard with the window the user last typed in. The
+  overlay is now presented with the X server's current time, and again (every 100 ms, up to 4
+  times) while it is shown without the keyboard.
+- **Shortcut on GNOME with Xorg:** GNOME's custom shortcut, as on Wayland (above).
+- **Tray menu in the image on KDE:** Take Screenshot from the menu now waits 500 ms (300 ms was
+  enough for GNOME, not for Plasma).
 - **Permission:** read and reset for the app's own portal id, not always the empty id. Deny now
   reads "screenshots were not allowed" instead of the portal's raw error. The scope move above.
 
 ## Not tested
 
-- X11 sessions: "Ubuntu on Xorg" draws only black in this VM (VMSVGA without 3D).
 - Several displays and fractional scaling (the VM has one display at scale 1). The cutting is
   unit-tested.
 - KDE Plasma and other Wayland desktops.
