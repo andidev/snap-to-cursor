@@ -213,7 +213,8 @@ export default function Picker({ display }: { display: number }) {
           className="pointer-events-none absolute inset-0 h-full w-full"
           onLoad={(e) => {
             // The frozen image only looks sharp drawn 1:1: its pixels must equal the shown size
-            // times the overlay's pixel density.
+            // times the overlay's pixel density. Dev builds only.
+            if (!import.meta.env.DEV) return;
             const img = e.currentTarget;
             void invoke("picker_log", {
               line: `image ${img.naturalWidth}x${img.naturalHeight} px, shown ${img.clientWidth}x${img.clientHeight} pt, density ${window.devicePixelRatio}`,
@@ -240,11 +241,12 @@ export default function Picker({ display }: { display: number }) {
 
 /**
  * While the picker shows a frozen image, measures how long each frame takes and, when it closes,
- * prints the result in the terminal (`screenshot: overlay …`), to compare the styles' cost.
+ * prints the result in the terminal (`screenshot: overlay …`), to compare the styles' cost. Dev
+ * builds only.
  */
 function useFrameLog(open: boolean, style: PickerStyle) {
   useEffect(() => {
-    if (!open) return;
+    if (!open || !import.meta.env.DEV) return;
     const times: number[] = [];
     let last = performance.now();
     const opened = last;
