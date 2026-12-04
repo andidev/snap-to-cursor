@@ -2,14 +2,21 @@ import { describe, expect, it } from "vitest";
 import { arrowGeometry, clampToCanvas, drawDoc, strokeWidth } from "../src/screenshot/draw";
 import type { Mark } from "../src/screenshot/marks";
 
-function fakeCtx(width = 3000, filterSupported = true) {
+/**
+ * `filter`: "supported" has a real canvas filter (on the context's prototype); "ignored" has none
+ * and drops the assignment; "sticky" has none either, but keeps what is assigned as a plain
+ * property, like WebKit (Safari, the macOS web view), so reading it back still matches.
+ */
+function fakeCtx(width = 3000, filter: "supported" | "ignored" | "sticky" = "supported") {
+  const filterSupported = filter === "supported";
   const log: string[] = [];
   const calls: { k: string; args: unknown[] }[] = [];
   const styles: string[] = [];
-  const target: Record<string, unknown> = { canvas: { width, height: 2000 } };
+  const target: Record<string, unknown> = Object.create(filterSupported ? { filter: "none" } : {});
+  target.canvas = { width, height: 2000 };
   const ctx = new Proxy(target, {
     get(t, k: string) {
-      if (k === "filter" && !filterSupported) return "none";
+      if (k === "filter" && !filterSupported) return filter === "sticky" ? t.filter ?? undefined : "none";
       if (k in t) return t[k];
       return (...args: unknown[]) => {
         log.push(k === "drawImage" ? "image" : k);
@@ -18,9 +25,9 @@ function fakeCtx(width = 3000, filterSupported = true) {
       };
     },
     set(t, k: string, v) {
-      if (k === "filter" && !filterSupported) return true;
+      if (k === "filter" && filter === "ignored") return true;
       t[k] = v;
-      if (k === "filter") log.push(`filter:${v}`);
+      if (k === "filter" && filterSupported) log.push(`filter:${v}`);
       return true;
     },
   });
@@ -78,8 +85,8 @@ describe("drawDoc", () => {
     expect(log).toContain("filter:blur(20px)");
   });
 
-  it("falls back to a pixelate mosaic when the canvas has no filter", () => {
-    const { ctx, log, calls } = fakeCtx(3000, false);
+  it("falls back to a soft scaled blur when the canvas has no filter", () => {
+    const { ctx, log, calls } = fakeCtx(3000, "ignored");
     drawDoc(ctx, img, [{ id: "u", kind: "blur", rect: { x: 10, y: 20, w: 400, h: 200 } }]);
     expect(log.some((e) => e.startsWith("filter:"))).toBe(false);
     const draws = calls.filter((c) => c.k === "drawImage");
@@ -88,9 +95,27 @@ describe("drawDoc", () => {
     expect(draws[2].args.slice(5)).toEqual([10, 20, 400, 200]);
   });
 
-  it("the pixelate fallback reads only inside the image", () => {
+  it("webkit_keeps_an_unsupported_filter_value_but_the_region_is_still_blurred", () => {
+    // WebKit has no canvas filter, yet reading back what was assigned matches: that must not
+    // count as support, or the region is drawn sharp.
+    const { ctx, calls } = fakeCtx(3000, "sticky");
+    drawDoc(ctx, img, [{ id: "u", kind: "blur", rect: { x: 10, y: 20, w: 400, h: 200 } }]);
+    const draws = calls.filter((c) => c.k === "drawImage");
+    expect(draws).toHaveLength(3); // base, downscale, upscale
+    expect(draws[1].args.slice(5)).toEqual([10, 20, 400 / 12, 200 / 12]);
+  });
+
+  it("the fallback scales smoothly, so it reads as a blur rather than a mosaic", () => {
+    const { ctx } = fakeCtx(3000, "sticky");
+    const t = ctx as unknown as Record<string, unknown>;
+    drawDoc(ctx, img, [{ id: "u", kind: "blur", rect: { x: 10, y: 20, w: 400, h: 200 } }]);
+    expect(t.imageSmoothingEnabled).toBe(true);
+    expect(t.imageSmoothingQuality).toBe("high");
+  });
+
+  it("the fallback reads only inside the image", () => {
     // A 3000×2000 canvas; the region reaches past the right and bottom edges.
-    const { ctx, calls } = fakeCtx(3000, false);
+    const { ctx, calls } = fakeCtx(3000, "ignored");
     drawDoc(ctx, img, [{ id: "u", kind: "blur", rect: { x: 2800, y: 1900, w: 400, h: 200 } }]);
     const draws = calls.filter((c) => c.k === "drawImage");
     expect(draws).toHaveLength(3);

@@ -55,6 +55,15 @@ export function clampToCanvas(
   return w > 0 && h > 0 ? { x, y, w, h } : null;
 }
 
+/**
+ * Whether the context really has a canvas `filter`. Assigning one and reading it back is no test:
+ * WebKit has none, keeps the assigned string as a plain property, and draws unfiltered.
+ */
+function hasCanvasFilter(ctx: CanvasRenderingContext2D): boolean {
+  const proto = Object.getPrototypeOf(ctx);
+  return proto != null && "filter" in proto;
+}
+
 export function drawDoc(ctx: CanvasRenderingContext2D, img: CanvasImageSource, marks: Mark[]): void {
   const width = ctx.canvas.width;
   const w = strokeWidth(width);
@@ -68,20 +77,21 @@ export function drawDoc(ctx: CanvasRenderingContext2D, img: CanvasImageSource, m
     ctx.beginPath();
     ctx.rect(r.x, r.y, r.w, r.h);
     ctx.clip();
-    const filter = `blur(${amount}px)`;
-    ctx.filter = filter;
-    if (ctx.filter === filter) {
+    if (hasCanvasFilter(ctx)) {
+      ctx.filter = `blur(${amount}px)`;
       // Once: drawing the same blurred image again over itself changes nothing.
       ctx.drawImage(img, 0, 0);
     } else {
-      // No canvas filter here: pixelate instead, so redaction never silently fails. The source
+      // No canvas filter (WebKit, so every Mac): shrink the region by `amount` and stretch it back
+      // smoothly. The detail is gone either way, so redaction never silently fails. The source
       // rect is kept within the image (the region may reach past its edge).
       const c = clampToCanvas(r, ctx.canvas.width, ctx.canvas.height);
       if (c) {
         const sw = Math.max(1, c.w / amount);
         const sh = Math.max(1, c.h / amount);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
         ctx.drawImage(img, c.x, c.y, c.w, c.h, c.x, c.y, sw, sh);
-        ctx.imageSmoothingEnabled = false;
         ctx.drawImage(ctx.canvas, c.x, c.y, sw, sh, c.x, c.y, c.w, c.h);
       }
     }
