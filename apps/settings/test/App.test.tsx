@@ -7,6 +7,7 @@ vi.mock("qrcode", () => ({
 }));
 import { invoke } from "@tauri-apps/api/core";
 import App from "../src/App";
+import { shortcutFromKey, shortcutSymbols } from "../src/screenshot/shortcut";
 
 const TOKEN = "s3cretTok3n";
 const URL1 = `http://Mac.local:47800/?t=${TOKEN}`;
@@ -870,10 +871,37 @@ describe("settings App, screenshots", () => {
     expect(invoke).toHaveBeenCalledWith("set_screenshot_shortcut", { shortcut: "CmdOrCtrl+Shift+2" });
   });
 
-  it("no Screenshots group on Windows or Linux", async () => {
-    current = { ...withShots, platform: "windows", screenshots: { ...shots, supported: false, permission: "unsupported" } };
+  it("no Screenshots group on Linux", async () => {
+    current = { ...withShots, platform: "linux", screenshots: { ...shots, supported: false, permission: "unsupported" } };
     await renderApp();
     expect(screen.queryByText("Screenshots")).toBeNull();
     expect(screen.queryByText(/macOS 14/)).toBeNull();
+  });
+
+  it("Windows has the Screenshots group, without Screen Recording", async () => {
+    current = { ...withShots, platform: "windows" };
+    await renderApp();
+    expect(screen.getByText("Screenshots")).toBeTruthy();
+    expect(screen.getByRole("radiogroup", { name: "Screenshots go to" })).toBeTruthy();
+    expect(screen.queryByText("Screen Recording")).toBeNull();
+    expect(screen.queryByText(/macOS 14/)).toBeNull();
+  });
+});
+
+describe("shortcut text", () => {
+  it("is symbols on the Mac and words on Windows", () => {
+    expect(shortcutSymbols("CmdOrCtrl+Shift+2", false)).toBe("⌘⇧2");
+    expect(shortcutSymbols("CmdOrCtrl+Shift+2", true)).toBe("Ctrl+Shift+2");
+    expect(shortcutSymbols("Super+Alt+KeyA", true)).toBe("Win+Alt+A");
+    expect(shortcutSymbols("Ctrl+ArrowUp", false)).toBe("⌃↑");
+  });
+
+  it("records Ctrl as the main modifier on Windows", () => {
+    const press = { key: "@", code: "Digit2", metaKey: false, ctrlKey: true, altKey: false, shiftKey: true };
+    expect(shortcutFromKey(press, true)).toBe("CmdOrCtrl+Shift+2");
+    expect(shortcutFromKey(press, false)).toBe("Ctrl+Shift+2");
+    expect(shortcutFromKey({ ...press, ctrlKey: false, metaKey: true }, true)).toBe("Super+Shift+2");
+    expect(shortcutFromKey({ ...press, ctrlKey: false, metaKey: true }, false)).toBe("CmdOrCtrl+Shift+2");
+    expect(shortcutFromKey({ ...press, ctrlKey: false }, true)).toBeNull();
   });
 });

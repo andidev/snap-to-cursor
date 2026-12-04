@@ -1,4 +1,4 @@
-//! Windows and Linux: screenshots are not available; everything reports that.
+//! Linux: screenshots are not available yet; everything reports that.
 
 use super::{CapturePermission, ClipboardSnapshot, Frozen, ScreenGrabber, ScreenshotClipboard};
 

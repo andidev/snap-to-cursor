@@ -174,7 +174,7 @@ pub fn setup(app: &AppHandle, session: Session) {
     if let Some((path, beside)) = LAUNCH_OPEN.take() {
         open_image(app, path, beside);
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     if let Err(e) = install_shortcut_plugin(app) {
         eprintln!("screenshot: could not set up the shortcut: {e}");
     }
@@ -182,7 +182,7 @@ pub fn setup(app: &AppHandle, session: Session) {
 
 /// The plugin's handler serves whichever shortcut is registered, so changing it in Settings
 /// needs no restart.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn install_shortcut_plugin(app: &AppHandle) -> tauri::Result<()> {
     use tauri_plugin_global_shortcut::ShortcutState;
     app.plugin(
@@ -198,11 +198,11 @@ fn install_shortcut_plugin(app: &AppHandle) -> tauri::Result<()> {
 
 /// The screenshot shortcut through the global-shortcut plugin. Its calls wait on the main
 /// thread, so call them from `setup` or a background thread.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 struct PluginShortcuts(AppHandle);
 
 impl ShortcutRegistrar for PluginShortcuts {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn register(&self, accelerator: &str) -> Result<(), String> {
         use tauri_plugin_global_shortcut::GlobalShortcutExt;
         self.0
@@ -211,12 +211,12 @@ impl ShortcutRegistrar for PluginShortcuts {
             .map_err(|e| e.to_string())
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     fn register(&self, _accelerator: &str) -> Result<(), String> {
         Err("Screenshots are not available here.".into())
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn unregister(&self, accelerator: &str) {
         use tauri_plugin_global_shortcut::GlobalShortcutExt;
         if let Err(e) = self.0.global_shortcut().unregister(accelerator) {
@@ -224,7 +224,7 @@ impl ShortcutRegistrar for PluginShortcuts {
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     fn unregister(&self, _accelerator: &str) {}
 }
 
@@ -260,7 +260,7 @@ fn overlay_margin(display: Rect, displays: &[Rect]) -> Margin {
 }
 
 /// The overlay window's frame for a display: the display, grown by its margin.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn overlay_window_frame(display: Rect, m: Margin) -> Rect {
     Rect {
         x: display.x - m.left,
@@ -436,6 +436,15 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
         session_state(app).map_or_else(PickerStyle::default, |s| s.settings().get().picker_style);
     let mut key = None;
     let frames: Vec<Rect> = displays.iter().map(|&(_, f)| f).collect();
+    #[cfg(target_os = "windows")]
+    {
+        let own: Vec<isize> = app
+            .webview_windows()
+            .values()
+            .filter_map(|w| hwnd_of(w).map(|h| h.0 as isize))
+            .collect();
+        super::windows_overlay::remember_foreground(|h| own.contains(&(h.0 as isize)));
+    }
     for &(id, frame) in displays {
         let Some(w) = app.get_webview_window(&label(id)) else {
             continue;
@@ -445,6 +454,13 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
         if let Ok(ns) = w.ns_window() {
             // SAFETY: the NSWindow of a live window, on the main thread.
             unsafe { super::macos_overlay::configure(ns, overlay_window_frame(frame, margin)) };
+        }
+        #[cfg(target_os = "windows")]
+        if let (Some(h), Some(phys)) = (
+            hwnd_of(&w),
+            super::windows_grab::to_physical(overlay_window_frame(frame, margin)),
+        ) {
+            super::windows_overlay::configure(h, phys);
         }
         emit_show(
             app,
@@ -468,6 +484,8 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
     }
     #[cfg(target_os = "macos")]
     super::macos_overlay::overlays_shown();
+    #[cfg(target_os = "windows")]
+    super::windows_overlay::crosshair();
     eprintln!("screenshot: shortcut→overlay visible {} ms", ms(pressed));
 }
 
@@ -554,8 +572,20 @@ fn release_keyboard(app: &AppHandle) {
     if !other_open {
         super::macos_overlay::hide_app();
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    if !other_open {
+        super::windows_overlay::restore_foreground();
+    }
+    #[cfg(target_os = "linux")]
     let _ = other_open;
+}
+
+/// A window's handle as this crate's `windows` version types it.
+#[cfg(target_os = "windows")]
+fn hwnd_of(w: &tauri::WebviewWindow) -> Option<windows::Win32::Foundation::HWND> {
+    w.hwnd()
+        .ok()
+        .map(|h| windows::Win32::Foundation::HWND(h.0 as _))
 }
 
 /// [`release_keyboard`] from any thread.
@@ -573,6 +603,14 @@ fn build_editor(app: &AppHandle, frame: Rect) -> tauri::Result<tauri::WebviewWin
         .position(frame.x, frame.y)
         .inner_size(frame.w, frame.h)
         .build()?;
+    // Tauri places a window in the logical pixels of whichever display it starts on; the
+    // frame's points belong to the capture's display, so place it in physical pixels there.
+    #[cfg(target_os = "windows")]
+    if let Some(p) = super::windows_grab::to_physical(frame) {
+        // Moved first: a move to a display of another scale resizes the window.
+        let _ = w.set_position(tauri::PhysicalPosition::new(p.x, p.y));
+        let _ = w.set_size(tauri::PhysicalSize::new(p.w.max(1) as u32, p.h.max(1) as u32));
+    }
     *CURRENT_EDITOR.lock().unwrap() = label;
     // The close button (and ⌘W) count as Esc.
     let handle = app.clone();
@@ -1068,7 +1106,7 @@ mod tests {
         assert_eq!(v, serde_json::json!({ "display": 1, "session": 3 }));
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn the_default_shortcut_parses() {
         use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
@@ -1077,7 +1115,15 @@ mod tests {
             .unwrap();
         assert_eq!(
             s,
-            Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::Digit2)
+            // ⌘⇧2 on the Mac, Ctrl+Shift+2 on Windows.
+            Shortcut::new(
+                Some(if cfg!(target_os = "macos") {
+                    Modifiers::SUPER | Modifiers::SHIFT
+                } else {
+                    Modifiers::CONTROL | Modifiers::SHIFT
+                }),
+                Code::Digit2
+            )
         );
     }
 }
