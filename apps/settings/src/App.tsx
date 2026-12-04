@@ -12,6 +12,8 @@ import {
   type AgentRequest,
   type PairRequest,
 } from "./ui";
+import { GoesToToggle, type GoesTo } from "./screenshot/GoesToToggle";
+import { ShortcutRecorder } from "./screenshot/ShortcutRecorder";
 
 interface Status {
   pairing_urls: string[];
@@ -47,11 +49,32 @@ interface Status {
   tray_missing?: boolean;
   /** Linux: which display server. Null elsewhere. */
   session?: "x11" | "wayland" | null;
+  /** The ⌘⇧2 screenshot (macOS 14+). Absent from an app before screenshots. */
+  screenshots?: Screenshots;
 }
+
+interface Screenshots {
+  /** macOS 14 or later. */
+  supported: boolean;
+  permission: "granted" | "denied" | "unsupported";
+  /** The accelerator, e.g. `CmdOrCtrl+Shift+2`. */
+  shortcut: string;
+  goes_to: GoesTo;
+  picker_style: PickerStyle;
+  /** The saved shortcut couldn't be registered (another app holds it). */
+  shortcut_error: string | null;
+}
+
+type PickerStyle = "glow" | "frosted";
+
+const PICKER_STYLES: [PickerStyle, string][] = [
+  ["glow", "Glow"],
+  ["frosted", "Frosted"],
+];
 
 
 type DeliveryMode = "paste" | "folder";
-type PermissionPane = "accessibility" | "notifications" | "network";
+type PermissionPane = "accessibility" | "notifications" | "network" | "screen_recording";
 type KeyboardStatus = "granted" | "not_asked" | "refused";
 
 const MASK = "••••••";
@@ -179,8 +202,39 @@ function ConfigBlock({ label, text }: { label: string; text: string }) {
 }
 
 
+/** A Settings-style segmented control: one choice of a few, saved when picked. */
+function Segmented<T extends string>({
+  label,
+  name,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  name: string;
+  options: [T, string][];
+  value: T;
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div role="radiogroup" aria-label={label} className="inline-flex rounded-[7px] bg-[#e8e8ed] p-0.5">
+      {options.map(([v, text]) => (
+        <label
+          key={v}
+          className="h-[22px] cursor-pointer rounded-[5px] px-[11px] text-[12.5px] leading-[22px] has-[:checked]:bg-white has-[:checked]:font-medium has-[:checked]:shadow-[0_1px_2px_rgba(0,0,0,.15)] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-cursor"
+        >
+          <input type="radio" name={name} className="sr-only" checked={value === v} onChange={() => onChange(v)} />
+          {text}
+        </label>
+      ))}
+    </div>
+  );
+}
+
 export default function App() {
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
+  /** A shortcut just recorded that couldn't be used; cleared by the next try. */
+  const [shortcutError, setShortcutError] = useState<string | null>(null);
   const seq = useRef(0);
   const inFlight = useRef(false);
   const [status, setStatus] = useState<Status | null>(null);
@@ -261,6 +315,19 @@ export default function App() {
   const installUpdate = () => act(() => invoke("install_update"));
   const setMode = (next: DeliveryMode) => act(() => invoke("set_delivery_mode", { mode: next }));
   const setPhoneName = (name: string) => act(() => invoke("set_phone_name", { name }));
+  const shots = status.screenshots;
+  const screenRecordingOk = shots?.permission === "granted";
+  const recordShortcut = async (shortcut: string) => {
+    setShortcutError(null);
+    try {
+      await invoke("set_screenshot_shortcut", { shortcut });
+    } catch (e) {
+      setShortcutError(String(e));
+    }
+    await refresh(true);
+  };
+  const setScreenshotGoesTo = (goesTo: GoesTo) => act(() => invoke("set_screenshot_goes_to", { goesTo }));
+  const setPickerStyle = (style: PickerStyle) => act(() => invoke("set_screenshot_picker_style", { style }));
   const answerPair = (allow: boolean) =>
     act(() => invoke("answer_pair_request", { code: status.pair_request!.code, allow }));
 
@@ -284,6 +351,9 @@ export default function App() {
   }
   if (mac && !accessibility && mode === "paste") {
     warnings.push({ which: "accessibility", text: "Accessibility is off, so SnapToCursor can't paste into your apps." });
+  }
+  if (mac && shots?.supported && !screenRecordingOk) {
+    warnings.push({ which: "screen_recording", text: "Screen Recording is off, so SnapToCursor can't take screenshots." });
   }
   // Only an explicit Denied warns: the notification plugin never asks for authorization,
   // so NotDetermined can last forever while notifications still show.
@@ -451,23 +521,7 @@ export default function App() {
       <Group title="Captures you send">
         <Row>
           <span>Goes to</span>
-          <div role="radiogroup" aria-label="Goes to" className="inline-flex rounded-[7px] bg-[#e8e8ed] p-0.5">
-            {MODES.map(([value, label]) => (
-              <label
-                key={value}
-                className="h-[22px] cursor-pointer rounded-[5px] px-[11px] text-[12.5px] leading-[22px] has-[:checked]:bg-white has-[:checked]:font-medium has-[:checked]:shadow-[0_1px_2px_rgba(0,0,0,.15)] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-cursor"
-              >
-                <input
-                  type="radio"
-                  name="delivery-mode"
-                  className="sr-only"
-                  checked={mode === value}
-                  onChange={() => setMode(value)}
-                />
-                {label}
-              </label>
-            ))}
-          </div>
+          <Segmented label="Goes to" name="delivery-mode" options={MODES} value={mode} onChange={setMode} />
         </Row>
         {windows && mode === "paste" && (
           <p className="px-3.5 pb-2.5 text-xs text-muted">
@@ -507,6 +561,51 @@ export default function App() {
           </span>
         </Row>
       </Group>
+
+      {mac && shots && (
+        <Group title="Screenshots">
+          {shots.supported ? (
+            <>
+              <Row>
+                <div className="flex-1">
+                  Shortcut
+                  {(shortcutError ?? shots.shortcut_error) && (
+                    <div className="mt-0.5 text-xs text-danger">{shortcutError ?? shots.shortcut_error}</div>
+                  )}
+                </div>
+                <ShortcutRecorder
+                  shortcut={shots.shortcut}
+                  onRecord={recordShortcut}
+                  retry={Boolean(shortcutError ?? shots.shortcut_error)}
+                />
+              </Row>
+              <Row>
+                <span>Goes to</span>
+                <GoesToToggle
+                  label="Screenshots go to"
+                  goesTo={shots.goes_to}
+                  folderName={folderName ?? "Downloads"}
+                  onChange={setScreenshotGoesTo}
+                />
+              </Row>
+              <Row>
+                <span>Picker style</span>
+                <Segmented
+                  label="Picker style"
+                  name="picker-style"
+                  options={PICKER_STYLES}
+                  value={shots.picker_style}
+                  onChange={setPickerStyle}
+                />
+              </Row>
+            </>
+          ) : (
+            <Row>
+              <span className="text-muted">Screenshots need macOS 14 Sonoma or later.</span>
+            </Row>
+          )}
+        </Group>
+      )}
 
       <Group title="Agents">
         <Row>
@@ -574,6 +673,8 @@ export default function App() {
             notificationsOk ? "Allowed" : notifications === "denied" ? "Off" : "Not asked yet",
             "notifications",
           )}
+          {shots?.supported &&
+            permission("Screen Recording", screenRecordingOk, screenRecordingOk ? "Allowed" : "Off", "screen_recording")}
         </Group>
       )}
 

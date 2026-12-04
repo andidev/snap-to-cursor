@@ -1,0 +1,10 @@
+[package]
+name = "png-fast"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "RGBA → PNG with fast compression, compiled optimised even in SnapToCursor's dev builds."
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }

@@ -236,3 +236,45 @@ Expected:
 ## 13. Known limit: video quality
 
 Videos from the phone page are 360×480. That is the quality iOS gives `<input capture>` video, and the page can't raise it. The frames an agent gets from `request_video` or `get_latest_capture` are that size, and blurry when there's motion. This isn't a failure; note it only if it gets worse.
+
+## 14. Mac screenshots
+
+The picker and editor are unit-tested, but capturing the real screen, the displays and the permissions are only checked here. Use the release install. Run the dev build from a terminal for the log lines in steps 3 and 12. Results from the first run: [checklist-results-2026-12-04-screenshots.md](checklist-results-2026-12-04-screenshots.md).
+
+Before you start:
+- macOS 14 or later, Screen Recording allowed (except in step 10).
+- For steps 1–2 and 11: a second display. A 1× display next to the built-in Retina one covers step 2 too.
+
+Steps:
+1. **Two displays.** With the second display left of the main one, then above it: ⌘⇧2, take each display whole (click its outer edge), an area on each, and drag an area from one display across onto the other.
+2. **Retina and 1×.** Check the sizes of the images from step 1.
+3. **Settings open.** With Settings open, take the whole screen.
+4. **Full screen.** Put an app in full screen, then take the first screenshot on that Space.
+5. **Marks.** Draw marks in every colour on a dark area and on a red one.
+6. **Paste.** Take a screenshot to the clipboard, press Done, and ⌘V into Claude Code in a terminal, Cursor, Slack, Mail and a browser chat box.
+7. **Folder.** Switch the editor to a custom folder and press Done. Delete that folder, then take another one and press Done.
+8. **Esc.** Copy some text, take a screenshot, press Esc. Take another one, copy different text while the editor is open, press Esc.
+9. **Shortcut again.** With the editor open, press ⌘⇧2.
+10. **Agent.** After Done, ask an agent to call `get_latest_capture`.
+11. **Display added.** Connect a display while SnapToCursor runs, then ⌘⇧2.
+12. **Quit.** With the editor open, choose Quit from the menu bar icon.
+13. **No permission.** Turn Screen Recording off for SnapToCursor, quit and reopen it, then press ⌘⇧2. Then use Settings' **Open Settings** button.
+14. **Small swatches.** On a 1× display, select a mark and look at its menu.
+
+Expected:
+- 1: A picker on each display. Each pick opens the editor on its own display. A drag across stops at the edge of the display it started on, and still opens the editor.
+- 2: Retina images have twice the pixels of the points picked; 1× images have the same.
+- 3: Settings is in the screenshot; the log has no "grab: no picker overlay listed yet".
+- 4: The picker and editor show on the full-screen Space, and the image has no picker corner brackets in it.
+- 5: Every colour reads on both.
+- 6: Each app gets the marked-up image (Claude Code shows `[Image #1]`).
+- 7: The first is saved in the custom folder; the second goes to Downloads, and a notification says the folder is gone.
+- 8: The first Esc puts the copied text back; the second keeps the different text.
+- 9: The open screenshot is finished (copied or saved) and a new picker shows.
+- 10: The agent gets the marked-up image.
+- 11: The new display gets a picker, and its picks work.
+- 12: The app quits, the screenshot being edited is deleted, and the clipboard holds what it did before.
+- 13: ⌘⇧2 shows SnapToCursor's own message about the permission, not a broken picker; Settings warns that Screen Recording is off; Open Settings opens the right pane, with SnapToCursor listed.
+- 14: Each colour dot sits in the middle of its ring.
+
+- [ ] two displays  - [ ] Retina and 1×  - [ ] Settings in the image  - [ ] full screen  - [ ] colours  - [ ] paste in each app  - [ ] folder and fallback  - [ ] Esc  - [ ] shortcut again  - [ ] agent  - [ ] display added  - [ ] quit  - [ ] no permission  - [ ] swatches

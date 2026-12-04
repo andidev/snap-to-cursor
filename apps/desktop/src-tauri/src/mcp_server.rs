@@ -51,7 +51,7 @@ fn no_phone_message() -> String {
 
 const PHOTO_DESCRIPTION: &str = "Ask the person at the computer to take a photo with their phone, for when you need to see something in the physical world. Phrase `prompt` as an instruction to a person, e.g. \"Photo of the router's front panel with all LEDs visible\". Blocks until they send it, decline, or the wait ends. They may send a video, or a file such as an earlier screenshot, instead; the result says what arrived.";
 const VIDEO_DESCRIPTION: &str = "Ask the person at the computer to record a short video with their phone, for when you need to see something in the physical world. Phrase `prompt` as an instruction to a person, e.g. \"Video of the router's LEDs while it restarts\". Blocks until they send it, decline, or the wait ends. You receive still frames spread across the video and the path to the video file. They may send a photo, or a file made earlier, instead; the result says what arrived.";
-const LATEST_DESCRIPTION: &str = "Get the most recent photo or video the person sent from their phone on their own (not one you requested). Use it when they say they just sent or showed you something.";
+const LATEST_DESCRIPTION: &str = "Get the most recent photo, video or file the person sent from their phone, or screenshot they took on the computer, on their own (not one you requested). Use it when they say they just sent, took or showed you something.";
 const DEFAULT_LATEST_MINUTES: i64 = 15;
 const MAX_LATEST_MINUTES: i64 = 1440;
 const WAIT_DESCRIPTION: &str =
@@ -262,6 +262,7 @@ fn a_kind(kind: CaptureKind) -> &'static str {
         CaptureKind::Photo => "a photo",
         CaptureKind::Video => "a video",
         CaptureKind::File => "a file",
+        CaptureKind::Screenshot => "a screenshot",
     }
 }
 
@@ -303,6 +304,8 @@ impl SnapServer {
                 CaptureKind::Photo => "An agent is asking for a photo",
                 CaptureKind::Video => "An agent is asking for a video",
                 CaptureKind::File => "An agent is asking for a file",
+                // Agents never request screenshots.
+                CaptureKind::Screenshot => "An agent is asking for a screenshot",
             };
             self.deps.notifier.notify(title, &prompt);
             (self.deps.on_no_phone)();
@@ -403,7 +406,9 @@ impl SnapServer {
         let work =
             tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<Vec<u8>>, Option<f64>)> {
                 match kind {
-                    CaptureKind::Photo => Ok((vec![to_agent_jpeg(&media.decode(&path)?)], None)),
+                    CaptureKind::Photo | CaptureKind::Screenshot => {
+                        Ok((vec![to_agent_jpeg(&media.decode(&path)?)], None))
+                    }
                     CaptureKind::Video => {
                         let stills = media.video_frames(&path, frames)?;
                         let duration = media.video_duration_secs(&path)?;
@@ -426,6 +431,7 @@ impl SnapServer {
             (CaptureKind::File, _) => {
                 format!("File saved at {shown} ({}, {} bytes)", rec.mime, rec.bytes)
             }
+            (CaptureKind::Screenshot, _) => format!("Screenshot saved at {shown}"),
             (_, None) => format!("Photo saved at {shown}"),
             (_, Some(d)) => format!(
                 "Video saved at {shown} ({d:.1} s). The images are {} frames spread evenly across it.",

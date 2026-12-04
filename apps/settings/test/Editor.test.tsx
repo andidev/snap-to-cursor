@@ -1,0 +1,972 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+vi.mock("../src/screenshot/draw", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/screenshot/draw")>()),
+  drawDoc: vi.fn(),
+  flatten: vi.fn(),
+}));
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { drawDoc, flatten } from "../src/screenshot/draw";
+import type { Mark } from "../src/screenshot/marks";
+import Editor from "../src/screenshot/Editor";
+
+type Handler = (e: { payload: unknown }) => void;
+let handlers: Record<string, Handler[]> = {};
+
+// 800×600 px in jsdom's 1024×768 window at density 1: shown 1:1 at the top-left, so client
+// coordinates are image pixels. The capture is from a Retina display (2 px per point), so a
+// medium line is 11.2 px and medium text 56 px (70 px lines).
+const INIT = {
+  image: "frozen://capture",
+  width: 800,
+  height: 600,
+  scale: 2,
+  goes_to: "clipboard",
+  mark_color: null as string | null,
+  mark_size: null as string | null,
+  folder_name: "Downloads",
+  finish_requested: false,
+};
+const BITMAP = { width: 800, height: 600, close() {} };
+const PNG = new Uint8Array([137, 80, 78, 71]);
+let doneResult: unknown = "copied";
+
+const fakeCtx = {
+  font: "",
+  measureText: (s: string) => ({ width: s.length * 10 }),
+};
+
+beforeEach(() => {
+  handlers = {};
+  doneResult = "copied";
+  vi.mocked(listen).mockImplementation(async (event: string, h: unknown) => {
+    (handlers[event] ??= []).push(h as Handler);
+    return () => {};
+  });
+  vi.mocked(flatten).mockResolvedValue(PNG);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({ ok: true, blob: async () => new Blob([PNG]) })),
+  );
+  vi.stubGlobal("createImageBitmap", vi.fn(async () => BITMAP));
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+    () => fakeCtx as unknown as CanvasRenderingContext2D,
+  );
+});
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+async function flush() {
+  await act(async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  });
+}
+
+async function renderEditor(init: Partial<typeof INIT> = {}) {
+  vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+    if (cmd === "screenshot_current") return { ...INIT, ...init };
+    if (cmd === "screenshot_done") return doneResult;
+    if (cmd === "set_screenshot_goes_to") {
+      return { goes_to: (args as { goesTo: string }).goesTo, shortcut: "CmdOrCtrl+Shift+2" };
+    }
+    return null;
+  });
+  render(<Editor />);
+  await flush();
+  return screen.getByTestId("editor-stage");
+}
+
+/** The marks last painted on the editor's canvas. */
+function painted(): Mark[] {
+  const calls = vi.mocked(drawDoc).mock.calls;
+  return calls.length ? (calls[calls.length - 1][2] as Mark[]) : [];
+}
+
+function drag(
+  stage: HTMLElement,
+  from: [number, number],
+  to: [number, number],
+  opts: { shiftKey?: boolean; altKey?: boolean } = {},
+) {
+  fireEvent.mouseDown(stage, { clientX: from[0], clientY: from[1], button: 0, ...opts });
+  fireEvent.mouseMove(window, { clientX: (from[0] + to[0]) / 2, clientY: (from[1] + to[1]) / 2, ...opts });
+  fireEvent.mouseMove(window, { clientX: to[0], clientY: to[1], ...opts });
+  fireEvent.mouseUp(window, { clientX: to[0], clientY: to[1], button: 0, ...opts });
+}
+
+function click(stage: HTMLElement, x: number, y: number) {
+  fireEvent.mouseDown(stage, { clientX: x, clientY: y, button: 0 });
+  fireEvent.mouseUp(window, { clientX: x, clientY: y, button: 0 });
+}
+
+function key(k: string, mods: { metaKey?: boolean; shiftKey?: boolean } = {}) {
+  fireEvent.keyDown(window, { key: k, ...mods });
+}
+
+function calls(cmd: string) {
+  return vi.mocked(invoke).mock.calls.filter(([c]) => c === cmd);
+}
+
+const menu = () => screen.queryByRole("toolbar", { name: "Mark" });
+
+describe("screenshot editor", () => {
+  it("drag_draws_an_arrow_and_opens_its_menu", async () => {
+    const stage = await renderEditor();
+    expect(menu()).toBeNull();
+    fireEvent.mouseDown(stage, { clientX: 100, clientY: 100, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 200, clientY: 150 });
+    // While dragging the arrow is drawn live, without a menu.
+    expect(painted()).toMatchObject([{ kind: "arrow", from: { x: 100, y: 100 }, to: { x: 200, y: 150 } }]);
+    expect(menu()).toBeNull();
+    fireEvent.mouseMove(window, { clientX: 300, clientY: 200 });
+    fireEvent.mouseUp(window, { clientX: 300, clientY: 200, button: 0 });
+    expect(painted()).toEqual([
+      expect.objectContaining({
+        kind: "arrow",
+        from: { x: 100, y: 100 },
+        to: { x: 300, y: 200 },
+        heads: "end",
+        color: "red",
+      }),
+    ]);
+    expect(menu()).not.toBeNull();
+    // The whole drag is one undo step.
+    key("z", { metaKey: true });
+    expect(painted()).toEqual([]);
+  });
+
+  it("rectangle_dragged_up_left_is_stored_the_right_way_round", async () => {
+    const stage = await renderEditor();
+    key("r");
+    drag(stage, [300, 200], [100, 100]);
+    expect(painted()).toEqual([
+      expect.objectContaining({ kind: "box", rect: { x: 100, y: 100, w: 200, h: 100 }, color: "red" }),
+    ]);
+    expect(menu()).not.toBeNull();
+  });
+
+  it("shift_while_drawing_keeps_arrows_at_45_degrees_and_rectangles_square", async () => {
+    const stage = await renderEditor();
+    // Arrow: (100,100) → (300,120) is nearly level, so it snaps level at the same length.
+    drag(stage, [100, 100], [300, 120], { shiftKey: true });
+    const len = Math.hypot(200, 20);
+    expect(painted()[0]).toMatchObject({ kind: "arrow", from: { x: 100, y: 100 }, to: { x: Math.round((100 + len) * 1000) / 1000, y: 100 } });
+    // Rectangle: the larger side wins.
+    key("r");
+    drag(stage, [400, 300], [500, 340], { shiftKey: true });
+    expect(painted()[1]).toMatchObject({ kind: "box", rect: { x: 400, y: 300, w: 100, h: 100 } });
+  });
+
+  it("alt_while_drawing_draws_from_the_center", async () => {
+    const stage = await renderEditor();
+    key("r");
+    fireEvent.mouseDown(stage, { clientX: 300, clientY: 300, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 350, clientY: 320, button: 0 });
+    // Pressing ⌥ mid-drag reshapes at once, without moving the mouse.
+    fireEvent.keyDown(window, { key: "Alt", altKey: true });
+    fireEvent.mouseUp(window, { clientX: 350, clientY: 320, button: 0, altKey: true });
+    expect(painted()).toEqual([expect.objectContaining({ kind: "box", rect: { x: 250, y: 280, w: 100, h: 40 } })]);
+  });
+
+  it("shift_resizing_keeps_proportions_and_alt_resizes_from_the_center", async () => {
+    const stage = await renderEditor();
+    key("r");
+    drag(stage, [100, 100], [300, 200]); // 200 × 100, selected
+    drag(stage, [300, 200], [500, 220], { shiftKey: true });
+    expect(painted()[0]).toMatchObject({ rect: { x: 100, y: 100, w: 400, h: 200 } });
+    // ⌥: the center (300, 200) stays put.
+    drag(stage, [500, 300], [450, 260], { altKey: true });
+    expect(painted()[0]).toMatchObject({ rect: { x: 150, y: 140, w: 300, h: 120 } });
+  });
+
+  it("shift_moving_keeps_to_one_axis_and_alt_drag_moves_a_copy", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]); // a selected level arrow
+    // (Not the middle, (200, 100): that is the spot that bends it.)
+    drag(stage, [150, 100], [210, 110], { shiftKey: true });
+    expect(painted()).toMatchObject([{ from: { x: 160, y: 100 }, to: { x: 360, y: 100 } }]);
+    drag(stage, [200, 100], [200, 200], { altKey: true });
+    expect(painted()).toMatchObject([
+      { from: { x: 160, y: 100 }, to: { x: 360, y: 100 } },
+      { from: { x: 160, y: 200 }, to: { x: 360, y: 200 } },
+    ]);
+    expect(painted()[0].id).not.toBe(painted()[1].id);
+    // One undo step takes the copy away.
+    key("z", { metaKey: true });
+    expect(painted()).toHaveLength(1);
+  });
+
+  it("arrow_keys_nudge_the_selection_and_cmd_d_duplicates_it", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]);
+    key("ArrowRight");
+    key("ArrowDown", { shiftKey: true });
+    expect(painted()).toMatchObject([{ from: { x: 101, y: 110 }, to: { x: 301, y: 110 } }]);
+    key("d", { metaKey: true });
+    // 16 points down and right (1 point is 1 pixel here), and the copy is selected.
+    expect(painted()).toMatchObject([{ from: { x: 101, y: 110 } }, { from: { x: 117, y: 126 } }]);
+    key("ArrowLeft");
+    expect(painted()).toMatchObject([{ from: { x: 101, y: 110 } }, { from: { x: 116, y: 126 } }]);
+  });
+
+  it("dragging_with_the_text_tool_makes_a_box_that_wraps", async () => {
+    const stage = await renderEditor();
+    key("t");
+    drag(stage, [100, 100], [180, 140]);
+    const input = screen.getByRole("textbox", { name: "Text" });
+    fireEvent.change(input, { target: { value: "aa bb cc" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(painted()).toEqual([expect.objectContaining({ kind: "text", at: { x: 100, y: 100 }, width: 80, text: "aa bb cc" })]);
+    // A tiny drag still makes a box about a letter wide (the 56 px font).
+    drag(stage, [400, 100], [405, 101]);
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "x" } });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Text" }), { key: "Escape" });
+    expect(painted()[1]).toMatchObject({ width: 56 });
+  });
+
+  it("pencil_draws_the_path_of_the_drag_and_moves_like_any_mark", async () => {
+    const stage = await renderEditor();
+    key("p");
+    expect(screen.getByRole("button", { name: "Pencil" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.mouseDown(stage, { clientX: 100, clientY: 100, button: 0 });
+    for (const [x, y] of [[101, 100], [110, 105], [130, 120], [160, 110]]) fireEvent.mouseMove(window, { clientX: x, clientY: y });
+    fireEvent.mouseUp(window, { clientX: 160, clientY: 110, button: 0 });
+    // (101, 100) is under 2 points from the start, so it is skipped.
+    expect(painted()).toEqual([
+      expect.objectContaining({
+        kind: "pencil",
+        color: "red",
+        points: [{ x: 100, y: 100 }, { x: 110, y: 105 }, { x: 130, y: 120 }, { x: 160, y: 110 }],
+      }),
+    ]);
+    expect(menu()).not.toBeNull();
+    // Selected, it moves when dragged by its line.
+    drag(stage, [130, 120], [130, 220]);
+    expect((painted()[0] as Extract<Mark, { kind: "pencil" }>).points[0]).toEqual({ x: 100, y: 200 });
+  });
+
+  it("l_picks_the_arrow_tool_like_figma", async () => {
+    await renderEditor();
+    key("r");
+    key("l");
+    expect(screen.getByRole("button", { name: "Arrow" }).getAttribute("aria-pressed")).toBe("true");
+    key("r");
+    key("L", { shiftKey: true });
+    expect(screen.getByRole("button", { name: "Arrow" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("a_click_without_a_drag_draws_nothing", async () => {
+    const stage = await renderEditor();
+    click(stage, 100, 100);
+    expect(painted()).toEqual([]);
+  });
+
+  it("double_click_adds_text_in_edit_mode", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    const input = screen.getByRole("textbox", { name: "Text" });
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: "Hi" } });
+    expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "Hi", color: "red" })]);
+    expect((painted()[0] as Extract<Mark, { kind: "text" }>).at.x).toBe(50);
+    // Typing is one undo step, taken when the edit ends.
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
+    key("z", { metaKey: true });
+    expect(painted()).toEqual([]);
+  });
+
+  it("a_drag_from_empty_space_while_typing_keeps_the_text_and_draws", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 50 });
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "Hi" } });
+    // No click elsewhere first: the drag both ends the typing and draws the arrow.
+    drag(stage, [300, 200], [500, 300]);
+    expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
+    expect(painted()).toEqual([
+      expect.objectContaining({ kind: "text", text: "Hi" }),
+      expect.objectContaining({ kind: "arrow", from: { x: 300, y: 200 }, to: { x: 500, y: 300 } }),
+    ]);
+  });
+
+  it("with_the_text_tool_a_press_while_typing_only_ends_the_typing", async () => {
+    const stage = await renderEditor();
+    key("t");
+    click(stage, 50, 50);
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "Hi" } });
+    click(stage, 300, 200);
+    expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
+    expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "Hi" })]);
+  });
+
+  it("double_click_on_text_edits_it_again", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "Hi" } });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Text" }), { key: "Escape" });
+    const at = (painted()[0] as Extract<Mark, { kind: "text" }>).at;
+    fireEvent.doubleClick(stage, { clientX: at.x + 5, clientY: at.y + 5 });
+    const input = screen.getByRole("textbox", { name: "Text" }) as HTMLTextAreaElement;
+    expect(input.value).toBe("Hi");
+    fireEvent.change(input, { target: { value: "Hi there" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "Hi there" })]);
+  });
+
+  it("enter_is_a_new_line_and_cmd_enter_finishes_the_screenshot", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    const input = screen.getByRole("textbox", { name: "Text" }) as HTMLTextAreaElement;
+    // The field gets Enter: the text has a line break and the field grows a line.
+    const before = parseFloat(input.style.height);
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.change(input, { target: { value: "Hi\nthere" } });
+    expect(screen.queryByRole("textbox", { name: "Text" })).not.toBeNull();
+    expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "Hi\nthere" })]);
+    expect(parseFloat(input.style.height)).toBe(2 * before);
+    // Removing the line shrinks it back.
+    fireEvent.change(input, { target: { value: "Hi" } });
+    expect(parseFloat(input.style.height)).toBe(before);
+    fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+    await flush();
+    expect(calls("screenshot_done")).toHaveLength(1);
+  });
+
+  it("typing_shows_the_text_menu_and_a_colour_applies_while_typing_goes_on", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    const input = screen.getByRole("textbox", { name: "Text" });
+    // A new, empty text already has its menu.
+    expect(menu()).not.toBeNull();
+    fireEvent.change(input, { target: { value: "Hi" } });
+    const blue = screen.getByRole("button", { name: "Blue" });
+    // Pressing the menu keeps the focus in the text.
+    expect(fireEvent.mouseDown(blue)).toBe(false);
+    fireEvent.click(blue);
+    expect(screen.queryByRole("textbox", { name: "Text" })).not.toBeNull();
+    expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "Hi", color: "blue" })]);
+    fireEvent.keyDown(input, { key: "Escape" });
+    // One undo step for the whole text, and blue is the colour for what comes next.
+    drag(stage, [300, 300], [500, 300]);
+    expect(painted()).toMatchObject([{ kind: "text", color: "blue" }, { kind: "arrow", color: "blue" }]);
+    key("z", { metaKey: true });
+    key("z", { metaKey: true });
+    expect(painted()).toEqual([]);
+  });
+
+  it("marks_start_in_the_last_screenshot_s_colour_and_size_and_changes_are_saved", async () => {
+    const saves = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "set_screenshot_mark_style");
+    const stage = await renderEditor({ mark_color: "blue", mark_size: "l" });
+    drag(stage, [100, 100], [300, 100]);
+    expect(painted()[0]).toMatchObject({ kind: "arrow", color: "blue", size: "l" });
+    // Starting from them saves nothing; picking another colour or size saves both.
+    expect(saves()).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Green" }));
+    expect(saves()).toEqual([["set_screenshot_mark_style", { color: "green", size: "l" }]]);
+    fireEvent.click(screen.getByRole("button", { name: "Small" }));
+    expect(saves()[1]).toEqual(["set_screenshot_mark_style", { color: "green", size: "s" }]);
+  });
+
+  it("an_unknown_remembered_colour_or_size_starts_red_and_medium", async () => {
+    const stage = await renderEditor({ mark_color: "toString", mark_size: "xl" });
+    drag(stage, [100, 100], [300, 100]);
+    expect(painted()[0]).toMatchObject({ kind: "arrow", color: "red" });
+    expect(painted()[0]).not.toHaveProperty("size");
+  });
+
+  it("cmd_a_selects_every_mark_and_the_menu_changes_what_each_has", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]);
+    key("r");
+    drag(stage, [100, 200], [300, 300]);
+    fireEvent.doubleClick(stage, { clientX: 500, clientY: 450 });
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "Hi" } });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Text" }), { key: "Escape" });
+    key("a", { metaKey: true });
+    expect(screen.getByRole("toolbar", { name: "3 marks" })).not.toBeNull();
+    // Text and lines together: the sizes show as S, M and L.
+    expect(screen.getByRole("button", { name: "Small" }).textContent).toBe("S");
+    // A colour for all of them, as one undo step.
+    fireEvent.click(screen.getByRole("button", { name: "Green" }));
+    expect(painted().map((m) => (m.kind === "blur" ? null : m.color))).toEqual(["green", "green", "green"]);
+    key("z", { metaKey: true });
+    expect(painted().map((m) => (m.kind === "blur" ? null : m.color))).toEqual(["red", "red", "red"]);
+    // The size too; the heads only change the arrow.
+    fireEvent.click(screen.getByRole("button", { name: "Large" }));
+    expect(painted().map((m) => (m.kind === "blur" ? null : m.size))).toEqual(["l", "l", "l"]);
+    expect(screen.getByRole("button", { name: "Large" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "No arrowheads (a line)" }));
+    expect(painted()[0]).toMatchObject({ kind: "arrow", heads: "none" });
+    // Delete takes them all.
+    fireEvent.click(screen.getByRole("button", { name: "Delete all" }));
+    expect(painted()).toEqual([]);
+  });
+
+  it("shift_click_adds_and_removes_marks_and_the_selected_ones_move_together", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]);
+    key("r");
+    drag(stage, [100, 200], [300, 300]);
+    const shiftClick = (x: number, y: number) => {
+      fireEvent.mouseDown(stage, { clientX: x, clientY: y, button: 0, shiftKey: true });
+      fireEvent.mouseUp(window, { clientX: x, clientY: y, button: 0, shiftKey: true });
+    };
+    // The rectangle is selected; ⇧-click the arrow too.
+    shiftClick(200, 100);
+    expect(screen.getByRole("toolbar", { name: "2 marks" })).not.toBeNull();
+    // The menu shows a colour as chosen only when they share it.
+    fireEvent.click(screen.getByRole("button", { name: "Blue" }));
+    expect(screen.getByRole("button", { name: "Blue" }).getAttribute("aria-pressed")).toBe("true");
+    // Dragging one drags both, and the arrow keys nudge both.
+    drag(stage, [100, 250], [100, 270]);
+    expect(painted()).toMatchObject([
+      { kind: "arrow", from: { x: 100, y: 120 } },
+      { kind: "box", rect: { x: 100, y: 220 } },
+    ]);
+    key("ArrowLeft");
+    expect(painted()).toMatchObject([
+      { kind: "arrow", from: { x: 99, y: 120 } },
+      { kind: "box", rect: { x: 99, y: 220 } },
+    ]);
+    // ⌘D copies both and selects the copies.
+    key("d", { metaKey: true });
+    expect(painted()).toHaveLength(4);
+    expect(screen.getByRole("toolbar", { name: "2 marks" })).not.toBeNull();
+    key("Escape");
+    // ⇧-clicking a selected mark takes it out again.
+    click(stage, 200, 120);
+    shiftClick(99, 250);
+    expect(screen.getByRole("toolbar", { name: "2 marks" })).not.toBeNull();
+    shiftClick(99, 250);
+    expect(menu()).not.toBeNull(); // just the arrow
+    // A plain click on one of several selected marks selects just that one.
+    shiftClick(99, 250);
+    click(stage, 99, 250);
+    expect(menu()).not.toBeNull();
+  });
+
+  it("sizes_show_as_lines_for_shapes_and_letters_for_text", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]);
+    // An arrow: lines that get thicker, no letters.
+    const large = screen.getByRole("button", { name: "Large" });
+    expect(large.textContent).toBe("");
+    const thickness = (name: string) =>
+      parseFloat((screen.getByRole("button", { name }).firstElementChild as HTMLElement).style.height);
+    expect(thickness("Small")).toBeLessThan(thickness("Medium"));
+    expect(thickness("Medium")).toBeLessThan(thickness("Large"));
+    // Text: letters that get bigger.
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 400 });
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "Hi" } });
+    const letter = (name: string) => screen.getByRole("button", { name }).firstElementChild as HTMLElement;
+    expect(letter("Small").textContent).toBe("A");
+    expect(parseFloat(letter("Small").style.fontSize)).toBeLessThan(parseFloat(letter("Large").style.fontSize));
+  });
+
+  it("sizes_in_the_menu_and_cmd_shift_angle_brackets_resize_and_are_remembered", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]);
+    const pressedSize = () =>
+      ["Small", "Medium", "Large"].filter((n) => screen.getByRole("button", { name: n }).getAttribute("aria-pressed") === "true");
+    expect(pressedSize()).toEqual(["Medium"]);
+    expect(painted()[0]).not.toHaveProperty("size"); // medium is the default, left out
+    fireEvent.click(screen.getByRole("button", { name: "Large" }));
+    expect(painted()[0]).toMatchObject({ size: "l" });
+    // ⌘⇧< and ⌘⇧> step down and up, and stop at the ends.
+    fireEvent.keyDown(window, { key: "<", code: "Comma", metaKey: true, shiftKey: true });
+    expect(painted()[0]).not.toHaveProperty("size");
+    fireEvent.keyDown(window, { key: "<", code: "Comma", metaKey: true, shiftKey: true });
+    fireEvent.keyDown(window, { key: "<", code: "Comma", metaKey: true, shiftKey: true });
+    expect(painted()[0]).toMatchObject({ size: "s" });
+    expect(pressedSize()).toEqual(["Small"]);
+    // The next mark gets the last size picked.
+    key("r");
+    drag(stage, [400, 300], [500, 400]);
+    expect(painted()[1]).toMatchObject({ kind: "box", size: "s" });
+    // Each change is one undo step (the extra ⌘⇧< at small made none).
+    key("z", { metaKey: true });
+    key("z", { metaKey: true });
+    expect(painted()).toHaveLength(1);
+    expect(painted()[0]).not.toHaveProperty("size");
+  });
+
+  it("text_size_changes_while_typing_and_the_field_follows", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    const input = screen.getByRole("textbox", { name: "Text" });
+    fireEvent.change(input, { target: { value: "Hi" } });
+    const before = parseFloat(input.style.lineHeight);
+    fireEvent.keyDown(input, { key: ">", code: "Period", metaKey: true, shiftKey: true });
+    expect(screen.queryByRole("textbox", { name: "Text" })).not.toBeNull();
+    expect(painted()).toEqual([expect.objectContaining({ text: "Hi", size: "l" })]);
+    expect(parseFloat(input.style.lineHeight)).toBeCloseTo(before * 1.5);
+    fireEvent.click(screen.getByRole("button", { name: "Small" }));
+    expect(painted()).toEqual([expect.objectContaining({ text: "Hi", size: "s" })]);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "Hi", size: "s" })]);
+  });
+
+  it("delete_in_the_menu_while_typing_drops_the_text", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "Hi" } });
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
+    expect(painted()).toEqual([]);
+  });
+
+  it("dragging_a_text_side_fixes_its_width_and_double_click_lets_it_go", async () => {
+    const stage = await renderEditor();
+    // Text at (50, 25): 56 px font, 70 px lines, 10 px letters in the test's measure.
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    const input = screen.getByRole("textbox", { name: "Text" });
+    fireEvent.change(input, { target: { value: "one two three" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.getAllByTestId("text-side")).toHaveLength(2);
+    // The right side is at x 180 (13 letters), mid-height y 60.
+    fireEvent.mouseMove(window, { clientX: 180, clientY: 60 });
+    expect(stage.style.cursor).toBe("ew-resize");
+    drag(stage, [180, 60], [150, 60]);
+    expect(painted()).toEqual([expect.objectContaining({ kind: "text", text: "one two three", width: 100, at: { x: 50, y: 25 } })]);
+    // Now two lines ("one two ", "three"): 140 px tall, sides at mid-height y 95.
+    // The left side moves the box's start; the right side stays where it is.
+    drag(stage, [50, 95], [60, 95]);
+    expect(painted()).toEqual([expect.objectContaining({ width: 90, at: { x: 60, y: 25 } })]);
+    // Never narrower than about a letter (the font size).
+    drag(stage, [60, 95], [200, 95]);
+    expect(painted()).toEqual([expect.objectContaining({ width: 56, at: { x: 94, y: 25 } })]);
+    // Double-clicking a side: back to the width of its longest line. Three lines now ("one ",
+    // "two ", "three"), so mid-height is y 130.
+    fireEvent.doubleClick(stage, { clientX: 150, clientY: 130 });
+    expect((painted()[0] as Extract<Mark, { kind: "text" }>).width).toBeUndefined();
+  });
+
+  it("rectangle_tool_drag_draws_a_box", async () => {
+    const stage = await renderEditor();
+    fireEvent.click(screen.getByRole("button", { name: "Rectangle" }));
+    expect(screen.getByRole("button", { name: "Rectangle" }).getAttribute("aria-pressed")).toBe("true");
+    drag(stage, [300, 200], [100, 100]);
+    expect(painted()).toEqual([
+      expect.objectContaining({ kind: "box", rect: { x: 100, y: 100, w: 200, h: 100 }, color: "red" }),
+    ]);
+  });
+
+  it("letter_keys_pick_the_tool_and_the_buttons_show_them", async () => {
+    await renderEditor();
+    const pressed = () => screen.getAllByRole("button", { pressed: true }).map((b) => b.getAttribute("aria-label"));
+    for (const [k, name] of [
+      ["r", "Rectangle"],
+      ["t", "Text"],
+      ["b", "Blur"],
+      ["a", "Arrow"],
+      ["R", "Rectangle"],
+    ] as const) {
+      key(k);
+      expect(pressed()).toEqual([name]);
+      const button = screen.getByRole("button", { name });
+      // Arrow also answers to Figma's L.
+      expect(button.getAttribute("aria-keyshortcuts")).toBe(name === "Arrow" ? "A L" : name[0]);
+      expect(button.textContent).toContain(name[0]);
+    }
+    // With ⌘ (or another modifier) a letter is not a tool.
+    key("b", { metaKey: true });
+    expect(pressed()).toEqual(["Rectangle"]);
+  });
+
+  it("letter_keys_type_while_editing_text", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 50 });
+    const input = screen.getByRole("textbox", { name: "Text" });
+    fireEvent.keyDown(input, { key: "b" });
+    expect(screen.getByRole("button", { name: "Arrow" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("corner_handles_show_a_resize_pointer_and_keep_it_while_resizing", async () => {
+    const stage = await renderEditor();
+    key("r");
+    drag(stage, [100, 100], [300, 200]); // a selected box 100,100 → 300,200
+    const hover = (x: number, y: number) => fireEvent.mouseMove(window, { clientX: x, clientY: y });
+    hover(100, 100);
+    expect(stage.style.cursor).toBe("nwse-resize");
+    hover(300, 100);
+    expect(stage.style.cursor).toBe("nesw-resize");
+    hover(200, 100); // on the outline, between the corners
+    expect(stage.style.cursor).toBe("move");
+    // Dragging the bottom-right corner keeps the resize pointer, even off the handle.
+    fireEvent.mouseDown(stage, { clientX: 300, clientY: 200, button: 0 });
+    hover(400, 260);
+    expect(stage.style.cursor).toBe("nwse-resize");
+    // Past the opposite corner on one side only, the box flips: so does the pointer.
+    hover(50, 260);
+    expect(stage.style.cursor).toBe("nesw-resize");
+    fireEvent.mouseUp(window, { clientX: 50, clientY: 260, button: 0 });
+    hover(600, 400);
+    expect(stage.style.cursor).toBe("crosshair");
+  });
+
+  it("arrow_ends_show_a_resize_pointer_along_the_arrow_and_keep_it_while_resizing", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 300], [500, 300]); // a selected level arrow
+    const hover = (x: number, y: number) => fireEvent.mouseMove(window, { clientX: x, clientY: y });
+    hover(100, 300);
+    expect(stage.style.cursor).toBe("ew-resize");
+    hover(500, 300);
+    expect(stage.style.cursor).toBe("ew-resize");
+    // Dragging the head: the pointer follows the arrow's new direction.
+    fireEvent.mouseDown(stage, { clientX: 500, clientY: 300, button: 0 });
+    hover(100, 500); // straight down from the tail
+    expect(stage.style.cursor).toBe("ns-resize");
+    hover(300, 500); // down and right
+    expect(stage.style.cursor).toBe("nwse-resize");
+    hover(300, 100); // up and right
+    expect(stage.style.cursor).toBe("nesw-resize");
+    fireEvent.mouseUp(window, { clientX: 300, clientY: 100, button: 0 });
+  });
+
+  it("dragging_a_bend_spot_bends_the_arrow_and_double_click_straightens_it", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 300], [500, 300]); // a selected straight arrow
+    expect(screen.getAllByTestId("bend-spot")).toHaveLength(1);
+    // Its middle (300, 300) pulled up to (300, 150): one bend, as one undo step.
+    drag(stage, [300, 300], [300, 150]);
+    expect(painted()).toEqual([
+      expect.objectContaining({ kind: "arrow", from: { x: 100, y: 300 }, to: { x: 500, y: 300 }, via: [{ x: 300, y: 150 }] }),
+    ]);
+    // Two stretches now, each with its own spot to bend further.
+    expect(screen.getAllByTestId("bend-spot")).toHaveLength(2);
+    // The bend point is a handle: dragging it moves the bend.
+    drag(stage, [300, 150], [320, 120]);
+    expect(painted()[0]).toMatchObject({ via: [{ x: 320, y: 120 }] });
+    // Double-clicking it removes the bend.
+    fireEvent.doubleClick(stage, { clientX: 320, clientY: 120 });
+    expect(painted()[0]).toMatchObject({ via: [] });
+    expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
+    key("z", { metaKey: true });
+    expect(painted()[0]).toMatchObject({ via: [{ x: 320, y: 120 }] });
+  });
+
+  it("marks_can_be_drawn_past_the_image_up_to_the_window_edge", async () => {
+    // The image is 800×600 at scale 1 in a 1024×768 window: x 850–1100 is outside it.
+    const stage = await renderEditor();
+    drag(stage, [700, 100], [950, 200]);
+    expect(painted()).toEqual([
+      expect.objectContaining({ kind: "arrow", from: { x: 700, y: 100 }, to: { x: 950, y: 200 } }),
+    ]);
+    // Past the window's edge it stops at the edge.
+    drag(stage, [100, 700], [1100, 700]);
+    expect(painted()[1]).toMatchObject({ to: { x: window.innerWidth, y: 700 } });
+  });
+
+  it("pressing_on_the_bar_never_draws", async () => {
+    const stage = await renderEditor();
+    const bar = screen.getByRole("button", { name: "Done" }).parentElement!;
+    fireEvent.mouseDown(bar, { clientX: 500, clientY: 740, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 600, clientY: 700 });
+    fireEvent.mouseUp(window, { clientX: 600, clientY: 700, button: 0 });
+    expect(painted()).toEqual([]);
+    expect(stage).toBeTruthy();
+  });
+
+  it("blur_tool_drag_adds_a_blur", async () => {
+    const stage = await renderEditor();
+    fireEvent.click(screen.getByRole("button", { name: "Blur" }));
+    expect(screen.getByRole("button", { name: "Blur" }).getAttribute("aria-pressed")).toBe("true");
+    drag(stage, [10, 20], [110, 70]);
+    expect(painted()).toEqual([{ id: expect.any(String), kind: "blur", rect: { x: 10, y: 20, w: 100, h: 50 } }]);
+  });
+
+  it("backspace_deletes_the_selected_mark", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]);
+    key("Backspace");
+    expect(painted()).toEqual([]);
+    expect(calls("screenshot_discard")).toEqual([]);
+    // Clicking a mark selects it; clicking nothing deselects it.
+    drag(stage, [100, 300], [300, 300]);
+    click(stage, 600, 500);
+    expect(menu()).toBeNull();
+    key("Delete");
+    expect(painted()).toHaveLength(1);
+    click(stage, 200, 301);
+    expect(menu()).not.toBeNull();
+    key("Delete");
+    expect(painted()).toEqual([]);
+  });
+
+  it("cmd_z_undoes", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]);
+    drag(stage, [100, 300], [300, 300]);
+    expect(painted()).toHaveLength(2);
+    key("z", { metaKey: true });
+    expect(painted()).toHaveLength(1);
+    key("Z", { metaKey: true, shiftKey: true });
+    expect(painted()).toHaveLength(2);
+  });
+
+  it("dragging_a_selected_mark_moves_it_and_its_handles_reshape_it", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]);
+    // Grab the shaft (off its middle, which is the bend spot) and move it down 50.
+    drag(stage, [150, 100], [150, 150]);
+    expect(painted()).toMatchObject([{ kind: "arrow", from: { x: 100, y: 150 }, to: { x: 300, y: 150 } }]);
+    // Grab its head and pull it.
+    drag(stage, [300, 150], [400, 250]);
+    expect(painted()).toMatchObject([{ kind: "arrow", from: { x: 100, y: 150 }, to: { x: 400, y: 250 } }]);
+    // A box's corner.
+    key("r");
+    drag(stage, [500, 300], [600, 400]);
+    key("a");
+    drag(stage, [600, 400], [700, 450]);
+    expect(painted()[1]).toMatchObject({ kind: "box", rect: { x: 500, y: 300, w: 200, h: 150 } });
+    // Each gesture was one undo step.
+    key("z", { metaKey: true });
+    expect(painted()[1]).toMatchObject({ kind: "box", rect: { x: 500, y: 300, w: 100, h: 100 } });
+    key("z", { metaKey: true });
+    key("z", { metaKey: true });
+    expect(painted()).toMatchObject([{ kind: "arrow", from: { x: 100, y: 150 }, to: { x: 300, y: 150 } }]);
+  });
+
+  it("menu_flip_and_both_and_color", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 200]);
+    fireEvent.click(screen.getByRole("button", { name: "Flip direction" }));
+    expect(painted()).toMatchObject([{ from: { x: 300, y: 200 }, to: { x: 100, y: 100 }, heads: "end" }]);
+    fireEvent.click(screen.getByRole("button", { name: "Arrowheads on both ends" }));
+    expect(painted()).toMatchObject([{ heads: "both" }]);
+    // No heads: a plain line.
+    fireEvent.click(screen.getByRole("button", { name: "No arrowheads (a line)" }));
+    expect(painted()).toMatchObject([{ heads: "none" }]);
+    expect(screen.getByRole("button", { name: "No arrowheads (a line)" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Blue" }));
+    expect(painted()).toMatchObject([{ color: "blue" }]);
+    // The colour picked last is the next mark's.
+    drag(stage, [100, 400], [300, 400]);
+    expect(painted()[1]).toMatchObject({ kind: "arrow", color: "blue" });
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(painted()).toHaveLength(1);
+  });
+
+  it("enter_flattens_and_calls_screenshot_done", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 200]);
+    const marks = painted();
+    doneResult = { failed: "Couldn't copy the screenshot: busy" };
+    key("Enter");
+    await flush();
+    expect(flatten).toHaveBeenCalledWith(BITMAP, marks, 2);
+    expect(calls("screenshot_done")).toEqual([["screenshot_done", PNG]]);
+    // A failure keeps the editor open with the message in the bar.
+    expect(screen.getByRole("alert").textContent).toBe("Couldn't copy the screenshot: busy");
+    doneResult = "copied";
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await flush();
+    expect(calls("screenshot_done")).toHaveLength(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(calls("screenshot_discard")).toEqual([]);
+  });
+
+  it("escape_calls_screenshot_discard", async () => {
+    await renderEditor();
+    key("Escape");
+    expect(calls("screenshot_discard")).toEqual([["screenshot_discard"]]);
+    expect(calls("screenshot_done")).toEqual([]);
+  });
+
+  it("escape_first_deselects_then_asks_again_before_losing_marks", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 200]); // a selected arrow
+    expect(menu()).not.toBeNull();
+    key("Escape");
+    // Deselected, nothing discarded.
+    expect(menu()).toBeNull();
+    expect(calls("screenshot_discard")).toEqual([]);
+    // With marks drawn, Esc only warns.
+    key("Escape");
+    expect(calls("screenshot_discard")).toEqual([]);
+    expect(screen.getByRole("status").textContent).toContain("Press Esc again");
+    // A second Esc discards.
+    key("Escape");
+    expect(calls("screenshot_discard")).toEqual([["screenshot_discard"]]);
+  });
+
+  it("the_discard_warning_goes_away_and_esc_warns_again", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 200]);
+    key("Escape"); // deselect
+    vi.useFakeTimers();
+    try {
+      key("Escape");
+      expect(screen.queryByRole("status")).not.toBeNull();
+      act(() => vi.advanceTimersByTime(4000));
+      expect(screen.queryByRole("status")).toBeNull();
+      key("Escape");
+      expect(calls("screenshot_discard")).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cmd_w_discards", async () => {
+    await renderEditor();
+    key("w", { metaKey: true });
+    expect(calls("screenshot_discard")).toEqual([["screenshot_discard"]]);
+  });
+
+  it("keys_while_typing_edit_the_text", async () => {
+    const stage = await renderEditor();
+    // A committed, selected arrow: Backspace while typing must not delete it.
+    drag(stage, [500, 500], [700, 500]);
+    expect(menu()).not.toBeNull();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    let input = screen.getByRole("textbox", { name: "Text" });
+    fireEvent.change(input, { target: { value: "Hix" } });
+    // Backspace edits the text (the field deletes the character) and keeps the marks.
+    fireEvent.keyDown(input, { key: "Backspace" });
+    fireEvent.change(input, { target: { value: "Hi" } });
+    expect(painted()).toEqual([
+      expect.objectContaining({ kind: "arrow" }),
+      expect.objectContaining({ kind: "text", text: "Hi" }),
+    ]);
+    // Enter is the field's (a new line): it neither ends the edit nor is Done.
+    fireEvent.keyDown(input, { key: "Enter" });
+    await flush();
+    expect(screen.queryByRole("textbox", { name: "Text" })).not.toBeNull();
+    expect(calls("screenshot_done")).toEqual([]);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(painted()).toHaveLength(2);
+    // Esc ends the edit, without discarding.
+    fireEvent.doubleClick(stage, { clientX: 400, clientY: 300 });
+    input = screen.getByRole("textbox", { name: "Text" });
+    fireEvent.change(input, { target: { value: "Yo" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
+    expect(calls("screenshot_discard")).toEqual([]);
+    expect(painted()).toMatchObject([{ kind: "arrow" }, { text: "Hi" }, { text: "Yo" }]);
+    // Then the keys are the editor's again: Esc lets go of the selected text, then (with
+    // marks drawn) asks for a second Esc before discarding.
+    key("Escape");
+    key("Escape");
+    expect(calls("screenshot_discard")).toHaveLength(0);
+    key("Escape");
+    expect(calls("screenshot_discard")).toHaveLength(1);
+  });
+
+  it("a_drag_starting_on_an_unselected_mark_draws_instead_of_moving_it", async () => {
+    const stage = await renderEditor();
+    key("r");
+    drag(stage, [100, 100], [300, 200]);
+    fireEvent.click(screen.getByRole("button", { name: "Blur" }));
+    drag(stage, [400, 300], [600, 400]);
+    fireEvent.click(screen.getByRole("button", { name: "Arrow" }));
+    click(stage, 750, 550); // deselect
+    // From the box's outline: an arrow, and the box stays put.
+    drag(stage, [100, 150], [50, 300]);
+    expect(painted()[0]).toMatchObject({ kind: "box", rect: { x: 100, y: 100, w: 200, h: 100 } });
+    expect(painted()[2]).toMatchObject({ kind: "arrow", from: { x: 100, y: 150 }, to: { x: 50, y: 300 } });
+    // From inside the blur: an arrow, and the blur stays put.
+    click(stage, 750, 550);
+    drag(stage, [500, 350], [700, 500]);
+    expect(painted()[1]).toMatchObject({ kind: "blur", rect: { x: 400, y: 300, w: 200, h: 100 } });
+    expect(painted()[3]).toMatchObject({ kind: "arrow", from: { x: 500, y: 350 }, to: { x: 700, y: 500 } });
+    // A click (no drag) on an unselected mark selects it; then a drag moves it.
+    click(stage, 750, 550);
+    expect(menu()).toBeNull();
+    click(stage, 200, 100);
+    expect(menu()).not.toBeNull();
+    expect(painted()).toHaveLength(4);
+    drag(stage, [200, 100], [210, 110]);
+    expect(painted()[0]).toMatchObject({ kind: "box", rect: { x: 110, y: 110, w: 200, h: 100 } });
+    expect(painted()).toHaveLength(4);
+  });
+
+  it("double_click_on_a_non_text_mark_adds_text", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]);
+    fireEvent.doubleClick(stage, { clientX: 200, clientY: 100 });
+    const input = screen.getByRole("textbox", { name: "Text" });
+    fireEvent.change(input, { target: { value: "Here" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(painted()).toMatchObject([{ kind: "arrow" }, { kind: "text", text: "Here" }]);
+  });
+
+  it("cmd_w_while_typing_discards", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    const input = screen.getByRole("textbox", { name: "Text" });
+    fireEvent.change(input, { target: { value: "Hi" } });
+    fireEvent.keyDown(input, { key: "w", metaKey: true });
+    expect(calls("screenshot_discard")).toEqual([["screenshot_discard"]]);
+  });
+
+  it("esc_cancelling_an_input_method_keeps_typing", async () => {
+    const stage = await renderEditor();
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    const input = screen.getByRole("textbox", { name: "Text" });
+    fireEvent.change(input, { target: { value: "にほん" } });
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
+    expect(screen.queryByRole("textbox", { name: "Text" })).not.toBeNull();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
+    expect(painted()).toMatchObject([{ kind: "text", text: "にほん" }]);
+  });
+
+  it("a_failed_discard_shows_the_error_and_keeps_the_editor_working", async () => {
+    await renderEditor();
+    const base = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "screenshot_discard") throw "screenshots are not available";
+      return base(cmd, args as never);
+    });
+    key("Escape");
+    await flush();
+    expect(screen.getByRole("alert").textContent).toBe("screenshots are not available");
+    key("Enter");
+    await flush();
+    expect(calls("screenshot_done")).toHaveLength(1);
+  });
+
+  it("toggle_calls_set_screenshot_goes_to_and_says_what_each_choice_does_on_hover", async () => {
+    await renderEditor({ folder_name: "Shots" });
+    const option = (name: string) => screen.getByRole("radio", { name }).closest("label")!;
+    // What each choice does is its tooltip, not a line under the bar.
+    expect(option("Clipboard").title).toBe("Copies it to the clipboard: press ⌘V where you want it");
+    expect(option("Shots").title).toBe("Saves it to Shots");
+    expect(screen.queryByText("Copied. Press ⌘V where you want it.")).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "Shots" }));
+    await flush();
+    expect(calls("set_screenshot_goes_to")).toEqual([["set_screenshot_goes_to", { goesTo: "folder" }]]);
+    expect((screen.getByRole("radio", { name: "Shots" }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByRole("radio", { name: "Clipboard" }));
+    await flush();
+    expect(calls("set_screenshot_goes_to")[1]).toEqual(["set_screenshot_goes_to", { goesTo: "clipboard" }]);
+  });
+
+  it("finish_request_event_runs_done", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 200]);
+    await act(async () => {
+      for (const h of handlers["screenshot:finish-request"] ?? []) h({ payload: null });
+    });
+    await flush();
+    expect(flatten).toHaveBeenCalledTimes(1);
+    expect(calls("screenshot_done")).toEqual([["screenshot_done", PNG]]);
+  });
+
+  it("finish_requested_at_load_runs_done", async () => {
+    await renderEditor({ finish_requested: true });
+    await flush();
+    expect(fetch).toHaveBeenCalledWith("frozen://capture");
+    expect(flatten).toHaveBeenCalledWith(BITMAP, [], 2);
+    expect(calls("screenshot_done")).toEqual([["screenshot_done", PNG]]);
+  });
+});

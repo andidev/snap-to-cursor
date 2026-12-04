@@ -1,0 +1,392 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import Picker from "../src/screenshot/Picker";
+import { setPickerMargin } from "../src/screenshot/edge";
+
+type Handler = (e: { payload: unknown }) => void;
+let handlers: Record<string, Handler[]> = {};
+
+beforeEach(() => {
+  handlers = {};
+  vi.mocked(listen).mockImplementation(async (event: string, h: unknown) => {
+    (handlers[event] ??= []).push(h as Handler);
+    return () => {};
+  });
+  vi.mocked(invoke).mockImplementation(async () => null);
+});
+afterEach(() => {
+  cleanup();
+  setPickerMargin(null);
+  vi.resetAllMocks();
+});
+
+const FRAME = { x: 0, y: 0, w: 1512, h: 982 };
+
+async function send(event: string, payload: object) {
+  await act(async () => {
+    for (const h of handlers[event] ?? []) h({ payload });
+  });
+}
+
+function show(session: number, image: string | null, display = 1, style = "glow") {
+  return send("picker:show", { display, session, frame: FRAME, image, style });
+}
+
+async function renderPicker() {
+  render(<Picker display={1} />);
+  await act(async () => {
+    await Promise.resolve();
+  });
+  await show(1, "frozen://1?s=1");
+  return screen.getByTestId("picker");
+}
+
+function frozenSrc() {
+  return screen.queryByTestId("frozen")?.getAttribute("src") ?? null;
+}
+
+function finishCalls() {
+  return vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "picker_finish");
+}
+
+describe("picker overlay", () => {
+  it("drag_reports_a_drag_in_local_points", async () => {
+    const el = await renderPicker();
+    fireEvent.mouseMove(el, { clientX: 10, clientY: 20 });
+    fireEvent.mouseDown(el, { clientX: 10, clientY: 20, button: 0 });
+    fireEvent.mouseMove(el, { clientX: 110, clientY: 70 });
+    fireEvent.mouseUp(el, { clientX: 110, clientY: 70, button: 0 });
+    expect(finishCalls()).toEqual([
+      ["picker_finish", { display: 1, gesture: { kind: "drag", x: 10, y: 20, x2: 110, y2: 70 } }],
+    ]);
+  });
+
+  it("a_drag_onto_another_display_keeps_going_and_stops_at_this_one_s_edge", async () => {
+    // Past the web view's edge (onto the next display) the moves and the release reach the
+    // page, not the picker: the drag still follows them, held to this display.
+    const el = await renderPicker();
+    fireEvent.mouseDown(el, { clientX: 900, clientY: 20, button: 0 });
+    fireEvent.mouseMove(document.documentElement, { clientX: 1100, clientY: 70 });
+    expect(screen.getByText(/× 50/)).toBeTruthy();
+    fireEvent.mouseUp(document.documentElement, { clientX: 1200, clientY: 90, button: 0 });
+    expect(finishCalls()).toEqual([
+      [
+        "picker_finish",
+        { display: 1, gesture: { kind: "drag", x: 900, y: 20, x2: window.innerWidth - 0.01, y2: 90 } },
+      ],
+    ]);
+  });
+
+  it("click_reports_a_click", async () => {
+    const el = await renderPicker();
+    fireEvent.mouseDown(el, { clientX: 50, clientY: 60, button: 0 });
+    fireEvent.mouseUp(el, { clientX: 52, clientY: 61, button: 0 });
+    expect(finishCalls()).toEqual([
+      ["picker_finish", { display: 1, gesture: { kind: "click", x: 52, y: 61 } }],
+    ]);
+  });
+
+  it("a_click_in_the_overlay_s_margin_is_on_the_screen_s_edge", async () => {
+    // The app makes the overlay reach past its display on the sides with no display next to it
+    // (here all but the right), so the very edge is well inside the page: macOS gave a click
+    // there to the menu bar, and the web view ignores clicks at its window's edge.
+    const margin = { left: 8, top: 8, right: 0, bottom: 8 };
+    // jsdom's window is 1024×768: the display is 1016×752, 8 points in from the left and top.
+    const clickAt = async (x: number, y: number) => {
+      cleanup();
+      vi.mocked(invoke).mockClear();
+      const el = await renderPicker();
+      await send("picker:show", { display: 1, session: 2, frame: FRAME, image: null, style: "glow", margin });
+      fireEvent.mouseDown(el, { clientX: x, clientY: y, button: 0 });
+      fireEvent.mouseUp(el, { clientX: x, clientY: y, button: 0 });
+      return finishCalls()[0]?.[1];
+    };
+    // The top-left corner of the window, in the margin: the display's corner.
+    expect(await clickAt(0, 0)).toEqual({ display: 1, gesture: { kind: "click", x: 0, y: 0 } });
+    // Inside, points move by the margin.
+    expect(await clickAt(508, 308)).toEqual({ display: 1, gesture: { kind: "click", x: 500, y: 300 } });
+    // The far edges: kept just inside the display (its right and bottom edges are the next one's).
+    expect(await clickAt(1024, 768)).toEqual({ display: 1, gesture: { kind: "click", x: 1015.99, y: 751.99 } });
+    // The right side has no margin: a click near it is a click there.
+    expect(await clickAt(1020, 400)).toEqual({ display: 1, gesture: { kind: "click", x: 1012, y: 392 } });
+  });
+
+  it("enter_reports_enter_at_the_mouse", async () => {
+    const el = await renderPicker();
+    fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(finishCalls()).toEqual([
+      ["picker_finish", { display: 1, gesture: { kind: "enter", x: 30, y: 40 } }],
+    ]);
+  });
+
+  it("f_takes_the_whole_screen_at_the_mouse", async () => {
+    const el = await renderPicker();
+    fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
+    fireEvent.keyDown(window, { key: "f", metaKey: true });
+    expect(finishCalls()).toEqual([]);
+    fireEvent.keyDown(window, { key: "F", shiftKey: true });
+    expect(finishCalls()).toEqual([
+      ["picker_finish", { display: 1, gesture: { kind: "enter", x: 30, y: 40 } }],
+    ]);
+  });
+
+  it("f_does_nothing_while_dragging", async () => {
+    const el = await renderPicker();
+    fireEvent.mouseDown(el, { clientX: 10, clientY: 20, button: 0 });
+    fireEvent.mouseMove(el, { clientX: 110, clientY: 70 });
+    fireEvent.keyDown(window, { key: "f" });
+    expect(finishCalls()).toEqual([]);
+  });
+
+  it("space_moves_the_area_while_dragging", async () => {
+    const el = await renderPicker();
+    fireEvent.mouseDown(el, { clientX: 10, clientY: 20, button: 0 });
+    fireEvent.mouseMove(el, { clientX: 110, clientY: 70 });
+    const space = fireEvent.keyDown(window, { key: " ", code: "Space" });
+    expect(space).toBe(false); // the page doesn't scroll
+    fireEvent.mouseMove(el, { clientX: 160, clientY: 100 });
+    // The whole area moved with the mouse: same size, new place.
+    let area = screen.getByTestId("area");
+    expect([area.style.left, area.style.top, area.style.width, area.style.height]).toEqual([
+      "60px",
+      "50px",
+      "100px",
+      "50px",
+    ]);
+    fireEvent.keyUp(window, { key: " ", code: "Space" });
+    // Without Space the far corner follows the mouse again.
+    fireEvent.mouseMove(el, { clientX: 200, clientY: 120 });
+    area = screen.getByTestId("area");
+    expect([area.style.left, area.style.width]).toEqual(["60px", "140px"]);
+    fireEvent.mouseUp(el, { clientX: 200, clientY: 120, button: 0 });
+    expect(finishCalls()).toEqual([
+      ["picker_finish", { display: 1, gesture: { kind: "drag", x: 60, y: 50, x2: 200, y2: 120 } }],
+    ]);
+  });
+
+  it("hint_by_the_cursor_says_what_a_click_or_drag_does", async () => {
+    let over: object | null = null;
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => (cmd === "picker_hover" ? over : null));
+    const el = await renderPicker();
+    // Before the mouse moves there is nowhere to put it.
+    expect(screen.queryByTestId("hint")).toBeNull();
+    const moveTo = async (x: number, y: number) => {
+      fireEvent.mouseMove(el, { clientX: x, clientY: y });
+      await act(async () => {
+        await new Promise((r) => requestAnimationFrame(() => r(null)));
+        await Promise.resolve();
+      });
+    };
+    await moveTo(200, 100);
+    let hint = screen.getByTestId("hint");
+    expect(hint.textContent).toContain("whole screen");
+    expect(hint.style.left).toBe("216px");
+    over = { x: 100, y: 50, w: 400, h: 300 };
+    await moveTo(210, 100);
+    hint = screen.getByTestId("hint");
+    expect(hint.textContent).toContain("this window");
+    expect(hint.textContent).toContain("F");
+    // While dragging it says how to move the area, next to the size.
+    fireEvent.mouseDown(el, { clientX: 210, clientY: 100, button: 0 });
+    fireEvent.mouseMove(el, { clientX: 300, clientY: 200 });
+    expect(screen.queryByTestId("hint")).toBeNull();
+    expect(screen.getByText(/Hold Space to move/)).toBeTruthy();
+  });
+
+  it("escape_cancels", async () => {
+    await renderPicker();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("picker_cancel");
+    expect(finishCalls()).toEqual([]);
+  });
+
+  it("hover_keeps_the_window_clear_and_shades_the_rest", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "picker_hover" ? { x: 100, y: 50, w: 400, h: 300 } : null,
+    );
+    const el = await renderPicker();
+    // Over the desktop nothing is shaded: the whole display would be taken, and the viewfinder
+    // corners sit just inside the display's edges.
+    expect(screen.queryByTestId("hover")).toBeNull();
+    const vf = screen.getByTestId("viewfinder");
+    expect(vf.style.left).toBe("6px");
+    expect(vf.style.top).toBe("6px");
+    expect(vf.style.width).toBe(`${window.innerWidth - 12}px`);
+    expect(vf.style.height).toBe(`${window.innerHeight - 12}px`);
+    fireEvent.mouseMove(el, { clientX: 200, clientY: 100 });
+    await act(async () => {
+      await new Promise((r) => requestAnimationFrame(() => r(null)));
+      await Promise.resolve();
+    });
+    const spot = screen.getByTestId("hover");
+    expect(spot.style.left).toBe("100px");
+    expect(spot.style.width).toBe("400px");
+    expect(spot.style.boxShadow).toContain("100000px");
+    // The window shows in its own colours: no tint over it.
+    expect(spot.className).not.toMatch(/bg-/);
+    expect(spot.dataset.style).toBe("glow");
+    expect(screen.getByTestId("viewfinder")).toBeTruthy();
+    expect(spot.style.borderRadius).toBe("12px");
+    expect(spot.style.transition).toContain("width");
+  });
+
+  it("viewfinder_is_cropped_at_the_edge_for_a_wide_window_but_inside_at_full_screen", async () => {
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    let frame = { x: 0, y: 25, w: W, h: H - 25 };
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => (cmd === "picker_hover" ? frame : null));
+    const el = await renderPicker();
+    const hoverAt = async (x: number) => {
+      fireEvent.mouseMove(el, { clientX: x, clientY: 100 });
+      await act(async () => {
+        await new Promise((r) => requestAnimationFrame(() => r(null)));
+        await Promise.resolve();
+      });
+    };
+    // A window as wide as the display: the corners go outside it and the display crops them.
+    await hoverAt(200);
+    let vf = screen.getByTestId("viewfinder");
+    expect(vf.style.left).toBe("-8px");
+    expect(vf.style.top).toBe("17px");
+    // A full-screen window: the corners move inside the display's edges.
+    frame = { x: 0, y: 0, w: W, h: H };
+    await hoverAt(210);
+    vf = screen.getByTestId("viewfinder");
+    expect(vf.style.left).toBe("6px");
+    expect(vf.style.top).toBe("6px");
+  });
+
+  it("draws_in_the_style_from_settings", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "picker_hover" ? { x: 100, y: 50, w: 400, h: 300 } : null,
+    );
+    render(<Picker display={1} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await show(1, "frozen://1?s=1", 1, "frosted");
+    const el = screen.getByTestId("picker");
+    fireEvent.mouseMove(el, { clientX: 200, clientY: 100 });
+    await act(async () => {
+      await new Promise((r) => requestAnimationFrame(() => r(null)));
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("hover").dataset.style).toBe("frosted");
+    const blurred = screen.getByTestId("frosted");
+    expect(blurred.style.filter).toContain("blur");
+    expect(blurred.style.opacity).toBe("1");
+    // Tab no longer switches, and there is no style chip.
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(screen.getByTestId("hover").dataset.style).toBe("frosted");
+    expect(screen.queryByText(/Tab to switch/)).toBeNull();
+    // The next session uses the style it is sent.
+    await send("picker:hide", { display: 1, session: 1 });
+    await show(2, "frozen://1?s=2", 1, "glow");
+    fireEvent.mouseMove(el, { clientX: 210, clientY: 100 });
+    await act(async () => {
+      await new Promise((r) => requestAnimationFrame(() => r(null)));
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("hover").dataset.style).toBe("glow");
+  });
+
+  it("drag_keeps_the_area_clear_and_shades_the_rest", async () => {
+    const el = await renderPicker();
+    fireEvent.mouseDown(el, { clientX: 10, clientY: 20, button: 0 });
+    fireEvent.mouseMove(el, { clientX: 110, clientY: 70 });
+    const spot = screen.getByTestId("area");
+    expect(spot.style.width).toBe("100px");
+    expect(spot.style.boxShadow).toContain("100000px");
+    expect(spot.className).not.toMatch(/bg-/);
+    // A dragged area is square and follows the mouse without easing.
+    expect(parseFloat(spot.style.borderRadius)).toBe(0);
+    expect(spot.style.transition).toBe("none");
+  });
+
+  it("shows_size_while_dragging", async () => {
+    const el = await renderPicker();
+    fireEvent.mouseDown(el, { clientX: 300, clientY: 200, button: 0 });
+    fireEvent.mouseMove(el, { clientX: 100, clientY: 100 });
+    expect(screen.getByText("200 × 100")).toBeTruthy();
+  });
+
+  it("shows the frozen image for its own display only", async () => {
+    await renderPicker();
+    expect(frozenSrc()).toBe("frozen://1?s=1");
+    await show(2, "frozen://2?s=2", 2);
+    expect(frozenSrc()).toBe("frozen://1?s=1");
+  });
+
+  it("ignores a late null for a session whose image it already has", async () => {
+    await renderPicker();
+    await show(1, null);
+    expect(frozenSrc()).toBe("frozen://1?s=1");
+  });
+
+  it("ignores payloads of an older session", async () => {
+    await renderPicker();
+    await show(2, null);
+    expect(frozenSrc()).toBe(null);
+    await show(1, "frozen://1?s=1");
+    expect(frozenSrc()).toBe(null);
+    await show(2, "frozen://1?s=2");
+    expect(frozenSrc()).toBe("frozen://1?s=2");
+  });
+
+  it("hide clears the image and a late image of that session is ignored", async () => {
+    await renderPicker();
+    await send("picker:hide", { display: 1, session: 1 });
+    expect(frozenSrc()).toBe(null);
+    await show(1, "frozen://1?s=1");
+    expect(frozenSrc()).toBe(null);
+    // The next session starts clean and works.
+    await show(2, null);
+    await show(2, "frozen://1?s=2");
+    expect(frozenSrc()).toBe("frozen://1?s=2");
+  });
+
+  it("clears its image as soon as it finishes", async () => {
+    const el = await renderPicker();
+    fireEvent.mouseDown(el, { clientX: 5, clientY: 5, button: 0 });
+    fireEvent.mouseUp(el, { clientX: 5, clientY: 5, button: 0 });
+    expect(frozenSrc()).toBe(null);
+  });
+
+  it("a_failed_finish_or_cancel_is_caught", async () => {
+    // Vitest's mock adds its own `.then` to every promise it returns, so an unhandled rejection
+    // never surfaces here: check that the overlay itself catches.
+    const failed: Promise<unknown>[] = [];
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd !== "picker_finish" && cmd !== "picker_cancel") return Promise.resolve(null);
+      const p = Promise.reject(new Error("no picker is open"));
+      p.catch(() => {});
+      vi.spyOn(p, "catch");
+      failed.push(p);
+      return p;
+    });
+    const el = await renderPicker();
+    fireEvent.mouseDown(el, { clientX: 5, clientY: 5, button: 0 });
+    fireEvent.mouseUp(el, { clientX: 5, clientY: 5, button: 0 });
+    await show(2, "frozen://1?s=2");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(vi.mocked(invoke).mock.calls.map(([cmd]) => cmd)).toEqual(
+      expect.arrayContaining(["picker_finish", "picker_cancel"]),
+    );
+    expect(failed.length).toBe(2);
+    for (const p of failed) expect(p.catch).toHaveBeenCalled();
+  });
+
+  it("finishes once per session", async () => {
+    const el = await renderPicker();
+    fireEvent.mouseDown(el, { clientX: 5, clientY: 5, button: 0 });
+    fireEvent.mouseUp(el, { clientX: 5, clientY: 5, button: 0 });
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(finishCalls().length).toBe(1);
+  });
+});

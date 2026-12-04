@@ -16,6 +16,7 @@ pub mod phone_name;
 pub mod phone_server;
 pub mod platform;
 pub mod queue;
+pub mod screenshot;
 pub mod stdio_shim;
 pub mod store;
 pub mod updates;

@@ -1,0 +1,244 @@
+// Annotation marks: the model, its reducer, undo history and hit-testing.
+// Pure TypeScript shared by every OS; coordinates are image pixels.
+import { sampleCurve } from "./curve";
+
+export type Color = "red" | "yellow" | "blue" | "green" | "black" | "white";
+
+export const COLORS: Record<Color, string> = {
+  red: "#e5484d",
+  yellow: "#f5c400",
+  blue: "#3b5bff",
+  green: "#1f9d55",
+  black: "#15171c",
+  white: "#ffffff",
+};
+
+export type Pt = { x: number; y: number };
+/**
+ * A mark's size: small, medium (the default, left out of the mark) or large. Text gets that letter
+ * size, lines that thickness, in points (see draw.ts): 15, 28 and 42 pt text, 3, 5.6 and 8.4 pt
+ * lines.
+ */
+export type Size = "s" | "m" | "l";
+export const SIZES: Size[] = ["s", "m", "l"];
+export const SIZE_SCALE: Record<Size, number> = { s: 15 / 28, m: 1, l: 1.5 };
+export type Box = { x: number; y: number; w: number; h: number };
+/**
+ * Text: lines split by Enter. With a `width` (set by dragging its side) it wraps to that width;
+ * without one it is as wide as its longest line. `at` is the box's top-left.
+ */
+type TextMark = { id: string; kind: "text"; at: Pt; text: string; width?: number; color: Color; size?: Size };
+/** Where an arrow has heads: at `to`, at both ends, or none (a plain line). */
+export type Heads = "end" | "both" | "none";
+/** An arrow: a smooth curve from `from` through its bends (`via`, in order) to `to`. */
+export type ArrowMark = { id: string; kind: "arrow"; from: Pt; to: Pt; via?: Pt[]; heads: Heads; color: Color; size?: Size };
+/** A freehand line (Figma's Pencil): the pointer's path, drawn smoothed. */
+export type PencilMark = { id: string; kind: "pencil"; points: Pt[]; color: Color; size?: Size };
+export type Mark =
+  | ArrowMark
+  | PencilMark
+  | { id: string; kind: "box"; rect: Box; color: Color; size?: Size }
+  | TextMark
+  | { id: string; kind: "blur"; rect: Box };
+
+/**
+ * `selected`: the selected marks' ids (several with ⇧-click or ⌘A). `lastColor` and `lastSize`:
+ * what the next mark gets (the last one picked).
+ */
+export type Doc = { marks: Mark[]; selected: string[]; lastColor: Color; lastSize?: Size };
+
+export type Action =
+  | { type: "add"; mark: Mark }
+  | { type: "update"; mark: Mark }
+  | { type: "delete"; id: string }
+  | { type: "select"; ids: string[] }
+  | { type: "flip"; id: string }
+  | { type: "heads"; id: string; heads: Heads }
+  | { type: "color"; id: string; color: Color }
+  | { type: "size"; id: string; size: Size }
+  /** Several actions as one undo step: an edit to every selected mark. */
+  | { type: "all"; actions: Action[] };
+
+/** Only changes the selection, so not an undo step. */
+const selectsOnly = (a: Action): boolean => a.type === "select" || (a.type === "all" && a.actions.every(selectsOnly));
+
+function mapMark(doc: Doc, id: string, f: (m: Mark) => Mark): Doc {
+  return { ...doc, marks: doc.marks.map((m) => (m.id === id ? f(m) : m)) };
+}
+
+const colorOf = (m: Mark): Color | undefined => (m.kind === "blur" ? undefined : m.color);
+/** A mark's size; none for blur. */
+export const sizeOf = (m: Mark): Size | undefined => (m.kind === "blur" ? undefined : (m.size ?? "m"));
+
+/** `m` at `size` (medium is left out, as the default). Blur has no size. */
+export function withSize<M extends Mark>(m: M, size: Size): M {
+  if (m.kind === "blur") return m;
+  const { size: _old, ...rest } = m as M & { size?: Size };
+  return (size === "m" ? rest : { ...rest, size }) as M;
+}
+
+/** The size one step bigger (`by` 1) or smaller (-1), staying within small…large. */
+export function stepSize(size: Size, by: 1 | -1): Size {
+  return SIZES[Math.max(0, Math.min(SIZES.length - 1, SIZES.indexOf(size) + by))];
+}
+
+export function reduce(doc: Doc, a: Action): Doc {
+  switch (a.type) {
+    case "add":
+      // A mark given its own colour (text coloured while typing) makes that the next one's too.
+      return {
+        ...doc,
+        marks: [...doc.marks, a.mark],
+        selected: [a.mark.id],
+        lastColor: colorOf(a.mark) ?? doc.lastColor,
+        lastSize: sizeOf(a.mark) ?? doc.lastSize,
+      };
+    case "update": {
+      const before = doc.marks.find((m) => m.id === a.mark.id);
+      const recoloured = before && colorOf(before) !== colorOf(a.mark) ? colorOf(a.mark) : undefined;
+      const resized = before && sizeOf(before) !== sizeOf(a.mark) ? sizeOf(a.mark) : undefined;
+      return {
+        ...mapMark(doc, a.mark.id, () => a.mark),
+        lastColor: recoloured ?? doc.lastColor,
+        lastSize: resized ?? doc.lastSize,
+      };
+    }
+    case "delete":
+      return {
+        ...doc,
+        marks: doc.marks.filter((m) => m.id !== a.id),
+        selected: doc.selected.filter((id) => id !== a.id),
+      };
+    case "select":
+      return { ...doc, selected: a.ids };
+    case "flip":
+      return mapMark(doc, a.id, (m) =>
+        m.kind === "arrow" ? { ...m, from: m.to, to: m.from, via: m.via && [...m.via].reverse() } : m,
+      );
+    case "heads":
+      return mapMark(doc, a.id, (m) => (m.kind === "arrow" ? { ...m, heads: a.heads } : m));
+    case "color": {
+      const next = mapMark(doc, a.id, (m) => (m.kind === "blur" ? m : { ...m, color: a.color }));
+      return { ...next, lastColor: a.color };
+    }
+    case "size": {
+      const next = mapMark(doc, a.id, (m) => withSize(m, a.size));
+      return { ...next, lastSize: a.size };
+    }
+    case "all":
+      return a.actions.reduce(reduce, doc);
+  }
+}
+
+/** Undo/redo over whole docs. Selection changes are not undo steps. */
+export class History {
+  private past: Doc[] = [];
+  private future: Doc[] = [];
+  private current: Doc;
+
+  constructor(initial: Doc) {
+    this.current = initial;
+  }
+
+  get doc(): Doc {
+    return this.current;
+  }
+
+  apply(a: Action): Doc {
+    const next = reduce(this.current, a);
+    if (!selectsOnly(a)) {
+      this.past.push(this.current);
+      this.future = [];
+    }
+    this.current = next;
+    return next;
+  }
+
+  undo(): Doc {
+    const prev = this.past.pop();
+    if (prev) {
+      this.future.push(this.current);
+      this.current = this.keepSelection(prev);
+    }
+    return this.current;
+  }
+
+  redo(): Doc {
+    const next = this.future.pop();
+    if (next) {
+      this.past.push(this.current);
+      this.current = this.keepSelection(next);
+    }
+    return this.current;
+  }
+
+  private keepSelection(target: Doc): Doc {
+    const selected = this.current.selected.filter((id) => target.marks.some((m) => m.id === id));
+    return { ...target, selected };
+  }
+}
+
+function distToSegment(p: Pt, a: Pt, b: Pt): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2));
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+/** An arrow's points in order: its start, its bends, its end. */
+export function arrowPoints(m: ArrowMark): Pt[] {
+  return [m.from, ...(m.via ?? []), m.to];
+}
+
+function distToPolyline(p: Pt, pts: Pt[]): number {
+  let best = Infinity;
+  for (let i = 0; i < pts.length - 1; i++) best = Math.min(best, distToSegment(p, pts[i], pts[i + 1]));
+  return best;
+}
+
+/** The same rectangle with non-negative w/h (a reverse drag gives negatives). */
+export function normalizeBox(r: Box): Box {
+  return { x: Math.min(r.x, r.x + r.w), y: Math.min(r.y, r.y + r.h), w: Math.abs(r.w), h: Math.abs(r.h) };
+}
+
+function inBox(p: Pt, rect: Box, pad: number): boolean {
+  const r = normalizeBox(rect);
+  return p.x >= r.x - pad && p.x <= r.x + r.w + pad && p.y >= r.y - pad && p.y <= r.y + r.h + pad;
+}
+
+/** Topmost (last) mark under `p`. Boxes are hit on their outline, not their inside. */
+export function hitTest(
+  marks: Mark[],
+  p: Pt,
+  tolerance: number,
+  measureText: (m: TextMark) => Box,
+): string | null {
+  for (let i = marks.length - 1; i >= 0; i--) {
+    const m = marks[i];
+    let hit = false;
+    switch (m.kind) {
+      case "arrow":
+        hit = distToPolyline(p, m.via?.length ? sampleCurve(arrowPoints(m)) : [m.from, m.to]) <= tolerance;
+        break;
+      case "pencil":
+        hit = distToPolyline(p, m.points) <= tolerance;
+        break;
+      case "box": {
+        const r = normalizeBox(m.rect);
+        hit =
+          inBox(p, r, tolerance) &&
+          !inBox(p, { x: r.x + tolerance, y: r.y + tolerance, w: r.w - 2 * tolerance, h: r.h - 2 * tolerance }, 0);
+        break;
+      }
+      case "blur":
+        hit = inBox(p, m.rect, 0);
+        break;
+      case "text":
+        hit = inBox(p, measureText(m), tolerance);
+        break;
+    }
+    if (hit) return m.id;
+  }
+  return null;
+}

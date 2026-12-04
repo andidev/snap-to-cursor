@@ -175,6 +175,7 @@ fn capture(e: &Env, req: &PendingRequest) -> CaptureRecord {
         CaptureKind::Photo => ("photo.jpg", "image/jpeg"),
         CaptureKind::Video => ("clip.mov", "video/quicktime"),
         CaptureKind::File => unreachable!("agents never request files yet"),
+        CaptureKind::Screenshot => unreachable!("agents never request screenshots"),
     };
     let path: PathBuf = e.dir.path().join(name);
     CaptureRecord {
@@ -840,9 +841,15 @@ fn owner_capture(e: &Env, kind: CaptureKind, age: chrono::Duration) -> CaptureRe
         CaptureKind::Photo => ("sample.jpg", "owner.jpg", "image/jpeg"),
         CaptureKind::Video => ("sample.mov", "owner.mov", "video/quicktime"),
         CaptureKind::File => ("", "notes.txt", "text/plain"),
+        CaptureKind::Screenshot => ("", "shot.png", "image/png"),
     };
     let path = e.dir.path().join(name);
-    let bytes = if kind == CaptureKind::File {
+    let bytes = if kind == CaptureKind::Screenshot {
+        image::DynamicImage::new_rgb8(8, 6)
+            .save_with_format(&path, image::ImageFormat::Png)
+            .unwrap();
+        std::fs::metadata(&path).unwrap().len()
+    } else if kind == CaptureKind::File {
         let body = b"meeting notes\n";
         std::fs::write(&path, body).unwrap();
         body.len() as u64
@@ -891,6 +898,26 @@ async fn latest_returns_newest_owner_photo() {
     assert_eq!(images(&r).len(), 1);
     assert!(
         texts(&r).iter().any(|t| t.contains("Photo saved at")),
+        "{:?}",
+        texts(&r)
+    );
+}
+
+#[tokio::test]
+async fn latest_screenshot_is_returned_as_an_image() {
+    let e = start().await;
+    e.latest.set(owner_capture(
+        &e,
+        CaptureKind::Screenshot,
+        chrono::Duration::seconds(30),
+    ));
+    let r = call_latest(&e, serde_json::json!({})).await;
+    assert!(!is_error(&r), "{r:?}");
+    assert_eq!(images(&r).len(), 1);
+    assert!(
+        texts(&r)
+            .iter()
+            .any(|t| t.starts_with("Screenshot saved at")),
         "{:?}",
         texts(&r)
     );

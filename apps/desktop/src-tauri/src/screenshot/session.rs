@@ -1,0 +1,1462 @@
+//! One screenshot at a time: idle → picking → editing → done or discarded.
+//!
+//! ⌘⇧2 starts picking: the screen is grabbed (frozen) and the overlays show it. The pick is cropped,
+//! saved to the store and, in Clipboard mode, put on the clipboard at once (what it held is kept in
+//! memory). The editor then shows it. Done replaces the file with the annotated image and copies or
+//! saves it; Esc deletes it and puts the clipboard back, unless the owner has copied something since.
+//!
+//! Free of Tauri, so it is tested with fakes; `ui.rs` is the glue.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
+
+use chrono::{DateTime, Local};
+use serde::Serialize;
+
+use super::encode::encode_png;
+use super::picker::{self, Gesture, GestureDto, GestureKind, Selection};
+use super::settings::{GoesTo, ScreenshotSettings};
+use super::{
+    CapturePermission, ClipboardSnapshot, Frozen, Point, Rect, ScreenGrabber, ScreenshotClipboard,
+};
+use crate::delivery::{
+    self, folder_display_name, Delivery, DeliveryConfig, DeliveryMode, DeliveryOutcome,
+    DeliveryResult, DeliverySettings, LatestCapture, PasteInput,
+};
+use crate::notify::{NoNotifier, Notifier};
+use crate::store::{CaptureKind, CaptureRecord, Origin, SaveMeta, Store};
+
+/// The editor's image: the capture's current file, served on the overlays' `frozen://` scheme.
+pub const CAPTURE_URL: &str = "frozen://capture";
+/// How long a hover or a pick waits for the frozen state. The grab gives up by itself after
+/// two of ScreenCaptureKit's 3 s timeouts.
+const FROZEN_WAIT: Duration = Duration::from_secs(7);
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+/// The title of the notification a failed screenshot shows; its body is the reason.
+pub const FAILURE_TITLE: &str = "Couldn't take the screenshot";
+/// A failure's reason is cut to this many characters in its notification.
+const REASON_MAX: usize = 120;
+/// The editor window never gets smaller than this (points), so its bar fits on one line
+/// (it needs about 780 pt with the Downloads label).
+const EDITOR_MIN: (f64, f64) = (840., 400.);
+/// The editor fits within this share of its display.
+const EDITOR_SHARE: f64 = 0.9;
+/// Room around the capture in the editor (points per side), to draw outside it. The editor
+/// page uses the same margin.
+const EDITOR_MARGIN: f64 = 64.;
+
+/// What a press of the shortcut did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartOutcome {
+    /// Picking session `id` opened: show the overlays and grab.
+    Picking(u64),
+    /// Picking session `id` was open: the press cancelled it (an escape hatch when Esc can't
+    /// reach the overlay).
+    CancelledPick(u64),
+    /// No Screen Recording permission: the system prompt was asked for; nothing else happened.
+    NeedsPermission,
+    Unsupported,
+    /// An editor is open: it is asked to finish as if Done were pressed; picking starts after.
+    FinishingEditor,
+}
+
+/// What Done did. JSON: `"copied"`, `{"saved":{"folder":…,"message":…}}`, `{"failed":"…"}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FinishOutcome {
+    Copied,
+    /// `folder` is the folder's name; `message` explains a fall-back to Downloads.
+    Saved {
+        folder: String,
+        message: Option<String>,
+    },
+    Failed(String),
+}
+
+/// What the editor window starts from.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct EditorInit {
+    /// [`CAPTURE_URL`].
+    pub image: String,
+    /// The capture's size in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// Its display's pixels per point (2 on Retina): marks are sized in points.
+    pub scale: f64,
+    pub goes_to: GoesTo,
+    /// The colour and size the last screenshot's marks had (see [`super::settings::ScreenshotConfig`]).
+    pub mark_color: Option<String>,
+    pub mark_size: Option<String>,
+    /// Where Folder mode saves: the custom folder's name, or "Downloads".
+    pub folder_name: String,
+    /// ⌘⇧2 already asked to finish (possibly before the window existed, when the
+    /// finish-request event had no one to reach): the editor runs Done as soon as it loads.
+    pub finish_requested: bool,
+}
+
+struct Picking {
+    id: u64,
+    /// `None` while the grab runs.
+    frozen: Option<Arc<Frozen>>,
+    pngs: HashMap<u32, Arc<Vec<u8>>>,
+}
+
+/// The clipboard as it was before we wrote to it, and the change count our write left.
+struct Clip {
+    before: ClipboardSnapshot,
+    ours: i64,
+}
+
+struct Editing {
+    record: CaptureRecord,
+    /// The display the capture came from, in global points, and its pixels per point.
+    display: Rect,
+    scale: f64,
+    width: u32,
+    height: u32,
+    /// Set when the pick copied the raw screenshot.
+    clip: Option<Clip>,
+    /// ⌘⇧2 while editing: picking starts again after Done.
+    start_after_done: bool,
+}
+
+enum Phase {
+    Idle,
+    Picking(Picking),
+    Editing(Editing),
+}
+
+struct State {
+    /// The newest picking session's id; 0 before the first.
+    last_id: u64,
+    phase: Phase,
+    /// Done finished an editor that ⌘⇧2 asked to finish: the glue starts picking.
+    start_pending: bool,
+}
+
+/// `deliver()` needs a paste backend; a screenshot is only ever saved to a folder.
+struct NoPaste;
+
+impl Delivery for NoPaste {
+    fn paste(&self, _cap: &PasteInput) -> DeliveryResult {
+        DeliveryResult::failed_config(DeliveryMode::Paste, "Screenshots are never pasted.".into())
+    }
+}
+
+pub struct Session {
+    grabber: Arc<dyn ScreenGrabber>,
+    clipboard: Arc<dyn ScreenshotClipboard>,
+    store: Arc<Store>,
+    settings: Arc<ScreenshotSettings>,
+    delivery: Arc<DeliverySettings>,
+    latest: Arc<LatestCapture>,
+    downloads_dir: Option<PathBuf>,
+    notifier: Arc<dyn Notifier>,
+    now: fn() -> DateTime<Local>,
+    own_pid: i32,
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+impl Session {
+    pub fn new(
+        grabber: Arc<dyn ScreenGrabber>,
+        clipboard: Arc<dyn ScreenshotClipboard>,
+        store: Arc<Store>,
+        settings: Arc<ScreenshotSettings>,
+        delivery: Arc<DeliverySettings>,
+        latest: Arc<LatestCapture>,
+        downloads_dir: Option<PathBuf>,
+    ) -> Self {
+        Session {
+            grabber,
+            clipboard,
+            store,
+            settings,
+            delivery,
+            latest,
+            downloads_dir,
+            notifier: Arc::new(NoNotifier),
+            now: Local::now,
+            own_pid: std::process::id() as i32,
+            state: Mutex::new(State {
+                last_id: 0,
+                phase: Phase::Idle,
+                start_pending: false,
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
+    /// Shows the "saved" notification of folder-mode Done.
+    pub fn with_notifier(mut self, notifier: Arc<dyn Notifier>) -> Self {
+        self.notifier = notifier;
+        self
+    }
+
+    /// The clock that names saved files (tests fix it).
+    pub fn with_clock(mut self, now: fn() -> DateTime<Local>) -> Self {
+        self.now = now;
+        self
+    }
+
+    pub fn settings(&self) -> &Arc<ScreenshotSettings> {
+        &self.settings
+    }
+
+    /// Whether the grab can run now (preflight; never prompts).
+    pub fn can_capture(&self) -> bool {
+        self.grabber.permission() == CapturePermission::Granted
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+
+    /// The shortcut. Editing: ask the editor to finish. Picking: cancel it. Otherwise open a
+    /// picking session, or ask for permission when there is none.
+    pub fn start(&self) -> StartOutcome {
+        let mut st = self.lock();
+        match &mut st.phase {
+            Phase::Editing(ed) => {
+                ed.start_after_done = true;
+                return StartOutcome::FinishingEditor;
+            }
+            Phase::Picking(p) => {
+                let id = p.id;
+                st.phase = Phase::Idle;
+                self.changed.notify_all();
+                return StartOutcome::CancelledPick(id);
+            }
+            Phase::Idle => {}
+        }
+        match self.grabber.permission() {
+            CapturePermission::Granted => {}
+            CapturePermission::Unsupported => return StartOutcome::Unsupported,
+            CapturePermission::Denied => {
+                drop(st);
+                self.grabber.request_permission();
+                return StartOutcome::NeedsPermission;
+            }
+        }
+        st.last_id += 1;
+        st.start_pending = false;
+        st.phase = Phase::Picking(Picking {
+            id: st.last_id,
+            frozen: None,
+            pngs: HashMap::new(),
+        });
+        StartOutcome::Picking(st.last_id)
+    }
+
+    /// The newest picking session's id (open or not); 0 before the first.
+    pub fn last_id(&self) -> u64 {
+        self.lock().last_id
+    }
+
+    /// Whether picking session `id` is still open.
+    pub fn is_picking(&self, id: u64) -> bool {
+        matches!(&self.lock().phase, Phase::Picking(p) if p.id == id)
+    }
+
+    /// Grabs the screen for picking session `id` (blocks; call it off the main thread).
+    /// `Ok(Some)` when that session is still open, `Ok(None)` when it already ended, `Err` when the
+    /// grab failed (the session ends).
+    pub fn grab(&self, id: u64) -> Result<Option<Arc<Frozen>>, String> {
+        let result = self.grabber.grab();
+        self.frozen_ready(id, result)
+    }
+
+    fn frozen_ready(
+        &self,
+        id: u64,
+        result: anyhow::Result<Frozen>,
+    ) -> Result<Option<Arc<Frozen>>, String> {
+        let mut st = self.lock();
+        let Phase::Picking(p) = &mut st.phase else {
+            return Ok(None);
+        };
+        if p.id != id {
+            return Ok(None);
+        }
+        let out = match result {
+            Ok(frozen) => {
+                let frozen = Arc::new(frozen);
+                p.frozen = Some(frozen.clone());
+                Ok(Some(frozen))
+            }
+            Err(e) => {
+                st.phase = Phase::Idle;
+                Err(format!("{e:#}"))
+            }
+        };
+        self.changed.notify_all();
+        out
+    }
+
+    /// Keeps a display's encoded frozen image for the `frozen://` scheme.
+    pub fn set_png(&self, id: u64, display: u32, png: Vec<u8>) -> bool {
+        match &mut self.lock().phase {
+            Phase::Picking(p) if p.id == id => {
+                p.pngs.insert(display, Arc::new(png));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A display's frozen image while picking.
+    pub fn png(&self, display: u32) -> Option<Arc<Vec<u8>>> {
+        match &self.lock().phase {
+            Phase::Picking(p) => p.pngs.get(&display).cloned(),
+            _ => None,
+        }
+    }
+
+    /// The open picking session's frozen state, waiting (bounded) for the grab.
+    fn wait_frozen(&self) -> anyhow::Result<Arc<Frozen>> {
+        let st = self.lock();
+        let (st, _) = self
+            .changed
+            .wait_timeout_while(
+                st,
+                FROZEN_WAIT,
+                |st| matches!(&st.phase, Phase::Picking(p) if p.frozen.is_none()),
+            )
+            .unwrap();
+        match &st.phase {
+            Phase::Picking(Picking {
+                frozen: Some(f), ..
+            }) => Ok(f.clone()),
+            Phase::Picking(_) => anyhow::bail!("the screen grab took too long"),
+            _ => anyhow::bail!("no picker is open"),
+        }
+    }
+
+    /// The window under an overlay-local point, clipped to that display, in overlay-local points.
+    pub fn hover(&self, display: u32, x: f64, y: f64) -> Option<Rect> {
+        let frozen = self.wait_frozen().ok()?;
+        let frame = frozen.displays.iter().find(|d| d.id == display)?.frame;
+        let p = picker::to_global(&frame, x, y);
+        let w = picker::window_at(&frozen.windows, p, self.own_pid)?;
+        w.frame
+            .intersect(&frame)
+            .map(|r| picker::to_local(&frame, r))
+    }
+
+    /// The overlay's gesture as a selection; `None` picks nothing (off every display). Enter takes
+    /// the display under `mouse` (the pointer now) when known: the overlay's last point may be on
+    /// another display than the one the pointer has moved to.
+    pub fn select(
+        &self,
+        display: u32,
+        dto: GestureDto,
+        mouse: Option<Point>,
+    ) -> anyhow::Result<Option<Selection>> {
+        let frozen = self.wait_frozen()?;
+        let frame = frozen
+            .displays
+            .iter()
+            .find(|d| d.id == display)
+            .map(|d| d.frame)
+            .ok_or_else(|| anyhow::anyhow!("display {display} has no overlay"))?;
+        let gesture = match (dto.kind, mouse) {
+            (GestureKind::Enter, Some(p)) => Some(Gesture::Enter(p)),
+            _ => picker::to_gesture(&dto, &frame),
+        };
+        Ok(gesture
+            .and_then(|g| picker::resolve(&g, &frozen.displays, &frozen.windows, self.own_pid)))
+    }
+
+    /// The overlay reported the owner's gesture: pick what it selects, or end picking when it
+    /// selects nothing. `Ok(Some)` means an editor should open.
+    pub fn finish_pick(
+        &self,
+        display: u32,
+        dto: GestureDto,
+        mouse: Option<Point>,
+    ) -> anyhow::Result<Option<CaptureRecord>> {
+        match self.select(display, dto, mouse) {
+            Ok(Some(sel)) => self.pick(&sel).map(Some),
+            Ok(None) => {
+                self.cancel_pick();
+                Ok(None)
+            }
+            Err(e) => {
+                // Picking that already ended (cancelled, or a failed grab that said so) has
+                // nothing left to fail.
+                let mut st = self.lock();
+                if !matches!(st.phase, Phase::Picking(_)) {
+                    return Ok(None);
+                }
+                st.phase = Phase::Idle;
+                self.changed.notify_all();
+                Err(e)
+            }
+        }
+    }
+
+    /// Tells the owner a screenshot failed (the grab, saving the pick, or opening the editor):
+    /// one notification with a short reason.
+    pub fn notify_failure(&self, reason: &str) {
+        self.notifier.notify(FAILURE_TITLE, &short_reason(reason));
+    }
+
+    /// Crops the pick, saves it and (Clipboard mode) copies it, keeping what the clipboard held.
+    /// Picking ends either way; on success the session is editing.
+    pub fn pick(&self, sel: &Selection) -> anyhow::Result<CaptureRecord> {
+        // Held to the end, so a ⌘⇧2 meanwhile sees the editor this pick opens.
+        let mut st = self.lock();
+        let frozen = match &st.phase {
+            Phase::Picking(Picking {
+                frozen: Some(f), ..
+            }) => f.clone(),
+            _ => anyhow::bail!("no picker is open"),
+        };
+        st.phase = Phase::Idle;
+        self.changed.notify_all();
+        let shot = frozen
+            .displays
+            .iter()
+            .find(|d| d.id == sel.display())
+            .ok_or_else(|| anyhow::anyhow!("display {} was not grabbed", sel.display()))?;
+        let (display, scale) = (shot.frame, shot.scale);
+        let img = picker::crop(&frozen, sel).ok_or_else(|| anyhow::anyhow!("nothing selected"))?;
+        drop(frozen);
+        let png = encode_png(&img)?;
+        let record = self
+            .store
+            .save_bytes(
+                SaveMeta {
+                    request_id: None,
+                    kind: CaptureKind::Screenshot,
+                    mime: "image/png".into(),
+                    original_name: "Screenshot.png".into(),
+                    prompt: None,
+                    origin: Origin::Owner,
+                },
+                &png,
+            )
+            .map_err(|e| anyhow::anyhow!("saving the screenshot: {e:?}"))?;
+        let clip = match self.settings.get().goes_to {
+            GoesTo::Folder => None,
+            GoesTo::Clipboard => match self.copy(&png, self.clipboard.snapshot()) {
+                Ok(clip) => Some(clip),
+                Err(e) => {
+                    // The editor still opens; Done copies again.
+                    eprintln!("screenshot: copying the pick failed: {e}");
+                    None
+                }
+            },
+        };
+        st.phase = Phase::Editing(Editing {
+            record: record.clone(),
+            display,
+            scale,
+            width: img.width(),
+            height: img.height(),
+            clip,
+            start_after_done: false,
+        });
+        Ok(record)
+    }
+
+    /// Puts `png` on the clipboard, which held `before`. A failed write can leave the clipboard
+    /// half written, so it gets `before` back.
+    fn copy(&self, png: &[u8], before: ClipboardSnapshot) -> Result<Clip, String> {
+        match self.clipboard.write_png(png) {
+            Ok(ours) => Ok(Clip { before, ours }),
+            Err(e) => {
+                if let Err(r) = self.clipboard.restore(&before) {
+                    eprintln!("screenshot: restoring the clipboard failed: {r:#}");
+                }
+                Err(format!("{e:#}"))
+            }
+        }
+    }
+
+    /// Puts the clipboard back as it was before our write, unless it changed since.
+    fn put_back(&self, clip: &Clip) {
+        if self.clipboard.change_count() != clip.ours {
+            return;
+        }
+        if let Err(e) = self.clipboard.restore(&clip.before) {
+            eprintln!("screenshot: restoring the clipboard failed: {e:#}");
+        }
+    }
+
+    /// Esc on the overlays: nothing is captured and the clipboard is untouched.
+    pub fn cancel_pick(&self) {
+        let mut st = self.lock();
+        if matches!(st.phase, Phase::Picking(_)) {
+            st.phase = Phase::Idle;
+            self.changed.notify_all();
+        }
+    }
+
+    /// The editor's Done with the annotated image. Copied or saved, it becomes the latest capture
+    /// and the session ends; a failure keeps the editor open.
+    pub fn done(&self, annotated_png: &[u8]) -> FinishOutcome {
+        let mut st = self.lock();
+        let Phase::Editing(ed) = &mut st.phase else {
+            return FinishOutcome::Failed("No screenshot is being edited.".into());
+        };
+        // Only a Done that succeeds starts the next pick.
+        let start_after_done = std::mem::take(&mut ed.start_after_done);
+        if !annotated_png.starts_with(PNG_SIGNATURE) {
+            return FinishOutcome::Failed("The marked-up screenshot is not a PNG.".into());
+        }
+        if let Err(e) = replace_file(&ed.record.path, annotated_png) {
+            return FinishOutcome::Failed(format!("Couldn't save the screenshot: {e}."));
+        }
+        ed.record.bytes = annotated_png.len() as u64;
+        let outcome = match self.settings.get().goes_to {
+            GoesTo::Clipboard => {
+                // What to put back if the write fails: what the clipboard held before ⌘⇧2 while
+                // it still holds our raw copy, otherwise what it holds now.
+                let before = match ed.clip.take() {
+                    Some(c) if self.clipboard.change_count() == c.ours => c.before,
+                    _ => self.clipboard.snapshot(),
+                };
+                match self.copy(annotated_png, before) {
+                    Ok(_) => FinishOutcome::Copied,
+                    Err(e) => FinishOutcome::Failed(format!("Couldn't copy the screenshot: {e}")),
+                }
+            }
+            GoesTo::Folder => {
+                let outcome = self.save_to_folder(&ed.record.path);
+                if let (FinishOutcome::Saved { .. }, Some(clip)) = (&outcome, &ed.clip) {
+                    self.put_back(clip);
+                }
+                outcome
+            }
+        };
+        if matches!(outcome, FinishOutcome::Failed(_)) {
+            return outcome;
+        }
+        let Phase::Editing(mut ed) = std::mem::replace(&mut st.phase, Phase::Idle) else {
+            unreachable!()
+        };
+        // Its time is Done's, not the pick's: a long edit stays within get_latest_capture's window.
+        ed.record.captured_at = chrono::Utc::now();
+        self.latest.set(ed.record);
+        st.start_pending = start_after_done;
+        outcome
+    }
+
+    /// Folder-mode Done: a timestamped copy in the save folder (Downloads when the custom folder
+    /// fails), and a notification naming it.
+    fn save_to_folder(&self, path: &Path) -> FinishOutcome {
+        let now = (self.now)();
+        let cfg = DeliveryConfig {
+            mode: DeliveryMode::Folder,
+            folder: self.delivery.get().folder,
+            cleanup_days: None,
+        };
+        let input = PasteInput {
+            kind: CaptureKind::Screenshot,
+            original: path.to_path_buf(),
+            agent_jpeg: None,
+            file_name: None,
+        };
+        let r = delivery::deliver(&cfg, &input, &NoPaste, self.downloads_dir.as_deref(), now);
+        match (r.result, r.folder) {
+            (DeliveryOutcome::Saved, Some(folder)) => {
+                // `deliver` doesn't say which name it took; a clash within the same second gets
+                // " (2)", which this line leaves out.
+                let file = delivery::timestamped_name(now, "png");
+                let body = match &r.message {
+                    Some(m) => format!("{file} is in {folder}. {m}"),
+                    None => format!("{file} is in {folder}."),
+                };
+                self.notifier.notify("Screenshot saved", &body);
+                FinishOutcome::Saved {
+                    folder,
+                    message: r.message,
+                }
+            }
+            _ => FinishOutcome::Failed(
+                r.message
+                    .unwrap_or_else(|| "Couldn't save the screenshot.".into()),
+            ),
+        }
+    }
+
+    /// Done ran for an editor that ⌘⇧2 asked to finish: start picking now (once).
+    pub fn take_start_pending(&self) -> bool {
+        std::mem::take(&mut self.lock().start_pending)
+    }
+
+    /// Esc, or the editor window closed: the capture is deleted and the clipboard put back,
+    /// unless the owner has copied something since.
+    pub fn discard(&self) {
+        let mut st = self.lock();
+        if !matches!(st.phase, Phase::Editing(_)) {
+            return;
+        }
+        let Phase::Editing(ed) = std::mem::replace(&mut st.phase, Phase::Idle) else {
+            unreachable!()
+        };
+        if let Err(e) = std::fs::remove_file(&ed.record.path) {
+            eprintln!(
+                "screenshot: deleting {} failed: {e}",
+                ed.record.path.display()
+            );
+        }
+        if let Some(clip) = &ed.clip {
+            self.put_back(clip);
+        }
+    }
+
+    pub fn current(&self) -> Option<EditorInit> {
+        let st = self.lock();
+        let Phase::Editing(ed) = &st.phase else {
+            return None;
+        };
+        let cfg = self.settings.get();
+        Some(EditorInit {
+            image: CAPTURE_URL.into(),
+            width: ed.width,
+            height: ed.height,
+            scale: ed.scale,
+            goes_to: cfg.goes_to,
+            mark_color: cfg.mark_color,
+            mark_size: cfg.mark_size,
+            folder_name: self
+                .delivery
+                .get()
+                .folder
+                .as_deref()
+                .map(folder_display_name)
+                .unwrap_or_else(|| "Downloads".into()),
+            finish_requested: ed.start_after_done,
+        })
+    }
+
+    /// The capture's current file, for `frozen://capture`.
+    pub fn capture_png(&self) -> Option<Vec<u8>> {
+        let path = match &self.lock().phase {
+            Phase::Editing(ed) => ed.record.path.clone(),
+            _ => return None,
+        };
+        std::fs::read(path).ok()
+    }
+
+    /// Where the editor window goes: on the capture's display, centred.
+    pub fn editor_frame(&self) -> Option<Rect> {
+        match &self.lock().phase {
+            Phase::Editing(ed) => Some(fit_editor(ed.display, ed.scale, ed.width, ed.height)),
+            _ => None,
+        }
+    }
+}
+
+/// A failure's reason for a notification: its first line, capitalised, cut to [`REASON_MAX`]
+/// characters.
+fn short_reason(reason: &str) -> String {
+    let line = reason.lines().next().unwrap_or("").trim();
+    let mut out: String = line.chars().take(REASON_MAX).collect();
+    if line.chars().count() > REASON_MAX {
+        out.push('…');
+    }
+    let mut chars = out.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars).collect(),
+        None => "Something went wrong.".into(),
+    }
+}
+
+/// The editor window's frame: the capture at its size in points with [`EDITOR_MARGIN`] around
+/// it, shrunk to fit within 90% of its display (never below [`EDITOR_MIN`] unless the display is
+/// that small), centred on the display.
+pub fn fit_editor(display: Rect, scale: f64, width: u32, height: u32) -> Rect {
+    let (max_w, max_h) = (display.w * EDITOR_SHARE, display.h * EDITOR_SHARE);
+    let (w, h) = (width as f64 / scale, height as f64 / scale);
+    let room = 2. * EDITOR_MARGIN;
+    let f = ((max_w - room) / w).min((max_h - room) / h).min(1.0);
+    let w = (w * f + room).max(EDITOR_MIN.0).min(max_w);
+    let h = (h * f + room).max(EDITOR_MIN.1).min(max_h);
+    Rect {
+        x: display.x + (display.w - w) / 2.,
+        y: display.y + (display.h - h) / 2.,
+        w,
+        h,
+    }
+}
+
+/// Writes `bytes` over `path` through a sibling temp file, so a failed write keeps the old file.
+fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".part");
+    let tmp = PathBuf::from(tmp);
+    if let Err(e) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::screenshot::{DisplayShot, WindowInfo};
+    use chrono::TimeZone;
+    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+
+    fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    fn own() -> i32 {
+        std::process::id() as i32
+    }
+
+    /// One 100×50 pt display at (-100, 0), scale 2, red with one blue pixel at (20, 20); our own
+    /// window covers it, a Safari window is at (-90, 10, 30, 20).
+    fn frozen() -> Frozen {
+        let mut image = image::RgbaImage::from_pixel(200, 100, image::Rgba([255, 0, 0, 255]));
+        image.put_pixel(20, 20, image::Rgba([0, 0, 255, 255]));
+        Frozen {
+            displays: vec![DisplayShot {
+                id: 1,
+                frame: r(-100., 0., 100., 50.),
+                scale: 2.,
+                image,
+            }],
+            windows: vec![
+                WindowInfo {
+                    id: 9,
+                    frame: r(-100., 0., 100., 50.),
+                    pid: own(),
+                    app: "SnapToCursor".into(),
+                    title: String::new(),
+                    layer: 0,
+                },
+                WindowInfo {
+                    id: 5,
+                    frame: r(-90., 10., 30., 20.),
+                    pid: 7,
+                    app: "Safari".into(),
+                    title: String::new(),
+                    layer: 0,
+                },
+            ],
+        }
+    }
+
+    struct FakeGrabber {
+        granted: AtomicBool,
+        asked: AtomicUsize,
+        grabs: AtomicUsize,
+    }
+
+    impl ScreenGrabber for FakeGrabber {
+        fn permission(&self) -> CapturePermission {
+            if self.granted.load(Ordering::SeqCst) {
+                CapturePermission::Granted
+            } else {
+                CapturePermission::Denied
+            }
+        }
+        fn request_permission(&self) {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+        }
+        fn grab(&self) -> anyhow::Result<Frozen> {
+            self.grabs.fetch_add(1, Ordering::SeqCst);
+            Ok(frozen())
+        }
+    }
+
+    /// Per clipboard item, its `(type, data)` pairs.
+    type Items = Vec<Vec<(String, Vec<u8>)>>;
+
+    /// A clipboard holding one text item until something is written; the change count goes up on
+    /// every write and restore, and `copy_elsewhere` is the owner copying in another app.
+    struct FakeClipboard {
+        items: Mutex<Items>,
+        count: AtomicI64,
+        pngs: Mutex<Vec<Vec<u8>>>,
+        restores: AtomicUsize,
+        fail_writes: AtomicBool,
+    }
+
+    impl Default for FakeClipboard {
+        fn default() -> Self {
+            FakeClipboard {
+                items: Mutex::new(vec![vec![(
+                    "public.utf8-plain-text".into(),
+                    b"before".to_vec(),
+                )]]),
+                count: AtomicI64::new(10),
+                pngs: Mutex::default(),
+                restores: AtomicUsize::new(0),
+                fail_writes: AtomicBool::new(false),
+            }
+        }
+    }
+
+    impl FakeClipboard {
+        fn copy_elsewhere(&self, text: &str) {
+            *self.items.lock().unwrap() = vec![vec![(
+                "public.utf8-plain-text".into(),
+                text.as_bytes().to_vec(),
+            )]];
+            self.count.fetch_add(1, Ordering::SeqCst);
+        }
+        fn text(&self) -> Option<String> {
+            let items = self.items.lock().unwrap();
+            let (t, data) = items.first()?.first()?;
+            (t == "public.utf8-plain-text").then(|| String::from_utf8(data.clone()).unwrap())
+        }
+        fn pngs(&self) -> Vec<Vec<u8>> {
+            self.pngs.lock().unwrap().clone()
+        }
+    }
+
+    impl ScreenshotClipboard for FakeClipboard {
+        fn snapshot(&self) -> ClipboardSnapshot {
+            ClipboardSnapshot {
+                items: self.items.lock().unwrap().clone(),
+                change_count: self.count.load(Ordering::SeqCst),
+            }
+        }
+        fn write_png(&self, png: &[u8]) -> anyhow::Result<i64> {
+            // Like the real one, a failing write has already cleared the clipboard.
+            *self.items.lock().unwrap() = vec![vec![("public.png".into(), png.to_vec())]];
+            let n = self.count.fetch_add(1, Ordering::SeqCst) + 1;
+            anyhow::ensure!(!self.fail_writes.load(Ordering::SeqCst), "TIFF failed");
+            self.pngs.lock().unwrap().push(png.to_vec());
+            Ok(n)
+        }
+        fn change_count(&self) -> i64 {
+            self.count.load(Ordering::SeqCst)
+        }
+        fn restore(&self, snap: &ClipboardSnapshot) -> anyhow::Result<()> {
+            *self.items.lock().unwrap() = snap.items.clone();
+            self.count.fetch_add(1, Ordering::SeqCst);
+            self.restores.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeNotifier(Mutex<Vec<(String, String)>>);
+    impl Notifier for FakeNotifier {
+        fn notify(&self, title: &str, body: &str) {
+            self.0.lock().unwrap().push((title.into(), body.into()));
+        }
+    }
+
+    fn fixed_now() -> DateTime<Local> {
+        Local.with_ymd_and_hms(2026, 12, 1, 23, 20, 3).unwrap()
+    }
+
+    struct Fixture {
+        session: Arc<Session>,
+        grabber: Arc<FakeGrabber>,
+        clipboard: Arc<FakeClipboard>,
+        latest: Arc<LatestCapture>,
+        settings: Arc<ScreenshotSettings>,
+        delivery: Arc<DeliverySettings>,
+        notifier: Arc<FakeNotifier>,
+        downloads: PathBuf,
+        dir: tempfile::TempDir,
+    }
+
+    fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let downloads = dir.path().join("Downloads");
+        std::fs::create_dir(&downloads).unwrap();
+        let grabber = Arc::new(FakeGrabber {
+            granted: AtomicBool::new(true),
+            asked: AtomicUsize::new(0),
+            grabs: AtomicUsize::new(0),
+        });
+        let clipboard = Arc::new(FakeClipboard::default());
+        let latest = Arc::new(LatestCapture::default());
+        let settings = ScreenshotSettings::load(&dir.path().join("screenshot.json"));
+        let delivery = DeliverySettings::load(&dir.path().join("delivery.json"));
+        let notifier = Arc::new(FakeNotifier::default());
+        let session = Session::new(
+            grabber.clone(),
+            clipboard.clone(),
+            Arc::new(Store::new(dir.path().join("captures"))),
+            settings.clone(),
+            delivery.clone(),
+            latest.clone(),
+            Some(downloads.clone()),
+        )
+        .with_notifier(notifier.clone())
+        .with_clock(fixed_now);
+        Fixture {
+            session: Arc::new(session),
+            grabber,
+            clipboard,
+            latest,
+            settings,
+            delivery,
+            notifier,
+            downloads,
+            dir,
+        }
+    }
+
+    /// Starts picking and grabs.
+    fn open(f: &Fixture) -> u64 {
+        let StartOutcome::Picking(id) = f.session.start() else {
+            panic!("not picking");
+        };
+        f.session.grab(id).unwrap().unwrap();
+        id
+    }
+
+    /// Picks the whole display: a 200×100 px capture.
+    fn pick(f: &Fixture) -> CaptureRecord {
+        open(f);
+        f.session.pick(&Selection::Display { display: 1 }).unwrap()
+    }
+
+    fn annotated() -> Vec<u8> {
+        encode_png(&image::RgbaImage::from_pixel(
+            200,
+            100,
+            image::Rgba([0, 255, 0, 255]),
+        ))
+        .unwrap()
+    }
+
+    fn latest_path(f: &Fixture) -> Option<PathBuf> {
+        f.latest
+            .get_since(chrono::Duration::minutes(1))
+            .map(|r| r.path)
+    }
+
+    fn dto(kind: GestureKind, x: f64, y: f64, end: Option<(f64, f64)>) -> GestureDto {
+        GestureDto {
+            kind,
+            x,
+            y,
+            x2: end.map(|e| e.0),
+            y2: end.map(|e| e.1),
+        }
+    }
+
+    // --- The brief's session tests ---------------------------------------------------------------
+
+    #[test]
+    fn pick_in_clipboard_mode_copies_the_raw_png_at_once() {
+        let f = fixture();
+        let rec = pick(&f);
+        assert_eq!(rec.kind, CaptureKind::Screenshot);
+        assert_eq!(rec.origin, Origin::Owner);
+        assert_eq!(rec.mime, "image/png");
+        let raw = std::fs::read(&rec.path).unwrap();
+        assert_eq!(f.clipboard.pngs(), vec![raw]);
+        let init = f.session.current().unwrap();
+        assert_eq!(
+            init,
+            EditorInit {
+                image: "frozen://capture".into(),
+                width: 200,
+                height: 100,
+                scale: 2.,
+                goes_to: GoesTo::Clipboard,
+                mark_color: None,
+                mark_size: None,
+                folder_name: "Downloads".into(),
+                finish_requested: false,
+            }
+        );
+        // Copied, but not yet the latest capture: that waits for Done.
+        assert_eq!(latest_path(&f), None);
+    }
+
+    #[test]
+    fn pick_in_folder_mode_leaves_the_clipboard_alone() {
+        let f = fixture();
+        f.settings.set_goes_to(GoesTo::Folder).unwrap();
+        let rec = pick(&f);
+        assert!(rec.path.exists());
+        assert!(f.clipboard.pngs().is_empty());
+        assert_eq!(f.clipboard.text().as_deref(), Some("before"));
+        assert_eq!(f.clipboard.change_count(), 10);
+        assert_eq!(f.session.current().unwrap().goes_to, GoesTo::Folder);
+    }
+
+    #[test]
+    fn done_in_clipboard_mode_copies_the_annotated_png_and_sets_latest() {
+        let f = fixture();
+        let rec = pick(&f);
+        let png = annotated();
+        assert_eq!(f.session.done(&png), FinishOutcome::Copied);
+        assert_eq!(f.clipboard.pngs().last(), Some(&png));
+        // The record points at the annotated image.
+        assert_eq!(std::fs::read(&rec.path).unwrap(), png);
+        let latest = f.latest.get_since(chrono::Duration::minutes(1)).unwrap();
+        assert_eq!(latest.path, rec.path);
+        assert_eq!(latest.bytes, png.len() as u64);
+        assert_eq!(f.session.current(), None);
+        // Nothing to restore: the annotated image stays on the clipboard.
+        assert_eq!(f.clipboard.restores.load(Ordering::SeqCst), 0);
+        // Nothing else happens after Done.
+        assert!(!f.session.take_start_pending());
+    }
+
+    #[test]
+    fn done_in_folder_mode_saves_with_timestamped_name_and_falls_back_to_downloads() {
+        let f = fixture();
+        f.delivery
+            .set_folder(Some(f.dir.path().join("Receipts")))
+            .unwrap();
+        let rec = pick(&f);
+        assert_eq!(f.session.current().unwrap().folder_name, "Receipts");
+        // Toggled in the editor after the pick copied the raw image.
+        f.settings.set_goes_to(GoesTo::Folder).unwrap();
+        let png = annotated();
+        assert_eq!(
+            f.session.done(&png),
+            FinishOutcome::Saved {
+                folder: "Downloads".into(),
+                message: Some(
+                    "The folder Receipts is gone, so it was saved to Downloads. Choose another in SnapToCursor's Settings."
+                        .into()
+                ),
+            }
+        );
+        let saved = f.downloads.join("SnapToCursor 2026-12-01 at 23.20.03.png");
+        assert_eq!(std::fs::read(&saved).unwrap(), png);
+        // The clipboard goes back to what it held before ⌘⇧2.
+        assert_eq!(f.clipboard.text().as_deref(), Some("before"));
+        assert_eq!(latest_path(&f), Some(rec.path));
+        let shown = f.notifier.0.lock().unwrap().clone();
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0]
+            .1
+            .contains("SnapToCursor 2026-12-01 at 23.20.03.png"));
+        assert!(shown[0].1.contains("Downloads"));
+        // The phone's delivery settings are untouched.
+        assert_eq!(f.delivery.get().mode, DeliveryMode::Paste);
+    }
+
+    #[test]
+    fn discard_deletes_the_capture_and_restores_the_clipboard() {
+        let f = fixture();
+        let rec = pick(&f);
+        assert!(rec.path.exists());
+        f.session.discard();
+        assert!(!rec.path.exists());
+        assert_eq!(f.clipboard.text().as_deref(), Some("before"));
+        assert_eq!(f.clipboard.restores.load(Ordering::SeqCst), 1);
+        assert_eq!(f.session.current(), None);
+    }
+
+    #[test]
+    fn discard_leaves_a_newer_clipboard_alone() {
+        let f = fixture();
+        let rec = pick(&f);
+        f.clipboard.copy_elsewhere("the owner's own copy");
+        f.session.discard();
+        assert!(!rec.path.exists());
+        assert_eq!(f.clipboard.text().as_deref(), Some("the owner's own copy"));
+        assert_eq!(f.clipboard.restores.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn start_without_permission_asks_instead_of_picking() {
+        let f = fixture();
+        f.grabber.granted.store(false, Ordering::SeqCst);
+        assert_eq!(f.session.start(), StartOutcome::NeedsPermission);
+        assert_eq!(f.grabber.asked.load(Ordering::SeqCst), 1);
+        assert_eq!(f.grabber.grabs.load(Ordering::SeqCst), 0);
+        assert!(!f.session.is_picking(f.session.last_id()));
+        assert!(f.clipboard.pngs().is_empty());
+    }
+
+    #[test]
+    fn start_while_editing_asks_the_editor_to_finish() {
+        let f = fixture();
+        pick(&f);
+        assert_eq!(f.session.start(), StartOutcome::FinishingEditor);
+        // Still editing: nothing was grabbed or picked again.
+        assert!(f.session.current().is_some());
+        assert_eq!(f.grabber.grabs.load(Ordering::SeqCst), 1);
+        assert_eq!(f.session.done(&annotated()), FinishOutcome::Copied);
+        // Done tells the glue to start picking, once.
+        assert!(f.session.take_start_pending());
+        assert!(!f.session.take_start_pending());
+        assert!(matches!(f.session.start(), StartOutcome::Picking(_)));
+    }
+
+    #[test]
+    fn a_finish_asked_before_the_editor_opened_reaches_it_on_load() {
+        // ⌘⇧2 while the pick is still being saved: the finish-request event goes out before the
+        // editor window exists, so the editor learns of it from `current()` instead.
+        let f = fixture();
+        pick(&f);
+        assert!(!f.session.current().unwrap().finish_requested);
+        assert_eq!(f.session.start(), StartOutcome::FinishingEditor);
+        assert!(f.session.current().unwrap().finish_requested);
+        assert_eq!(f.session.done(&annotated()), FinishOutcome::Copied);
+        assert!(f.session.take_start_pending());
+    }
+
+    #[test]
+    fn discard_never_sets_latest() {
+        let f = fixture();
+        pick(&f);
+        f.session.discard();
+        assert_eq!(latest_path(&f), None);
+        // In folder mode too.
+        f.settings.set_goes_to(GoesTo::Folder).unwrap();
+        pick(&f);
+        f.session.discard();
+        assert_eq!(latest_path(&f), None);
+        assert_eq!(std::fs::read_dir(&f.downloads).unwrap().count(), 0);
+    }
+
+    // --- More session rules ----------------------------------------------------------------------
+
+    #[test]
+    fn a_failed_clipboard_write_at_pick_restores_the_clipboard_and_still_edits() {
+        let f = fixture();
+        f.clipboard.fail_writes.store(true, Ordering::SeqCst);
+        let rec = pick(&f);
+        assert_eq!(f.clipboard.text().as_deref(), Some("before"));
+        assert!(rec.path.exists());
+        assert!(f.session.current().is_some());
+    }
+
+    #[test]
+    fn a_failed_clipboard_write_at_done_restores_the_clipboard_and_keeps_editing() {
+        let f = fixture();
+        pick(&f);
+        f.clipboard.fail_writes.store(true, Ordering::SeqCst);
+        match f.session.done(&annotated()) {
+            FinishOutcome::Failed(m) => assert!(m.contains("TIFF failed"), "{m}"),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(f.clipboard.text().as_deref(), Some("before"));
+        assert!(f.session.current().is_some());
+        assert_eq!(latest_path(&f), None);
+    }
+
+    #[test]
+    fn done_refuses_bytes_that_are_not_a_png() {
+        let f = fixture();
+        let rec = pick(&f);
+        let raw = std::fs::read(&rec.path).unwrap();
+        assert!(matches!(f.session.done(b"nope"), FinishOutcome::Failed(_)));
+        assert_eq!(std::fs::read(&rec.path).unwrap(), raw);
+        assert!(f.session.current().is_some());
+    }
+
+    #[test]
+    fn done_in_folder_mode_leaves_a_newer_clipboard_alone() {
+        let f = fixture();
+        pick(&f);
+        f.clipboard.copy_elsewhere("mine");
+        f.settings.set_goes_to(GoesTo::Folder).unwrap();
+        assert!(matches!(
+            f.session.done(&annotated()),
+            FinishOutcome::Saved { .. }
+        ));
+        assert_eq!(f.clipboard.text().as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn done_and_discard_without_an_editor_do_nothing() {
+        let f = fixture();
+        assert!(matches!(
+            f.session.done(&annotated()),
+            FinishOutcome::Failed(_)
+        ));
+        f.session.discard();
+        assert_eq!(f.clipboard.restores.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn capture_png_serves_the_current_file() {
+        let f = fixture();
+        assert_eq!(f.session.capture_png(), None);
+        let rec = pick(&f);
+        assert_eq!(
+            f.session.capture_png(),
+            Some(std::fs::read(&rec.path).unwrap())
+        );
+        let png = annotated();
+        f.settings.set_goes_to(GoesTo::Folder).unwrap();
+        f.delivery
+            .set_folder(Some(f.dir.path().join("gone")))
+            .unwrap();
+        // Saving fails only when Downloads fails too; here it falls back, so the session ends.
+        assert!(matches!(f.session.done(&png), FinishOutcome::Saved { .. }));
+        assert_eq!(f.session.capture_png(), None);
+    }
+
+    #[test]
+    fn finish_outcome_json_for_the_editor() {
+        assert_eq!(
+            serde_json::to_value(FinishOutcome::Copied).unwrap(),
+            serde_json::json!("copied")
+        );
+        assert_eq!(
+            serde_json::to_value(FinishOutcome::Saved {
+                folder: "Downloads".into(),
+                message: None
+            })
+            .unwrap(),
+            serde_json::json!({ "saved": { "folder": "Downloads", "message": null } })
+        );
+        assert_eq!(
+            serde_json::to_value(FinishOutcome::Failed("x".into())).unwrap(),
+            serde_json::json!({ "failed": "x" })
+        );
+        let init = EditorInit {
+            image: CAPTURE_URL.into(),
+            width: 2,
+            height: 1,
+            scale: 2.,
+            goes_to: GoesTo::Folder,
+            mark_color: Some("blue".into()),
+            mark_size: None,
+            folder_name: "Downloads".into(),
+            finish_requested: true,
+        };
+        assert_eq!(
+            serde_json::to_value(init).unwrap(),
+            serde_json::json!({ "image": "frozen://capture", "width": 2, "height": 1, "scale": 2.0,
+                "goes_to": "folder", "mark_color": "blue", "mark_size": null,
+                "folder_name": "Downloads", "finish_requested": true })
+        );
+    }
+
+    #[test]
+    fn editor_fits_within_ninety_percent_of_its_display_centred() {
+        let display = r(-1920., -200., 1920., 1080.);
+        // A whole Retina display, 3840×2160 px = 1920×1080 pt: shrunk to fit 90% with the
+        // margin (the height limits it: 972 pt, of which 128 are margin).
+        let f = fit_editor(display, 2., 3840, 2160);
+        assert_eq!((f.h, f.y), (972., -146.));
+        assert!((f.w - (844. * 16. / 9. + 128.)).abs() < 0.01);
+        // A mid-size capture keeps its size in points, plus 64 pt of room on each side.
+        assert_eq!(
+            fit_editor(display, 2., 1600, 1000),
+            r(-1424., 26., 928., 628.)
+        );
+        // A tiny one gets room for the bar on one line.
+        assert_eq!(fit_editor(display, 1., 20, 10), r(-1380., 140., 840., 400.));
+        // A tall one fits the height.
+        let f = fit_editor(display, 1., 500, 2000);
+        assert_eq!((f.h, f.w), (972., 840.));
+    }
+
+    #[test]
+    fn editor_frame_is_on_the_capture_display() {
+        let f = fixture();
+        assert_eq!(f.session.editor_frame(), None);
+        pick(&f);
+        // 200×100 px at scale 2 is 100×50 pt, raised to the minimum but held to 90% of 100×50.
+        assert_eq!(f.session.editor_frame(), Some(r(-95., 2.5, 90., 45.)));
+    }
+
+    // --- Picking (moved from the spike's Picker) -------------------------------------------------
+
+    #[test]
+    fn hover_returns_the_window_in_local_points_skipping_our_own() {
+        let f = fixture();
+        open(&f);
+        assert_eq!(f.session.hover(1, 15., 15.), Some(r(10., 10., 30., 20.)));
+        // Only our own (overlay) window there: nothing to outline.
+        assert_eq!(f.session.hover(1, 80., 40.), None);
+    }
+
+    #[test]
+    fn hover_waits_for_the_frozen_state() {
+        let f = fixture();
+        let StartOutcome::Picking(id) = f.session.start() else {
+            panic!()
+        };
+        let s = f.session.clone();
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            s.frozen_ready(id, Ok(frozen())).unwrap();
+        });
+        assert_eq!(f.session.hover(1, 15., 15.), Some(r(10., 10., 30., 20.)));
+        late.join().unwrap();
+    }
+
+    #[test]
+    fn a_second_press_while_picking_cancels() {
+        let f = fixture();
+        assert_eq!(f.session.start(), StartOutcome::Picking(1));
+        assert_eq!(f.session.start(), StartOutcome::CancelledPick(1));
+        assert!(!f.session.is_picking(1));
+        assert!(f.clipboard.pngs().is_empty());
+        assert_eq!(f.session.start(), StartOutcome::Picking(2));
+    }
+
+    #[test]
+    fn enter_follows_the_mouse_not_the_overlays_last_point() {
+        let f = fixture();
+        open(&f);
+        // The overlay's last point is on the display, but the mouse has moved off it.
+        let enter = dto(GestureKind::Enter, 1., 1., None);
+        let off = Some(Point { x: 500., y: 500. });
+        assert!(f.session.finish_pick(1, enter, off).unwrap().is_none());
+        open(&f);
+        let on = Some(Point { x: -50., y: 25. });
+        let rec = f.session.finish_pick(1, enter, on).unwrap().unwrap();
+        let img = image::open(&rec.path).unwrap();
+        assert_eq!((img.width(), img.height()), (200, 100));
+    }
+
+    #[test]
+    fn click_on_a_window_crops_saves_and_copies_it() {
+        let f = fixture();
+        open(&f);
+        let rec = f
+            .session
+            .finish_pick(1, dto(GestureKind::Click, 15., 15., None), None)
+            .unwrap()
+            .unwrap();
+        let copied = f.clipboard.pngs();
+        assert_eq!(copied.len(), 1);
+        assert_eq!(std::fs::read(&rec.path).unwrap(), copied[0]);
+        let img = image::load_from_memory(&copied[0]).unwrap().to_rgba8();
+        assert_eq!(img.dimensions(), (60, 40));
+        assert_eq!(img.get_pixel(0, 0).0, [0, 0, 255, 255]);
+        assert!(!f.session.is_picking(f.session.last_id()));
+        assert!(f.session.current().is_some());
+    }
+
+    #[test]
+    fn finish_pick_waits_for_the_grab() {
+        let f = fixture();
+        let StartOutcome::Picking(id) = f.session.start() else {
+            panic!()
+        };
+        let s = f.session.clone();
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            s.frozen_ready(id, Ok(frozen())).unwrap();
+        });
+        let rec = f
+            .session
+            .finish_pick(1, dto(GestureKind::Enter, 1., 1., None), None)
+            .unwrap()
+            .unwrap();
+        let img = image::open(&rec.path).unwrap();
+        assert_eq!((img.width(), img.height()), (200, 100));
+        late.join().unwrap();
+    }
+
+    #[test]
+    fn cancel_captures_nothing_and_drops_a_late_grab() {
+        let f = fixture();
+        let StartOutcome::Picking(id) = f.session.start() else {
+            panic!()
+        };
+        f.session.cancel_pick();
+        assert!(matches!(f.session.frozen_ready(id, Ok(frozen())), Ok(None)));
+        assert!(!f.session.set_png(id, 1, vec![1]));
+        assert!(f.clipboard.pngs().is_empty());
+        assert_eq!(latest_path(&f), None);
+        // A pick that arrives after the cancel picks nothing, and has nothing to report.
+        assert!(matches!(
+            f.session
+                .finish_pick(1, dto(GestureKind::Enter, 1., 1., None), None),
+            Ok(None)
+        ));
+        assert!(f.session.pick(&Selection::Display { display: 1 }).is_err());
+    }
+
+    #[test]
+    fn a_failed_grab_ends_picking() {
+        let f = fixture();
+        let StartOutcome::Picking(id) = f.session.start() else {
+            panic!()
+        };
+        assert!(f
+            .session
+            .frozen_ready(id, Err(anyhow::anyhow!("denied")))
+            .is_err());
+        assert!(!f.session.is_picking(id));
+        assert_eq!(f.session.hover(1, 15., 15.), None);
+    }
+
+    #[test]
+    fn a_pick_on_a_display_that_was_not_grabbed_fails_and_ends_picking() {
+        let f = fixture();
+        let id = open(&f);
+        let err = f
+            .session
+            .finish_pick(99, dto(GestureKind::Click, 1., 1., None), None)
+            .unwrap_err();
+        assert!(err.to_string().contains("display 99"), "{err}");
+        assert!(!f.session.is_picking(id));
+        assert!(f.clipboard.pngs().is_empty());
+    }
+
+    #[test]
+    fn a_failure_notifies_once_with_a_short_reason() {
+        let f = fixture();
+        f.session
+            .notify_failure("the screen grab took too long\ncaused by: timeout");
+        f.session.notify_failure(&"x".repeat(300));
+        f.session.notify_failure("");
+        let shown = f.notifier.0.lock().unwrap().clone();
+        assert_eq!(shown.len(), 3);
+        assert!(shown
+            .iter()
+            .all(|(t, _)| t == "Couldn't take the screenshot"));
+        assert_eq!(shown[0].1, "The screen grab took too long");
+        assert_eq!(shown[1].1.chars().count(), REASON_MAX + 1);
+        assert!(shown[1].1.ends_with('…'));
+        assert_eq!(shown[2].1, "Something went wrong.");
+    }
+
+    #[test]
+    fn the_latest_capture_is_timed_at_done_not_at_the_pick() {
+        let f = fixture();
+        pick(&f);
+        // A 20-minute edit: the pick is older than get_latest_capture's 15 minutes.
+        if let Phase::Editing(ed) = &mut f.session.lock().phase {
+            ed.record.captured_at = chrono::Utc::now() - chrono::Duration::minutes(20);
+        }
+        assert_eq!(f.session.done(&annotated()), FinishOutcome::Copied);
+        let rec = f.latest.get_since(chrono::Duration::minutes(15)).unwrap();
+        assert!(chrono::Utc::now() - rec.captured_at < chrono::Duration::minutes(1));
+    }
+
+    #[test]
+    fn pngs_are_served_while_picking_only() {
+        let f = fixture();
+        let id = open(&f);
+        assert!(f.session.set_png(id, 1, vec![1, 2]));
+        assert_eq!(f.session.png(1).as_deref(), Some(&vec![1, 2]));
+        f.session
+            .finish_pick(1, dto(GestureKind::Enter, 1., 1., None), None)
+            .unwrap();
+        assert_eq!(f.session.png(1), None);
+    }
+
+    #[test]
+    fn a_drag_off_every_display_picks_nothing() {
+        let f = fixture();
+        open(&f);
+        // Starts right of the display (local x 150 is global 50, off the only display).
+        let out = f
+            .session
+            .finish_pick(
+                1,
+                dto(GestureKind::Drag, 150., 10., Some((180., 40.))),
+                None,
+            )
+            .unwrap();
+        assert!(out.is_none());
+        assert!(f.clipboard.pngs().is_empty());
+        assert!(!f.session.is_picking(f.session.last_id()));
+    }
+}

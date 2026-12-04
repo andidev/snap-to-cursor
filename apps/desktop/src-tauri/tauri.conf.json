@@ -11,6 +11,7 @@
   },
   "app": {
     "windows": [],
+    "macOSPrivateApi": true,
     "withGlobalTauri": false,
     "security": {
       "csp": null

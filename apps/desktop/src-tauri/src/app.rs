@@ -262,6 +262,10 @@ fn downloads_dir() -> Option<std::path::PathBuf> {
 
 pub fn run() {
     tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol(
+            crate::screenshot::ui::SCHEME,
+            crate::screenshot::ui::serve_frozen,
+        )
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_settings(app);
         }))
@@ -286,6 +290,17 @@ pub fn run() {
             commands::reset_delivery_folder,
             commands::open_permission_settings,
             commands::install_update,
+            commands::set_screenshot_shortcut,
+            commands::set_screenshot_picker_style,
+            crate::screenshot::ui::picker_hover,
+            crate::screenshot::ui::picker_log,
+            crate::screenshot::ui::picker_finish,
+            crate::screenshot::ui::picker_cancel,
+            crate::screenshot::ui::screenshot_current,
+            crate::screenshot::ui::screenshot_done,
+            crate::screenshot::ui::screenshot_discard,
+            crate::screenshot::ui::set_screenshot_goes_to,
+            crate::screenshot::ui::set_screenshot_mark_style,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -305,8 +320,19 @@ pub fn run() {
                 MenuItemBuilder::with_id("test-request", "Send test request").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
             let ports = Ports::load(&paths.settings_file);
-            let mut menu = MenuBuilder::new(app)
-                .items(&[&phone_status, &connect])
+            // One screenshot settings for the session, the menu and Settings.
+            let screenshot_settings =
+                crate::screenshot::settings::ScreenshotSettings::load(&paths.screenshot_file);
+            let mut menu = MenuBuilder::new(app).items(&[&phone_status, &connect]);
+            // "Take Screenshot", showing the shortcut (macOS 14+ only).
+            let take_screenshot = if crate::screenshot::supported() {
+                let item = take_screenshot_item(app.handle(), &screenshot_settings.get().shortcut)?;
+                menu = menu.separator().item(&item);
+                Some(item)
+            } else {
+                None
+            };
+            let mut menu = menu
                 .separator()
                 .items(&[&settings, &save_folder, &test_request]);
             let pairing = Arc::new(Pairing::load_or_create(&paths.token_file)?);
@@ -391,14 +417,53 @@ pub fn run() {
                 updates::self_update_supported(),
             );
             settings_state.updates = app_updates.clone();
-            let settings_state = Arc::new(settings_state);
-            // Stock GNOME shows no tray icons: Settings says so, and opens (watched below).
-            #[cfg(target_os = "linux")]
-            let tray_state = settings_state.clone();
             let tray_queue = queue.clone();
             let notifier = Arc::new(TauriNotifier(app.handle().clone()));
             // One latest-capture slot: the phone server sets it, the MCP tool reads it.
             let latest = Arc::new(LatestCapture::default());
+            // ⌘⇧2 (macOS 14+ only): pick, mark up, then copy or save. Screenshots become the
+            // latest capture; they save to the phone's save folder but never change its setting.
+            let grabber = crate::screenshot::platform_grabber();
+            crate::screenshot::ui::setup(
+                app.handle(),
+                crate::screenshot::session::Session::new(
+                    grabber.clone(),
+                    crate::screenshot::platform_clipboard(),
+                    Arc::new(Store::new(paths.captures_dir.clone())),
+                    screenshot_settings.clone(),
+                    delivery.clone(),
+                    latest.clone(),
+                    downloads_dir(),
+                )
+                .with_notifier(Arc::new(TauriNotifier(app.handle().clone()))),
+            );
+            let screenshots = Arc::new(commands::Screenshots::new(
+                crate::screenshot::supported(),
+                screenshot_settings.clone(),
+                grabber,
+                crate::screenshot::ui::registrar(app.handle()),
+            ));
+            // Another app holding the shortcut is shown like a taken port.
+            let mut shortcut_warning = None;
+            if screenshots.supported {
+                if let Err(e) = screenshots.register_saved() {
+                    let shortcut = screenshot_settings.get().shortcut;
+                    eprintln!("screenshot: could not register {shortcut}: {e}");
+                    let label = commands::shortcut_problem(&shortcut);
+                    settings_state.add_problem(label.clone());
+                    let separator = PredefinedMenuItem::separator(app)?;
+                    let warning = MenuItemBuilder::with_id("shortcut-in-use", label)
+                        .enabled(false)
+                        .build(app)?;
+                    menu = menu.item(&separator).item(&warning);
+                    shortcut_warning = Some((separator, warning));
+                }
+            }
+            settings_state.screenshots = Some(screenshots.clone());
+            let settings_state = Arc::new(settings_state);
+            // Stock GNOME shows no tray icons: Settings says so, and opens (watched below).
+            #[cfg(target_os = "linux")]
+            let tray_state = settings_state.clone();
             let mut mcp_deps = McpDeps::new(
                 queue.clone(),
                 Arc::new(PlatformMedia),
@@ -472,6 +537,9 @@ pub fn run() {
             app.manage(settings_state);
             let menu = menu.separator().item(&quit).build()?;
             keep_update_item_in_step(app.handle(), &menu, &app_updates)?;
+            if let Some(item) = take_screenshot {
+                keep_screenshot_item_in_step(&menu, item, shortcut_warning, &screenshots);
+            }
             if updates::should_check(cfg!(debug_assertions)) {
                 tauri::async_runtime::spawn(updates::run(app.handle().clone(), app_updates));
             }
@@ -482,6 +550,7 @@ pub fn run() {
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "connect-phone" => show_pair(app),
                     "settings" => show_settings(app),
+                    "take-screenshot" => crate::screenshot::ui::take_screenshot(app),
                     "save-folder" => open_save_folder(&tray_delivery),
                     "test-request" => {
                         tray_queue.create(
@@ -543,14 +612,62 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error building tauri app")
-        .run(|_app, event| {
+        .run(|app, event| match event {
             // Menu-bar app: keep running when the settings window closes.
-            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
                 if code.is_none() {
                     api.prevent_exit();
                 }
             }
+            // Quit, or a restart for an update: a screenshot being edited is discarded.
+            tauri::RunEvent::Exit => crate::screenshot::ui::discard_on_exit(app),
+            _ => {}
         });
+}
+
+/// The menu's "Take Screenshot", with the shortcut as its accelerator. A shortcut the menu
+/// can't show leaves the item without one.
+fn take_screenshot_item(app: &AppHandle, shortcut: &str) -> tauri::Result<MenuItem<tauri::Wry>> {
+    const ID: &str = "take-screenshot";
+    const TEXT: &str = "Take Screenshot";
+    MenuItemBuilder::with_id(ID, TEXT)
+        .accelerator(shortcut)
+        .build(app)
+        .or_else(|_| MenuItemBuilder::with_id(ID, TEXT).build(app))
+}
+
+/// A shortcut changed in Settings: show it on "Take Screenshot", and drop the launch's "in
+/// use" line once a shortcut is registered.
+fn keep_screenshot_item_in_step(
+    menu: &Menu<tauri::Wry>,
+    item: MenuItem<tauri::Wry>,
+    mut warning: Option<(PredefinedMenuItem<tauri::Wry>, MenuItem<tauri::Wry>)>,
+    screenshots: &Arc<commands::Screenshots>,
+) {
+    let menu = menu.clone();
+    let screenshots = screenshots.clone();
+    let mut changes = screenshots.settings.subscribe();
+    tauri::async_runtime::spawn(async move {
+        let mut shown = changes.borrow_and_update().shortcut.clone();
+        while changes.changed().await.is_ok() {
+            let shortcut = changes.borrow_and_update().shortcut.clone();
+            if shortcut != shown {
+                // Tauri already drops an accelerator muda can't parse; if setting it still
+                // fails, the item shows none rather than the old shortcut.
+                if let Err(e) = item.set_accelerator(Some(shortcut.as_str())) {
+                    eprintln!("screenshot: the menu can't show {shortcut}: {e}");
+                    let _ = item.set_accelerator(None::<&str>);
+                }
+                shown = shortcut;
+            }
+            if screenshots.is_registered() {
+                if let Some((separator, line)) = warning.take() {
+                    let _ = menu.remove(&line);
+                    let _ = menu.remove(&separator);
+                }
+            }
+        }
+    });
 }
 
 /// Show "Update to …" at the top of the menu while an update is offered, and keep its text

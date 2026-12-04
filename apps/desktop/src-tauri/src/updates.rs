@@ -418,6 +418,8 @@ impl InstallHost for TauriInstallHost {
     }
 
     fn restart(&self) {
+        // On the main thread `restart` skips `RunEvent::Exit`: discard an open editor here.
+        crate::screenshot::ui::discard_on_exit(&self.app);
         self.app.restart();
     }
 }

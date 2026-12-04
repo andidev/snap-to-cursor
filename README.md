@@ -45,6 +45,32 @@ Record a **video** or send **any file** from your phone the same way. Prefer fil
 
 Coding agents increasingly need to see the real world: *is the LED green now? what does the label on the router say?* SnapToCursor gives any MCP-capable agent (Claude Code, Cursor, Codex CLI, Gemini CLI, VS Code, Zed and more) a tool to **ask you for a photo or video**. The request shows up on your phone, you tap, the agent gets it. Answer with whatever fits: a photo, a video, or a screenshot or file you already have; the agent is told when it got something other than what it asked for. Agents can't watch video, so they receive **still frames** plus the path to the file.
 
+### Screenshots (Mac)
+
+<p align="center">
+  <img src="site/media/demo-screenshot.gif" width="960" alt="On a Mac, ⌘⇧2 picks an area of a web page with a misaligned Send invite button; in the editor an arrow points at the button, a note says Button overflows and the email address is blurred; the marked-up screenshot is then pasted into an agent's chat box with Can you fix this?">
+</p>
+
+Press **⌘⇧2** (changeable in Settings) and pick what to capture on any display:
+
+- hover a window and click it,
+- drag an area (hold Space while dragging to move it),
+- or click the empty desktop (or press F or Enter) for the whole screen. Esc cancels.
+
+A hint next to the pointer says what a click or a drag will take.
+
+A small editor opens to mark it up (going to the clipboard, the screenshot is already on it):
+
+- pick a tool in the bar or by its letter: **A**rrow (or L, as in Figma), **R**ectangle, **T**ext, **P**encil (to draw freehand), **B**lur (to hide something);
+- the keys work as in Figma: ⇧ keeps arrows at 45° and rectangles square (and keeps proportions while resizing, or one direction while moving), ⌥ draws or resizes from the center, ⌥-drag moves a copy, ⌘D duplicates, the arrow keys nudge (⇧ for 10 pixels);
+- double-click anywhere adds text; with Text, click to start or drag to set a width it wraps to. Enter starts a new line, Esc ends the text and ⌘Enter is Done; drag a selected text's side to change its width (double-click the side to go back);
+- drag the dot in the middle of a selected arrow to bend it; its menu can drop the heads for a plain line;
+- draw past the screenshot's edges too: the finished image grows to fit, transparent outside the capture;
+- a mark's menu has its colour and size (small, medium, large: letters for text, thickness for lines), also while you type; ⌘⇧> and ⌘⇧< step the size, as in Figma; the next mark, and the next screenshot's, gets the last colour and size;
+- click a mark to move or resize it; ⇧-click adds or removes marks and ⌘A selects them all: they move, nudge, duplicate and delete together, and the menu changes whatever they have (colour, size, arrowheads); ⌘Z undoes.
+
+**Done** (Enter) replaces the clipboard's screenshot with the marked-up one, or saves it to your save folder: the editor's own toggle (**Clipboard** or the folder's name) chooses, and Settings has the same choice. It never pastes by itself, and Esc deletes the screenshot and puts back what the clipboard held before (with a mark selected, Esc first lets go of it; with marks drawn, it asks for a second Esc). Your agent gets it from `get_latest_capture`. Needs macOS 14 Sonoma or later and Screen Recording permission. Windows and Linux: not yet.
+
 ### Pair once
 
 Scan a QR code from the menu bar (or the Windows or Linux system tray) and you're connected, across reboots and Wi-Fi reconnects. Add the page to your Home Screen and it opens like an app. One phone can be paired with several computers, each with its own name.
@@ -65,6 +91,7 @@ iPhone (Safari or Chrome) and Android (Chrome). Nothing to install from an app s
 2. Drag **SnapToCursor** into **Applications** and open it from there. macOS stops it the first time (see below).
 3. Once it's running, SnapToCursor lives in the **menu bar**.
 4. Allow **Accessibility** when asked. It's needed to paste into other apps. Without it, captures are only copied to the clipboard.
+5. The first time you press **⌘⇧2**, allow **Screen Recording**. It's only needed for screenshots.
 
 ### "Apple could not verify SnapToCursor is free of malware"
 
@@ -163,7 +190,9 @@ If you ignore or decline a request, the agent is told so. It never hangs.
 * **Paired phones only.** The phone page needs the pairing token from the QR code. A phone without it has to be allowed on the computer first.
 * **The agent connection stays on your computer.** The MCP server only listens on `127.0.0.1` and can't be reached from the network.
 * **Plain HTTP on your LAN.** Traffic between phone and computer isn't encrypted, so use SnapToCursor on networks you trust (home, office), not on public Wi-Fi.
-* **Clean up automatically.** Settings can delete old captures after a number of days.
+* **Screenshots stay on your computer.** SnapToCursor captures the screen only when you press the screenshot shortcut or choose **Take Screenshot**, never in the background. Screenshots are kept with your other captures.
+* **Agents on your computer can read your latest capture.** Any program on your computer can ask the agent connection for the latest capture, a screenshot included, from up to the last 24 hours (15 minutes unless it asks for longer).
+* **Clean up automatically.** Settings can delete old captures after a number of days, screenshots included.
 
 ## FAQ
 
@@ -184,6 +213,12 @@ Claude Code in a Windows terminal reads an image from the clipboard on **Alt+V**
 ### Windows can't read my iPhone's HEIC photos.
 
 Windows needs Microsoft's **HEIF Image Extensions** and **HEVC Video Extensions** from the Microsoft Store to read HEIC photos and HEVC videos. Without them, SnapToCursor still pastes or saves the file, but can't show it as an image, and an agent gets only the file's path.
+
+### ⌘⇧2 doesn't take a screenshot.
+
+Screenshots need **Screen Recording** permission: turn SnapToCursor on in **System Settings → Privacy & Security → Screen & System Audio Recording** (on macOS 14: **Screen Recording**). Settings shows a warning with an **Open Settings** button when it's off. If the screenshot shows the desktop without your windows, the permission is missing too. If another app uses ⌘⇧2, pick a different shortcut in **Settings → Screenshots**. Screenshots need macOS 14 Sonoma or later.
+
+After an update, macOS can forget the permission even though the switch still looks on: select SnapToCursor in that list, remove it with **−**, then press the shortcut again and allow it.
 
 ### Pasting stopped working after an update.
 

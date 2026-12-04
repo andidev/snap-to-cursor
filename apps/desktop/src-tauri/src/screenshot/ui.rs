@@ -1,0 +1,915 @@
+//! Tauri glue for screenshots: the ⌘⇧2 shortcut, one picker overlay per display, the editor
+//! window, the `frozen://` image scheme, and the commands of both windows. The rules live in
+//! [`Session`]; this file only moves windows and events.
+//!
+//! On ⌘⇧2 the overlays show at once (transparent, capturing the mouse) while the grab runs on a
+//! background thread; ScreenCaptureKit leaves our own windows out of the image. When the frozen
+//! state is ready each overlay gets `picker:show` with its display's image. A hover or a pick
+//! that arrives before then waits for it. A pick opens the editor on the capture's display.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use serde::Serialize;
+use tauri::{
+    AppHandle, Emitter, EventTarget, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
+
+use super::picker::GestureDto;
+use super::session::{EditorInit, FinishOutcome, Session, StartOutcome};
+use super::settings::{GoesTo, PickerStyle, ScreenshotConfig};
+use super::Rect;
+use crate::commands::ShortcutRegistrar;
+#[cfg(not(target_os = "linux"))]
+use crate::delivery::{PermissionPane, Permissions, PlatformPermissions};
+use crate::notify::{Notifier, TauriNotifier};
+
+/// Rust → overlay: show this display's overlay, with its frozen image once it is ready.
+pub const SHOW_EVENT: &str = "picker:show";
+/// Rust → overlay: the session is over and the overlay hidden; drop its image.
+pub const HIDE_EVENT: &str = "picker:hide";
+/// Rust → editor: ⌘⇧2 while editing; finish as if Done were pressed.
+pub const FINISH_REQUEST_EVENT: &str = "screenshot:finish-request";
+/// The custom scheme serving the frozen display images (`frozen://<display id>?s=<session>`) and
+/// the editor's capture (`frozen://capture`).
+pub const SCHEME: &str = "frozen";
+pub const EDITOR_LABEL: &str = "screenshot-editor";
+const LABEL_PREFIX: &str = "picker-";
+const PERMISSION_TITLE: &str = "Screen Recording permission needed";
+const PERMISSION_MESSAGE: &str =
+    "SnapToCursor needs Screen Recording permission to take screenshots.";
+
+/// The overlay window's label for a display.
+pub fn label(display: u32) -> String {
+    format!("{LABEL_PREFIX}{display}")
+}
+
+/// The display of a `picker-<id>` overlay label; `None` for any other window.
+pub fn display_of_label(label: &str) -> Option<u32> {
+    label.strip_prefix(LABEL_PREFIX)?.parse().ok()
+}
+
+/// The URL the overlay loads its frozen image from; the session number defeats caching.
+pub fn image_url(display: u32, session: u64) -> String {
+    format!("{SCHEME}://{display}?s={session}")
+}
+
+/// What a `frozen://` URL asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrozenImage {
+    /// `frozen://<display id>`: a display's frozen image while picking.
+    Display(u32),
+    /// `frozen://capture`: the capture being edited.
+    Capture,
+}
+
+pub fn frozen_image(uri: &str) -> Option<FrozenImage> {
+    let url = url::Url::parse(uri).ok()?;
+    if url.scheme() != SCHEME {
+        return None;
+    }
+    match url.host_str()? {
+        "capture" => Some(FrozenImage::Capture),
+        host => host.parse().ok().map(FrozenImage::Display),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ShowPayload {
+    pub display: u32,
+    /// The overlay ignores events of an older or closed session.
+    pub session: u64,
+    pub frame: Rect,
+    /// `None` while the grab runs: the overlay stays transparent.
+    pub image: Option<String>,
+    /// The highlight style chosen in Settings.
+    pub style: PickerStyle,
+    /// How far the overlay reaches past the display on each side; sent when the overlay
+    /// shows, not with its image.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub margin: Option<Margin>,
+}
+
+/// An overlay's reach past its display on each side, in points.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct Margin {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HidePayload {
+    pub display: u32,
+    pub session: u64,
+}
+
+fn ms(since: Instant) -> u128 {
+    since.elapsed().as_millis()
+}
+
+fn session_state(app: &AppHandle) -> Option<Arc<Session>> {
+    app.try_state::<Arc<Session>>().map(|s| s.inner().clone())
+}
+
+/// Sets up screenshots on macOS 14+: the overlays (hidden), the global-shortcut plugin, and a
+/// ScreenCaptureKit warm-up when permission is already granted. Never prompts. The shortcut
+/// itself is registered through [`registrar`]. Call from `setup` (main thread).
+pub fn setup(app: &AppHandle, session: Session) {
+    if !super::supported() {
+        return;
+    }
+    if session.can_capture() {
+        std::thread::spawn(super::warm_up);
+    }
+    app.manage(Arc::new(session));
+    ensure_overlays(app, &super::display_frames());
+    #[cfg(target_os = "macos")]
+    if let Err(e) = install_shortcut_plugin(app) {
+        eprintln!("screenshot: could not set up the shortcut: {e}");
+    }
+}
+
+/// The plugin's handler serves whichever shortcut is registered, so changing it in Settings
+/// needs no restart.
+#[cfg(target_os = "macos")]
+fn install_shortcut_plugin(app: &AppHandle) -> tauri::Result<()> {
+    use tauri_plugin_global_shortcut::ShortcutState;
+    app.plugin(
+        tauri_plugin_global_shortcut::Builder::new()
+            .with_handler(|app, _shortcut, event| {
+                if event.state() == ShortcutState::Pressed {
+                    take_screenshot(app);
+                }
+            })
+            .build(),
+    )
+}
+
+/// The screenshot shortcut through the global-shortcut plugin. Its calls wait on the main
+/// thread, so call them from `setup` or a background thread.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct PluginShortcuts(AppHandle);
+
+impl ShortcutRegistrar for PluginShortcuts {
+    #[cfg(target_os = "macos")]
+    fn register(&self, accelerator: &str) -> Result<(), String> {
+        use tauri_plugin_global_shortcut::GlobalShortcutExt;
+        self.0
+            .global_shortcut()
+            .register(accelerator)
+            .map_err(|e| e.to_string())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn register(&self, _accelerator: &str) -> Result<(), String> {
+        Err("Screenshots are not available here.".into())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn unregister(&self, accelerator: &str) {
+        use tauri_plugin_global_shortcut::GlobalShortcutExt;
+        if let Err(e) = self.0.global_shortcut().unregister(accelerator) {
+            eprintln!("screenshot: could not unregister {accelerator}: {e}");
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn unregister(&self, _accelerator: &str) {}
+}
+
+/// Registers the screenshot shortcut (after [`setup`] installed the plugin).
+pub fn registrar(app: &AppHandle) -> Arc<dyn ShortcutRegistrar> {
+    Arc::new(PluginShortcuts(app.clone()))
+}
+
+/// How far an overlay reaches past its display, in points, on each side with no display
+/// next to it. macOS counts a window's top and right edges as outside it, and the pointer can
+/// sit exactly on the screen's edge: there a click went to the menu bar (opening a menu hidden
+/// under the overlay, which then took the Esc). And the web view ignores clicks within about a
+/// point of its window's edge. Reaching further puts the screen's edges well inside the page,
+/// which counts a click in the margin as on the edge. Sides that touch another display get
+/// none, so a click there stays on the display under it.
+const OVERLAY_EDGE_PT: f64 = if cfg!(target_os = "macos") { 8.0 } else { 0.0 };
+
+/// The overlay's margin for `display`, among all the displays (itself included).
+fn overlay_margin(display: Rect, displays: &[Rect]) -> Margin {
+    const NEAR: f64 = 0.5;
+    let a = display;
+    let others = || displays.iter().filter(move |o| **o != a);
+    // Another display along a side: on its line, overlapping it.
+    let across = |o: &Rect| o.x < a.x + a.w && o.x + o.w > a.x;
+    let along = |o: &Rect| o.y < a.y + a.h && o.y + o.h > a.y;
+    let side = |touched: bool| if touched { 0. } else { OVERLAY_EDGE_PT };
+    Margin {
+        left: side(others().any(|o| (o.x + o.w - a.x).abs() < NEAR && along(o))),
+        top: side(others().any(|o| (o.y + o.h - a.y).abs() < NEAR && across(o))),
+        right: side(others().any(|o| (o.x - (a.x + a.w)).abs() < NEAR && along(o))),
+        bottom: side(others().any(|o| (o.y - (a.y + a.h)).abs() < NEAR && across(o))),
+    }
+}
+
+/// The overlay window's frame for a display: the display, grown by its margin.
+fn overlay_window_frame(display: Rect, m: Margin) -> Rect {
+    Rect {
+        x: display.x - m.left,
+        y: display.y - m.top,
+        w: display.w + m.left + m.right,
+        h: display.h + m.top + m.bottom,
+    }
+}
+
+fn build_overlay(
+    app: &AppHandle,
+    display: u32,
+    frame: Rect,
+) -> tauri::Result<tauri::WebviewWindow> {
+    // The display's frame; on macOS each show then grows it by the margin (see `configure`).
+    let window = frame;
+    let w = WebviewWindowBuilder::new(
+        app,
+        label(display),
+        WebviewUrl::App(format!("index.html?display={display}#picker").into()),
+    )
+    // The grab finds the overlays by this title, to leave them out of the image.
+    .title(super::OVERLAY_TITLE)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .resizable(false)
+    .skip_taskbar(true)
+    .visible_on_all_workspaces(true)
+    .accept_first_mouse(true)
+    .focused(false)
+    .visible(false)
+    .position(window.x, window.y)
+    .inner_size(window.w, window.h)
+    // A page that finishes loading resets the cursor: if the overlay is already up (the
+    // first ⌘⇧2 after launch builds it), show the crosshair again.
+    .on_page_load(|w, payload| {
+        if payload.event() == tauri::webview::PageLoadEvent::Finished
+            && w.is_visible().unwrap_or(false)
+        {
+            #[cfg(target_os = "macos")]
+            let _ = w.run_on_main_thread(|| super::macos_overlay::crosshair_again("page loaded"));
+        }
+    })
+    .build()?;
+    // macOS makes the app active a moment after the overlays show, which resets the cursor.
+    let shown = w.clone();
+    w.on_window_event(move |e| {
+        if let WindowEvent::Focused(true) = e {
+            if shown.is_visible().unwrap_or(false) {
+                #[cfg(target_os = "macos")]
+                super::macos_overlay::crosshair_again("overlay became active");
+            }
+        }
+    });
+    Ok(w)
+}
+
+/// One overlay per display: builds the missing ones and closes those of displays that are
+/// gone. Main thread only.
+fn ensure_overlays(app: &AppHandle, displays: &[(u32, Rect)]) {
+    for (l, w) in app.webview_windows() {
+        if display_of_label(&l).is_some_and(|id| !displays.iter().any(|(d, _)| *d == id)) {
+            let _ = w.destroy();
+        }
+    }
+    for &(id, frame) in displays {
+        if app.get_webview_window(&label(id)).is_none() {
+            if let Err(e) = build_overlay(app, id, frame) {
+                eprintln!("screenshot: could not build the overlay for display {id}: {e}");
+            }
+        }
+    }
+}
+
+fn emit_show(app: &AppHandle, payload: ShowPayload) {
+    let target = EventTarget::webview_window(label(payload.display));
+    let _ = app.emit_to(target, SHOW_EVENT, payload);
+}
+
+/// ⌘⇧2 or the menu's Take Screenshot. The session may wait on a pick being saved or ask for
+/// permission, so it runs on a background thread.
+pub fn take_screenshot(app: &AppHandle) {
+    let pressed = Instant::now();
+    let Some(session) = session_state(app) else {
+        return;
+    };
+    let app = app.clone();
+    std::thread::spawn(move || start(&app, &session, pressed));
+}
+
+/// Runs the shortcut: show the overlays and grab meanwhile, or whatever else the session says.
+/// Background thread.
+fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant) {
+    match session.start() {
+        StartOutcome::Picking(id) => {
+            let displays = super::display_frames();
+            let (shown, s) = (app.clone(), session.clone());
+            let _ = app.run_on_main_thread(move || {
+                // A grab that already failed has ended the session: show nothing.
+                if s.is_picking(id) {
+                    show_overlays(&shown, &displays, id, pressed);
+                }
+            });
+            grab_and_publish(app, session, id, pressed);
+        }
+        StartOutcome::CancelledPick(id) => {
+            eprintln!("screenshot: ⌘⇧2 again cancelled session {id}");
+            hide_overlays(app, id, true);
+        }
+        StartOutcome::NeedsPermission => {
+            eprintln!("screenshot: no Screen Recording permission");
+            // Linux's permissions need the keyboard grant, and Linux never asks for this one.
+            #[cfg(not(target_os = "linux"))]
+            PlatformPermissions.open_settings(PermissionPane::ScreenRecording);
+            TauriNotifier(app.clone()).notify(PERMISSION_TITLE, PERMISSION_MESSAGE);
+        }
+        StartOutcome::Unsupported => eprintln!("screenshot: not supported here"),
+        StartOutcome::FinishingEditor => {
+            let target = EventTarget::webview_window(EDITOR_LABEL);
+            let _ = app.emit_to(target, FINISH_REQUEST_EVENT, ());
+        }
+    }
+}
+
+fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, pressed: Instant) {
+    ensure_overlays(app, displays);
+    let mouse = super::mouse_location();
+    let style =
+        session_state(app).map_or_else(PickerStyle::default, |s| s.settings().get().picker_style);
+    let mut key = None;
+    let frames: Vec<Rect> = displays.iter().map(|&(_, f)| f).collect();
+    for &(id, frame) in displays {
+        let Some(w) = app.get_webview_window(&label(id)) else {
+            continue;
+        };
+        let margin = overlay_margin(frame, &frames);
+        #[cfg(target_os = "macos")]
+        if let Ok(ns) = w.ns_window() {
+            // SAFETY: the NSWindow of a live window, on the main thread.
+            unsafe { super::macos_overlay::configure(ns, overlay_window_frame(frame, margin)) };
+        }
+        emit_show(
+            app,
+            ShowPayload {
+                display: id,
+                session,
+                frame,
+                image: None,
+                style,
+                margin: Some(margin),
+            },
+        );
+        let _ = w.show();
+        if key.is_none() || mouse.is_some_and(|p| frame.contains(p)) {
+            key = Some(w);
+        }
+    }
+    // The overlay under the mouse takes the keyboard (Esc, Enter).
+    if let Some(w) = key {
+        let _ = w.set_focus();
+    }
+    #[cfg(target_os = "macos")]
+    super::macos_overlay::overlays_shown();
+    eprintln!("screenshot: shortcut→overlay visible {} ms", ms(pressed));
+}
+
+fn grab_and_publish(app: &AppHandle, session: &Session, id: u64, pressed: Instant) {
+    let frozen = match session.grab(id) {
+        Ok(Some(f)) => f,
+        Ok(None) => return,
+        Err(e) => {
+            eprintln!("screenshot: grab failed: {e}");
+            hide_overlays(app, id, true);
+            session.notify_failure(&e);
+            return;
+        }
+    };
+    eprintln!("screenshot: shortcut→frozen ready {} ms", ms(pressed));
+    let style = session.settings().get().picker_style;
+    // Encode the displays side by side; each overlay gets its image as soon as it is ready.
+    std::thread::scope(|scope| {
+        for d in &frozen.displays {
+            scope.spawn(move || {
+                let started = Instant::now();
+                match super::encode::encode_frozen_png(&d.image) {
+                    Ok(png) => {
+                        eprintln!(
+                            "screenshot: encode display {} ({}x{}) {} ms",
+                            d.id,
+                            d.image.width(),
+                            d.image.height(),
+                            ms(started)
+                        );
+                        if session.set_png(id, d.id, png) {
+                            emit_show(
+                                app,
+                                ShowPayload {
+                                    display: d.id,
+                                    session: id,
+                                    frame: d.frame,
+                                    image: Some(image_url(d.id, id)),
+                                    style,
+                                    margin: None,
+                                },
+                            );
+                        }
+                    }
+                    Err(e) => eprintln!("screenshot: encode display {} failed: {e:#}", d.id),
+                }
+            });
+        }
+    });
+    eprintln!("screenshot: shortcut→images sent {} ms", ms(pressed));
+}
+
+/// Hides every overlay and tells it session `session` is over (it drops the image, and ignores a
+/// late one). With `release`, hands the keyboard back to the previous app as well.
+fn hide_overlays(app: &AppHandle, session: u64, release: bool) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        for (l, w) in handle.webview_windows() {
+            if let Some(display) = display_of_label(&l) {
+                let _ = w.hide();
+                let _ = handle.emit_to(
+                    EventTarget::webview_window(label(display)),
+                    HIDE_EVENT,
+                    HidePayload { display, session },
+                );
+            }
+        }
+        #[cfg(target_os = "macos")]
+        super::macos_overlay::overlays_hidden();
+        if release {
+            release_keyboard(&handle);
+        }
+    });
+}
+
+/// Hands the keyboard back to the app that was in front before ⌘⇧2, unless a SnapToCursor
+/// window (Settings, pairing, the editor) is on screen. Main thread only.
+fn release_keyboard(app: &AppHandle) {
+    let other_open = app
+        .webview_windows()
+        .iter()
+        .any(|(l, w)| display_of_label(l).is_none() && w.is_visible().unwrap_or(false));
+    #[cfg(target_os = "macos")]
+    if !other_open {
+        super::macos_overlay::hide_app();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = other_open;
+}
+
+/// [`release_keyboard`] from any thread.
+fn release_keyboard_soon(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || release_keyboard(&handle));
+}
+
+fn build_editor(app: &AppHandle, frame: Rect) -> tauri::Result<tauri::WebviewWindow> {
+    let w = WebviewWindowBuilder::new(
+        app,
+        EDITOR_LABEL,
+        WebviewUrl::App("index.html#editor".into()),
+    )
+    .title("SnapToCursor Screenshot")
+    .minimizable(false)
+    .visible(false)
+    .position(frame.x, frame.y)
+    .inner_size(frame.w, frame.h)
+    .build()?;
+    // The close button (and ⌘W) count as Esc.
+    let handle = app.clone();
+    w.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            discard_editor(&handle);
+        }
+    });
+    Ok(w)
+}
+
+/// Opens the editor on the capture's display, in front. Any thread.
+fn open_editor(app: &AppHandle, session: &Arc<Session>) {
+    let Some(frame) = session.editor_frame() else {
+        return;
+    };
+    let (handle, session) = (app.clone(), session.clone());
+    let _ = app.run_on_main_thread(move || {
+        if let Some(old) = handle.get_webview_window(EDITOR_LABEL) {
+            let _ = old.destroy();
+        }
+        match build_editor(&handle, frame) {
+            Ok(w) => {
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+            Err(e) => {
+                // The capture is deleted and the clipboard put back, as on Esc.
+                eprintln!("screenshot: could not open the editor: {e}");
+                std::thread::spawn(move || {
+                    session.discard();
+                    session.notify_failure(&format!("the editor didn't open: {e}"));
+                });
+                release_keyboard(&handle);
+            }
+        }
+    });
+}
+
+/// Closes the editor and hands the keyboard back. Any thread.
+fn close_editor(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = handle.get_webview_window(EDITOR_LABEL) {
+            let _ = w.hide();
+            destroy_later(w);
+        }
+        release_keyboard(&handle);
+    });
+}
+
+/// How long a closed editor stays hidden before it is destroyed.
+const RETIRE_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Destroys a window that was just hidden, a moment later. WebKit crashed (in its scrolling
+/// tree, from a display refresh) when the editor's web view was torn down while still on
+/// screen, as ⌘⇧2 showed the pickers. A new editor destroys a hidden one at once.
+fn destroy_later(w: tauri::WebviewWindow) {
+    std::thread::spawn(move || {
+        std::thread::sleep(RETIRE_AFTER);
+        let handle = w.app_handle().clone();
+        let _ = handle.run_on_main_thread(move || {
+            let _ = w.destroy();
+        });
+    });
+}
+
+/// Esc in the editor or its window closed: discard (off the main thread), then close it.
+fn discard_editor(app: &AppHandle) {
+    let Some(session) = session_state(app) else {
+        return;
+    };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        session.discard();
+        close_editor(&app);
+    });
+}
+
+/// The app is quitting, or restarting for an update: an open editor counts as Esc (the capture
+/// is deleted and the clipboard put back if it still holds ours). Blocks briefly.
+pub fn discard_on_exit(app: &AppHandle) {
+    if let Some(session) = session_state(app) {
+        session.discard();
+    }
+}
+
+/// Serves `frozen://<display id>` (the picking session's PNG of that display) and
+/// `frozen://capture` (the edited capture's current file). Looked up off the main thread: the
+/// session can be busy saving a pick.
+pub fn serve_frozen(
+    ctx: tauri::UriSchemeContext<'_, tauri::Wry>,
+    request: tauri::http::Request<Vec<u8>>,
+    responder: tauri::UriSchemeResponder,
+) {
+    let what = frozen_image(&request.uri().to_string());
+    let session = session_state(ctx.app_handle());
+    // The dev server's origin counts as ours in debug builds only.
+    let dev_origin = cfg!(debug_assertions)
+        .then(|| ctx.app_handle().config().build.dev_url.as_ref())
+        .flatten()
+        .map(|u| u.origin().ascii_serialization());
+    let allow_origin = request
+        .headers()
+        .get("Origin")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|o| cors_origin(o, dev_origin.as_deref()))
+        .map(str::to_owned);
+    std::thread::spawn(move || {
+        let png = session.zip(what).and_then(|(s, what)| match what {
+            FrozenImage::Display(d) => s.png(d).map(|p| p.to_vec()),
+            FrozenImage::Capture => s.capture_png(),
+        });
+        // The editor fetches the capture (the page's origin is not `frozen://`): without CORS
+        // that cross-origin fetch fails. Only our own pages are allowed to read it.
+        let mut builder = tauri::http::Response::builder().header("Cache-Control", "no-store");
+        if let Some(origin) = allow_origin {
+            builder = builder
+                .header("Access-Control-Allow-Origin", origin)
+                .header("Vary", "Origin");
+        }
+        let response = match png {
+            Some(png) => builder
+                .status(200)
+                .header("Content-Type", "image/png")
+                .body(png),
+            None => builder.status(404).body(Vec::new()),
+        };
+        if let Ok(r) = response {
+            responder.respond(r);
+        }
+    });
+}
+
+/// The `Access-Control-Allow-Origin` for a `frozen://` response: the requesting page's own
+/// origin when it is one of the app's pages (`dev_origin`, the dev server, in debug builds),
+/// else none.
+pub fn cors_origin<'a>(origin: &'a str, dev_origin: Option<&str>) -> Option<&'a str> {
+    let ours = matches!(origin, "tauri://localhost" | "http://tauri.localhost")
+        || dev_origin.is_some_and(|d| d == origin);
+    ours.then_some(origin)
+}
+
+/// The window under the mouse, in overlay-local points, while the picker is open.
+#[tauri::command]
+pub async fn picker_hover(app: AppHandle, display: u32, x: f64, y: f64) -> Option<Rect> {
+    let session = session_state(&app)?;
+    tauri::async_runtime::spawn_blocking(move || session.hover(display, x, y))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// The owner picked: hide the overlays now, then crop, store, copy and open the editor.
+#[tauri::command]
+pub async fn picker_finish(
+    app: AppHandle,
+    display: u32,
+    gesture: GestureDto,
+) -> Result<(), String> {
+    let up = Instant::now();
+    let session = session_state(&app).ok_or("screenshots are not available")?;
+    // The keyboard stays with us: the editor opens next.
+    hide_overlays(&app, session.last_id(), false);
+    let mouse = super::mouse_location();
+    let s = session.clone();
+    let result =
+        tauri::async_runtime::spawn_blocking(move || s.finish_pick(display, gesture, mouse))
+            .await
+            .map_err(|e| e.to_string())?;
+    match result {
+        Ok(Some(_)) => {
+            eprintln!("screenshot: mouse up→saved {} ms", ms(up));
+            open_editor(&app, &session);
+            Ok(())
+        }
+        Ok(None) => {
+            eprintln!("screenshot: nothing picked");
+            release_keyboard_soon(&app);
+            Ok(())
+        }
+        Err(e) => {
+            // Picking has ended and nothing was copied (the clipboard is written last).
+            eprintln!("screenshot: pick failed: {e:#}");
+            session.notify_failure(&format!("{e:#}"));
+            release_keyboard_soon(&app);
+            Err(format!("{e:#}"))
+        }
+    }
+}
+
+/// Esc on the overlays: nothing is captured and the clipboard is untouched. Async, so a pick
+/// being saved meanwhile never blocks the main thread.
+#[tauri::command]
+pub async fn picker_cancel(app: AppHandle) {
+    if let Some(session) = session_state(&app) {
+        session.cancel_pick();
+        hide_overlays(&app, session.last_id(), true);
+    }
+}
+
+/// A timing line from the overlay (frame times while styles are being compared), printed next to
+/// the other `screenshot:` timings. Debug builds only.
+#[tauri::command]
+pub fn picker_log(line: String) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let line: String = line.chars().take(200).collect();
+    eprintln!("screenshot: overlay {line}");
+}
+
+/// What the editor shows: its image URL, size and where Done sends it.
+#[tauri::command]
+pub async fn screenshot_current(app: AppHandle) -> Option<EditorInit> {
+    session_state(&app)?.current()
+}
+
+/// The editor's Done, with the annotated PNG as the raw request body. Copied or saved closes the
+/// editor (and starts the picker when ⌘⇧2 asked for the finish); a failure keeps it open.
+#[tauri::command]
+pub async fn screenshot_done(
+    app: AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<FinishOutcome, String> {
+    let session = session_state(&app).ok_or("screenshots are not available")?;
+    let tauri::ipc::InvokeBody::Raw(png) = request.body() else {
+        return Ok(FinishOutcome::Failed(
+            "The marked-up screenshot didn't arrive.".into(),
+        ));
+    };
+    let (png, s) = (png.clone(), session.clone());
+    let outcome = tauri::async_runtime::spawn_blocking(move || s.done(&png))
+        .await
+        .map_err(|e| e.to_string())?;
+    if !matches!(outcome, FinishOutcome::Failed(_)) {
+        close_editor(&app);
+        if session.take_start_pending() {
+            let app = app.clone();
+            std::thread::spawn(move || start(&app, &session, Instant::now()));
+        }
+    }
+    Ok(outcome)
+}
+
+/// The editor's Esc: the capture is deleted and the clipboard put back.
+#[tauri::command]
+pub fn screenshot_discard(app: AppHandle) {
+    discard_editor(&app);
+}
+
+/// The editor's Clipboard | Folder toggle. Never changes the phone's delivery setting.
+#[tauri::command]
+pub async fn set_screenshot_goes_to(
+    app: AppHandle,
+    goes_to: GoesTo,
+) -> Result<ScreenshotConfig, String> {
+    let session = session_state(&app).ok_or("screenshots are not available")?;
+    session
+        .settings()
+        .set_goes_to(goes_to)
+        .map_err(|e| e.to_string())
+}
+
+/// The colour and size the editor's marks last had: the next screenshot starts with them.
+#[tauri::command]
+pub async fn set_screenshot_mark_style(
+    app: AppHandle,
+    color: String,
+    size: String,
+) -> Result<(), String> {
+    let session = session_state(&app).ok_or("screenshots are not available")?;
+    session
+        .settings()
+        .set_mark_style(color, size)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn overlays_reach_past_their_display_except_toward_another_display() {
+        let e = OVERLAY_EDGE_PT;
+        let main = r(0., 0., 1512., 982.);
+        // Alone: every side, the menu bar's top edge included.
+        let alone = overlay_margin(main, &[main]);
+        assert_eq!(
+            alone,
+            Margin {
+                left: e,
+                top: e,
+                right: e,
+                bottom: e,
+            }
+        );
+        assert_eq!(
+            overlay_window_frame(main, alone),
+            r(-e, -e, 1512. + 2. * e, 982. + 2. * e)
+        );
+        // A second display to the right, lower down, and one above: those sides stay put.
+        let right = r(1512., 200., 1920., 1080.);
+        let above = r(0., -1080., 1920., 1080.);
+        let all = [main, right, above];
+        assert_eq!(
+            overlay_margin(main, &all),
+            Margin {
+                left: e,
+                top: 0.,
+                right: 0.,
+                bottom: e,
+            }
+        );
+        assert_eq!(
+            overlay_margin(right, &all),
+            Margin {
+                left: 0.,
+                top: e,
+                right: e,
+                bottom: e,
+            }
+        );
+        // Diagonal neighbours (corner to corner) share no side.
+        let corner = r(1512., 982., 800., 600.);
+        assert_eq!(overlay_margin(corner, &[main, corner]).top, e);
+        assert_eq!(overlay_margin(corner, &[main, corner]).left, e);
+    }
+
+    #[test]
+    fn frozen_urls_carry_the_display_or_the_capture() {
+        assert_eq!(image_url(69733378, 3), "frozen://69733378?s=3");
+        assert_eq!(
+            frozen_image("frozen://69733378?s=3"),
+            Some(FrozenImage::Display(69733378))
+        );
+        assert_eq!(
+            frozen_image(crate::screenshot::session::CAPTURE_URL),
+            Some(FrozenImage::Capture)
+        );
+        assert_eq!(frozen_image("frozen://localhost/1"), None);
+        assert_eq!(frozen_image("https://1/"), None);
+    }
+
+    #[test]
+    fn frozen_images_are_shared_with_our_pages_only() {
+        assert_eq!(
+            cors_origin("tauri://localhost", None),
+            Some("tauri://localhost")
+        );
+        assert_eq!(
+            cors_origin("http://tauri.localhost", None),
+            Some("http://tauri.localhost")
+        );
+        let dev = Some("http://localhost:1420");
+        assert_eq!(
+            cors_origin("http://localhost:1420", dev),
+            Some("http://localhost:1420")
+        );
+        // Without a dev server (release builds) it is not ours.
+        assert_eq!(cors_origin("http://localhost:1420", None), None);
+        assert_eq!(cors_origin("http://localhost:1421", dev), None);
+        assert_eq!(cors_origin("https://example.com", dev), None);
+        assert_eq!(cors_origin("null", dev), None);
+        assert_eq!(cors_origin("tauri://localhost.example.com", None), None);
+    }
+
+    #[test]
+    fn overlay_labels_carry_the_display() {
+        assert_eq!(label(7), "picker-7");
+        assert_eq!(display_of_label(&label(69733378)), Some(69733378));
+        assert_eq!(display_of_label("settings"), None);
+        assert_eq!(display_of_label(EDITOR_LABEL), None);
+        assert_eq!(display_of_label("picker-"), None);
+        assert_eq!(display_of_label("picker-x"), None);
+    }
+
+    #[test]
+    fn payloads_carry_the_session() {
+        let show = ShowPayload {
+            display: 1,
+            session: 3,
+            frame: r(0., 0., 1., 1.),
+            image: None,
+            style: PickerStyle::Frosted,
+            margin: Some(Margin {
+                left: 8.,
+                top: 8.,
+                right: 0.,
+                bottom: 8.,
+            }),
+        };
+        let v = serde_json::to_value(&show).unwrap();
+        assert_eq!(
+            (v["display"].as_u64(), v["session"].as_u64()),
+            (Some(1), Some(3))
+        );
+        // The overlay draws in the style chosen in Settings.
+        assert_eq!(v["style"], "frosted");
+        assert_eq!(
+            v["margin"],
+            serde_json::json!({ "left": 8., "top": 8., "right": 0., "bottom": 8. })
+        );
+        let v = serde_json::to_value(HidePayload {
+            display: 1,
+            session: 3,
+        })
+        .unwrap();
+        assert_eq!(v, serde_json::json!({ "display": 1, "session": 3 }));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_default_shortcut_parses() {
+        use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
+        let s: Shortcut = crate::screenshot::settings::DEFAULT_SHORTCUT
+            .parse()
+            .unwrap();
+        assert_eq!(
+            s,
+            Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::Digit2)
+        );
+    }
+}
