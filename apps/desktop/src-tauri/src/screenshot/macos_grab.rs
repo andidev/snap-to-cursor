@@ -13,7 +13,8 @@ use objc2::rc::{autoreleasepool, Retained};
 use objc2::AllocAnyThread;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    kCGColorSpaceSRGB, CGBitmapContextCreate, CGColorSpace, CGContext, CGDisplayBounds, CGEvent,
+    kCGColorSpaceSRGB, CGBitmapContextCreate, CGColorSpace, CGContext, CGDisplayBounds, CGDisplayCopyDisplayMode,
+    CGDisplayMode, CGEvent,
     CGGetActiveDisplayList, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGMainDisplayID,
     CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess, CGWindowListCreate,
     CGWindowListOption,
@@ -118,6 +119,22 @@ pub fn display_frames() -> Vec<(u32, Rect)> {
         .iter()
         .map(|&id| (id, to_rect(CGDisplayBounds(id))))
         .collect()
+}
+
+/// A display's pixels per point (2 on Retina), from its current mode; 1 when unknown.
+pub fn display_scale(id: u32) -> f64 {
+    let Some(mode) = CGDisplayCopyDisplayMode(id) else {
+        return 1.0;
+    };
+    let (px, pt) = (
+        CGDisplayMode::pixel_width(Some(&mode)),
+        CGDisplayMode::width(Some(&mode)),
+    );
+    if px == 0 || pt == 0 {
+        1.0
+    } else {
+        px as f64 / pt as f64
+    }
 }
 
 /// The mouse pointer in global points (top-left origin, y down).

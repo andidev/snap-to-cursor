@@ -1,0 +1,193 @@
+//! Opening an image file in the screenshot editor: reading a PNG or JPEG, its scale, and the
+//! name an edited copy gets beside it.
+
+use std::path::Path;
+
+/// An image file, re-encoded as PNG for the editor.
+#[derive(Debug)]
+pub struct LoadedImage {
+    pub png: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    /// Pixels per point from the PNG's resolution (a 144-dpi Mac screenshot is 2), if it says.
+    pub scale: Option<f64>,
+}
+
+/// Whether the file is a PNG or JPEG by its extension (any case).
+pub fn is_editable_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg"))
+        .unwrap_or(false)
+}
+
+/// Reads and decodes a PNG or JPEG. The error is a reason to show the owner.
+pub fn load_image(path: &Path) -> Result<LoadedImage, String> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    let bytes = std::fs::read(path).map_err(|_| format!("{name} couldn't be read."))?;
+    let not_image = || format!("{name} isn't a PNG or JPEG image.");
+    let format = image::guess_format(&bytes).map_err(|_| not_image())?;
+    if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
+        return Err(not_image());
+    }
+    let img = image::load_from_memory_with_format(&bytes, format)
+        .map_err(|_| not_image())?
+        .to_rgba8();
+    let png = super::encode::encode_png(&img).map_err(|e| format!("{name}: {e}"))?;
+    Ok(LoadedImage {
+        width: img.width(),
+        height: img.height(),
+        scale: png_scale(&bytes),
+        png,
+    })
+}
+
+/// Pixels per point from a PNG's `pHYs` chunk (metre unit): dpi / 72, to the nearest 0.5,
+/// within 1..=3. `None` without one, with an unknown unit, or below 72 dpi.
+pub fn png_scale(png: &[u8]) -> Option<f64> {
+    let mut rest = png.strip_prefix(b"\x89PNG\r\n\x1a\n".as_slice())?;
+    while rest.len() >= 12 {
+        let len = u32::from_be_bytes(rest[..4].try_into().ok()?) as usize;
+        let kind = &rest[4..8];
+        let data = rest.get(8..8 + len)?;
+        match kind {
+            b"pHYs" if len == 9 => {
+                let ppm = u32::from_be_bytes(data[..4].try_into().ok()?) as f64;
+                if data[8] != 1 {
+                    return None;
+                }
+                let dpi = ppm * 0.0254;
+                if dpi < 71.5 {
+                    return None;
+                }
+                return Some(((dpi / 72.0) * 2.0).round().clamp(2.0, 6.0) / 2.0);
+            }
+            // pHYs must come before the image data.
+            b"IDAT" | b"IEND" => return None,
+            _ => {}
+        }
+        rest = rest.get(8 + len + 4..)?;
+    }
+    None
+}
+
+/// `<stem> edited.png`: the name an edited copy gets beside its original.
+pub fn edited_name(original: &Path) -> String {
+    let stem = original
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Image".into());
+    format!("{stem} edited.png")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &b in bytes {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(w, h, image::Rgba([10, 20, 30, 255]));
+        crate::screenshot::encode::encode_png(&img).unwrap()
+    }
+
+    /// `png` with a `pHYs` chunk of `ppm` pixels per metre in both axes, right after IHDR.
+    fn with_phys(png: Vec<u8>, ppm: u32, unit: u8) -> Vec<u8> {
+        let ihdr_end = 8 + 4 + 4 + 13 + 4;
+        let mut data = b"pHYs".to_vec();
+        data.extend_from_slice(&ppm.to_be_bytes());
+        data.extend_from_slice(&ppm.to_be_bytes());
+        data.push(unit);
+        let mut chunk = 9u32.to_be_bytes().to_vec();
+        chunk.extend_from_slice(&data);
+        chunk.extend_from_slice(&crc32(&data).to_be_bytes());
+        let mut out = png[..ihdr_end].to_vec();
+        out.extend_from_slice(&chunk);
+        out.extend_from_slice(&png[ihdr_end..]);
+        out
+    }
+
+    #[test]
+    fn png_scale_reads_144_dpi_as_2() {
+        assert_eq!(png_scale(&with_phys(png(2, 2), 5669, 1)), Some(2.0));
+        assert_eq!(png_scale(&with_phys(png(2, 2), 2835, 1)), Some(1.0));
+        assert_eq!(png_scale(&png(2, 2)), None);
+        // Unknown unit, or below 72 dpi.
+        assert_eq!(png_scale(&with_phys(png(2, 2), 5669, 0)), None);
+        assert_eq!(png_scale(&with_phys(png(2, 2), 1000, 1)), None);
+        assert_eq!(png_scale(b"not a png"), None);
+    }
+
+    #[test]
+    fn load_image_reencodes_jpeg_as_png() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("photo.JPG");
+        image::RgbImage::from_pixel(3, 2, image::Rgb([200, 100, 50]))
+            .save_with_format(&path, image::ImageFormat::Jpeg)
+            .unwrap();
+        let img = load_image(&path).unwrap();
+        assert!(img.png.starts_with(SIG));
+        assert_eq!((img.width, img.height), (3, 2));
+        assert_eq!(img.scale, None);
+    }
+
+    #[test]
+    fn load_image_keeps_png_scale() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("shot.png");
+        std::fs::write(&path, with_phys(png(4, 3), 5669, 1)).unwrap();
+        let img = load_image(&path).unwrap();
+        assert_eq!((img.width, img.height), (4, 3));
+        assert_eq!(img.scale, Some(2.0));
+    }
+
+    #[test]
+    fn load_image_rejects_non_images() {
+        let d = tempfile::tempdir().unwrap();
+        let empty = d.path().join("x.png");
+        std::fs::write(&empty, b"").unwrap();
+        let text = d.path().join("t").join("x.png");
+        std::fs::create_dir(d.path().join("t")).unwrap();
+        std::fs::write(&text, b"hello, not an image").unwrap();
+        let missing = d.path().join("m").join("x.png");
+        for p in [empty, text, missing] {
+            let e = load_image(&p).unwrap_err();
+            assert!(e.contains("x.png"), "{e}");
+        }
+    }
+
+    #[test]
+    fn edited_name_cases() {
+        assert_eq!(edited_name(Path::new("/a/Photo.JPG")), "Photo edited.png");
+        assert_eq!(edited_name(Path::new("my shot.v2.png")), "my shot.v2 edited.png");
+        assert_eq!(edited_name(Path::new("noext")), "noext edited.png");
+        assert_eq!(
+            edited_name(Path::new("Captura de pantalla 2026-12-04 a las 9.41.00.png")),
+            "Captura de pantalla 2026-12-04 a las 9.41.00 edited.png"
+        );
+    }
+
+    #[test]
+    fn is_editable_image_cases() {
+        for p in ["a.png", "a.JPEG", "a.jpg"] {
+            assert!(is_editable_image(Path::new(p)), "{p}");
+        }
+        for p in ["a.gif", "a"] {
+            assert!(!is_editable_image(Path::new(p)), "{p}");
+        }
+    }
+}
