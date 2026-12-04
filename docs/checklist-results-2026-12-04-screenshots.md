@@ -8,7 +8,7 @@ Branch `claude/screenshot-annotations-478458`, release build 0.3.0 (`scripts/bui
 | 2 | Retina and non-Retina | pass | 300×200 pt on the Retina display → 600×400 px; 600×400 pt on the 1× display → 600×400 px; the whole 1× display → 3440×1440 px. Both pickers' frozen images were sharp. |
 | 3 | A full-screen app and a second Space | pass after fix | Picker and editor show on Preview's full-screen Space. The first run's first capture there had the picker's corner brackets in it; fixed in 5796419 (see #16). Three first captures on a fresh full-screen Space after the fix were clean. |
 | 4 | Marks on a dark and on a red background | pass | Red, white, black and green marks read on both. Yellow and blue were not applied in this run. |
-| 5 | ⌘V into Claude Code (terminal), Cursor, Slack, Mail and a browser chat box | pending | For the owner (Terminal, Cursor, a browser). Slack and Mail skipped, to avoid any chance of sending. |
+| 5 | ⌘V into Claude Code (terminal), Cursor, Slack, Mail and a browser chat box | pass | The owner pasted an annotated capture into Claude Code in Terminal, Cursor's agent chat and a browser chat box; all three showed it. Slack and Mail skipped, to avoid any chance of sending. |
 | 6 | Folder mode with a custom folder, then with that folder deleted | partial | Downloads mode saved "SnapToCursor 2026-12-04 at 10.38.41.png" and left the clipboard alone. The custom folder and the deleted-folder fallback were not run here; the fallback is unit-tested. |
 | 7 | Esc after copying something else | pass | Esc put the earlier clipboard back; after copying something new while the editor was open, Esc kept the new copy. |
 | 8 | The first run without Screen Recording permission | not run | Needs the permission removed, the owner's call. |
