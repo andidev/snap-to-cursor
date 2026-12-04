@@ -105,13 +105,12 @@ impl ScreenGrabber for PortalGrabber {
     }
 }
 
-/// Runs a future to its end on a private runtime: grabs are called from plain threads.
+/// Runs a future to its end from a plain thread (grabs are called from one), on the app's
+/// runtime. Never a runtime of its own: ashpd keeps its D-Bus connection for the whole run, and
+/// its tasks run on the runtime that made it, so once a private runtime was dropped every later
+/// portal call hung.
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("a tokio runtime")
-        .block_on(f)
+    tauri::async_runtime::block_on(f)
 }
 
 /// Asks the portal for a screenshot without its dialog; returns the file it saved.
