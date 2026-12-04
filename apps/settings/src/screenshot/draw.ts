@@ -11,9 +11,9 @@ const OUTLINE_LIGHT = "#ffffff";
 /** Rounded to a hundredth of a pixel, so 0.6 × 6 is 3.6 and not 3.5999999999999996. */
 const hundredths = (v: number) => Math.round(v * 100) / 100;
 
-/** A medium mark's line width and letter size, in points (as macOS Markup and Figma size them). */
-export const STROKE_PT = 3;
-export const TEXT_PT = 15;
+/** A medium mark's line width and letter size, in points: bold enough to read in a shared screenshot. */
+export const STROKE_PT = 4.8;
+export const TEXT_PT = 24;
 
 /**
  * A medium line's width in image pixels. Marks are sized in points, so they look the same on any
