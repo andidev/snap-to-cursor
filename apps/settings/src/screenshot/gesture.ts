@@ -14,8 +14,12 @@ export type Gesture =
    * with Pencil, `points` collects the path after `down`.
    */
   | { kind: "draw"; tool: Tool; down: Pt; id: string; color: Color; size?: Size; min?: number; points?: Pt[] }
-  /** Moving the selected mark; with `copy` (⌥ held at the press), a copy with that id moves instead. */
-  | { kind: "move"; mark: Mark; down: Pt; copy?: string }
+  /**
+   * Moving the selected marks, pressed on `hit`; with `copies` (⌥ held at the press), copies with
+   * those ids (one per mark, in order) move instead. `shift`: ⇧ was held at the press, and `added`:
+   * that press added `hit` to the selection (else a ⇧-click takes it out).
+   */
+  | { kind: "move"; marks: Mark[]; down: Pt; hit: string; copies?: string[]; shift?: boolean; added?: boolean }
   /** Reshaping by a handle. For text, `mark` has its width fixed and `min` is the narrowest. */
   | { kind: "handle"; mark: Mark; handle: number; down: Pt; min?: number }
   /** Dragging a bend spot: a new bend at `index` in the arrow's `via`, following the mouse. */
@@ -127,25 +131,31 @@ function keepRatio(o: Pt, p: Pt, w: number, h: number): Pt {
 const mirror = (c: Pt, p: Pt): Pt => ({ x: 2 * c.x - p.x, y: 2 * c.y - p.y });
 
 /**
- * The mark a gesture makes with the pointer at `p`. The modifiers work as in Figma: while
+ * The marks a gesture makes with the pointer at `p`: a move, every mark it moves; the others,
+ * one mark. The modifiers work as in Figma: while
  * drawing, ⇧ makes a square or keeps an arrow at 45° steps, ⌥ draws from the center; while
  * resizing, ⇧ keeps a box's proportions or an arrow end's 45° steps, ⌥ resizes from the center;
  * while moving, ⇧ keeps to one axis.
  */
-export function gestureMark(g: Gesture, p: Pt, mods: Mods = {}): Mark {
+export function gestureMarks(g: Gesture, p: Pt, mods: Mods = {}): Mark[] {
+  if (g.kind !== "move") return [gestureMark(g, p, mods)];
+  let dx = p.x - g.down.x;
+  let dy = p.y - g.down.y;
+  if (mods.shift) {
+    if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
+    else dx = 0;
+  }
+  return g.marks.map((m, i) => {
+    const moved = moveBy(m, dx, dy);
+    return g.copies ? { ...moved, id: g.copies[i] } : moved;
+  });
+}
+
+/** The one mark a draw, handle or bend gesture makes (see `gestureMarks`). */
+export function gestureMark(g: Exclude<Gesture, { kind: "move" }>, p: Pt, mods: Mods = {}): Mark {
   switch (g.kind) {
     case "draw":
       return withSize(drawn(g, p, mods), g.size ?? "m");
-    case "move": {
-      let dx = p.x - g.down.x;
-      let dy = p.y - g.down.y;
-      if (mods.shift) {
-        if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
-        else dx = 0;
-      }
-      const m = moveBy(g.mark, dx, dy);
-      return g.copy ? { ...m, id: g.copy } : m;
-    }
     case "handle": {
       const m = g.mark;
       if (m.kind === "arrow") {

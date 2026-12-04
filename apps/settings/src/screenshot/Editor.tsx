@@ -12,7 +12,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { drawDoc, flatten, fontSize, strokeWidth, textFont } from "./draw";
 import { layoutText, LINE_HEIGHT } from "./text";
-import { gestureMark, handleAt, handleCursor, handles, markBounds, moveBy, withoutBend, type Gesture, type Mods, type Tool } from "./gesture";
+import { gestureMark, gestureMarks, handleAt, handleCursor, handles, markBounds, moveBy, withoutBend, type Gesture, type Mods, type Tool } from "./gesture";
 import { bendSpots } from "./curve";
 import {
   arrowPoints,
@@ -24,6 +24,7 @@ import {
   stepSize,
   withSize,
   type Action,
+  type ArrowMark,
   type Box,
   type Color,
   type Doc,
@@ -97,9 +98,19 @@ const SIZE_NAMES: Record<Size, string> = { s: "Small", m: "Medium", l: "Large" }
 const SIZE_LINE: Record<Size, number> = { s: 1.5, m: 2.5, l: 4 };
 const SIZE_LETTER: Record<Size, number> = { s: 10, m: 13, l: 17 };
 
-/** A size button's picture: a line of that thickness, or for text a letter of that size. */
-function SizeIcon({ size, text }: { size: Size; text: boolean }) {
-  if (text)
+/** How the size buttons look: lines (shapes), A's (text) or S, M and L (both selected). */
+type SizeLook = "line" | "letter" | "label";
+const SIZE_LABELS: Record<Size, string> = { s: "S", m: "M", l: "L" };
+
+/** A size button's picture: a line of that thickness, a letter of that size, or S, M or L. */
+function SizeIcon({ size, look }: { size: Size; look: SizeLook }) {
+  if (look === "label")
+    return (
+      <span aria-hidden="true" className="text-[12px] font-semibold leading-none">
+        {SIZE_LABELS[size]}
+      </span>
+    );
+  if (look === "letter")
     return (
       <span aria-hidden="true" className="font-bold leading-none" style={{ fontSize: SIZE_LETTER[size] }}>
         A
@@ -156,14 +167,15 @@ export default function Editor() {
   const [init, setInit] = useState<EditorInit | null>(null);
   const [bitmap, setBitmap] = useState<ImageBitmap | null>(null);
   const [ready] = useState(() => deferred<ImageBitmap>());
-  const history = useRef(new History({ marks: [], selected: null, lastColor: "red", lastSize: "m" }));
+  const history = useRef(new History({ marks: [], selected: [], lastColor: "red", lastSize: "m" }));
   const [doc, setDoc] = useState<Doc>(history.current.doc);
   const [tool, setTool] = useState<Tool>("arrow");
   /** `select`: the unselected mark a draw started on, selected instead if the press stays a click. */
   /** The gesture in progress; `last` is where the pointer last was, to redraw when ⇧ or ⌥ change. */
   const gesture = useRef<(Gesture & { moved?: boolean; select?: string; last?: Pt }) | null>(null);
   /** The in-progress geometry of a drag; committed as one action on mouse-up. */
-  const [live, setLive] = useState<Mark | null>(null);
+  /** The marks a drag in progress is drawing or moving, in place of their saved selves. */
+  const [live, setLive] = useState<Mark[]>([]);
   const [edit, setEditState] = useState<TextEdit | null>(null);
   const editRef = useRef<TextEdit | null>(null);
   const [goesTo, setGoesTo] = useState<GoesTo>("clipboard");
@@ -218,6 +230,14 @@ export default function Editor() {
   const fontOf = (m: { size?: Size }) => fontSize(density, m.size);
 
   const apply = useCallback((a: Action) => setDoc(history.current.apply(a)), []);
+  /** One action as itself, several as one undo step; none, nothing. */
+  const applyAll = useCallback(
+    (as: Action[]) => {
+      if (as.length === 1) apply(as[0]);
+      else if (as.length) apply({ type: "all", actions: as });
+    },
+    [apply],
+  );
 
   /** The colour and size the app has on file; a change is saved for the next screenshot. */
   const savedStyle = useRef<{ lastColor: Color; lastSize: Size } | null>(null);
@@ -247,11 +267,11 @@ export default function Editor() {
 
   // What is painted: the document, with the drag or the text being typed in place.
   const shown = useMemo(() => {
-    const extra = live ?? edit?.mark ?? null;
-    if (!extra) return doc.marks;
-    return doc.marks.some((m) => m.id === extra.id)
-      ? doc.marks.map((m) => (m.id === extra.id ? extra : m))
-      : [...doc.marks, extra];
+    const extra = live.length ? live : edit ? [edit.mark] : [];
+    if (!extra.length) return doc.marks;
+    const byId = new Map(extra.map((m) => [m.id, m]));
+    const kept = doc.marks.map((m) => byId.get(m.id) ?? m);
+    return [...kept, ...extra.filter((m) => !doc.marks.some((x) => x.id === m.id))];
   }, [doc.marks, live, edit]);
 
   useLayoutEffect(() => {
@@ -280,12 +300,12 @@ export default function Editor() {
     const before = history.current.doc.marks.find((x) => x.id === m.id);
     if (before && before.kind === "text" && (before.text !== m.text || before.width !== m.width || before.color !== m.color))
       apply({ type: "update", mark: m });
-    apply({ type: "select", id: m.id });
+    apply({ type: "select", ids: [m.id] });
   }, [apply]);
 
   const startText = (p: Pt) => {
     const d = history.current.doc;
-    if (d.selected) apply({ type: "select", id: null });
+    if (d.selected.length) apply({ type: "select", ids: [] });
     const size = d.lastSize ?? "m";
     const at = { x: p.x, y: p.y - (fontSize(density, size) * LINE_HEIGHT) / 2 };
     setEdit({ mark: withSize({ id: newId(), kind: "text", at, text: "", color: d.lastColor }, size), isNew: true });
@@ -300,7 +320,7 @@ export default function Editor() {
     setError(null);
     endEdit();
     gesture.current = null;
-    setLive(null);
+    setLive([]);
     const marks = history.current.doc.marks;
     try {
       const png = await flatten(await ready.promise, marks, densityRef.current);
@@ -332,7 +352,7 @@ export default function Editor() {
         if (!live || !i) return;
         // Marks start in the colour and size the last screenshot's had.
         const remembered = rememberedStyle(i);
-        history.current = new History({ marks: [], selected: null, ...remembered });
+        history.current = new History({ marks: [], selected: [], ...remembered });
         setDoc(history.current.doc);
         savedStyle.current = remembered;
         setInit(i);
@@ -408,7 +428,8 @@ export default function Editor() {
     }
     const p = toImage(e);
     const d = history.current.doc;
-    const selected = d.marks.find((m) => m.id === d.selected);
+    // Handles and bends are for one selected mark; several only move together.
+    const selected = d.selected.length === 1 ? d.marks.find((m) => m.id === d.selected[0]) : undefined;
     if (selected) {
       const h = handleAt(selected, p, HANDLE_PT / scale, measure);
       if (h >= 0) {
@@ -427,18 +448,24 @@ export default function Editor() {
       }
     }
     const hit = hitAt(p);
-    // Only the selected mark moves; a press on any other mark selects it if it stays a click.
-    if (hit && hit === d.selected) {
-      // With ⌥, the drag leaves the mark where it is and moves a copy of it.
-      gesture.current = { kind: "move", mark: selected!, down: p, copy: e.altKey ? newId() : undefined };
+    // The selected marks move together. ⇧ on another mark adds it and drags them all, as in
+    // Figma; a press on any other mark selects it if it stays a click.
+    const added = !!hit && e.shiftKey && !d.selected.includes(hit);
+    if (hit && (d.selected.includes(hit) || added)) {
+      const ids = added ? [...d.selected, hit] : d.selected;
+      if (added) apply({ type: "select", ids });
+      const marks = d.marks.filter((m) => ids.includes(m.id));
+      // With ⌥, the drag leaves the marks where they are and moves copies of them.
+      const copies = e.altKey ? marks.map(() => newId()) : undefined;
+      gesture.current = { kind: "move", marks, down: p, hit, copies, shift: e.shiftKey, added };
       return;
     }
     if (tool === "text") {
       if (hit) {
-        apply({ type: "select", id: hit });
+        apply({ type: "select", ids: [hit] });
         return;
       }
-      if (d.selected) apply({ type: "select", id: null });
+      if (d.selected.length) apply({ type: "select", ids: [] });
       // A click starts text as wide as its lines; a drag sets the box's width (it wraps).
       const size = d.lastSize ?? "m";
       gesture.current = { kind: "draw", tool, down: p, id: newId(), color: d.lastColor, size, min: fontSize(density, size) };
@@ -460,7 +487,7 @@ export default function Editor() {
     const p = toImage(e);
     // Double-clicking a bend point of the selected arrow removes that bend.
     const d = history.current.doc;
-    const sel = d.marks.find((m) => m.id === d.selected);
+    const sel = d.selected.length === 1 ? d.marks.find((m) => m.id === d.selected[0]) : undefined;
     // Double-clicking a text box's side lets it go back to the width of its longest line.
     if (sel?.kind === "text" && sel.width !== undefined && handleAt(sel, p, HANDLE_PT / scale, measure) >= 0) {
       apply({ type: "update", mark: { ...sel, width: undefined } });
@@ -485,11 +512,12 @@ export default function Editor() {
     const p = toImage(e);
     if (!g) {
       const d = history.current.doc;
-      const sel = d.marks.find((m) => m.id === d.selected);
+      const sel = d.selected.length === 1 ? d.marks.find((m) => m.id === d.selected[0]) : undefined;
       const h = sel ? handleAt(sel, p, HANDLE_PT / scale, measure) : -1;
+      const over = hitAt(p);
       if (sel && h >= 0) setCursor(handleCursor(sel, h));
       else if (bendAt(sel, p) >= 0) setCursor("crosshair");
-      else setCursor(sel && hitAt(p) === sel.id ? "move" : tool === "text" ? "text" : "crosshair");
+      else setCursor(over && d.selected.includes(over) ? "move" : tool === "text" ? "text" : "crosshair");
       return;
     }
     // Resizing keeps its pointer, even once the mouse is off the handle.
@@ -505,13 +533,13 @@ export default function Editor() {
       const prev = pts[pts.length - 1] ?? g.down;
       if (Math.hypot(p.x - prev.x, p.y - prev.y) * scale >= PENCIL_STEP_PT) pts.push(p);
     }
-    setLive(gestureMark(g, p, modsOf(e)));
+    setLive(gestureMarks(g, p, modsOf(e)));
   };
   pointer.current.up = (e) => {
     const g = gesture.current;
     if (!g || e.button !== 0) return;
     gesture.current = null;
-    setLive(null);
+    setLive([]);
     const p = toImage(e);
     const moved = g.moved || Math.max(Math.abs(p.x - g.down.x), Math.abs(p.y - g.down.y)) * scale >= DRAG_MIN_PT;
     if (g.kind === "draw" && g.tool === "text") {
@@ -522,22 +550,30 @@ export default function Editor() {
       }
       return;
     }
+    const now = history.current.doc.selected;
     if (!moved) {
-      // A click: select the mark it was on, or nothing.
-      const id = g.kind === "draw" ? (g.select ?? null) : history.current.doc.selected;
-      if (id !== history.current.doc.selected) apply({ type: "select", id });
+      // A click: select the mark it was on, or nothing. On a selected mark, just that one;
+      // with ⇧, it toggles (a mark the press just added stays).
+      let ids: string[];
+      if (g.kind === "draw") ids = g.select ? [g.select] : [];
+      else if (g.kind === "move") ids = !g.shift ? [g.hit] : g.added ? now : now.filter((id) => id !== g.hit);
+      else ids = now;
+      if (ids.join() !== now.join()) apply({ type: "select", ids });
       return;
     }
-    const m = gestureMark(g, p, modsOf(e));
-    const adds = g.kind === "draw" || (g.kind === "move" && g.copy);
-    apply(adds ? { type: "add", mark: m } : { type: "update", mark: m });
+    const ms = gestureMarks(g, p, modsOf(e));
+    if (g.kind === "move" && g.copies) {
+      // The copies are added and selected, the originals stay.
+      applyAll([...ms.map((m): Action => ({ type: "add", mark: m })), { type: "select", ids: g.copies }]);
+    } else if (g.kind === "draw") apply({ type: "add", mark: ms[0] });
+    else applyAll(ms.map((m): Action => ({ type: "update", mark: m })));
   };
 
   /** ⇧ or ⌥ pressed or let go mid-drag: the shape follows at once, as in Figma. */
   const modsChanged = (e: KeyboardEvent): boolean => {
     const g = gesture.current;
     if (e.key !== "Shift" && e.key !== "Alt") return false;
-    if (g?.moved && g.last) setLive(gestureMark(g, g.last, modsOf(e)));
+    if (g?.moved && g.last) setLive(gestureMarks(g, g.last, modsOf(e)));
     return true;
   };
 
@@ -552,29 +588,43 @@ export default function Editor() {
     if (editRef.current || finishing.current) return;
     const mod = e.metaKey || e.ctrlKey;
     const k = e.key.toLowerCase();
-    const sel = history.current.doc.marks.find((m) => m.id === history.current.doc.selected);
+    const d0 = history.current.doc;
+    const sel = d0.marks.filter((m) => d0.selected.includes(m.id));
     const nudge = NUDGE[e.key];
-    if (nudge && sel && !mod && !gesture.current) {
-      // Arrow keys move the selected mark 1 pixel, or 10 with ⇧.
+    if (nudge && sel.length && !mod && !gesture.current) {
+      // Arrow keys move the selected marks 1 pixel, or 10 with ⇧.
       e.preventDefault();
       const by = e.shiftKey ? 10 : 1;
-      apply({ type: "update", mark: moveBy(sel, nudge.x * by, nudge.y * by) });
+      applyAll(sel.map((m): Action => ({ type: "update", mark: moveBy(m, nudge.x * by, nudge.y * by) })));
       return;
     }
     const step = sizeStepOf(e);
     if (step) {
       e.preventDefault();
-      // Past small or large it stays put, without an undo step.
-      const next = sel && sel.kind !== "blur" && !gesture.current ? stepSize(sizeOf(sel)!, step) : undefined;
-      if (sel && next && next !== sizeOf(sel)) apply({ type: "size", id: sel.id, size: next });
+      // Each selected mark a size up or down; past small or large it stays put, and with nothing
+      // to change there is no undo step.
+      if (gesture.current) return;
+      const changes = sel.flatMap((m): Action[] => {
+        const size = sizeOf(m);
+        const next = size && stepSize(size, step);
+        return next && next !== size ? [{ type: "size", id: m.id, size: next }] : [];
+      });
+      applyAll(changes);
+      return;
+    }
+    if (mod && k === "a") {
+      // ⌘A: every mark.
+      e.preventDefault();
+      if (!gesture.current) apply({ type: "select", ids: d0.marks.map((m) => m.id) });
       return;
     }
     if (mod && k === "d") {
-      // ⌘D: a copy of the selected mark, a little down and to the right, selected.
+      // ⌘D: copies of the selected marks, a little down and to the right, selected.
       e.preventDefault();
-      if (sel && !gesture.current) {
+      if (sel.length && !gesture.current) {
         const off = DUPLICATE_PT / scale;
-        apply({ type: "add", mark: { ...moveBy(sel, off, off), id: newId() } });
+        const copies = sel.map((m) => ({ ...moveBy(m, off, off), id: newId() }));
+        applyAll([...copies.map((m): Action => ({ type: "add", mark: m })), { type: "select", ids: copies.map((m) => m.id) }]);
       }
       return;
     }
@@ -591,9 +641,9 @@ export default function Editor() {
     } else if (e.key === "Escape") {
       e.preventDefault();
       const d = history.current.doc;
-      if (d.selected) {
-        // First, Esc only lets go of the selected mark.
-        apply({ type: "select", id: null });
+      if (d.selected.length) {
+        // First, Esc only lets go of the selected marks.
+        apply({ type: "select", ids: [] });
       } else if (d.marks.length && !escArmed) {
         // Marks would be lost: ask for a second Esc.
         setEscArmed(true);
@@ -602,9 +652,9 @@ export default function Editor() {
       } else {
         discard();
       }
-    } else if ((e.key === "Backspace" || e.key === "Delete") && history.current.doc.selected) {
+    } else if ((e.key === "Backspace" || e.key === "Delete") && sel.length) {
       e.preventDefault();
-      apply({ type: "delete", id: history.current.doc.selected });
+      applyAll(sel.map((m): Action => ({ type: "delete", id: m.id })));
     } else if (!mod && !e.altKey) {
       const t = TOOLS.find((t) => t.key === e.key.toUpperCase() || t.alias === e.key.toUpperCase());
       if (t) {
@@ -633,7 +683,10 @@ export default function Editor() {
 
   // ---- Render -------------------------------------------------------------------------------
 
-  const selected = !live && !edit ? doc.marks.find((m) => m.id === doc.selected) : undefined;
+  // The selected marks, in drawing order; none while a drag or typing is going on.
+  const selected = !live.length && !edit ? doc.marks.filter((m) => doc.selected.includes(m.id)) : [];
+  /** The box around all of them, for the menu. */
+  const selectedBounds = selected.length ? unionBox(selected.map((m) => markBounds(m, measure))) : null;
 
   return (
     // The whole window is for drawing: marks may go past the image's edges, and the finished
@@ -656,11 +709,16 @@ export default function Editor() {
       )}
       {init && (
         <div ref={stage} data-testid="editor-image" className="relative shrink-0" style={{ width: stageW, height: stageH }}>
-          {live?.kind === "text" && (
+          {live.length === 1 && live[0].kind === "text" && (
             // The text box being dragged out: its width, one line tall.
-            <DashedOutline box={measure(live)} scale={scale} />
+            <DashedOutline box={measure(live[0])} scale={scale} />
           )}
-          {selected && <Selection mark={selected} scale={scale} bounds={markBounds(selected, measure)} measure={measure} />}
+          {selected.length === 1 && (
+            <Selection mark={selected[0]} scale={scale} bounds={markBounds(selected[0], measure)} measure={measure} />
+          )}
+          {selected.length > 1 &&
+            // Several: each outlined, with no handles (they only move together).
+            selected.map((m) => <DashedOutline key={m.id} box={markBounds(m, measure)} scale={scale} />)}
           {edit && (
             <TextField
               edit={edit}
@@ -675,23 +733,19 @@ export default function Editor() {
               onDiscard={discard}
             />
           )}
-          {selected && (
-            <MarkMenu
-              mark={selected}
-              place={menuPlace(markBounds(selected, measure), scale, stageW)}
-              onAction={apply}
-            />
+          {selectedBounds && (
+            <MarkMenu marks={selected} place={menuPlace(selectedBounds, scale, stageW)} onActions={applyAll} />
           )}
           {edit && (
             // While typing, the text's own menu: a colour applies at once, Delete drops the text.
             // The typing (and its one undo step) goes on until the edit ends.
             <MarkMenu
-              mark={edit.mark}
+              marks={[edit.mark]}
               place={menuPlace(measure(edit.mark), scale, stageW)}
-              onAction={(a) => {
-                if (a.type === "color") setEdit({ ...edit, mark: { ...edit.mark, color: a.color } });
-                else if (a.type === "size") setEdit({ ...edit, mark: withSize(edit.mark, a.size) });
-                else if (a.type === "delete") {
+              onActions={([a]) => {
+                if (a?.type === "color") setEdit({ ...edit, mark: { ...edit.mark, color: a.color } });
+                else if (a?.type === "size") setEdit({ ...edit, mark: withSize(edit.mark, a.size) });
+                else if (a?.type === "delete") {
                   setEdit(null);
                   if (!edit.isNew) apply(a);
                 }
@@ -879,22 +933,47 @@ const HEADS: { heads: Heads; glyph: string; label: string }[] = [
   { heads: "none", glyph: "—", label: "No arrowheads (a line)" },
 ];
 
-/** The small dark menu of the selected mark: colours, ⇄ and ↔ for arrows, and delete. */
+/** The box around several boxes. */
+function unionBox(bs: Box[]): Box {
+  const x = Math.min(...bs.map((b) => b.x));
+  const y = Math.min(...bs.map((b) => b.y));
+  const r = Math.max(...bs.map((b) => b.x + b.w));
+  const btm = Math.max(...bs.map((b) => b.y + b.h));
+  return { x, y, w: r - x, h: btm - y };
+}
+
+/** The value all of `xs` share, or undefined when they differ (or there are none). */
+function shared<T>(xs: T[]): T | undefined {
+  return xs.length && xs.every((x) => x === xs[0]) ? xs[0] : undefined;
+}
+
+/**
+ * The small dark menu of the selected marks: what any of them has. Colours and sizes for all but
+ * blur, ⇄ and the heads for the arrows among them, and delete. A choice applies to every mark
+ * that has it (one undo step); it shows as chosen only when they all share it.
+ */
 function MarkMenu({
-  mark,
+  marks,
   place,
-  onAction,
+  onActions,
 }: {
-  mark: Mark;
+  marks: Mark[];
   place: { left: number; top: number };
-  onAction: (a: Action) => void;
+  onActions: (as: Action[]) => void;
 }) {
-  const item = (label: string, glyph: ReactNode, a: Action) => (
+  const styled = marks.filter((m): m is Exclude<Mark, { kind: "blur" }> => m.kind !== "blur");
+  const arrows = marks.filter((m): m is ArrowMark => m.kind === "arrow");
+  const color = shared(styled.map((m) => m.color));
+  const size = shared(styled.map((m) => sizeOf(m)));
+  const heads = shared(arrows.map((m) => m.heads));
+  // Sizes as lines for lines, letters for text; S, M and L when both are selected.
+  const look: SizeLook = styled.every((m) => m.kind === "text") ? "letter" : styled.some((m) => m.kind === "text") ? "label" : "line";
+  const item = (label: string, glyph: ReactNode, as: Action[]) => (
     <button
       type="button"
       aria-label={label}
       title={label}
-      onClick={() => onAction(a)}
+      onClick={() => onActions(as)}
       className="flex h-[26px] min-w-[26px] items-center justify-center rounded-md px-1.5 text-[13px] hover:bg-[#3b3f48]"
     >
       {glyph}
@@ -903,7 +982,7 @@ function MarkMenu({
   return (
     <div
       role="toolbar"
-      aria-label="Mark"
+      aria-label={marks.length > 1 ? `${marks.length} marks` : "Mark"}
       className="absolute flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-[#15171c] p-1 text-white shadow-[0_6px_18px_rgba(0,0,0,.25)]"
       style={{ left: place.left, top: place.top, cursor: "default" }}
       onMouseDown={(e) => {
@@ -913,24 +992,24 @@ function MarkMenu({
       }}
       onDoubleClick={(e) => e.stopPropagation()}
     >
-      {mark.kind !== "blur" &&
+      {styled.length > 0 &&
         SWATCHES.map((c) => (
           <button
             key={c}
             type="button"
             aria-label={COLOR_NAMES[c]}
-            aria-pressed={mark.color === c}
+            aria-pressed={color === c}
             title={COLOR_NAMES[c]}
-            onClick={() => onAction({ type: "color", id: mark.id, color: c })}
+            onClick={() => onActions(styled.map((m): Action => ({ type: "color", id: m.id, color: c })))}
             className="flex h-[26px] w-[22px] items-center justify-center"
           >
             <span
-              className={`block h-3.5 w-3.5 rounded-full ${mark.color === c ? "outline-2 outline-offset-2 outline-white" : ""}`}
+              className={`block h-3.5 w-3.5 rounded-full ${color === c ? "outline-2 outline-offset-2 outline-white" : ""}`}
               style={{ background: COLORS[c], boxShadow: `inset 0 0 0 1.5px ${c === "white" ? "#9aa0a8" : "#fff"}` }}
             />
           </button>
         ))}
-      {mark.kind !== "blur" && (
+      {styled.length > 0 && (
         <>
           <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-white/20" />
           {SIZES.map((sz) => (
@@ -938,32 +1017,36 @@ function MarkMenu({
               key={sz}
               type="button"
               aria-label={SIZE_NAMES[sz]}
-              aria-pressed={sizeOf(mark) === sz}
+              aria-pressed={size === sz}
               title={`${SIZE_NAMES[sz]} (⌘⇧> bigger, ⌘⇧< smaller)`}
-              onClick={() => onAction({ type: "size", id: mark.id, size: sz })}
+              onClick={() => onActions(styled.map((m): Action => ({ type: "size", id: m.id, size: sz })))}
               className={`flex h-[26px] w-[24px] items-center justify-center rounded-md ${
-                sizeOf(mark) === sz ? "bg-[#3b3f48]" : "hover:bg-[#3b3f48]"
+                size === sz ? "bg-[#3b3f48]" : "hover:bg-[#3b3f48]"
               }`}
             >
-              <SizeIcon size={sz} text={mark.kind === "text"} />
+              <SizeIcon size={sz} look={look} />
             </button>
           ))}
           <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-white/20" />
         </>
       )}
-      {mark.kind === "arrow" && (
+      {arrows.length > 0 && (
         <>
-          {item("Flip direction", "⇄", { type: "flip", id: mark.id })}
+          {item(
+            "Flip direction",
+            "⇄",
+            arrows.map((m): Action => ({ type: "flip", id: m.id })),
+          )}
           {HEADS.map((h) => (
             <button
               key={h.heads}
               type="button"
               aria-label={h.label}
-              aria-pressed={mark.heads === h.heads}
+              aria-pressed={heads === h.heads}
               title={h.label}
-              onClick={() => onAction({ type: "heads", id: mark.id, heads: h.heads })}
+              onClick={() => onActions(arrows.map((m): Action => ({ type: "heads", id: m.id, heads: h.heads })))}
               className={`flex h-[26px] min-w-[26px] items-center justify-center rounded-md px-1.5 text-[13px] ${
-                mark.heads === h.heads ? "bg-[#3b3f48]" : "hover:bg-[#3b3f48]"
+                heads === h.heads ? "bg-[#3b3f48]" : "hover:bg-[#3b3f48]"
               }`}
             >
               {h.glyph}
@@ -971,7 +1054,11 @@ function MarkMenu({
           ))}
         </>
       )}
-      {item("Delete", <TrashIcon />, { type: "delete", id: mark.id })}
+      {item(
+        marks.length > 1 ? "Delete all" : "Delete",
+        <TrashIcon />,
+        marks.map((m): Action => ({ type: "delete", id: m.id })),
+      )}
     </div>
   );
 }

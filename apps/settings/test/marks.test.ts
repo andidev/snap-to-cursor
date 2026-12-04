@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { History, hitTest, reduce, type Box, type Doc, type Mark } from "../src/screenshot/marks";
 import { bendSpots, curveSegments, headFrom, sampleCurve } from "../src/screenshot/curve";
 
-const empty: Doc = { marks: [], selected: null, lastColor: "red" };
+const empty: Doc = { marks: [], selected: [], lastColor: "red" };
 const arrow: Mark = { id: "a", kind: "arrow", from: { x: 0, y: 0 }, to: { x: 100, y: 0 }, heads: "end", color: "red" };
 const box: Mark = { id: "b", kind: "box", rect: { x: 0, y: 0, w: 100, h: 100 }, color: "red" };
 const text: Mark = { id: "t", kind: "text", at: { x: 10, y: 10 }, text: "hi", color: "red" };
@@ -12,7 +12,7 @@ describe("reduce", () => {
   it("add_selects_the_new_mark", () => {
     const d = reduce(empty, { type: "add", mark: arrow });
     expect(d.marks).toEqual([arrow]);
-    expect(d.selected).toBe("a");
+    expect(d.selected).toEqual(["a"]);
   });
 
   it("flip_swaps_from_and_to", () => {
@@ -48,16 +48,49 @@ describe("reduce", () => {
   it("delete_clears_selection", () => {
     const d = reduce(reduce(empty, { type: "add", mark: arrow }), { type: "delete", id: "a" });
     expect(d.marks).toEqual([]);
-    expect(d.selected).toBeNull();
+    expect(d.selected).toEqual([]);
   });
 
   it("undo_redo_skip_selection", () => {
     const h = new History(empty);
     h.apply({ type: "add", mark: arrow });
-    h.apply({ type: "select", id: null });
-    expect(h.doc.selected).toBeNull();
+    h.apply({ type: "select", ids: [] });
+    expect(h.doc.selected).toEqual([]);
     expect(h.undo().marks).toEqual([]); // one undo removes the add, not the select
     expect(h.redo().marks).toEqual([arrow]);
+  });
+});
+
+describe("several marks", () => {
+  it("all_applies_its_actions_as_one_undo_step", () => {
+    const h = new History(empty);
+    h.apply({ type: "add", mark: arrow });
+    h.apply({ type: "add", mark: box });
+    h.apply({ type: "select", ids: ["a", "b"] });
+    h.apply({
+      type: "all",
+      actions: [
+        { type: "color", id: "a", color: "green" },
+        { type: "color", id: "b", color: "green" },
+      ],
+    });
+    expect(h.doc.marks.map((m) => (m.kind === "blur" ? null : m.color))).toEqual(["green", "green"]);
+    expect(h.doc.selected).toEqual(["a", "b"]);
+    expect(h.undo().marks.map((m) => (m.kind === "blur" ? null : m.color))).toEqual(["red", "red"]);
+    // Selecting, even grouped, is not an undo step.
+    h.apply({ type: "all", actions: [{ type: "select", ids: [] }] });
+    expect(h.undo().marks).toEqual([arrow]);
+  });
+
+  it("deleting_one_keeps_the_others_selected_and_undo_keeps_what_still_exists", () => {
+    const h = new History(empty);
+    h.apply({ type: "add", mark: arrow });
+    h.apply({ type: "add", mark: box });
+    h.apply({ type: "select", ids: ["a", "b"] });
+    expect(h.apply({ type: "delete", id: "a" }).selected).toEqual(["b"]);
+    h.apply({ type: "select", ids: ["b"] });
+    // Undoing the delete brings "a" back, unselected: only "b" was selected.
+    expect(h.undo().selected).toEqual(["b"]);
   });
 });
 

@@ -41,18 +41,26 @@ export type Mark =
   | TextMark
   | { id: string; kind: "blur"; rect: Box };
 
-/** `lastColor` and `lastSize`: what the next mark gets (the last one picked). */
-export type Doc = { marks: Mark[]; selected: string | null; lastColor: Color; lastSize?: Size };
+/**
+ * `selected`: the selected marks' ids (several with ⇧-click or ⌘A). `lastColor` and `lastSize`:
+ * what the next mark gets (the last one picked).
+ */
+export type Doc = { marks: Mark[]; selected: string[]; lastColor: Color; lastSize?: Size };
 
 export type Action =
   | { type: "add"; mark: Mark }
   | { type: "update"; mark: Mark }
   | { type: "delete"; id: string }
-  | { type: "select"; id: string | null }
+  | { type: "select"; ids: string[] }
   | { type: "flip"; id: string }
   | { type: "heads"; id: string; heads: Heads }
   | { type: "color"; id: string; color: Color }
-  | { type: "size"; id: string; size: Size };
+  | { type: "size"; id: string; size: Size }
+  /** Several actions as one undo step: an edit to every selected mark. */
+  | { type: "all"; actions: Action[] };
+
+/** Only changes the selection, so not an undo step. */
+const selectsOnly = (a: Action): boolean => a.type === "select" || (a.type === "all" && a.actions.every(selectsOnly));
 
 function mapMark(doc: Doc, id: string, f: (m: Mark) => Mark): Doc {
   return { ...doc, marks: doc.marks.map((m) => (m.id === id ? f(m) : m)) };
@@ -81,7 +89,7 @@ export function reduce(doc: Doc, a: Action): Doc {
       return {
         ...doc,
         marks: [...doc.marks, a.mark],
-        selected: a.mark.id,
+        selected: [a.mark.id],
         lastColor: colorOf(a.mark) ?? doc.lastColor,
         lastSize: sizeOf(a.mark) ?? doc.lastSize,
       };
@@ -99,10 +107,10 @@ export function reduce(doc: Doc, a: Action): Doc {
       return {
         ...doc,
         marks: doc.marks.filter((m) => m.id !== a.id),
-        selected: doc.selected === a.id ? null : doc.selected,
+        selected: doc.selected.filter((id) => id !== a.id),
       };
     case "select":
-      return { ...doc, selected: a.id };
+      return { ...doc, selected: a.ids };
     case "flip":
       return mapMark(doc, a.id, (m) =>
         m.kind === "arrow" ? { ...m, from: m.to, to: m.from, via: m.via && [...m.via].reverse() } : m,
@@ -117,6 +125,8 @@ export function reduce(doc: Doc, a: Action): Doc {
       const next = mapMark(doc, a.id, (m) => withSize(m, a.size));
       return { ...next, lastSize: a.size };
     }
+    case "all":
+      return a.actions.reduce(reduce, doc);
   }
 }
 
@@ -136,7 +146,7 @@ export class History {
 
   apply(a: Action): Doc {
     const next = reduce(this.current, a);
-    if (a.type !== "select") {
+    if (!selectsOnly(a)) {
       this.past.push(this.current);
       this.future = [];
     }
@@ -163,8 +173,7 @@ export class History {
   }
 
   private keepSelection(target: Doc): Doc {
-    const sel = this.current.selected;
-    const selected = sel && target.marks.some((m) => m.id === sel) ? sel : null;
+    const selected = this.current.selected.filter((id) => target.marks.some((m) => m.id === id));
     return { ...target, selected };
   }
 }

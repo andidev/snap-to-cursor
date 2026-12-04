@@ -62,8 +62,8 @@ A small editor opens to mark it up (going to the clipboard, the screenshot is al
 - double-click anywhere adds text; with Text, click to start or drag to set a width it wraps to. Enter starts a new line, Esc ends the text and ⌘Enter is Done; drag a selected text's side to change its width (double-click the side to go back);
 - drag the dot in the middle of a selected arrow to bend it; its menu can drop the heads for a plain line;
 - draw past the screenshot's edges too: the finished image grows to fit, transparent outside the capture;
-- a mark's menu has its colour and size (small, medium, large: letters for text, thickness for lines), also while you type; ⌘⇧> and ⌘⇧< step the size, as in Figma; the next mark gets the last colour and size;
-- click a mark to move or resize it; ⌘Z undoes.
+- a mark's menu has its colour and size (small, medium, large: letters for text, thickness for lines), also while you type; ⌘⇧> and ⌘⇧< step the size, as in Figma; the next mark, and the next screenshot's, gets the last colour and size;
+- click a mark to move or resize it; ⇧-click adds or removes marks and ⌘A selects them all: they move, nudge, duplicate and delete together, and the menu changes whatever they have (colour, size, arrowheads); ⌘Z undoes.
 
 **Done** (Enter) replaces the clipboard's screenshot with the marked-up one, or saves it to your save folder: the editor's own toggle (**Clipboard** or the folder's name) chooses, and Settings has the same choice. It never pastes by itself, and Esc deletes the screenshot and puts back what the clipboard held before (with a mark selected, Esc first lets go of it; with marks drawn, it asks for a second Esc). Your agent gets it from `get_latest_capture`. Needs macOS 14 Sonoma or later and Screen Recording permission. Windows and Linux: not yet.
 

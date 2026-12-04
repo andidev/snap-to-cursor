@@ -382,6 +382,77 @@ describe("screenshot editor", () => {
     expect(painted()[0]).not.toHaveProperty("size");
   });
 
+  it("cmd_a_selects_every_mark_and_the_menu_changes_what_each_has", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]);
+    key("r");
+    drag(stage, [100, 200], [300, 300]);
+    fireEvent.doubleClick(stage, { clientX: 500, clientY: 450 });
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "Hi" } });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Text" }), { key: "Escape" });
+    key("a", { metaKey: true });
+    expect(screen.getByRole("toolbar", { name: "3 marks" })).not.toBeNull();
+    // Text and lines together: the sizes show as S, M and L.
+    expect(screen.getByRole("button", { name: "Small" }).textContent).toBe("S");
+    // A colour for all of them, as one undo step.
+    fireEvent.click(screen.getByRole("button", { name: "Green" }));
+    expect(painted().map((m) => (m.kind === "blur" ? null : m.color))).toEqual(["green", "green", "green"]);
+    key("z", { metaKey: true });
+    expect(painted().map((m) => (m.kind === "blur" ? null : m.color))).toEqual(["red", "red", "red"]);
+    // The size too; the heads only change the arrow.
+    fireEvent.click(screen.getByRole("button", { name: "Large" }));
+    expect(painted().map((m) => (m.kind === "blur" ? null : m.size))).toEqual(["l", "l", "l"]);
+    expect(screen.getByRole("button", { name: "Large" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "No arrowheads (a line)" }));
+    expect(painted()[0]).toMatchObject({ kind: "arrow", heads: "none" });
+    // Delete takes them all.
+    fireEvent.click(screen.getByRole("button", { name: "Delete all" }));
+    expect(painted()).toEqual([]);
+  });
+
+  it("shift_click_adds_and_removes_marks_and_the_selected_ones_move_together", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]);
+    key("r");
+    drag(stage, [100, 200], [300, 300]);
+    const shiftClick = (x: number, y: number) => {
+      fireEvent.mouseDown(stage, { clientX: x, clientY: y, button: 0, shiftKey: true });
+      fireEvent.mouseUp(window, { clientX: x, clientY: y, button: 0, shiftKey: true });
+    };
+    // The rectangle is selected; ⇧-click the arrow too.
+    shiftClick(200, 100);
+    expect(screen.getByRole("toolbar", { name: "2 marks" })).not.toBeNull();
+    // The menu shows a colour as chosen only when they share it.
+    fireEvent.click(screen.getByRole("button", { name: "Blue" }));
+    expect(screen.getByRole("button", { name: "Blue" }).getAttribute("aria-pressed")).toBe("true");
+    // Dragging one drags both, and the arrow keys nudge both.
+    drag(stage, [100, 250], [100, 270]);
+    expect(painted()).toMatchObject([
+      { kind: "arrow", from: { x: 100, y: 120 } },
+      { kind: "box", rect: { x: 100, y: 220 } },
+    ]);
+    key("ArrowLeft");
+    expect(painted()).toMatchObject([
+      { kind: "arrow", from: { x: 99, y: 120 } },
+      { kind: "box", rect: { x: 99, y: 220 } },
+    ]);
+    // ⌘D copies both and selects the copies.
+    key("d", { metaKey: true });
+    expect(painted()).toHaveLength(4);
+    expect(screen.getByRole("toolbar", { name: "2 marks" })).not.toBeNull();
+    key("Escape");
+    // ⇧-clicking a selected mark takes it out again.
+    click(stage, 200, 120);
+    shiftClick(99, 250);
+    expect(screen.getByRole("toolbar", { name: "2 marks" })).not.toBeNull();
+    shiftClick(99, 250);
+    expect(menu()).not.toBeNull(); // just the arrow
+    // A plain click on one of several selected marks selects just that one.
+    shiftClick(99, 250);
+    click(stage, 99, 250);
+    expect(menu()).not.toBeNull();
+  });
+
   it("sizes_show_as_lines_for_shapes_and_letters_for_text", async () => {
     const stage = await renderEditor();
     drag(stage, [100, 100], [300, 100]);
