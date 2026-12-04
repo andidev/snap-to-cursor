@@ -37,6 +37,20 @@ export function handles(m: Mark): Pt[] {
   }
 }
 
+/**
+ * The pointer for handle `handle` of `m`, with that handle at `at` (where it is now, while
+ * resizing): a box's corner resizes along the diagonal through the opposite corner, which
+ * changes when the corner is dragged past it on one side. An arrow's end gets the crosshair.
+ */
+export function handleCursor(m: Mark, handle: number, at?: Pt): string {
+  if (m.kind === "arrow") return "crosshair";
+  if (m.kind !== "box" && m.kind !== "blur") return "move";
+  const c = corners(m.rect);
+  const opposite = c[(handle + 2) % 4];
+  const p = at ?? c[handle];
+  return (p.x - opposite.x) * (p.y - opposite.y) >= 0 ? "nwse-resize" : "nesw-resize";
+}
+
 /** The index of `m`'s handle within `radius` of `p` (the nearest), or -1. */
 export function handleAt(m: Mark, p: Pt, radius: number): number {
   let best = -1;

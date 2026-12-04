@@ -11,7 +11,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { drawDoc, flatten, strokeWidth, textFont } from "./draw";
-import { gestureMark, handleAt, handles, markBounds, type Gesture, type Tool } from "./gesture";
+import { gestureMark, handleAt, handleCursor, handles, markBounds, type Gesture, type Tool } from "./gesture";
 import { COLORS, History, hitTest, type Action, type Box, type Color, type Doc, type Mark, type Pt } from "./marks";
 
 import { GoesToToggle, type GoesTo } from "./GoesToToggle";
@@ -273,6 +273,7 @@ export default function Editor() {
       const h = handleAt(selected, p, HANDLE_PT / scale);
       if (h >= 0) {
         gesture.current = { kind: "handle", mark: selected, handle: h, down: p };
+        setCursor(handleCursor(selected, h));
         return;
       }
     }
@@ -316,10 +317,13 @@ export default function Editor() {
     if (!g) {
       const d = history.current.doc;
       const sel = d.marks.find((m) => m.id === d.selected);
-      const over = sel && (handleAt(sel, p, HANDLE_PT / scale) >= 0 || hitAt(p) === sel.id);
-      setCursor(over ? "move" : tool === "text" ? "text" : "crosshair");
+      const h = sel ? handleAt(sel, p, HANDLE_PT / scale) : -1;
+      if (sel && h >= 0) setCursor(handleCursor(sel, h));
+      else setCursor(sel && hitAt(p) === sel.id ? "move" : tool === "text" ? "text" : "crosshair");
       return;
     }
+    // Resizing keeps its pointer, even once the mouse is off the handle.
+    if (g.kind === "handle") setCursor(handleCursor(g.mark, g.handle, p));
     if (!g.moved) {
       g.moved = Math.max(Math.abs(p.x - g.down.x), Math.abs(p.y - g.down.y)) * scale >= DRAG_MIN_PT;
       if (!g.moved) return;

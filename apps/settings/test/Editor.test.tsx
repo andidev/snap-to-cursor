@@ -246,6 +246,28 @@ describe("screenshot editor", () => {
     expect(screen.getByRole("button", { name: "Arrow" }).getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("corner_handles_show_a_resize_pointer_and_keep_it_while_resizing", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 200], { shiftKey: true }); // a selected box 100,100 → 300,200
+    const hover = (x: number, y: number) => fireEvent.mouseMove(window, { clientX: x, clientY: y });
+    hover(100, 100);
+    expect(stage.style.cursor).toBe("nwse-resize");
+    hover(300, 100);
+    expect(stage.style.cursor).toBe("nesw-resize");
+    hover(200, 100); // on the outline, between the corners
+    expect(stage.style.cursor).toBe("move");
+    // Dragging the bottom-right corner keeps the resize pointer, even off the handle.
+    fireEvent.mouseDown(stage, { clientX: 300, clientY: 200, button: 0 });
+    hover(400, 260);
+    expect(stage.style.cursor).toBe("nwse-resize");
+    // Past the opposite corner on one side only, the box flips: so does the pointer.
+    hover(50, 260);
+    expect(stage.style.cursor).toBe("nesw-resize");
+    fireEvent.mouseUp(window, { clientX: 50, clientY: 260, button: 0 });
+    hover(600, 400);
+    expect(stage.style.cursor).toBe("crosshair");
+  });
+
   it("blur_tool_drag_adds_a_blur", async () => {
     const stage = await renderEditor();
     fireEvent.click(screen.getByRole("button", { name: "Blur" }));
