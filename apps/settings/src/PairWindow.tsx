@@ -20,6 +20,8 @@ interface PairStatus {
   agent_request: AgentRequest | null;
   /** Absent from an app before Windows support: a Mac. */
   platform?: "mac" | "windows" | "linux";
+  delivery: { mode: "paste" | "folder" };
+  permissions: { accessibility: boolean };
 }
 
 const POLL_MS = 2000;
@@ -59,10 +61,13 @@ export default function PairWindow() {
       else setCopied(false);
     };
     document.addEventListener("visibilitychange", onVisibility);
+    // Back from System Settings: show a newly allowed permission at once.
+    window.addEventListener("focus", tick);
     return () => {
       live = false;
       clearInterval(id);
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", tick);
     };
   }, [refresh]);
 
@@ -84,6 +89,15 @@ export default function PairWindow() {
   const pc = status.platform === "mac" || !status.platform ? "Mac" : "PC";
   const agent = status.agent_request && !status.phone_connected ? status.agent_request : null;
   const hint = scanHint(status.phone_seen);
+  // macOS only, and only when captures are pasted: without Accessibility a capture is just copied.
+  const askPaste = pc === "Mac" && status.delivery.mode === "paste";
+  const allowPaste = async () => {
+    try {
+      await invoke("open_permission_settings", { which: "accessibility" });
+    } catch (e) {
+      setError(String(e));
+    }
+  };
   return (
     <main className="flex min-h-screen flex-col items-center px-6 pt-6 pb-6 text-center text-[13px]">
       {agent && (
@@ -117,6 +131,7 @@ export default function PairWindow() {
               Copy link
             </MacButton>
           </div>
+          {askPaste && <PastePermission allowed={status.permissions.accessibility} onAllow={allowPaste} />}
         </>
       ) : (
         <p className="mt-10">No network address found. Connect this {pc} to Wi-Fi.</p>
@@ -127,5 +142,33 @@ export default function PairWindow() {
         {status.phone_connected ? "Phone connected" : "No phone connected"}
       </p>
     </main>
+  );
+}
+
+/**
+ * The one permission a first send needs on a Mac. Asked for here, before the first photo,
+ * so that photo is pasted rather than only copied.
+ */
+function PastePermission({ allowed, onAllow }: { allowed: boolean; onAllow: () => void }) {
+  if (allowed) {
+    return (
+      <p className="mt-4 flex items-center gap-1.5 text-muted">
+        <Dot color="bg-ok" />
+        Pasting allowed
+      </p>
+    );
+  }
+  return (
+    <div className="mt-4 flex w-full items-center gap-3 rounded-[10px] bg-white px-3 py-2.5 text-left shadow-[0_0_0_0.5px_rgba(0,0,0,.12)]">
+      <div className="min-w-0 flex-1 leading-[1.35]">
+        <b className="font-semibold">Allow pasting</b>
+        <div className="text-xs text-muted">
+          Turn on SnapToCursor under Accessibility, so photos paste where your cursor is.
+        </div>
+      </div>
+      <MacButton primary onClick={onAllow}>
+        Allow…
+      </MacButton>
+    </div>
   );
 }

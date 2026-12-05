@@ -808,20 +808,10 @@ fn open_editor(app: &AppHandle, session: &Arc<Session>) {
 }
 
 /// While an editor is open it can be found again once another window covers it: on macOS the
-/// menu-bar app becomes a regular one (a Dock icon, and a place in ⌘Tab) and back again when
-/// it closes; everywhere the tray menu gets "Show Screenshot Editor". Main thread only.
+/// app gets a Dock icon and a place in ⌘Tab (`crate::app::sync_dock`, shared with Settings);
+/// everywhere the tray menu gets "Show Screenshot Editor". Main thread only.
 fn editor_findable(app: &AppHandle, open: bool) {
-    #[cfg(target_os = "macos")]
-    {
-        let policy = if open {
-            tauri::ActivationPolicy::Regular
-        } else {
-            tauri::ActivationPolicy::Accessory
-        };
-        if let Err(e) = app.set_activation_policy(policy) {
-            eprintln!("screenshot: could not set the activation policy: {e}");
-        }
-    }
+    crate::app::set_editor_open(app, open);
     crate::app::show_editor_menu_item(app, open);
 }
 

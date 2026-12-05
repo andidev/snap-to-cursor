@@ -324,7 +324,7 @@ describe("captures you send", () => {
     [{ result: "pasted", app: "Cursor" }, "Pasted into Cursor"],
     [
       { result: "copied", reason: "not_trusted" },
-      "Copied on your Mac. Press ⌘V to paste. To paste automatically, allow Accessibility in SnapToCursor's Settings.",
+      "Copied on your Mac. Press ⌘V to paste it, or allow Accessibility on your Mac, click where it goes, and tap Paste again.",
     ],
     [{ result: "copied", reason: "no_target" }, "Copied on your Mac. Press ⌘V to paste."],
     [{ result: "copied", reason: "locked" }, "Copied on your Mac. Unlock it and press ⌘V to paste."],
@@ -383,6 +383,27 @@ describe("captures you send", () => {
     fireEvent.click(screen.getByRole("button", { name: "OK" }));
     expect(screen.queryByText(text)).toBeNull();
     expect(screen.getByText(HINT)).toBeTruthy();
+  });
+
+  it("Paste again sends the same photo once Accessibility is allowed", async () => {
+    respond({ result: "copied", reason: "not_trusted" });
+    setup();
+    pickPhoto();
+    const again = await screen.findByRole("button", { name: "Paste again" });
+    expect(screen.getByRole("button", { name: "OK" })).toBeTruthy();
+    respond({ result: "pasted", app: "Cursor" });
+    fireEvent.click(again);
+    await waitFor(() => expect(screen.getByText("Pasted into Cursor")).toBeTruthy());
+    expect(uploadFreeCapture).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(uploadFreeCapture).mock.calls[1][0]).toBe(vi.mocked(uploadFreeCapture).mock.calls[0][0]);
+  });
+
+  it("other copied results have no Paste again", async () => {
+    respond({ result: "copied", reason: "no_target" });
+    setup();
+    pickPhoto();
+    await screen.findByRole("button", { name: "OK" });
+    expect(screen.queryByRole("button", { name: "Paste again" })).toBeNull();
   });
 
   it("keeps a paste with a note, and a plain paste has no OK", async () => {
