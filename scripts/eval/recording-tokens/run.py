@@ -17,10 +17,19 @@ uses at least 50% fewer tokens than the cheapest arm that found it. "Finds" = th
 says found and the time is within 0.5 s. Tokens = input + cache creation + cache read +
 output, as `claude -p` reports them, averaged over the arm's runs.
 
+Fixed overhead: every `claude -p` call pays for its system prompt and tool definitions before
+it reads anything. A `baseline` run per arm sends a no-op prompt with the arm's exact flags
+(tools, MCP server) and records its tokens. The table adds "net" tokens (tokens minus the
+arm's baseline), and a second, separately labelled verdict applies the same pass mark to net
+tokens. The PASS/FAIL on the pass mark as written stays on total tokens.
+
 usage:
   python3 scripts/eval/recording-tokens/run.py --dry-run
   python3 scripts/eval/recording-tokens/run.py [--bugs jump,double,wrong] [--arms A,B,C]
-      [--runs 5] [--jobs 3] [--model M] [--grader-model M]
+      [--runs 5] [--jobs 3] [--model M] [--grader-model M] [--baseline-runs 3]
+  python3 scripts/eval/recording-tokens/run.py --arms C --reuse out/results/<stamp>
+      (runs C only; A and B rows, grades and baselines come from <stamp>)
+  python3 scripts/eval/recording-tokens/run.py --baseline-only
   python3 scripts/eval/recording-tokens/run.py --regrade out/results/<stamp>
 """
 
@@ -51,6 +60,8 @@ TRUTH = CAPTURES / "truth.json"
 CARGO_PATH = f"/opt/homebrew/opt/rustup/bin:{Path.home()}/.cargo/bin:" + os.environ.get("PATH", "")
 
 PROMPT = "The user says something in this screen recording looks wrong. What is it, and when?"
+BASELINE_PROMPT = "Reply with only the word OK. Do not call any tools."
+BASELINE_RUNS = 3
 BUGS = ["jump", "double", "wrong"]
 ARMS = ["A", "B", "C"]
 RUNS = 5
@@ -125,9 +136,11 @@ def arm_prompt(bug, arm, truth, frame_paths=None):
     return PROMPT
 
 
-def claude_cmd(bug, arm, truth, model, frame_paths=None):
+def claude_cmd(bug, arm, truth, model, frame_paths=None, prompt=None):
     cfg = mcp_config(bug, truth, arm)
-    cmd = ["claude", "-p", arm_prompt(bug, arm, truth, frame_paths),
+    if prompt is None:
+        prompt = arm_prompt(bug, arm, truth, frame_paths)
+    cmd = ["claude", "-p", prompt,
            "--output-format", "stream-json", "--verbose",
            "--no-session-persistence", "--setting-sources", "project",
            "--disable-slash-commands",
@@ -195,9 +208,9 @@ def parse_stream(text):
     }
 
 
-def run_one(bug, arm, i, truth, model, raw_dir, frame_paths):
-    name = f"{bug}-{arm}-{i}"
-    cmd = claude_cmd(bug, arm, truth, model, frame_paths)
+def run_one(bug, arm, i, truth, model, raw_dir, frame_paths, prompt=None, name=None):
+    name = name or f"{bug}-{arm}-{i}"
+    cmd = claude_cmd(bug, arm, truth, model, frame_paths, prompt)
     (raw_dir / f"{name}.cmd.txt").write_text(shlex.join(cmd) + "\n")
     # An empty working folder outside the repo, so no project CLAUDE.md or settings load.
     with tempfile.TemporaryDirectory(prefix="rec-tokens-") as cwd:
@@ -262,6 +275,55 @@ def grade(run, truth, grader_model, raw_dir):
     return g
 
 
+# ---------------------------------------------------------------- fixed overhead
+
+def run_baselines(arms, truth, model, raw_dir, runs, jobs):
+    """Each arm's fixed overhead: a no-op prompt with the arm's own flags (same tools, same
+    MCP server, B's and A's --add-dir), so it pays for the system prompt and tool definitions
+    and nothing else. Returns {arm: {"tokens": mean, "runs": [...]}}."""
+    bug = BUGS[0]
+    jobs_list = [(a, i) for a in arms for i in range(1, runs + 1)]
+
+    def job(t):
+        a, i = t
+        r = run_one(bug, a, i, truth, model, raw_dir, None, prompt=BASELINE_PROMPT,
+                    name=f"baseline-{a}-{i}")
+        print(f"baseline-{a}-{i}: {r.get('tokens', 0)} tokens, {r.get('tool_calls', 0)} "
+              f"tool calls, {r.get('subtype')}", flush=True)
+        return r
+
+    with cf.ThreadPoolExecutor(max_workers=max(1, jobs)) as ex:
+        rows = list(ex.map(job, jobs_list))
+    out = {}
+    for a in arms:
+        rs = [r for r in rows if r["arm"] == a and not r.get("is_error")]
+        out[a] = {"tokens": mean(r["tokens"] for r in rs), "n": len(rs),
+                  "runs": [{k: r.get(k) for k in ("tokens", "input_tokens",
+                            "cache_creation_tokens", "cache_read_tokens", "output_tokens",
+                            "num_turns", "tool_calls", "answer")} for r in rs]}
+    return out
+
+
+def load_reused(src, arms_to_take, bugs):
+    """Graded rows of `arms_to_take` from an earlier results dir, plus its baselines."""
+    src = Path(src)
+    rows = []
+    for p in sorted((src / "raw").glob("*-[ABC]-*.json")):
+        if p.name.endswith(".grade.json") or p.name.startswith("baseline-"):
+            continue
+        r = json.loads(p.read_text())
+        if r["arm"] not in arms_to_take or r["bug"] not in bugs:
+            continue
+        g = p.with_name(p.name[:-len(".json")] + ".grade.json")
+        if not g.exists():
+            raise SystemExit(f"{p} has no grade; regrade {src} first")
+        r["grade"] = json.loads(g.read_text())
+        r["reused_from"] = src.name
+        rows.append(r)
+    base = src / "baseline.json"
+    return rows, (json.loads(base.read_text()) if base.exists() else {})
+
+
 # ---------------------------------------------------------------- reporting
 
 def mean(xs):
@@ -269,8 +331,30 @@ def mean(xs):
     return sum(xs) / len(xs) if xs else 0.0
 
 
-def summarize(rows, bugs, arms):
-    table, verdicts = {}, {}
+def verdict(b, table, key):
+    """The owner's pass mark for bug `b`, on mean `key` tokens ("tokens" or "net")."""
+    c = table.get((b, "C"))
+    others = [table[(b, a)] for a in ("A", "B") if (b, a) in table]
+    if c is None or not others:
+        return (None, "C or both baselines missing")
+    rate = lambda t: t["correct"] / t["n"]  # noqa: E731
+    as_often = all(rate(c) >= rate(o) for o in others) and c["correct"] > 0
+    finders = [o for o in others if o["correct"] > 0]
+    counts = ", ".join(f"{a} {table[(b, a)]['correct']}/{table[(b, a)]['n']}"
+                       for a in ("A", "B") if (b, a) in table)
+    if not finders:
+        return (as_often, f"C {c['correct']}/{c['n']}; neither A nor B found it, so no token bar")
+    cheapest = min(o[key] for o in finders)
+    cheap = cheapest > 0 and c[key] <= 0.5 * cheapest
+    ratio = f"{c[key] / cheapest:.0%}" if cheapest > 0 else "n/a"
+    why = (f"C {c['correct']}/{c['n']} vs {counts}; C {c[key]:.0f} vs cheapest finder "
+           f"{cheapest:.0f} ({ratio}; bar {0.5 * cheapest:.0f})")
+    return (as_often and cheap, why)
+
+
+def summarize(rows, bugs, arms, baseline=None):
+    baseline = baseline or {}
+    table, verdicts, net_verdicts = {}, {}, {}
     for b in bugs:
         for a in arms:
             rs = [r for r in rows if r["bug"] == b and r["arm"] == a]
@@ -286,52 +370,65 @@ def summarize(rows, bugs, arms):
                 "duration_s": mean(r.get("duration_ms", 0) / 1000 for r in rs),
                 "tool_calls": mean(r.get("tool_calls", 0) for r in rs),
                 "errors": sum(bool(r.get("is_error")) for r in rs),
+                "tokens_min": min(r.get("tokens", 0) for r in rs),
+                "tokens_max": max(r.get("tokens", 0) for r in rs),
+                "baseline": (baseline.get(a) or {}).get("tokens"),
+                "reused_from": rs[0].get("reused_from"),
             }
-        c = table.get((b, "C"))
-        others = [table[(b, a)] for a in ("A", "B") if (b, a) in table]
-        if c is None or not others:
-            verdicts[b] = (None, "C or both baselines missing")
-            continue
-        rate = lambda t: t["correct"] / t["n"]  # noqa: E731
-        as_often = all(rate(c) >= rate(o) for o in others) and c["correct"] > 0
-        finders = [o for o in others if o["correct"] > 0]
-        if finders:
-            cheapest = min(o["tokens"] for o in finders)
-            cheap = c["tokens"] <= 0.5 * cheapest
-            why = (f"C {c['correct']}/{c['n']} vs " +
-                   ", ".join(f"{a} {table[(b, a)]['correct']}/{table[(b, a)]['n']}"
-                             for a in ("A", "B") if (b, a) in table) +
-                   f"; C {c['tokens']:.0f} tokens vs cheapest finder {cheapest:.0f} "
-                   f"({c['tokens'] / cheapest:.0%})")
-        else:
-            cheap = True
-            why = (f"C {c['correct']}/{c['n']}; neither A nor B found it, so no token bar")
-        verdicts[b] = (as_often and cheap, why)
-    return table, verdicts
+            t = table[(b, a)]
+            t["net"] = t["tokens"] - (t["baseline"] or 0)
+        verdicts[b] = verdict(b, table, "tokens")
+        if baseline:
+            net_verdicts[b] = verdict(b, table, "net")
+    return table, verdicts, net_verdicts
 
 
-def report(rows, bugs, arms, meta):
-    table, verdicts = summarize(rows, bugs, arms)
-    lines = ["| Bug | Arm | Found | On time | Correct | Tokens (mean) | Cost $ (mean) "
-             "| Time s (mean) | Tool calls (mean) | Errors |",
-             "|---|---|---|---|---|---|---|---|---|---|"]
+def report(rows, bugs, arms, meta, baseline=None):
+    table, verdicts, net_verdicts = summarize(rows, bugs, arms, baseline)
+    lines = ["| Bug | Arm | Found | On time | Correct | Tokens (mean) | Tokens min–max "
+             "| Net of fixed overhead (mean) | Cost $ (mean) | Time s (mean) "
+             "| Tool calls (mean) | Errors | Source |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for (b, a), t in table.items():
+        net = f"{t['net']:.0f}" if t["baseline"] is not None else "n/a"
+        src = f"reused {t['reused_from']}" if t.get("reused_from") else "this run"
         lines.append(f"| {b} | {a} | {t['found']}/{t['n']} | {t['on_time']}/{t['n']} "
-                     f"| {t['correct']}/{t['n']} | {t['tokens']:.0f} | {t['cost_usd']:.4f} "
-                     f"| {t['duration_s']:.1f} | {t['tool_calls']:.1f} | {t['errors']} |")
+                     f"| {t['correct']}/{t['n']} | {t['tokens']:.0f} "
+                     f"| {t['tokens_min']}–{t['tokens_max']} | {net} | {t['cost_usd']:.4f} "
+                     f"| {t['duration_s']:.1f} | {t['tool_calls']:.1f} | {t['errors']} | {src} |")
     lines.append("")
+    if baseline:
+        lines.append("Fixed overhead per `claude -p` call (no-op prompt, the arm's own flags): " +
+                     "; ".join(f"{a} {v['tokens']:.0f} tokens (n={v['n']})"
+                               for a, v in sorted(baseline.items())) + ".")
+        lines.append("")
     ok = [v[0] for v in verdicts.values()]
     overall = "PASS" if ok and all(v is True for v in ok) else "FAIL"
+    lines.append("**Verdict on the pass mark as written** (total tokens):")
+    lines.append("")
     for b, (v, why) in verdicts.items():
         lines.append(f"- **{b}**: {'PASS' if v else 'FAIL'} ({why})")
     lines.append("")
     lines.append(f"**Overall: {overall}** (pass mark: C finds every bug at least as often as A "
                  f"and B, with at least 50% fewer tokens than the cheapest arm that found it)")
+    net_overall = None
+    if net_verdicts:
+        nok = [v[0] for v in net_verdicts.values()]
+        net_overall = "PASS" if nok and all(v is True for v in nok) else "FAIL"
+        lines.append("")
+        lines.append("**Second verdict, on net tokens** (not the owner's pass mark: the same rule "
+                     "on tokens minus each arm's fixed overhead):")
+        lines.append("")
+        for b, (v, why) in net_verdicts.items():
+            lines.append(f"- **{b}** (net): {'PASS' if v else 'FAIL'} ({why})")
+        lines.append("")
+        lines.append(f"**Overall on net tokens: {net_overall}**")
     md = "\n".join(lines)
+    reuse = f" A/B reused from {meta['reuse']}." if meta.get("reuse") else ""
     header = (f"# Recording token test, {meta['stamp']}\n\n"
               f"Prompt: `{PROMPT}`\n\nModel: {meta.get('model') or 'default'}; grader: "
-              f"{meta.get('grader_model') or 'default'}; runs per arm: {meta['runs']}.\n\n")
-    return header + md + "\n", overall, table, verdicts
+              f"{meta.get('grader_model') or 'default'}; runs per arm: {meta['runs']}.{reuse}\n\n")
+    return header + md + "\n", overall, net_overall, table, verdicts, net_verdicts
 
 
 # ---------------------------------------------------------------- main
@@ -355,6 +452,13 @@ def main():
     ap.add_argument("--no-grade", action="store_true",
                     help="run the arms and save their numbers, but skip grading (plumbing checks)")
     ap.add_argument("--regrade", metavar="RESULTS_DIR", help="grade and report an earlier run again")
+    ap.add_argument("--reuse", metavar="RESULTS_DIR",
+                    help="take the graded rows of every arm not in --arms (and the baselines, "
+                         "if it has them) from an earlier run, e.g. --arms C --reuse <dir>")
+    ap.add_argument("--baseline-runs", type=int, default=BASELINE_RUNS,
+                    help="no-op runs per arm to measure its fixed overhead (0: skip)")
+    ap.add_argument("--baseline-only", action="store_true",
+                    help="measure the fixed overhead of every arm and exit")
     args = ap.parse_args()
     bugs = [b for b in args.bugs.split(",") if b]
     arms = [a for a in args.arms.split(",") if a]
@@ -372,14 +476,33 @@ def main():
         return
 
     truth = load_truth()
+    baseline, reused = {}, []
+    if args.baseline_only:
+        if not args.no_build:
+            build()
+        stamp = dt.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        res_dir = OUT / "results" / f"{stamp}_baseline"
+        (res_dir / "raw").mkdir(parents=True)
+        baseline = run_baselines(arms, truth, args.model, res_dir / "raw", max(1, args.baseline_runs),
+                                 args.jobs)
+        (res_dir / "baseline.json").write_text(json.dumps(baseline, indent=2))
+        for a, v in baseline.items():
+            print(f"{a}: {v['tokens']:.0f} tokens (n={v['n']})")
+        print(f"Baselines: {res_dir}")
+        return
     if args.regrade:
         res_dir = Path(args.regrade)
         meta = json.loads((res_dir / "meta.json").read_text())
         raw_dir = res_dir / "raw"
         rows = [json.loads(p.read_text()) for p in sorted(raw_dir.glob("*-[ABC]-*.json"))
-                if not p.name.endswith(".grade.json")]
-        bugs = [b for b in BUGS if any(r["bug"] == b for r in rows)]
-        arms = [a for a in ARMS if any(r["arm"] == a for r in rows)]
+                if not p.name.endswith(".grade.json") and not p.name.startswith("baseline-")]
+        if (res_dir / "baseline.json").exists():
+            baseline = json.loads((res_dir / "baseline.json").read_text())
+        if meta.get("reuse"):
+            # Reused rows keep their grades; only this run's rows are graded again.
+            reused, _ = load_reused(meta["reuse"], set(ARMS) - set(meta["arms"]), BUGS)
+        bugs = [b for b in BUGS if any(r["bug"] == b for r in rows + reused)]
+        arms = [a for a in ARMS if any(r["arm"] == a for r in rows + reused)]
     else:
         if not args.no_build:
             build()
@@ -389,8 +512,18 @@ def main():
         raw_dir.mkdir(parents=True)
         meta = {"stamp": stamp, "model": args.model, "grader_model": args.grader_model,
                 "runs": args.runs, "bugs": bugs, "arms": arms, "prompt": PROMPT,
-                "truth": {b: truth[b] for b in bugs}}
+                "truth": {b: truth[b] for b in bugs},
+                "reuse": str(Path(args.reuse).resolve()) if args.reuse else None}
         (res_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+        if args.reuse:
+            reused, baseline = load_reused(args.reuse, set(ARMS) - set(arms), bugs)
+        # Fixed overhead of every arm in the table that the reused dir did not measure.
+        want = [a for a in ARMS if a in arms or any(r["arm"] == a for r in reused)]
+        missing = [a for a in want if a not in baseline]
+        if missing and args.baseline_runs > 0:
+            baseline.update(run_baselines(missing, truth, args.model, raw_dir,
+                                          args.baseline_runs, args.jobs))
+        (res_dir / "baseline.json").write_text(json.dumps(baseline, indent=2))
         frame_paths = {}
         if "B" in arms:
             for b in bugs:
@@ -418,12 +551,16 @@ def main():
         grades = list(ex.map(lambda r: grade(r, truth, meta.get("grader_model"), raw_dir), rows))
     for r, g in zip(rows, grades):
         r["grade"] = g
-    md, overall, table, verdicts = report(rows, bugs, arms, meta)
+    rows = rows + reused
+    all_arms = [a for a in ARMS if any(r["arm"] == a for r in rows)]
+    md, overall, net_overall, table, verdicts, net_verdicts = report(rows, bugs, all_arms, meta,
+                                                                     baseline)
     (res_dir / "results.md").write_text(md)
     (res_dir / "results.json").write_text(json.dumps({
-        "meta": meta, "overall": overall,
+        "meta": meta, "overall": overall, "overall_net": net_overall, "baseline": baseline,
         "table": [{"bug": b, "arm": a, **t} for (b, a), t in table.items()],
         "verdicts": {b: {"pass": v, "why": w} for b, (v, w) in verdicts.items()},
+        "verdicts_net": {b: {"pass": v, "why": w} for b, (v, w) in net_verdicts.items()},
         "runs": rows,
     }, indent=2))
     print(md)
