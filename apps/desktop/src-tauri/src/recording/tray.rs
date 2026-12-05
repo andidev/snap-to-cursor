@@ -19,6 +19,10 @@ pub const RESTART: &str = "rec-restart";
 pub const DISCARD: &str = "rec-discard";
 pub const CANCEL_EXPORT: &str = "rec-cancel-export";
 pub const SEPARATOR: &str = "rec-separator";
+/// After a failed export: a header, Try again and Open in editor.
+pub const FAILED_HEADER: &str = "rec-failed-header";
+pub const RETRY_EXPORT: &str = "rec-retry-export";
+pub const OPEN_FAILED: &str = "rec-open-failed";
 /// Shown on Record Screen below macOS 15.
 pub const NEEDS_MACOS_15: &str = "Needs macOS 15";
 /// The menu shows the Show Screenshot Editor item right after Take Screenshot.
@@ -47,11 +51,13 @@ pub fn fmt_elapsed(ms: u64) -> String {
 }
 
 /// The recording part of the menu, Take Screenshot included (it stays where it is).
+/// `failed`: the last export failed, and nothing has been opened or exported since.
 pub fn menu_model(
     phase: Phase,
     supported: bool,
     elapsed_ms: u64,
     exporting_pct: u8,
+    failed: bool,
 ) -> Vec<MenuItem> {
     let item = |id, text: &str, enabled| MenuItem {
         id,
@@ -107,6 +113,15 @@ pub fn menu_model(
             record_screen,
             edit_last,
         ],
+        Phase::Idle if failed => vec![
+            item(FAILED_HEADER, "Couldn't save the recording", false),
+            item(RETRY_EXPORT, "Try again", true),
+            item(OPEN_FAILED, "Open in editor", true),
+            separator,
+            take_screenshot,
+            record_screen,
+            edit_last,
+        ],
         _ => vec![take_screenshot, record_screen, edit_last],
     }
 }
@@ -143,6 +158,9 @@ impl TrayMenu {
             RESTART,
             DISCARD,
             CANCEL_EXPORT,
+            FAILED_HEADER,
+            RETRY_EXPORT,
+            OPEN_FAILED,
         ] {
             let b = MenuItemBuilder::with_id(id, id);
             let item = if matches!(id, RECORD_SCREEN | STOP) {
@@ -257,7 +275,7 @@ mod tests {
     #[test]
     fn menu_items_for_phase() {
         // Idle on macOS 15: Record Screen enabled, with the shortcut.
-        let idle = menu_model(Phase::Idle, true, 0, 0);
+        let idle = menu_model(Phase::Idle, true, 0, 0, false);
         assert_eq!(ids(&idle), [TAKE_SCREENSHOT, RECORD_SCREEN, EDIT_LAST]);
         let record = find(&idle, RECORD_SCREEN);
         assert_eq!(record.text, "Record Screen");
@@ -267,7 +285,7 @@ mod tests {
         assert!(find(&idle, EDIT_LAST).enabled);
 
         // Idle on macOS 14: greyed, saying why.
-        let old = menu_model(Phase::Idle, false, 0, 0);
+        let old = menu_model(Phase::Idle, false, 0, 0, false);
         let record = find(&old, RECORD_SCREEN);
         assert!(!record.enabled);
         assert_eq!(record.accessory, Some("Needs macOS 15"));
@@ -275,7 +293,7 @@ mod tests {
 
         // Recording: the header with the time, Stop, Pause, Restart, Discard; Take Screenshot
         // still works.
-        let rec = menu_model(Phase::Recording, true, 42_900, 0);
+        let rec = menu_model(Phase::Recording, true, 42_900, 0, false);
         assert_eq!(
             ids(&rec),
             [
@@ -298,13 +316,13 @@ mod tests {
         assert_eq!(find(&rec, RESTART).text, "Restart");
         assert_eq!(find(&rec, DISCARD).text, "Discard");
         assert!(find(&rec, TAKE_SCREENSHOT).enabled);
-        let paused = menu_model(Phase::Paused, true, 61_000, 0);
+        let paused = menu_model(Phase::Paused, true, 61_000, 0, false);
         assert_eq!(find(&paused, PAUSE_RESUME).text, "Resume");
         assert_eq!(find(&paused, HEADER).text, "Recording · 1:01");
 
         // Exporting: the header with the percentage and Cancel; Record Screen and Edit Last
         // Capture greyed.
-        let exp = menu_model(Phase::Exporting, true, 0, 62);
+        let exp = menu_model(Phase::Exporting, true, 0, 62, false);
         assert_eq!(
             ids(&exp),
             [
@@ -325,7 +343,7 @@ mod tests {
 
         // Ready, countdown and the editor: a recording is open, so both are greyed.
         for phase in [Phase::Ready, Phase::Countdown, Phase::Editing] {
-            let m = menu_model(phase, true, 0, 0);
+            let m = menu_model(phase, true, 0, 0, false);
             assert_eq!(
                 ids(&m),
                 [TAKE_SCREENSHOT, RECORD_SCREEN, EDIT_LAST],
@@ -334,6 +352,38 @@ mod tests {
             assert!(!find(&m, RECORD_SCREEN).enabled, "{phase:?}");
             assert!(!find(&m, EDIT_LAST).enabled, "{phase:?}");
             assert!(find(&m, TAKE_SCREENSHOT).enabled, "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_export_offers_try_again_and_the_editor() {
+        let m = menu_model(Phase::Idle, true, 0, 100, true);
+        assert_eq!(
+            ids(&m),
+            [
+                FAILED_HEADER,
+                RETRY_EXPORT,
+                OPEN_FAILED,
+                SEPARATOR,
+                TAKE_SCREENSHOT,
+                RECORD_SCREEN,
+                EDIT_LAST
+            ]
+        );
+        assert_eq!(find(&m, FAILED_HEADER).text, "Couldn't save the recording");
+        assert!(!find(&m, FAILED_HEADER).enabled);
+        assert_eq!(find(&m, RETRY_EXPORT).text, "Try again");
+        assert_eq!(find(&m, OPEN_FAILED).text, "Open in editor");
+        assert!(find(&m, RETRY_EXPORT).enabled && find(&m, OPEN_FAILED).enabled);
+        // Gone once anything opens or exports.
+        for phase in [
+            Phase::Ready,
+            Phase::Recording,
+            Phase::Editing,
+            Phase::Exporting,
+        ] {
+            let m = menu_model(phase, true, 0, 0, true);
+            assert!(!ids(&m).contains(&RETRY_EXPORT), "{phase:?}");
         }
     }
 

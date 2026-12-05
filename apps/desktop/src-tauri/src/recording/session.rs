@@ -147,6 +147,16 @@ struct State {
     last: Option<PathBuf>,
     /// Every export thread not yet joined, a cancelled one still running included.
     exports: Vec<JoinHandle<()>>,
+    /// Goes to of the last Done, for Try again.
+    goes_to: Option<GoesTo>,
+}
+
+/// How the latest export ended. `gen` counts the ends, so a follower that looks late still
+/// sees each one once (the latest, if several ended meanwhile).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportEnd {
+    pub gen: u64,
+    pub export: Option<Export>,
 }
 
 pub struct RecSession {
@@ -163,6 +173,7 @@ pub struct RecSession {
     ticker: Option<Duration>,
     state: Mutex<State>,
     phase_tx: watch::Sender<Phase>,
+    export_tx: watch::Sender<ExportEnd>,
 }
 
 impl RecSession {
@@ -222,8 +233,14 @@ impl RecSession {
                 progress: 0,
                 last: None,
                 exports: Vec::new(),
+                goes_to: None,
             }),
             phase_tx: watch::channel(Phase::Idle).0,
+            export_tx: watch::channel(ExportEnd {
+                gen: 0,
+                export: None,
+            })
+            .0,
         })
     }
 
@@ -241,6 +258,23 @@ impl RecSession {
 
     pub fn phase(&self) -> Phase {
         self.lock().phase
+    }
+
+    /// The phase as last published; never waits on a recorder start or stop.
+    pub fn current_phase(&self) -> Phase {
+        *self.phase_tx.borrow()
+    }
+
+    /// Every export's end (done, failed or cancelled), sent after the session is Idle.
+    pub fn export_ends(&self) -> watch::Receiver<ExportEnd> {
+        self.export_tx.subscribe()
+    }
+
+    fn export_ended(&self, export: Export) {
+        self.export_tx.send_modify(|e| {
+            e.gen += 1;
+            e.export = Some(export);
+        });
     }
 
     /// Every phase change, for the UI.
@@ -346,7 +380,11 @@ impl RecSession {
             mic_device: cfg.mic_device,
             computer_audio: cfg.computer_audio,
             show_clicks: cfg.show_clicks,
-            exclude_window_titles: vec![RECORDING_CONTROLS_TITLE.into()],
+            // The controls, and the ⌘⇧2 picker should a screenshot be taken meanwhile.
+            exclude_window_titles: vec![
+                RECORDING_CONTROLS_TITLE.into(),
+                crate::screenshot::OVERLAY_TITLE.into(),
+            ],
         };
         let (tx, rx) = mpsc::channel();
         let started = self
@@ -704,6 +742,10 @@ impl RecSession {
     /// Done in the editor: the export runs on its own thread and this returns at once.
     pub fn done(&self, format: Format, goes_to: GoesTo) -> anyhow::Result<()> {
         let mut st = self.lock();
+        self.done_locked(&mut st, format, goes_to)
+    }
+
+    fn done_locked(&self, st: &mut State, format: Format, goes_to: GoesTo) -> anyhow::Result<()> {
         anyhow::ensure!(st.phase == Phase::Editing, "No recording is open");
         let take = st.take.as_mut().expect("a take while editing");
         let trim = take.media().trim;
@@ -718,7 +760,8 @@ impl RecSession {
         st.export_gen += 1;
         st.progress = 0;
         st.last = Some(take.dir.clone());
-        self.set_phase(&mut st, Phase::Exporting);
+        st.goes_to = Some(goes_to);
+        self.set_phase(st, Phase::Exporting);
         let (me, eg) = (self.me.clone(), st.export_gen);
         let (dir, record) = (take.dir, take.record);
         st.exports.retain(|h| !h.is_finished());
@@ -748,7 +791,7 @@ impl RecSession {
             Ok((title, body)) => {
                 rec.media.as_mut().expect("media").export = Export::Ready;
                 self.write_record(&dir, &rec);
-                self.latest.set(rec);
+                self.latest.set(rec.clone());
                 (title.to_string(), body)
             }
             Err(e) => {
@@ -766,6 +809,8 @@ impl RecSession {
         st.progress = 100;
         self.set_phase(&mut st, Phase::Idle);
         drop(st);
+        let export = rec.media.map(|m| m.export).unwrap_or(Export::Ready);
+        self.export_ended(export);
         self.notifier.notify(&note.0, &note.1);
     }
 
@@ -870,6 +915,28 @@ impl RecSession {
             }
         }
         self.set_phase(&mut st, Phase::Idle);
+        self.export_ended(Export::Failed {
+            reason: "cancelled".into(),
+        });
+    }
+
+    /// Try again after a failed (or cancelled) export: the same take, trim, format and Goes
+    /// to, exported again without opening the editor.
+    pub fn retry_export(&self) -> anyhow::Result<()> {
+        let mut st = self.lock();
+        self.reopen_locked(&mut st)?;
+        let format = st
+            .take
+            .as_ref()
+            .and_then(|t| t.record.media.as_ref())
+            .map_or(Format::Mp4, |m| m.format);
+        let goes_to = st.goes_to.unwrap_or_else(|| self.settings.get().goes_to);
+        let done = self.done_locked(&mut st, format, goes_to);
+        if done.is_err() {
+            st.take = None;
+            self.set_phase(&mut st, Phase::Idle);
+        }
+        done
     }
 
     /// Blocks until every export thread (a cancelled one still running included) ends.
@@ -884,6 +951,10 @@ impl RecSession {
     /// capture when it's a recording. Opens the untrimmed take with its trim.
     pub fn reopen_last(&self) -> anyhow::Result<EditorInit> {
         let mut st = self.lock();
+        self.reopen_locked(&mut st)
+    }
+
+    fn reopen_locked(&self, st: &mut State) -> anyhow::Result<EditorInit> {
         anyhow::ensure!(st.phase == Phase::Idle, "A recording is already open");
         let latest = self
             .latest
@@ -918,7 +989,7 @@ impl RecSession {
         };
         let init = take.init();
         st.take = Some(take);
-        self.set_phase(&mut st, Phase::Editing);
+        self.set_phase(st, Phase::Editing);
         Ok(init)
     }
 
@@ -1293,9 +1364,13 @@ mod tests {
         let dir = start(&r);
         let opts = r.rec.opts.lock().unwrap().clone().unwrap();
         assert_eq!(opts.mic_device.as_deref(), Some("default"));
+        // Our controls and the ⌘⇧2 picker are never in the video.
         assert_eq!(
             opts.exclude_window_titles,
-            vec![RECORDING_CONTROLS_TITLE.to_string()]
+            vec![
+                RECORDING_CONTROLS_TITLE.to_string(),
+                crate::screenshot::OVERLAY_TITLE.to_string()
+            ]
         );
         r.s.on_event(RecorderEvent::MicLost);
         assert_eq!(r.s.phase(), Phase::Recording);
@@ -1403,6 +1478,65 @@ mod tests {
         assert!(init.reopened);
         assert_eq!(init.take, dir.join("take.mov"));
         assert_eq!(r.s.phase(), Phase::Editing);
+    }
+
+    #[test]
+    fn try_again_reexports_with_the_last_choice() {
+        let r = rig();
+        *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
+        let (dir, _) = take(&r, 5_000);
+        // Settings say Clipboard; this Done chose Folder.
+        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
+        r.s.wait_export();
+        assert!(matches!(
+            record(&dir).media.unwrap().export,
+            Export::Failed { .. }
+        ));
+        *r.rec.fail_export.lock().unwrap() = None;
+        r.s.retry_export().unwrap();
+        r.s.wait_export();
+        assert_eq!(r.s.phase(), Phase::Idle);
+        let media = record(&dir).media.unwrap();
+        assert_eq!(media.export, Export::Ready);
+        assert_eq!(media.format, Format::Mp4);
+        assert_eq!(r.deliver.folder.lock().unwrap().len(), 1);
+        assert_eq!(r.latest.get().unwrap().path.parent(), Some(dir.as_path()));
+        // Nothing to retry while a recording is open.
+        take(&r, 2_000);
+        assert!(r.s.retry_export().is_err());
+        assert_eq!(r.s.phase(), Phase::Editing);
+    }
+
+    #[test]
+    fn every_export_end_is_published_once_idle() {
+        let r = rig();
+        let mut ends = r.s.export_ends();
+        assert_eq!(ends.borrow_and_update().gen, 0);
+        take(&r, 2_000);
+        r.s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        r.s.wait_export();
+        assert!(ends.has_changed().unwrap());
+        let end = ends.borrow_and_update().clone();
+        assert_eq!((end.gen, end.export), (1, Some(Export::Ready)));
+        assert_eq!(r.s.current_phase(), Phase::Idle);
+        // A cancel ends one too.
+        let (tx, gate) = mpsc::channel();
+        r.rec.gates.lock().unwrap().push_back(gate);
+        take(&r, 2_000);
+        r.s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        r.s.cancel_export();
+        let end = ends.borrow_and_update().clone();
+        assert_eq!(end.gen, 2);
+        assert_eq!(
+            end.export,
+            Some(Export::Failed {
+                reason: "cancelled".into()
+            })
+        );
+        tx.send(()).unwrap();
+        r.s.wait_export();
+        // The cancelled export finishing late publishes nothing.
+        assert!(!ends.has_changed().unwrap());
     }
 
     #[test]
