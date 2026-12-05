@@ -198,6 +198,21 @@ describe("ready control", () => {
     expect(tag(/Mic/)).toBeTruthy();
   });
 
+  it("ready_control_stays_above_the_dock", async () => {
+    // The hands-on test: for a whole screen the control sat on the Dock's icons.
+    const bar = () => screen.getByRole("button", { name: /Record/ }).parentElement as HTMLElement;
+    const whole = { frame: { x: 100, y: 100, w: 1280, h: 800 }, source: { display: { id: 1 } } };
+    current = state(whole);
+    await mount(<Ready />);
+    // No Dock: at the display's bottom, inside it.
+    expect(bar().style.top).toBe("750px");
+    await push(state({ ...whole, dock: 70 }));
+    expect(bar().style.top).toBe(`${800 - 70 - 50}px`);
+    // An area with room below it and above the Dock: under it, as before.
+    await push(state({ dock: 70 }));
+    expect(bar().style.top).toBe(`${96 + 420 + 14}px`);
+  });
+
   it("show_clicks_follows_every_new_state_from_rust", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
       if (cmd === "recording_state") return current;

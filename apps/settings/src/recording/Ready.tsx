@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isPc } from "../screenshot/platform";
 import {
+  controlTop,
   DARK,
   DARK_BTN,
   I,
@@ -176,8 +177,9 @@ export default function Ready() {
   };
 
   const cx = r.x + r.w / 2;
-  let barTop = r.y + r.h + 14;
-  if (barTop + 40 > H) barTop = r.y + r.h - 50;
+  // What the Dock leaves of this display: the control and its notes stay above it.
+  const bottom = H - Math.max(0, s.dock ?? 0);
+  const barTop = controlTop(r, bottom);
 
   // The corners' box: a little outside the area, kept inside this window.
   const gap = 8;
@@ -337,7 +339,7 @@ export default function Ready() {
         <div
           role="alert"
           className="absolute max-w-[420px] -translate-x-1/2 rounded-[10px] bg-ink px-3 py-2 text-[12px] leading-[1.45] text-[#ffb4ab] shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
-          style={{ left: cx, top: barTop + 44 > H - 40 ? Math.max(8, barTop - 44) : barTop + 44 }}
+          style={{ left: cx, top: barTop + 44 > bottom - 40 ? Math.max(8, barTop - 44) : barTop + 44 }}
         >
           Couldn't start the recording: {error}
         </div>

@@ -612,6 +612,37 @@ fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant, mode: Picker
     }
 }
 
+/// The Dock's bottom inset on each display, in points (AppKit's visible frames, see
+/// `macos_overlay::bottom_insets`): what the picker's toolbar and the recording controls keep
+/// clear of. From any thread: off the main thread it asks the main thread and waits up to a
+/// second. Empty off macOS, and for displays AppKit doesn't list.
+pub fn dock_insets(
+    app: &AppHandle,
+    displays: &[(u32, Rect)],
+) -> std::collections::HashMap<u32, f64> {
+    #[cfg(target_os = "macos")]
+    {
+        if objc2::MainThreadMarker::new().is_some() {
+            return super::macos_overlay::bottom_insets(displays);
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let displays = displays.to_vec();
+        let asked = app.run_on_main_thread(move || {
+            let _ = tx.send(super::macos_overlay::bottom_insets(&displays));
+        });
+        if asked.is_err() {
+            return Default::default();
+        }
+        rx.recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap_or_default()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, displays);
+        Default::default()
+    }
+}
+
 fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, pressed: Instant) {
     ensure_overlays(app, displays);
     let mouse = super::mouse_location();
@@ -629,8 +660,7 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
     let mode = session_state(app)
         .and_then(|s| s.picking_mode(session))
         .unwrap_or(PickerMode::Photo);
-    #[cfg(target_os = "macos")]
-    let docks = super::macos_overlay::bottom_insets(displays);
+    let docks = dock_insets(app, displays);
     let frames: Vec<Rect> = displays.iter().map(|&(_, f)| f).collect();
     #[cfg(target_os = "windows")]
     {
@@ -672,10 +702,7 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
                 mode,
                 video: crate::recording::ui::video_offered(app),
                 mouse: Some(toolbar == Some(id)),
-                #[cfg(target_os = "macos")]
                 dock: docks.get(&id).copied(),
-                #[cfg(not(target_os = "macos"))]
-                dock: None,
                 shortcuts: shortcuts.clone(),
             },
         );

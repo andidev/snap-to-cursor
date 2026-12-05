@@ -35,6 +35,8 @@ export interface StatePayload {
   frame: Rect | null;
   /** The full-display window's frame: draw `frame` at `frame - overlay`. */
   overlay: Rect | null;
+  /** The points at that display's bottom the Dock takes (0 when none): stay above them. */
+  dock?: number;
 }
 
 export type Ask = "none" | "confirm_discard" | "confirm_restart" | "esc_again";
@@ -174,3 +176,14 @@ export const DARK = "flex items-center gap-0.5 whitespace-nowrap rounded-[10px] 
 /** No background of its own (buttons are transparent by default): a second `bg-*` on the same
  *  button would lose or win by its place in the built CSS, not by the order of the classes. */
 export const DARK_BTN = "flex h-[26px] min-w-[26px] cursor-pointer items-center justify-center gap-[5px] rounded-md border-0 px-[7px] text-inherit hover:bg-[#3b3f48]";
+
+/**
+ * The ready control's top: under the source, or inside its bottom when there's no room below
+ * it (a whole screen, or a source down to the Dock), never below `bottom` (the display's
+ * height less the Dock's inset).
+ */
+export function controlTop(r: { y: number; h: number }, bottom: number): number {
+  const below = r.y + r.h + 14;
+  if (below + 40 <= bottom) return below;
+  return Math.max(8, Math.min(r.y + r.h, bottom) - 50);
+}

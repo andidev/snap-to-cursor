@@ -10,6 +10,7 @@
 //! one ticks every 250 ms while recording or exporting. Both may wait on the session's lock
 //! (held while the recorder starts or stops); the main thread never does.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -87,6 +88,9 @@ pub struct StatePayload {
     /// Where the full-display windows (`#ready`, `#outline`) are (global points): the page
     /// draws `frame` at `frame - overlay`.
     pub overlay: Option<Rect>,
+    /// The points at that display's bottom that the Dock takes: the ready control stays above
+    /// them, as the picker's toolbar does. 0 without a Dock there (and off macOS).
+    pub dock: f64,
 }
 
 /// `{ "pct": 62 }`, `{ "done": true }` or `{ "failed": "<reason>" }`.
@@ -137,6 +141,10 @@ pub struct Recording {
     changing: Mutex<()>,
     /// A picked window's frame, as the picker saw it (global points).
     picked_frame: Mutex<Option<Rect>>,
+    /// Each display's Dock inset in points ([`crate::screenshot::ui::dock_insets`]), read
+    /// again on every phase change: AppKit's screens are main-thread only, and the ticker
+    /// shouldn't ask four times a second.
+    docks: Mutex<HashMap<u32, f64>>,
     /// The phase the windows were last put in step with.
     shown: Mutex<Phase>,
     menu: Mutex<Option<TrayMenu>>,
@@ -161,6 +169,7 @@ impl Recording {
             shortcut: Mutex::new(None),
             changing: Mutex::new(()),
             picked_frame: Mutex::new(None),
+            docks: Mutex::new(HashMap::new()),
             shown: Mutex::new(Phase::Idle),
             menu: Mutex::new(None),
             title: Mutex::new(None),
@@ -182,6 +191,7 @@ impl Recording {
             .session
             .bounds()
             .or_else(|| source_frame(source.as_ref()?, picked, displays));
+        let overlay = frame.and_then(|f| display_for(f, displays));
         StatePayload {
             phase,
             elapsed_ms: self.session.elapsed_ms(),
@@ -196,8 +206,14 @@ impl Recording {
             countdown_s: cfg.countdown_s,
             source,
             frame,
-            overlay: frame.and_then(|f| display_for(f, displays)).map(|(_, d)| d),
+            overlay: overlay.map(|(_, d)| d),
+            dock: overlay.map_or(0., |(id, _)| self.dock(id)),
         }
+    }
+
+    /// The Dock's inset on display `id`, as last read (0 when none).
+    fn dock(&self, id: u32) -> f64 {
+        self.docks.lock().unwrap().get(&id).copied().unwrap_or(0.)
     }
 
     fn model(&self, phase: Phase, elapsed_ms: u64, pct: u8) -> Vec<tray::MenuItem> {
@@ -385,10 +401,11 @@ fn display_for(frame: Rect, displays: &[(u32, Rect)]) -> Option<(u32, Rect)> {
 }
 
 /// The pill: centred under the recorded area, or at the display's bottom centre when there's
-/// no room below it (a whole screen).
-pub fn pill_frame(frame: Rect, display: Rect) -> Rect {
+/// no room below it (a whole screen). Either way above the Dock, which takes `dock` points at
+/// the display's bottom.
+pub fn pill_frame(frame: Rect, display: Rect, dock: f64) -> Rect {
     let (w, h) = PILL_SIZE;
-    let bottom = display.y + display.h - h - PILL_GAP;
+    let bottom = display.y + display.h - dock.max(0.) - h - PILL_GAP;
     let below = frame.y + frame.h + PILL_GAP;
     let (cx, y) = if below <= bottom {
         (frame.x + frame.w / 2., below)
@@ -725,6 +742,8 @@ struct Layout {
     display: Option<(u32, Rect)>,
     /// The take's size in pixels, for the editor.
     take_px: Option<(u32, u32)>,
+    /// The Dock's inset on the source's display, in points.
+    dock: f64,
 }
 
 /// Whether a settings change touches what the pages show (the ready control's Mic, computer
@@ -767,6 +786,7 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
             while tauri::async_runtime::block_on(rx.changed()).is_ok() {
                 rx.borrow_and_update();
                 let displays = crate::screenshot::display_frames();
+                *rec.docks.lock().unwrap() = crate::screenshot::ui::dock_insets(&app, &displays);
                 // Waits out a recorder start or stop, then reads the phase it left.
                 let st = rec.state(&displays);
                 let phase = st.phase;
@@ -797,6 +817,7 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
                         .or_else(mouse_display)
                         .or(displays.first().copied()),
                     take_px,
+                    dock: st.dock,
                 };
                 let (a, r) = (app.clone(), rec.clone());
                 let _ = app.run_on_main_thread(move || apply(&a, &r, layout));
@@ -922,7 +943,7 @@ fn apply(app: &AppHandle, rec: &Recording, layout: Layout) {
                 if let (Some(w), Some(f), Some((_, d))) =
                     (window(PILL_LABEL), layout.frame, layout.display)
                 {
-                    place(&w, pill_frame(f, d));
+                    place(&w, pill_frame(f, d, layout.dock));
                     let _ = w.show();
                 }
                 // The recorded app gets the keyboard back; the pill takes clicks anyway.
@@ -1752,13 +1773,49 @@ mod tests {
         let display = r(0., 0., 1512., 982.);
         let (w, h) = PILL_SIZE;
         // Under the area, centred on it.
-        let p = pill_frame(r(100., 100., 600., 400.), display);
+        let p = pill_frame(r(100., 100., 600., 400.), display, 0.);
         assert_eq!(p, r(400. - w / 2., 512., w, h));
         // A whole screen: bottom centre, inside it.
-        let p = pill_frame(display, display);
+        let p = pill_frame(display, display, 0.);
         assert_eq!(p, r(756. - w / 2., 982. - h - 12., w, h));
         // Never off the display's side.
-        assert_eq!(pill_frame(r(0., 100., 40., 40.), display).x, 0.);
+        assert_eq!(pill_frame(r(0., 100., 40., 40.), display, 0.).x, 0.);
+    }
+
+    /// The hands-on test: for a whole screen the pill covered the Dock's icons.
+    #[test]
+    fn pill_stays_above_the_dock() {
+        let display = r(0., 0., 1680., 1050.);
+        let (w, h) = PILL_SIZE;
+        let dock = 70.;
+        // A whole screen: bottom centre, above the Dock.
+        let p = pill_frame(display, display, dock);
+        assert_eq!(p, r(840. - w / 2., 1050. - dock - h - 12., w, h));
+        // An area whose pill would land on the Dock: above it, at the bottom centre.
+        let p = pill_frame(r(100., 100., 600., 900.), display, dock);
+        assert_eq!(p.y, 1050. - dock - h - 12.);
+        // An area with room above the Dock: under the area, as before.
+        let p = pill_frame(r(100., 100., 600., 400.), display, dock);
+        assert_eq!(p.y, 512.);
+        // A second display's own frame counts from its top.
+        let second = r(1680., -200., 1920., 1080.);
+        assert_eq!(pill_frame(second, second, 0.).y, 880. - h - 12.);
+    }
+
+    #[test]
+    fn state_carries_the_dock_of_the_sources_display() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = recording_for(d.path());
+        let displays = [
+            (1, r(0., 0., 1680., 1050.)),
+            (2, r(1680., 0., 1920., 1080.)),
+        ];
+        *rec.docks.lock().unwrap() = HashMap::from([(1, 70.)]);
+        rec.session.ready(Source::Display { id: 1 }).unwrap();
+        assert_eq!(rec.state(&displays).dock, 70.);
+        // No Dock on the other display.
+        rec.session.set_source(Source::Display { id: 2 }).unwrap();
+        assert_eq!(rec.state(&displays).dock, 0.);
     }
 
     #[test]
@@ -1842,8 +1899,10 @@ mod tests {
             source: Some(Source::Display { id: 1 }),
             frame: None,
             overlay: None,
+            dock: 70.,
         };
         let v = serde_json::to_value(st).unwrap();
+        assert_eq!(v["dock"], 70.);
         assert_eq!(v["phase"], "recording");
         assert_eq!(v["source"], serde_json::json!({ "display": { "id": 1 } }));
         for k in [
@@ -1937,7 +1996,10 @@ mod tests {
             reopened: false,
             mic: false,
         };
-        assert_eq!(editor_view(init, &RecordingConfig::default(), None).take_bytes, 1234);
+        assert_eq!(
+            editor_view(init, &RecordingConfig::default(), None).take_bytes,
+            1234
+        );
     }
 
     /// Open in editor after a failed export: the editor gets the cause for its red pill; a
@@ -1961,6 +2023,9 @@ mod tests {
         // A fresh take has none.
         recording(&s);
         let init = s.stop().unwrap();
-        assert_eq!(editor_view(init, &RecordingConfig::default(), None).failed, None);
+        assert_eq!(
+            editor_view(init, &RecordingConfig::default(), None).failed,
+            None
+        );
     }
 }
