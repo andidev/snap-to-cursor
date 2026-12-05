@@ -17,7 +17,7 @@ mod macos_clipboard;
 #[cfg(target_os = "macos")]
 mod macos_grab;
 #[cfg(target_os = "macos")]
-mod macos_overlay;
+pub(crate) mod macos_overlay;
 pub mod open;
 pub mod picker;
 pub mod session;

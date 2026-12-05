@@ -33,7 +33,11 @@ use crate::media::{to_agent_jpeg, MediaBackend};
 use crate::notify::Notifier;
 use crate::phone_server::Presence;
 use crate::queue::{Outcome, Queue, QueueError, WaitResult};
-use crate::store::{CaptureKind, CaptureRecord};
+use crate::recording::contact;
+use crate::recording::events::{clicks_text, fmt_time, kept, motion_text};
+use crate::recording::frames::{self, FramesQuery};
+use crate::recording::model::{Audio, Export, Media};
+use crate::store::{CaptureKind, CaptureRecord, Store};
 
 const MAX_PROMPT_CHARS: usize = 500;
 const MAX_FRAMES: i64 = 12;
@@ -51,7 +55,8 @@ fn no_phone_message() -> String {
 
 const PHOTO_DESCRIPTION: &str = "Ask the person at the computer to take a photo with their phone, for when you need to see something in the physical world. Phrase `prompt` as an instruction to a person, e.g. \"Photo of the router's front panel with all LEDs visible\". Blocks until they send it, decline, or the wait ends. They may send a video, or a file such as an earlier screenshot, instead; the result says what arrived.";
 const VIDEO_DESCRIPTION: &str = "Ask the person at the computer to record a short video with their phone, for when you need to see something in the physical world. Phrase `prompt` as an instruction to a person, e.g. \"Video of the router's LEDs while it restarts\". Blocks until they send it, decline, or the wait ends. You receive still frames spread across the video and the path to the video file. They may send a photo, or a file made earlier, instead; the result says what arrived.";
-const LATEST_DESCRIPTION: &str = "Get the most recent photo, video or file the person sent from their phone, or screenshot they took on the computer, on their own (not one you requested). Use it when they say they just sent, took or showed you something.";
+const LATEST_DESCRIPTION: &str = "Get the most recent photo, video or file the person sent from their phone, or screenshot or screen recording they made on the computer, on their own (not one you requested). Use it when they say they just sent, took, recorded or showed you something.";
+const FRAMES_DESCRIPTION: &str = "Frames of a screen recording from get_latest_capture. Check its overview first; it often answers. Times count from the kept range, as m:ss.s or seconds. Every image costs tokens: make one narrow call, about 0.5 s around a motion time, cropped to its box. Images are scaled down, so crop to read detail.";
 const DEFAULT_LATEST_MINUTES: i64 = 15;
 const MAX_LATEST_MINUTES: i64 = 1440;
 const WAIT_DESCRIPTION: &str =
@@ -69,6 +74,8 @@ pub struct McpDeps {
     pub progress_every: Duration,
     /// Called when an agent asks and no phone is connected: the app shows the pairing QR code.
     pub on_no_phone: Arc<dyn Fn() + Send + Sync>,
+    /// Where recordings are stored, to look one up by `id`. Without it only the latest is found.
+    pub captures_dir: Option<std::path::PathBuf>,
 }
 
 impl McpDeps {
@@ -87,6 +94,7 @@ impl McpDeps {
             latest,
             progress_every: Duration::from_secs(PROGRESS_EVERY_SECS),
             on_no_phone: Arc::new(|| {}),
+            captures_dir: None,
         }
     }
 }
@@ -123,6 +131,117 @@ pub struct WaitArgs {
 pub struct LatestArgs {
     /// How far back to look, in minutes (1 to 1440, default 15).
     pub max_age_minutes: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct FramesArgs {
+    /// Start: "0:06.0" or "6.0".
+    pub from: String,
+    /// End, same format.
+    pub to: String,
+    /// Default 10.
+    pub fps: Option<u32>,
+    /// [x, y, width, height] in recording pixels.
+    pub crop: Option<Vec<u32>>,
+    /// Most images: default 8, up to 20.
+    pub max: Option<u32>,
+    /// Recording id (`rec_<id>`); default the latest.
+    pub id: Option<String>,
+}
+
+/// "m:ss.s" (seconds under 60) or plain seconds, to milliseconds. "1:85" is refused rather
+/// than read as 2:25, since an agent writing it almost always meant 1.85 s.
+fn parse_time(s: &str) -> Option<u64> {
+    let s = s.trim();
+    let (mins, secs, max) = match s.split_once(':') {
+        Some((m, sec)) => (m.trim().parse::<u64>().ok()?, sec.trim(), 60.0),
+        None => (0, s, f64::INFINITY),
+    };
+    let secs: f64 = secs.parse().ok()?;
+    if !(secs.is_finite() && secs >= 0.0 && secs < max) {
+        return None;
+    }
+    mins.checked_mul(60_000)?
+        .checked_add((secs * 1000.0).round() as u64)
+}
+
+const TIME_ERROR: &str = "from and to must be times like \"0:05.0\" (m:ss.s, seconds under 60) or plain seconds like \"5.0\". Five seconds is 0:05.0 or 5.0; 5:00.0 is five minutes.";
+
+/// The text for a recording whose export is not `Ready`; `None` when it is.
+fn not_ready_text(export: &Export, take: &std::path::Path) -> Option<String> {
+    match export {
+        Export::Pending => {
+            Some("The screen recording is still being saved; try again in a few seconds.".into())
+        }
+        Export::Failed { reason } => Some(format!(
+            "The screen recording could not be saved: {reason}. Its take is at {}.",
+            take.display()
+        )),
+        Export::Ready => None,
+    }
+}
+
+/// A recording id: one optional `rec_` prefix, then letters, digits, `_` or `-`.
+fn clean_recording_id(id: &str) -> Option<&str> {
+    let id = id.trim();
+    let id = id.strip_prefix("rec_").unwrap_or(id);
+    (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .then_some(id)
+}
+
+fn audio_text(a: Audio) -> &'static str {
+    match a {
+        Audio::None => "none",
+        Audio::Mic => "microphone",
+        Audio::Computer => "computer",
+        Audio::Both => "microphone and computer",
+    }
+}
+
+/// The audio of the kept range: a mic lost mid-recording says until when (kept-range time).
+fn kept_audio_text(m: &Media) -> String {
+    let Some(stopped) = m.mic_stopped_ms else {
+        return audio_text(m.audio).into();
+    };
+    if stopped <= m.trim.start_ms {
+        return audio_text(m.audio.without_mic()).into();
+    }
+    if stopped >= m.trim.end_ms {
+        return audio_text(m.audio).into();
+    }
+    let until = fmt_time(stopped - m.trim.start_ms);
+    match m.audio {
+        Audio::Mic => format!("microphone until {until}"),
+        Audio::Both => format!("computer, and microphone until {until}"),
+        a => audio_text(a).into(),
+    }
+}
+
+/// What the contact sheet shows, as the overview says it (see [`contact::pick`]).
+fn sheet_text(ranges: usize) -> String {
+    let (after, before) = contact::coverage(ranges);
+    if ranges == 0 {
+        "The sheet shows the first frame, frames spread over the kept range, and the screen as the recording ends.".into()
+    } else if after == ranges && before == ranges {
+        "The sheet shows the first frame, the frames just before and after each motion range, and the screen as the recording ends.".into()
+    } else {
+        let before = if before > 0 {
+            format!(", with the frame just before for the biggest {before}")
+        } else {
+            String::new()
+        };
+        format!("The sheet shows the first frame, the screen as the recording ends, and the frame just after each of the {after} biggest of the {ranges} motion ranges (by area \u{d7} time){before}.")
+    }
+}
+
+/// How to drill down, honest about how much of the motion the sheet holds.
+fn drill_text(ranges: usize) -> &'static str {
+    let (after, before) = contact::coverage(ranges);
+    if after == ranges && before == ranges {
+        "If the sheet already shows what changed, you don't need frames. If not, call get_recording_frames once, on about 0.5 s around one motion time, with `crop` set to its box plus a margin; its images are scaled down, so crop to read detail."
+    } else {
+        "If what you need is in a range the sheet leaves out, or the sheet doesn't show what changed, call get_recording_frames on about 0.5 s around that motion time, with `crop` set to its box plus a margin; its images are scaled down, so crop to read detail."
+    }
 }
 
 fn clean_prompt(prompt: &str) -> Option<String> {
@@ -250,9 +369,17 @@ impl SnapServer {
         {
             Some(rec) => Ok(self.render_capture(rec, None, DEFAULT_FRAMES).await),
             None => Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-                "No photo or video from the phone in the last {minutes} minutes."
+                "No photo, video or file from the phone, and no screenshot or screen recording, in the last {minutes} minutes."
             ))])),
         }
+    }
+
+    #[tool(description = FRAMES_DESCRIPTION)]
+    async fn get_recording_frames(
+        &self,
+        Parameters(args): Parameters<FramesArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(self.recording_frames(args).await)
     }
 }
 
@@ -263,6 +390,7 @@ fn a_kind(kind: CaptureKind) -> &'static str {
         CaptureKind::Video => "a video",
         CaptureKind::File => "a file",
         CaptureKind::Screenshot => "a screenshot",
+        CaptureKind::Recording => "a screen recording",
     }
 }
 
@@ -306,6 +434,8 @@ impl SnapServer {
                 CaptureKind::File => "An agent is asking for a file",
                 // Agents never request screenshots.
                 CaptureKind::Screenshot => "An agent is asking for a screenshot",
+                // Nor screen recordings.
+                CaptureKind::Recording => "An agent is asking for a screen recording",
             };
             self.deps.notifier.notify(title, &prompt);
             (self.deps.on_no_phone)();
@@ -400,6 +530,9 @@ impl SnapServer {
         asked: Option<CaptureKind>,
         frames: u32,
     ) -> CallToolResult {
+        if rec.kind == CaptureKind::Recording {
+            return self.render_recording(rec).await;
+        }
         let media = self.deps.media.clone();
         let path = rec.path.clone();
         let kind = rec.kind;
@@ -416,6 +549,8 @@ impl SnapServer {
                     }
                     // Files are never decoded; the agent reads them from the path.
                     CaptureKind::File => Ok((vec![], None)),
+                    // Handled before this closure.
+                    CaptureKind::Recording => Ok((vec![], None)),
                 }
             });
         let shown = rec.path.display();
@@ -447,6 +582,196 @@ impl SnapServer {
             None => text,
         };
         let mut content: Vec<ContentBlock> = jpegs.iter().map(|j| base64_jpeg(j)).collect();
+        content.push(ContentBlock::text(text));
+        CallToolResult::success(content)
+    }
+}
+
+impl SnapServer {
+    /// The overview of a screen recording: its contact sheet, then clicks and motion as text.
+    async fn render_recording(&self, rec: CaptureRecord) -> CallToolResult {
+        let dir = rec.path.parent().map(|p| p.to_path_buf());
+        // The record on disk is the freshest: an export may have finished since it was set.
+        let rec = dir
+            .as_deref()
+            .and_then(|d| Store::read_recording_record(d).ok())
+            .unwrap_or(rec);
+        let text = |t: String| CallToolResult::success(vec![ContentBlock::text(t)]);
+        let take = dir.as_deref().map(|d| d.join("take.mov")).unwrap_or_default();
+        let Some(m) = rec.media.as_ref() else {
+            return text(format!("Screen recording saved at {}", rec.path.display()));
+        };
+        if let Some(t) = not_ready_text(&m.export, &take) {
+            return text(t);
+        }
+        let (clicks, motion) = kept(&m.clicks, &m.motion, m.trim);
+        let secs = m.trim.end_ms.saturating_sub(m.trim.start_ms) as f64 / 1000.0;
+        let summary = format!(
+            "Screen recording saved at {} ({secs:.1} s, {} \u{d7} {}, {} fps, audio: {}). Untrimmed take: {}. The image is a contact sheet of the kept range. Times count from the start of the kept range; x, y are recording pixels. {}\nClicks:\n{}\nMotion:\n{}\n{}",
+            rec.path.display(),
+            m.width,
+            m.height,
+            m.fps,
+            kept_audio_text(m),
+            take.display(),
+            sheet_text(motion.len()),
+            clicks_text(&clicks),
+            motion_text(&motion),
+            drill_text(motion.len()),
+        );
+        let contact = dir.map(|d| d.join("contact.jpg")).filter(|p| p.exists());
+        let media = self.deps.media.clone();
+        let jpeg = match contact {
+            Some(p) => tokio::task::spawn_blocking(move || {
+                media.decode(&p).map(|img| to_agent_jpeg(&img))
+            })
+            .await
+            .map_err(anyhow::Error::from)
+            .and_then(|r| r),
+            None => Err(anyhow::anyhow!("no contact sheet")),
+        };
+        let mut content = vec![];
+        let summary = match jpeg {
+            Ok(j) => {
+                content.push(base64_jpeg(&j));
+                summary
+            }
+            Err(e) => format!("{summary}\n(The contact sheet could not be read: {e}.)"),
+        };
+        content.push(ContentBlock::text(summary));
+        CallToolResult::success(content)
+    }
+
+    /// Finds the recording `get_recording_frames` is about: by id, else the latest.
+    fn find_recording(&self, id: Option<&str>) -> Result<CaptureRecord, String> {
+        let latest = || {
+            self.deps
+                .latest
+                .get()
+                .filter(|r| r.kind == CaptureKind::Recording)
+        };
+        match id {
+            Some(id) => {
+                let Some(id) = clean_recording_id(id) else {
+                    return Err(
+                        "id must be a recording id: letters, digits, _ and - only.".to_string()
+                    );
+                };
+                let from_disk = self.deps.captures_dir.as_ref().and_then(|d| {
+                    Store::read_recording_record(&d.join(format!("rec_{id}"))).ok()
+                });
+                from_disk
+                    .or_else(|| {
+                        latest().filter(|r| {
+                            r.path
+                                .parent()
+                                .and_then(|p| p.file_name())
+                                .is_some_and(|n| n.to_string_lossy() == format!("rec_{id}"))
+                        })
+                    })
+                    .ok_or_else(|| format!("No recording with id \"{id}\"."))
+            }
+            None => latest().ok_or_else(|| "There is no screen recording to read.".to_string()),
+        }
+    }
+
+    async fn recording_frames(&self, args: FramesArgs) -> CallToolResult {
+        let (Some(from_ms), Some(to_ms)) = (parse_time(&args.from), parse_time(&args.to)) else {
+            return error_text(TIME_ERROR);
+        };
+        if to_ms <= from_ms {
+            return error_text("to must be later than from.");
+        }
+        let crop = match args.crop.as_deref() {
+            None => None,
+            Some(&[x, y, w, h]) => Some((x, y, w, h)),
+            Some(_) => return error_text("crop must be [x, y, width, height] in recording pixels."),
+        };
+        let rec = match self.find_recording(args.id.as_deref()) {
+            Ok(r) => r,
+            Err(e) => return error_text(e),
+        };
+        let Some(dir) = rec.path.parent().map(|p| p.to_path_buf()) else {
+            return error_text("The recording has no folder.");
+        };
+        let rec = Store::read_recording_record(&dir).unwrap_or(rec);
+        let Some(m): Option<&Media> = rec.media.as_ref() else {
+            return error_text("That capture is not a screen recording.");
+        };
+        if let Some(t) = not_ready_text(&m.export, &dir.join("take.mov")) {
+            return error_text(t);
+        }
+        let trim = m.trim;
+        let kept_ms = trim.end_ms.saturating_sub(trim.start_ms);
+        if from_ms >= kept_ms {
+            return error_text(format!(
+                "from is past the end of the recording, which is {} long.",
+                fmt_time(kept_ms)
+            ));
+        }
+        let plan = frames::plan(
+            &FramesQuery {
+                from_ms,
+                to_ms,
+                fps: args.fps,
+                crop,
+                max: args.max,
+            },
+            trim,
+            m.fps,
+        );
+        let thinned = plan.thinned;
+        let take = dir.join("take.mov");
+        let media = self.deps.media.clone();
+        let rendered = tokio::task::spawn_blocking(move || {
+            frames::render(media.as_ref(), &take, &plan, crop)
+        })
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|r| r);
+        let rendered = match rendered {
+            Ok(r) => r,
+            Err(e) => return error_text(format!("{e:#}")),
+        };
+        let lines: Vec<String> = rendered
+            .frames
+            .iter()
+            .enumerate()
+            .map(|(i, (t, _))| format!("{}. {}", i + 1, fmt_time(t.saturating_sub(trim.start_ms))))
+            .collect();
+        let mut text = if lines.is_empty() {
+            "No frames could be read.".to_string()
+        } else {
+            format!("Frame times, from the start of the kept range:\n{}", lines.join("\n"))
+        };
+        if !rendered.failed.is_empty() {
+            let failed: Vec<String> = rendered
+                .failed
+                .iter()
+                .map(|(t, why)| format!("{} ({why})", fmt_time(t.saturating_sub(trim.start_ms))))
+                .collect();
+            text.push_str(&format!("\nCould not read frames at: {}.", failed.join(", ")));
+        }
+        if to_ms > kept_ms {
+            text.push_str(&format!(
+                "\nto was past the end of the kept range, so frames stop at {}.",
+                fmt_time(kept_ms)
+            ));
+        }
+        if thinned {
+            text.push_str(&format!(
+                "\nThinned to {} frames; narrow the range or lower fps for every frame.",
+                rendered.frames.len() + rendered.failed.len()
+            ));
+        }
+        if rendered.scale < 1.0 {
+            text.push_str(&format!(
+                "\nShown at {:.0}% of recording pixels; crop to see detail.",
+                rendered.scale * 100.0
+            ));
+        }
+        let mut content: Vec<ContentBlock> =
+            rendered.frames.iter().map(|(_, j)| base64_jpeg(j)).collect();
         content.push(ContentBlock::text(text));
         CallToolResult::success(content)
     }
@@ -516,4 +841,28 @@ pub async fn serve_on(listener: tokio::net::TcpListener, deps: McpDeps) -> anyho
 /// Binds `addr` (production: [`local_addr`]) and serves until the runtime stops.
 pub async fn serve(addr: SocketAddr, deps: McpDeps) -> anyhow::Result<()> {
     serve_on(tokio::net::TcpListener::bind(addr).await?, deps).await
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::parse_time;
+
+    #[test]
+    fn parse_time_accepts_both_forms_and_refuses_seconds_past_59() {
+        assert_eq!(parse_time("0:05.0"), Some(5_000));
+        assert_eq!(parse_time("5.0"), Some(5_000));
+        assert_eq!(parse_time(" 1:05.5 "), Some(65_500));
+        assert_eq!(parse_time("85"), Some(85_000));
+        assert_eq!(parse_time("1:85"), None);
+        assert_eq!(parse_time("0:60"), None);
+        assert_eq!(parse_time("-1"), None);
+        assert_eq!(parse_time("abc"), None);
+        // What the error text says.
+        assert_eq!(parse_time("5:00.0"), Some(300_000));
+        assert_eq!(parse_time("0:50"), Some(50_000));
+        assert!(!super::TIME_ERROR.contains("not"));
+        // Too big for milliseconds: refused, not wrapped.
+        assert_eq!(parse_time("307445734561826:00"), None);
+        assert_eq!(parse_time(&format!("{}:00", u64::MAX)), None);
+    }
 }

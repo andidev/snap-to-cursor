@@ -19,6 +19,7 @@ use tauri::{
 };
 
 use super::picker::GestureDto;
+pub use super::session::PickerMode;
 use super::session::{EditorInit, FinishOutcome, OpenOutcome, Pending, Session, StartOutcome};
 use super::settings::{GoesTo, PickerStyle, ScreenshotConfig};
 use super::Rect;
@@ -31,9 +32,12 @@ use crate::notify::{Notifier, TauriNotifier};
 pub const SHOW_EVENT: &str = "picker:show";
 /// Rust → overlay: the session is over and the overlay hidden; drop its image.
 pub const HIDE_EVENT: &str = "picker:hide";
-/// Rust → overlay (Linux): Enter or F reached the window; the page acts on it (see
-/// `linux_overlay::handle_keys`).
-#[cfg(target_os = "linux")]
+/// Rust → overlays: the open picker's mode changed (P or V on one overlay, or the other mode's
+/// shortcut); every overlay shows it.
+pub const MODE_EVENT: &str = "picker:mode";
+/// Rust → overlay: Enter or F for this overlay; the page takes the whole display. On Linux the
+/// window takes them from the page (see `linux_overlay::handle_keys`); everywhere, another
+/// overlay that had the keyboard hands them over (`picker_key_elsewhere`).
 pub const KEY_EVENT: &str = "picker:key";
 /// Rust → editor: ⌘⇧2 while editing; finish as if Done were pressed.
 pub const FINISH_REQUEST_EVENT: &str = "screenshot:finish-request";
@@ -164,6 +168,50 @@ pub struct ShowPayload {
     /// shows, not with its image.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub margin: Option<Margin>,
+    /// Photo (⌘⇧2) or Video (the record shortcut, Record Screen).
+    pub mode: PickerMode,
+    /// Whether the picker offers Video at all (macOS 15+).
+    pub video: bool,
+    /// Whether the mouse is on this display when the overlays show: its overlay shows the
+    /// toolbar before the mouse moves. Sent when the overlay shows, not with the image.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mouse: Option<bool>,
+    /// The points at the display's bottom that the Dock takes (its visible frame's bottom
+    /// inset): the toolbar sits above it. Sent when the overlay shows, not with the image.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dock: Option<f64>,
+    /// The global shortcuts as Settings has them now, shown in the Photo | Video segment. Sent
+    /// when the overlay shows, not with the image.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shortcuts: Option<PickerShortcuts>,
+}
+
+/// The screenshot and record shortcuts (accelerators, e.g. `CmdOrCtrl+Shift+2`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PickerShortcuts {
+    pub photo: String,
+    pub video: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ModePayload {
+    pub session: u64,
+    pub mode: PickerMode,
+}
+
+/// The display whose overlay shows the toolbar (and takes the keyboard) as the overlays show:
+/// the one under the mouse, or the main display (listed first) when the mouse can't be read.
+fn toolbar_display(displays: &[(u32, Rect)], mouse: Option<super::Point>) -> Option<u32> {
+    displays
+        .iter()
+        .find(|(_, f)| mouse.is_some_and(|p| f.contains(p)))
+        .or(displays.first())
+        .map(|&(id, _)| id)
+}
+
+fn emit_mode(app: &AppHandle, session: u64, mode: PickerMode) {
+    SHOWN.lock().unwrap().set_mode(session, mode);
+    let _ = app.emit(MODE_EVENT, ModePayload { session, mode });
 }
 
 /// An overlay's reach past its display on each side, in points.
@@ -235,7 +283,9 @@ fn install_shortcut_plugin(app: &AppHandle) -> tauri::Result<()> {
                             super::windows_overlay::break_alt_menu();
                         }
                     }
-                    take_screenshot(app);
+                    if !crate::recording::ui::on_shortcut(app, _shortcut) {
+                        take_screenshot(app);
+                    }
                 }
             })
             .build(),
@@ -422,19 +472,127 @@ fn ensure_overlays(app: &AppHandle, displays: &[(u32, Rect)]) {
 }
 
 fn emit_show(app: &AppHandle, payload: ShowPayload) {
+    SHOWN.lock().unwrap().remember(&payload);
     let target = EventTarget::webview_window(label(payload.display));
     let _ = app.emit_to(target, SHOW_EVENT, payload);
+}
+
+/// What each overlay was last told to show, for a page that loads after the events went out:
+/// an overlay built for a display connected since launch is shown before its page has loaded,
+/// so it missed `picker:show` and stayed blank. The page asks for it (`picker_current`) once its
+/// listeners are up.
+#[derive(Debug, Default)]
+struct Shown {
+    open: std::collections::BTreeMap<u32, ShowPayload>,
+    /// The newest session that is over: nothing of it or older is kept.
+    closed: u64,
+}
+
+impl Shown {
+    /// Keeps `p`: a newer session replaces what was kept; the same session's later payloads
+    /// add to it (the image comes after the show, the show's mouse, Dock and shortcuts stay).
+    /// The mode stays as kept: a payload's mode was read before it went out, so it can be
+    /// older than a switch [`Shown::set_mode`] already has.
+    fn remember(&mut self, p: &ShowPayload) {
+        if p.session <= self.closed {
+            return;
+        }
+        match self.open.get_mut(&p.display) {
+            Some(kept) if kept.session == p.session => {
+                kept.frame = p.frame;
+                kept.style = p.style;
+                kept.video = p.video;
+                if p.image.is_some() {
+                    kept.image.clone_from(&p.image);
+                }
+                if p.margin.is_some() {
+                    kept.margin = p.margin;
+                }
+                if p.mouse.is_some() {
+                    kept.mouse = p.mouse;
+                }
+                if p.dock.is_some() {
+                    kept.dock = p.dock;
+                }
+                if p.shortcuts.is_some() {
+                    kept.shortcuts.clone_from(&p.shortcuts);
+                }
+            }
+            Some(kept) if kept.session > p.session => {}
+            _ => {
+                self.open.insert(p.display, p.clone());
+            }
+        }
+    }
+
+    /// P, V or the segment switched session `session`'s mode.
+    fn set_mode(&mut self, session: u64, mode: PickerMode) {
+        for kept in self.open.values_mut().filter(|k| k.session == session) {
+            kept.mode = mode;
+        }
+    }
+
+    /// Session `session` (and every older one) is over.
+    fn close(&mut self, session: u64) {
+        self.closed = self.closed.max(session);
+        let closed = self.closed;
+        self.open.retain(|_, k| k.session > closed);
+    }
+
+    fn current(&self, display: u32) -> Option<ShowPayload> {
+        self.open.get(&display).cloned()
+    }
+}
+
+static SHOWN: std::sync::Mutex<Shown> = std::sync::Mutex::new(Shown {
+    open: std::collections::BTreeMap::new(),
+    closed: 0,
+});
+
+/// What overlay `display` should show now, for its page once it has loaded (see [`Shown`]),
+/// in the session's mode as it is now.
+#[tauri::command]
+pub async fn picker_current(app: AppHandle, display: u32) -> Option<ShowPayload> {
+    let mut p = SHOWN.lock().unwrap().current(display)?;
+    let session = session_state(&app);
+    let id = p.session;
+    let mode = tauri::async_runtime::spawn_blocking(move || session?.picking_mode(id))
+        .await
+        .ok()
+        .flatten();
+    if let Some(mode) = mode {
+        p.mode = mode;
+    }
+    Some(p)
 }
 
 /// ⌘⇧2 or the menu's Take Screenshot. The session may wait on a pick being saved or ask for
 /// permission, so it runs on a background thread.
 pub fn take_screenshot(app: &AppHandle) {
+    open_picker(app, PickerMode::Photo);
+}
+
+/// The record shortcut or the menu's Record Screen: the picker in Video mode.
+pub fn record_screen(app: &AppHandle) {
+    open_picker(app, PickerMode::Video);
+}
+
+/// A pick in Video mode became a recording's source: picking ends without a capture, and the
+/// overlays hide without handing the keyboard back (the ready control takes it).
+pub fn end_pick_for_recording(app: &AppHandle) {
+    if let Some(session) = session_state(app) {
+        session.cancel_pick();
+        hide_overlays(app, session.last_id(), false);
+    }
+}
+
+fn open_picker(app: &AppHandle, mode: PickerMode) {
     let pressed = Instant::now();
     let Some(session) = session_state(app) else {
         return;
     };
     let app = app.clone();
-    std::thread::spawn(move || start(&app, &session, pressed));
+    std::thread::spawn(move || start(&app, &session, pressed, mode));
 }
 
 /// The menu's Take Screenshot. Linux grabs before anything shows, while the menu is still fading
@@ -498,10 +656,15 @@ pub fn edit_last_screenshot(app: &AppHandle) {
     }
 }
 
-/// Runs the shortcut: show the overlays and grab meanwhile, or whatever else the session says.
-/// Background thread.
-fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant) {
-    match session.start() {
+/// Runs the shortcut for `mode`: show the overlays and grab meanwhile, switch an open picker to
+/// `mode`, or whatever else the session says. Background thread.
+fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant, mode: PickerMode) {
+    let video = crate::recording::ui::video_offered(app);
+    // Switch or close is decided, and the overlays told, under the session's lock.
+    match session.start_in(mode, video, |id, m| emit_mode(app, id, m)) {
+        StartOutcome::Switched(id) => {
+            eprintln!("screenshot: the shortcut switched session {id} to {mode:?}");
+        }
         StartOutcome::Picking(id) => {
             let displays = super::display_frames();
             let (shown, s) = (app.clone(), session.clone());
@@ -534,17 +697,59 @@ fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant) {
         }
         StartOutcome::Unsupported => eprintln!("screenshot: not supported here"),
         StartOutcome::FinishingEditor => {
+            // The picker opens after Done, in this mode (the session keeps it).
             request_finish(app);
         }
+    }
+}
+
+/// The Dock's bottom inset on each display, in points (AppKit's visible frames, see
+/// `macos_overlay::bottom_insets`): what the picker's toolbar and the recording controls keep
+/// clear of. From any thread: off the main thread it asks the main thread and waits up to a
+/// second, and is `None` when that wait runs out (keep what you had). Empty off macOS, and for
+/// displays AppKit doesn't list.
+pub fn dock_insets(
+    app: &AppHandle,
+    displays: &[(u32, Rect)],
+) -> Option<std::collections::HashMap<u32, f64>> {
+    #[cfg(target_os = "macos")]
+    {
+        if objc2::MainThreadMarker::new().is_some() {
+            return Some(super::macos_overlay::bottom_insets(displays));
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let displays = displays.to_vec();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(super::macos_overlay::bottom_insets(&displays));
+        })
+        .ok()?;
+        rx.recv_timeout(std::time::Duration::from_secs(1)).ok()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, displays);
+        Some(Default::default())
     }
 }
 
 fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, pressed: Instant) {
     ensure_overlays(app, displays);
     let mouse = super::mouse_location();
-    let style =
-        session_state(app).map_or_else(PickerStyle::default, |s| s.settings().get().picker_style);
+    let settings = session_state(app).map(|s| s.settings().get());
+    let style = settings
+        .as_ref()
+        .map_or_else(PickerStyle::default, |s| s.picker_style);
+    // Read on every show, so a shortcut changed in Settings shows in the next picker.
+    let shortcuts = settings.map(|s| PickerShortcuts {
+        photo: s.shortcut,
+        video: crate::recording::ui::shortcut_accelerator(app).unwrap_or_default(),
+    });
     let mut key = None;
+    let toolbar = toolbar_display(displays, mouse);
+    let mode = session_state(app)
+        .and_then(|s| s.picking_mode(session))
+        .unwrap_or(PickerMode::Photo);
+    let docks = dock_insets(app, displays).unwrap_or_default();
     let frames: Vec<Rect> = displays.iter().map(|&(_, f)| f).collect();
     #[cfg(target_os = "windows")]
     {
@@ -583,10 +788,15 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
                 image: None,
                 style,
                 margin: Some(margin),
+                mode,
+                video: crate::recording::ui::video_offered(app),
+                mouse: Some(toolbar == Some(id)),
+                dock: docks.get(&id).copied(),
+                shortcuts: shortcuts.clone(),
             },
         );
         let _ = w.show();
-        if key.is_none() || mouse.is_some_and(|p| frame.contains(p)) {
+        if key.is_none() || toolbar == Some(id) {
             key = Some(w);
         }
     }
@@ -649,6 +859,11 @@ fn grab_and_publish(
                                     image: Some(image_url(d.id, id)),
                                     style,
                                     margin: None,
+                                    mode: session.picking_mode(id).unwrap_or(PickerMode::Photo),
+                                    video: crate::recording::ui::video_offered(app),
+                                    mouse: None,
+                                    dock: None,
+                                    shortcuts: None,
                                 },
                             );
                         }
@@ -664,6 +879,7 @@ fn grab_and_publish(
 /// Hides every overlay and tells it session `session` is over (it drops the image, and ignores a
 /// late one). With `release`, hands the keyboard back to the previous app as well.
 fn hide_overlays(app: &AppHandle, session: u64, release: bool) {
+    SHOWN.lock().unwrap().close(session);
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         // Windows lets only the app in front hand the keyboard on: do it while we still are.
@@ -943,11 +1159,51 @@ pub fn cors_origin<'a>(origin: &'a str, dev_origin: Option<&str>) -> Option<&'a 
     ours.then_some(origin)
 }
 
+/// The overlay an Enter or F pressed in `from`'s overlay is for: the display under the mouse,
+/// when that is another display. `None` when it is `from` itself or can't be told.
+fn key_target(displays: &[(u32, Rect)], mouse: Option<super::Point>, from: u32) -> Option<u32> {
+    let p = mouse?;
+    let (id, _) = displays.iter().find(|(_, f)| f.contains(p))?;
+    (*id != from).then_some(*id)
+}
+
+/// Enter or F in an overlay the mouse isn't known to be over: the overlay holding the keyboard
+/// can be on another display than the mouse. Sends the key to the overlay under the mouse
+/// (`picker:key`, which takes the whole display there) and says whether it did; when not, the
+/// asking overlay acts itself.
+#[tauri::command]
+pub async fn picker_key_elsewhere(app: AppHandle, display: u32, key: String) -> bool {
+    if key != "Enter" && key != "f" {
+        return false;
+    }
+    let target = tauri::async_runtime::spawn_blocking(move || {
+        key_target(&super::display_frames(), super::mouse_location(), display)
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(target) = target else {
+        return false;
+    };
+    let visible = app
+        .get_webview_window(&label(target))
+        .is_some_and(|w| w.is_visible().unwrap_or(false));
+    visible
+        && app
+            .emit_to(EventTarget::webview_window(label(target)), KEY_EVENT, key)
+            .is_ok()
+}
+
 /// The window under the mouse, in overlay-local points, while the picker is open.
 #[tauri::command]
-pub async fn picker_hover(app: AppHandle, display: u32, x: f64, y: f64) -> Option<Rect> {
+pub async fn picker_hover(
+    app: AppHandle,
+    display: u32,
+    x: f64,
+    y: f64,
+) -> Option<super::session::HoverInfo> {
     let session = session_state(&app)?;
-    tauri::async_runtime::spawn_blocking(move || session.hover(display, x, y))
+    tauri::async_runtime::spawn_blocking(move || session.hover_info(display, x, y))
         .await
         .ok()
         .flatten()
@@ -989,6 +1245,21 @@ pub async fn picker_finish(
             Err(format!("{e:#}"))
         }
     }
+}
+
+/// P or V on an overlay: the open picker shows `mode` on every overlay. Ignored once session
+/// `session` is over, and for Video when it isn't offered.
+#[tauri::command]
+pub async fn picker_set_mode(app: AppHandle, session: u64, mode: PickerMode) {
+    let Some(s) = session_state(&app) else {
+        return;
+    };
+    let video = crate::recording::ui::video_offered(&app);
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        // Checked, set and told under the session's lock: two quick presses can't cross.
+        s.set_mode(session, mode, video, |m| emit_mode(&app, session, m));
+    })
+    .await;
 }
 
 /// Esc on the overlays: nothing is captured and the clipboard is untouched. Async, so a pick
@@ -1042,9 +1313,10 @@ pub async fn screenshot_done(
     if !matches!(outcome, FinishOutcome::Failed(_)) {
         close_editor(&app);
         match session.take_pending() {
-            Some(Pending::Pick) => {
+            Some(Pending::Pick(mode)) => {
                 let app = app.clone();
-                std::thread::spawn(move || start(&app, &session, Instant::now()));
+                // In the mode of the shortcut that asked for the finish.
+                std::thread::spawn(move || start(&app, &session, Instant::now(), mode));
             }
             Some(Pending::Open { path, beside }) => open_image(&app, path, beside),
             None => {}
@@ -1093,6 +1365,22 @@ mod tests {
 
     fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
         Rect { x, y, w, h }
+    }
+
+    /// A second display: F with the keyboard in the main display's overlay and the mouse on the
+    /// other goes to the other (the hands-on test took the main one).
+    #[test]
+    fn a_key_goes_to_the_overlay_under_the_mouse() {
+        let main = r(0., 0., 1680., 1050.);
+        let above = r(-671., -1440., 3440., 1440.);
+        let displays = [(1, main), (2, above)];
+        let at = |x: f64, y: f64| Some(crate::screenshot::Point { x, y });
+        assert_eq!(key_target(&displays, at(1000., -700.), 1), Some(2));
+        assert_eq!(key_target(&displays, at(800., 500.), 2), Some(1));
+        // Already there, off every display, or no mouse: the asking overlay acts.
+        assert_eq!(key_target(&displays, at(800., 500.), 1), None);
+        assert_eq!(key_target(&displays, at(5000., 5000.), 1), None);
+        assert_eq!(key_target(&displays, None, 1), None);
     }
 
     #[test]
@@ -1239,6 +1527,30 @@ mod tests {
     }
 
     #[test]
+    fn the_toolbar_shows_under_the_mouse_or_on_the_main_display() {
+        let displays = [(1, r(0., 0., 1512., 982.)), (2, r(1512., 0., 1920., 1080.))];
+        let at = |x, y| Some(super::super::Point { x, y });
+        assert_eq!(toolbar_display(&displays, at(2000., 500.)), Some(2));
+        assert_eq!(toolbar_display(&displays, at(10., 10.)), Some(1));
+        // The mouse can't be read, or is on no display: the main one (listed first).
+        assert_eq!(toolbar_display(&displays, None), Some(1));
+        assert_eq!(toolbar_display(&displays, at(-50., -50.)), Some(1));
+        assert_eq!(toolbar_display(&[], None), None);
+    }
+
+    #[test]
+    fn mode_payload_and_mode_from_the_page() {
+        let v = serde_json::to_value(ModePayload {
+            session: 4,
+            mode: PickerMode::Video,
+        })
+        .unwrap();
+        assert_eq!(v, serde_json::json!({ "session": 4, "mode": "video" }));
+        let m: PickerMode = serde_json::from_value(serde_json::json!("photo")).unwrap();
+        assert_eq!(m, PickerMode::Photo);
+    }
+
+    #[test]
     fn an_open_before_setup_is_held_until_setup() {
         let held = LaunchOpen::default();
         assert_eq!(held.take(), None);
@@ -1250,6 +1562,51 @@ mod tests {
             Some((std::path::PathBuf::from("/b.png"), true))
         );
         assert_eq!(held.take(), None);
+    }
+
+    /// A display connected after launch: its overlay's page loads after the show went out, and
+    /// asks for it. It gets the session's show with its image and mode, and nothing once over.
+    #[test]
+    fn a_late_page_gets_what_its_overlay_shows() {
+        let show = |session: u64, image: Option<&str>, mouse: Option<bool>| ShowPayload {
+            display: 2,
+            session,
+            frame: r(-671., -1440., 3440., 1440.),
+            image: image.map(str::to_string),
+            style: PickerStyle::Glow,
+            margin: None,
+            mode: PickerMode::Video,
+            video: true,
+            mouse,
+            dock: mouse.map(|_| 0.),
+            shortcuts: None,
+        };
+        let mut shown = Shown::default();
+        assert_eq!(shown.current(2), None);
+        shown.remember(&show(5, None, Some(true)));
+        shown.remember(&show(5, Some("frozen://2?s=5"), None));
+        shown.set_mode(5, PickerMode::Photo);
+        let now = shown.current(2).unwrap();
+        assert_eq!(now.image.as_deref(), Some("frozen://2?s=5"));
+        assert_eq!(now.mouse, Some(true));
+        assert_eq!(now.dock, Some(0.));
+        assert_eq!(now.mode, PickerMode::Photo);
+        // An image read before a switch doesn't undo it.
+        let mut late = show(5, Some("frozen://2?s=5"), None);
+        late.mode = PickerMode::Video;
+        shown.remember(&late);
+        assert_eq!(shown.current(2).unwrap().mode, PickerMode::Photo);
+        // An older session's late image changes nothing.
+        shown.remember(&show(4, Some("frozen://2?s=4"), None));
+        assert_eq!(shown.current(2).unwrap().session, 5);
+        // Over: nothing to show, and a late image for it isn't kept.
+        shown.close(5);
+        assert_eq!(shown.current(2), None);
+        shown.remember(&show(5, Some("frozen://2?s=5"), None));
+        assert_eq!(shown.current(2), None);
+        // The next session replaces it.
+        shown.remember(&show(6, None, Some(false)));
+        assert_eq!(shown.current(2).unwrap().session, 6);
     }
 
     #[test]
@@ -1266,6 +1623,14 @@ mod tests {
                 right: 0.,
                 bottom: 8.,
             }),
+            mode: PickerMode::Video,
+            video: true,
+            mouse: Some(true),
+            dock: Some(70.),
+            shortcuts: Some(PickerShortcuts {
+                photo: "CmdOrCtrl+Shift+2".into(),
+                video: "CmdOrCtrl+Shift+1".into(),
+            }),
         };
         let v = serde_json::to_value(&show).unwrap();
         assert_eq!(
@@ -1274,6 +1639,20 @@ mod tests {
         );
         // The overlay draws in the style chosen in Settings.
         assert_eq!(v["style"], "frosted");
+        // The record shortcut opens it in Video mode.
+        assert_eq!(
+            (v["mode"].as_str(), v["video"].as_bool()),
+            (Some("video"), Some(true))
+        );
+        // The overlay under the mouse shows the toolbar before the mouse moves.
+        assert_eq!(v["mouse"], true);
+        // The toolbar sits above the Dock.
+        assert_eq!(v["dock"], 70.);
+        // Each mode's segment shows its global shortcut, as Settings has it.
+        assert_eq!(
+            v["shortcuts"],
+            serde_json::json!({ "photo": "CmdOrCtrl+Shift+2", "video": "CmdOrCtrl+Shift+1" })
+        );
         assert_eq!(
             v["margin"],
             serde_json::json!({ "left": 8., "top": 8., "right": 0., "bottom": 8. })

@@ -1,0 +1,212 @@
+{
+  "stamp": "2026-12-05_13-27-30",
+  "commit": "f605f4e",
+  "model": "claude-opus-5[1m]",
+  "grader_model": "same as model",
+  "fixtures": "v1",
+  "arms": [
+    "A",
+    "B",
+    "C"
+  ],
+  "arms_run": [
+    "C"
+  ],
+  "runs_per_arm": 5,
+  "reuse": "2026-12-05_12-50-10",
+  "overall": "PASS",
+  "overall_net": "PASS",
+  "verdicts": {
+    "jump": {
+      "pass": true,
+      "why": "C 5/5 vs A 3/5, B 0/5; C 99969 vs cheapest finder 927580 (11%; bar 463790)"
+    },
+    "double": {
+      "pass": true,
+      "why": "C 5/5 vs A 5/5, B 4/5; C 25282 vs cheapest finder 57031 (44%; bar 28516)"
+    },
+    "wrong": {
+      "pass": true,
+      "why": "C 5/5 vs A 5/5, B 5/5; C 22972 vs cheapest finder 46479 (49%; bar 23240)"
+    }
+  },
+  "verdicts_net": {
+    "jump": {
+      "pass": true,
+      "why": "C 5/5 vs A 3/5, B 0/5; C 94046 vs cheapest finder 921559 (10%; bar 460780)"
+    },
+    "double": {
+      "pass": true,
+      "why": "C 5/5 vs A 5/5, B 4/5; C 19359 vs cheapest finder 52235 (37%; bar 26117)"
+    },
+    "wrong": {
+      "pass": true,
+      "why": "C 5/5 vs A 5/5, B 5/5; C 17049 vs cheapest finder 41683 (41%; bar 20841)"
+    }
+  },
+  "table": [
+    {
+      "bug": "jump",
+      "arm": "A",
+      "n": 5,
+      "found": 3,
+      "on_time": 4,
+      "correct": 3,
+      "tokens_mean": 927580.4,
+      "tokens_min": 326594,
+      "tokens_max": 1562355,
+      "cost_usd": 1.3764,
+      "duration_s": 312.4,
+      "tool_calls": 35.0,
+      "errors": 0,
+      "baseline_tokens": 6021.3,
+      "net_tokens_mean": 921559.1,
+      "reused_from": "2026-12-05_12-50-10"
+    },
+    {
+      "bug": "jump",
+      "arm": "B",
+      "n": 5,
+      "found": 0,
+      "on_time": 0,
+      "correct": 0,
+      "tokens_mean": 38071.8,
+      "tokens_min": 34385,
+      "tokens_max": 52141,
+      "cost_usd": 0.3148,
+      "duration_s": 30.6,
+      "tool_calls": 9.0,
+      "errors": 0,
+      "baseline_tokens": 4796.7,
+      "net_tokens_mean": 33275.1,
+      "reused_from": "2026-12-05_12-50-10"
+    },
+    {
+      "bug": "jump",
+      "arm": "C",
+      "n": 5,
+      "found": 5,
+      "on_time": 5,
+      "correct": 5,
+      "tokens_mean": 99969.2,
+      "tokens_min": 61977,
+      "tokens_max": 160273,
+      "cost_usd": 0.3968,
+      "duration_s": 117.4,
+      "tool_calls": 7.0,
+      "errors": 0,
+      "baseline_tokens": 5923.0,
+      "net_tokens_mean": 94046.2,
+      "reused_from": null
+    },
+    {
+      "bug": "double",
+      "arm": "A",
+      "n": 5,
+      "found": 5,
+      "on_time": 5,
+      "correct": 5,
+      "tokens_mean": 125323.6,
+      "tokens_min": 83708,
+      "tokens_max": 212613,
+      "cost_usd": 0.3657,
+      "duration_s": 60.8,
+      "tool_calls": 11.2,
+      "errors": 0,
+      "baseline_tokens": 6021.3,
+      "net_tokens_mean": 119302.3,
+      "reused_from": "2026-12-05_12-50-10"
+    },
+    {
+      "bug": "double",
+      "arm": "B",
+      "n": 5,
+      "found": 5,
+      "on_time": 4,
+      "correct": 4,
+      "tokens_mean": 57031.4,
+      "tokens_min": 47301,
+      "tokens_max": 59561,
+      "cost_usd": 0.3526,
+      "duration_s": 27.4,
+      "tool_calls": 10.4,
+      "errors": 0,
+      "baseline_tokens": 4796.7,
+      "net_tokens_mean": 52234.7,
+      "reused_from": "2026-12-05_12-50-10"
+    },
+    {
+      "bug": "double",
+      "arm": "C",
+      "n": 5,
+      "found": 5,
+      "on_time": 5,
+      "correct": 5,
+      "tokens_mean": 25281.8,
+      "tokens_min": 23350,
+      "tokens_max": 32622,
+      "cost_usd": 0.0972,
+      "duration_s": 17.8,
+      "tool_calls": 2.2,
+      "errors": 0,
+      "baseline_tokens": 5923.0,
+      "net_tokens_mean": 19358.8,
+      "reused_from": null
+    },
+    {
+      "bug": "wrong",
+      "arm": "A",
+      "n": 5,
+      "found": 5,
+      "on_time": 5,
+      "correct": 5,
+      "tokens_mean": 206896.8,
+      "tokens_min": 74144,
+      "tokens_max": 390627,
+      "cost_usd": 0.4559,
+      "duration_s": 88.6,
+      "tool_calls": 15.8,
+      "errors": 0,
+      "baseline_tokens": 6021.3,
+      "net_tokens_mean": 200875.5,
+      "reused_from": "2026-12-05_12-50-10"
+    },
+    {
+      "bug": "wrong",
+      "arm": "B",
+      "n": 5,
+      "found": 5,
+      "on_time": 5,
+      "correct": 5,
+      "tokens_mean": 46479.2,
+      "tokens_min": 46386,
+      "tokens_max": 46580,
+      "cost_usd": 0.2807,
+      "duration_s": 23.3,
+      "tool_calls": 8.0,
+      "errors": 0,
+      "baseline_tokens": 4796.7,
+      "net_tokens_mean": 41682.5,
+      "reused_from": "2026-12-05_12-50-10"
+    },
+    {
+      "bug": "wrong",
+      "arm": "C",
+      "n": 5,
+      "found": 5,
+      "on_time": 5,
+      "correct": 5,
+      "tokens_mean": 22971.8,
+      "tokens_min": 22838,
+      "tokens_max": 23247,
+      "cost_usd": 0.0888,
+      "duration_s": 17.5,
+      "tool_calls": 2.0,
+      "errors": 0,
+      "baseline_tokens": 5923.0,
+      "net_tokens_mean": 17048.8,
+      "reused_from": null
+    }
+  ],
+  "note": "Iteration 1 (C only): contact sheet before/after each change, smaller drill-down. PASS; wrong by 268 tokens."
+}

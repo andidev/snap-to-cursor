@@ -1,0 +1,58 @@
+{
+  "request_id": null,
+  "kind": "recording",
+  "path": "video.mp4",
+  "mime": "video/mp4",
+  "bytes": 417656,
+  "captured_at": "2026-12-05T11:38:04.731800Z",
+  "prompt": null,
+  "origin": "owner",
+  "media": {
+    "source": {
+      "window": {
+        "id": 647,
+        "title": "Larkspur Goods - Checkout"
+      }
+    },
+    "duration_ms": 8355,
+    "width": 1920,
+    "height": 1320,
+    "fps": 30,
+    "audio": "none",
+    "format": "mp4",
+    "trim": {
+      "start_ms": 0,
+      "end_ms": 8355
+    },
+    "export": "ready",
+    "clicks": [
+      {
+        "t_ms": 2019,
+        "x": 328,
+        "y": 296
+      }
+    ],
+    "motion": [
+      {
+        "start_ms": 1950,
+        "end_ms": 2087,
+        "rect": [
+          192,
+          112,
+          1072,
+          240
+        ]
+      },
+      {
+        "start_ms": 2360,
+        "end_ms": 2428,
+        "rect": [
+          1440,
+          176,
+          336,
+          1088
+        ]
+      }
+    ]
+  }
+}

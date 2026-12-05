@@ -221,6 +221,9 @@ pub fn write_clipboard(input: &PasteInput) -> anyhow::Result<()> {
             CaptureKind::Screenshot => {
                 anyhow::bail!("screenshots are copied by the screenshot session")
             }
+            CaptureKind::Recording => {
+                anyhow::bail!("recordings are copied by the recording session")
+            }
             CaptureKind::Video | CaptureKind::File => {
                 let what = if input.kind == CaptureKind::File {
                     "file"
@@ -236,6 +239,23 @@ pub fn write_clipboard(input: &PasteInput) -> anyhow::Result<()> {
                 anyhow::ensure!(ok, "could not write the {what} to the clipboard");
             }
         }
+        Ok(())
+    })
+}
+
+/// A finished file for ⌘V: its file URL plus its absolute path as plain text, which Finder,
+/// Slack and terminals accept.
+pub fn write_file_clipboard(path: &Path) -> anyhow::Result<()> {
+    autoreleasepool(|_| {
+        let path = absolute(path);
+        anyhow::ensure!(path.is_file(), "{} is not a file", path.display());
+        let url = file_url_string(&path)?;
+        let text = NSString::from_str(&path.to_string_lossy());
+        let pb = NSPasteboard::generalPasteboard();
+        pb.clearContents();
+        let ok = pb.setString_forType(&url, unsafe { NSPasteboardTypeFileURL })
+            && pb.setString_forType(&text, unsafe { NSPasteboardTypeString });
+        anyhow::ensure!(ok, "could not write the file to the clipboard");
         Ok(())
     })
 }

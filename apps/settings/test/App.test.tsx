@@ -897,6 +897,138 @@ describe("settings App, screenshots", () => {
   });
 });
 
+describe("settings App, screen recordings", () => {
+  const rec = {
+    supported: true,
+    config: {
+      shortcut: "CmdOrCtrl+Shift+1",
+      goes_to: "clipboard",
+      format: "mp4",
+      countdown_s: 0,
+      mic_device: null as string | null,
+      last_mic_device: null as string | null,
+      computer_audio: false,
+      show_clicks: true,
+    },
+    mic_permission: "not_asked",
+    mic_devices: [
+      { id: "BuiltInMic", name: "MacBook Pro Microphone" },
+      { id: "AirPods", name: "AirPods" },
+    ],
+  };
+  const withRec = { ...status, recording: rec };
+  beforeEach(() => {
+    current = withRec;
+  });
+
+  it("recordings_group_rows", async () => {
+    current = { ...withRec, delivery: { mode: "paste", folder_name: "Shots" } };
+    await renderApp();
+    expect(screen.getByText("Screen recordings")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Shortcut ⌘⇧1" })).toBeTruthy();
+    const goesTo = screen.getByRole("radiogroup", { name: "Recordings go to" });
+    expect((within(goesTo).getByRole("radio", { name: "Clipboard" }) as HTMLInputElement).checked).toBe(true);
+    const format = screen.getByRole("radiogroup", { name: "Format" });
+    expect((within(format).getByRole("radio", { name: "MP4" }) as HTMLInputElement).checked).toBe(true);
+    const countdown = screen.getByRole("radiogroup", { name: "Countdown" });
+    expect(within(countdown).getAllByRole("radio").map((r) => r.parentElement?.textContent)).toEqual([
+      "Off",
+      "3 s",
+      "5 s",
+    ]);
+    expect((within(countdown).getByRole("radio", { name: "Off" }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByRole("switch", { name: "Record computer audio" })).toBeTruthy();
+    const mic = screen.getByRole("combobox", { name: "Microphone" }) as HTMLSelectElement;
+    expect(Array.from(mic.options).map((o) => o.textContent)).toEqual([
+      "Off",
+      "MacBook Pro Microphone",
+      "AirPods",
+    ]);
+    expect(mic.value).toBe("");
+    const clicks = screen.getByRole("switch", { name: "Show clicks" }) as HTMLInputElement;
+    expect(clicks.checked).toBe(true);
+    expect(screen.getByText("Draws a ring where you click into the video. Agents always get the clicks as text.")).toBeTruthy();
+  });
+
+  it("recordings_rows_save_each_change", async () => {
+    await renderApp();
+    const click = async (el: HTMLElement) => {
+      await act(async () => {
+        fireEvent.click(el);
+      });
+    };
+    await click(within(screen.getByRole("radiogroup", { name: "Format" })).getByRole("radio", { name: "GIF" }));
+    expect(invoke).toHaveBeenCalledWith("set_recording_format", { format: "gif" });
+    await click(within(screen.getByRole("radiogroup", { name: "Countdown" })).getByRole("radio", { name: "5 s" }));
+    expect(invoke).toHaveBeenCalledWith("set_recording_countdown", { seconds: 5 });
+    await click(within(screen.getByRole("radiogroup", { name: "Recordings go to" })).getByRole("radio", { name: "Downloads" }));
+    expect(invoke).toHaveBeenCalledWith("set_recording_goes_to", { goesTo: "folder" });
+    await click(screen.getByRole("switch", { name: "Record computer audio" }));
+    expect(invoke).toHaveBeenCalledWith("set_recording_computer_audio", { enabled: true });
+    await click(screen.getByRole("switch", { name: "Show clicks" }));
+    expect(invoke).toHaveBeenCalledWith("set_recording_show_clicks", { enabled: false });
+    await act(async () => {
+      fireEvent.change(screen.getByRole("combobox", { name: "Microphone" }), { target: { value: "AirPods" } });
+    });
+    expect(invoke).toHaveBeenCalledWith("set_recording_mic_device", { device: "AirPods" });
+    await act(async () => {
+      fireEvent.change(screen.getByRole("combobox", { name: "Microphone" }), { target: { value: "" } });
+    });
+    expect(invoke).toHaveBeenCalledWith("set_recording_mic_device", { device: null });
+  });
+
+  it("old_macos_shows_one_line", async () => {
+    current = { ...withRec, recording: { ...rec, supported: false, mic_devices: [] } };
+    await renderApp();
+    expect(screen.getByText("Screen recordings")).toBeTruthy();
+    expect(screen.getByText("Screen recordings need macOS 15 Sequoia or later.")).toBeTruthy();
+    expect(screen.queryByRole("radiogroup", { name: "Format" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Microphone" })).toBeNull();
+    expect(screen.queryByText("Microphone")).toBeNull();
+  });
+
+  it("microphone_permission_row_states", async () => {
+    await renderApp();
+    expect(screen.getByText("Not asked yet")).toBeTruthy();
+    expect(screen.getByText("Asked the first time you turn on Mic")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open Settings" })).toBeNull();
+    cleanup();
+
+    current = { ...withRec, recording: { ...rec, mic_permission: "allowed" } };
+    await renderApp();
+    const labels = screen.getAllByText("Microphone");
+    const permissionRow = labels[labels.length - 1].parentElement as HTMLElement;
+    expect(within(permissionRow).getByText("Allowed")).toBeTruthy();
+    expect(screen.queryByText("Asked the first time you turn on Mic")).toBeNull();
+    cleanup();
+
+    current = { ...withRec, recording: { ...rec, mic_permission: "denied" } };
+    await renderApp();
+    expect(screen.queryByText("Asked the first time you turn on Mic")).toBeNull();
+    const buttons = screen.getAllByRole("button", { name: "Open Settings" });
+    await act(async () => {
+      fireEvent.click(buttons[buttons.length - 1]);
+    });
+    expect(invoke).toHaveBeenCalledWith("recording_open_mic_settings");
+  });
+
+  it("denied microphone with a device chosen says recordings have no voice", async () => {
+    current = {
+      ...withRec,
+      recording: { ...rec, mic_permission: "denied", config: { ...rec.config, mic_device: "AirPods" } },
+    };
+    await renderApp();
+    expect(screen.getByText("Microphone access is off; recordings have no voice.")).toBeTruthy();
+    expect((screen.getByRole("combobox", { name: "Microphone" }) as HTMLSelectElement).value).toBe("AirPods");
+  });
+
+  it("no recording group off the Mac", async () => {
+    current = { ...withRec, platform: "windows", recording: { ...rec, supported: false } };
+    await renderApp();
+    expect(screen.queryByText("Screen recordings")).toBeNull();
+  });
+});
+
 describe("shortcut text", () => {
   it("is symbols on the Mac and words on Windows", () => {
     expect(shortcutSymbols("CmdOrCtrl+Shift+2", false)).toBe("⌘⇧2");

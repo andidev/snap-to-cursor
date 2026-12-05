@@ -318,6 +318,7 @@ mod tests {
             prompt: None,
             origin: crate::store::Origin::Agent,
             name: None,
+            media: None,
         }
     }
 

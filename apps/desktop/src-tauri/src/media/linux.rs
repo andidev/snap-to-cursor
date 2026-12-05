@@ -99,7 +99,12 @@ impl Tools {
 }
 
 /// Runs one tool by absolute path; kills it after `timeout`.
-fn run_tool(tool: &Path, name: &str, args: &[OsString], timeout: Duration) -> anyhow::Result<Vec<u8>> {
+fn run_tool(
+    tool: &Path,
+    name: &str,
+    args: &[OsString],
+    timeout: Duration,
+) -> anyhow::Result<Vec<u8>> {
     let mut child = Command::new(tool)
         .args(args)
         .stdin(Stdio::null())
@@ -179,6 +184,14 @@ impl MediaBackend for LinuxMedia {
         Tools::from_env().frames(path, n)
     }
 
+    fn frames_between(
+        &self,
+        _path: &Path,
+        _times_s: &[f64],
+    ) -> anyhow::Result<Vec<anyhow::Result<DynamicImage>>> {
+        Err(MissingCodec("Frame stepping is not supported on this system yet.".into()).into())
+    }
+
     fn video_duration_secs(&self, path: &Path) -> anyhow::Result<f64> {
         Tools::from_env().duration(path)
     }
@@ -225,9 +238,13 @@ mod tests {
     fn hung_tool_is_killed_at_timeout() {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("ffprobe");
-        std::fs::write(&script, "#!/bin/sh
+        std::fs::write(
+            &script,
+            "#!/bin/sh
 sleep 30
-").unwrap();
+",
+        )
+        .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let tools =
             Tools::with_search_path(dir.path().into()).with_timeout(Duration::from_millis(300));

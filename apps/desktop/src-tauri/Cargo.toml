@@ -26,6 +26,8 @@ base64 = "0.22"
 subtle = "2"
 anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+gif = "0.14"
+color_quant = "1.1"
 png-fast = { path = "crates/png-fast" }
 rmcp = { version = "3.12", features = ["server", "macros", "transport-streamable-http-server", "transport-io", "client", "transport-streamable-http-client-reqwest"] }
 tauri-plugin-notification = "2"
@@ -73,13 +75,15 @@ libc = "0.2"
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = "0.3"
-objc2-av-foundation = { version = "0.3", features = ["objc2-core-media"] }
+objc2-av-foundation = { version = "0.3", features = ["objc2-core-media", "AVAsset", "AVAssetExportSession", "AVComposition", "AVCaptureDevice", "AVMediaFormat"] }
 objc2-core-foundation = "0.3"
 objc2-core-graphics = "0.3"
 objc2-core-media = "0.3"
+objc2-core-video = "0.3"
+dispatch2 = "0.3"
 objc2-foundation = "0.3"
 objc2-image-io = "0.3"
-objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "SCShareableContent", "SCScreenshotManager", "SCStream", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "SCShareableContent", "SCScreenshotManager", "SCStream", "SCRecordingOutput", "SCError", "block2", "dispatch2", "libc", "objc2-av-foundation", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media"] }
 objc2-user-notifications = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]

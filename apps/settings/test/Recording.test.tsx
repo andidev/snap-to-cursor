@@ -1,0 +1,317 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import Ready from "../src/recording/Ready";
+import RecPill from "../src/recording/RecPill";
+import Outline from "../src/recording/Outline";
+
+type Handler = (e: { payload: unknown }) => void;
+let handlers: Record<string, Handler[]> = {};
+let current: object | null = null;
+
+const state = (over: object = {}) => ({
+  phase: "ready",
+  elapsed_ms: 0,
+  disk_warning: false,
+  mic: false,
+  mic_wanted: false,
+  mic_permission: "allowed",
+  computer_audio: false,
+  show_clicks: true,
+  countdown_s: 0,
+  source: { area: { display: 1, rect: { x: 340, y: 196, w: 560, h: 420 } } },
+  frame: { x: 340, y: 196, w: 560, h: 420 },
+  overlay: { x: 100, y: 100, w: 1280, h: 800 },
+  ...over,
+});
+
+beforeEach(() => {
+  handlers = {};
+  current = state();
+  vi.mocked(listen).mockImplementation(async (event: string, h: unknown) => {
+    (handlers[event] ??= []).push(h as Handler);
+    return () => {};
+  });
+  vi.mocked(invoke).mockImplementation(async (cmd: string) => (cmd === "recording_state" ? current : null));
+});
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+});
+
+async function mount(ui: React.ReactElement) {
+  render(ui);
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+async function push(payload: object) {
+  await act(async () => {
+    for (const h of handlers["recording://state"] ?? []) h({ payload });
+  });
+}
+
+const calls = (cmd: string) => vi.mocked(invoke).mock.calls.filter(([c]) => c === cmd);
+
+describe("ready control", () => {
+  it("ready_window_pick_has_no_handles", async () => {
+    await mount(<Ready />);
+    expect(screen.getAllByTestId("handle")).toHaveLength(4);
+    await push(state({ source: { window: { id: 7, title: "Acme Projects" } } }));
+    expect(screen.queryAllByTestId("handle")).toHaveLength(0);
+    expect(screen.getByText(/Acme Projects/)).toBeTruthy();
+  });
+
+  it("draws_the_frame_at_frame_minus_overlay", async () => {
+    await mount(<Ready />);
+    const frame = screen.getByTestId("ready-frame");
+    expect(frame.style.left).toBe("240px");
+    expect(frame.style.top).toBe("96px");
+    expect(frame.style.width).toBe("560px");
+  });
+
+  it("ready_shows_audio_icon_only_when_on", async () => {
+    await mount(<Ready />);
+    expect(screen.queryByLabelText("Records computer audio")).toBeNull();
+    await push(state({ computer_audio: true }));
+    expect(screen.getByLabelText("Records computer audio")).toBeTruthy();
+  });
+
+  it("enter_records_and_esc_cancels", async () => {
+    await mount(<Ready />);
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(calls("recording_record")).toHaveLength(1);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(calls("recording_discard")).toHaveLength(1);
+  });
+
+  it("any_key_cancels_the_countdown", async () => {
+    await mount(<Ready />);
+    await push(state({ phase: "countdown", countdown_s: 3 }));
+    expect(screen.getByTestId("count").textContent).toBe("3");
+    fireEvent.keyDown(window, { key: "a" });
+    expect(calls("recording_cancel_countdown")).toHaveLength(1);
+    expect(calls("recording_record")).toHaveLength(0);
+  });
+
+  it("a_denied_mic_shows_at_once", async () => {
+    current = state({ mic: false, mic_wanted: true, mic_permission: "denied" });
+    await mount(<Ready />);
+    expect(screen.getByText(/Microphone is off for SnapToCursor/)).toBeTruthy();
+    // The mic that is on but not denied: no popover.
+    await push(state({ mic: true, mic_wanted: true, mic_permission: "allowed" }));
+    expect(screen.queryByText(/Microphone is off for SnapToCursor/)).toBeNull();
+  });
+
+  it("a_record_that_fails_says_why", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "recording_state") return current;
+      if (cmd === "recording_record") throw "the window isn't available any more";
+      return null;
+    });
+    await mount(<Ready />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Record/ }));
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("alert").textContent).toMatch(/the window isn't available any more/);
+  });
+
+  it("enter_on_a_focused_button_and_auto_repeat_do_nothing_more", async () => {
+    await mount(<Ready />);
+    const btn = screen.getByRole("button", { name: /Show clicks/ });
+    btn.focus();
+    fireEvent.keyDown(btn, { key: "Enter" });
+    fireEvent.keyDown(btn, { key: " " });
+    expect(calls("recording_record")).toHaveLength(0);
+    // A held Enter repeats: one record only.
+    fireEvent.keyDown(window, { key: "Enter" });
+    fireEvent.keyDown(window, { key: "Enter", repeat: true });
+    expect(calls("recording_record")).toHaveLength(1);
+    // Auto-repeat never cancels the countdown it started.
+    await push(state({ phase: "countdown", countdown_s: 3 }));
+    fireEvent.keyDown(window, { key: "Enter", repeat: true });
+    expect(calls("recording_cancel_countdown")).toHaveLength(0);
+  });
+
+  it("clicks_toggle_calls_the_command", async () => {
+    await mount(<Ready />);
+    fireEvent.click(screen.getByRole("button", { name: /Show clicks/ }));
+    expect(calls("recording_toggle_clicks")).toHaveLength(1);
+  });
+
+  it("show_clicks_off_looks_off_even_under_the_mouse", async () => {
+    // The owner's bug: On was the hover colour, so under the mouse a click changed nothing
+    // visible. Off now says so, like Mic.
+    let on = true;
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "recording_state") return current;
+      if (cmd === "recording_toggle_clicks") return (on = !on);
+      return null;
+    });
+    await mount(<Ready />);
+    const btn = () => screen.getByRole("button", { name: /Show clicks/ });
+    expect(btn().getAttribute("aria-pressed")).toBe("true");
+    expect(btn().textContent).not.toMatch(/off/);
+    await act(async () => {
+      fireEvent.click(btn());
+      await Promise.resolve();
+    });
+    expect(btn().getAttribute("aria-pressed")).toBe("false");
+    expect(btn().textContent).toMatch(/Show clicks off/);
+    await act(async () => {
+      fireEvent.click(btn());
+      await Promise.resolve();
+    });
+    expect(btn().getAttribute("aria-pressed")).toBe("true");
+    expect(btn().textContent).not.toMatch(/off/);
+  });
+
+  it("show_clicks_and_mic_keep_room_for_off_so_the_control_never_changes_width", async () => {
+    // The hands-on test: "off" coming and going moved the buttons by about 10 pt under the mouse.
+    let on = true;
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "recording_state") return current;
+      if (cmd === "recording_toggle_clicks") return (on = !on);
+      return null;
+    });
+    await mount(<Ready />);
+    const tag = (name: RegExp) => screen.getByRole("button", { name }).querySelector('[data-testid="off-tag"]');
+    // On: the room is there, invisible, drawn by CSS rather than text.
+    expect(tag(/Show clicks/)?.className).toMatch(/\binvisible\b/);
+    expect(tag(/Show clicks/)?.className).toContain("after:content-['off']");
+    expect(tag(/Show clicks/)?.textContent).toBe("");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Show clicks/ }));
+      await Promise.resolve();
+    });
+    // Off: the same slot shows "off".
+    expect(tag(/Show clicks/)?.className).not.toMatch(/\binvisible\b/);
+    expect(tag(/Show clicks/)?.textContent).toBe(" off");
+    // Mic keeps the same slot whichever way it is.
+    expect(tag(/Mic/)).toBeTruthy();
+  });
+
+  it("ready_control_stays_above_the_dock", async () => {
+    // The hands-on test: for a whole screen the control sat on the Dock's icons.
+    const bar = () => screen.getByRole("button", { name: /Record/ }).parentElement as HTMLElement;
+    const whole = { frame: { x: 100, y: 100, w: 1280, h: 800 }, source: { display: { id: 1 } } };
+    current = state(whole);
+    await mount(<Ready />);
+    // No Dock: at the display's bottom, inside it.
+    expect(bar().style.top).toBe("750px");
+    await push(state({ ...whole, dock: 70 }));
+    expect(bar().style.top).toBe(`${800 - 70 - 50}px`);
+    // An area with room below it and above the Dock: under it, as before.
+    await push(state({ dock: 70 }));
+    expect(bar().style.top).toBe(`${96 + 420 + 14}px`);
+  });
+
+  it("show_clicks_follows_every_new_state_from_rust", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "recording_state") return current;
+      if (cmd === "recording_toggle_clicks") return false;
+      return null;
+    });
+    await mount(<Ready />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Show clicks/ }));
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("button", { name: /Show clicks/ }).getAttribute("aria-pressed")).toBe("false");
+    // Settings turned it back on: Rust's next state wins, even with the same value as before.
+    await push(state({ show_clicks: true }));
+    expect(screen.getByRole("button", { name: /Show clicks/ }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("no_control_button_has_two_backgrounds", async () => {
+    // Two plain bg-* classes on one element: the one later in the built CSS wins, not the one
+    // meant. DARK_BTN's bg-transparent came after bg-danger and bg-[#3b3f48], so Record was
+    // red only on hover and Show clicks On looked like Off.
+    current = state({ mic_wanted: true, mic_permission: "denied" });
+    await mount(<Ready />);
+    for (const b of screen.getAllByRole("button")) {
+      const bgs = b.className.split(/\s+/).filter((c) => /^!?bg-/.test(c));
+      expect(bgs.length, `${b.textContent}: ${bgs.join(" ")}`).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it("record_is_red_all_the_time", async () => {
+    await mount(<Ready />);
+    const rec = screen.getByRole("button", { name: /Record/ });
+    const classes = rec.className.split(/\s+/);
+    expect(classes).toContain("bg-danger");
+    expect(classes.filter((c) => /^!?bg-/.test(c))).toEqual(["bg-danger"]);
+    // Hover is a slightly darker red, and wins over the other buttons' grey hover.
+    expect(classes).toContain("hover:!bg-[#c02418]");
+  });
+});
+
+describe("recording pill", () => {
+  it("pill_asks_inline_past_ten_seconds", async () => {
+    current = state({ phase: "recording", elapsed_ms: 42_000 });
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "recording_state" ? current : cmd === "recording_discard" ? "confirm_discard" : null,
+    );
+    await mount(<RecPill />);
+    expect(screen.getByText("0:42")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByText("Discard 0:42?")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(calls("recording_confirm")).toHaveLength(1);
+  });
+
+  it("pill_asks_when_the_tray_asks", async () => {
+    current = state({ phase: "recording", elapsed_ms: 12_000 });
+    await mount(<RecPill />);
+    await act(async () => {
+      for (const h of handlers["recording://ask"] ?? []) h({ payload: "confirm_restart" });
+    });
+    expect(screen.getByText("Restart 0:12?")).toBeTruthy();
+  });
+
+  it("pill_shows_disk_warning", async () => {
+    current = state({ phase: "recording", elapsed_ms: 5000, disk_warning: true });
+    await mount(<RecPill />);
+    expect(screen.getByText(/Low disk/)).toBeTruthy();
+  });
+
+  it("pill_stops_and_pauses", async () => {
+    current = state({ phase: "recording", elapsed_ms: 5000 });
+    await mount(<RecPill />);
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    expect(calls("recording_pause")).toHaveLength(1);
+    await push(state({ phase: "paused", elapsed_ms: 5000 }));
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect(calls("recording_resume")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: /Stop/ }));
+    expect(calls("recording_stop")).toHaveLength(1);
+  });
+
+  it("pill_has_a_drag_region", async () => {
+    current = state({ phase: "recording" });
+    await mount(<RecPill />);
+    expect(document.querySelector("[data-tauri-drag-region]")).not.toBeNull();
+  });
+});
+
+describe("outline", () => {
+  it("outline_is_dashed_red_and_grey_when_paused", async () => {
+    current = state({ phase: "recording" });
+    await mount(<Outline />);
+    const o = screen.getByTestId("outline");
+    expect(o.style.left).toBe("240px");
+    expect(o.style.outlineColor).toBe("rgb(217, 45, 32)");
+    await push(state({ phase: "paused" }));
+    expect(screen.getByTestId("outline").style.outlineColor).toBe("rgb(138, 143, 152)");
+  });
+});

@@ -1,0 +1,367 @@
+//! `rec://`: plays a recording's files in the editor's `<video>`. Only files inside the
+//! captures directory's `rec_*` folders are served, and HTTP Range requests are answered
+//! (WebKit's `<video>` needs them to play and seek).
+
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Component, Path, PathBuf};
+
+use tauri::http::{Response, StatusCode};
+
+pub const SCHEME: &str = "rec";
+/// The most bytes one response carries; the player asks again for the rest.
+pub const MAX_CHUNK: u64 = 4 * 1024 * 1024;
+
+/// The URL the editor plays `file` (inside `captures_dir`) from: `rec://localhost/rec_<id>/take.mov`
+/// (`http://rec.localhost/…` on Windows, as WebView2 asks for custom schemes).
+pub fn file_url(captures_dir: &Path, file: &Path) -> Option<String> {
+    let rel = file.strip_prefix(captures_dir).ok()?;
+    let parts: Vec<String> = rel
+        .components()
+        .map(|c| match c {
+            Component::Normal(s) => s.to_str().map(|s| urlencoding(s)),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let base = if cfg!(target_os = "windows") {
+        format!("http://{SCHEME}.localhost")
+    } else {
+        format!("{SCHEME}://localhost")
+    };
+    Some(format!("{base}/{}", parts.join("/")))
+}
+
+fn urlencoding(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20")
+}
+
+/// The path a `rec://` URL asks for, relative to the captures directory (`rec_<id>/take.mov`).
+pub fn rec_path(uri: &str) -> Option<String> {
+    let url = url::Url::parse(uri).ok()?;
+    let ours = (url.scheme() == SCHEME && url.host_str() == Some("localhost"))
+        || (matches!(url.scheme(), "http" | "https")
+            && url.host_str() == Some(&format!("{SCHEME}.localhost")));
+    if !ours {
+        return None;
+    }
+    let segs: Vec<String> = url
+        .path_segments()?
+        .map(|s| percent_decode(s))
+        .collect::<Option<_>>()?;
+    Some(segs.join("/"))
+}
+
+fn percent_decode(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The file `rel` names, if it is a file inside one of `captures_dir`'s `rec_*` folders, after
+/// following any symlink.
+pub fn resolve(captures_dir: &Path, rel: &str) -> Option<PathBuf> {
+    let rel = Path::new(rel);
+    let mut comps = rel.components();
+    // Plain names only: no `..`, no root, nothing empty.
+    if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+        return None;
+    }
+    let first = comps.next()?.as_os_str().to_str()?;
+    if !first.starts_with("rec_") || comps.next().is_none() {
+        return None;
+    }
+    let root = captures_dir.canonicalize().ok()?;
+    let path = captures_dir.join(rel).canonicalize().ok()?;
+    let inside = path.strip_prefix(&root).ok()?;
+    let top = inside.components().next()?.as_os_str().to_str()?;
+    (top.starts_with("rec_") && inside.components().count() >= 2 && path.is_file()).then_some(path)
+}
+
+fn content_type(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("mov") => "video/quicktime",
+        Some("mp4") => "video/mp4",
+        Some("gif") => "image/gif",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        _ => "application/octet-stream",
+    }
+}
+
+/// `bytes=a-b`, `bytes=a-` or `bytes=-n` against a file of `len` bytes: the inclusive range,
+/// at most [`MAX_CHUNK`] long. `Err(())` when it can't be satisfied; `Ok(None)` when it isn't
+/// a byte range this understands (the whole file is served).
+fn parse_range(header: &str, len: u64) -> Result<Option<(u64, u64)>, ()> {
+    let Some(spec) = header.trim().strip_prefix("bytes=") else {
+        return Ok(None);
+    };
+    // Several ranges: only the first is served.
+    let spec = spec.split(',').next().unwrap_or("").trim();
+    let Some((a, b)) = spec.split_once('-') else {
+        return Ok(None);
+    };
+    let (start, end) = match (a.trim(), b.trim()) {
+        ("", "") => return Ok(None),
+        ("", n) => {
+            let n: u64 = n.parse().map_err(|_| ())?;
+            if n == 0 || len == 0 {
+                return Err(());
+            }
+            (len.saturating_sub(n), len - 1)
+        }
+        (a, b) => {
+            let start: u64 = a.parse().map_err(|_| ())?;
+            let end = if b.is_empty() {
+                len.saturating_sub(1)
+            } else {
+                b.parse::<u64>().map_err(|_| ())?.min(len.saturating_sub(1))
+            };
+            if start >= len || end < start {
+                return Err(());
+            }
+            (start, end)
+        }
+    };
+    Ok(Some((start, end.min(start + MAX_CHUNK - 1))))
+}
+
+/// The response to a request for `rel` with an optional `Range` header.
+pub fn respond(captures_dir: &Path, rel: &str, range: Option<&str>) -> Response<Vec<u8>> {
+    let base = || {
+        Response::builder()
+            .header("Accept-Ranges", "bytes")
+            .header("Cache-Control", "no-store")
+    };
+    let status_only = |s: StatusCode| base().status(s).body(Vec::new()).expect("response");
+    let Some(path) = resolve(captures_dir, rel) else {
+        return status_only(StatusCode::NOT_FOUND);
+    };
+    let Ok(mut file) = File::open(&path) else {
+        return status_only(StatusCode::NOT_FOUND);
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return status_only(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    let kind = content_type(&path);
+    // No range (or one this doesn't understand): the whole file when it fits in one chunk,
+    // else its first chunk as `bytes=0-` would get.
+    let range = match range.map(|r| parse_range(r, len)) {
+        None | Some(Ok(None)) if len > MAX_CHUNK => Some(Ok(Some((0, MAX_CHUNK - 1)))),
+        r => r,
+    };
+    match range {
+        Some(Err(())) => base()
+            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+            .header("Content-Range", format!("bytes */{len}"))
+            .body(Vec::new())
+            .expect("response"),
+        Some(Ok(Some((start, end)))) => {
+            let mut buf = vec![0; (end - start + 1) as usize];
+            if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut buf).is_err() {
+                return status_only(StatusCode::INTERNAL_SERVER_ERROR);
+            }
+            base()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header("Content-Type", kind)
+                .header("Content-Range", format!("bytes {start}-{end}/{len}"))
+                .header("Content-Length", buf.len().to_string())
+                .body(buf)
+                .expect("response")
+        }
+        _ => {
+            let mut buf = Vec::with_capacity(len as usize);
+            if file.read_to_end(&mut buf).is_err() {
+                return status_only(StatusCode::INTERNAL_SERVER_ERROR);
+            }
+            base()
+                .status(StatusCode::OK)
+                .header("Content-Type", kind)
+                .header("Content-Length", buf.len().to_string())
+                .body(buf)
+                .expect("response")
+        }
+    }
+}
+
+/// The `rec://` handler: files are read off the main thread.
+pub fn serve_rec(
+    ctx: tauri::UriSchemeContext<'_, tauri::Wry>,
+    request: tauri::http::Request<Vec<u8>>,
+    responder: tauri::UriSchemeResponder,
+) {
+    use tauri::Manager;
+    let captures = ctx
+        .app_handle()
+        .try_state::<std::sync::Arc<crate::commands::SettingsState>>()
+        .map(|s| s.paths.captures_dir.clone());
+    let rel = rec_path(&request.uri().to_string());
+    let range = request
+        .headers()
+        .get("Range")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    std::thread::spawn(move || {
+        let response = match (captures, rel) {
+            (Some(dir), Some(rel)) => respond(&dir, &rel, range.as_deref()),
+            _ => Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .body(Vec::new())
+                .expect("response"),
+        };
+        responder.respond(response);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let caps = d.path().join("captures");
+        std::fs::create_dir_all(caps.join("rec_1")).unwrap();
+        let bytes: Vec<u8> = (0..100u8).collect();
+        std::fs::write(caps.join("rec_1/take.mov"), &bytes).unwrap();
+        std::fs::write(caps.join("rec_1/video.mp4"), &bytes[..10]).unwrap();
+        (d, caps)
+    }
+
+    fn header<'a>(r: &'a Response<Vec<u8>>, name: &str) -> Option<&'a str> {
+        r.headers().get(name).and_then(|v| v.to_str().ok())
+    }
+
+    #[test]
+    fn full_request_serves_the_whole_file() {
+        let (_d, caps) = store();
+        let r = respond(&caps, "rec_1/take.mov", None);
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.body().len(), 100);
+        assert_eq!(header(&r, "Content-Type"), Some("video/quicktime"));
+        assert_eq!(header(&r, "Accept-Ranges"), Some("bytes"));
+        let mp4 = respond(&caps, "rec_1/video.mp4", None);
+        assert_eq!(header(&mp4, "Content-Type"), Some("video/mp4"));
+    }
+
+    /// A request without a range never reads a whole long take into memory: past one chunk
+    /// it gets the first chunk as a 206, and the player asks for the rest.
+    #[test]
+    fn full_request_for_a_long_file_gets_the_first_chunk() {
+        let (_d, caps) = store();
+        let len = MAX_CHUNK + 10;
+        std::fs::write(caps.join("rec_1/big.mov"), vec![7u8; len as usize]).unwrap();
+        let r = respond(&caps, "rec_1/big.mov", None);
+        assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r.body().len() as u64, MAX_CHUNK);
+        assert_eq!(
+            header(&r, "Content-Range"),
+            Some(format!("bytes 0-{}/{len}", MAX_CHUNK - 1).as_str())
+        );
+        // A range this doesn't understand, likewise.
+        let r = respond(&caps, "rec_1/big.mov", Some("items=1-2"));
+        assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r.body().len() as u64, MAX_CHUNK);
+    }
+
+    #[test]
+    fn range_request_gets_206_with_content_range() {
+        let (_d, caps) = store();
+        let r = respond(&caps, "rec_1/take.mov", Some("bytes=10-19"));
+        assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r.body(), &(10..20u8).collect::<Vec<_>>());
+        assert_eq!(header(&r, "Content-Range"), Some("bytes 10-19/100"));
+        assert_eq!(header(&r, "Accept-Ranges"), Some("bytes"));
+        assert_eq!(header(&r, "Content-Length"), Some("10"));
+
+        // WebKit's first probe, an open end, and a suffix.
+        let r = respond(&caps, "rec_1/take.mov", Some("bytes=0-1"));
+        assert_eq!(header(&r, "Content-Range"), Some("bytes 0-1/100"));
+        let r = respond(&caps, "rec_1/take.mov", Some("bytes=90-"));
+        assert_eq!(header(&r, "Content-Range"), Some("bytes 90-99/100"));
+        assert_eq!(r.body().len(), 10);
+        let r = respond(&caps, "rec_1/take.mov", Some("bytes=-5"));
+        assert_eq!(header(&r, "Content-Range"), Some("bytes 95-99/100"));
+        // An end past the file is cut to it.
+        let r = respond(&caps, "rec_1/take.mov", Some("bytes=50-500"));
+        assert_eq!(header(&r, "Content-Range"), Some("bytes 50-99/100"));
+    }
+
+    #[test]
+    fn out_of_bounds_range_is_416() {
+        let (_d, caps) = store();
+        let r = respond(&caps, "rec_1/take.mov", Some("bytes=100-200"));
+        assert_eq!(r.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(header(&r, "Content-Range"), Some("bytes */100"));
+        assert!(r.body().is_empty());
+        let r = respond(&caps, "rec_1/take.mov", Some("bytes=20-10"));
+        assert_eq!(r.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+
+    #[test]
+    fn paths_outside_the_rec_folders_are_rejected() {
+        let (d, caps) = store();
+        std::fs::write(d.path().join("secret.txt"), b"no").unwrap();
+        std::fs::write(caps.join("shot.png"), b"no").unwrap();
+        std::fs::create_dir_all(caps.join("other")).unwrap();
+        std::fs::write(caps.join("other/take.mov"), b"no").unwrap();
+        for rel in [
+            "../secret.txt",
+            "rec_1/../../secret.txt",
+            "rec_1/../shot.png",
+            "shot.png",
+            "other/take.mov",
+            "/etc/passwd",
+            "rec_1",
+            "rec_1/missing.mov",
+        ] {
+            assert_eq!(
+                respond(&caps, rel, None).status(),
+                StatusCode::NOT_FOUND,
+                "{rel}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(d.path().join("secret.txt"), caps.join("rec_1/out.mov"))
+                .unwrap();
+            std::os::unix::fs::symlink(d.path(), caps.join("rec_2")).unwrap();
+            assert_eq!(
+                respond(&caps, "rec_1/out.mov", None).status(),
+                StatusCode::NOT_FOUND
+            );
+            assert_eq!(
+                respond(&caps, "rec_2/secret.txt", None).status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+    }
+
+    #[test]
+    fn urls_round_trip_to_the_relative_path() {
+        let (_d, caps) = store();
+        let url = file_url(&caps, &caps.join("rec_1/take.mov")).unwrap();
+        assert_eq!(rec_path(&url).as_deref(), Some("rec_1/take.mov"));
+        assert_eq!(
+            rec_path("rec://localhost/rec_a%20b/take.mov").as_deref(),
+            Some("rec_a b/take.mov")
+        );
+        assert_eq!(
+            rec_path("http://rec.localhost/rec_1/take.mov").as_deref(),
+            Some("rec_1/take.mov")
+        );
+        assert_eq!(rec_path("http://rec.localhost.evil/rec_1/take.mov"), None);
+        assert_eq!(rec_path("frozen://localhost/rec_1/take.mov"), None);
+        assert_eq!(file_url(&caps, Path::new("/elsewhere/take.mov")), None);
+    }
+}

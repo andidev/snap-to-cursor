@@ -5,5 +5,7 @@
 	<!-- Menu-bar only: no Dock icon, no app menu. Tauri merges this into the bundle's Info.plist. -->
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>SnapToCursor records your voice with a screen recording when you turn on Mic.</string>
 </dict>
 </plist>

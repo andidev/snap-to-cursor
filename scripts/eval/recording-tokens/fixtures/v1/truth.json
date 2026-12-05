@@ -1,0 +1,66 @@
+{
+  "jump": {
+    "bug": "jump",
+    "rec_name": "rec_2026-12-05_12-38-04_67f96w",
+    "duration_s": 8.355,
+    "size": [
+      1920,
+      1320
+    ],
+    "clicks_s": [
+      2.019
+    ],
+    "video_click_s": 2.033,
+    "click_lag_s": -0.014,
+    "known_time_s": 2.33,
+    "window_s": [
+      2.33,
+      2.33
+    ],
+    "describe": "The 'Delivery options' panel does not slide open smoothly: it stays closed for about 300 ms after the click, then jumps from 0 to 240 px wide in a single frame.",
+    "export": "ready"
+  },
+  "double": {
+    "bug": "double",
+    "rec_name": "rec_2026-12-05_12-40-06_e6ue3v",
+    "duration_s": 10.01,
+    "size": [
+      1920,
+      1320
+    ],
+    "clicks_s": [
+      2.011,
+      2.161
+    ],
+    "video_click_s": 2.067,
+    "click_lag_s": -0.056,
+    "known_time_s": 2.22,
+    "window_s": [
+      2.22,
+      2.22
+    ],
+    "describe": "'Place order' was clicked twice quickly and placed the same order twice (two identical orders, #1042 and #1043, appear); the button should have blocked the second click.",
+    "export": "ready"
+  },
+  "wrong": {
+    "bug": "wrong",
+    "rec_name": "rec_2026-12-05_12-42-38_lsp68a",
+    "duration_s": 7.233,
+    "size": [
+      1920,
+      1320
+    ],
+    "clicks_s": [
+      2.014
+    ],
+    "video_click_s": 2.033,
+    "click_lag_s": -0.019,
+    "known_time_s": 2.03,
+    "window_s": [
+      2.03,
+      5.03
+    ],
+    "describe": "After 'Apply coupon SAVE10' the coupon line (-10.00) appears, but the Total keeps showing 139.00 (wrong; it should be 129.00) for about 3 s, then changes to 129.00.",
+    "export": "ready"
+  }
+}

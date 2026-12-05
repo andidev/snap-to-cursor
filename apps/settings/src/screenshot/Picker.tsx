@@ -3,6 +3,8 @@ import { pickerMargin, pickerSize, setPickerMargin, toDisplay, type Margin } fro
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { PICKER_STYLES, PickerHighlight, type PickerStyle } from "./PickerHighlight";
+import { I, type Source } from "../recording/state";
+import { shortcutSymbols } from "./shortcut";
 
 /** A rect in overlay-local points (this display's top-left is 0, 0). */
 export interface Rect {
@@ -23,7 +25,36 @@ interface PickerShow {
   style: PickerStyle;
   /** How far the overlay reaches past the display; sent when it shows, not with the image. */
   margin?: Margin;
+  /** `video` when the record shortcut opened it; Photo otherwise. */
+  mode?: "photo" | "video";
+  /** False below macOS 15 (and where recording isn't available): no Video segment. */
+  video?: boolean;
+  /** Whether the mouse is on this display as the overlays show (then its toolbar shows at
+   *  once); sent when the overlay shows, not with the image. */
+  mouse?: boolean;
+  /** Points at the display's bottom the Dock takes; sent when the overlay shows. */
+  dock?: number;
+  /** The two global shortcuts as Settings has them now (accelerators); sent when the overlay
+   *  shows, so a changed shortcut shows in the next picker. */
+  shortcuts?: Shortcuts;
 }
+
+interface Shortcuts {
+  photo: string;
+  video: string;
+}
+
+type Mode = "photo" | "video";
+
+/** Rust: the open picker's mode changed (P or V on any overlay, or the other mode's shortcut). */
+interface PickerModeEvent {
+  session: number;
+  mode: Mode;
+}
+
+/** The window under the mouse as `picker_hover` reports it: its visible rect, and which window it is
+ *  (`frame` is the whole window in global points). */
+type Hover = Rect & { window?: { id: number; title: string; frame: Rect } };
 
 /** Rust hid the overlays: session `session` is over. */
 interface PickerHide {
@@ -65,7 +96,18 @@ function dragRect(a: Pt, b: Pt): Rect {
  */
 export default function Picker({ display }: { display: number }) {
   const [image, setImage] = useState<string | null>(null);
-  const [hover, setHover] = useState<Rect | null>(null);
+  const [hover, setHover] = useState<Hover | null>(null);
+  const [mode, setMode] = useState<Mode>("photo");
+  const [video, setVideo] = useState(false);
+  /** The mouse is on this display (it showed there, or moved here): the toolbar shows here. */
+  const [here, setHere] = useState(false);
+  /** The mouse is over the toolbar: a click there only acts on it, so nothing is highlighted. */
+  const [onBar, setOnBar] = useState(false);
+  const onBarRef = useRef(false);
+  /** The Dock's height at this display's bottom: the toolbar sits above it. */
+  const [dock, setDock] = useState(0);
+  /** Each mode's global shortcut, shown in its segment. */
+  const [shortcuts, setShortcuts] = useState<Shortcuts | null>(null);
   const [drag, setDrag] = useState<{ start: Pt; end: Pt } | null>(null);
   const [style, setStyle] = useState<PickerStyle>("glow");
   /** Where the hint goes: the mouse, once it has moved over this overlay. */
@@ -82,6 +124,28 @@ export default function Picker({ display }: { display: number }) {
   /** The newest session seen, and the newest one that is over (finished, cancelled, hidden). */
   const session = useRef(0);
   const closed = useRef(0);
+  /** What the key handlers and `finish` need to know without being rebuilt. */
+  const pick = useRef({ mode: "photo" as Mode, video: false, frame: { x: 0, y: 0, w: 0, h: 0 } as Rect });
+  const hoverRaw = useRef<Hover | null>(null);
+  /** A mode for a session whose show hasn't arrived yet (Rust's events can cross). */
+  const early = useRef<PickerModeEvent | null>(null);
+
+  /** Shows `next` if this picker can: Video only where it is offered. */
+  const applyMode = useCallback((next: Mode) => {
+    if (done.current || (next === "video" && !pick.current.video)) return false;
+    pick.current.mode = next;
+    setMode(next);
+    return true;
+  }, []);
+
+  /** P, V or a click on the segment: shown here at once, and sent to Rust for the others. */
+  const chooseMode = useCallback(
+    (next: Mode) => {
+      if (!applyMode(next)) return;
+      invoke("picker_set_mode", { session: session.current, mode: next }).catch(() => {});
+    },
+    [applyMode],
+  );
 
   /** Ends the current session here at once: the image goes, and late events for it are ignored. */
   const close = useCallback(() => {
@@ -95,29 +159,52 @@ export default function Picker({ display }: { display: number }) {
   }, []);
 
   useEffect(() => {
+    let live = true;
+    const onShow = (p: PickerShow) => {
+      if (p.display !== display || p.session <= closed.current || p.session < session.current) return;
+      if (p.margin) {
+        setPickerMargin(p.margin);
+        setMargin(pickerMargin());
+      }
+      if (p.session > session.current) {
+        // A new session: start clean, with or without its image yet.
+        session.current = p.session;
+        done.current = false;
+        setStyle(styleOf(p));
+        const video = p.video === true;
+        const wanted = early.current?.session === p.session ? early.current.mode : p.mode;
+        early.current = null;
+        const mode = video && wanted === "video" ? "video" : "photo";
+        pick.current = { mode, video, frame: p.frame };
+        setVideo(video);
+        setMode(mode);
+        setHere(p.mouse === true);
+        setDock(p.dock ?? 0);
+        setShortcuts(p.shortcuts ?? null);
+        onBarRef.current = false;
+        setOnBar(false);
+        hoverRaw.current = null;
+        down.current = null;
+        setMoving(false);
+        setDrag(null);
+        setHover(null);
+        setAt(null);
+        setImage(p.image);
+      } else {
+        // The same session's null (from showing the overlay) can arrive after its image: keep it.
+        if (p.image !== null) setImage(p.image);
+        if (p.mouse !== undefined) setHere(p.mouse);
+        if (p.dock !== undefined) setDock(p.dock);
+        if (p.shortcuts !== undefined) setShortcuts(p.shortcuts);
+      }
+    };
     const unlisteners: Promise<() => void>[] = [
-      listen<PickerShow>("picker:show", (e) => {
-        const p = e.payload;
-        if (p.display !== display || p.session <= closed.current || p.session < session.current) return;
-        if (p.margin) {
-          setPickerMargin(p.margin);
-          setMargin(pickerMargin());
-        }
-        if (p.session > session.current) {
-          // A new session: start clean, with or without its image yet.
-          session.current = p.session;
-          done.current = false;
-          setStyle(styleOf(p));
-          down.current = null;
-          setMoving(false);
-          setDrag(null);
-          setHover(null);
-          setAt(null);
-          setImage(p.image);
-        } else if (p.image !== null) {
-          // The same session's null (from showing the overlay) can arrive after its image: keep it.
-          setImage(p.image);
-        }
+      listen<PickerShow>("picker:show", (e) => onShow(e.payload)),
+      listen<PickerModeEvent>("picker:mode", (e) => {
+        const { session: s, mode: m } = e.payload;
+        if (s <= closed.current) return;
+        if (s > session.current) early.current = e.payload;
+        else if (s === session.current) applyMode(m);
       }),
       listen<PickerHide>("picker:hide", (e) => {
         if (e.payload.display !== display) return;
@@ -125,36 +212,78 @@ export default function Picker({ display }: { display: number }) {
         if (e.payload.session >= session.current) close();
       }),
     ];
+    // An overlay built for a display connected since launch shows before this page has
+    // loaded, and its show went out unheard: once listening, ask what it should show.
+    void Promise.all(unlisteners)
+      .then(() => invoke<PickerShow | null>("picker_current", { display }))
+      .then((p) => {
+        if (live && p) onShow(p);
+      })
+      .catch(() => {});
     return () => {
+      live = false;
       for (const u of unlisteners) void u.then((f) => f());
     };
-  }, [display, close]);
+  }, [display, close, applyMode]);
 
   const finish = useCallback(
     (gesture: Gesture) => {
       if (done.current) return;
+      const hovered = hoverRaw.current;
       close();
       // A failure is already logged by the app, and the overlay is closed either way.
-      invoke("picker_finish", { display, gesture }).catch(() => {});
+      if (pick.current.mode === "video" && pick.current.video) {
+        const { source, frame } = toSource(gesture, display, pick.current.frame, hovered);
+        invoke("recording_ready", { source, frame }).catch(() => {});
+      } else invoke("picker_finish", { display, gesture }).catch(() => {});
     },
     [display, close],
   );
 
+  /** Enter, F or the toolbar's F: the whole display. Without a mouse move yet, the overlay
+   *  holding the keyboard is the one under the mouse. */
+  const wholeDisplay = useCallback(() => {
+    const p = mouse.current ?? { x: pickerSize().w / 2, y: pickerSize().h / 2 };
+    finish({ kind: "enter", x: p.x, y: p.y });
+  }, [finish]);
+
+  /**
+   * Enter or F from the keyboard. The overlay holding the keyboard need not be the one under the
+   * mouse (on a second display, F took the main one). Rust is always asked, so no mouse event
+   * the page might miss decides it: it hands the key to the overlay under the mouse, and this
+   * one acts only when Rust says it's this one (or can't tell).
+   */
+  const wholeDisplayKey = useCallback(
+    (key: "Enter" | "f") => {
+      if (done.current) return;
+      invoke<boolean>("picker_key_elsewhere", { display, key })
+        .then((sent) => {
+          if (!sent) wholeDisplay();
+        })
+        .catch(() => wholeDisplay());
+    },
+    [display, wholeDisplay],
+  );
+
+  /** Esc or the toolbar's Esc: nothing is taken. */
+  const cancel = useCallback(() => {
+    if (done.current) return;
+    close();
+    invoke("picker_cancel").catch(() => {});
+  }, [close]);
+
   useEffect(() => {
-    /** Enter or F: the whole display. Without a mouse move yet, the overlay holding the
-     *  keyboard is the one under the mouse. */
-    const wholeDisplay = () => {
-      const p = mouse.current ?? { x: pickerSize().w / 2, y: pickerSize().h / 2 };
-      finish({ kind: "enter", x: p.x, y: p.y });
-    };
     const onKey = (e: KeyboardEvent) => {
       const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
       if (e.key === "Escape") {
-        if (done.current) return;
-        close();
-        invoke("picker_cancel").catch(() => {});
+        cancel();
       } else if (e.key === "Enter" || (plain && e.key.toLowerCase() === "f" && !down.current)) {
-        wholeDisplay();
+        wholeDisplayKey(e.key === "Enter" ? "Enter" : "f");
+      } else if (plain && (e.key.toLowerCase() === "p" || e.key.toLowerCase() === "v")) {
+        // Either key flips the mode: the segment shows the global shortcuts, these are the
+        // quick way to switch. A held key flips once.
+        if (e.repeat) return;
+        chooseMode(pick.current.mode === "video" ? "photo" : "video");
       } else if (e.code === "Space" || e.key === " ") {
         e.preventDefault();
         if (down.current) setMoving(true);
@@ -166,6 +295,7 @@ export default function Picker({ display }: { display: number }) {
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onKeyUp);
     // Linux: the window takes Enter and F from the page (WebKitGTK may drop them) and sends them.
+    // Also an Enter or F that another overlay had the keyboard for (`picker_key_elsewhere`).
     const unlisten = listen<string>("picker:key", (e) => {
       if (e.payload === "Enter" || (e.payload === "f" && !down.current)) wholeDisplay();
     });
@@ -174,7 +304,7 @@ export default function Picker({ display }: { display: number }) {
       window.removeEventListener("keyup", onKeyUp);
       void unlisten.then((f) => f());
     };
-  }, [finish, close]);
+  }, [wholeDisplay, wholeDisplayKey, cancel, chooseMode]);
 
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
@@ -184,13 +314,19 @@ export default function Picker({ display }: { display: number }) {
     frame.current = requestAnimationFrame(() => {
       frame.current = 0;
       const p = mouse.current;
-      if (!p || down.current || done.current || hoverBusy.current) return;
+      if (!p || down.current || done.current || hoverBusy.current || onBarRef.current) return;
       hoverBusy.current = true;
-      invoke<Rect | null>("picker_hover", { display, x: p.x, y: p.y })
+      invoke<Hover | null>("picker_hover", { display, x: p.x, y: p.y })
         .then((r) => {
-          if (!down.current) setHover(r ?? null);
+          if (!down.current && !onBarRef.current) {
+            hoverRaw.current = r ?? null;
+            setHover(r ?? null);
+          }
         })
-        .catch(() => setHover(null))
+        .catch(() => {
+          hoverRaw.current = null;
+          setHover(null);
+        })
         .finally(() => {
           hoverBusy.current = false;
         });
@@ -205,6 +341,7 @@ export default function Picker({ display }: { display: number }) {
     const before = mouse.current;
     mouse.current = p;
     setAt(p);
+    setHere(true);
     if (down.current && moving && before) {
       // Space held: the start moves with the mouse, so the whole area slides.
       down.current = { x: down.current.x + p.x - before.x, y: down.current.y + p.y - before.y };
@@ -263,6 +400,9 @@ export default function Picker({ display }: { display: number }) {
       onMouseLeave={() => {
         setHover(null);
         setAt(null);
+        setHere(false);
+        onBarRef.current = false;
+        setOnBar(false);
       }}
     >
       {/* The display, inside the overlay's margin past it. */}
@@ -305,7 +445,26 @@ export default function Picker({ display }: { display: number }) {
           </div>
         </>
       )}
-      {!area && at && !done.current && <Hint at={at} window={hover !== null} />}
+      {!area && at && !onBar && !done.current && <Hint at={at} window={hover !== null} />}
+      {!area && here && !done.current && session.current > closed.current && (
+        <Toolbar
+          mode={mode}
+          video={video}
+          dock={dock}
+          shortcuts={shortcuts}
+          onMode={chooseMode}
+          onWhole={wholeDisplay}
+          onCancel={cancel}
+          onOver={(over) => {
+            onBarRef.current = over;
+            setOnBar(over);
+            if (over) {
+              hoverRaw.current = null;
+              setHover(null);
+            }
+          }}
+        />
+      )}
       </div>
     </div>
   );
@@ -319,7 +478,30 @@ const LABEL_ROOM = { w: 250, h: 24 };
 /** Room the hint needs beside the mouse before it flips to the other side. */
 const HINT_ROOM = { w: 340, h: 40 };
 
-/** What a click, a drag and the keys do, next to the mouse. */
+/** The picker's gesture as what Rust's recording takes (global points). */
+function toSource(
+  g: Gesture,
+  display: number,
+  frame: Rect,
+  hovered: Hover | null,
+): { source: Source; frame?: Rect } {
+  if (g.kind === "drag") {
+    const r = dragRect({ x: g.x, y: g.y }, { x: g.x2, y: g.y2 });
+    return { source: { area: { display, rect: { ...r, x: r.x + frame.x, y: r.y + frame.y } } } };
+  }
+  if (g.kind === "click" && hovered) {
+    if (hovered.window) {
+      const { id, title, frame: wf } = hovered.window;
+      return { source: { window: { id, title } }, frame: wf };
+    }
+    // Without which window it is, the visible rect is recorded as an area.
+    const global = { x: hovered.x + frame.x, y: hovered.y + frame.y, w: hovered.w, h: hovered.h };
+    return { source: { area: { display, rect: global } } };
+  }
+  return { source: { display: { id: display } } };
+}
+
+/** What a click and a drag take, next to the mouse. */
 function Hint({ at, window: overWindow }: { at: Pt; window: boolean }) {
   const flipX = at.x + 16 + HINT_ROOM.w > pickerSize().w;
   const flipY = at.y + 20 + HINT_ROOM.h > pickerSize().h;
@@ -334,15 +516,105 @@ function Hint({ at, window: overWindow }: { at: Pt; window: boolean }) {
         transform: `translate(${flipX ? "-100%" : "0"}, ${flipY ? "-100%" : "0"})`,
       }}
     >
-      {overWindow ? (
+      {k("Click:")} {overWindow ? "this window" : "full screen"} · {k("Drag:")} an area
+    </div>
+  );
+}
+
+/** How far the toolbar sits above the display's bottom edge, or above the Dock. */
+const TOOLBAR_BOTTOM = 28;
+
+/** A key, as on the keyboard. */
+function Cap({ k, on }: { k: string; on?: boolean }) {
+  return (
+    <kbd
+      className={`inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-[4px] px-1 font-sans text-[10px] font-semibold leading-none ${
+        on ? "bg-ink/10 text-ink/70" : "bg-white/15 text-white/80"
+      }`}
+    >
+      {k}
+    </kbd>
+  );
+}
+
+/**
+ * Always there while picking, like the ⌘⇧5 toolbar: bottom centre of the display under the mouse,
+ * above the Dock. Photo | Video (where recording is offered) with their global shortcuts, Full
+ * screen and cancel with their keys, each a button.
+ */
+function Toolbar({
+  mode,
+  video,
+  dock,
+  shortcuts,
+  onMode,
+  onWhole,
+  onCancel,
+  onOver,
+}: {
+  mode: Mode;
+  video: boolean;
+  dock: number;
+  shortcuts: Shortcuts | null;
+  onMode: (m: Mode) => void;
+  onWhole: () => void;
+  onCancel: () => void;
+  onOver: (over: boolean) => void;
+}) {
+  const action = (key: string, label: string, title: string, onClick: () => void) => (
+    <button
+      type="button"
+      tabIndex={-1}
+      title={title}
+      onClick={onClick}
+      className="flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] text-white/75 hover:bg-[#3b3f48] hover:text-white"
+    >
+      <Cap k={key} />
+      {label}
+    </button>
+  );
+  const seg = (name: Mode, label: string, accelerator: string | undefined, icon: React.ReactNode) => {
+    const keys = accelerator ? shortcutSymbols(accelerator) : null;
+    return (
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-pressed={mode === name}
+        // Without the key symbols, which a screen reader would read out.
+        aria-label={label}
+        title={keys ? `${label} (${keys}; P or V switches)` : `${label} (P or V switches)`}
+        onClick={() => onMode(name)}
+        className={`flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] ${
+          mode === name ? "bg-white font-semibold text-ink" : "text-white hover:bg-[#3b3f48]"
+        }`}
+      >
+        {icon}
+        {label}
+        {keys && <Cap k={keys} on={mode === name} />}
+      </button>
+    );
+  };
+  return (
+    <div
+      data-testid="toolbar"
+      className="pointer-events-auto absolute flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-[#15171c] p-1 text-[12px] text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
+      style={{ left: "50%", bottom: TOOLBAR_BOTTOM + dock, cursor: "default" }}
+      // A press here is on the toolbar, not a pick.
+      onMouseDown={(e) => e.stopPropagation()}
+      onMouseEnter={() => onOver(true)}
+      onMouseLeave={() => onOver(false)}
+    >
+      {video && (
         <>
-          {k("Click")} this window · {k("Drag")} an area · {k("F")} whole screen · {k("Esc")} cancel
-        </>
-      ) : (
-        <>
-          {k("Click")} or {k("F")} whole screen · {k("Drag")} an area · {k("Esc")} cancel
+          <span role="radiogroup" aria-label="Take" className="flex items-center gap-0.5">
+            {seg("photo", "Photo", shortcuts?.photo, I.camera)}
+            {seg("video", "Video", shortcuts?.video, I.video)}
+          </span>
+          <span className="mx-1 h-4 w-px bg-white/20" />
         </>
       )}
+      {action("F", "Full screen", "Take the full screen (F)", onWhole)}
+      {action("Esc", "cancel", "Cancel (Esc)", onCancel)}
     </div>
   );
 }

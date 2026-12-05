@@ -12,6 +12,7 @@ type Handler = (e: { payload: unknown }) => void;
 let handlers: Record<string, Handler[]> = {};
 
 beforeEach(() => {
+  localStorage.clear();
   handlers = {};
   vi.mocked(listen).mockImplementation(async (event: string, h: unknown) => {
     (handlers[event] ??= []).push(h as Handler);
@@ -27,7 +28,7 @@ afterEach(() => {
 
 const FRAME = { x: 0, y: 0, w: 1512, h: 982 };
 
-async function send(event: string, payload: object) {
+async function send(event: string, payload: unknown) {
   await act(async () => {
     for (const h of handlers[event] ?? []) h({ payload });
   });
@@ -35,6 +36,14 @@ async function send(event: string, payload: object) {
 
 function show(session: number, image: string | null, display = 1, style = "glow") {
   return send("picker:show", { display, session, frame: FRAME, image, style });
+}
+
+/** A key on the window, then Rust's answer to `picker_key_elsewhere`. */
+async function key(k: string, opts: object = {}) {
+  await act(async () => {
+    fireEvent.keyDown(window, { key: k, ...opts });
+    await Promise.resolve();
+  });
 }
 
 async function renderPicker() {
@@ -116,10 +125,30 @@ describe("picker overlay", () => {
     expect(await clickAt(1020, 400)).toEqual({ display: 1, gesture: { kind: "click", x: 1012, y: 392 } });
   });
 
+  it("a_page_that_loads_after_its_show_asks_for_it", async () => {
+    // A display connected since launch: its overlay showed before the page listened, and
+    // stayed blank. Once listening, the page asks Rust what to show.
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
+      cmd === "picker_current" && (args as { display: number }).display === 1
+        ? { display: 1, session: 7, frame: FRAME, image: "frozen://1?s=7", style: "glow", mouse: true }
+        : null,
+    );
+    render(<Picker display={1} />);
+    await act(async () => {
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+    });
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("picker_current", { display: 1 });
+    expect(frozenSrc()).toBe("frozen://1?s=7");
+    // The toolbar shows too: the mouse is on this display.
+    expect(screen.getByRole("button", { name: /Full screen/ })).toBeTruthy();
+  });
+
   it("enter_reports_enter_at_the_mouse", async () => {
     const el = await renderPicker();
     fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
-    fireEvent.keyDown(window, { key: "Enter" });
+    await key("Enter");
+    // Rust is asked even with the mouse here (it says this overlay: picker_key_elsewhere false).
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("picker_key_elsewhere", { display: 1, key: "Enter" });
     expect(finishCalls()).toEqual([
       ["picker_finish", { display: 1, gesture: { kind: "enter", x: 30, y: 40 } }],
     ]);
@@ -128,9 +157,39 @@ describe("picker overlay", () => {
   it("f_takes_the_whole_screen_at_the_mouse", async () => {
     const el = await renderPicker();
     fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
-    fireEvent.keyDown(window, { key: "f", metaKey: true });
+    await key("f", { metaKey: true });
     expect(finishCalls()).toEqual([]);
-    fireEvent.keyDown(window, { key: "F", shiftKey: true });
+    await key("F", { shiftKey: true });
+    expect(finishCalls()).toEqual([
+      ["picker_finish", { display: 1, gesture: { kind: "enter", x: 30, y: 40 } }],
+    ]);
+  });
+
+  it("f_with_the_mouse_on_another_display_is_handed_to_its_overlay", async () => {
+    // The hands-on test: the keyboard was in the main display's overlay, the mouse on the
+    // other display, and F took the main one.
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => (cmd === "picker_key_elsewhere" ? true : null));
+    await renderPicker();
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "f" });
+      await Promise.resolve();
+    });
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("picker_key_elsewhere", { display: 1, key: "f" });
+    expect(finishCalls()).toEqual([]);
+  });
+
+  it("f_with_the_mouse_seen_here_still_asks_rust_and_a_handed_key_takes_this_display", async () => {
+    // No mouseleave: a page that missed one still asks.
+    const el = await renderPicker();
+    fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => (cmd === "picker_key_elsewhere" ? true : null));
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "Enter" });
+      await Promise.resolve();
+    });
+    expect(finishCalls()).toEqual([]);
+    // The overlay under the mouse gets the key from Rust.
+    await send("picker:key", "f");
     expect(finishCalls()).toEqual([
       ["picker_finish", { display: 1, gesture: { kind: "enter", x: 30, y: 40 } }],
     ]);
@@ -185,13 +244,15 @@ describe("picker overlay", () => {
     };
     await moveTo(200, 100);
     let hint = screen.getByTestId("hint");
-    expect(hint.textContent).toContain("whole screen");
+    // The same words as the toolbar's F.
+    expect(hint.textContent).toContain("Click: full screen");
     expect(hint.style.left).toBe("216px");
     over = { x: 100, y: 50, w: 400, h: 300 };
     await moveTo(210, 100);
     hint = screen.getByTestId("hint");
     expect(hint.textContent).toContain("this window");
-    expect(hint.textContent).toContain("F");
+    // The keys are in the toolbar, not by the cursor.
+    expect(hint.textContent).not.toContain("Esc");
     // While dragging it says how to move the area, next to the size.
     fireEvent.mouseDown(el, { clientX: 210, clientY: 100, button: 0 });
     fireEvent.mouseMove(el, { clientX: 300, clientY: 200 });
@@ -388,5 +449,330 @@ describe("picker overlay", () => {
     fireEvent.mouseUp(el, { clientX: 5, clientY: 5, button: 0 });
     fireEvent.keyDown(window, { key: "Enter" });
     expect(finishCalls().length).toBe(1);
+  });
+
+  describe("video mode", () => {
+    const SHORTCUTS = { photo: "CmdOrCtrl+Shift+2", video: "CmdOrCtrl+Shift+1" };
+    const showVideo = (session: number, mode: "photo" | "video", video = true, shortcuts: object = SHORTCUTS) =>
+      send("picker:show", {
+        display: 1, session, frame: FRAME, image: "frozen://1?s=1", style: "glow", mode, video, shortcuts,
+      });
+    const hoverHint = async (el: HTMLElement) => {
+      fireEvent.mouseMove(el, { clientX: 200, clientY: 100 });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      return screen.getByTestId("hint");
+    };
+    const pressed = (name: string) =>
+      screen.getByRole("button", { name: new RegExp(`^${name}`) }).getAttribute("aria-pressed");
+
+    const mount = async () => {
+      render(<Picker display={1} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+    };
+    const setModeCalls = () => vi.mocked(invoke).mock.calls.filter(([c]) => c === "picker_set_mode");
+
+    it("toolbar_shows_photo_video_and_the_keys_every_time", async () => {
+      // Seen before (the old first-use flag): the keys still show.
+      localStorage.setItem("snaptocursor.picker.hint-seen", "1");
+      await mount();
+      await showVideo(1, "photo");
+      const el = screen.getByTestId("picker");
+      const hint = await hoverHint(el);
+      expect(hint.textContent).toContain("Click:");
+      expect(hint.textContent).toContain("Drag:");
+      const bar = screen.getByTestId("toolbar");
+      expect(pressed("Photo")).toBe("true");
+      expect(pressed("Video")).toBe("false");
+      // Each mode with its global shortcut, as the tray menu writes it.
+      expect(screen.getByRole("button", { name: /^Photo/ }).textContent).toBe("Photo⌘⇧2");
+      expect(screen.getByRole("button", { name: /^Video/ }).textContent).toBe("Video⌘⇧1");
+      expect(bar.textContent).toContain("F");
+      expect(bar.textContent).toContain("Full screen");
+      expect(bar.textContent).not.toContain("whole screen");
+      expect(bar.textContent).toContain("Esc");
+      expect(bar.textContent).toContain("cancel");
+      // It takes clicks; the cursor hint doesn't.
+      expect(bar.className).not.toContain("pointer-events-none");
+      expect(bar.className).toContain("pointer-events-auto");
+    });
+
+    it("p_and_v_each_flip_the_mode", async () => {
+      await mount();
+      await showVideo(1, "photo");
+      await hoverHint(screen.getByTestId("picker"));
+      // V on Photo: Video. V on Video: Photo.
+      fireEvent.keyDown(window, { key: "v" });
+      expect(pressed("Video")).toBe("true");
+      fireEvent.keyDown(window, { key: "V" });
+      expect(pressed("Photo")).toBe("true");
+      // P on Photo: Video. P on Video: Photo.
+      fireEvent.keyDown(window, { key: "p" });
+      expect(pressed("Video")).toBe("true");
+      fireEvent.keyDown(window, { key: "P" });
+      expect(pressed("Photo")).toBe("true");
+      // ⌘V and the like are not V.
+      fireEvent.keyDown(window, { key: "v", metaKey: true });
+      expect(pressed("Photo")).toBe("true");
+      // Rust hears each change, so the other overlays and the shortcuts follow it.
+      expect(setModeCalls()).toEqual([
+        ["picker_set_mode", { session: 1, mode: "video" }],
+        ["picker_set_mode", { session: 1, mode: "photo" }],
+        ["picker_set_mode", { session: 1, mode: "video" }],
+        ["picker_set_mode", { session: 1, mode: "photo" }],
+      ]);
+    });
+
+    it("a_held_p_or_v_flips_once", async () => {
+      await mount();
+      await showVideo(1, "photo");
+      await hoverHint(screen.getByTestId("picker"));
+      fireEvent.keyDown(window, { key: "v" });
+      fireEvent.keyDown(window, { key: "v", repeat: true });
+      fireEvent.keyDown(window, { key: "v", repeat: true });
+      expect(pressed("Video")).toBe("true");
+      fireEvent.keyDown(window, { key: "p" });
+      fireEvent.keyDown(window, { key: "p", repeat: true });
+      expect(pressed("Photo")).toBe("true");
+      expect(setModeCalls()).toEqual([
+        ["picker_set_mode", { session: 1, mode: "video" }],
+        ["picker_set_mode", { session: 1, mode: "photo" }],
+      ]);
+    });
+
+    it("the_segments_are_named_without_their_keys", async () => {
+      await mount();
+      await showVideo(1, "photo");
+      await hoverHint(screen.getByTestId("picker"));
+      // Screen readers say "Photo", not the shortcut's symbols.
+      expect(screen.getByRole("button", { name: "Photo" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Video" })).toBeTruthy();
+    });
+
+    it("the_segment_shows_the_shortcuts_settings_has_now", async () => {
+      await mount();
+      await showVideo(1, "photo", true, { photo: "Alt+Shift+S", video: "CmdOrCtrl+Alt+R" });
+      await hoverHint(screen.getByTestId("picker"));
+      expect(screen.getByRole("button", { name: /^Photo/ }).textContent).toBe("Photo⌥⇧S");
+      expect(screen.getByRole("button", { name: /^Video/ }).textContent).toBe("Video⌘⌥R");
+      // Changed in Settings since: the next picker shows the new keys.
+      await showVideo(2, "photo", true, { photo: "CmdOrCtrl+Shift+3", video: "CmdOrCtrl+Shift+1" });
+      await hoverHint(screen.getByTestId("picker"));
+      expect(screen.getByRole("button", { name: /^Photo/ }).textContent).toBe("Photo⌘⇧3");
+    });
+
+    it("clicking_the_segment_switches_and_picks_nothing", async () => {
+      await mount();
+      await showVideo(1, "photo");
+      await hoverHint(screen.getByTestId("picker"));
+      const video = screen.getByRole("button", { name: /Video/ });
+      fireEvent.mouseDown(video, { clientX: 700, clientY: 940, button: 0 });
+      fireEvent.mouseUp(video, { clientX: 700, clientY: 940, button: 0 });
+      fireEvent.click(video);
+      expect(pressed("Video")).toBe("true");
+      expect(finishCalls()).toHaveLength(0);
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toHaveLength(0);
+      expect(setModeCalls()).toEqual([["picker_set_mode", { session: 1, mode: "video" }]]);
+    });
+
+    it("picker_mode_from_rust_switches_the_open_picker", async () => {
+      await mount();
+      await showVideo(1, "photo");
+      await hoverHint(screen.getByTestId("picker"));
+      // ⌘⇧1 while the picker is open: Rust sends the new mode.
+      await send("picker:mode", { session: 1, mode: "video" });
+      expect(pressed("Video")).toBe("true");
+      // Another session's is ignored.
+      await send("picker:mode", { session: 0, mode: "photo" });
+      expect(pressed("Video")).toBe("true");
+      await send("picker:mode", { session: 1, mode: "photo" });
+      expect(pressed("Photo")).toBe("true");
+    });
+
+    it("a_mode_that_arrives_before_its_show_is_kept", async () => {
+      await mount();
+      // ⌘⇧2 then ⌘⇧1 at once: the switch can reach the page before the show it follows.
+      await send("picker:mode", { session: 1, mode: "video" });
+      await showVideo(1, "photo");
+      await hoverHint(screen.getByTestId("picker"));
+      expect(pressed("Video")).toBe("true");
+    });
+
+    it("the_toolbar_shows_on_the_display_under_the_mouse_before_it_moves", async () => {
+      await mount();
+      await send("picker:show", {
+        display: 1, session: 1, frame: FRAME, image: null, style: "glow", mode: "photo", video: true, mouse: true,
+      });
+      expect(screen.getByTestId("toolbar")).toBeTruthy();
+      // The mouse leaves for another display: the toolbar goes with it.
+      fireEvent.mouseLeave(screen.getByTestId("picker"));
+      expect(screen.queryByTestId("toolbar")).toBeNull();
+    });
+
+    it("no_toolbar_on_another_display_until_the_mouse_comes", async () => {
+      await mount();
+      await send("picker:show", {
+        display: 1, session: 1, frame: FRAME, image: null, style: "glow", mode: "photo", video: true, mouse: false,
+      });
+      expect(screen.queryByTestId("toolbar")).toBeNull();
+      await hoverHint(screen.getByTestId("picker"));
+      expect(screen.getByTestId("toolbar")).toBeTruthy();
+    });
+
+    it("over_the_toolbar_nothing_is_highlighted_and_no_hint_shows", async () => {
+      vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+        cmd === "picker_hover" ? { x: 100, y: 50, w: 1200, h: 900 } : null,
+      );
+      await mount();
+      await showVideo(1, "photo");
+      const el = screen.getByTestId("picker");
+      const moveTo = async (target: HTMLElement, x: number, y: number) => {
+        fireEvent.mouseMove(target, { clientX: x, clientY: y });
+        await act(async () => {
+          await new Promise((r) => requestAnimationFrame(() => r(null)));
+          await Promise.resolve();
+        });
+      };
+      await moveTo(el, 700, 500);
+      expect(screen.getByTestId("hover")).toBeTruthy();
+      expect(screen.getByTestId("hint").textContent).toContain("this window");
+      const bar = screen.getByTestId("toolbar");
+      fireEvent.mouseEnter(bar);
+      await moveTo(bar, 700, 940);
+      expect(screen.queryByTestId("hover")).toBeNull();
+      expect(screen.queryByTestId("hint")).toBeNull();
+      // Off the toolbar again: back to normal.
+      fireEvent.mouseLeave(bar);
+      await moveTo(el, 700, 500);
+      expect(screen.getByTestId("hover")).toBeTruthy();
+      expect(screen.getByTestId("hint")).toBeTruthy();
+    });
+
+    it("f_and_esc_in_the_toolbar_are_clickable", async () => {
+      await mount();
+      await showVideo(1, "photo");
+      await hoverHint(screen.getByTestId("picker"));
+      const whole = screen.getByRole("button", { name: /Full screen/ });
+      fireEvent.mouseDown(whole, { button: 0 });
+      fireEvent.click(whole);
+      expect(finishCalls()).toEqual([["picker_finish", { display: 1, gesture: { kind: "enter", x: 200, y: 100 } }]]);
+    });
+
+    it("esc_in_the_toolbar_cancels", async () => {
+      await mount();
+      await showVideo(1, "video");
+      await hoverHint(screen.getByTestId("picker"));
+      const cancel = screen.getByRole("button", { name: /cancel/ });
+      fireEvent.mouseDown(cancel, { button: 0 });
+      fireEvent.click(cancel);
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "picker_cancel")).toHaveLength(1);
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toHaveLength(0);
+    });
+
+    it("the_toolbar_sits_above_the_dock", async () => {
+      await mount();
+      await send("picker:show", {
+        display: 1, session: 1, frame: FRAME, image: null, style: "glow", mode: "photo", video: true, mouse: true, dock: 70,
+      });
+      expect(screen.getByTestId("toolbar").style.bottom).toBe("98px");
+      // Without a Dock at the bottom: the same gap from the display's edge.
+      await send("picker:show", {
+        display: 1, session: 2, frame: FRAME, image: null, style: "glow", mode: "photo", video: true, mouse: true,
+      });
+      expect(screen.getByTestId("toolbar").style.bottom).toBe("28px");
+    });
+
+    it("keys_after_the_pick_closed_or_with_modifiers_send_nothing", async () => {
+      await mount();
+      await showVideo(1, "photo");
+      fireEvent.keyDown(window, { key: "p", altKey: true });
+      fireEvent.keyDown(window, { key: "v", ctrlKey: true });
+      expect(setModeCalls()).toHaveLength(0);
+      fireEvent.keyDown(window, { key: "Escape" });
+      fireEvent.keyDown(window, { key: "v" });
+      fireEvent.keyDown(window, { key: "p" });
+      expect(setModeCalls()).toHaveLength(0);
+    });
+
+    it("below_macos_15_there_is_no_video_segment", async () => {
+      await mount();
+      await showVideo(1, "photo", false);
+      await hoverHint(screen.getByTestId("picker"));
+      expect(screen.queryByRole("button", { name: /Video/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Photo/ })).toBeNull();
+      const bar = screen.getByTestId("toolbar");
+      expect(bar.textContent).toContain("Full screen");
+      expect(bar.textContent).toContain("cancel");
+      // V and P do nothing then.
+      fireEvent.keyDown(window, { key: "v" });
+      fireEvent.keyDown(window, { key: "p" });
+      expect(setModeCalls()).toHaveLength(0);
+      await send("picker:mode", { session: 1, mode: "video" });
+      fireEvent.mouseDown(screen.getByTestId("picker"), { clientX: 10, clientY: 20, button: 0 });
+      fireEvent.mouseUp(screen.getByTestId("picker"), { clientX: 110, clientY: 70, button: 0 });
+      expect(finishCalls()).toHaveLength(1);
+    });
+
+    it("video_finish_calls_recording_ready_with_the_area_in_global_points", async () => {
+      render(<Picker display={1} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await send("picker:show", {
+        display: 1, session: 1, frame: { x: 100, y: 50, w: 1512, h: 982 }, image: "frozen://1?s=1",
+        style: "glow", mode: "video", video: true,
+      });
+      const el = screen.getByTestId("picker");
+      fireEvent.mouseDown(el, { clientX: 10, clientY: 20, button: 0 });
+      fireEvent.mouseMove(el, { clientX: 110, clientY: 70 });
+      fireEvent.mouseUp(el, { clientX: 110, clientY: 70, button: 0 });
+      expect(finishCalls()).toHaveLength(0);
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toEqual([
+        ["recording_ready", { source: { area: { display: 1, rect: { x: 110, y: 70, w: 100, h: 50 } } }, frame: undefined }],
+      ]);
+    });
+
+    it("video_click_on_a_window_is_a_window_source", async () => {
+      const win = { id: 42, title: "Acme Projects", frame: { x: 90, y: 40, w: 420, h: 320 } };
+      vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+        cmd === "picker_hover" ? { x: 100, y: 50, w: 400, h: 300, window: win } : null,
+      );
+      render(<Picker display={1} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await showVideo(1, "video");
+      const el = screen.getByTestId("picker");
+      fireEvent.mouseMove(el, { clientX: 200, clientY: 100 });
+      await act(async () => {
+        await new Promise((r) => requestAnimationFrame(() => r(null)));
+        await Promise.resolve();
+      });
+      fireEvent.mouseDown(el, { clientX: 200, clientY: 100, button: 0 });
+      fireEvent.mouseUp(el, { clientX: 200, clientY: 100, button: 0 });
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toEqual([
+        ["recording_ready", { source: { window: { id: 42, title: "Acme Projects" } }, frame: win.frame }],
+      ]);
+    });
+
+    it("video_whole_screen_is_a_display_source", async () => {
+      render(<Picker display={1} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await showVideo(1, "video");
+      // No mouse move here yet: Rust is asked whether the mouse is elsewhere, and says no.
+      await act(async () => {
+        fireEvent.keyDown(window, { key: "f" });
+        await Promise.resolve();
+      });
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith("picker_key_elsewhere", { display: 1, key: "f" });
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toEqual([
+        ["recording_ready", { source: { display: { id: 1 } }, frame: undefined }],
+      ]);
+    });
   });
 });
