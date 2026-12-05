@@ -14,10 +14,19 @@ pub trait Deliver: Send + Sync {
 
 struct PlatformDeliver {
     settings: Arc<DeliverySettings>,
+    /// Where "Save to folder" lands when no custom folder is set, or it fails.
+    downloads: Option<PathBuf>,
 }
 
 pub fn platform_deliver(settings: Arc<DeliverySettings>) -> Arc<dyn Deliver> {
-    Arc::new(PlatformDeliver { settings })
+    with_downloads(settings, crate::platform::downloads_dir())
+}
+
+fn with_downloads(settings: Arc<DeliverySettings>, downloads: Option<PathBuf>) -> Arc<dyn Deliver> {
+    Arc::new(PlatformDeliver {
+        settings,
+        downloads,
+    })
 }
 
 impl Deliver for PlatformDeliver {
@@ -34,7 +43,7 @@ impl Deliver for PlatformDeliver {
     /// A timestamped copy in the custom folder, or Downloads when none is set or it fails.
     fn to_folder(&self, path: &Path) -> anyhow::Result<PathBuf> {
         let now = chrono::Local::now();
-        let downloads = crate::platform::downloads_dir();
+        let downloads = self.downloads.clone();
         let copy = |dir: &Path| copy_to_folder(path, dir, now);
         let mode = DeliveryMode::Folder;
         let fail = |dir: &Path, e: &std::io::Error| {
@@ -87,7 +96,7 @@ mod tests {
         settings.set_folder(Some(out.clone())).unwrap();
         let src = d.path().join("video.mp4");
         std::fs::write(&src, b"mp4").unwrap();
-        let p = platform_deliver(settings).to_folder(&src).unwrap();
+        let p = with_downloads(settings, None).to_folder(&src).unwrap();
         assert_eq!(p.parent().unwrap(), out);
         assert!(p
             .file_name()
@@ -100,14 +109,38 @@ mod tests {
     }
 
     #[test]
-    fn to_folder_names_a_gone_folder() {
+    fn gone_folder_falls_back_to_downloads() {
+        let d = tempfile::tempdir().unwrap();
+        let settings = DeliverySettings::load(&d.path().join("delivery.json"));
+        settings.set_folder(Some(d.path().join("Gone"))).unwrap();
+        let dl = d.path().join("Downloads");
+        std::fs::create_dir(&dl).unwrap();
+        let src = d.path().join("video.mp4");
+        std::fs::write(&src, b"mp4").unwrap();
+        let p = with_downloads(settings, Some(dl.clone()))
+            .to_folder(&src)
+            .unwrap();
+        assert_eq!(p.parent().unwrap(), dl);
+    }
+
+    #[test]
+    fn gone_folder_without_downloads_names_the_folder() {
         let d = tempfile::tempdir().unwrap();
         let settings = DeliverySettings::load(&d.path().join("delivery.json"));
         settings.set_folder(Some(d.path().join("Gone"))).unwrap();
         let src = d.path().join("video.mp4");
         std::fs::write(&src, b"mp4").unwrap();
-        // A custom folder that is gone falls back to Downloads when there is one, so only
-        // check that a result comes back without panicking.
-        let _ = platform_deliver(settings).to_folder(&src);
+        let e = with_downloads(settings, None).to_folder(&src).unwrap_err();
+        assert!(e.to_string().contains("The folder Gone is gone"), "{e}");
+    }
+
+    #[test]
+    fn no_folder_and_no_downloads_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let settings = DeliverySettings::load(&d.path().join("delivery.json"));
+        let src = d.path().join("video.mp4");
+        std::fs::write(&src, b"mp4").unwrap();
+        let e = with_downloads(settings, None).to_folder(&src).unwrap_err();
+        assert_eq!(e.to_string(), crate::delivery::NO_DOWNLOADS_MESSAGE);
     }
 }

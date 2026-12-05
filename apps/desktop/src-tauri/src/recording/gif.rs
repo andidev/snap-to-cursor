@@ -11,8 +11,12 @@ use super::tap::TapIndex;
 /// The longest kept range a GIF can hold.
 pub const MAX_GIF_MS: u64 = 30_000;
 const FPS: u64 = 15;
-/// Centiseconds per frame: 7 is 70 ms, the nearest GIF delay to 1/15 s.
-const DELAY_CS: u16 = 7;
+/// Centiseconds to show frame `step`: 1/15 s is 6.67 cs, so delays alternate 7, 6, 7 and
+/// the running total stays within half a centisecond of real time.
+fn delay_cs(step: u64) -> u16 {
+    let at = |n: u64| (n * 100 + FPS / 2) / FPS;
+    (at(step + 1) - at(step)) as u16
+}
 /// NeuQuant sample factor: 1 is best and slowest, 30 is fastest.
 const SAMPLE: i32 = 10;
 
@@ -103,11 +107,16 @@ fn write(
             .map(|px| nq.index_of(px) as u8)
             .collect();
         let mut frame = ::gif::Frame::from_palette_pixels(size.0, size.1, indices, palette, None);
-        frame.delay = DELAY_CS;
+        frame.delay = delay_cs(step);
         encoder.as_mut().unwrap().write_frame(&frame)?;
         progress(((step + 1) * 100 / steps).min(99) as u8);
     }
-    drop(encoder);
+    // Write the trailer and flush explicitly: Drop would swallow a disk-full error.
+    let mut w = encoder
+        .ok_or_else(|| anyhow!("the recording has no frames"))?
+        .into_inner()
+        .context("finishing the GIF")?;
+    std::io::Write::flush(&mut w).context("writing the GIF")?;
     progress(100);
     Ok(())
 }
@@ -188,12 +197,14 @@ mod tests {
         let mut dec = opts.read_info(std::fs::File::open(&out).unwrap()).unwrap();
         assert_eq!((dec.width(), dec.height()), (64, 40));
         let mut n = 0;
+        let mut total_cs = 0u32;
         while let Some(f) = dec.read_next_frame().unwrap() {
-            let ms = f.delay as u32 * 10;
-            assert!((60..=80).contains(&ms), "delay {ms}");
+            total_cs += f.delay as u32;
             n += 1;
         }
         assert_eq!(n, 15);
+        // Plays for the kept length (1 s), within one frame.
+        assert!((95..=105).contains(&total_cs), "total {total_cs} cs");
     }
 
     #[test]
@@ -207,5 +218,22 @@ mod tests {
         };
         assert_eq!(nearest(&index, t, 0), Some(5));
         encode(&index, t, &out, &|_| {}).unwrap();
+        // Frame k is shade k*20 in red; the trimmed range is frames 5..=10 (red 100..=200).
+        let mut opts = ::gif::DecodeOptions::new();
+        opts.set_color_output(::gif::ColorOutput::RGBA);
+        let mut dec = opts.read_info(std::fs::File::open(&out).unwrap()).unwrap();
+        let mut n = 0;
+        while let Some(f) = dec.read_next_frame().unwrap() {
+            let red = f.buffer[0] as i32;
+            assert!((90..=210).contains(&red), "red {red} is outside the trim");
+            n += 1;
+        }
+        assert_eq!(n, 8);
+    }
+
+    #[test]
+    fn delays_track_real_time() {
+        let total: u32 = (0..450).map(|s| delay_cs(s) as u32).sum();
+        assert_eq!(total, 3000);
     }
 }
