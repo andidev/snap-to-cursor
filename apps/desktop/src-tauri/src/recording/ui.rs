@@ -30,7 +30,7 @@ use crate::recording::recorder::{
     platform_recorder, DiskSpace, Permission, Recorder, RECORDING_CONTROLS_TITLE,
 };
 use crate::recording::session::{Ask, EditorInit, ExportEnd, Phase, RecSession};
-use crate::recording::settings::RecordingSettings;
+use crate::recording::settings::{RecordingConfig, RecordingSettings};
 use crate::recording::tray::{self, menu_model, TrayMenu};
 use crate::screenshot::settings::GoesTo;
 use crate::screenshot::Rect;
@@ -925,9 +925,55 @@ pub async fn recording_state(app: AppHandle) -> Result<StatePayload, String> {
     blocking(&app, |r| r.state(&crate::screenshot::display_frames())).await
 }
 
+/// What the video editor opens with: the session's [`EditorInit`] and what the page needs
+/// beside it (where to play the take from, its pixels for the size estimate, and the saved
+/// format, Goes to and folder name).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EditorView {
+    #[serde(flatten)]
+    pub init: EditorInit,
+    /// `rec://localhost/rec_<id>/take.mov` ([`crate::recording::serve`]).
+    pub video_url: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub format: Format,
+    pub goes_to: GoesTo,
+    pub folder_name: String,
+}
+
+/// `init` with the take's URL and size, `cfg`'s format and Goes to, and the save folder's
+/// name (Downloads when none is set).
+pub fn editor_view(init: EditorInit, cfg: &RecordingConfig, folder: Option<&Path>) -> EditorView {
+    let video_url = init
+        .take
+        .parent()
+        .and_then(Path::parent)
+        .and_then(|captures| crate::recording::serve::file_url(captures, &init.take));
+    let (width, height) = take_size(&init).unwrap_or((0, 0));
+    EditorView {
+        init,
+        video_url,
+        width,
+        height,
+        format: cfg.format,
+        goes_to: cfg.goes_to,
+        folder_name: folder
+            .map(crate::delivery::folder_display_name)
+            .unwrap_or_else(|| "Downloads".into()),
+    }
+}
+
 #[tauri::command]
-pub async fn recording_editor_init(app: AppHandle) -> Result<Option<EditorInit>, String> {
-    blocking(&app, |r| r.session.editor_init()).await
+pub async fn recording_editor_init(app: AppHandle) -> Result<Option<EditorView>, String> {
+    let folder = app
+        .try_state::<Arc<crate::commands::SettingsState>>()
+        .and_then(|s| s.delivery.get().folder);
+    blocking(&app, move |r| {
+        r.session
+            .editor_init()
+            .map(|init| editor_view(init, &r.settings.get(), folder.as_deref()))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1361,5 +1407,38 @@ mod tests {
                 "{l} has no capability in {windows:?}"
             );
         }
+    }
+
+    #[test]
+    fn editor_view_adds_the_url_settings_and_folder() {
+        let caps = std::path::PathBuf::from("/data/captures");
+        let init = EditorInit {
+            id: "abc".into(),
+            take: caps.join("rec_abc/take.mov"),
+            duration_ms: 21_400,
+            trim: Trim { start_ms: 0, end_ms: 21_400 },
+            reopened: false,
+            mic: true,
+        };
+        let cfg = RecordingConfig {
+            format: Format::Gif,
+            goes_to: GoesTo::Folder,
+            ..RecordingConfig::default()
+        };
+        let v = editor_view(init.clone(), &cfg, Some(Path::new("/Users/x/Receipts")));
+        let url = v.video_url.clone().unwrap();
+        assert!(url.ends_with("/rec_abc/take.mov"), "{url}");
+        assert_eq!(
+            crate::recording::serve::rec_path(&url).as_deref(),
+            Some("rec_abc/take.mov")
+        );
+        assert_eq!(v.folder_name, "Receipts");
+        let json = serde_json::to_value(&v).unwrap();
+        assert_eq!(json["id"], "abc");
+        assert_eq!(json["duration_ms"], 21_400);
+        assert_eq!(json["format"], "gif");
+        assert_eq!(json["goes_to"], "folder");
+        assert_eq!(json["trim"]["end_ms"], 21_400);
+        assert_eq!(editor_view(init, &cfg, None).folder_name, "Downloads");
     }
 }

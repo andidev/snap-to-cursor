@@ -18,6 +18,7 @@ mod macos_rules;
 #[cfg(target_os = "macos")]
 mod macos_stream;
 pub mod recorder;
+pub mod serve;
 pub mod session;
 pub mod tray;
 pub mod ui;

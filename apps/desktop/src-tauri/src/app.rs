@@ -268,6 +268,10 @@ pub fn run() {
             crate::screenshot::ui::SCHEME,
             crate::screenshot::ui::serve_frozen,
         )
+        .register_asynchronous_uri_scheme_protocol(
+            crate::recording::serve::SCHEME,
+            crate::recording::serve::serve_rec,
+        )
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // GNOME's screenshot shortcut on Wayland runs `snaptocursor --screenshot`, which
             // reaches the running app here (see `screenshot::linux_shortcut`).
