@@ -49,6 +49,23 @@ you to click **Open Anyway** the first time you open the app; it keeps its permi
 every release carries the same signature. The Windows installer isn't code-signed, so
 SmartScreen asks you to click **More info → Run anyway** the first time. On Linux, the AppImage updates itself with the same signature check; the `.deb` doesn't update itself.
 
+## How the code is checked
+
+Every pull request and every push to `main`, and once a week regardless:
+
+- **Dependencies:** Rust crates are checked against the RustSec advisory database with
+  [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) (also licenses and sources), and
+  npm packages with `pnpm audit`.
+- **Our own code:** [CodeQL](https://codeql.github.com) scans the Rust, TypeScript and
+  workflow code.
+- **The build workflows:** [zizmor](https://docs.zizmor.sh) checks the GitHub Actions setup.
+  Every action is pinned to a commit, and release builds use no caches.
+- **Updates:** [Renovate](https://docs.renovatebot.com) proposes dependency updates every
+  week, and security fixes as soon as they're out. A new version reaches users only when a
+  release is published by hand, after testing.
+- **Practices:** [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/andidev/snap-to-cursor)
+  rates the project's security setup weekly.
+
 ## Reporting a vulnerability
 
 Please report it privately with GitHub's
