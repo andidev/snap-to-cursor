@@ -471,6 +471,7 @@ pub fn setup(
     }
     register_shortcut(app, &rec);
     follow_phases(app.clone(), rec.clone());
+    follow_settings(app.clone(), rec.clone());
     follow_exports(app.clone(), rec.clone());
     tick(app.clone(), rec);
 }
@@ -719,6 +720,36 @@ struct Layout {
     display: Option<(u32, Rect)>,
     /// The take's size in pixels, for the editor.
     take_px: Option<(u32, u32)>,
+}
+
+/// Whether a settings change touches what the pages show (the ready control's Mic, computer
+/// audio, Show clicks and countdown), so they need the state again.
+fn shown_settings_changed(a: &RecordingConfig, b: &RecordingConfig) -> bool {
+    a.show_clicks != b.show_clicks
+        || a.computer_audio != b.computer_audio
+        || a.countdown_s != b.countdown_s
+        || a.mic_device != b.mic_device
+}
+
+/// Sends the pages the state again when Settings (or the ready control) changes what they
+/// show: `recording://state` otherwise goes out only on phase changes and ticks, so the open
+/// ready control kept the old Show clicks.
+fn follow_settings(app: AppHandle, rec: Arc<Recording>) {
+    let mut rx = rec.settings.subscribe();
+    let _ = std::thread::Builder::new()
+        .name("rec-settings".into())
+        .spawn(move || {
+            let mut prev = rx.borrow_and_update().clone();
+            while tauri::async_runtime::block_on(rx.changed()).is_ok() {
+                let next = rx.borrow_and_update().clone();
+                if shown_settings_changed(&prev, &next) {
+                    // Waits on the session's lock: this thread, never the main one.
+                    let st = rec.state(&crate::screenshot::display_frames());
+                    let _ = app.emit(STATE_EVENT, &st);
+                }
+                prev = next;
+            }
+        });
 }
 
 /// Acts on every phase change: the pages, the tray, the windows.
@@ -1269,6 +1300,7 @@ pub fn recording_open_mic_settings() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::notify::NoNotifier;
     use crate::recording::deliver::Deliver;
     use crate::recording::model::Audio;
@@ -1504,6 +1536,24 @@ mod tests {
         // Recording without the mic, even once the permission is given meanwhile.
         recorder.mic_denied.store(false, Ordering::SeqCst);
         assert!(!rec.state(&[]).mic);
+    }
+
+    #[test]
+    fn a_settings_change_the_controls_show_pushes_the_state() {
+        let before = RecordingConfig::default();
+        let changed = |f: fn(&mut RecordingConfig)| {
+            let mut c = before.clone();
+            f(&mut c);
+            shown_settings_changed(&before, &c)
+        };
+        // Settings → Show clicks while the ready control is open: it shows at once.
+        assert!(changed(|c| c.show_clicks = !c.show_clicks));
+        assert!(changed(|c| c.computer_audio = true));
+        assert!(changed(|c| c.countdown_s = 3));
+        assert!(changed(|c| c.mic_device = Some("default".into())));
+        // What no control shows: no push.
+        assert!(!changed(|_| {}));
+        assert!(!changed(|c| c.format = Format::Gif));
     }
 
     #[test]
