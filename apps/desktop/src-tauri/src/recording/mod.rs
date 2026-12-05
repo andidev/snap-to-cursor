@@ -7,6 +7,7 @@ pub mod settings;
 pub mod tap;
 pub mod contact;
 pub mod deliver;
+pub mod frames;
 pub mod gif;
 #[cfg(target_os = "macos")]
 pub mod macos;

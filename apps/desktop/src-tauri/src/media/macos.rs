@@ -60,16 +60,7 @@ impl MediaBackend for MacMedia {
     fn video_frames(&self, path: &Path, n: u32) -> anyhow::Result<Vec<DynamicImage>> {
         let asset = open_asset(path)?;
         let duration = asset_duration_secs(&asset)?;
-        // SAFETY: plain AVFoundation object construction and property setters on a
-        // generator we own; kCMTimeZero is an immutable exported constant.
-        let generator = unsafe {
-            let g = AVAssetImageGenerator::assetImageGeneratorWithAsset(&asset);
-            g.setAppliesPreferredTrackTransform(true);
-            // Exact times; otherwise AVFoundation may snap to the nearest keyframe.
-            g.setRequestedTimeToleranceBefore(kCMTimeZero);
-            g.setRequestedTimeToleranceAfter(kCMTimeZero);
-            g
-        };
+        let generator = exact_generator(&asset);
         (0..n)
             .map(|i| {
                 let t = (i as f64 + 0.5) * duration / n as f64;
@@ -78,9 +69,33 @@ impl MediaBackend for MacMedia {
             .collect()
     }
 
+    fn frames_between(&self, path: &Path, times_s: &[f64]) -> anyhow::Result<Vec<DynamicImage>> {
+        let asset = open_asset(path)?;
+        // No maximumSize is set, so frames come back at the video's full pixel size.
+        let generator = exact_generator(&asset);
+        times_s
+            .iter()
+            .map(|&t| frame_at(&generator, t).with_context(|| format!("frame at {t:.3}s")))
+            .collect()
+    }
+
     fn video_duration_secs(&self, path: &Path) -> anyhow::Result<f64> {
         let asset = open_asset(path)?;
         asset_duration_secs(&asset)
+    }
+}
+
+/// A generator that returns the frame at exactly the asked time, upright, at full size.
+fn exact_generator(asset: &AVURLAsset) -> objc2::rc::Retained<AVAssetImageGenerator> {
+    // SAFETY: plain AVFoundation object construction and property setters on a
+    // generator we own; kCMTimeZero is an immutable exported constant.
+    unsafe {
+        let g = AVAssetImageGenerator::assetImageGeneratorWithAsset(asset);
+        g.setAppliesPreferredTrackTransform(true);
+        // Exact times; otherwise AVFoundation may snap to the nearest keyframe.
+        g.setRequestedTimeToleranceBefore(kCMTimeZero);
+        g.setRequestedTimeToleranceAfter(kCMTimeZero);
+        g
     }
 }
 

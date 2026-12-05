@@ -1,0 +1,265 @@
+//! Drill-down: plans which times of the take to decode for a kept-range query, and renders them.
+
+use std::path::Path;
+
+use image::{DynamicImage, GenericImageView};
+
+use crate::media::{to_agent_jpeg, MediaBackend};
+use crate::recording::model::Trim;
+
+/// Most images one call returns.
+pub const MAX_FRAMES: u32 = 20;
+const DEFAULT_FPS: u32 = 10;
+
+/// A drill-down request. `from_ms`/`to_ms` are kept-range time; `crop` is (x, y, w, h) in
+/// recording pixels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FramesQuery {
+    pub from_ms: u64,
+    pub to_ms: u64,
+    pub fps: Option<u32>,
+    pub crop: Option<(u32, u32, u32, u32)>,
+    pub max: Option<u32>,
+}
+
+/// Times to decode, in take time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FramesPlan {
+    pub times_ms: Vec<u64>,
+    pub thinned: bool,
+}
+
+/// Kept-range time in, take time out. At most `min(max, 20)` times; when the range holds more
+/// frames than that, they are spread evenly across it and `thinned` is set.
+pub fn plan(q: &FramesQuery, trim: Trim, take_fps: u32) -> FramesPlan {
+    let kept = trim.end_ms.saturating_sub(trim.start_ms);
+    let from = q.from_ms.min(kept);
+    let to = q.to_ms.min(kept);
+    if from >= kept {
+        return FramesPlan {
+            times_ms: vec![],
+            thinned: false,
+        };
+    }
+    let span = to.saturating_sub(from);
+    let fps = u64::from(q.fps.unwrap_or(DEFAULT_FPS).min(take_fps).max(1));
+    let cap = u64::from(q.max.unwrap_or(MAX_FRAMES).clamp(1, MAX_FRAMES));
+    let wanted = (span * fps / 1000).max(1);
+    let (times, thinned) = if wanted > cap {
+        let t: Vec<u64> = (0..cap)
+            .map(|i| from + ((2 * i + 1) * span + cap) / (2 * cap))
+            .collect();
+        (t, true)
+    } else {
+        let t: Vec<u64> = (0..wanted)
+            .map(|i| from + (i * 1000 + fps / 2) / fps)
+            .collect();
+        (t, false)
+    };
+    FramesPlan {
+        times_ms: times.into_iter().map(|t| t + trim.start_ms).collect(),
+        thinned,
+    }
+}
+
+/// Crops `img` to (x, y, w, h), clamping a rectangle that runs past the frame.
+fn crop_to(img: DynamicImage, crop: (u32, u32, u32, u32)) -> DynamicImage {
+    let (fw, fh) = img.dimensions();
+    let x = crop.0.min(fw.saturating_sub(1));
+    let y = crop.1.min(fh.saturating_sub(1));
+    let w = crop.2.min(fw - x).max(1);
+    let h = crop.3.min(fh - y).max(1);
+    img.crop_imm(x, y, w, h)
+}
+
+/// Decodes the planned frames at full resolution, crops them, and encodes agent JPEGs.
+/// Each result carries its take-time ms.
+pub fn render(
+    media: &dyn MediaBackend,
+    take: &Path,
+    plan: &FramesPlan,
+    crop: Option<(u32, u32, u32, u32)>,
+) -> anyhow::Result<Vec<(u64, Vec<u8>)>> {
+    let secs: Vec<f64> = plan.times_ms.iter().map(|&t| t as f64 / 1000.0).collect();
+    let images = media.frames_between(take, &secs)?;
+    Ok(plan
+        .times_ms
+        .iter()
+        .zip(images)
+        .map(|(&t, img)| {
+            let img = match crop {
+                Some(c) => crop_to(img, c),
+                None => img,
+            };
+            (t, to_agent_jpeg(&img))
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn trim() -> Trim {
+        Trim {
+            start_ms: 1000,
+            end_ms: 21000,
+        }
+    }
+    fn q(from_ms: u64, to_ms: u64) -> FramesQuery {
+        FramesQuery {
+            from_ms,
+            to_ms,
+            fps: None,
+            crop: None,
+            max: None,
+        }
+    }
+
+    #[test]
+    fn plan_every_frame_of_a_short_range() {
+        let p = plan(
+            &FramesQuery {
+                fps: Some(30),
+                ..q(6000, 6600)
+            },
+            trim(),
+            30,
+        );
+        assert_eq!(p.times_ms.len(), 18);
+        assert_eq!(p.times_ms[0], 7000);
+        assert_eq!(p.times_ms[1], 7033);
+        assert_eq!(p.times_ms[17], 7567);
+        assert!(!p.thinned);
+    }
+
+    #[test]
+    fn plan_thins_to_twenty() {
+        let p = plan(
+            &FramesQuery {
+                fps: Some(30),
+                ..q(0, 15000)
+            },
+            trim(),
+            30,
+        );
+        assert_eq!(p.times_ms.len(), 20);
+        assert!(p.thinned);
+        assert!(p.times_ms.windows(2).all(|w| w[1] > w[0]));
+        let gaps: Vec<i64> = p
+            .times_ms
+            .windows(2)
+            .map(|w| w[1] as i64 - w[0] as i64)
+            .collect();
+        assert!(gaps.iter().all(|g| (g - 750).abs() <= 1), "{gaps:?}");
+        assert!(p.times_ms[0] >= 1000 && *p.times_ms.last().unwrap() < 16000);
+    }
+
+    #[test]
+    fn plan_clamps_to_kept_range() {
+        // Kept range is 20 s long; asking past it stops at the end (take time 21 s).
+        let p = plan(&q(19000, 90000), trim(), 30);
+        assert_eq!(
+            p.times_ms,
+            vec![20000, 20100, 20200, 20300, 20400, 20500, 20600, 20700, 20800, 20900]
+        );
+        assert!(!p.thinned);
+        // Entirely past the end: nothing.
+        assert!(plan(&q(30000, 40000), trim(), 30).times_ms.is_empty());
+    }
+
+    #[test]
+    fn plan_respects_take_fps_and_max() {
+        let p = plan(
+            &FramesQuery {
+                fps: Some(60),
+                ..q(0, 500)
+            },
+            trim(),
+            30,
+        );
+        assert_eq!(p.times_ms.len(), 15);
+        let p = plan(
+            &FramesQuery {
+                max: Some(5),
+                ..q(0, 10000)
+            },
+            trim(),
+            30,
+        );
+        assert_eq!(p.times_ms.len(), 5);
+        assert!(p.thinned);
+        let p = plan(
+            &FramesQuery {
+                max: Some(99),
+                fps: Some(30),
+                ..q(0, 10000)
+            },
+            trim(),
+            30,
+        );
+        assert_eq!(p.times_ms.len(), 20);
+    }
+
+    #[test]
+    fn crop_is_clamped_to_the_frame() {
+        let img = DynamicImage::new_rgb8(200, 100);
+        assert_eq!(
+            crop_to(img.clone(), (10, 10, 100, 50)).dimensions(),
+            (100, 50)
+        );
+        assert_eq!(
+            crop_to(img.clone(), (150, 80, 100, 50)).dimensions(),
+            (50, 20)
+        );
+        assert_eq!(crop_to(img, (500, 500, 10, 10)).dimensions(), (1, 1));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn crop_reads_full_resolution() {
+        use crate::media::PlatformMedia;
+        use crate::recording::model::Source;
+        use crate::recording::recorder::{platform_recorder, StartOptions};
+        use objc2_core_graphics::CGMainDisplayID;
+
+        let dir = tempfile::tempdir().unwrap();
+        let r = platform_recorder();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let opts = StartOptions {
+            source: Source::Display {
+                id: CGMainDisplayID(),
+            },
+            fps: 30,
+            mic_device: None,
+            computer_audio: false,
+            show_clicks: false,
+            exclude_window_titles: vec![],
+        };
+        r.start(dir.path(), opts, tx).expect("start");
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let info = r.stop().expect("stop");
+        let take_trim = Trim {
+            start_ms: 0,
+            end_ms: info.duration_ms,
+        };
+        let p = plan(&q(200, 700), take_trim, info.fps);
+        assert!(!p.times_ms.is_empty());
+        let jpegs = render(&PlatformMedia, &info.path, &p, Some((20, 20, 100, 50))).unwrap();
+        assert_eq!(jpegs.len(), p.times_ms.len());
+        for (_, jpg) in &jpegs {
+            let img = image::load_from_memory(jpg).unwrap();
+            assert_eq!(
+                img.dimensions(),
+                (100, 50),
+                "take is {}x{}",
+                info.width,
+                info.height
+            );
+        }
+        // Uncropped frames are the take's pixel size, not downscaled below it.
+        let full = PlatformMedia.frames_between(&info.path, &[0.5]).unwrap();
+        assert_eq!(full[0].dimensions(), (info.width, info.height));
+    }
+}

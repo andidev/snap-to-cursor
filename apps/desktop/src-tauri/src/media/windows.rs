@@ -153,6 +153,10 @@ impl MediaBackend for WinMedia {
             .collect()
     }
 
+    fn frames_between(&self, _path: &Path, _times_s: &[f64]) -> anyhow::Result<Vec<DynamicImage>> {
+        Err(MissingCodec("Frame stepping is not supported on this system yet.".into()).into())
+    }
+
     fn video_duration_secs(&self, path: &Path) -> anyhow::Result<f64> {
         let _com = Com::init()?;
         Video::open(path)?.duration_secs()
