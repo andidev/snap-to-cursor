@@ -173,19 +173,30 @@ first.
 - A click on display 2 takes display 2 at 1280×800.
 - Esc closed the picker in 24 of 25 rounds (one loss in the first batch, then 20 of 20).
 
-**Mixed scale** (display 1 at scale 1, display 2 at 2560×1600 at scale 2): **fails, not fixed.**
-- The grab and the cut are right: the image is 3840×1600, display 1 is cut at 1280×800 and
-  display 2 at 2560×1600 (about 1.5 s).
-- The overlay on display 2 draws twice too large: only its top-left quarter shows, at double
-  size. Display 1 showed no overlay in one round and a quarter-size one in another.
-- Cause: GNOME without fractional scaling lays displays out in physical pixels. GTK then gives
-  display 2's geometry as 2560×1600 at scale 2, and tao multiplies by the scale again. So the
-  display's frame in points is 2560×1600 where its window is 1280×800. (Checked with
-  `Gdk.Monitor.get_geometry()` in the VM.)
-- The fix belongs in `linux_grab.rs`: in Mutter's physical layout mode (DisplayConfig
-  `layout-mode` 2), a display's size in points is its geometry divided by its scale, at the
-  geometry's position. Not done in this PR.
+**One display at scale 2** (2400×1350, Mutter's physical layout): pass, after the fix below.
+- Before the fix the frame was 2400×1350 points where the window is 1200×675, so the overlay drew
+  twice too large. Now the grab logs 1200×675 points, the overlay covers the display, a drag gave
+  a PNG at full pixel density (600 pixels tall for 600 pixels dragged), a click took the display at
+  2400×1350, and the editor fit. Esc closed the picker in 5 of 5 rounds.
+
+**Mixed scale** (display 1 1278×798 at scale 1, display 2 2400×1350 at scale 2): **partly fixed.**
+- Cause: GNOME without fractional scaling lays displays out in physical pixels (DisplayConfig
+  `layout-mode` 2). GTK then gives display 2's geometry as 2400×1350 at scale 2, and tao
+  multiplies by the scale again.
+- Fixed in `linux_grab.rs` and `linux_rules.rs`: in the physical layout a display's size in points
+  is its geometry over its scale, and the portal image is cut by the geometry at each display's
+  own density. The grab (image 3678×1350), the cut, the editor and the crops are right.
+- **Not fixed:** the overlay on the display the pointer is *not* on still draws wrong in some
+  rounds (twice too large, or half size with the rest black): with the pointer on display 2,
+  display 1 was wrong in 1 of 3 cold starts; with the pointer on display 1, display 2 was wrong
+  in 3 of 3. The overlay on the pointer's display was always right. Plain GTK windows in the same
+  flow are right, so this is in WebKitGTK; resizing, re-showing and re-fullscreening the window
+  did not help.
+- After the scale is changed while the app runs, the overlays can stay wrong until it restarts.
 - Fractional scaling (Mutter's logical layout) was not tried.
+
+**Same scale again, with the fix:** two cold starts with the pointer on each display: both
+overlays full size and correct.
 
 ## Fixed during the run
 

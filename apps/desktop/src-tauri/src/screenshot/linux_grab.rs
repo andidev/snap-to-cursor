@@ -8,13 +8,13 @@
 //! takes the display under it and a drag takes an area. The picker overlays are only shown
 //! once the image is taken (see `ui::start`), so they are never in it.
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context};
 use tauri::AppHandle;
 
-use super::linux_rules::{self as rules, Monitor};
+use super::linux_rules::{self as rules, Display, Layout, Monitor};
 use super::{CapturePermission, DisplayShot, Frozen, Point, Rect, ScreenGrabber};
 use crate::delivery::linux_rules::{session_kind, SessionKind};
 
@@ -64,8 +64,15 @@ impl ScreenGrabber for PortalGrabber {
 
     fn grab(&self) -> anyhow::Result<Frozen> {
         let started = Instant::now();
-        let displays = display_frames();
+        let displays = displays();
         anyhow::ensure!(!displays.is_empty(), "no display to capture");
+        for d in &displays {
+            let (f, p) = (d.frame, d.place);
+            eprintln!(
+                "grab: display {} {}x{} points at {},{} ({}x{} in the {:?} layout)",
+                d.id, f.w, f.h, f.x, f.y, p.w, p.h, layout()
+            );
+        }
         let path = portal_screenshot()?;
         let portal_ms = started.elapsed().as_millis();
         // The portal saves the image (GNOME: in Pictures); it is only ours to read.
@@ -268,9 +275,69 @@ fn monitors() -> Vec<Monitor> {
         .collect()
 }
 
+/// Every display's frame in points and its place in the layout.
+fn displays() -> Vec<Display> {
+    let layout = layout();
+    monitors()
+        .iter()
+        .map(|m| Display {
+            id: m.id,
+            frame: m.frame(layout),
+            place: m.place(),
+        })
+        .collect()
+}
+
 /// Every display's id and frame in points.
 pub fn display_frames() -> Vec<(u32, Rect)> {
-    monitors().iter().map(|m| (m.id, m.frame())).collect()
+    displays().iter().map(|d| (d.id, d.frame)).collect()
+}
+
+/// How long an answer about the layout is kept: one shortcut press asks several times.
+const LAYOUT_KEPT: Duration = Duration::from_secs(1);
+static LAYOUT: Mutex<Option<(Instant, Layout)>> = Mutex::new(None);
+
+/// How the desktop lays out its displays. Only Mutter on Wayland can lay them out in pixels;
+/// elsewhere, or without an answer, it is logical.
+fn layout() -> Layout {
+    if session() != SessionKind::Wayland {
+        return Layout::Logical;
+    }
+    if let Some((at, layout)) = *LAYOUT.lock().unwrap() {
+        if at.elapsed() < LAYOUT_KEPT {
+            return layout;
+        }
+    }
+    let mode = within(Duration::from_millis(500), mutter_layout_mode).flatten();
+    let layout = rules::layout_from_mutter(mode);
+    *LAYOUT.lock().unwrap() = Some((Instant::now(), layout));
+    layout
+}
+
+/// Mutter's `layout-mode`, from DisplayConfig's `GetCurrentState`; `None` without Mutter.
+fn mutter_layout_mode() -> Option<u32> {
+    use std::collections::HashMap;
+    use zbus::zvariant::OwnedValue;
+    type Props = HashMap<String, OwnedValue>;
+    type Id = (String, String, String, String);
+    type Mode = (String, i32, i32, f64, f64, Vec<f64>, Props);
+    type Physical = (Id, Vec<Mode>, Props);
+    type Logical = (i32, i32, f64, u32, bool, Vec<Id>, Props);
+    let conn = zbus::blocking::Connection::session().ok()?;
+    let reply = conn
+        .call_method(
+            Some("org.gnome.Mutter.DisplayConfig"),
+            "/org/gnome/Mutter/DisplayConfig",
+            Some("org.gnome.Mutter.DisplayConfig"),
+            "GetCurrentState",
+            &(),
+        )
+        .ok()?;
+    let state: zbus::Result<(u32, Vec<Physical>, Vec<Logical>, Props)> = reply.body().deserialize();
+    let (_, _, _, props) = state
+        .map_err(|e| eprintln!("screenshot: Mutter's display state: {e}"))
+        .ok()?;
+    u32::try_from(props.get("layout-mode")?.clone()).ok()
 }
 
 /// A display's scale; 1 when unknown.

@@ -27,6 +27,8 @@ All notable changes to SnapToCursor are listed here. The format follows
   whole screen and a drag an area. Esc puts back what the clipboard held. SnapToCursor now runs
   in a systemd scope of its own, so GNOME knows it the same way however it was started: it asks
   once more for keyboard access after this update, and then never again per way of starting.
+  Known issue: on GNOME with displays at different scales (and fractional scaling off), the
+  picker on a display the pointer is not on can draw at the wrong size; the screenshot itself is right.
 - While a screenshot is being edited, SnapToCursor shows in the Dock and in ⌘Tab, and the menu
   has Show Screenshot Editor, so an editor behind another window is easy to bring back.
 - "Report an issue…" in the menu (and at the bottom of Settings) opens a bug report on GitHub

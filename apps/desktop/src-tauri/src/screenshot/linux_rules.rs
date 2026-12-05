@@ -6,7 +6,8 @@
 use super::{CapturePermission, Rect};
 use crate::delivery::linux_rules::SessionKind;
 
-/// A display as the windowing toolkit reports it: physical pixels and its scale.
+/// A display as the windowing toolkit (tao) reports it: GTK's geometry times the scale, and
+/// the scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Monitor {
     pub id: u32,
@@ -17,10 +18,39 @@ pub struct Monitor {
     pub scale: f64,
 }
 
+/// How the desktop lays out its displays, which is what GTK's geometry is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// In points: X11, KDE, and GNOME on Wayland with fractional scaling.
+    Logical,
+    /// In pixels: GNOME on Wayland without fractional scaling (Mutter's default). A display at
+    /// scale 2 is twice as big there as in points, while a window on it counts in points.
+    Physical,
+}
+
+/// Mutter's `layout-mode` (DisplayConfig's `GetCurrentState`): 2 is physical, anything else
+/// (1, or no answer: not Mutter, not Wayland) is logical.
+pub fn layout_from_mutter(mode: Option<u32>) -> Layout {
+    if mode == Some(2) {
+        Layout::Physical
+    } else {
+        Layout::Logical
+    }
+}
+
 impl Monitor {
-    /// The display's frame in points: GTK's logical pixels (physical divided by the scale).
-    pub fn frame(&self) -> Rect {
-        let s = if self.scale > 0.0 { self.scale } else { 1.0 };
+    fn scale_or_one(&self) -> f64 {
+        if self.scale > 0.0 {
+            self.scale
+        } else {
+            1.0
+        }
+    }
+
+    /// The display's place in the desktop's layout: GTK's geometry. The screenshot portal's
+    /// image of the whole desktop is laid out the same way.
+    pub fn place(&self) -> Rect {
+        let s = self.scale_or_one();
         Rect {
             x: self.x as f64 / s,
             y: self.y as f64 / s,
@@ -28,6 +58,33 @@ impl Monitor {
             h: self.h as f64 / s,
         }
     }
+
+    /// The display's frame in points: its window covers that many. In a physical layout its
+    /// top-left stays where the layout puts it, and its size is the layout's divided by the
+    /// scale.
+    pub fn frame(&self, layout: Layout) -> Rect {
+        let p = self.place();
+        match layout {
+            Layout::Logical => p,
+            Layout::Physical => {
+                let s = self.scale_or_one();
+                Rect {
+                    w: p.w / s,
+                    h: p.h / s,
+                    ..p
+                }
+            }
+        }
+    }
+}
+
+/// A display to cut from the desktop image: its id, its frame in points and its place in the
+/// layout (see [`Monitor`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Display {
+    pub id: u32,
+    pub frame: Rect,
+    pub place: Rect,
 }
 
 /// The smallest rectangle around every frame; `None` for none.
@@ -61,29 +118,36 @@ pub struct Cut {
 }
 
 /// Cuts the portal's image of the whole desktop (every display, laid out as in the display
-/// settings, at one pixel density) into one image per display. The image spans the displays'
-/// union, so its width over the union's width is its pixels per point. Crops are clamped to the
-/// image; a display left with nothing is skipped.
-pub fn cut_desktop(displays: &[(u32, Rect)], img_w: u32, img_h: u32) -> Vec<Cut> {
-    let frames: Vec<Rect> = displays.iter().map(|&(_, f)| f).collect();
-    let Some(all) = union(&frames) else {
+/// settings, at one pixel density) into one image per display. The image spans the union of
+/// the displays' places, so its width over the union's width is its pixels per layout unit.
+/// Each cut's scale is its pixels per point. Crops are clamped to the image; a display left
+/// with nothing is skipped.
+pub fn cut_desktop(displays: &[Display], img_w: u32, img_h: u32) -> Vec<Cut> {
+    let places: Vec<Rect> = displays.iter().map(|d| d.place).collect();
+    let Some(all) = union(&places) else {
         return Vec::new();
     };
     if all.w <= 0.0 || all.h <= 0.0 || img_w == 0 || img_h == 0 {
         return Vec::new();
     }
-    let scale = img_w as f64 / all.w;
-    let px = |v: f64, max: u32| ((v * scale).round().max(0.0) as u32).min(max);
+    let density = img_w as f64 / all.w;
+    let px = |v: f64, max: u32| ((v * density).round().max(0.0) as u32).min(max);
     displays
         .iter()
-        .filter_map(|&(id, f)| {
-            let x0 = px(f.x - all.x, img_w);
-            let y0 = px(f.y - all.y, img_h);
-            let x1 = px(f.x + f.w - all.x, img_w);
-            let y1 = px(f.y + f.h - all.y, img_h);
+        .filter_map(|d| {
+            let p = d.place;
+            let x0 = px(p.x - all.x, img_w);
+            let y0 = px(p.y - all.y, img_h);
+            let x1 = px(p.x + p.w - all.x, img_w);
+            let y1 = px(p.y + p.h - all.y, img_h);
+            let scale = if d.frame.w > 0.0 {
+                density * p.w / d.frame.w
+            } else {
+                density
+            };
             (x1 > x0 && y1 > y0).then_some(Cut {
-                id,
-                frame: f,
+                id: d.id,
+                frame: d.frame,
                 scale,
                 px: (x0, y0, x1 - x0, y1 - y0),
             })
@@ -383,6 +447,15 @@ mod tests {
         Rect { x, y, w, h }
     }
 
+    /// A display whose frame and place are the same (a logical layout).
+    fn d(id: u32, f: Rect) -> Display {
+        Display {
+            id,
+            frame: f,
+            place: f,
+        }
+    }
+
     #[test]
     fn monitors_are_points_from_physical_pixels() {
         let m = Monitor {
@@ -393,14 +466,83 @@ mod tests {
             h: 1600,
             scale: 2.0,
         };
-        assert_eq!(m.frame(), r(1280., 0., 1280., 800.));
+        assert_eq!(m.frame(Layout::Logical), r(1280., 0., 1280., 800.));
         let odd = Monitor { scale: 0.0, ..m };
-        assert_eq!(odd.frame().w, 2560.);
+        assert_eq!(odd.frame(Layout::Logical).w, 2560.);
+    }
+
+    #[test]
+    fn in_a_physical_layout_a_scaled_display_is_its_size_over_its_scale() {
+        // Mutter without fractional scaling: GTK gives display 2 as 2560x1600 at x=1280 and
+        // scale 2, and tao multiplies that by the scale.
+        let m = Monitor {
+            id: 2,
+            x: 2560,
+            y: 0,
+            w: 5120,
+            h: 3200,
+            scale: 2.0,
+        };
+        assert_eq!(m.place(), r(1280., 0., 2560., 1600.));
+        assert_eq!(m.frame(Layout::Physical), r(1280., 0., 1280., 800.));
+        assert_eq!(m.frame(Layout::Logical), r(1280., 0., 2560., 1600.));
+        let one = Monitor {
+            id: 1,
+            x: 0,
+            y: 0,
+            w: 1280,
+            h: 800,
+            scale: 1.0,
+        };
+        assert_eq!(one.frame(Layout::Physical), one.frame(Layout::Logical));
+    }
+
+    #[test]
+    fn only_mutters_mode_2_is_physical() {
+        assert_eq!(layout_from_mutter(Some(2)), Layout::Physical);
+        assert_eq!(layout_from_mutter(Some(1)), Layout::Logical);
+        assert_eq!(layout_from_mutter(None), Layout::Logical);
+    }
+
+    #[test]
+    fn mixed_scales_in_a_physical_layout_are_cut_at_their_own_density() {
+        // 1280x800 at scale 1, then 2560x1600 pixels at scale 2; the image is 3840x1600.
+        let ds = [
+            Display {
+                id: 1,
+                frame: r(0., 0., 1280., 800.),
+                place: r(0., 0., 1280., 800.),
+            },
+            Display {
+                id: 2,
+                frame: r(1280., 0., 1280., 800.),
+                place: r(1280., 0., 2560., 1600.),
+            },
+        ];
+        let cuts = cut_desktop(&ds, 3840, 1600);
+        assert_eq!(cuts[0].px, (0, 0, 1280, 800));
+        assert_eq!(cuts[0].scale, 1.0);
+        assert_eq!(cuts[1].frame, r(1280., 0., 1280., 800.));
+        assert_eq!(cuts[1].px, (1280, 0, 2560, 1600));
+        assert_eq!(cuts[1].scale, 2.0);
+    }
+
+    #[test]
+    fn one_scaled_display_in_a_physical_layout() {
+        // A HiDPI laptop at 200%: GTK gives 2560x1600, its windows count 1280x800.
+        let ds = [Display {
+            id: 1,
+            frame: r(0., 0., 1280., 800.),
+            place: r(0., 0., 2560., 1600.),
+        }];
+        let cuts = cut_desktop(&ds, 2560, 1600);
+        assert_eq!(cuts[0].px, (0, 0, 2560, 1600));
+        assert_eq!(cuts[0].scale, 2.0);
     }
 
     #[test]
     fn one_display_is_the_whole_image() {
-        let cuts = cut_desktop(&[(1, r(0., 0., 1278., 798.))], 1278, 798);
+        let cuts = cut_desktop(&[d(1, r(0., 0., 1278., 798.))], 1278, 798);
         assert_eq!(
             cuts,
             [Cut {
@@ -415,7 +557,7 @@ mod tests {
     #[test]
     fn two_displays_are_cut_at_the_images_density() {
         // A 1920x1080 display left of a 1280x800 one placed lower; the image is at 2x.
-        let ds = [(1, r(0., 0., 1920., 1080.)), (2, r(1920., 200., 1280., 800.))];
+        let ds = [d(1, r(0., 0., 1920., 1080.)), d(2, r(1920., 200., 1280., 800.))];
         let cuts = cut_desktop(&ds, 6400, 2160);
         assert_eq!(cuts.len(), 2);
         assert_eq!(cuts[0].scale, 2.0);
@@ -425,7 +567,7 @@ mod tests {
 
     #[test]
     fn displays_left_of_or_above_zero_are_measured_from_the_union() {
-        let ds = [(1, r(0., 0., 100., 100.)), (2, r(-50., -20., 50., 50.))];
+        let ds = [d(1, r(0., 0., 100., 100.)), d(2, r(-50., -20., 50., 50.))];
         let cuts = cut_desktop(&ds, 150, 120);
         assert_eq!(cuts[0].px, (50, 20, 100, 100));
         assert_eq!(cuts[1].px, (0, 0, 50, 50));
@@ -433,10 +575,10 @@ mod tests {
 
     #[test]
     fn crops_stay_inside_a_short_image() {
-        let cuts = cut_desktop(&[(1, r(0., 0., 100., 100.))], 100, 90);
+        let cuts = cut_desktop(&[d(1, r(0., 0., 100., 100.))], 100, 90);
         assert_eq!(cuts[0].px, (0, 0, 100, 90));
         assert!(cut_desktop(&[], 10, 10).is_empty());
-        assert!(cut_desktop(&[(1, r(0., 0., 100., 100.))], 0, 0).is_empty());
+        assert!(cut_desktop(&[d(1, r(0., 0., 100., 100.))], 0, 0).is_empty());
     }
 
     #[test]
