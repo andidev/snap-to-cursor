@@ -31,6 +31,8 @@ interface PickerShow {
   /** Whether the mouse is on this display as the overlays show (then its toolbar shows at
    *  once); sent when the overlay shows, not with the image. */
   mouse?: boolean;
+  /** Points at the display's bottom the Dock takes; sent when the overlay shows. */
+  dock?: number;
 }
 
 type Mode = "photo" | "video";
@@ -90,6 +92,11 @@ export default function Picker({ display }: { display: number }) {
   const [video, setVideo] = useState(false);
   /** The mouse is on this display (it showed there, or moved here): the toolbar shows here. */
   const [here, setHere] = useState(false);
+  /** The mouse is over the toolbar: a click there only acts on it, so nothing is highlighted. */
+  const [onBar, setOnBar] = useState(false);
+  const onBarRef = useRef(false);
+  /** The Dock's height at this display's bottom: the toolbar sits above it. */
+  const [dock, setDock] = useState(0);
   const [drag, setDrag] = useState<{ start: Pt; end: Pt } | null>(null);
   const [style, setStyle] = useState<PickerStyle>("glow");
   /** Where the hint goes: the mouse, once it has moved over this overlay. */
@@ -162,6 +169,9 @@ export default function Picker({ display }: { display: number }) {
           setVideo(video);
           setMode(mode);
           setHere(p.mouse === true);
+          setDock(p.dock ?? 0);
+          onBarRef.current = false;
+          setOnBar(false);
           hoverRaw.current = null;
           down.current = null;
           setMoving(false);
@@ -173,6 +183,7 @@ export default function Picker({ display }: { display: number }) {
           // The same session's null (from showing the overlay) can arrive after its image: keep it.
           if (p.image !== null) setImage(p.image);
           if (p.mouse !== undefined) setHere(p.mouse);
+          if (p.dock !== undefined) setDock(p.dock);
         }
       }),
       listen<PickerModeEvent>("picker:mode", (e) => {
@@ -206,19 +217,25 @@ export default function Picker({ display }: { display: number }) {
     [display, close],
   );
 
+  /** Enter, F or the toolbar's F: the whole display. Without a mouse move yet, the overlay
+   *  holding the keyboard is the one under the mouse. */
+  const wholeDisplay = useCallback(() => {
+    const p = mouse.current ?? { x: pickerSize().w / 2, y: pickerSize().h / 2 };
+    finish({ kind: "enter", x: p.x, y: p.y });
+  }, [finish]);
+
+  /** Esc or the toolbar's Esc: nothing is taken. */
+  const cancel = useCallback(() => {
+    if (done.current) return;
+    close();
+    invoke("picker_cancel").catch(() => {});
+  }, [close]);
+
   useEffect(() => {
-    /** Enter or F: the whole display. Without a mouse move yet, the overlay holding the
-     *  keyboard is the one under the mouse. */
-    const wholeDisplay = () => {
-      const p = mouse.current ?? { x: pickerSize().w / 2, y: pickerSize().h / 2 };
-      finish({ kind: "enter", x: p.x, y: p.y });
-    };
     const onKey = (e: KeyboardEvent) => {
       const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
       if (e.key === "Escape") {
-        if (done.current) return;
-        close();
-        invoke("picker_cancel").catch(() => {});
+        cancel();
       } else if (e.key === "Enter" || (plain && e.key.toLowerCase() === "f" && !down.current)) {
         wholeDisplay();
       } else if (plain && e.key.toLowerCase() === "p") {
@@ -244,7 +261,7 @@ export default function Picker({ display }: { display: number }) {
       window.removeEventListener("keyup", onKeyUp);
       void unlisten.then((f) => f());
     };
-  }, [finish, close, chooseMode]);
+  }, [wholeDisplay, cancel, chooseMode]);
 
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
@@ -254,11 +271,11 @@ export default function Picker({ display }: { display: number }) {
     frame.current = requestAnimationFrame(() => {
       frame.current = 0;
       const p = mouse.current;
-      if (!p || down.current || done.current || hoverBusy.current) return;
+      if (!p || down.current || done.current || hoverBusy.current || onBarRef.current) return;
       hoverBusy.current = true;
       invoke<Hover | null>("picker_hover", { display, x: p.x, y: p.y })
         .then((r) => {
-          if (!down.current) {
+          if (!down.current && !onBarRef.current) {
             hoverRaw.current = r ?? null;
             setHover(r ?? null);
           }
@@ -341,6 +358,8 @@ export default function Picker({ display }: { display: number }) {
         setHover(null);
         setAt(null);
         setHere(false);
+        onBarRef.current = false;
+        setOnBar(false);
       }}
     >
       {/* The display, inside the overlay's margin past it. */}
@@ -383,9 +402,24 @@ export default function Picker({ display }: { display: number }) {
           </div>
         </>
       )}
-      {!area && at && !done.current && <Hint at={at} window={hover !== null} />}
+      {!area && at && !onBar && !done.current && <Hint at={at} window={hover !== null} />}
       {!area && here && !done.current && session.current > closed.current && (
-        <Toolbar mode={mode} video={video} onMode={chooseMode} />
+        <Toolbar
+          mode={mode}
+          video={video}
+          dock={dock}
+          onMode={chooseMode}
+          onWhole={wholeDisplay}
+          onCancel={cancel}
+          onOver={(over) => {
+            onBarRef.current = over;
+            setOnBar(over);
+            if (over) {
+              hoverRaw.current = null;
+              setHover(null);
+            }
+          }}
+        />
       )}
       </div>
     </div>
@@ -443,7 +477,7 @@ function Hint({ at, window: overWindow }: { at: Pt; window: boolean }) {
   );
 }
 
-/** How far the toolbar sits above the display's bottom edge. */
+/** How far the toolbar sits above the display's bottom edge, or above the Dock. */
 const TOOLBAR_BOTTOM = 28;
 
 /** A key, as on the keyboard. */
@@ -460,11 +494,39 @@ function Cap({ k, on }: { k: string; on?: boolean }) {
 }
 
 /**
- * Always there while picking, like the ⌘⇧5 toolbar: bottom centre of the display under the mouse.
- * Photo | Video (where recording is offered, clickable, with their keys), and the keys for the
- * whole screen and cancel.
+ * Always there while picking, like the ⌘⇧5 toolbar: bottom centre of the display under the mouse,
+ * above the Dock. Photo | Video (where recording is offered), whole screen and cancel, each a
+ * button with its key.
  */
-function Toolbar({ mode, video, onMode }: { mode: Mode; video: boolean; onMode: (m: Mode) => void }) {
+function Toolbar({
+  mode,
+  video,
+  dock,
+  onMode,
+  onWhole,
+  onCancel,
+  onOver,
+}: {
+  mode: Mode;
+  video: boolean;
+  dock: number;
+  onMode: (m: Mode) => void;
+  onWhole: () => void;
+  onCancel: () => void;
+  onOver: (over: boolean) => void;
+}) {
+  const action = (key: string, label: string, title: string, onClick: () => void) => (
+    <button
+      type="button"
+      tabIndex={-1}
+      title={title}
+      onClick={onClick}
+      className="flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] text-white/75 hover:bg-[#3b3f48] hover:text-white"
+    >
+      <Cap k={key} />
+      {label}
+    </button>
+  );
   const seg = (name: Mode, label: string, key: string, icon: React.ReactNode) => (
     <button
       type="button"
@@ -485,9 +547,11 @@ function Toolbar({ mode, video, onMode }: { mode: Mode; video: boolean; onMode: 
     <div
       data-testid="toolbar"
       className="pointer-events-auto absolute flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-[#15171c] p-1 text-[12px] text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
-      style={{ left: "50%", bottom: TOOLBAR_BOTTOM, cursor: "default" }}
+      style={{ left: "50%", bottom: TOOLBAR_BOTTOM + dock, cursor: "default" }}
       // A press here is on the toolbar, not a pick.
       onMouseDown={(e) => e.stopPropagation()}
+      onMouseEnter={() => onOver(true)}
+      onMouseLeave={() => onOver(false)}
     >
       {video && (
         <>
@@ -498,14 +562,8 @@ function Toolbar({ mode, video, onMode }: { mode: Mode; video: boolean; onMode: 
           <span className="mx-1 h-4 w-px bg-white/20" />
         </>
       )}
-      <span className="flex items-center gap-[5px] px-[7px] text-white/75">
-        <Cap k="F" />
-        whole screen
-      </span>
-      <span className="flex items-center gap-[5px] px-[7px] text-white/75">
-        <Cap k="Esc" />
-        cancel
-      </span>
+      {action("F", "whole screen", "Take the whole screen (F)", onWhole)}
+      {action("Esc", "cancel", "Cancel (Esc)", onCancel)}
     </div>
   );
 }

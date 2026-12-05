@@ -519,6 +519,81 @@ describe("picker overlay", () => {
       expect(screen.getByTestId("toolbar")).toBeTruthy();
     });
 
+    it("over_the_toolbar_nothing_is_highlighted_and_no_hint_shows", async () => {
+      vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+        cmd === "picker_hover" ? { x: 100, y: 50, w: 1200, h: 900 } : null,
+      );
+      await mount();
+      await showVideo(1, "photo");
+      const el = screen.getByTestId("picker");
+      const moveTo = async (target: HTMLElement, x: number, y: number) => {
+        fireEvent.mouseMove(target, { clientX: x, clientY: y });
+        await act(async () => {
+          await new Promise((r) => requestAnimationFrame(() => r(null)));
+          await Promise.resolve();
+        });
+      };
+      await moveTo(el, 700, 500);
+      expect(screen.getByTestId("hover")).toBeTruthy();
+      expect(screen.getByTestId("hint").textContent).toContain("this window");
+      const bar = screen.getByTestId("toolbar");
+      fireEvent.mouseEnter(bar);
+      await moveTo(bar, 700, 940);
+      expect(screen.queryByTestId("hover")).toBeNull();
+      expect(screen.queryByTestId("hint")).toBeNull();
+      // Off the toolbar again: back to normal.
+      fireEvent.mouseLeave(bar);
+      await moveTo(el, 700, 500);
+      expect(screen.getByTestId("hover")).toBeTruthy();
+      expect(screen.getByTestId("hint")).toBeTruthy();
+    });
+
+    it("f_and_esc_in_the_toolbar_are_clickable", async () => {
+      await mount();
+      await showVideo(1, "photo");
+      await hoverHint(screen.getByTestId("picker"));
+      const whole = screen.getByRole("button", { name: /whole screen/ });
+      fireEvent.mouseDown(whole, { button: 0 });
+      fireEvent.click(whole);
+      expect(finishCalls()).toEqual([["picker_finish", { display: 1, gesture: { kind: "enter", x: 200, y: 100 } }]]);
+    });
+
+    it("esc_in_the_toolbar_cancels", async () => {
+      await mount();
+      await showVideo(1, "video");
+      await hoverHint(screen.getByTestId("picker"));
+      const cancel = screen.getByRole("button", { name: /cancel/ });
+      fireEvent.mouseDown(cancel, { button: 0 });
+      fireEvent.click(cancel);
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "picker_cancel")).toHaveLength(1);
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toHaveLength(0);
+    });
+
+    it("the_toolbar_sits_above_the_dock", async () => {
+      await mount();
+      await send("picker:show", {
+        display: 1, session: 1, frame: FRAME, image: null, style: "glow", mode: "photo", video: true, mouse: true, dock: 70,
+      });
+      expect(screen.getByTestId("toolbar").style.bottom).toBe("98px");
+      // Without a Dock at the bottom: the same gap from the display's edge.
+      await send("picker:show", {
+        display: 1, session: 2, frame: FRAME, image: null, style: "glow", mode: "photo", video: true, mouse: true,
+      });
+      expect(screen.getByTestId("toolbar").style.bottom).toBe("28px");
+    });
+
+    it("keys_after_the_pick_closed_or_with_modifiers_send_nothing", async () => {
+      await mount();
+      await showVideo(1, "photo");
+      fireEvent.keyDown(window, { key: "p", altKey: true });
+      fireEvent.keyDown(window, { key: "v", ctrlKey: true });
+      expect(setModeCalls()).toHaveLength(0);
+      fireEvent.keyDown(window, { key: "Escape" });
+      fireEvent.keyDown(window, { key: "v" });
+      fireEvent.keyDown(window, { key: "p" });
+      expect(setModeCalls()).toHaveLength(0);
+    });
+
     it("below_macos_15_there_is_no_video_segment", async () => {
       await mount();
       await showVideo(1, "photo", false);
