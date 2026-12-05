@@ -148,16 +148,20 @@ pub struct FramesArgs {
     pub id: Option<String>,
 }
 
-/// "m:ss.s" or plain seconds, to milliseconds.
+/// "m:ss.s" (seconds under 60) or plain seconds, to milliseconds. "1:85" is refused rather
+/// than read as 2:25, since an agent writing it almost always meant 1.85 s.
 fn parse_time(s: &str) -> Option<u64> {
     let s = s.trim();
-    let (mins, secs) = match s.split_once(':') {
-        Some((m, sec)) => (m.trim().parse::<u64>().ok()?, sec.trim()),
-        None => (0, s),
+    let (mins, secs, max) = match s.split_once(':') {
+        Some((m, sec)) => (m.trim().parse::<u64>().ok()?, sec.trim(), 60.0),
+        None => (0, s, f64::INFINITY),
     };
     let secs: f64 = secs.parse().ok()?;
-    (secs.is_finite() && secs >= 0.0).then(|| mins * 60_000 + (secs * 1000.0).round() as u64)
+    (secs.is_finite() && secs >= 0.0 && secs < max)
+        .then(|| mins * 60_000 + (secs * 1000.0).round() as u64)
 }
+
+const TIME_ERROR: &str = "from and to must be times like \"0:05.0\" (m:ss.s, seconds under 60) or plain seconds like \"5.0\": use 0:05.0 or 5.0, not 5:00.0 or 0:50.";
 
 /// The text for a recording whose export is not `Ready`; `None` when it is.
 fn not_ready_text(export: &Export, take: &std::path::Path) -> Option<String> {
@@ -553,7 +557,7 @@ impl SnapServer {
         let (clicks, motion) = kept(&m.clicks, &m.motion, m.trim);
         let secs = m.trim.end_ms.saturating_sub(m.trim.start_ms) as f64 / 1000.0;
         let summary = format!(
-            "Screen recording saved at {} ({secs:.1} s, {} \u{d7} {}, {} fps, audio: {}). Untrimmed take: {}. The image is a contact sheet of the kept range. Times count from the start of the kept range; x, y are recording pixels. The sheet shows the first frame, the frames just before and after each motion range, and the screen as the recording ends.\nClicks:\n{}\nMotion:\n{}\nIf the sheet does not settle it, call get_recording_frames once, on a short range around one motion time, cropped to its box.",
+            "Screen recording saved at {} ({secs:.1} s, {} \u{d7} {}, {} fps, audio: {}). Untrimmed take: {}. The image is a contact sheet of the kept range. Times count from the start of the kept range; x, y are recording pixels. The sheet shows the first frame, the frames just before and after each motion range, and the screen as the recording ends.\nClicks:\n{}\nMotion:\n{}\nIf the sheet already shows what changed, you don't need frames. If not, call get_recording_frames once, on a short range around one motion time, cropped to its box.",
             rec.path.display(),
             m.width,
             m.height,
@@ -621,9 +625,7 @@ impl SnapServer {
 
     async fn recording_frames(&self, args: FramesArgs) -> CallToolResult {
         let (Some(from_ms), Some(to_ms)) = (parse_time(&args.from), parse_time(&args.to)) else {
-            return error_text(
-                "from and to must be times like \"0:06.0\" (m:ss.s) or seconds like \"6.5\".",
-            );
+            return error_text(TIME_ERROR);
         };
         if to_ms <= from_ms {
             return error_text("to must be later than from.");
@@ -781,4 +783,21 @@ pub async fn serve_on(listener: tokio::net::TcpListener, deps: McpDeps) -> anyho
 /// Binds `addr` (production: [`local_addr`]) and serves until the runtime stops.
 pub async fn serve(addr: SocketAddr, deps: McpDeps) -> anyhow::Result<()> {
     serve_on(tokio::net::TcpListener::bind(addr).await?, deps).await
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::parse_time;
+
+    #[test]
+    fn parse_time_accepts_both_forms_and_refuses_seconds_past_59() {
+        assert_eq!(parse_time("0:05.0"), Some(5_000));
+        assert_eq!(parse_time("5.0"), Some(5_000));
+        assert_eq!(parse_time(" 1:05.5 "), Some(65_500));
+        assert_eq!(parse_time("85"), Some(85_000));
+        assert_eq!(parse_time("1:85"), None);
+        assert_eq!(parse_time("0:60"), None);
+        assert_eq!(parse_time("-1"), None);
+        assert_eq!(parse_time("abc"), None);
+    }
 }

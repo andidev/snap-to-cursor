@@ -9,6 +9,10 @@ const CELL: u32 = 16;
 /// differing by more than this make up the tight box.
 const CELL_THRESHOLD: f64 = 6.0;
 const MERGE_GAP_MS: u64 = 200;
+/// A change that starts on the take's first frame and is over within this long is the screen
+/// settling as recording starts (window focus, chrome, the picker going away), not something
+/// the person showed: it is dropped.
+const SETTLE_MS: u64 = 200;
 
 type Bounds = (u32, u32, u32, u32); // x0, y0, x1, y1 in tap px
 
@@ -51,6 +55,8 @@ pub fn motion(index: &TapIndex) -> io::Result<Vec<Motion>> {
         }
         prev = Some((e.t_ms, e.cursor, cur));
     }
+    let first = index.frames.first().map(|f| f.t_ms);
+    ranges.retain(|r| !(Some(r.start_ms) == first && r.end_ms - r.start_ms <= SETTLE_MS));
     let inv = if index.scale > 0.0 {
         1.0 / index.scale
     } else {
@@ -179,6 +185,37 @@ mod tests {
             "{:?}",
             m[0].rect
         );
+    }
+
+    #[test]
+    fn settling_at_the_first_frame_is_not_motion() {
+        // Frame 0 differs from the rest (chrome changes as recording starts); later a real
+        // change at 1.0 s, and a long change from the first frame is kept too.
+        let frames = (0..=20u64)
+            .map(|i| {
+                let t = i * 100;
+                let mut boxes = vec![];
+                if i == 0 {
+                    boxes.push((0, 0, 40, 16));
+                }
+                if t >= 1000 {
+                    boxes.push((200, 120, 40, 30));
+                }
+                frame(t, W, H, &boxes)
+            })
+            .collect();
+        let (_d, idx) = index_of(frames);
+        let m = motion(&idx).unwrap();
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert_eq!((m[0].start_ms, m[0].end_ms), (900, 1000));
+        // A slide that starts with the recording and runs 0.5 s stays.
+        let frames = (0..=10u64)
+            .map(|i| frame(i * 100, W, H, &[(16 + (i.min(5) as u32) * 20, 48, 60, 60)]))
+            .collect();
+        let (_d, idx) = index_of(frames);
+        let m = motion(&idx).unwrap();
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert_eq!(m[0].start_ms, 0);
     }
 
     #[test]

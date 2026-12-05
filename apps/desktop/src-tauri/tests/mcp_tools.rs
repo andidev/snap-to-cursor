@@ -1215,7 +1215,7 @@ async fn latest_recording_overview_text_and_one_image() {
     let video = dir.join("video.mp4");
     let take = dir.join("take.mov");
     let want = format!(
-        "Screen recording saved at {} (15.5 s, 1120 \u{d7} 840, 30 fps, audio: none). Untrimmed take: {}. The image is a contact sheet of the kept range. Times count from the start of the kept range; x, y are recording pixels. The sheet shows the first frame, the frames just before and after each motion range, and the screen as the recording ends.\nClicks:\n0:06.4 click at (640, 300)\nMotion:\n0:01.0\u{2013}0:02.0 motion in (10, 20, 300\u{d7}200)\nIf the sheet does not settle it, call get_recording_frames once, on a short range around one motion time, cropped to its box.",
+        "Screen recording saved at {} (15.5 s, 1120 \u{d7} 840, 30 fps, audio: none). Untrimmed take: {}. The image is a contact sheet of the kept range. Times count from the start of the kept range; x, y are recording pixels. The sheet shows the first frame, the frames just before and after each motion range, and the screen as the recording ends.\nClicks:\n0:06.4 click at (640, 300)\nMotion:\n0:01.0\u{2013}0:02.0 motion in (10, 20, 300\u{d7}200)\nIf the sheet already shows what changed, you don't need frames. If not, call get_recording_frames once, on a short range around one motion time, cropped to its box.",
         video.display(),
         take.display()
     );
