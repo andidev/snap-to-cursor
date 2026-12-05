@@ -32,15 +32,15 @@ use objc2_core_video::{
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSString, NSURL};
 use objc2_screen_capture_kit::{
     SCContentFilter, SCFrameStatus, SCRecordingOutput, SCRecordingOutputConfiguration,
-    SCRecordingOutputDelegate, SCRunningApplication, SCShareableContent, SCStream,
-    SCStreamConfiguration, SCStreamDelegate, SCStreamFrameInfoContentScale,
-    SCStreamFrameInfoScaleFactor, SCStreamFrameInfoScreenRect, SCStreamFrameInfoStatus,
-    SCStreamOutput, SCStreamOutputType, SCWindow,
+    SCRecordingOutputDelegate, SCShareableContent, SCStream, SCStreamConfiguration,
+    SCStreamDelegate, SCStreamFrameInfoContentScale, SCStreamFrameInfoScaleFactor,
+    SCStreamFrameInfoScreenRect, SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType,
+    SCWindow,
 };
 
 use super::macos_rules::{
-    cursor_box, downscale_bgra, flip_cocoa, recording_size, stream_loss, StreamLoss, TakeClock,
-    TAP_MAX_EDGE,
+    cursor_box, downscale_bgra, flip_cocoa, recording_size, stream_loss, windows_to_exclude,
+    StreamLoss, TakeClock, TAP_MAX_EDGE,
 };
 use crate::recording::model::Source;
 use crate::recording::recorder::{RecorderEvent, StartOptions};
@@ -194,9 +194,9 @@ fn to_rect(r: CGRect) -> Rect {
     }
 }
 
-/// A display filter leaving out our windows titled in `exclude`. Our app as a whole is left
-/// out, except its listed windows with other titles: a control window shown after the list
-/// was taken stays out too. When our app isn't listed, the titled windows are left out.
+/// A display filter leaving out only our own windows titled in `exclude` (the recording
+/// controls). Hidden windows are listed too, so controls created before the start are
+/// matched; every other window of ours stays in the video.
 fn display_filter(
     content: &SCShareableContent,
     display_id: u32,
@@ -206,51 +206,28 @@ fn display_filter(
         .iter()
         .find(|d| unsafe { d.displayID() } == display_id)
         .ok_or_else(|| anyhow!("display {display_id} isn't available"))?;
-    let own_pid = std::process::id() as i32;
-    let own_apps: Vec<Retained<SCRunningApplication>> = unsafe { content.applications() }
+    let windows = unsafe { content.windows() };
+    let listed: Vec<(i32, String)> = windows
         .iter()
-        .filter(|a| unsafe { a.processID() } == own_pid)
-        .collect();
-    let own_windows: Vec<(Retained<SCWindow>, bool)> = unsafe { content.windows() }
-        .iter()
-        .filter(|w| {
-            unsafe { w.owningApplication() }.is_some_and(|a| unsafe { a.processID() } == own_pid)
-        })
-        .map(|w| {
-            let title = unsafe { w.title() }.map_or_else(String::new, |t| t.to_string());
-            let excluded = exclude.iter().any(|e| *e == title);
-            (w, excluded)
+        .map(|w| unsafe {
+            (
+                w.owningApplication().map_or(0, |a| a.processID()),
+                w.title().map_or_else(String::new, |t| t.to_string()),
+            )
         })
         .collect();
-    let filter = if own_apps.is_empty() {
-        let out: Vec<Retained<SCWindow>> = own_windows
+    let out: Vec<Retained<SCWindow>> =
+        windows_to_exclude(&listed, std::process::id() as i32, exclude)
             .into_iter()
-            .filter(|(_, ex)| *ex)
-            .map(|(w, _)| w)
+            .map(|i| windows.objectAtIndex(i))
             .collect();
-        unsafe {
-            SCContentFilter::initWithDisplay_excludingWindows(
-                SCContentFilter::alloc(),
-                &display,
-                &NSArray::from_retained_slice(&out),
-            )
-        }
-    } else {
-        let kept: Vec<Retained<SCWindow>> = own_windows
-            .into_iter()
-            .filter(|(_, ex)| !*ex)
-            .map(|(w, _)| w)
-            .collect();
-        unsafe {
-            SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
-                SCContentFilter::alloc(),
-                &display,
-                &NSArray::from_retained_slice(&own_apps),
-                &NSArray::from_retained_slice(&kept),
-            )
-        }
-    };
-    Ok(filter)
+    Ok(unsafe {
+        SCContentFilter::initWithDisplay_excludingWindows(
+            SCContentFilter::alloc(),
+            &display,
+            &NSArray::from_retained_slice(&out),
+        )
+    })
 }
 
 /// The filter, settings and geometry for `opts.source`.

@@ -211,6 +211,21 @@ pub fn join_plan(segments: &[(PathBuf, Option<u64>)]) -> JoinPlan {
     }
 }
 
+/// Which listed windows (`(owner pid, title)` each) to leave out of a display recording:
+/// only `own_pid`'s windows whose title is exactly one of `titles`.
+pub fn windows_to_exclude(
+    windows: &[(i32, String)],
+    own_pid: i32,
+    titles: &[String],
+) -> Vec<usize> {
+    windows
+        .iter()
+        .enumerate()
+        .filter(|(_, (pid, title))| *pid == own_pid && titles.iter().any(|t| t == title))
+        .map(|(i, _)| i)
+        .collect()
+}
+
 /// The file of segment `n` (from 1).
 pub fn segment_name(n: u32) -> String {
     format!("segment_{n}.mov")
@@ -389,6 +404,27 @@ mod tests {
             JoinPlan::Compose(vec![p(1), p(2), p(3)])
         );
         assert_eq!(segment_name(2), "segment_2.mov");
+    }
+
+    #[test]
+    fn only_our_windows_with_the_controls_title_are_left_out() {
+        let own = 42;
+        let controls = "SnapToCursor Recording Controls".to_string();
+        let w = |pid: i32, t: &str| (pid, t.to_string());
+        let listed = [
+            w(own, &controls),
+            w(own, "SnapToCursor Settings"),
+            w(7, &controls),
+            w(own, ""),
+            w(own, "SnapToCursor Recording Controls 2"),
+            w(own, &controls),
+        ];
+        assert_eq!(
+            windows_to_exclude(&listed, own, &[controls.clone()]),
+            vec![0, 5]
+        );
+        assert!(windows_to_exclude(&listed, own, &[]).is_empty());
+        assert!(windows_to_exclude(&[], own, &[controls]).is_empty());
     }
 
     #[test]

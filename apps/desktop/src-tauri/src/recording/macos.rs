@@ -1,7 +1,9 @@
-//! The macOS recorder (macOS 15): one `SCStream` per take with an `SCRecordingOutput`
-//! writing `segment_<n>.mov`. Pause ends the segment and resume starts the next, while the
-//! stream keeps running; stop joins the segments into `take.mov`. The stream's own frames
-//! feed the tap. AVFoundation does the passthrough export.
+//! The macOS recorder (macOS 15): one `SCStream` per segment, each with an
+//! `SCRecordingOutput` writing `segment_<n>.mov`. Pause finishes the segment and stops its
+//! stream; resume starts a new stream on the same filter and settings for the next segment
+//! (a running stream only sends a frame when the screen changes, so a segment added to it
+//! would start late). Stop joins the segments into `take.mov`. The streams' own frames feed
+//! the tap. AVFoundation does the passthrough export.
 //!
 //! Built on `objc2-screen-capture-kit` directly: Cap's MIT `scap-screencapturekit` wraps the
 //! same stream through `cidre` and has no `SCRecordingOutput`, so it isn't used.
