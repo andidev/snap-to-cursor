@@ -1,4 +1,4 @@
-import { isWindows } from "./platform";
+import { isLinux, isPc } from "./platform";
 
 /** The screenshot shortcut, as the app stores it (`CmdOrCtrl+Shift+2`) and as the Mac writes it (`⌘⇧2`). */
 
@@ -53,15 +53,16 @@ const MODIFIER_WORDS: Record<string, string> = {
 };
 
 /**
- * `CmdOrCtrl+Shift+2` → `⌘⇧2` on the Mac, `Ctrl+Shift+2` on Windows, in the accelerator's own
- * order (the app's menu line matches).
+ * `CmdOrCtrl+Shift+2` → `⌘⇧2` on the Mac, `Ctrl+Shift+2` on a PC, in the accelerator's own
+ * order (the app's menu line matches). Linux calls the Windows key Super.
  */
-export function shortcutSymbols(accelerator: string, windows = isWindows()): string {
+export function shortcutSymbols(accelerator: string, windows = isPc(), linux = isLinux()): string {
   return accelerator
     .split("+")
     .map((part) => {
       const p = part.trim();
       const mod = (windows ? MODIFIER_WORDS : MODIFIER_SYMBOLS)[p.toUpperCase()];
+      if (mod === "Win" && linux) return "Super";
       if (mod) return mod;
       const key = p.replace(/^(Key|Digit)(?=.)/, "");
       return windows ? key : (KEY_SYMBOLS[key] ?? key);
@@ -83,12 +84,12 @@ export function shortcutFromKey(e: {
   ctrlKey: boolean;
   altKey: boolean;
   shiftKey: boolean;
-}, windows = isWindows()): string | null {
+}, windows = isPc()): string | null {
   if (MODIFIER_KEYS.has(e.key) || !e.code) return null;
   if (!e.metaKey && !e.ctrlKey && !e.altKey) return null;
   const key = e.code.replace(/^(Key|Digit)(?=.)/, "");
   const parts: string[] = [];
-  // Ctrl is Windows' ⌘ (`CmdOrCtrl`); the Windows key is `Super`.
+  // Ctrl is a PC's ⌘ (`CmdOrCtrl`); the Windows key is `Super`.
   if (windows) {
     if (e.ctrlKey) parts.push("CmdOrCtrl");
     if (e.metaKey) parts.push("Super");

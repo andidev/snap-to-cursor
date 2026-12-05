@@ -6,6 +6,9 @@
 //! background thread; ScreenCaptureKit leaves our own windows out of the image. When the frozen
 //! state is ready each overlay gets `picker:show` with its display's image. A hover or a pick
 //! that arrives before then waits for it. A pick opens the editor on the capture's display.
+//!
+//! Linux's portal can't leave windows out of its image, so there the overlays show only once
+//! the grab is done (about 250 ms).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -28,6 +31,10 @@ use crate::notify::{Notifier, TauriNotifier};
 pub const SHOW_EVENT: &str = "picker:show";
 /// Rust → overlay: the session is over and the overlay hidden; drop its image.
 pub const HIDE_EVENT: &str = "picker:hide";
+/// Rust → overlay (Linux): Enter or F reached the window; the page acts on it (see
+/// `linux_overlay::handle_keys`).
+#[cfg(target_os = "linux")]
+pub const KEY_EVENT: &str = "picker:key";
 /// Rust → editor: ⌘⇧2 while editing; finish as if Done were pressed.
 pub const FINISH_REQUEST_EVENT: &str = "screenshot:finish-request";
 /// The custom scheme serving the frozen display images (`frozen://<display id>?s=<session>`) and
@@ -78,9 +85,17 @@ impl LaunchOpen {
     }
 }
 const LABEL_PREFIX: &str = "picker-";
+#[cfg(not(target_os = "linux"))]
 const PERMISSION_TITLE: &str = "Screen Recording permission needed";
+#[cfg(not(target_os = "linux"))]
 const PERMISSION_MESSAGE: &str =
     "SnapToCursor needs Screen Recording permission to take screenshots.";
+// The grabber forgets the "Deny" when this shows, so the next shortcut asks again.
+#[cfg(target_os = "linux")]
+const PERMISSION_TITLE: &str = "Screenshots are turned off";
+#[cfg(target_os = "linux")]
+const PERMISSION_MESSAGE: &str =
+    "Screenshots were denied for SnapToCursor. Take a screenshot again and choose Allow.";
 const OPEN_FAILED_TITLE: &str = "Couldn't open the image";
 const NOTHING_TO_EDIT_TITLE: &str = "No screenshot to edit";
 const NOTHING_TO_EDIT_MESSAGE: &str = "Take a screenshot first.";
@@ -181,6 +196,8 @@ pub fn setup(app: &AppHandle, session: Session) {
     if !super::supported() {
         return;
     }
+    #[cfg(target_os = "linux")]
+    super::linux_grab::init(app);
     if session.can_capture() {
         std::thread::spawn(super::warm_up);
     }
@@ -189,15 +206,20 @@ pub fn setup(app: &AppHandle, session: Session) {
     if let Some((path, beside)) = LAUNCH_OPEN.take() {
         open_image(app, path, beside);
     }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    if let Err(e) = install_shortcut_plugin(app) {
-        eprintln!("screenshot: could not set up the shortcut: {e}");
+    // Linux: the plugin grabs keys only on X11 desktops other than GNOME (see `linux_shortcut`).
+    #[cfg(target_os = "linux")]
+    let plugin = super::linux_shortcut::route() == super::linux_shortcut::Route::Plugin;
+    #[cfg(not(target_os = "linux"))]
+    let plugin = true;
+    if plugin {
+        if let Err(e) = install_shortcut_plugin(app) {
+            eprintln!("screenshot: could not set up the shortcut: {e}");
+        }
     }
 }
 
 /// The plugin's handler serves whichever shortcut is registered, so changing it in Settings
 /// needs no restart.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn install_shortcut_plugin(app: &AppHandle) -> tauri::Result<()> {
     use tauri_plugin_global_shortcut::ShortcutState;
     app.plugin(
@@ -220,14 +242,13 @@ fn install_shortcut_plugin(app: &AppHandle) -> tauri::Result<()> {
     )
 }
 
-/// The screenshot shortcut through the global-shortcut plugin. Its calls wait on the main
-/// thread, so call them from `setup` or a background thread.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+/// The screenshot shortcut through the global-shortcut plugin (on Linux: on X11; GNOME on
+/// Wayland gets a custom keyboard shortcut). Its calls wait on the main thread, so call them
+/// from `setup` or a background thread.
 struct PluginShortcuts(AppHandle);
 
-impl ShortcutRegistrar for PluginShortcuts {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    fn register(&self, accelerator: &str) -> Result<(), String> {
+impl PluginShortcuts {
+    fn plugin_register(&self, accelerator: &str) -> Result<(), String> {
         use tauri_plugin_global_shortcut::GlobalShortcutExt;
         self.0
             .global_shortcut()
@@ -235,21 +256,50 @@ impl ShortcutRegistrar for PluginShortcuts {
             .map_err(|e| e.to_string())
     }
 
-    #[cfg(target_os = "linux")]
-    fn register(&self, _accelerator: &str) -> Result<(), String> {
-        Err("Screenshots are not available here.".into())
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    fn unregister(&self, accelerator: &str) {
+    fn plugin_unregister(&self, accelerator: &str) {
         use tauri_plugin_global_shortcut::GlobalShortcutExt;
         if let Err(e) = self.0.global_shortcut().unregister(accelerator) {
             eprintln!("screenshot: could not unregister {accelerator}: {e}");
         }
     }
+}
+
+impl ShortcutRegistrar for PluginShortcuts {
+    #[cfg(not(target_os = "linux"))]
+    fn register(&self, accelerator: &str) -> Result<(), String> {
+        self.plugin_register(accelerator)
+    }
 
     #[cfg(target_os = "linux")]
-    fn unregister(&self, _accelerator: &str) {}
+    fn register(&self, accelerator: &str) -> Result<(), String> {
+        use super::linux_shortcut::{register_gnome, route, Route, NO_SHORTCUT_HERE};
+        match route() {
+            Route::Plugin => self.plugin_register(accelerator),
+            Route::Gnome => register_gnome(accelerator, &self.0.config().identifier),
+            Route::None => Err(NO_SHORTCUT_HERE.into()),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn unavailable(&self) -> Option<String> {
+        use super::linux_shortcut::{route, Route, NO_SHORTCUT_HERE};
+        (route() == Route::None).then(|| NO_SHORTCUT_HERE.into())
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn unregister(&self, accelerator: &str) {
+        self.plugin_unregister(accelerator);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn unregister(&self, accelerator: &str) {
+        use super::linux_shortcut::{route, unregister_gnome, Route};
+        match route() {
+            Route::Plugin => self.plugin_unregister(accelerator),
+            Route::Gnome => unregister_gnome(),
+            Route::None => {}
+        }
+    }
 }
 
 /// Registers the screenshot shortcut (after [`setup`] installed the plugin).
@@ -284,7 +334,7 @@ fn overlay_margin(display: Rect, displays: &[Rect]) -> Margin {
 }
 
 /// The overlay window's frame for a display: the display, grown by its margin.
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn overlay_window_frame(display: Rect, m: Margin) -> Rect {
     Rect {
         x: display.x - m.left,
@@ -330,6 +380,17 @@ fn build_overlay(
         }
     })
     .build()?;
+    #[cfg(target_os = "linux")]
+    super::linux_overlay::handle_keys(&w, {
+        let app = app.clone();
+        let target = w.label().to_string();
+        move |key| match key {
+            super::linux_overlay::Key::Escape => cancel_pick(&app),
+            super::linux_overlay::Key::Page(name) => {
+                let _ = app.emit_to(EventTarget::webview_window(&target), KEY_EVENT, name);
+            }
+        }
+    });
     // macOS makes the app active a moment after the overlays show, which resets the cursor.
     let shown = w.clone();
     w.on_window_event(move |e| {
@@ -374,6 +435,23 @@ pub fn take_screenshot(app: &AppHandle) {
     };
     let app = app.clone();
     std::thread::spawn(move || start(&app, &session, pressed));
+}
+
+/// The menu's Take Screenshot. Linux grabs before anything shows, while the menu is still fading
+/// out (it was in the image): wait for it to go first. GNOME's was gone after 300 ms; KDE
+/// Plasma's still showed faintly then.
+pub fn take_screenshot_from_menu(app: &AppHandle) {
+    #[cfg(target_os = "linux")]
+    {
+        const MENU_FADE: std::time::Duration = std::time::Duration::from_millis(500);
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(MENU_FADE);
+            take_screenshot(&app);
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    take_screenshot(app);
 }
 
 /// Open With (an image file) or Edit Last Screenshot: the image opens in the editor on the
@@ -427,13 +505,21 @@ fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant) {
         StartOutcome::Picking(id) => {
             let displays = super::display_frames();
             let (shown, s) = (app.clone(), session.clone());
-            let _ = app.run_on_main_thread(move || {
-                // A grab that already failed has ended the session: show nothing.
-                if s.is_picking(id) {
-                    show_overlays(&shown, &displays, id, pressed);
-                }
-            });
-            grab_and_publish(app, session, id, pressed);
+            let show = move || {
+                let _ = shown.clone().run_on_main_thread(move || {
+                    // A grab that already failed has ended the session: show nothing.
+                    if s.is_picking(id) {
+                        show_overlays(&shown, &displays, id, pressed);
+                    }
+                });
+            };
+            // Linux's grab would catch the overlays: show them once it is done.
+            if cfg!(target_os = "linux") {
+                grab_and_publish(app, session, id, pressed, Some(Box::new(show)));
+            } else {
+                show();
+                grab_and_publish(app, session, id, pressed, None);
+            }
         }
         StartOutcome::CancelledPick(id) => {
             eprintln!("screenshot: ⌘⇧2 again cancelled session {id}");
@@ -486,6 +572,8 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
         ) {
             super::windows_overlay::configure(h, phys);
         }
+        #[cfg(target_os = "linux")]
+        super::linux_overlay::configure(&w, frame);
         emit_show(
             app,
             ShowPayload {
@@ -513,7 +601,15 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
     eprintln!("screenshot: shortcut→overlay visible {} ms", ms(pressed));
 }
 
-fn grab_and_publish(app: &AppHandle, session: &Session, id: u64, pressed: Instant) {
+/// Grabs, then sends each overlay its image. `show` (Linux) shows the overlays once the grab is
+/// done.
+fn grab_and_publish(
+    app: &AppHandle,
+    session: &Session,
+    id: u64,
+    pressed: Instant,
+    show: Option<Box<dyn FnOnce()>>,
+) {
     let frozen = match session.grab(id) {
         Ok(Some(f)) => f,
         Ok(None) => return,
@@ -525,6 +621,9 @@ fn grab_and_publish(app: &AppHandle, session: &Session, id: u64, pressed: Instan
         }
     };
     eprintln!("screenshot: shortcut→frozen ready {} ms", ms(pressed));
+    if let Some(show) = show {
+        show();
+    }
     let style = session.settings().get().picker_style;
     // Encode the displays side by side; each overlay gets its image as soon as it is ready.
     std::thread::scope(|scope| {
@@ -617,6 +716,8 @@ fn bring_to_front(w: &tauri::WebviewWindow) {
     if let Some(h) = hwnd_of(w) {
         super::windows_overlay::take_foreground(h);
     }
+    #[cfg(target_os = "linux")]
+    super::linux_overlay::present(w);
     let _ = w.set_focus();
 }
 
@@ -904,9 +1005,13 @@ pub async fn picker_finish(
 /// being saved meanwhile never blocks the main thread.
 #[tauri::command]
 pub async fn picker_cancel(app: AppHandle) {
-    if let Some(session) = session_state(&app) {
+    cancel_pick(&app);
+}
+
+fn cancel_pick(app: &AppHandle) {
+    if let Some(session) = session_state(app) {
         session.cancel_pick();
-        hide_overlays(&app, session.last_id(), true);
+        hide_overlays(app, session.last_id(), true);
     }
 }
 
@@ -1191,7 +1296,6 @@ mod tests {
         assert_eq!(v, serde_json::json!({ "display": 1, "session": 3 }));
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn the_default_shortcut_parses() {
         use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
@@ -1200,7 +1304,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             s,
-            // ⌘⇧2 on the Mac, Alt+Shift+2 on Windows.
+            // ⌘⇧2 on the Mac, Alt+Shift+2 on Windows and Linux.
             Shortcut::new(
                 Some(if cfg!(target_os = "macos") {
                     Modifiers::SUPER | Modifiers::SHIFT

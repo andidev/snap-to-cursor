@@ -89,9 +89,9 @@ impl SettingsState {
 /// What Settings says when another app holds the shortcut.
 pub const SHORTCUT_IN_USE: &str = "That shortcut is in use by another app.";
 /// What Settings says about a shortcut that can't be a global shortcut.
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 pub const INVALID_SHORTCUT: &str = "That shortcut can't be used. Hold ⌘, ⌃ or ⌥ and press a key.";
-#[cfg(target_os = "windows")]
+#[cfg(not(target_os = "macos"))]
 pub const INVALID_SHORTCUT: &str = "That shortcut can't be used. Hold Ctrl or Alt and press a key.";
 const SHORTCUT_PROBLEM_PREFIX: &str = "Screenshot shortcut ";
 
@@ -117,14 +117,17 @@ pub fn shortcut_symbols(accelerator: &str) -> String {
         .collect()
 }
 
-/// An accelerator as Windows writes it: `CmdOrCtrl+Shift+2` is `Ctrl+Shift+2`.
+/// The key with the Windows logo, as the PC's OS names it.
+const SUPER_WORD: &str = if cfg!(target_os = "linux") { "Super" } else { "Win" };
+
+/// An accelerator as Windows and Linux write it: `CmdOrCtrl+Shift+2` is `Ctrl+Shift+2`.
 pub fn shortcut_words(accelerator: &str) -> String {
     accelerator
         .split('+')
         .map(|part| match part.trim().to_uppercase().as_str() {
             "CMDORCTRL" | "CMDORCONTROL" | "COMMANDORCONTROL" | "COMMANDORCTRL" | "CTRL"
             | "CONTROL" => "Ctrl".to_string(),
-            "CMD" | "COMMAND" | "SUPER" | "META" => "Win".to_string(),
+            "CMD" | "COMMAND" | "SUPER" | "META" => SUPER_WORD.to_string(),
             "ALT" | "OPTION" => "Alt".to_string(),
             "SHIFT" => "Shift".to_string(),
             _ => {
@@ -140,12 +143,12 @@ pub fn shortcut_words(accelerator: &str) -> String {
 }
 
 /// An accelerator as this OS writes it: [`shortcut_symbols`] on the Mac, [`shortcut_words`]
-/// on Windows.
+/// on Windows and Linux.
 pub fn shortcut_text(accelerator: &str) -> String {
-    if cfg!(target_os = "windows") {
-        shortcut_words(accelerator)
-    } else {
+    if cfg!(target_os = "macos") {
         shortcut_symbols(accelerator)
+    } else {
+        shortcut_words(accelerator)
     }
 }
 
@@ -160,25 +163,17 @@ pub fn shortcut_problem(accelerator: &str) -> String {
 /// Whether `accelerator` can be the screenshot shortcut: the global-shortcut plugin parses it,
 /// and it holds ⌘, ⌃ or ⌥ (a bare key or Shift+key would take that key from every app).
 pub fn validate_shortcut(accelerator: &str) -> Result<(), String> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    use tauri_plugin_global_shortcut::{Modifiers, Shortcut};
+    let parsed: Shortcut = accelerator
+        .parse()
+        .map_err(|_| INVALID_SHORTCUT.to_string())?;
+    if parsed
+        .mods
+        .intersects(Modifiers::SUPER | Modifiers::CONTROL | Modifiers::ALT)
     {
-        use tauri_plugin_global_shortcut::{Modifiers, Shortcut};
-        let parsed: Shortcut = accelerator
-            .parse()
-            .map_err(|_| INVALID_SHORTCUT.to_string())?;
-        if parsed
-            .mods
-            .intersects(Modifiers::SUPER | Modifiers::CONTROL | Modifiers::ALT)
-        {
-            Ok(())
-        } else {
-            Err(INVALID_SHORTCUT.into())
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = accelerator;
-        Err("Screenshots are not available here.".into())
+        Ok(())
+    } else {
+        Err(INVALID_SHORTCUT.into())
     }
 }
 
@@ -187,6 +182,11 @@ pub fn validate_shortcut(accelerator: &str) -> Result<(), String> {
 pub trait ShortcutRegistrar: Send + Sync {
     fn register(&self, accelerator: &str) -> Result<(), String>;
     fn unregister(&self, accelerator: &str);
+    /// Why this desktop gives apps no global shortcut at all, if it gives none (Linux: Wayland
+    /// desktops other than GNOME). Then no shortcut is "in use by another app".
+    fn unavailable(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The screenshot side of Settings: its settings, permission and the shortcut registered now.
@@ -223,6 +223,11 @@ impl Screenshots {
         self.registrar.register(&shortcut)?;
         *registered = Some(shortcut);
         Ok(())
+    }
+
+    /// Why this desktop has no screenshot shortcut, if it has none.
+    pub fn shortcut_unavailable(&self) -> Option<String> {
+        self.registrar.unavailable()
     }
 
     /// Whether the saved shortcut is registered now.
@@ -271,8 +276,11 @@ impl Screenshots {
 
     pub fn view(&self) -> ScreenshotsView {
         let cfg = self.settings.get();
-        let shortcut_error =
-            (self.supported && !self.is_registered()).then(|| SHORTCUT_IN_USE.into());
+        let shortcut_error = (self.supported && !self.is_registered()).then(|| {
+            self.registrar
+                .unavailable()
+                .unwrap_or_else(|| SHORTCUT_IN_USE.into())
+        });
         ScreenshotsView {
             supported: self.supported,
             permission: if self.supported {
@@ -920,33 +928,43 @@ mod tests {
     }
 
     /// The default shortcut as this OS writes it.
-    const DEFAULT_SHORTCUT_TEXT: &str = if cfg!(target_os = "windows") {
-        "Alt+Shift+2"
-    } else {
+    const DEFAULT_SHORTCUT_TEXT: &str = if cfg!(target_os = "macos") {
         "⌘⇧2"
+    } else {
+        "Alt+Shift+2"
     };
 
     #[test]
     fn shortcuts_show_as_windows_words() {
         assert_eq!(shortcut_words("CmdOrCtrl+Shift+2"), "Ctrl+Shift+2");
         assert_eq!(shortcut_words("Ctrl+Alt+KeyA"), "Ctrl+Alt+A");
-        assert_eq!(shortcut_words("Super+Digit5"), "Win+5");
+        assert_eq!(
+            shortcut_words("Super+Digit5"),
+            if cfg!(target_os = "linux") { "Super+5" } else { "Win+5" }
+        );
         assert_eq!(shortcut_words("Alt+F5"), "Alt+F5");
     }
 
     /// The global-shortcut plugin, faked: `taken` are held by other apps.
     #[derive(Default)]
     struct FakeRegistrar {
+        none_here: Option<String>,
         taken: Mutex<Vec<String>>,
         registered: Mutex<Vec<String>>,
         calls: Mutex<Vec<String>>,
     }
     impl ShortcutRegistrar for FakeRegistrar {
+        fn unavailable(&self) -> Option<String> {
+            self.none_here.clone()
+        }
         fn register(&self, accelerator: &str) -> Result<(), String> {
             self.calls
                 .lock()
                 .unwrap()
                 .push(format!("register {accelerator}"));
+            if let Some(why) = &self.none_here {
+                return Err(why.clone());
+            }
             if self.taken.lock().unwrap().iter().any(|t| t == accelerator) {
                 return Err("already registered".into());
             }
@@ -1100,7 +1118,6 @@ mod tests {
         );
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn taken_shortcut_keeps_the_old_one() {
         let dir = tempfile::tempdir().unwrap();
@@ -1115,7 +1132,6 @@ mod tests {
         assert_eq!(v.shortcut_error, None);
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn a_new_shortcut_replaces_the_old_one_at_once() {
         let dir = tempfile::tempdir().unwrap();
@@ -1133,7 +1149,6 @@ mod tests {
         assert!(shots.is_registered());
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn an_invalid_shortcut_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -1156,7 +1171,34 @@ mod tests {
         assert_eq!(shots.settings.get().shortcut, DEFAULT_SHORTCUT);
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn a_desktop_without_shortcuts_says_so_instead_of_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = state(dir.path());
+        let registrar = Arc::new(FakeRegistrar {
+            none_here: Some("This desktop gives apps no global shortcuts.".into()),
+            ..Default::default()
+        });
+        let shots = Arc::new(Screenshots::new(
+            true,
+            ScreenshotSettings::load(&dir.path().join("screenshot.json")),
+            Arc::new(FakeGrabber(CapturePermission::Denied)),
+            registrar,
+        ));
+        s.screenshots = Some(shots.clone());
+        assert!(shots.register_saved().is_err());
+        assert_eq!(
+            shots.shortcut_unavailable().as_deref(),
+            Some("This desktop gives apps no global shortcuts.")
+        );
+        let st = build_status(&s, None, None, false, "x");
+        assert_eq!(
+            st.screenshots.shortcut_error.as_deref(),
+            Some("This desktop gives apps no global shortcuts.")
+        );
+        assert!(st.problems.is_empty());
+    }
+
     #[test]
     fn a_shortcut_taken_at_launch_is_reported_until_another_is_chosen() {
         let dir = tempfile::tempdir().unwrap();
@@ -1187,7 +1229,6 @@ mod tests {
         assert!(st.problems.is_empty());
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn choosing_the_same_shortcut_again_retries_it() {
         let dir = tempfile::tempdir().unwrap();

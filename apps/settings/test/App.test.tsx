@@ -871,10 +871,19 @@ describe("settings App, screenshots", () => {
     expect(invoke).toHaveBeenCalledWith("set_screenshot_shortcut", { shortcut: "CmdOrCtrl+Shift+2" });
   });
 
-  it("no Screenshots group on Linux", async () => {
+  it("Linux has the Screenshots group, without Screen Recording", async () => {
+    current = { ...withShots, platform: "linux" };
+    await renderApp();
+    expect(screen.getByText("Screenshots")).toBeTruthy();
+    expect(screen.getByRole("radiogroup", { name: "Screenshots go to" })).toBeTruthy();
+    expect(screen.queryByText("Screen Recording")).toBeNull();
+    expect(screen.queryByText(/macOS 14/)).toBeNull();
+  });
+
+  it("Linux without a desktop session says so, not macOS", async () => {
     current = { ...withShots, platform: "linux", screenshots: { ...shots, supported: false, permission: "unsupported" } };
     await renderApp();
-    expect(screen.queryByText("Screenshots")).toBeNull();
+    expect(screen.getByText("Screenshots need a desktop session.")).toBeTruthy();
     expect(screen.queryByText(/macOS 14/)).toBeNull();
   });
 
@@ -892,7 +901,9 @@ describe("shortcut text", () => {
   it("is symbols on the Mac and words on Windows", () => {
     expect(shortcutSymbols("CmdOrCtrl+Shift+2", false)).toBe("⌘⇧2");
     expect(shortcutSymbols("CmdOrCtrl+Shift+2", true)).toBe("Ctrl+Shift+2");
-    expect(shortcutSymbols("Super+Alt+KeyA", true)).toBe("Win+Alt+A");
+    expect(shortcutSymbols("Super+Alt+KeyA", true, false)).toBe("Win+Alt+A");
+    expect(shortcutSymbols("Super+Alt+KeyA", true, true)).toBe("Super+Alt+A");
+    expect(shortcutSymbols("Alt+Shift+2", true, true)).toBe("Alt+Shift+2");
     expect(shortcutSymbols("Ctrl+ArrowUp", false)).toBe("⌃↑");
   });
 
