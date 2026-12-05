@@ -13,6 +13,21 @@ pub struct LoadedImage {
     pub scale: Option<f64>,
 }
 
+/// The image a launch was asked to open (Windows' Open With passes it as an argument): the
+/// first argument after the program that is an editable image, made absolute against `cwd`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn image_in_args<S: AsRef<std::ffi::OsStr>>(
+    args: impl IntoIterator<Item = S>,
+    cwd: &Path,
+) -> Option<std::path::PathBuf> {
+    args.into_iter()
+        .skip(1)
+        .map(|a| Path::new(a.as_ref()).to_path_buf())
+        .filter(|p| !p.to_string_lossy().starts_with('-'))
+        .find(|p| is_editable_image(p))
+        .map(|p| if p.is_absolute() { p } else { cwd.join(p) })
+}
+
 /// Whether the file is a PNG or JPEG by its extension (any case).
 pub fn is_editable_image(path: &Path) -> bool {
     path.extension()
@@ -116,6 +131,20 @@ mod tests {
     use super::*;
 
     const SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+    #[test]
+    fn open_with_passes_the_image_as_an_argument() {
+        let cwd = std::env::temp_dir();
+        let abs = cwd.join("shot.PNG");
+        let args = |a: &[&str]| image_in_args(a.iter(), &cwd);
+        assert_eq!(args(&["app.exe", abs.to_str().unwrap()]), Some(abs.clone()));
+        // Relative to the folder it was opened from.
+        assert_eq!(args(&["app.exe", "a.jpg"]), Some(cwd.join("a.jpg")));
+        // The program itself, flags and other files are no image to open.
+        assert_eq!(args(&["shot.png"]), None);
+        assert_eq!(args(&["app.exe", "--autostart", "notes.txt"]), None);
+        assert_eq!(args(&["app.exe", "--x.png"]), None);
+    }
 
     fn crc32(bytes: &[u8]) -> u32 {
         let mut crc = 0xffff_ffffu32;

@@ -15,6 +15,20 @@ All notable changes to SnapToCursor are listed here. The format follows
   and Done replaces it with the marked-up image; going to a folder, Done saves it to your save
   folder. The editor's own toggle chooses. Agents get it from `get_latest_capture`. Needs
   macOS 14 and Screen Recording permission.
+- Screenshots on Windows too: Alt+Shift+2 (Alt is where ⌘ is on a Mac keyboard), the same
+  picker and editor (in the editor, Ctrl stands for ⌘).
+  Every display at its own scale; windows are picked by their visible frame; the clipboard gets
+  PNG and a bitmap, kept out of clipboard history so Esc leaves no trace. Opening a PNG or JPEG
+  with SnapToCursor (Open with) edits it.
+- Screenshots on Linux: Alt+Shift+2, the same picker and editor (Ctrl stands for ⌘). The screen
+  is taken through the screenshot portal (GNOME asks once to allow it). On GNOME (Wayland and Xorg)
+  the shortcut is a GNOME custom keyboard shortcut that SnapToCursor keeps up to date; on other
+  X11 desktops it is a global shortcut. Wayland doesn't tell apps where windows are, so there a click takes the
+  whole screen and a drag an area. Esc puts back what the clipboard held. SnapToCursor now runs
+  in a systemd scope of its own, so GNOME knows it the same way however it was started: it asks
+  once more for keyboard access after this update, and then never again per way of starting.
+  Known issue: on GNOME with displays at different scales (and fractional scaling off), the
+  picker on a display the pointer is not on can draw at the wrong size; the screenshot itself is right.
 - While a screenshot is being edited, SnapToCursor shows in the Dock and in ⌘Tab, and the menu
   has Show Screenshot Editor, so an editor behind another window is easy to bring back.
 - Connect a phone asks for Accessibility on a Mac before the first photo, with an Allow… button

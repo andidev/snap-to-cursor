@@ -10,7 +10,12 @@ use tokio::sync::watch;
 
 use crate::delivery::write_atomic;
 
+/// ⌘⇧2 on the Mac. Alt+Shift+2 on Windows and Linux: Alt is where ⌘ is on a Mac keyboard, so
+/// the hand makes the same shape on both (and GNOME binds nothing to it).
+#[cfg(target_os = "macos")]
 pub const DEFAULT_SHORTCUT: &str = "CmdOrCtrl+Shift+2";
+#[cfg(not(target_os = "macos"))]
+pub const DEFAULT_SHORTCUT: &str = "Alt+Shift+2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -125,7 +130,7 @@ mod tests {
         let s = ScreenshotSettings::load(&d.path().join("screenshot.json"));
         let c = s.get();
         assert_eq!(c.goes_to, GoesTo::Clipboard);
-        assert_eq!(c.shortcut, "CmdOrCtrl+Shift+2");
+        assert_eq!(c.shortcut, DEFAULT_SHORTCUT);
     }
 
     #[test]

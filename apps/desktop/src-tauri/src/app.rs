@@ -323,12 +323,29 @@ fn downloads_dir() -> Option<std::path::PathBuf> {
 }
 
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    crate::screenshot::leave_app_scope();
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol(
             crate::screenshot::ui::SCHEME,
             crate::screenshot::ui::serve_frozen,
         )
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // GNOME's screenshot shortcut on Wayland runs `snaptocursor --screenshot`, which
+            // reaches the running app here (see `screenshot::linux_shortcut`).
+            #[cfg(target_os = "linux")]
+            if _args.iter().any(|a| a == crate::screenshot::SCREENSHOT_ARG) {
+                crate::screenshot::ui::take_screenshot(app);
+                return;
+            }
+            // Windows' Open With starts a second instance with the image as an argument.
+            #[cfg(target_os = "windows")]
+            if let Some(path) =
+                crate::screenshot::open::image_in_args(&_args, std::path::Path::new(&_cwd))
+            {
+                crate::screenshot::ui::open_image(app, path, true);
+                return;
+            }
             show_settings(app);
         }))
         .plugin(tauri_plugin_autostart::init(
@@ -489,9 +506,16 @@ pub fn run() {
             let notifier = Arc::new(TauriNotifier(app.handle().clone()));
             // One latest-capture slot: the phone server sets it, the MCP tool reads it.
             let latest = Arc::new(LatestCapture::default());
-            // ⌘⇧2 (macOS 14+ only): pick, mark up, then copy or save. Screenshots become the
+            // ⌘⇧2 (macOS 14+ and Windows): pick, mark up, then copy or save. Screenshots become the
             // latest capture; they save to the phone's save folder but never change its setting.
             let grabber = crate::screenshot::platform_grabber();
+            // Launched by Windows' Open With: the image opens once screenshots are set up.
+            #[cfg(target_os = "windows")]
+            if let Some(path) = std::env::current_dir().ok().and_then(|cwd| {
+                crate::screenshot::open::image_in_args(std::env::args_os(), &cwd)
+            }) {
+                crate::screenshot::ui::open_image(app.handle(), path, true);
+            }
             crate::screenshot::ui::setup(
                 app.handle(),
                 crate::screenshot::session::Session::new(
@@ -505,6 +529,11 @@ pub fn run() {
                 )
                 .with_notifier(Arc::new(TauriNotifier(app.handle().clone()))),
             );
+            // Started by the shortcut while the app wasn't running: take the screenshot now.
+            #[cfg(target_os = "linux")]
+            if std::env::args().any(|a| a == crate::screenshot::SCREENSHOT_ARG) {
+                crate::screenshot::ui::take_screenshot(app.handle());
+            }
             let screenshots = Arc::new(commands::Screenshots::new(
                 crate::screenshot::supported(),
                 screenshot_settings.clone(),
@@ -517,6 +546,11 @@ pub fn run() {
                 if let Err(e) = screenshots.register_saved() {
                     let shortcut = screenshot_settings.get().shortcut;
                     eprintln!("screenshot: could not register {shortcut}: {e}");
+                }
+                // A desktop with no global shortcuts (Linux: Wayland other than GNOME) isn't
+                // another app holding it: Settings says why, and the menu has Take Screenshot.
+                if !screenshots.is_registered() && screenshots.shortcut_unavailable().is_none() {
+                    let shortcut = screenshot_settings.get().shortcut;
                     let label = commands::shortcut_problem(&shortcut);
                     settings_state.add_problem(label.clone());
                     let separator = PredefinedMenuItem::separator(app)?;
@@ -624,7 +658,7 @@ pub fn run() {
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "connect-phone" => show_pair(app),
                     "settings" => show_settings(app),
-                    "take-screenshot" => crate::screenshot::ui::take_screenshot(app),
+                    "take-screenshot" => crate::screenshot::ui::take_screenshot_from_menu(app),
                     "edit-last-screenshot" => crate::screenshot::ui::edit_last_screenshot(app),
                     SHOW_EDITOR_ID => {
                         crate::screenshot::ui::bring_editor_back(app);

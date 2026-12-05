@@ -2,6 +2,16 @@
 //! [`picker`] are pure and platform-neutral; OS capture backends build on these types.
 
 mod encode;
+#[cfg(target_os = "linux")]
+mod linux_clipboard;
+#[cfg(target_os = "linux")]
+mod linux_grab;
+#[cfg(target_os = "linux")]
+mod linux_overlay;
+#[cfg(any(target_os = "linux", test))]
+mod linux_rules;
+#[cfg(target_os = "linux")]
+mod linux_shortcut;
 #[cfg(target_os = "macos")]
 mod macos_clipboard;
 #[cfg(target_os = "macos")]
@@ -13,8 +23,20 @@ pub mod picker;
 pub mod session;
 pub mod settings;
 pub mod ui;
-#[cfg(not(target_os = "macos"))]
-mod unsupported;
+#[cfg(target_os = "windows")]
+mod windows_clipboard;
+#[cfg(target_os = "windows")]
+mod windows_grab;
+#[cfg(target_os = "windows")]
+mod windows_overlay;
+#[cfg(any(target_os = "windows", test))]
+mod windows_rules;
+
+/// The argument that takes a screenshot (Linux: what GNOME's custom shortcut runs).
+#[cfg(target_os = "linux")]
+pub use linux_grab::leave_app_scope;
+#[cfg(target_os = "linux")]
+pub use linux_rules::SCREENSHOT_ARG;
 
 /// The picker overlays' window title. The grab leaves windows with this title out of the image;
 /// SnapToCursor's other windows (Settings, pairing) appear like any app's.
@@ -24,7 +46,9 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-/// A global point in points: origin at the main display's top-left, y down.
+/// A global point in points: origin at the main display's top-left, y down. On Windows a
+/// display's points are its physical pixels divided by its scale, from its physical top-left
+/// (see `windows_rules`); on Linux they are GTK's logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Point {
     pub x: f64,
@@ -122,15 +146,20 @@ pub trait ScreenshotClipboard: Send + Sync {
     fn restore(&self, snap: &ClipboardSnapshot) -> anyhow::Result<()>;
 }
 
-/// Screenshots need macOS 14 (ScreenCaptureKit's screenshot API); false on other OSes.
+/// Screenshots need macOS 14 (ScreenCaptureKit's screenshot API); every supported Windows has
+/// them; Linux needs a desktop session (the grab goes through the xdg Screenshot portal).
 pub fn supported() -> bool {
     #[cfg(target_os = "macos")]
     {
         macos_grab::os_supported()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
-        false
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_grab::os_supported()
     }
 }
 
@@ -139,9 +168,13 @@ pub fn platform_grabber() -> Arc<dyn ScreenGrabber> {
     {
         Arc::new(macos_grab::MacGrabber)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
-        Arc::new(unsupported::Unsupported)
+        Arc::new(windows_grab::WinGrabber)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Arc::new(linux_grab::PortalGrabber)
     }
 }
 
@@ -150,46 +183,61 @@ pub fn platform_clipboard() -> Arc<dyn ScreenshotClipboard> {
     {
         Arc::new(macos_clipboard::MacClipboard::general())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
-        Arc::new(unsupported::Unsupported)
+        Arc::new(windows_clipboard::WinClipboard)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Arc::new(linux_clipboard::LinuxClipboard::default())
     }
 }
 
-/// Every active display's id and frame in global points (none off macOS).
+/// Every active display's id and frame in global points.
 pub fn display_frames() -> Vec<(u32, Rect)> {
     #[cfg(target_os = "macos")]
     {
         macos_grab::display_frames()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
-        Vec::new()
+        windows_grab::display_frames()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_grab::display_frames()
     }
 }
 
-/// A display's pixels per point (2 on Retina); 1 off macOS or when unknown.
+/// A display's pixels per point (2 on Retina, 1.5 at 150% on Windows); 1 when unknown.
 pub fn display_scale(display: u32) -> f64 {
     #[cfg(target_os = "macos")]
     {
         macos_grab::display_scale(display)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
-        let _ = display;
-        1.0
+        windows_grab::display_scale(display)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_grab::display_scale(display)
     }
 }
 
-/// The mouse pointer in global points, when the OS can tell.
+/// The mouse pointer in global points, when the OS can tell (not on Wayland).
 pub fn mouse_location() -> Option<Point> {
     #[cfg(target_os = "macos")]
     {
         macos_grab::mouse_location()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
-        None
+        windows_grab::mouse_location()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_grab::mouse_location()
     }
 }
 
