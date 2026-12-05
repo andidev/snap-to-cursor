@@ -19,7 +19,7 @@ tokio = { version = "1", features = ["fs", "io-util", "net", "rt-multi-thread", 
 futures-util = "0.3"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
-rand = "0.9"
+rand = "0.10"
 rust-embed = "8"
 mime_guess = "2"
 base64 = "0.22"
@@ -88,7 +88,7 @@ objc2-user-notifications = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
-dirs = "6"
+dirs = "7"
 tempfile = "3"
 zbus = "6"
 x11rb = { version = "0.14", features = ["xtest"] }
