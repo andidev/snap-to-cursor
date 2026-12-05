@@ -7,7 +7,8 @@ For each recording (#jump, #double, #wrong; see record_fixtures.py) and each arm
 found / not found and reads the time it gives, which must be within 0.5 s of the bug's
 known time. Writes raw output, grades and a results table under out/results/<stamp>/.
 
-  A  the prompt plus the path of video.mp4; tools Bash (ffmpeg is installed) and Read.
+  A  the prompt plus the path of a copy of video.mp4 alone in its own folder (out/video/<bug>/,
+     so nothing else of the recording is readable); tools Bash (ffmpeg is installed) and Read.
   B  the prompt plus the 1 fps frame paths (frames_1fps, the app's frames_between); Read.
   C  the prompt only; the SnapToCursor MCP server (mcp_eval_stdio: the app's SnapServer)
      with the recording set as latest; no built-in tools.
@@ -108,6 +109,26 @@ def frames_dir(bug):
     return OUT / "frames" / bug
 
 
+def video_dir(bug):
+    """Arm A's folder: the bug's video.mp4 alone, so A can't read the contact sheet, tap
+    frames, events or record beside it in the recording folder."""
+    return OUT / "video" / bug
+
+
+def prepare_videos(truth):
+    for bug, rec in truth.items():
+        src = Path(rec.get("video", ""))
+        if not src.is_file():
+            continue
+        dst = video_dir(bug) / "video.mp4"
+        if dst.exists() and dst.stat().st_size == src.stat().st_size \
+                and dst.stat().st_mtime >= src.stat().st_mtime:
+            continue
+        shutil.rmtree(video_dir(bug), ignore_errors=True)
+        video_dir(bug).mkdir(parents=True)
+        shutil.copy2(src, dst)
+
+
 def mcp_config(bug, truth, arm):
     """The --mcp-config file: the eval server for C, none for A and B."""
     path = OUT / "mcp" / f"{bug}-{arm}.json"
@@ -124,9 +145,8 @@ def mcp_config(bug, truth, arm):
 
 
 def arm_prompt(bug, arm, truth, frame_paths=None):
-    rec = truth.get(bug, {})
     if arm == "A":
-        return f"{PROMPT}\n\nThe screen recording: {rec.get('video', f'<video.mp4 of #{bug}>')}"
+        return f"{PROMPT}\n\nThe screen recording: {video_dir(bug) / 'video.mp4'}"
     if arm == "B":
         if frame_paths is None:
             frame_paths = [str(p) for p in sorted(frames_dir(bug).glob("frame_*.jpg"))]
@@ -146,10 +166,9 @@ def claude_cmd(bug, arm, truth, model, frame_paths=None, prompt=None):
            "--disable-slash-commands",
            "--strict-mcp-config", "--mcp-config", str(cfg),
            "--permission-mode", "dontAsk"]
-    rec = truth.get(bug, {})
     if arm == "A":
         cmd += ["--tools", "Bash,Read", "--allowedTools", "Bash,Read",
-                "--add-dir", rec.get("rec_dir", f"<rec_dir of #{bug}>")]
+                "--add-dir", str(video_dir(bug))]
     elif arm == "B":
         cmd += ["--tools", "Read", "--allowedTools", "Read", "--add-dir", str(frames_dir(bug))]
     else:
@@ -476,6 +495,7 @@ def main():
         return
 
     truth = load_truth()
+    prepare_videos(truth)
     baseline, reused = {}, []
     if args.baseline_only:
         if not args.no_build:

@@ -25,7 +25,10 @@ recording looks wrong. What is it, and when?`, in an empty temp folder, with
 `--setting-sources project --disable-slash-commands --strict-mcp-config`, so neither the repo's nor the user's
 settings, plugins or MCP servers load.
 
-- **A**: the prompt plus the path of `video.mp4`. Tools: Bash (ffmpeg is installed) and Read.
+- **A**: the prompt plus the path of a copy of `video.mp4`, alone in `out/video/<bug>/` (its
+  only `--add-dir`), so the contact sheet, tap frames and events beside it in the recording
+  folder are out of reach. Tools: Bash (ffmpeg is installed) and Read. (The stored A
+  results, run `2026-12-05_12-50-10`, predate this: A's folder was the recording folder.)
 - **B**: the prompt plus the 1 fps frame paths (file names carry the time). Tool: Read.
 - **C**: the prompt only, with the SnapToCursor MCP server. Tools: `get_latest_capture` and
   `get_recording_frames` only (no built-in tools).

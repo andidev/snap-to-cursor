@@ -321,8 +321,8 @@ Steps:
 Expected:
 - 1: The picker opens with Photo | Video, Video chosen; V switches it; the hint's key line shows only the first time. The menu item does the same as the shortcut.
 - 2: The window outline is plain, labelled "follows the window", and the recording follows the window when it moves. The area has the white corners, and the label shows its size. The screen has a plain outline. The pill sits under the area, or near the bottom centre for a whole screen.
-- 3: The first click asks for microphone permission, and the clip has the voice. When denied, a small popover offers **Open Settings** and recording still works without sound. With Mic off the clip is silent, and the pill shows no mic icon (it does when on).
-- 4: The list holds the real devices, with Off at the top; the choice sticks (the ready control shows the name). Unplugging keeps the recording going, without the mic, and says so.
+- 3: The first click asks for microphone permission, and the clip has the voice. When denied, the popover shows as soon as the ready control opens with Mic on (and after clicking Mic), offers **Open Settings**, and recording still works without sound; no permission prompt appears mid-recording. With Mic off the clip is silent, and the pill shows no mic icon (it does when on).
+- 4: The list holds the real devices, with Off at the top; the choice sticks (the ready control shows the name). Unplugging keeps the recording going without the mic (a tiny gap at the unplug is fine): the pill's mic icon goes, the clip has the voice up to the unplug, and the agent overview's audio reads `microphone until m:ss.s`.
 - 5: The clip has the other app's sound; the pill shows the speaker icon while it records.
 - 6: With it on, a ring appears in the video at each click. With it off, no ring, but the agent still gets the clicks as text.
 - 7: The count shows 3, 2, 1 inside the frame, and is not in the video. A key cancels it and goes back to ready. Without one, the recording starts at 0.
