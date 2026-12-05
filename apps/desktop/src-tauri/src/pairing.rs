@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use rand::RngCore;
+use rand::Rng;
 use subtle::ConstantTimeEq;
 
 pub struct Pairing {
