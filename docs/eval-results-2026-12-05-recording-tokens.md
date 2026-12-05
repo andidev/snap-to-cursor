@@ -111,3 +111,45 @@ Margins under the bar (bar minus C's mean):
   - Contact tiles are now first, last, and before/after pairs.
   - Stamps may show hundredths.
   - Settling motion at the first frame is dropped from the motion list.
+
+## Run 3: shorter tool descriptions (`e143951`, run `2026-12-05_14-02-22`)
+
+Goal: cut the fixed cost of the MCP tool definitions, which every agent request pays even when no recording is used, without losing quality.
+
+Tool definitions as served by `tools/list` (from `mcp_eval_stdio`). Token figures are about chars / 4:
+
+| Tool | Before: total chars (≈tokens) | Before: description | After: total chars (≈tokens) | After: description |
+|---|---|---|---|---|
+| get_recording_frames | 1,612 (≈403) | 652 | 1,057 (≈264) | 302 |
+| get_latest_capture | 681 (≈170) | 394 | 537 (≈134) | 250 |
+| all 5 tools | 4,721 (≈1,180) | | 4,022 (≈1,005) | |
+
+Measured fixed overhead of arm C (a no-op `claude -p`, n = 3) went from 5,921 to 5,716 tokens: **−205 tokens on every call**.
+
+What moved where:
+- `get_latest_capture` is back to main's wording plus one clause, "or screen recording they made on the computer".
+- The pointer to `get_recording_frames` lives in the overview text. So does the detailed guidance: about 0.5 s around a motion time, `crop` set to its box plus a margin, and that images are scaled down. The overview costs tokens only when a recording is fetched.
+- The `get_recording_frames` field descriptions were cut to a few words each.
+
+A first cut, which also dropped "Check its overview first; it often answers" and "Every image costs tokens", ran as `2026-12-05_13-55-23`. It stayed 5/5 correct and passed, but costs rose beyond the run-to-run spread:
+- jump: 188k, with runs up to 371k;
+- wrong: 22.8k, 49% of the cheapest finder, with one run at 31k.
+
+Those two clauses were restored, and that version was rerun once and kept.
+
+| Bug | Arm | Correct | Tokens (mean) | min–max | Net of fixed overhead | Bar (as written) | Margin |
+|---|---|---|---|---|---|---|---|
+| jump | A (reused) | 3/5 | 927,580 | | 921,557 | | |
+| jump | B (reused) | 0/5 | 38,072 | | | | |
+| jump | **C** | **5/5** | **162,386** | 93,503–204,614 | 156,670 | 463,790 | 301,404 (C at 18%) |
+| double | A (reused) | 5/5 | 125,324 | | | | |
+| double | B (reused) | 4/5 | 57,031 | | 52,235 | | |
+| double | **C** | **5/5** | **23,383** | 22,245–24,496 | 17,668 | 28,516 | 5,133 (C at 41%) |
+| wrong | A (reused) | 5/5 | 206,897 | | | | |
+| wrong | B (reused) | 5/5 | 46,479 | | 41,683 | | |
+| wrong | **C** | **5/5** | **17,472** | 13,824–23,042 | 11,756 | 23,240 | 5,768 (C at 38%) |
+
+- **Pass mark as written:** PASS.
+- **Net verdict** (not the owner's pass mark): PASS, at 17%, 34% and 28%.
+
+Quality held: every bug was correct 5/5. Against run 2, wrong improved (19.5k to 17.5k), double rose slightly (20.8k to 23.4k), and jump rose (124k to 162k). Both double and jump stay within the spread seen across runs 2 and 3.
