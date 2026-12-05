@@ -105,9 +105,11 @@ Margins under the bar (bar minus C's mean):
 - **Two cost modes.** On `wrong` and `double`, C runs either answer from the overview alone (about 14k tokens) or add one confirming frames call (about 23k). On `wrong`, 2 of 5 runs answered from the overview and 3 of 5 confirmed; on `double` it was the same 2 and 3. A single confirming run (up to 23,579 on `wrong`) can sit just over the per-bug bar; the pass rests on the 5-run mean.
 - **jump drifted up.** It rose from 100k in iteration 1 to 124k in iteration 2, within run-to-run noise (54k–192k). Agents still spend 1–3 calls on the last tile (0:06.9 of an 8.4 s recording): the tap keeps no frames after the screen's last change, so the sheet can't show 8.4 s.
 - **A and B were not rerun.** C was compared with A and B from `12-50-10`, so A and B's own variance is not re-sampled. A's jump runs ranged from 327k to 1.56M.
+- **A could read more than the video.** In `12-50-10`, the A results every later table reuses, A's only `--add-dir` was the recording folder. Beside `video.mp4` it holds `record.json` (clicks and motion), `events.json`, `contact.jpg` and `tap/`. All 15 A runs named `record.json` and `events.json` in their tool calls; 9 also `tap/` and 5 `contact.jpg`. This can only have helped A (fewer ffmpeg passes, a cheaper or more often correct A), which lowers the bar C is held to on `jump`, so C's margins over A are conservative, not inflated. `run.py` now gives A a copy of `video.mp4` alone in `out/video/<bug>/`. A was not rerun.
+- **No held-out recording.** C's overview, contact sheet and wording were tuned on these three fixtures and scored on the same three. There is no recording C was not tuned on, so the numbers say how well C does on these bugs, not how well it generalises.
 - **Small sample.** n = 5 per arm, with the default model; the same model grades.
 - **Spec-pinned strings, for the owner:**
-  - Motion lines of 0.1 s or less carry the `, sudden (under 0.1 s)` suffix.
+  - Motion lines of 0.1 s or less carried the `, sudden (under 0.1 s)` suffix; since run 4 they read `, sudden (0.1 s or less)` (the words now match the ≤ rule), judged on the whole range before it is clipped to the trim.
   - Contact tiles are now first, last, and before/after pairs.
   - Stamps may show hundredths.
   - Settling motion at the first frame is dropped from the motion list.
@@ -153,3 +155,32 @@ Those two clauses were restored, and that version was rerun once and kept.
 - **Net verdict** (not the owner's pass mark): PASS, at 17%, 34% and 28%.
 
 Quality held: every bug was correct 5/5. Against run 2, wrong improved (19.5k to 17.5k), double rose slightly (20.8k to 23.4k), and jump rose (124k to 162k). Both double and jump stay within the spread seen across runs 2 and 3.
+
+## Run 4: final fix wave (run `2026-12-05_14-37-28`)
+
+What changed for agents since run 3, from the whole-branch review:
+- **Overview:** says what the contact sheet actually holds for any number of motion ranges, and only says frames aren't needed when every range is on the sheet. With 3 or fewer ranges, as in all three fixtures, the text is unchanged.
+- **Motion marker:** judged on the whole range before clipping to the trim, with ≤ 0.1 s, and worded to match.
+- **Contact sheet and GIF:** take the frame at or before a time, not the nearest.
+- **Also:** the time error no longer claims refusals it doesn't make; a `to` past the end is reported; `events.json` holds clicks and motion.
+
+The fixtures' overviews were remade with `examples/regen_overview.rs`; A and B are reused from `12-50-10`.
+
+A first try, run `2026-12-05_14-28-57`, reworded the motion marker to the neutral `, all within 0.1 s`. It passed the pass mark, but jump fell to 4/5 correct (one answer reported a clipped panel instead of the missing animation) and cost 202k. Per the rule for this wave, the wording was restored to `sudden`, with a parenthesis that matches the ≤ rule, `, sudden (0.1 s or less)`, and C was rerun once:
+
+| Bug | Arm | Correct | Tokens (mean) | min–max | Net of fixed overhead | Bar (as written) | Margin |
+|---|---|---|---|---|---|---|---|
+| jump | A (reused) | 3/5 | 927,580 | | 921,579 | | |
+| jump | B (reused) | 0/5 | 38,072 | | | | |
+| jump | **C** | **5/5** | **107,877** | 48,852–169,022 | 102,160 | 463,790 | 355,913 (C at 12%) |
+| double | A (reused) | 5/5 | 125,324 | | | | |
+| double | B (reused) | 4/5 | 57,031 | | 52,235 | | |
+| double | **C** | **5/5** | **20,704** | 13,763–31,181 | 14,987 | 28,516 | 7,812 (C at 36%) |
+| wrong | A (reused) | 5/5 | 206,897 | | | | |
+| wrong | B (reused) | 5/5 | 46,479 | | 41,683 | | |
+| wrong | **C** | **5/5** | **15,680** | 13,853–22,709 | 9,963 | 23,240 | 7,560 (C at 34%) |
+
+- **Pass mark as written:** PASS, 5/5 correct on every bug.
+- **Net verdict** (not the owner's pass mark): PASS, at 11%, 29% and 24%.
+
+The disclosures under "Concerns that remain" apply here too: A could read the recording folder, and there is no held-out recording.

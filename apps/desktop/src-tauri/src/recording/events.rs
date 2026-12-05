@@ -72,8 +72,8 @@ pub fn clicks_text(clicks: &[Click]) -> String {
         .join("\n")
 }
 
-/// A change over within this long (at most; about one tap frame step) is marked "all within
-/// 0.1 s", so an agent can tell a jump from a slide without looking at frames.
+/// A change over within this long (at most; about one tap frame step) is marked "sudden (0.1 s
+/// or less)", so an agent can tell a jump from a slide without looking at frames.
 pub const QUICK_MS: u64 = 100;
 
 pub fn motion_text(motion: &[KeptMotion]) -> String {
@@ -85,7 +85,7 @@ pub fn motion_text(motion: &[KeptMotion]) -> String {
         .map(|k| {
             let m = &k.motion;
             let (x, y, w, h) = m.rect;
-            let quick = if k.quick { ", all within 0.1 s" } else { "" };
+            let quick = if k.quick { ", sudden (0.1 s or less)" } else { "" };
             format!(
                 "{}–{} motion in ({x}, {y}, {w}×{h}){quick}",
                 fmt_time(m.start_ms),
@@ -292,7 +292,7 @@ mod tests {
         );
         assert_eq!(
             motion_text(&[k(2330, 2400, (1440, 176, 336, 1088), true)]),
-            "0:02.3–0:02.4 motion in (1440, 176, 336×1088), all within 0.1 s"
+            "0:02.3–0:02.4 motion in (1440, 176, 336×1088), sudden (0.1 s or less)"
         );
         assert_eq!(motion_text(&[]), "no motion");
     }
