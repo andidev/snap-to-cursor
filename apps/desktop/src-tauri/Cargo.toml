@@ -92,7 +92,7 @@ dirs = "7"
 tempfile = "3"
 # D-Bus. The same major as ashpd 0.14, so the Wayland paste code can share one connection with it
 # (dismissing an abandoned dialog, Request.Close, needs that). On Tokio, like ashpd: every call
-# runs on the app's runtime (see `platform::linux::block_on`).
+# runs on the app's runtime (see `platform::dbus_block_on`).
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
 x11rb = { version = "0.14", features = ["xtest"] }
 wl-clipboard-rs = "0.9"
