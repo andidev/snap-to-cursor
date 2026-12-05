@@ -1,0 +1,246 @@
+//! The Windows recorder's pure parts, apart from the Win32 calls so they can be tested
+//! without hardware: crop box, frame fitting, the click ring, frame pacing and the
+//! physical-to-logical point mapping.
+// Used by the recorder, which comes in a later task.
+#![cfg_attr(not(test), allow(dead_code))]
+
+use crate::screenshot::{Point, Rect};
+
+/// A rectangle in physical px, right and bottom exclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhysBox {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+/// The area's crop box inside its monitor's capture (monitor-relative physical px), made
+/// even, clamped to the monitor.
+pub fn area_box(area_phys: PhysBox, monitor_phys: PhysBox) -> Option<PhysBox> {
+    let left = area_phys.left.max(monitor_phys.left) - monitor_phys.left;
+    let top = area_phys.top.max(monitor_phys.top) - monitor_phys.top;
+    let right = area_phys.right.min(monitor_phys.right) - monitor_phys.left;
+    let bottom = area_phys.bottom.min(monitor_phys.bottom) - monitor_phys.top;
+    let (left, top) = (left & !1, top & !1);
+    let w = (right - left) & !1;
+    let h = (bottom - top) & !1;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    Some(PhysBox {
+        left,
+        top,
+        right: left + w,
+        bottom: top + h,
+    })
+}
+
+/// Copies a frame of any size top-left onto a `w`×`h` BGRA canvas (stride w*4): cropped when
+/// larger, black where smaller.
+pub fn fit_frame(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    src_stride: usize,
+    w: u32,
+    h: u32,
+    out: &mut Vec<u8>,
+) {
+    let row = w as usize * 4;
+    out.clear();
+    out.resize(row * h as usize, 0);
+    let copy_w = src_w.min(w) as usize * 4;
+    for y in 0..src_h.min(h) as usize {
+        let from = y * src_stride;
+        if let Some(s) = src.get(from..from + copy_w) {
+            out[y * row..y * row + copy_w].copy_from_slice(s);
+        }
+    }
+    // Opaque black: the alpha byte of the padding is 255.
+    for px in out.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+}
+
+/// How long the click ring takes to fade out.
+const RING_MS: u64 = 400;
+
+/// Draws the click ring (Show clicks) into a BGRA frame: a ring of radius 18 px × scale,
+/// 3 px × scale wide, around (x, y), fading out over 400 ms of `age_ms`. Colour: `#ff3b30` at
+/// 85 % alpha, blended.
+pub fn draw_ring(
+    bgra: &mut [u8],
+    w: u32,
+    h: u32,
+    stride: usize,
+    x: i32,
+    y: i32,
+    scale: f64,
+    age_ms: u64,
+) {
+    if age_ms >= RING_MS {
+        return;
+    }
+    let alpha = 0.85 * (1.0 - age_ms as f64 / RING_MS as f64);
+    let (radius, half) = (18.0 * scale, 1.5 * scale);
+    let reach = (radius + half).ceil() as i32 + 1;
+    let (x0, x1) = ((x - reach).max(0), (x + reach).min(w as i32 - 1));
+    let (y0, y1) = ((y - reach).max(0), (y + reach).min(h as i32 - 1));
+    for py in y0..=y1 {
+        for px in x0..=x1 {
+            let d = (((px - x) as f64).powi(2) + ((py - y) as f64).powi(2)).sqrt();
+            if (d - radius).abs() > half {
+                continue;
+            }
+            let i = py as usize * stride + px as usize * 4;
+            let Some(p) = bgra.get_mut(i..i + 3) else {
+                continue;
+            };
+            for (c, ring) in p.iter_mut().zip([0x30u8, 0x3b, 0xff]) {
+                *c = (*c as f64 * (1.0 - alpha) + ring as f64 * alpha).round() as u8;
+            }
+        }
+    }
+}
+
+/// Video pacing: which frames the sink writer gets (at most `fps` a second) and the repeats
+/// that keep still stretches.
+pub struct Pacer {
+    interval_ms: f64,
+    next_ms: f64,
+}
+
+impl Pacer {
+    pub fn new(fps: u32) -> Pacer {
+        Pacer {
+            interval_ms: 1000.0 / fps.max(1) as f64,
+            next_ms: 0.0,
+        }
+    }
+
+    /// Whether the frame at `t_ms` is written. Frames sit on a fixed grid, so a late one
+    /// doesn't shift the ones after it.
+    pub fn admit(&mut self, t_ms: u64) -> bool {
+        let t = t_ms as f64;
+        if t < self.next_ms {
+            return false;
+        }
+        self.next_ms += self.interval_ms;
+        if self.next_ms <= t {
+            self.next_ms = t + self.interval_ms;
+        }
+        true
+    }
+}
+
+/// Physical px → logical points, given the monitors as (physical box, logical rect, scale).
+pub fn to_points(x: i32, y: i32, monitors: &[(PhysBox, Rect, f64)]) -> Option<Point> {
+    let (b, r, scale) = monitors
+        .iter()
+        .find(|(b, _, _)| x >= b.left && x < b.right && y >= b.top && y < b.bottom)?;
+    Some(Point {
+        x: r.x + (x - b.left) as f64 / scale,
+        y: r.y + (y - b.top) as f64 / scale,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recording::capture_rules::TakeClock;
+
+    fn pb(left: i32, top: i32, right: i32, bottom: i32) -> PhysBox {
+        PhysBox { left, top, right, bottom }
+    }
+
+    #[test]
+    fn area_box_on_scaled_offset_monitor() {
+        let mon = pb(-2560, 0, 0, 1440);
+        assert_eq!(
+            area_box(pb(-1999, 301, -1000, 800), mon),
+            Some(pb(560, 300, 1560, 800))
+        );
+        assert_eq!(area_box(pb(100, 100, 400, 400), mon), None);
+    }
+
+    #[test]
+    fn fit_frame_crops_and_pads() {
+        let mut out = Vec::new();
+        let white = vec![255u8; 4 * 2 * 4];
+        fit_frame(&white, 4, 2, 16, 2, 3, &mut out);
+        assert_eq!(out.len(), 2 * 3 * 4);
+        assert!(out[..16].iter().all(|b| *b == 255));
+        assert_eq!(&out[16..], &[0, 0, 0, 255, 0, 0, 0, 255]);
+
+        fit_frame(&[255u8; 4], 1, 1, 4, 2, 2, &mut out);
+        let whites = out.chunks(4).filter(|p| p[..3] == [255, 255, 255]).count();
+        assert_eq!(whites, 1);
+        assert_eq!(out.chunks(4).filter(|p| p[..3] == [0, 0, 0]).count(), 3);
+
+        // Padded stride: only the 4 pixels of each row are read.
+        let mut padded = vec![7u8; 32 * 2];
+        for row in 0..2 {
+            padded[row * 32..row * 32 + 16].fill(255);
+        }
+        fit_frame(&padded, 4, 2, 32, 4, 2, &mut out);
+        assert!(out.chunks(4).all(|p| p[..3] == [255, 255, 255]));
+    }
+
+    #[test]
+    fn ring_is_drawn_then_fades() {
+        let (w, h) = (64u32, 64u32);
+        let mut f = vec![0u8; (w * h * 4) as usize];
+        draw_ring(&mut f, w, h, w as usize * 4, 32, 32, 1.0, 0);
+        let i = (32 * w as usize + 50) * 4;
+        assert!(f[i + 2] > 100 && f[i] < f[i + 2]);
+
+        let mut g = vec![0u8; (w * h * 4) as usize];
+        draw_ring(&mut g, w, h, w as usize * 4, 32, 32, 1.0, 450);
+        assert!(g.iter().all(|b| *b == 0));
+
+        draw_ring(&mut f, w, h, w as usize * 4, -5, -5, 1.0, 0);
+    }
+
+    #[test]
+    fn pacer_caps_rate() {
+        let mut p = Pacer::new(30);
+        let kept: Vec<u64> = [0, 10, 33, 34, 67]
+            .into_iter()
+            .filter(|t| p.admit(*t))
+            .collect();
+        assert_eq!(kept, [0, 34, 67]);
+    }
+
+    #[test]
+    fn clock_keeps_still_stretches() {
+        let mut c = TakeClock::new();
+        assert_eq!(c.frame_time(0.0, true), Some(0));
+        assert_eq!(c.frame_time(0.1, true), Some(100));
+        c.pause();
+        c.set_segment_length(Some(5000.0));
+        c.resume();
+        assert_eq!(c.frame_time(20.0, true), Some(5000));
+    }
+
+    #[test]
+    fn points_from_physical_on_two_scales() {
+        let m = [
+            (
+                pb(0, 0, 2560, 1600),
+                Rect { x: 0.0, y: 0.0, w: 1706.67, h: 1066.67 },
+                1.5,
+            ),
+            (
+                pb(2560, 0, 4480, 1080),
+                Rect { x: 1706.67, y: 0.0, w: 1920.0, h: 1080.0 },
+                1.0,
+            ),
+        ];
+        let p = to_points(1500, 900, &m).unwrap();
+        assert!((p.x - 1000.0).abs() < 1e-6 && (p.y - 600.0).abs() < 1e-6);
+        let p = to_points(2660, 100, &m).unwrap();
+        assert!((p.x - 1806.67).abs() < 1e-6 && (p.y - 100.0).abs() < 1e-6);
+        assert!(to_points(5000, 0, &m).is_none());
+    }
+}

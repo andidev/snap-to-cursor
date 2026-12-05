@@ -27,3 +27,5 @@ pub mod tray;
 pub mod ui;
 #[cfg(target_os = "windows")]
 mod windows;
+#[cfg(target_os = "windows")]
+mod windows_rules;
