@@ -28,21 +28,22 @@ interface PickerShow {
   mode?: "photo" | "video";
   /** False below macOS 15 (and where recording isn't available): no Video segment. */
   video?: boolean;
+  /** Whether the mouse is on this display as the overlays show (then its toolbar shows at
+   *  once); sent when the overlay shows, not with the image. */
+  mouse?: boolean;
+}
+
+type Mode = "photo" | "video";
+
+/** Rust: the open picker's mode changed (P or V on any overlay, or the other mode's shortcut). */
+interface PickerModeEvent {
+  session: number;
+  mode: Mode;
 }
 
 /** The window under the mouse as `picker_hover` reports it: its visible rect, and which window it is
  *  (`frame` is the whole window in global points). */
 type Hover = Rect & { window?: { id: number; title: string; frame: Rect } };
-
-/** Set once a pick has ended: the keys in the hint are for the first time only. */
-const HINT_SEEN_KEY = "snaptocursor.picker.hint-seen";
-function hintSeen() {
-  try {
-    return localStorage.getItem(HINT_SEEN_KEY) !== null;
-  } catch {
-    return false;
-  }
-}
 
 /** Rust hid the overlays: session `session` is over. */
 interface PickerHide {
@@ -85,9 +86,10 @@ function dragRect(a: Pt, b: Pt): Rect {
 export default function Picker({ display }: { display: number }) {
   const [image, setImage] = useState<string | null>(null);
   const [hover, setHover] = useState<Hover | null>(null);
-  const [mode, setMode] = useState<"photo" | "video">("photo");
+  const [mode, setMode] = useState<Mode>("photo");
   const [video, setVideo] = useState(false);
-  const [firstUse, setFirstUse] = useState(() => !hintSeen());
+  /** The mouse is on this display (it showed there, or moved here): the toolbar shows here. */
+  const [here, setHere] = useState(false);
   const [drag, setDrag] = useState<{ start: Pt; end: Pt } | null>(null);
   const [style, setStyle] = useState<PickerStyle>("glow");
   /** Where the hint goes: the mouse, once it has moved over this overlay. */
@@ -105,18 +107,32 @@ export default function Picker({ display }: { display: number }) {
   const session = useRef(0);
   const closed = useRef(0);
   /** What the key handlers and `finish` need to know without being rebuilt. */
-  const pick = useRef({ mode: "photo" as "photo" | "video", video: false, frame: { x: 0, y: 0, w: 0, h: 0 } as Rect });
+  const pick = useRef({ mode: "photo" as Mode, video: false, frame: { x: 0, y: 0, w: 0, h: 0 } as Rect });
   const hoverRaw = useRef<Hover | null>(null);
+  /** A mode for a session whose show hasn't arrived yet (Rust's events can cross). */
+  const early = useRef<PickerModeEvent | null>(null);
+
+  /** Shows `next` if this picker can: Video only where it is offered. */
+  const applyMode = useCallback((next: Mode) => {
+    if (done.current || (next === "video" && !pick.current.video)) return false;
+    pick.current.mode = next;
+    setMode(next);
+    return true;
+  }, []);
+
+  /** P, V or a click on the segment: shown here at once, and sent to Rust for the others. */
+  const chooseMode = useCallback(
+    (next: Mode) => {
+      if (!applyMode(next)) return;
+      invoke("picker_set_mode", { session: session.current, mode: next }).catch(() => {});
+    },
+    [applyMode],
+  );
 
   /** Ends the current session here at once: the image goes, and late events for it are ignored. */
   const close = useCallback(() => {
     done.current = true;
     closed.current = Math.max(closed.current, session.current);
-    try {
-      localStorage.setItem(HINT_SEEN_KEY, "1");
-    } catch {
-      /* the hint just shows again */
-    }
     down.current = null;
     setMoving(false);
     setImage(null);
@@ -139,11 +155,13 @@ export default function Picker({ display }: { display: number }) {
           done.current = false;
           setStyle(styleOf(p));
           const video = p.video === true;
-          const mode = video && p.mode === "video" ? "video" : "photo";
+          const wanted = early.current?.session === p.session ? early.current.mode : p.mode;
+          early.current = null;
+          const mode = video && wanted === "video" ? "video" : "photo";
           pick.current = { mode, video, frame: p.frame };
           setVideo(video);
           setMode(mode);
-          setFirstUse(!hintSeen());
+          setHere(p.mouse === true);
           hoverRaw.current = null;
           down.current = null;
           setMoving(false);
@@ -151,10 +169,17 @@ export default function Picker({ display }: { display: number }) {
           setHover(null);
           setAt(null);
           setImage(p.image);
-        } else if (p.image !== null) {
+        } else {
           // The same session's null (from showing the overlay) can arrive after its image: keep it.
-          setImage(p.image);
+          if (p.image !== null) setImage(p.image);
+          if (p.mouse !== undefined) setHere(p.mouse);
         }
+      }),
+      listen<PickerModeEvent>("picker:mode", (e) => {
+        const { session: s, mode: m } = e.payload;
+        if (s <= closed.current) return;
+        if (s > session.current) early.current = e.payload;
+        else if (s === session.current) applyMode(m);
       }),
       listen<PickerHide>("picker:hide", (e) => {
         if (e.payload.display !== display) return;
@@ -165,7 +190,7 @@ export default function Picker({ display }: { display: number }) {
     return () => {
       for (const u of unlisteners) void u.then((f) => f());
     };
-  }, [display, close]);
+  }, [display, close, applyMode]);
 
   const finish = useCallback(
     (gesture: Gesture) => {
@@ -196,10 +221,10 @@ export default function Picker({ display }: { display: number }) {
         invoke("picker_cancel").catch(() => {});
       } else if (e.key === "Enter" || (plain && e.key.toLowerCase() === "f" && !down.current)) {
         wholeDisplay();
-      } else if (plain && e.key.toLowerCase() === "v" && pick.current.video && !done.current) {
-        const next = pick.current.mode === "video" ? "photo" : "video";
-        pick.current.mode = next;
-        setMode(next);
+      } else if (plain && e.key.toLowerCase() === "p") {
+        chooseMode("photo");
+      } else if (plain && e.key.toLowerCase() === "v") {
+        chooseMode("video");
       } else if (e.code === "Space" || e.key === " ") {
         e.preventDefault();
         if (down.current) setMoving(true);
@@ -219,7 +244,7 @@ export default function Picker({ display }: { display: number }) {
       window.removeEventListener("keyup", onKeyUp);
       void unlisten.then((f) => f());
     };
-  }, [finish, close]);
+  }, [finish, close, chooseMode]);
 
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
@@ -256,6 +281,7 @@ export default function Picker({ display }: { display: number }) {
     const before = mouse.current;
     mouse.current = p;
     setAt(p);
+    setHere(true);
     if (down.current && moving && before) {
       // Space held: the start moves with the mouse, so the whole area slides.
       down.current = { x: down.current.x + p.x - before.x, y: down.current.y + p.y - before.y };
@@ -314,6 +340,7 @@ export default function Picker({ display }: { display: number }) {
       onMouseLeave={() => {
         setHover(null);
         setAt(null);
+        setHere(false);
       }}
     >
       {/* The display, inside the overlay's margin past it. */}
@@ -356,7 +383,10 @@ export default function Picker({ display }: { display: number }) {
           </div>
         </>
       )}
-      {!area && at && !done.current && <Hint at={at} window={hover !== null} mode={mode} video={video} firstUse={firstUse} />}
+      {!area && at && !done.current && <Hint at={at} window={hover !== null} />}
+      {!area && here && !done.current && session.current > closed.current && (
+        <Toolbar mode={mode} video={video} onMode={chooseMode} />
+      )}
       </div>
     </div>
   );
@@ -393,70 +423,88 @@ function toSource(
   return { source: { display: { id: display } } };
 }
 
-/** What a click and a drag take, next to the mouse; Photo | Video when recording is available. */
-function Hint({
-  at,
-  window: overWindow,
-  mode,
-  video,
-  firstUse,
-}: {
-  at: Pt;
-  window: boolean;
-  mode: "photo" | "video";
-  video: boolean;
-  firstUse: boolean;
-}) {
+/** What a click and a drag take, next to the mouse. */
+function Hint({ at, window: overWindow }: { at: Pt; window: boolean }) {
   const flipX = at.x + 16 + HINT_ROOM.w > pickerSize().w;
   const flipY = at.y + 20 + HINT_ROOM.h > pickerSize().h;
   const k = (key: string) => <b className="font-semibold text-white">{key}</b>;
-  const seg = (name: "photo" | "video", label: string, icon: React.ReactNode) => (
-    <button
-      type="button"
-      tabIndex={-1}
-      aria-pressed={mode === name}
-      className={`flex h-[18px] items-center gap-1 rounded px-[7px] text-[11px] ${
-        mode === name ? "bg-white font-semibold text-ink" : "text-white/75"
-      }`}
-    >
-      {icon}
-      {label}
-    </button>
-  );
   return (
     <div
       data-testid="hint"
-      className={`pointer-events-none absolute flex items-center gap-[7px] whitespace-nowrap rounded-md bg-black/75 py-1 pr-2 text-[11px] text-white/80 ${
-        video ? "pl-1" : "pl-2"
-      }`}
+      className="pointer-events-none absolute whitespace-nowrap rounded-md bg-black/75 px-2 py-1 text-[11px] text-white/80"
       style={{
         left: flipX ? at.x - 16 : at.x + 16,
         top: flipY ? at.y - 20 : at.y + 20,
         transform: `translate(${flipX ? "-100%" : "0"}, ${flipY ? "-100%" : "0"})`,
       }}
     >
+      {k("Click:")} {overWindow ? "this window" : "whole screen"} · {k("Drag:")} an area
+    </div>
+  );
+}
+
+/** How far the toolbar sits above the display's bottom edge. */
+const TOOLBAR_BOTTOM = 28;
+
+/** A key, as on the keyboard. */
+function Cap({ k, on }: { k: string; on?: boolean }) {
+  return (
+    <kbd
+      className={`inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-[4px] px-1 font-sans text-[10px] font-semibold leading-none ${
+        on ? "bg-ink/10 text-ink/70" : "bg-white/15 text-white/80"
+      }`}
+    >
+      {k}
+    </kbd>
+  );
+}
+
+/**
+ * Always there while picking, like the ⌘⇧5 toolbar: bottom centre of the display under the mouse.
+ * Photo | Video (where recording is offered, clickable, with their keys), and the keys for the
+ * whole screen and cancel.
+ */
+function Toolbar({ mode, video, onMode }: { mode: Mode; video: boolean; onMode: (m: Mode) => void }) {
+  const seg = (name: Mode, label: string, key: string, icon: React.ReactNode) => (
+    <button
+      type="button"
+      tabIndex={-1}
+      aria-pressed={mode === name}
+      title={`${label} (${key})`}
+      onClick={() => onMode(name)}
+      className={`flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] ${
+        mode === name ? "bg-white font-semibold text-ink" : "text-white hover:bg-[#3b3f48]"
+      }`}
+    >
+      {icon}
+      {label}
+      <Cap k={key} on={mode === name} />
+    </button>
+  );
+  return (
+    <div
+      data-testid="toolbar"
+      className="pointer-events-auto absolute flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-[#15171c] p-1 text-[12px] text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
+      style={{ left: "50%", bottom: TOOLBAR_BOTTOM, cursor: "default" }}
+      // A press here is on the toolbar, not a pick.
+      onMouseDown={(e) => e.stopPropagation()}
+    >
       {video && (
-        <span role="radiogroup" aria-label="Take" className="inline-flex rounded-[5px] bg-white/15 p-0.5">
-          {seg("photo", "Photo", I.camera)}
-          {seg("video", "Video", I.video)}
-        </span>
+        <>
+          <span role="radiogroup" aria-label="Take" className="flex items-center gap-0.5">
+            {seg("photo", "Photo", "P", I.camera)}
+            {seg("video", "Video", "V", I.video)}
+          </span>
+          <span className="mx-1 h-4 w-px bg-white/20" />
+        </>
       )}
-      <span>
-        {k("Click:")} {overWindow ? "this window" : "whole screen"} · {k("Drag:")} an area
-        {firstUse && (
-          <>
-            {" · "}
-            {k("F")} whole screen
-            {video && (
-              <>
-                {" · "}
-                {k("V")} photo/video
-              </>
-            )}
-            {" · "}
-            {k("Esc")} cancel
-          </>
-        )}
+      <span className="flex items-center gap-[5px] px-[7px] text-white/75">
+        <Cap k="F" />
+        whole screen
+      </span>
+      <span className="flex items-center gap-[5px] px-[7px] text-white/75">
+        <Cap k="Esc" />
+        cancel
       </span>
     </div>
   );

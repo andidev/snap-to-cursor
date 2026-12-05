@@ -192,7 +192,8 @@ describe("picker overlay", () => {
     await moveTo(210, 100);
     hint = screen.getByTestId("hint");
     expect(hint.textContent).toContain("this window");
-    expect(hint.textContent).toContain("F");
+    // The keys are in the toolbar, not by the cursor.
+    expect(hint.textContent).not.toContain("Esc");
     // While dragging it says how to move the area, next to the size.
     fireEvent.mouseDown(el, { clientX: 210, clientY: 100, button: 0 });
     fireEvent.mouseMove(el, { clientX: 300, clientY: 200 });
@@ -401,54 +402,136 @@ describe("picker overlay", () => {
       });
       return screen.getByTestId("hint");
     };
-    const pressed = (name: string) => screen.getByRole("button", { name }).getAttribute("aria-pressed");
+    const pressed = (name: string) =>
+      screen.getByRole("button", { name: new RegExp(`^${name}`) }).getAttribute("aria-pressed");
 
-    it("hint_shows_photo_video_and_one_line", async () => {
+    const mount = async () => {
       render(<Picker display={1} />);
       await act(async () => {
         await Promise.resolve();
       });
+    };
+    const setModeCalls = () => vi.mocked(invoke).mock.calls.filter(([c]) => c === "picker_set_mode");
+
+    it("toolbar_shows_photo_video_and_the_keys_every_time", async () => {
+      // Seen before (the old first-use flag): the keys still show.
+      localStorage.setItem("snaptocursor.picker.hint-seen", "1");
+      await mount();
       await showVideo(1, "photo");
       const el = screen.getByTestId("picker");
       const hint = await hoverHint(el);
-      expect(pressed("Photo")).toBe("true");
-      expect(pressed("Video")).toBe("false");
       expect(hint.textContent).toContain("Click:");
       expect(hint.textContent).toContain("Drag:");
-      // First use: the keys are listed too.
-      expect(hint.textContent).toContain("V");
-      expect(hint.textContent).toContain("Esc");
+      const bar = screen.getByTestId("toolbar");
+      expect(pressed("Photo")).toBe("true");
+      expect(pressed("Video")).toBe("false");
+      expect(bar.textContent).toMatch(/Photo\s*P/);
+      expect(bar.textContent).toMatch(/Video\s*V/);
+      expect(bar.textContent).toContain("F");
+      expect(bar.textContent).toContain("whole screen");
+      expect(bar.textContent).toContain("Esc");
+      expect(bar.textContent).toContain("cancel");
+      // It takes clicks; the cursor hint doesn't.
+      expect(bar.className).not.toContain("pointer-events-none");
+      expect(bar.className).toContain("pointer-events-auto");
+    });
+
+    it("p_selects_photo_and_v_selects_video", async () => {
+      await mount();
+      await showVideo(1, "photo");
+      await hoverHint(screen.getByTestId("picker"));
       fireEvent.keyDown(window, { key: "v" });
-      expect(pressed("Photo")).toBe("false");
       expect(pressed("Video")).toBe("true");
+      // V again stays on Video: it is not a toggle.
       fireEvent.keyDown(window, { key: "V" });
+      expect(pressed("Video")).toBe("true");
+      fireEvent.keyDown(window, { key: "p" });
+      expect(pressed("Photo")).toBe("true");
+      fireEvent.keyDown(window, { key: "P" });
+      expect(pressed("Photo")).toBe("true");
+      // ⌘P and the like are not P.
+      fireEvent.keyDown(window, { key: "v", metaKey: true });
+      expect(pressed("Photo")).toBe("true");
+      // Rust hears each change, so the other overlays and the shortcuts follow it.
+      expect(setModeCalls()).toEqual([
+        ["picker_set_mode", { session: 1, mode: "video" }],
+        ["picker_set_mode", { session: 1, mode: "video" }],
+        ["picker_set_mode", { session: 1, mode: "photo" }],
+        ["picker_set_mode", { session: 1, mode: "photo" }],
+      ]);
+    });
+
+    it("clicking_the_segment_switches_and_picks_nothing", async () => {
+      await mount();
+      await showVideo(1, "photo");
+      await hoverHint(screen.getByTestId("picker"));
+      const video = screen.getByRole("button", { name: /Video/ });
+      fireEvent.mouseDown(video, { clientX: 700, clientY: 940, button: 0 });
+      fireEvent.mouseUp(video, { clientX: 700, clientY: 940, button: 0 });
+      fireEvent.click(video);
+      expect(pressed("Video")).toBe("true");
+      expect(finishCalls()).toHaveLength(0);
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toHaveLength(0);
+      expect(setModeCalls()).toEqual([["picker_set_mode", { session: 1, mode: "video" }]]);
+    });
+
+    it("picker_mode_from_rust_switches_the_open_picker", async () => {
+      await mount();
+      await showVideo(1, "photo");
+      await hoverHint(screen.getByTestId("picker"));
+      // ⌘⇧1 while the picker is open: Rust sends the new mode.
+      await send("picker:mode", { session: 1, mode: "video" });
+      expect(pressed("Video")).toBe("true");
+      // Another session's is ignored.
+      await send("picker:mode", { session: 0, mode: "photo" });
+      expect(pressed("Video")).toBe("true");
+      await send("picker:mode", { session: 1, mode: "photo" });
       expect(pressed("Photo")).toBe("true");
     });
 
-    it("the_keys_show_only_on_first_use", async () => {
-      localStorage.setItem("snaptocursor.picker.hint-seen", "1");
-      render(<Picker display={1} />);
-      await act(async () => {
-        await Promise.resolve();
-      });
+    it("a_mode_that_arrives_before_its_show_is_kept", async () => {
+      await mount();
+      // ⌘⇧2 then ⌘⇧1 at once: the switch can reach the page before the show it follows.
+      await send("picker:mode", { session: 1, mode: "video" });
       await showVideo(1, "photo");
-      const hint = await hoverHint(screen.getByTestId("picker"));
-      expect(hint.textContent).toContain("Click:");
-      expect(hint.textContent).not.toContain("Esc");
-      expect(hint.textContent).not.toContain("cancel");
+      await hoverHint(screen.getByTestId("picker"));
+      expect(pressed("Video")).toBe("true");
+    });
+
+    it("the_toolbar_shows_on_the_display_under_the_mouse_before_it_moves", async () => {
+      await mount();
+      await send("picker:show", {
+        display: 1, session: 1, frame: FRAME, image: null, style: "glow", mode: "photo", video: true, mouse: true,
+      });
+      expect(screen.getByTestId("toolbar")).toBeTruthy();
+      // The mouse leaves for another display: the toolbar goes with it.
+      fireEvent.mouseLeave(screen.getByTestId("picker"));
+      expect(screen.queryByTestId("toolbar")).toBeNull();
+    });
+
+    it("no_toolbar_on_another_display_until_the_mouse_comes", async () => {
+      await mount();
+      await send("picker:show", {
+        display: 1, session: 1, frame: FRAME, image: null, style: "glow", mode: "photo", video: true, mouse: false,
+      });
+      expect(screen.queryByTestId("toolbar")).toBeNull();
+      await hoverHint(screen.getByTestId("picker"));
+      expect(screen.getByTestId("toolbar")).toBeTruthy();
     });
 
     it("below_macos_15_there_is_no_video_segment", async () => {
-      render(<Picker display={1} />);
-      await act(async () => {
-        await Promise.resolve();
-      });
+      await mount();
       await showVideo(1, "photo", false);
-      const hint = await hoverHint(screen.getByTestId("picker"));
-      expect(screen.queryByRole("button", { name: "Video" })).toBeNull();
-      expect(hint.textContent).toContain("Click:");
+      await hoverHint(screen.getByTestId("picker"));
+      expect(screen.queryByRole("button", { name: /Video/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Photo/ })).toBeNull();
+      const bar = screen.getByTestId("toolbar");
+      expect(bar.textContent).toContain("whole screen");
+      expect(bar.textContent).toContain("cancel");
       // V does nothing then.
       fireEvent.keyDown(window, { key: "v" });
+      expect(setModeCalls()).toHaveLength(0);
+      await send("picker:mode", { session: 1, mode: "video" });
       fireEvent.mouseDown(screen.getByTestId("picker"), { clientX: 10, clientY: 20, button: 0 });
       fireEvent.mouseUp(screen.getByTestId("picker"), { clientX: 110, clientY: 70, button: 0 });
       expect(finishCalls()).toHaveLength(1);
