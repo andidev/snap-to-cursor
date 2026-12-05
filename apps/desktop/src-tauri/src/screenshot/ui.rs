@@ -13,12 +13,13 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri::{
     AppHandle, Emitter, EventTarget, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 
 use super::picker::GestureDto;
+pub use super::session::PickerMode;
 use super::session::{EditorInit, FinishOutcome, OpenOutcome, Pending, Session, StartOutcome};
 use super::settings::{GoesTo, PickerStyle, ScreenshotConfig};
 use super::Rect;
@@ -175,6 +176,10 @@ pub struct ShowPayload {
     /// toolbar before the mouse moves. Sent when the overlay shows, not with the image.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mouse: Option<bool>,
+    /// The points at the display's bottom that the Dock takes (its visible frame's bottom
+    /// inset): the toolbar sits above it. Sent when the overlay shows, not with the image.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dock: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -183,36 +188,14 @@ pub struct ModePayload {
     pub mode: PickerMode,
 }
 
-/// What a pick takes: a screenshot, or the source of a recording (the picker then calls
-/// `recording_ready` instead of `picker_finish`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PickerMode {
-    Photo,
-    Video,
-}
-
-/// The open picker's mode: set by whichever shortcut or menu item opened it, then by P and V,
-/// and by the other mode's shortcut while it is open.
-static PICKER_MODE: std::sync::Mutex<PickerMode> = std::sync::Mutex::new(PickerMode::Photo);
-
-fn picker_mode() -> PickerMode {
-    *PICKER_MODE.lock().unwrap()
-}
-
-/// Whether the shortcut for `wants`, pressed while the picker shows `shown`, switches it to
-/// `wants`; otherwise (its own mode, or Video that isn't offered) the press closes it.
-fn switches(shown: PickerMode, wants: PickerMode, video: bool) -> bool {
-    shown != wants && (wants == PickerMode::Photo || video)
-}
-
-/// The mode a picker opened for `wants` shows: Photo when Video isn't offered.
-fn opening_mode(wants: PickerMode, video: bool) -> PickerMode {
-    if video {
-        wants
-    } else {
-        PickerMode::Photo
-    }
+/// The display whose overlay shows the toolbar (and takes the keyboard) as the overlays show:
+/// the one under the mouse, or the main display (listed first) when the mouse can't be read.
+fn toolbar_display(displays: &[(u32, Rect)], mouse: Option<super::Point>) -> Option<u32> {
+    displays
+        .iter()
+        .find(|(_, f)| mouse.is_some_and(|p| f.contains(p)))
+        .or(displays.first())
+        .map(|&(id, _)| id)
 }
 
 fn emit_mode(app: &AppHandle, session: u64, mode: PickerMode) {
@@ -575,23 +558,12 @@ pub fn edit_last_screenshot(app: &AppHandle) {
 /// `mode`, or whatever else the session says. Background thread.
 fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant, mode: PickerMode) {
     let video = crate::recording::ui::video_offered(app);
-    // Decided under the session's lock: the picker can't close or open meanwhile.
-    let switch = || {
-        let mut shown = PICKER_MODE.lock().unwrap();
-        let yes = switches(*shown, mode, video);
-        if yes {
-            *shown = mode;
-        }
-        yes
-    };
-    match session.start_or_switch(switch) {
+    // Switch or close is decided, and the overlays told, under the session's lock.
+    match session.start_in(mode, video, |id, m| emit_mode(app, id, m)) {
         StartOutcome::Switched(id) => {
             eprintln!("screenshot: the shortcut switched session {id} to {mode:?}");
-            emit_mode(app, id, mode);
         }
         StartOutcome::Picking(id) => {
-            // Before the overlays show: their payloads carry it.
-            *PICKER_MODE.lock().unwrap() = opening_mode(mode, video);
             let displays = super::display_frames();
             let (shown, s) = (app.clone(), session.clone());
             let show = move || {
@@ -623,8 +595,7 @@ fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant, mode: Picker
         }
         StartOutcome::Unsupported => eprintln!("screenshot: not supported here"),
         StartOutcome::FinishingEditor => {
-            // The picker opens after Done, in this mode.
-            *PICKER_MODE.lock().unwrap() = mode;
+            // The picker opens after Done, in this mode (the session keeps it).
             request_finish(app);
         }
     }
@@ -636,6 +607,12 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
     let style =
         session_state(app).map_or_else(PickerStyle::default, |s| s.settings().get().picker_style);
     let mut key = None;
+    let toolbar = toolbar_display(displays, mouse);
+    let mode = session_state(app)
+        .and_then(|s| s.picking_mode(session))
+        .unwrap_or(PickerMode::Photo);
+    #[cfg(target_os = "macos")]
+    let docks = super::macos_overlay::bottom_insets(displays);
     let frames: Vec<Rect> = displays.iter().map(|&(_, f)| f).collect();
     #[cfg(target_os = "windows")]
     {
@@ -674,13 +651,17 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
                 image: None,
                 style,
                 margin: Some(margin),
-                mode: picker_mode(),
+                mode,
                 video: crate::recording::ui::video_offered(app),
-                mouse: Some(mouse.is_some_and(|p| frame.contains(p))),
+                mouse: Some(toolbar == Some(id)),
+                #[cfg(target_os = "macos")]
+                dock: docks.get(&id).copied(),
+                #[cfg(not(target_os = "macos"))]
+                dock: None,
             },
         );
         let _ = w.show();
-        if key.is_none() || mouse.is_some_and(|p| frame.contains(p)) {
+        if key.is_none() || toolbar == Some(id) {
             key = Some(w);
         }
     }
@@ -743,9 +724,10 @@ fn grab_and_publish(
                                     image: Some(image_url(d.id, id)),
                                     style,
                                     margin: None,
-                                    mode: picker_mode(),
+                                    mode: session.picking_mode(id).unwrap_or(PickerMode::Photo),
                                     video: crate::recording::ui::video_offered(app),
                                     mouse: None,
+                                    dock: None,
                                 },
                             );
                         }
@@ -1102,11 +1084,8 @@ pub async fn picker_set_mode(app: AppHandle, session: u64, mode: PickerMode) {
     };
     let video = crate::recording::ui::video_offered(&app);
     let _ = tauri::async_runtime::spawn_blocking(move || {
-        if (mode == PickerMode::Video && !video) || !s.is_picking(session) {
-            return;
-        }
-        *PICKER_MODE.lock().unwrap() = mode;
-        emit_mode(&app, session, mode);
+        // Checked, set and told under the session's lock: two quick presses can't cross.
+        s.set_mode(session, mode, video, |m| emit_mode(&app, session, m));
     })
     .await;
 }
@@ -1162,10 +1141,10 @@ pub async fn screenshot_done(
     if !matches!(outcome, FinishOutcome::Failed(_)) {
         close_editor(&app);
         match session.take_pending() {
-            Some(Pending::Pick) => {
+            Some(Pending::Pick(mode)) => {
                 let app = app.clone();
-                // The mode of the shortcut that asked for the finish.
-                std::thread::spawn(move || start(&app, &session, Instant::now(), picker_mode()));
+                // In the mode of the shortcut that asked for the finish.
+                std::thread::spawn(move || start(&app, &session, Instant::now(), mode));
             }
             Some(Pending::Open { path, beside }) => open_image(&app, path, beside),
             None => {}
@@ -1360,25 +1339,15 @@ mod tests {
     }
 
     #[test]
-    fn a_shortcut_switches_an_open_picker_to_its_mode_or_closes_it() {
-        use PickerMode::{Photo, Video};
-        // ⌘⇧1 over Photo: Video; ⌘⇧2 over Video: Photo.
-        assert!(switches(Photo, Video, true));
-        assert!(switches(Video, Photo, true));
-        assert!(switches(Video, Photo, false));
-        // The mode already shown: the press closes the picker, as before.
-        assert!(!switches(Photo, Photo, true));
-        assert!(!switches(Video, Video, true));
-        // No Video (below macOS 15, or while a recording is open): ⌘⇧1 closes it.
-        assert!(!switches(Photo, Video, false));
-    }
-
-    #[test]
-    fn the_picker_opens_in_photo_when_video_isnt_offered() {
-        use PickerMode::{Photo, Video};
-        assert_eq!(opening_mode(Video, true), Video);
-        assert_eq!(opening_mode(Video, false), Photo);
-        assert_eq!(opening_mode(Photo, true), Photo);
+    fn the_toolbar_shows_under_the_mouse_or_on_the_main_display() {
+        let displays = [(1, r(0., 0., 1512., 982.)), (2, r(1512., 0., 1920., 1080.))];
+        let at = |x, y| Some(super::super::Point { x, y });
+        assert_eq!(toolbar_display(&displays, at(2000., 500.)), Some(2));
+        assert_eq!(toolbar_display(&displays, at(10., 10.)), Some(1));
+        // The mouse can't be read, or is on no display: the main one (listed first).
+        assert_eq!(toolbar_display(&displays, None), Some(1));
+        assert_eq!(toolbar_display(&displays, at(-50., -50.)), Some(1));
+        assert_eq!(toolbar_display(&[], None), None);
     }
 
     #[test]
@@ -1424,6 +1393,7 @@ mod tests {
             mode: PickerMode::Video,
             video: true,
             mouse: Some(true),
+            dock: Some(70.),
         };
         let v = serde_json::to_value(&show).unwrap();
         assert_eq!(
@@ -1439,6 +1409,8 @@ mod tests {
         );
         // The overlay under the mouse shows the toolbar before the mouse moves.
         assert_eq!(v["mouse"], true);
+        // The toolbar sits above the Dock.
+        assert_eq!(v["dock"], 70.);
         assert_eq!(
             v["margin"],
             serde_json::json!({ "left": 8., "top": 8., "right": 0., "bottom": 8. })

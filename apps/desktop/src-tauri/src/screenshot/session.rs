@@ -13,7 +13,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use chrono::{DateTime, Local};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::encode::encode_png;
 use super::picker::{self, Gesture, GestureDto, GestureKind, Selection};
@@ -85,6 +85,30 @@ pub enum StartOutcome {
     FinishingEditor,
 }
 
+/// What a pick takes: a screenshot, or the source of a recording (the picker then calls
+/// `recording_ready` instead of `picker_finish`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PickerMode {
+    Photo,
+    Video,
+}
+
+/// Whether the shortcut for `wants`, pressed while the picker shows `shown`, switches it to
+/// `wants`; otherwise (its own mode, or Video that isn't offered) the press closes it.
+pub fn switches(shown: PickerMode, wants: PickerMode, video: bool) -> bool {
+    shown != wants && (wants == PickerMode::Photo || video)
+}
+
+/// The mode a picker opened for `wants` shows: Photo when Video isn't offered.
+pub fn opening_mode(wants: PickerMode, video: bool) -> PickerMode {
+    if video {
+        wants
+    } else {
+        PickerMode::Photo
+    }
+}
+
 /// What Done did. JSON: `"copied"`, `{"saved":{"folder":…,"message":…}}`, `{"failed":"…"}`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -101,8 +125,8 @@ pub enum FinishOutcome {
 /// What runs once the open editor finishes with Done.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pending {
-    /// ⌘⇧2 while editing: picking starts.
-    Pick,
+    /// ⌘⇧2 (or the record shortcut) while editing: picking starts, for this mode.
+    Pick(PickerMode),
     /// An image opened while editing: it opens next (`beside`: Folder mode saves next to it).
     Open { path: PathBuf, beside: bool },
 }
@@ -143,6 +167,9 @@ pub struct EditorInit {
 
 struct Picking {
     id: u64,
+    /// What the overlays show: Photo or Video. Changed only under the session's lock, so the
+    /// shortcuts, P and V, and what the overlays are told can't cross.
+    mode: PickerMode,
     /// `None` while the grab runs.
     frozen: Option<Arc<Frozen>>,
     pngs: HashMap<u32, Arc<Vec<u8>>>,
@@ -268,26 +295,33 @@ impl Session {
         self.state.lock().unwrap()
     }
 
-    /// The shortcut. Editing: ask the editor to finish. Picking: cancel it. Otherwise open a
-    /// picking session, or ask for permission when there is none.
+    /// The screenshot shortcut, Photo, with no Video on offer (see [`start_in`](Self::start_in)).
     pub fn start(&self) -> StartOutcome {
-        self.start_or_switch(|| false)
+        self.start_in(PickerMode::Photo, false, |_, _| {})
     }
 
-    /// [`start`](Self::start), except that an open pick stays open when `switch` says so (the
-    /// other mode's shortcut switches the picker instead of closing it): `Switched(id)`.
-    /// `switch` runs under the session's lock, only while picking, so a pick can't close or
-    /// open between the decision and the outcome.
-    pub fn start_or_switch(&self, switch: impl FnOnce() -> bool) -> StartOutcome {
+    /// The shortcut for `wants` (`video`: Video can be offered now). Editing: ask the editor to
+    /// finish, and pick in `wants` after. Picking: switch to `wants` when the picker shows the
+    /// other mode and can show this one (`Switched`; `on_switch(id, mode)` runs under the
+    /// session's lock, so the overlays hear the switches in order), otherwise cancel it.
+    /// Otherwise open a picking session in [`opening_mode`], or ask for permission.
+    pub fn start_in(
+        &self,
+        wants: PickerMode,
+        video: bool,
+        on_switch: impl FnOnce(u64, PickerMode),
+    ) -> StartOutcome {
         let mut st = self.lock();
         match &mut st.phase {
             Phase::Editing(ed) => {
-                ed.after_done = Some(Pending::Pick);
+                ed.after_done = Some(Pending::Pick(wants));
                 return StartOutcome::FinishingEditor;
             }
             Phase::Picking(p) => {
                 let id = p.id;
-                if switch() {
+                if switches(p.mode, wants, video) {
+                    p.mode = wants;
+                    on_switch(id, wants);
                     return StartOutcome::Switched(id);
                 }
                 st.phase = Phase::Idle;
@@ -309,10 +343,43 @@ impl Session {
         st.pending = None;
         st.phase = Phase::Picking(Picking {
             id: st.last_id,
+            mode: opening_mode(wants, video),
             frozen: None,
             pngs: HashMap::new(),
         });
         StartOutcome::Picking(st.last_id)
+    }
+
+    /// P or V (or a click on the segment): picking session `id` shows `mode`. Refused (false)
+    /// once that session is over, and for Video when it isn't offered (`video`). `on_change`
+    /// runs under the session's lock with the new mode, so the overlays hear changes in order.
+    pub fn set_mode(
+        &self,
+        id: u64,
+        mode: PickerMode,
+        video: bool,
+        on_change: impl FnOnce(PickerMode),
+    ) -> bool {
+        if mode == PickerMode::Video && !video {
+            return false;
+        }
+        let mut st = self.lock();
+        match &mut st.phase {
+            Phase::Picking(p) if p.id == id => {
+                p.mode = mode;
+                on_change(mode);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The mode picking session `id` shows; `None` once it is over.
+    pub fn picking_mode(&self, id: u64) -> Option<PickerMode> {
+        match &self.lock().phase {
+            Phase::Picking(p) if p.id == id => Some(p.mode),
+            _ => None,
+        }
     }
 
     /// The newest picking session's id (open or not); 0 before the first.
@@ -1298,7 +1365,10 @@ mod tests {
         assert_eq!(f.grabber.grabs.load(Ordering::SeqCst), 1);
         assert_eq!(f.session.done(&annotated()), FinishOutcome::Copied);
         // Done tells the glue to start picking, once.
-        assert_eq!(f.session.take_pending(), Some(Pending::Pick));
+        assert_eq!(
+            f.session.take_pending(),
+            Some(Pending::Pick(PickerMode::Photo))
+        );
         assert_eq!(f.session.take_pending(), None);
         assert!(matches!(f.session.start(), StartOutcome::Picking(_)));
     }
@@ -1313,7 +1383,10 @@ mod tests {
         assert_eq!(f.session.start(), StartOutcome::FinishingEditor);
         assert!(f.session.current().unwrap().finish_requested);
         assert_eq!(f.session.done(&annotated()), FinishOutcome::Copied);
-        assert_eq!(f.session.take_pending(), Some(Pending::Pick));
+        assert_eq!(
+            f.session.take_pending(),
+            Some(Pending::Pick(PickerMode::Photo))
+        );
     }
 
     #[test]
@@ -1518,25 +1591,112 @@ mod tests {
     }
 
     #[test]
-    fn the_other_modes_shortcut_keeps_the_pick_open() {
+    fn a_shortcut_switches_an_open_picker_to_its_mode_or_closes_it() {
+        use PickerMode::{Photo, Video};
+        // ⌘⇧1 over Photo: Video; ⌘⇧2 over Video: Photo.
+        assert!(switches(Photo, Video, true));
+        assert!(switches(Video, Photo, true));
+        assert!(switches(Video, Photo, false));
+        // The mode already shown: the press closes the picker, as before.
+        assert!(!switches(Photo, Photo, true));
+        assert!(!switches(Video, Video, true));
+        // No Video (below macOS 15, or while a recording is open): ⌘⇧1 closes it.
+        assert!(!switches(Photo, Video, false));
+    }
+
+    #[test]
+    fn the_picker_opens_in_photo_when_video_isnt_offered() {
+        use PickerMode::{Photo, Video};
+        assert_eq!(opening_mode(Video, true), Video);
+        assert_eq!(opening_mode(Video, false), Photo);
+        assert_eq!(opening_mode(Photo, true), Photo);
+    }
+
+    /// `start_in` without caring about the switch callback, which only some tests check.
+    fn press(f: &Fixture, wants: PickerMode, video: bool) -> StartOutcome {
+        f.session.start_in(wants, video, |_, _| {})
+    }
+
+    #[test]
+    fn a_pick_opens_in_the_shortcuts_mode() {
+        use PickerMode::{Photo, Video};
         let f = fixture();
-        assert_eq!(f.session.start(), StartOutcome::Picking(1));
-        // The other mode's shortcut switches the open picker: it stays open.
-        assert_eq!(
-            f.session.start_or_switch(|| true),
-            StartOutcome::Switched(1)
-        );
-        assert!(f.session.is_picking(1));
-        // Its own mode's shortcut still closes it.
-        assert_eq!(
-            f.session.start_or_switch(|| false),
-            StartOutcome::CancelledPick(1)
-        );
+        assert_eq!(press(&f, Video, true), StartOutcome::Picking(1));
+        assert_eq!(f.session.picking_mode(1), Some(Video));
+        assert_eq!(press(&f, Video, true), StartOutcome::CancelledPick(1));
+        assert_eq!(f.session.picking_mode(1), None);
+        // Video not offered: the record shortcut opens a Photo picker.
+        assert_eq!(press(&f, Video, false), StartOutcome::Picking(2));
+        assert_eq!(f.session.picking_mode(2), Some(Photo));
+    }
+
+    #[test]
+    fn the_other_modes_shortcut_switches_under_the_lock_and_its_own_closes() {
+        use PickerMode::{Photo, Video};
+        let f = fixture();
+        assert_eq!(press(&f, Photo, true), StartOutcome::Picking(1));
+        let mut heard = vec![];
+        // ⌘⇧1 over Photo: Video, and the overlays are told.
+        let out = f.session.start_in(Video, true, |id, m| heard.push((id, m)));
+        assert_eq!(out, StartOutcome::Switched(1));
+        assert_eq!(f.session.picking_mode(1), Some(Video));
+        // ⌘⇧2 over Video: Photo.
+        let out = f.session.start_in(Photo, true, |id, m| heard.push((id, m)));
+        assert_eq!(out, StartOutcome::Switched(1));
+        assert_eq!(heard, vec![(1, Video), (1, Photo)]);
+        // ⌘⇧2 again over Photo: closes, and nothing is told.
+        let out = f.session.start_in(Photo, true, |_, _| panic!("no switch"));
+        assert_eq!(out, StartOutcome::CancelledPick(1));
         assert!(!f.session.is_picking(1));
-        // With nothing open, `switch` isn't asked: a pick opens.
+        // ⌘⇧1 where Video isn't offered: closes too.
+        assert_eq!(press(&f, Photo, false), StartOutcome::Picking(2));
+        assert_eq!(press(&f, Video, false), StartOutcome::CancelledPick(2));
+    }
+
+    #[test]
+    fn the_shortcut_switches_from_the_mode_p_and_v_set() {
+        use PickerMode::{Photo, Video};
+        let f = fixture();
+        assert_eq!(press(&f, Photo, true), StartOutcome::Picking(1));
+        // V on an overlay: the picker shows Video, so ⌘⇧1 now closes it and ⌘⇧2 switches.
+        assert!(f.session.set_mode(1, Video, true, |_| {}));
+        assert_eq!(press(&f, Photo, true), StartOutcome::Switched(1));
+        assert_eq!(press(&f, Photo, true), StartOutcome::CancelledPick(1));
+    }
+
+    #[test]
+    fn set_mode_refuses_video_not_offered_and_a_session_that_is_over() {
+        use PickerMode::{Photo, Video};
+        let f = fixture();
+        // Nothing open.
+        assert!(!f.session.set_mode(1, Photo, true, |_| panic!("idle")));
+        assert_eq!(press(&f, Photo, true), StartOutcome::Picking(1));
+        // Video isn't offered.
+        assert!(!f.session.set_mode(1, Video, false, |_| panic!("no video")));
+        assert_eq!(f.session.picking_mode(1), Some(Photo));
+        // Another session's.
+        assert!(!f.session.set_mode(0, Video, true, |_| panic!("old")));
+        let mut heard = vec![];
+        assert!(f.session.set_mode(1, Video, true, |m| heard.push(m)));
+        assert_eq!(heard, vec![Video]);
+        // Over.
+        f.session.cancel_pick();
+        assert!(!f.session.set_mode(1, Photo, true, |_| panic!("over")));
+    }
+
+    #[test]
+    fn a_shortcut_while_editing_picks_in_its_mode_after_done() {
+        let f = fixture();
+        pick(&f);
+        // The record shortcut while editing: the pick after Done opens in Video.
         assert_eq!(
-            f.session.start_or_switch(|| panic!("not picking")),
-            StartOutcome::Picking(2)
+            press(&f, PickerMode::Video, true),
+            StartOutcome::FinishingEditor
+        );
+        assert_eq!(f.session.done(&annotated()), FinishOutcome::Copied);
+        assert_eq!(
+            f.session.take_pending(),
+            Some(Pending::Pick(PickerMode::Video))
         );
     }
 
