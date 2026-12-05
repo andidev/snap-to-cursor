@@ -29,6 +29,10 @@
   // GitHub's own auto-merge would wait only for the checks branch protection requires, and
   // the tests can't be required there: they skip docs-only changes.
   platformAutomerge: false,
+  // Rebase a PR only when it conflicts with main, not every time main moves. Otherwise each
+  // merge restarts CI (with its ~20-minute release build) on every other open update, and a
+  // batch of updates can keep restarting each other for hours. main is tested after each merge.
+  rebaseWhen: "conflicted",
   packageRules: [
     {
       // Everything except major versions: one PR, merged by itself once the tests pass.
