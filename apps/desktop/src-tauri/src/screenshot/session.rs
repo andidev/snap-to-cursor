@@ -1522,10 +1522,16 @@ mod tests {
         let f = fixture();
         assert_eq!(f.session.start(), StartOutcome::Picking(1));
         // The other mode's shortcut switches the open picker: it stays open.
-        assert_eq!(f.session.start_or_switch(|| true), StartOutcome::Switched(1));
+        assert_eq!(
+            f.session.start_or_switch(|| true),
+            StartOutcome::Switched(1)
+        );
         assert!(f.session.is_picking(1));
         // Its own mode's shortcut still closes it.
-        assert_eq!(f.session.start_or_switch(|| false), StartOutcome::CancelledPick(1));
+        assert_eq!(
+            f.session.start_or_switch(|| false),
+            StartOutcome::CancelledPick(1)
+        );
         assert!(!f.session.is_picking(1));
         // With nothing open, `switch` isn't asked: a pick opens.
         assert_eq!(
