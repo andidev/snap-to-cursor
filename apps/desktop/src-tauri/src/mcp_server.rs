@@ -54,8 +54,8 @@ fn no_phone_message() -> String {
 
 const PHOTO_DESCRIPTION: &str = "Ask the person at the computer to take a photo with their phone, for when you need to see something in the physical world. Phrase `prompt` as an instruction to a person, e.g. \"Photo of the router's front panel with all LEDs visible\". Blocks until they send it, decline, or the wait ends. They may send a video, or a file such as an earlier screenshot, instead; the result says what arrived.";
 const VIDEO_DESCRIPTION: &str = "Ask the person at the computer to record a short video with their phone, for when you need to see something in the physical world. Phrase `prompt` as an instruction to a person, e.g. \"Video of the router's LEDs while it restarts\". Blocks until they send it, decline, or the wait ends. You receive still frames spread across the video and the path to the video file. They may send a photo, or a file made earlier, instead; the result says what arrived.";
-const LATEST_DESCRIPTION: &str = "Get the most recent photo, video or file the person sent from their phone, or screenshot or screen recording they made on the computer, on their own (not one you requested). Use it when they say they just sent, took, recorded or showed you something. A screen recording comes back as one contact-sheet image plus its clicks and motion as text; call get_recording_frames to see a moment closely.";
-const FRAMES_DESCRIPTION: &str = "Get frames from the screen recording you got from get_latest_capture, for a moment you need to see closely after the overview. First check whether the overview's contact sheet, clicks and motion already answer the question; often they do. `from` and `to` count from the start of the kept range, as the overview's times do (m:ss.s or seconds). Every image costs tokens, so make one narrow call: a range of about 0.5 s around a click or motion time from the overview, with `crop` set to that motion's box plus a margin. Returns up to 8 images by default (`max` up to 20) with their times; uncropped or many frames are scaled down, so crop to read detail.";
+const LATEST_DESCRIPTION: &str = "Get the most recent photo, video or file the person sent from their phone, or screenshot or screen recording they made on the computer, on their own (not one you requested). Use it when they say they just sent, took, recorded or showed you something.";
+const FRAMES_DESCRIPTION: &str = "Frames of a screen recording from get_latest_capture. Check its overview first; it often answers. Times count from the kept range, as m:ss.s or seconds. Every image costs tokens: make one narrow call, about 0.5 s around a motion time, cropped to its box. Images are scaled down, so crop to read detail.";
 const DEFAULT_LATEST_MINUTES: i64 = 15;
 const MAX_LATEST_MINUTES: i64 = 1440;
 const WAIT_DESCRIPTION: &str =
@@ -134,17 +134,17 @@ pub struct LatestArgs {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct FramesArgs {
-    /// Start of the range, from the start of the kept range: "0:06.0" (m:ss.s) or seconds.
+    /// Start: "0:06.0" or "6.0".
     pub from: String,
-    /// End of the range, same format.
+    /// End, same format.
     pub to: String,
-    /// Frames per second to return (default 10; never above the recording's rate).
+    /// Default 10.
     pub fps: Option<u32>,
-    /// Crop to [x, y, width, height] in recording pixels, to zoom into a region.
+    /// [x, y, width, height] in recording pixels.
     pub crop: Option<Vec<u32>>,
-    /// Most images to return (1 to 20, default 8).
+    /// Most images: default 8, up to 20.
     pub max: Option<u32>,
-    /// A recording's id (its `rec_<id>` folder name). Default: the latest recording.
+    /// Recording id (`rec_<id>`); default the latest.
     pub id: Option<String>,
 }
 
@@ -557,7 +557,7 @@ impl SnapServer {
         let (clicks, motion) = kept(&m.clicks, &m.motion, m.trim);
         let secs = m.trim.end_ms.saturating_sub(m.trim.start_ms) as f64 / 1000.0;
         let summary = format!(
-            "Screen recording saved at {} ({secs:.1} s, {} \u{d7} {}, {} fps, audio: {}). Untrimmed take: {}. The image is a contact sheet of the kept range. Times count from the start of the kept range; x, y are recording pixels. The sheet shows the first frame, the frames just before and after each motion range, and the screen as the recording ends.\nClicks:\n{}\nMotion:\n{}\nIf the sheet already shows what changed, you don't need frames. If not, call get_recording_frames once, on a short range around one motion time, cropped to its box.",
+            "Screen recording saved at {} ({secs:.1} s, {} \u{d7} {}, {} fps, audio: {}). Untrimmed take: {}. The image is a contact sheet of the kept range. Times count from the start of the kept range; x, y are recording pixels. The sheet shows the first frame, the frames just before and after each motion range, and the screen as the recording ends.\nClicks:\n{}\nMotion:\n{}\nIf the sheet already shows what changed, you don't need frames. If not, call get_recording_frames once, on about 0.5 s around one motion time, with `crop` set to its box plus a margin; its images are scaled down, so crop to read detail.",
             rec.path.display(),
             m.width,
             m.height,
