@@ -1,0 +1,24 @@
+# Advisories that osv-scanner (and so OpenSSF Scorecard) would otherwise count as
+# vulnerabilities. Each is an "unmaintained" notice, not a vulnerability, and has no fixed
+# version. They expire, so they're looked at again; cargo-deny (deny.toml) still fails on any
+# real Rust vulnerability.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+ignoreUntil = 2027-06-01
+reason = "chrono is unmaintained, not vulnerable; rmcp (agent server) depends on it too"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+ignoreUntil = 2027-06-01
+reason = "zvariant is unmaintained, not vulnerable; comes in through Tauri on Linux (D-Bus)"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+ignoreUntil = 2027-06-01
+reason = "zbus_names is unmaintained, not vulnerable; comes in through Tauri on Linux (D-Bus)"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+ignoreUntil = 2027-06-01
+reason = "zvariant_derive is unmaintained, not vulnerable; comes in through Tauri on Linux (D-Bus)"

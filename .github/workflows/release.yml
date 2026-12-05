@@ -17,7 +17,7 @@ on:
   workflow_dispatch: # a dry run from main
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -53,6 +53,9 @@ jobs:
             rust_targets: ""
             app: ""
     runs-on: ${{ matrix.platform }}
+    permissions:
+      # Create the draft release and upload to it.
+      contents: write
     defaults:
       run:
         shell: bash
