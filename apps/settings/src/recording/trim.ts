@@ -40,18 +40,27 @@ export function formatEstimate(bytes: number): string {
   return `≈ ${mb >= 100 ? Math.round(mb) : mb.toFixed(1)} MB`;
 }
 
+/** Whole tenths of a second in `ms`, cut like Rust's `fmt_time`. */
+function tenthsOf(ms: number): number {
+  return Math.floor(Math.max(0, ms) / 100);
+}
+
 /** `m:ss.s`, cut to tenths, like Rust's `fmt_time`: 2400 → "0:02.4". */
 export function fmtTenths(ms: number): string {
-  const tenths = Math.floor(Math.max(0, ms) / 100);
+  const tenths = tenthsOf(ms);
   const m = Math.floor(tenths / 600);
   const s = Math.floor(tenths / 10) % 60;
   return `${m}:${String(s).padStart(2, "0")}.${tenths % 10}`;
 }
 
-/** The filmstrip's label: `"0:03.1 – 0:18.6 · 15.5 s"` and `"of 0:21.4"`. */
+/**
+ * The filmstrip's label: `"0:03.1 – 0:18.6 · 15.5 s"` and `"of 0:21.4"`. The length is the
+ * difference of the two times as shown, so the three always agree.
+ */
 export function formatRange(start: number, end: number, total: number): { range: string; of: string } {
+  const kept = Math.max(0, tenthsOf(end) - tenthsOf(start));
   return {
-    range: `${fmtTenths(start)} – ${fmtTenths(end)} · ${((end - start) / 1000).toFixed(1)} s`,
+    range: `${fmtTenths(start)} – ${fmtTenths(end)} · ${(kept / 10).toFixed(1)} s`,
     of: `of ${fmtTenths(total)}`,
   };
 }

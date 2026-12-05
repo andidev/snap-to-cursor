@@ -32,6 +32,13 @@ describe("formatRange", () => {
     expect(fmtTenths(65_049)).toBe("1:05.0");
     expect(formatRange(0, 65_000, 65_000)).toEqual({ range: "0:00.0 – 1:05.0 · 65.0 s", of: "of 1:05.0" });
   });
+
+  it("gives the length as the shown end minus the shown start", () => {
+    // The hands-on test saw "0:00.0 – 0:47.8 · 47.9 s": the end cut, the length rounded.
+    expect(formatRange(0, 47_866, 47_866).range).toBe("0:00.0 – 0:47.8 · 47.8 s");
+    expect(formatRange(4_950, 26_240, 26_240).range).toBe("0:04.9 – 0:26.2 · 21.3 s");
+    expect(formatRange(4_990, 26_200, 26_200).range).toBe("0:04.9 – 0:26.2 · 21.3 s");
+  });
 });
 
 describe("estimateBytes", () => {
