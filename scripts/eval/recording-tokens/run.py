@@ -32,6 +32,9 @@ usage:
       (runs C only; A and B rows, grades and baselines come from <stamp>)
   python3 scripts/eval/recording-tokens/run.py --baseline-only
   python3 scripts/eval/recording-tokens/run.py --regrade out/results/<stamp>
+  python3 scripts/eval/recording-tokens/run.py compare [A] [B]
+      (B against A, per bug and arm; default: the latest run in history/ against the previous
+      comparable one. Every run writes history/<stamp>.json, a small summary, at its end.)
 """
 
 import argparse
@@ -56,7 +59,13 @@ REPO = HERE.parents[2]
 TAURI = REPO / "apps/desktop/src-tauri"
 EXAMPLES = TAURI / "target/debug/examples"
 OUT = HERE / "out"
-CAPTURES = OUT / "captures"
+FIXTURES = HERE / "fixtures"
+HISTORY = HERE / "history"
+DEFAULT_FIXTURES = "v1"
+FIXTURES_VERSION = DEFAULT_FIXTURES
+# CAPTURES: where the arms read the recordings. A scratch copy of fixtures/<version> with
+# this machine's paths written into record.json and truth.json (see stage_fixtures).
+CAPTURES = OUT / "staged" / FIXTURES_VERSION
 TRUTH = CAPTURES / "truth.json"
 CARGO_PATH = f"/opt/homebrew/opt/rustup/bin:{Path.home()}/.cargo/bin:" + os.environ.get("PATH", "")
 
@@ -97,12 +106,56 @@ Reply with only this JSON object and nothing else:
 
 # ---------------------------------------------------------------- planning
 
+def set_fixtures(version):
+    """Point the harness at fixtures/<version> (or a folder path); returns its source dir."""
+    global FIXTURES_VERSION, CAPTURES, TRUTH
+    p = Path(version)
+    src = p.resolve() if p.is_dir() else FIXTURES / version
+    FIXTURES_VERSION = src.name
+    CAPTURES = OUT / "staged" / FIXTURES_VERSION
+    TRUTH = CAPTURES / "truth.json"
+    return src
+
+
+def _tree(root):
+    return sorted((str(p.relative_to(root)), p.stat().st_size)
+                  for p in root.rglob("*") if p.is_file() and p.name != ".staged")
+
+
+def stage_fixtures(src):
+    """Copy fixtures/<version> to out/staged/<version> (once; again only if the source
+    changed). The fixtures commit no paths of this machine: record.json holds a relative
+    `path` and truth.json only folder names. Here they get absolute paths into the copy, which
+    is also what the MCP server and regen_overview may write into without touching the
+    committed files."""
+    if not (src / "truth.json").is_file():
+        raise SystemExit(f"{src}/truth.json is missing (no such fixtures version)")
+    marker = CAPTURES / ".staged"
+    want = json.dumps(_tree(src))
+    if not marker.exists() or marker.read_text() != want:
+        shutil.rmtree(CAPTURES, ignore_errors=True)
+        shutil.copytree(src, CAPTURES)
+        for rec in sorted(CAPTURES.glob("rec_*")):
+            rj = rec / "record.json"
+            r = json.loads(rj.read_text())
+            r["path"] = str(rec / "video.mp4")
+            rj.write_text(json.dumps(r, indent=2))
+        marker.write_text(want)
+
+
 def load_truth(required=True):
-    if TRUTH.exists():
-        return json.loads(TRUTH.read_text())
-    if required:
-        raise SystemExit(f"{TRUTH} is missing: run record_fixtures.py first")
-    return {}
+    """truth.json of the chosen fixtures, with rec_dir and video made absolute."""
+    path = TRUTH if TRUTH.exists() else FIXTURES / FIXTURES_VERSION / "truth.json"
+    if not path.exists():
+        if required:
+            raise SystemExit(f"{path} is missing: fixtures/{FIXTURES_VERSION} does not exist")
+        return {}
+    truth = json.loads(path.read_text())
+    for rec in truth.values():
+        name = rec.get("rec_name") or Path(rec["rec_dir"]).name
+        rec["rec_dir"] = str(CAPTURES / name)
+        rec["video"] = str(CAPTURES / name / "video.mp4")
+    return truth
 
 
 def frames_dir(bug):
@@ -450,6 +503,167 @@ def report(rows, bugs, arms, meta, baseline=None):
     return header + md + "\n", overall, net_overall, table, verdicts, net_verdicts
 
 
+# ---------------------------------------------------------------- history and compare
+
+def git_commit():
+    """Short HEAD hash, with +dirty when tracked files differ (the run used uncommitted code)."""
+    try:
+        h = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"], text=True,
+                           capture_output=True, check=True).stdout.strip()
+        d = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain",
+                            "--untracked-files=no"], text=True, capture_output=True).stdout.strip()
+        return h + ("+dirty" if d else "")
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+def summary_from_results(res_dir, commit, fixtures, note=""):
+    """The small history record of one run, from its results.json: numbers only, no raw output."""
+    res = json.loads((Path(res_dir) / "results.json").read_text())
+    meta = res["meta"]
+    rows = res["runs"]
+    own = [r for r in rows if not r.get("reused_from")]
+    models = sorted({m for r in (own or rows) for m in r.get("models", [])})
+    table = []
+    for t in res["table"]:
+        rs = [r for r in rows if r["bug"] == t["bug"] and r["arm"] == t["arm"]]
+        toks = [r.get("tokens", 0) for r in rs]
+        base = t.get("baseline")
+        table.append({
+            "bug": t["bug"], "arm": t["arm"], "n": t["n"], "found": t["found"],
+            "on_time": t["on_time"], "correct": t["correct"],
+            "tokens_mean": round(t["tokens"], 1),
+            "tokens_min": t.get("tokens_min", min(toks) if toks else 0),
+            "tokens_max": t.get("tokens_max", max(toks) if toks else 0),
+            "cost_usd": round(t["cost_usd"], 4), "duration_s": round(t["duration_s"], 1),
+            "tool_calls": round(t["tool_calls"], 1), "errors": t.get("errors", 0),
+            "baseline_tokens": None if base is None else round(base, 1),
+            "net_tokens_mean": None if base is None else round(t["tokens"] - base, 1),
+            "reused_from": t.get("reused_from"),
+        })
+    return {
+        "stamp": meta["stamp"], "commit": commit, "model": ", ".join(models) or "unknown",
+        "grader_model": meta.get("grader_model") or "same as model",
+        "fixtures": fixtures, "arms": sorted({t["arm"] for t in table}),
+        "arms_run": meta["arms"], "runs_per_arm": meta["runs"],
+        "reuse": Path(meta["reuse"]).name if meta.get("reuse") else None,
+        "overall": res["overall"], "overall_net": res.get("overall_net"),
+        "verdicts": {b: {"pass": v["pass"], "why": v["why"]} for b, v in res["verdicts"].items()},
+        "verdicts_net": {b: {"pass": v["pass"], "why": v["why"]}
+                         for b, v in (res.get("verdicts_net") or {}).items()},
+        "table": table, "note": note,
+    }
+
+
+def write_history(res_dir, commit, fixtures, note=""):
+    HISTORY.mkdir(exist_ok=True)
+    out = HISTORY / f"{Path(res_dir).name.split('_baseline')[0]}.json"
+    if out.exists():
+        # A regrade keeps what the first write recorded about the run.
+        old = json.loads(out.read_text())
+        commit, fixtures, note = old["commit"], old["fixtures"], note or old.get("note", "")
+    out.write_text(json.dumps(summary_from_results(res_dir, commit, fixtures, note),
+                              indent=2) + "\n")
+    return out
+
+
+def load_history():
+    return [json.loads(p.read_text()) for p in sorted(HISTORY.glob("*.json"))]
+
+
+def find_run(hist, ref):
+    """A history record by stamp, unique prefix or substring (e.g. 14-37-28), or a file path."""
+    if Path(ref).is_file():
+        return json.loads(Path(ref).read_text())
+    hits = [h for h in hist if h["stamp"] == ref] or [h for h in hist if ref in h["stamp"]]
+    if len(hits) != 1:
+        raise SystemExit(f"{ref!r} matches {len(hits)} runs in {HISTORY}: "
+                         + ", ".join(h["stamp"] for h in hist))
+    return hits[0]
+
+
+def bar_for(bug, tab):
+    """The pass mark's token bar for `bug`: half the mean of the cheapest of A and B that
+    found it at least once (None when neither did). `tab` is {(bug, arm): row}."""
+    finders = [tab[(bug, a)]["tokens_mean"] for a in ("A", "B")
+               if (bug, a) in tab and tab[(bug, a)]["correct"] > 0]
+    return 0.5 * min(finders) if finders else None
+
+
+def compare(a, b, out=print):
+    """Print run b (new) against run a (old), per bug and arm."""
+    flags = []
+    if a["model"] != b["model"]:
+        flags.append(f"MODEL DIFFERS: {a['model']} -> {b['model']}")
+    if a["fixtures"] != b["fixtures"]:
+        flags.append(f"FIXTURES DIFFER: {a['fixtures']} -> {b['fixtures']}; "
+                     "the numbers are not comparable")
+    for r in (a, b):
+        if r["reuse"]:
+            flags.append(f"{r['stamp']}: arms not run in it are reused from {r['reuse']}")
+    out(f"old: {a['stamp']}  commit {a['commit']}  model {a['model']}  fixtures {a['fixtures']}"
+        f"  ({a['overall']})")
+    out(f"new: {b['stamp']}  commit {b['commit']}  model {b['model']}  fixtures {b['fixtures']}"
+        f"  ({b['overall']})")
+    for f in flags:
+        out(f"!! {f}")
+    out("")
+    ta = {(t["bug"], t["arm"]): t for t in a["table"]}
+    tb = {(t["bug"], t["arm"]): t for t in b["table"]}
+    hdr = (f"{'bug':7}{'arm':4}{'correct old>new':17}{'mean tokens old>new':25}"
+           f"{'delta':>11}{'delta %':>9}{'bar':>9}  verdict")
+    out(hdr)
+    out("-" * len(hdr))
+    for bug in dict.fromkeys(t["bug"] for t in b["table"]):
+        for arm in ("A", "B", "C"):
+            n, o = tb.get((bug, arm)), ta.get((bug, arm))
+            if n is None:
+                continue
+            cor = f"{o['correct']}/{o['n']}>" if o else "-->"
+            cor += f"{n['correct']}/{n['n']}"
+            if o:
+                d = n["tokens_mean"] - o["tokens_mean"]
+                pct = f"{d / o['tokens_mean']:+.0%}" if o["tokens_mean"] else "n/a"
+                tok = f"{o['tokens_mean']:.0f}>{n['tokens_mean']:.0f}"
+                dd = f"{d:+.0f}"
+            else:
+                tok, dd, pct = f"-->{n['tokens_mean']:.0f}", "n/a", "n/a"
+            bar = verdict_s = ""
+            if arm == "C":
+                bv = bar_for(bug, tb)
+                bar = f"{bv:.0f}" if bv is not None else "n/a"
+                v = verdict(bug, {k: {"correct": t["correct"], "n": t["n"],
+                                      "tokens": t["tokens_mean"], "net": t["tokens_mean"]}
+                                  for k, t in tb.items()}, "tokens")[0]
+                verdict_s = {True: "PASS", False: "FAIL", None: "n/a"}[v]
+            out(f"{bug:7}{arm:4}{cor:17}{tok:25}{dd:>11}{pct:>9}{bar:>9}  {verdict_s}")
+    out("")
+    out(f"overall: {a['overall']} -> {b['overall']}")
+    for r, label in ((a, "old"), (b, "new")):
+        if r.get("note"):
+            out(f"note ({label}): {r['note']}")
+
+
+def cmd_compare(refs):
+    hist = [h for h in load_history()]
+    if not hist:
+        raise SystemExit(f"no history in {HISTORY}")
+    if len(refs) == 2:
+        a, b = find_run(hist, refs[0]), find_run(hist, refs[1])
+    else:
+        b = find_run(hist, refs[0]) if refs else hist[-1]
+        before = [h for h in hist if h["stamp"] < b["stamp"] and "C" in h["arms_run"]]
+        same = [h for h in before if h["model"] == b["model"] and h["fixtures"] == b["fixtures"]]
+        pick = same or before
+        if not pick:
+            raise SystemExit(f"no earlier run to compare {b['stamp']} with")
+        a = pick[-1]
+        if not same:
+            print("(no earlier run with the same model and fixtures; comparing with the "
+                  "latest earlier one)\n")
+    compare(a, b)
+
+
 # ---------------------------------------------------------------- main
 
 def build():
@@ -459,6 +673,25 @@ def build():
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "compare":
+        cp = argparse.ArgumentParser(prog="run.py compare", description=(
+            "Print run B against run A, per bug and arm. Default: the latest run against the "
+            "previous comparable one (same model and fixtures, arm C run). A and B are stamps "
+            "or parts of them (14-37-28), or paths of history files."))
+        cp.add_argument("run", nargs="*", help="A (old) and B (new); one: B against its predecessor")
+        cmd_compare(cp.parse_args(sys.argv[2:]).run)
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "history":
+        hp = argparse.ArgumentParser(prog="run.py history", description=(
+            "Write history/<stamp>.json for an existing results dir (a backfill; runs do "
+            "this by themselves)."))
+        hp.add_argument("results_dir")
+        hp.add_argument("--commit", default="unknown")
+        hp.add_argument("--fixtures", default=DEFAULT_FIXTURES)
+        hp.add_argument("--note", default="")
+        h = hp.parse_args(sys.argv[2:])
+        print(write_history(h.results_dir, h.commit, h.fixtures, h.note))
+        return
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--dry-run", action="store_true", help="print the planned runs and exit")
     ap.add_argument("--bugs", default=",".join(BUGS))
@@ -478,7 +711,13 @@ def main():
                     help="no-op runs per arm to measure its fixed overhead (0: skip)")
     ap.add_argument("--baseline-only", action="store_true",
                     help="measure the fixed overhead of every arm and exit")
+    ap.add_argument("--fixtures", default=DEFAULT_FIXTURES,
+                    help="fixtures/<name> to run on (default %(default)s)")
+    ap.add_argument("--note", default="", help="one line for the history record of this run")
+    ap.add_argument("--no-history", action="store_true",
+                    help="don't write history/<stamp>.json at the end")
     args = ap.parse_args()
+    src_fixtures = set_fixtures(args.fixtures)
     bugs = [b for b in args.bugs.split(",") if b]
     arms = [a for a in args.arms.split(",") if a]
     runs = plan(bugs, arms, args.runs)
@@ -495,6 +734,7 @@ def main():
         return
 
     truth = load_truth()
+    stage_fixtures(src_fixtures)
     prepare_videos(truth)
     baseline, reused = {}, []
     if args.baseline_only:
@@ -585,6 +825,9 @@ def main():
     }, indent=2))
     print(md)
     print(f"Results: {res_dir}")
+    if not args.no_history:
+        h = write_history(res_dir, git_commit(), FIXTURES_VERSION, args.note)
+        print(f"History: {h}")
 
 
 if __name__ == "__main__":

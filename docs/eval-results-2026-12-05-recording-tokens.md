@@ -20,6 +20,8 @@ The three arms:
 - **B**: 1 fps frames, with Read.
 - **C**: SnapToCursor's `get_latest_capture` and `get_recording_frames` only.
 
+Stored numbers per run: `scripts/eval/recording-tokens/history/`; compare runs with `python3 scripts/eval/recording-tokens/run.py compare` (the fixtures are frozen in `fixtures/v1/`).
+
 ## Fixed overhead
 
 The cost of one `claude -p` call with a no-op prompt and the arm's own flags, 3 runs each:
