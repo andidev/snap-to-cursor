@@ -480,29 +480,28 @@ pub fn change_shortcut(app: &AppHandle, accelerator: &str) -> Result<RecordingCo
     let parsed: Shortcut = accelerator
         .parse()
         .map_err(|_| crate::commands::INVALID_SHORTCUT.to_string())?;
-    let cfg = swap_shortcut(&rec, &RealPlugin(app), parsed, accelerator)?;
-    // Menu changes belong on the main thread.
-    let (a, r, acc) = (app.clone(), rec.clone(), accelerator.to_string());
-    if let Err(e) = a.run_on_main_thread(move || {
-        if let Some(menu) = r.menu.lock().unwrap().as_ref() {
-            if let Err(e) = menu.set_shortcut(&acc) {
+    // The tray shows the new shortcut from this worker thread, under the menu lock like
+    // `refresh_tray`: the item setters marshal to the main thread and wait, so the main thread
+    // must never take that lock.
+    swap_shortcut(&rec, &RealPlugin(app), parsed, accelerator, &|acc| {
+        if let Some(menu) = rec.menu.lock().unwrap().as_ref() {
+            if let Err(e) = menu.set_shortcut(acc) {
                 eprintln!("recording: the menu can't show {acc}: {e}");
             }
         }
-    }) {
-        eprintln!("recording: could not update the menu's shortcut: {e}");
-    }
-    Ok(cfg)
+    })
 }
 
 /// The register/save steps of [`change_shortcut`]. `rec.shortcut` (which the main thread's
 /// shortcut handler locks) is held only to read and to store; the plugin calls and the file
-/// write run without it, serialized by `changing` instead.
+/// write run without it, serialized by `changing` instead. `saved` runs after a successful
+/// change, still under `changing`, so two changes can't leave the tray on the older one.
 fn swap_shortcut(
     rec: &Recording,
     plugin: &dyn ShortcutPlugin,
     parsed: Shortcut,
     accelerator: &str,
+    saved: &dyn Fn(&str),
 ) -> Result<RecordingConfig, String> {
     let _changing = rec.changing.lock().unwrap();
     let old = *rec.shortcut.lock().unwrap();
@@ -529,6 +528,7 @@ fn swap_shortcut(
     {
         Ok(cfg) => {
             *rec.shortcut.lock().unwrap() = Some(parsed);
+            saved(accelerator);
             Ok(cfg)
         }
         Err(e) => {
@@ -1463,6 +1463,7 @@ mod tests {
                 self.rec.shortcut.try_lock().is_ok(),
                 "rec.shortcut is held during register"
             );
+            assert!(self.rec.menu.try_lock().is_ok(), "rec.menu is held during register");
             self.calls.lock().unwrap().push(format!("register {s}"));
             if self.taken.contains(&s) {
                 Err("in use".into())
@@ -1492,11 +1493,15 @@ mod tests {
             taken: vec![busy],
             calls: Mutex::new(vec![]),
         };
-        let cfg = swap_shortcut(&rec, &probe, new, "CmdOrCtrl+Shift+5").unwrap();
+        let shown = Mutex::new(Vec::<String>::new());
+        let saved = |a: &str| shown.lock().unwrap().push(a.to_string());
+        let cfg = swap_shortcut(&rec, &probe, new, "CmdOrCtrl+Shift+5", &saved).unwrap();
         assert_eq!(cfg.shortcut, "CmdOrCtrl+Shift+5");
         assert_eq!(*rec.shortcut.lock().unwrap(), Some(new));
         // A shortcut another app holds: the old one is put back.
-        let err = swap_shortcut(&rec, &probe, busy, "CmdOrCtrl+Shift+6").unwrap_err();
+        let err = swap_shortcut(&rec, &probe, busy, "CmdOrCtrl+Shift+6", &saved).unwrap_err();
+        // The tray was told once, for the change that happened, with `changing` held.
+        assert_eq!(*shown.lock().unwrap(), ["CmdOrCtrl+Shift+5"]);
         assert_eq!(err, crate::commands::SHORTCUT_IN_USE);
         assert_eq!(*rec.shortcut.lock().unwrap(), Some(new));
         assert_eq!(rec.settings.get().shortcut, "CmdOrCtrl+Shift+5");
