@@ -6,11 +6,20 @@ export type Format = "mp4" | "gif";
 export const MIN_KEPT_MS = 1000;
 /** GIFs are kept under this, in ms. */
 export const MAX_GIF_MS = 30_000;
-/** The MP4 export's bitrate, for the estimate. */
-const MP4_BITS_PER_S = 6_000_000;
-/** The GIF export's frame rate and average bytes per pixel per frame, for the estimate. */
+/**
+ * The MP4 estimate's bitrate when the take's size is unknown. A rough figure: the real rate
+ * depends on how much moves (a mostly still page came out near 0.35 Mbit/s).
+ */
+const MP4_FALLBACK_BITS_PER_S = 2_000_000;
+/** The GIF export's frame rate and its frames' longest edge (Rust's `gif.rs` and `tap.rs`). */
 const GIF_FPS = 15;
-const GIF_BYTES_PER_PX = 0.12;
+const GIF_MAX_EDGE = 960;
+/**
+ * The GIF's average bytes per output pixel per frame. Measured on Mac exports: 0.31 for a busy
+ * whole screen (960 × 600, 140 frames, 25 MB), 0.12 for a page area (960 × 672, 78 frames,
+ * 6.2 MB); 0.2 sits between them, within 2× of both.
+ */
+const GIF_BYTES_PER_PX = 0.2;
 
 /**
  * Within the take, start before end, at least 1 s kept: Rust's `RecSession::set_trim`. When
@@ -27,11 +36,37 @@ export function clampTrim(start: number, end: number, total: number): { start: n
   return { start: s, end: e };
 }
 
-/** About how big the export will be, in bytes. */
-export function estimateBytes(format: Format, keptMs: number, w: number, h: number): number {
-  const secs = Math.max(0, keptMs) / 1000;
-  if (format === "mp4") return (MP4_BITS_PER_S / 8) * secs;
-  return GIF_FPS * secs * (w * h * GIF_BYTES_PER_PX);
+/** What the size estimate goes by: the kept range, the take, and its size in px and bytes. */
+export interface EstimateInput {
+  keptMs: number;
+  totalMs: number;
+  /** take.mov's size on disk; 0 when unknown. */
+  takeBytes: number;
+  /** The take's pixels. */
+  width: number;
+  height: number;
+}
+
+/** The GIF's frame size: the take scaled so its longest edge is at most 960 px, like `tap.rs`. */
+export function gifSize(width: number, height: number): { w: number; h: number } {
+  const scale = Math.min(1, GIF_MAX_EDGE / Math.max(1, width, height));
+  return { w: Math.max(1, Math.round(width * scale)), h: Math.max(1, Math.round(height * scale)) };
+}
+
+/**
+ * About how big the export will be, in bytes. MP4 is a passthrough of the kept range, so it is
+ * the take's own size times the kept fraction. GIF is its frames (15 fps, as `gif.rs` counts
+ * them) × its real frame size × an average bytes per pixel.
+ */
+export function estimateBytes(format: Format, e: EstimateInput): number {
+  const kept = Math.max(0, e.keptMs);
+  if (format === "mp4") {
+    if (e.takeBytes > 0 && e.totalMs > 0) return e.takeBytes * Math.min(1, kept / e.totalMs);
+    return (MP4_FALLBACK_BITS_PER_S / 8) * (kept / 1000);
+  }
+  const frames = Math.max(1, Math.ceil((kept * GIF_FPS) / 1000));
+  const { w, h } = gifSize(e.width, e.height);
+  return frames * w * h * GIF_BYTES_PER_PX;
 }
 
 /** "≈ 4.2 MB". */

@@ -20,6 +20,7 @@ const INIT = {
   video_url: "rec://localhost/rec_abc/take.mov",
   width: 1120,
   height: 840,
+  take_bytes: 4_280_000,
   format: "mp4",
   goes_to: "clipboard",
   folder_name: "Downloads",
@@ -96,8 +97,8 @@ describe("video editor", () => {
     expect(screen.getByText(/15\.5 s/)).toBeTruthy();
     expect(screen.getByText("of 0:21.4")).toBeTruthy();
     expect(screen.getByRole("button", { name: "MP4" }).getAttribute("aria-pressed")).toBe("true");
-    // 15.5 s at 6 Mbit/s.
-    expect(screen.getByText("≈ 11.6 MB")).toBeTruthy();
+    // 15.5 s kept of a 21.4 s take of 4.28 MB.
+    expect(screen.getByText("≈ 3.1 MB")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Done/ })).toBeTruthy();
     // No drawing tools.
     expect(screen.queryByRole("button", { name: "Arrow" })).toBeNull();
@@ -147,8 +148,8 @@ describe("video editor", () => {
       fireEvent.click(gif);
     });
     expect(gif.getAttribute("aria-pressed")).toBe("true");
-    // 15.5 s × 15 fps × 1120 × 840 × 0.12 bytes.
-    expect(screen.getByText("≈ 26.2 MB")).toBeTruthy();
+    // 233 frames (15.5 s at 15 fps) × 960 × 720 (1120 × 840 scaled to 960) × 0.2 bytes.
+    expect(screen.getByText("≈ 32.2 MB")).toBeTruthy();
     // No mic, so nothing to say about sound.
     expect(screen.queryByText("GIF has no sound")).toBeNull();
   });

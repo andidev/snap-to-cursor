@@ -21,6 +21,8 @@ export interface EditorView {
   /** The take's pixels (0 when unknown). */
   width: number;
   height: number;
+  /** take.mov's size on disk (0 when unknown), for the MP4 estimate. */
+  take_bytes: number;
   format: Format;
   goes_to: GoesTo;
   folder_name: string;
@@ -262,7 +264,7 @@ export default function VideoEditor() {
   const label = formatRange(trim.start, trim.end, total);
   const [times, keptText] = label.range.split(" · ");
   const fmt: Format = gifOff ? "mp4" : format;
-  const bytes = estimateBytes(fmt, kept, pxW, pxH);
+  const bytes = estimateBytes(fmt, { keptMs: kept, totalMs: total, takeBytes: init.take_bytes, width: pxW, height: pxH });
 
   return (
     <div data-testid="video-editor" className="fixed inset-0 select-none overflow-hidden bg-[#dfe3ea]">

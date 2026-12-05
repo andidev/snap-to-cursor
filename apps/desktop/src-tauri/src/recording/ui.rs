@@ -1169,8 +1169,8 @@ pub async fn recording_state(app: AppHandle) -> Result<StatePayload, String> {
 }
 
 /// What the video editor opens with: the session's [`EditorInit`] and what the page needs
-/// beside it (where to play the take from, its pixels for the size estimate, and the saved
-/// format, Goes to and folder name).
+/// beside it (where to play the take from, its pixels and bytes for the size estimate, and the
+/// saved format, Goes to and folder name).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct EditorView {
     #[serde(flatten)]
@@ -1179,6 +1179,9 @@ pub struct EditorView {
     pub video_url: Option<String>,
     pub width: u32,
     pub height: u32,
+    /// take.mov's size on disk (0 when unknown). The MP4 export is a passthrough of the kept
+    /// range, so its size is about this times the kept fraction.
+    pub take_bytes: u64,
     pub format: Format,
     pub goes_to: GoesTo,
     pub folder_name: String,
@@ -1195,6 +1198,7 @@ pub fn editor_view(init: EditorInit, cfg: &RecordingConfig, folder: Option<&Path
         .and_then(Path::parent)
         .and_then(|captures| crate::recording::serve::file_url(captures, &init.take));
     let (width, height) = take_size(&init).unwrap_or((0, 0));
+    let take_bytes = std::fs::metadata(&init.take).map_or(0, |m| m.len());
     let failed = init
         .take
         .parent()
@@ -1209,6 +1213,7 @@ pub fn editor_view(init: EditorInit, cfg: &RecordingConfig, folder: Option<&Path
         video_url,
         width,
         height,
+        take_bytes,
         format: cfg.format,
         goes_to: cfg.goes_to,
         folder_name: folder
@@ -1912,7 +1917,27 @@ mod tests {
         assert_eq!(json["goes_to"], "folder");
         assert_eq!(json["trim"]["end_ms"], 21_400);
         assert_eq!(json["failed"], serde_json::Value::Null);
+        // No take on disk here: its size is unknown.
+        assert_eq!(json["take_bytes"], 0);
         assert_eq!(editor_view(init, &cfg, None).folder_name, "Downloads");
+    }
+
+    /// The take's size on disk goes to the editor, for the MP4 estimate.
+    #[test]
+    fn editor_view_carries_the_takes_bytes() {
+        let d = tempfile::tempdir().unwrap();
+        let take = d.path().join("rec_abc/take.mov");
+        std::fs::create_dir_all(take.parent().unwrap()).unwrap();
+        std::fs::write(&take, vec![0u8; 1234]).unwrap();
+        let init = EditorInit {
+            id: "abc".into(),
+            take,
+            duration_ms: 21_400,
+            trim: Trim { start_ms: 0, end_ms: 21_400 },
+            reopened: false,
+            mic: false,
+        };
+        assert_eq!(editor_view(init, &RecordingConfig::default(), None).take_bytes, 1234);
     }
 
     /// Open in editor after a failed export: the editor gets the cause for its red pill; a
