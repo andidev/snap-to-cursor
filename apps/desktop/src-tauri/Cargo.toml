@@ -90,7 +90,10 @@ objc2-user-notifications = "0.3"
 libc = "0.2"
 dirs = "7"
 tempfile = "3"
-zbus = "6"
+# D-Bus. The same major as ashpd 0.14, so the Wayland paste code can share one connection with it
+# (dismissing an abandoned dialog, Request.Close, needs that). On Tokio, like ashpd: every call
+# runs on the app's runtime (see `platform::linux::block_on`).
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
 x11rb = { version = "0.14", features = ["xtest"] }
 wl-clipboard-rs = "0.9"
 # The RemoteDesktop portal presses Ctrl+V on Wayland. Both features are needed: remote_desktop
@@ -100,9 +103,6 @@ ashpd = { version = "0.14", features = ["remote_desktop", "screencast", "screens
 gtk = "0.19"
 # On X11 the overlays take the keyboard with the X server's time (focus-stealing prevention).
 gdkx11 = "0.19"
-# ashpd 0.14 uses zbus 6; the same major is needed to share one connection with it, which
-# dismissing an abandoned dialog (Request.Close) requires.
-zbus6 = { package = "zbus", version = "6", default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = [

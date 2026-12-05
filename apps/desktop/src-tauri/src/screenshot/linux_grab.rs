@@ -164,21 +164,24 @@ pub fn leave_app_scope() {
     }
     let pid = std::process::id();
     let run = move || -> zbus::Result<()> {
-        use zbus::zvariant::Value;
-        let conn = zbus::blocking::Connection::session()?;
-        let props: Vec<(&str, Value)> = vec![
-            ("PIDs", Value::from(vec![pid])),
-            ("Description", Value::from("SnapToCursor")),
-        ];
-        let aux: Vec<(&str, Vec<(&str, Value)>)> = Vec::new();
-        conn.call_method(
-            Some("org.freedesktop.systemd1"),
-            "/org/freedesktop/systemd1",
-            Some("org.freedesktop.systemd1.Manager"),
-            "StartTransientUnit",
-            &(format!("snaptocursor-{pid}.scope"), "fail", props, aux),
-        )?;
-        Ok(())
+        use zbus::Variant;
+        block_on(async {
+            let conn = zbus::Connection::session().await?;
+            let props: Vec<(&str, Variant)> = vec![
+                ("PIDs", Variant::from(vec![pid])),
+                ("Description", Variant::from("SnapToCursor")),
+            ];
+            let aux: Vec<(&str, Vec<(&str, Variant)>)> = Vec::new();
+            conn.call_method(
+                Some("org.freedesktop.systemd1"),
+                "/org/freedesktop/systemd1",
+                Some("org.freedesktop.systemd1.Manager"),
+                "StartTransientUnit",
+                &(format!("snaptocursor-{pid}.scope"), "fail", props, aux),
+            )
+            .await?;
+            Ok(())
+        })
     };
     match within(STORE_TIMEOUT, run) {
         Some(Ok(())) => eprintln!("screenshot: left the scope of app id {id}"),
@@ -201,23 +204,27 @@ fn stored_permission() -> Option<Vec<String>> {
     use std::collections::HashMap;
     let id = app_id();
     let run = move || -> zbus::Result<Option<Vec<String>>> {
-        let conn = zbus::blocking::Connection::session()?;
-        let reply = conn.call_method(
-            Some(STORE),
-            STORE_PATH,
-            Some(STORE),
-            "Lookup",
-            &("screenshot", "screenshot"),
-        );
-        match reply {
-            Ok(m) => {
-                let (perms, _data): (HashMap<String, Vec<String>>, zbus::zvariant::OwnedValue) =
-                    m.body().deserialize()?;
-                Ok(perms.get(&id).cloned())
+        block_on(async {
+            let conn = zbus::Connection::session().await?;
+            let reply = conn
+                .call_method(
+                    Some(STORE),
+                    STORE_PATH,
+                    Some(STORE),
+                    "Lookup",
+                    &("screenshot", "screenshot"),
+                )
+                .await;
+            match reply {
+                Ok(m) => {
+                    let (perms, _data): (HashMap<String, Vec<String>>, zbus::OwnedVariant) =
+                        m.body().deserialize()?;
+                    Ok(perms.get(&id).cloned())
+                }
+                // No table or entry yet: nothing stored.
+                Err(_) => Ok(None),
             }
-            // No table or entry yet: nothing stored.
-            Err(_) => Ok(None),
-        }
+        })
     };
     within(STORE_TIMEOUT, run).and_then(Result::ok).flatten()
 }
@@ -231,15 +238,18 @@ fn denied() -> bool {
 fn forget_permission() -> anyhow::Result<()> {
     let id = app_id();
     let run = move || -> zbus::Result<()> {
-        let conn = zbus::blocking::Connection::session()?;
-        conn.call_method(
-            Some(STORE),
-            STORE_PATH,
-            Some(STORE),
-            "DeletePermission",
-            &("screenshot", "screenshot", id.as_str()),
-        )?;
-        Ok(())
+        block_on(async {
+            let conn = zbus::Connection::session().await?;
+            conn.call_method(
+                Some(STORE),
+                STORE_PATH,
+                Some(STORE),
+                "DeletePermission",
+                &("screenshot", "screenshot", id.as_str()),
+            )
+            .await?;
+            Ok(())
+        })
     };
     within(STORE_TIMEOUT, run)
         .ok_or_else(|| anyhow!("the permission store did not answer"))?
@@ -317,22 +327,24 @@ fn layout() -> Layout {
 /// Mutter's `layout-mode`, from DisplayConfig's `GetCurrentState`; `None` without Mutter.
 fn mutter_layout_mode() -> Option<u32> {
     use std::collections::HashMap;
-    use zbus::zvariant::OwnedValue;
-    type Props = HashMap<String, OwnedValue>;
+    use zbus::OwnedVariant;
+    type Props = HashMap<String, OwnedVariant>;
     type Id = (String, String, String, String);
     type Mode = (String, i32, i32, f64, f64, Vec<f64>, Props);
     type Physical = (Id, Vec<Mode>, Props);
     type Logical = (i32, i32, f64, u32, bool, Vec<Id>, Props);
-    let conn = zbus::blocking::Connection::session().ok()?;
-    let reply = conn
-        .call_method(
+    let reply = block_on(async {
+        let conn = zbus::Connection::session().await?;
+        conn.call_method(
             Some("org.gnome.Mutter.DisplayConfig"),
             "/org/gnome/Mutter/DisplayConfig",
             Some("org.gnome.Mutter.DisplayConfig"),
             "GetCurrentState",
             &(),
         )
-        .ok()?;
+        .await
+    })
+    .ok()?;
     let state: zbus::Result<(u32, Vec<Physical>, Vec<Logical>, Props)> = reply.body().deserialize();
     let (_, _, _, props) = state
         .map_err(|e| eprintln!("screenshot: Mutter's display state: {e}"))
