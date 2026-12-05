@@ -235,6 +235,7 @@ async fn proxies_tools_list() {
         names,
         vec![
             "get_latest_capture",
+            "get_recording_frames",
             "request_photo",
             "request_video",
             "wait_for_capture"

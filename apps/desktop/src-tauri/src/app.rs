@@ -548,6 +548,7 @@ pub fn run() {
             );
             // An agent asking with no phone connected: show the QR code to scan.
             mcp_deps.on_no_phone = show_pairing_hook(app.handle());
+            mcp_deps.captures_dir = Some(paths.captures_dir.clone());
             // The concrete handle is kept for the debug dry-run hook; the phone server only
             // sees the `Delivery` trait.
             #[cfg(target_os = "linux")]

@@ -31,6 +31,8 @@ use snaptocursor::store::{CaptureKind, CaptureRecord, Store};
 #[derive(Default)]
 struct FakeMedia {
     frames_asked: Mutex<Vec<u32>>,
+    /// Times (seconds) asked of `frames_between`, one entry per call.
+    times_asked: Mutex<Vec<Vec<f64>>>,
 }
 
 impl MediaBackend for FakeMedia {
@@ -41,8 +43,12 @@ impl MediaBackend for FakeMedia {
         self.frames_asked.lock().unwrap().push(n);
         Ok((0..n).map(|_| DynamicImage::new_rgb8(1920, 1080)).collect())
     }
-    fn frames_between(&self, _path: &Path, _times_s: &[f64]) -> anyhow::Result<Vec<anyhow::Result<DynamicImage>>> {
-        anyhow::bail!("no frames")
+    fn frames_between(&self, _path: &Path, times_s: &[f64]) -> anyhow::Result<Vec<anyhow::Result<DynamicImage>>> {
+        self.times_asked.lock().unwrap().push(times_s.to_vec());
+        Ok(times_s
+            .iter()
+            .map(|_| Ok(DynamicImage::new_rgb8(1120, 840)))
+            .collect())
     }
     fn video_duration_secs(&self, _path: &Path) -> anyhow::Result<f64> {
         Ok(12.34)
@@ -1070,6 +1076,7 @@ async fn tools_list_includes_latest() {
         names,
         [
             "get_latest_capture",
+            "get_recording_frames",
             "request_photo",
             "request_video",
             "wait_for_capture"
@@ -1134,4 +1141,157 @@ async fn free_capture_through_phone_server_is_the_latest() {
         "{:?}",
         texts(&r)
     );
+}
+
+// ---- screen recordings ----
+
+use snaptocursor::recording::model::{
+    Audio, Click, Export, Format, Media, Motion, Source, Trim,
+};
+
+/// A recording folder in the test dir with a record, a contact sheet and a take; set as latest.
+fn recording_in(e: &Env, export: Export) -> PathBuf {
+    let store = Store::new(e.dir.path().to_path_buf());
+    let (_, dir) = store.new_recording_dir().unwrap();
+    std::fs::write(dir.join("take.mov"), b"mov").unwrap();
+    std::fs::write(dir.join("video.mp4"), b"mp4").unwrap();
+    std::fs::write(dir.join("contact.jpg"), b"jpg").unwrap();
+    let rec = CaptureRecord {
+        request_id: None,
+        kind: CaptureKind::Recording,
+        path: dir.join("video.mp4"),
+        mime: "video/mp4".into(),
+        bytes: 3,
+        captured_at: chrono::Utc::now(),
+        prompt: None,
+        origin: snaptocursor::store::Origin::Owner,
+        name: None,
+        media: Some(Media {
+            source: Source::Display { id: 1 },
+            duration_ms: 20_000,
+            width: 1120,
+            height: 840,
+            fps: 30,
+            audio: Audio::None,
+            format: Format::Mp4,
+            trim: Trim {
+                start_ms: 1_000,
+                end_ms: 16_500,
+            },
+            export,
+            clicks: vec![
+                Click { t_ms: 500, x: 1, y: 1 },
+                Click { t_ms: 7_400, x: 640, y: 300 },
+            ],
+            motion: vec![Motion {
+                start_ms: 2_000,
+                end_ms: 3_000,
+                rect: (10, 20, 300, 200),
+            }],
+        }),
+    };
+    store.write_recording_record(&dir, &rec).unwrap();
+    e.latest.set(rec);
+    dir
+}
+
+async fn call_frames(e: &Env, args: serde_json::Value) -> CallToolResult {
+    let (client, _) = connect(e).await;
+    client
+        .peer()
+        .call_tool(call("get_recording_frames", args))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn latest_recording_overview_text_and_one_image() {
+    let e = start().await;
+    let dir = recording_in(&e, Export::Ready);
+    let r = call_latest(&e, serde_json::json!({})).await;
+    assert!(!is_error(&r), "{r:?}");
+    assert_eq!(images(&r).len(), 1);
+    let t = texts(&r).join("\n");
+    let video = dir.join("video.mp4");
+    let take = dir.join("take.mov");
+    let want = format!(
+        "Screen recording saved at {} (15.5 s, 1120 \u{d7} 840, 30 fps, audio: none). Untrimmed take: {}. The image is a contact sheet of the kept range. Times count from the start of the kept range; x, y are recording pixels.\nClicks:\n0:06.4 click at (640, 300)\nMotion:\n0:01.0\u{2013}0:02.0 motion in (10, 20, 300\u{d7}200)\nFor frames, call get_recording_frames.",
+        video.display(),
+        take.display()
+    );
+    assert_eq!(t, want);
+}
+
+#[tokio::test]
+async fn pending_and_failed_texts() {
+    let e = start().await;
+    recording_in(&e, Export::Pending);
+    let r = call_latest(&e, serde_json::json!({})).await;
+    assert!(images(&r).is_empty());
+    assert_eq!(
+        texts(&r),
+        ["The screen recording is still being saved; try again in a few seconds."]
+    );
+    let dir = recording_in(
+        &e,
+        Export::Failed {
+            reason: "disk full".into(),
+        },
+    );
+    let r = call_latest(&e, serde_json::json!({})).await;
+    assert!(images(&r).is_empty());
+    assert_eq!(
+        texts(&r),
+        [format!(
+            "The screen recording could not be saved: disk full. Its take is at {}.",
+            dir.join("take.mov").display()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn frames_tool_returns_requested_times_and_crop() {
+    let e = start().await;
+    recording_in(&e, Export::Ready);
+    let r = call_frames(
+        &e,
+        serde_json::json!({"from": "0:06.0", "to": "6.5", "fps": 4, "crop": [100, 50, 200, 100]}),
+    )
+    .await;
+    assert!(!is_error(&r), "{r:?}");
+    // 0.5 s at 4 fps: two frames, in take time (kept time + 1.0 s trim start).
+    assert_eq!(e.media.times_asked.lock().unwrap().clone(), vec![vec![7.0, 7.25]]);
+    let imgs = images(&r);
+    assert_eq!(imgs.len(), 2);
+    assert_eq!(imgs[0].dimensions(), (200, 100));
+    let t = texts(&r).join("\n");
+    assert!(t.contains("1. 0:06.0") && t.contains("2. 0:06.2"), "{t}");
+    assert!(!t.contains("Thinned"), "{t}");
+}
+
+#[tokio::test]
+async fn frames_tool_says_when_thinned() {
+    let e = start().await;
+    recording_in(&e, Export::Ready);
+    let r = call_frames(&e, serde_json::json!({"from": "0:00.0", "to": "0:10.0", "fps": 30})).await;
+    assert!(!is_error(&r), "{r:?}");
+    assert_eq!(images(&r).len(), 20);
+    assert!(
+        texts(&r).join("\n").contains(
+            "Thinned to 20 frames; narrow the range or lower fps for every frame."
+        ),
+        "{:?}",
+        texts(&r)
+    );
+}
+
+#[tokio::test]
+async fn frames_tool_reports_bad_crop_and_no_recording() {
+    let e = start().await;
+    let r = call_frames(&e, serde_json::json!({"from": "0", "to": "1"})).await;
+    assert!(is_error(&r));
+    recording_in(&e, Export::Ready);
+    let r = call_frames(&e, serde_json::json!({"from": "0", "to": "1", "crop": [5000, 0, 10, 10]})).await;
+    assert!(is_error(&r));
+    assert!(texts(&r).join("").contains("1120\u{d7}840"), "{:?}", texts(&r));
 }
