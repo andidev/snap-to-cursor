@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SnapToCursor: send photos from your phone to your Mac or PC, pasted where you're typing</title>
+  <title>SnapToCursor: send photos from your phone to your Mac, Windows PC or Linux computer, pasted where you're typing</title>
   <meta name="description" content="Send photos, videos and files from your iPhone or Android phone to your Mac, Windows PC or Linux computer, pasted where you're typing or handed to your AI agent over MCP. Over your own Wi-Fi: no cloud, no account, no phone app. Free and open source.">
   <link rel="canonical" href="https://andidev.github.io/snap-to-cursor/">
   <link rel="icon" href="icon.png">
@@ -12,14 +12,14 @@
   <meta property="og:url" content="https://andidev.github.io/snap-to-cursor/">
   <meta property="og:site_name" content="SnapToCursor">
   <meta property="og:title" content="SnapToCursor: phone photos, pasted where you're typing">
-  <meta property="og:description" content="Snap it on your phone. It lands where you're typing on your Mac or PC, or with your AI agent. Over your own Wi-Fi, no cloud, no account.">
+  <meta property="og:description" content="Snap it on your phone. It lands where you're typing on your Mac, Windows PC or Linux computer, or with your AI agent. Over your own Wi-Fi, no cloud, no account.">
   <meta property="og:image" content="https://andidev.github.io/snap-to-cursor/og.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
   <meta property="og:image:alt" content="SnapToCursor: snap it on your phone, it lands where you're typing.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="SnapToCursor: phone photos, pasted where you're typing">
-  <meta name="twitter:description" content="Snap it on your phone. It lands where you're typing on your Mac or PC, or with your AI agent. Over your own Wi-Fi, no cloud, no account.">
+  <meta name="twitter:description" content="Snap it on your phone. It lands where you're typing on your Mac, Windows PC or Linux computer, or with your AI agent. Over your own Wi-Fi, no cloud, no account.">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -55,7 +55,7 @@
       <div class="pitch">
         <h1><img src="icon.png" width="64" height="64" alt="">SnapToCursor</h1>
         <p class="lead">Snap it on your phone. It lands where you're typing.</p>
-        <p class="sub">Send photos, videos and files from your iPhone or Android phone to your Mac or PC, pasted at your cursor or saved to a folder. Over your own Wi-Fi. No cloud, no account, no phone app.</p>
+        <p class="sub">Send photos, videos and files from your iPhone or Android phone to your Mac, Windows PC or Linux computer, pasted at your cursor or saved to a folder. Over your own Wi-Fi. No cloud, no account, no phone app.</p>
         <div class="buttons">
           <a class="button primary" href="https://github.com/andidev/snap-to-cursor/releases/latest">Download for macOS</a>
           <a class="button primary" href="https://github.com/andidev/snap-to-cursor/releases/latest">Download for Windows</a>
@@ -167,14 +167,14 @@
 
     <section id="faq" class="faq wrap">
       <h2>FAQ</h2>
-      <details><summary>Why doesn't it paste?</summary><p>On a Mac, check that Accessibility is on for SnapToCursor in System Settings → Privacy &amp; Security → Accessibility, and that a text field has focus. Without Accessibility, captures are copied to the clipboard instead. On Windows, SnapToCursor can't paste into an app running as administrator: the capture is copied, so press Ctrl+V there yourself.</p></details>
-      <details><summary>⌘⇧2 doesn't take a screenshot.</summary><p>Screenshots need Screen Recording permission: turn SnapToCursor on in System Settings → Privacy &amp; Security → Screen &amp; System Audio Recording (on macOS 14: Screen Recording). If the screenshot shows the desktop without your windows, it's missing too. After an update, macOS can forget it while the switch still looks on: remove SnapToCursor from the list with −, then press the shortcut again and allow it. If another app uses ⌘⇧2, pick another shortcut in Settings. Screenshots need macOS 14 or later.</p></details>
+      <details><summary>Why doesn't it paste?</summary><p>On a Mac, check that Accessibility is on for SnapToCursor in System Settings → Privacy &amp; Security → Accessibility, and that a text field has focus. Without Accessibility, captures are copied to the clipboard instead. On Windows, SnapToCursor can't paste into an app running as administrator: the capture is copied, so press Ctrl+V there yourself. On Linux, see <i>Why doesn't it paste on Linux?</i> below.</p></details>
+      <details><summary>⌘⇧2 doesn't take a screenshot.</summary><p>Screenshots need Screen Recording permission: turn SnapToCursor on in System Settings → Privacy &amp; Security → Screen &amp; System Audio Recording (on macOS 14: Screen Recording). If the screenshot shows the desktop without your windows, it's missing too. After an update, macOS can forget it while the switch still looks on: remove SnapToCursor from the list with −, then press the shortcut again and allow it. If another app uses ⌘⇧2, pick another shortcut in Settings. Screenshots need macOS 14 or later. On Windows, another app may hold Alt+Shift+2: Settings → Screenshots says so; pick another shortcut there. On Linux, GNOME gets the shortcut as one of its custom keyboard shortcuts, and asks once to <b>Allow</b> screenshots; on other Wayland desktops use <b>Take Screenshot</b> in the tray menu, or bind <code>snaptocursor --screenshot</code> to a key yourself. <a href="https://github.com/andidev/snap-to-cursor#2-doesnt-take-a-screenshot">More in the README</a>.</p></details>
       <details><summary>Why doesn't it paste on Linux?</summary><p>On Wayland, allow keyboard access when the desktop asks (Settings → Keyboard access can ask again). If you refused, press Ctrl+V yourself after each capture. Wayland can't tell which window is in front, so SnapToCursor always presses Ctrl+V: in a plain terminal use Ctrl+Shift+V yourself.</p></details>
       <details><summary>The phone can't connect.</summary><p>Both devices must be on the same network; guest networks often block devices from talking to each other. Allow incoming connections if macOS asks. On Windows, allow SnapToCursor when Windows Firewall asks, and make sure your Wi-Fi is set to a Private network, not Public: Settings warns you when it isn't. On Linux with a firewall, run <code>sudo ufw allow 47800/tcp</code> (Fedora: <code>sudo firewall-cmd --add-port=47800/tcp --permanent &amp;&amp; sudo firewall-cmd --reload</code>).</p></details>
       <details><summary>Windows can't read my iPhone's HEIC photos.</summary><p>Windows needs Microsoft's HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store for HEIC photos and HEVC videos. Without them, SnapToCursor still pastes or saves the file, but can't show it as an image.</p></details>
       <details><summary>How do I get photos from my iPhone to a Windows PC without iCloud?</summary><p>Install SnapToCursor on the PC, scan its QR code with the iPhone's camera, and tap the shutter. The photo goes straight over your Wi-Fi into the app you're typing in, or into a folder. No iCloud, no cable, no app from the App Store. It works the same from an Android phone, and to a Mac.</p></details>
-      <details><summary>Is it an AirDrop alternative?</summary><p>For phone-to-computer, yes, and one that also works between an iPhone and Windows, or an Android phone and a Mac. Unlike AirDrop, it puts the photo where your cursor is instead of in Downloads, and your AI agent can ask for one. It only goes one way: from the phone to the computer.</p></details>
-      <details><summary>Does it work on Linux?</summary><p>Yes: an AppImage or a <code>.deb</code> for x86_64, tested on Ubuntu 24.04 with GNOME (Wayland and Xorg) and KDE Plasma 5.27. On Wayland, allow keyboard access the first time a capture should paste. See <a href="#install">Install</a>.</p></details>
+      <details><summary>Is it an AirDrop alternative?</summary><p>For phone-to-computer, yes, and one that also works between an iPhone and Windows or Linux, or an Android phone and a Mac. Unlike AirDrop, it puts the photo where your cursor is instead of in Downloads, and your AI agent can ask for one. It only goes one way: from the phone to the computer.</p></details>
+      <details><summary>Does it work on Linux?</summary><p>Yes: an AppImage or a <code>.deb</code> for x86_64, tested on Ubuntu 24.04 with GNOME (Wayland and Xorg) and KDE Plasma 5.27. On Wayland, allow keyboard access the first time a capture should paste. Screenshots too: Alt+Shift+2, through the desktop's screenshot portal. See <a href="#install">Install</a>.</p></details>
       <details><summary>Does it work away from home?</summary><p>Not yet. Phone and computer need to be on the same network.</p></details>
       <details><summary>Why "Cursor"?</summary><p>It's the cursor where you type: SnapToCursor pastes into any app. (Yes, that includes the Cursor editor.)</p></details>
       <p class="fine">More in the <a href="https://github.com/andidev/snap-to-cursor#faq">README</a>.</p>

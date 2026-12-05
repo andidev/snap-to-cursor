@@ -1,9 +1,21 @@
 name: Test
 
+# Docs and the website don't need the tests: no test reads them (the release script test makes its
+# own sample CHANGELOG). A change that touches code too still runs everything.
 on:
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - docs/**
+      - site/**
+      - LICENSE
   push:
     branches: [main]
+    paths-ignore:
+      - "**.md"
+      - docs/**
+      - site/**
+      - LICENSE
 
 jobs:
   test:
