@@ -40,8 +40,18 @@ All notable changes to SnapToCursor are listed here. The format follows
   picker on a display the pointer is not on can draw at the wrong size; the screenshot itself is right.
 - While a screenshot is being edited, SnapToCursor shows in the Dock and in ⌘Tab, and the menu
   has Show Screenshot Editor, so an editor behind another window is easy to bring back.
+- Connect a phone asks for Accessibility on a Mac before the first photo, with an Allow… button
+  and a check once it's on, so the first photo is pasted rather than only copied.
+- A photo the Mac could only copy because Accessibility was off has Paste again on the phone:
+  allow it, click where the photo goes, and tap Paste again instead of taking it again.
 - "Report an issue…" in the menu (and at the bottom of Settings) opens a bug report on GitHub
   with your SnapToCursor version and system already filled in.
+
+### Fixed
+
+- On a Mac, Settings and Connect a Phone no longer sink under every other window. While one
+  is open, SnapToCursor shows in the Dock and in ⌘Tab, as it already did for the screenshot
+  editor, so it can be brought back to the front.
 
 ## [0.3.0] - 2026-12-03
 

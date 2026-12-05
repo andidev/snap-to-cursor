@@ -17,6 +17,9 @@ const base = {
   phone_seen: false,
   pair_request: null as { code: string; device: string } | null,
   agent_request: null as { kind: string; prompt: string } | null,
+  platform: "mac" as "mac" | "windows" | "linux",
+  delivery: { mode: "paste" as "paste" | "folder" },
+  permissions: { accessibility: true },
 };
 let current = base;
 const writeText = vi.fn(async () => {});
@@ -70,6 +73,33 @@ describe("pair window", () => {
       await vi.advanceTimersByTimeAsync(2000);
     });
     expect(screen.getByText("Phone connected")).toBeTruthy();
+  });
+
+  it("asks for Accessibility before the first photo, and shows when it is allowed", async () => {
+    current = { ...base, permissions: { accessibility: false } };
+    await renderWindow();
+    expect(screen.getByText("Allow pasting")).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByText("Allow…"));
+    });
+    expect(invoke).toHaveBeenCalledWith("open_permission_settings", { which: "accessibility" });
+    current = { ...current, permissions: { accessibility: true } };
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.queryByText("Allow pasting")).toBeNull();
+    expect(screen.getByText("Pasting allowed")).toBeTruthy();
+  });
+
+  it.each([
+    ["saving to a folder", { delivery: { mode: "folder" as const } }],
+    ["on Windows", { platform: "windows" as const }],
+  ])("asks for no paste permission when %s", async (_, over) => {
+    current = { ...base, permissions: { accessibility: false }, ...over };
+    await renderWindow();
+    expect(screen.queryByText("Allow pasting")).toBeNull();
+    expect(screen.queryByText("Pasting allowed")).toBeNull();
   });
 
   it("asks for Wi-Fi when there is no address", async () => {
