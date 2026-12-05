@@ -183,13 +183,18 @@ impl TrayMenu {
         })
     }
 
-    /// Shows `accelerator` on Record Screen and Stop (a changed record shortcut).
-    pub fn set_shortcut(&self, accelerator: &str) {
+    /// Shows `accelerator` on Record Screen and Stop (a changed record shortcut). Menu changes
+    /// belong on the main thread.
+    pub fn set_shortcut(&self, accelerator: &str) -> tauri::Result<()> {
+        let mut result = Ok(());
         for id in [RECORD_SCREEN, STOP] {
             if let Some(item) = self.items.get(id) {
-                let _ = item.set_accelerator(Some(accelerator));
+                if let Err(e) = item.set_accelerator(Some(accelerator)) {
+                    result = result.and(Err(e));
+                }
             }
         }
+        result
     }
 
     /// Puts `model` in the menu: moves lines in and out only when the set changed, and sets

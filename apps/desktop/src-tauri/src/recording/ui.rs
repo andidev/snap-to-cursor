@@ -127,6 +127,9 @@ pub struct Recording {
     latest: Arc<LatestCapture>,
     /// The record shortcut as registered.
     shortcut: Mutex<Option<Shortcut>>,
+    /// Serializes shortcut changes; held across the plugin's main-thread waits, so the main
+    /// thread never takes it (it takes `shortcut`, briefly).
+    changing: Mutex<()>,
     /// A picked window's frame, as the picker saw it (global points).
     picked_frame: Mutex<Option<Rect>>,
     /// The phase the windows were last put in step with.
@@ -151,6 +154,7 @@ impl Recording {
             recorder,
             latest,
             shortcut: Mutex::new(None),
+            changing: Mutex::new(()),
             picked_frame: Mutex::new(None),
             shown: Mutex::new(Phase::Idle),
             menu: Mutex::new(None),
@@ -442,10 +446,32 @@ fn register_shortcut(app: &AppHandle, rec: &Recording) {
     }
 }
 
+/// The global-shortcut plugin, as `change_shortcut` uses it. Its calls wait on the main
+/// thread, so no lock the main thread takes may be held across them.
+trait ShortcutPlugin {
+    fn register(&self, shortcut: Shortcut) -> Result<(), String>;
+    fn unregister(&self, shortcut: Shortcut);
+}
+
+struct RealPlugin<'a>(&'a AppHandle);
+
+impl ShortcutPlugin for RealPlugin<'_> {
+    fn register(&self, shortcut: Shortcut) -> Result<(), String> {
+        use tauri_plugin_global_shortcut::GlobalShortcutExt;
+        self.0
+            .global_shortcut()
+            .register(shortcut)
+            .map_err(|e| e.to_string())
+    }
+    fn unregister(&self, shortcut: Shortcut) {
+        use tauri_plugin_global_shortcut::GlobalShortcutExt;
+        let _ = self.0.global_shortcut().unregister(shortcut);
+    }
+}
+
 /// Makes `accelerator` the record shortcut at once. One that is invalid, or that another app
 /// holds, changes nothing (the old one stays registered).
 pub fn change_shortcut(app: &AppHandle, accelerator: &str) -> Result<RecordingConfig, String> {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
     let rec = state(app).ok_or("Screen recording isn't available")?;
     if !rec.supported() {
         return Err("Screen recordings need macOS 15 Sequoia or later.".into());
@@ -454,24 +480,47 @@ pub fn change_shortcut(app: &AppHandle, accelerator: &str) -> Result<RecordingCo
     let parsed: Shortcut = accelerator
         .parse()
         .map_err(|_| crate::commands::INVALID_SHORTCUT.to_string())?;
-    let mut registered = rec.shortcut.lock().unwrap();
-    if *registered == Some(parsed) {
+    let cfg = swap_shortcut(&rec, &RealPlugin(app), parsed, accelerator)?;
+    // Menu changes belong on the main thread.
+    let (a, r, acc) = (app.clone(), rec.clone(), accelerator.to_string());
+    if let Err(e) = a.run_on_main_thread(move || {
+        if let Some(menu) = r.menu.lock().unwrap().as_ref() {
+            if let Err(e) = menu.set_shortcut(&acc) {
+                eprintln!("recording: the menu can't show {acc}: {e}");
+            }
+        }
+    }) {
+        eprintln!("recording: could not update the menu's shortcut: {e}");
+    }
+    Ok(cfg)
+}
+
+/// The register/save steps of [`change_shortcut`]. `rec.shortcut` (which the main thread's
+/// shortcut handler locks) is held only to read and to store; the plugin calls and the file
+/// write run without it, serialized by `changing` instead.
+fn swap_shortcut(
+    rec: &Recording,
+    plugin: &dyn ShortcutPlugin,
+    parsed: Shortcut,
+    accelerator: &str,
+) -> Result<RecordingConfig, String> {
+    let _changing = rec.changing.lock().unwrap();
+    let old = *rec.shortcut.lock().unwrap();
+    if old == Some(parsed) {
         return Ok(rec.settings.get());
     }
-    let gs = app.global_shortcut();
-    let old = registered.take();
     if let Some(old) = old {
-        let _ = gs.unregister(old);
+        plugin.unregister(old);
     }
-    let put_back = |registered: &mut Option<Shortcut>| {
+    let put_back = || {
         if let Some(old) = old {
-            if gs.register(old).is_ok() {
-                *registered = Some(old);
+            if plugin.register(old).is_err() {
+                *rec.shortcut.lock().unwrap() = None;
             }
         }
     };
-    if gs.register(parsed).is_err() {
-        put_back(&mut registered);
+    if plugin.register(parsed).is_err() {
+        put_back();
         return Err(crate::commands::SHORTCUT_IN_USE.into());
     }
     match rec
@@ -479,15 +528,12 @@ pub fn change_shortcut(app: &AppHandle, accelerator: &str) -> Result<RecordingCo
         .update(|c| c.shortcut = accelerator.to_string())
     {
         Ok(cfg) => {
-            *registered = Some(parsed);
-            if let Some(menu) = rec.menu.lock().unwrap().as_ref() {
-                menu.set_shortcut(accelerator);
-            }
+            *rec.shortcut.lock().unwrap() = Some(parsed);
             Ok(cfg)
         }
         Err(e) => {
-            let _ = gs.unregister(parsed);
-            put_back(&mut registered);
+            plugin.unregister(parsed);
+            put_back();
             Err(format!("Could not save the shortcut: {e}"))
         }
     }
@@ -1401,6 +1447,59 @@ mod tests {
             rec.set_mic_device(Some(String::new())).unwrap().mic_device,
             None
         );
+    }
+
+    /// A plugin whose calls (which really wait on the main thread) check that the lock the
+    /// main thread's handler takes is free, as `on_shortcut` needs it to be.
+    struct LockProbe<'a> {
+        rec: &'a Recording,
+        taken: Vec<Shortcut>,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl ShortcutPlugin for LockProbe<'_> {
+        fn register(&self, s: Shortcut) -> Result<(), String> {
+            assert!(
+                self.rec.shortcut.try_lock().is_ok(),
+                "rec.shortcut is held during register"
+            );
+            self.calls.lock().unwrap().push(format!("register {s}"));
+            if self.taken.contains(&s) {
+                Err("in use".into())
+            } else {
+                Ok(())
+            }
+        }
+        fn unregister(&self, s: Shortcut) {
+            assert!(
+                self.rec.shortcut.try_lock().is_ok(),
+                "rec.shortcut is held during unregister"
+            );
+            self.calls.lock().unwrap().push(format!("unregister {s}"));
+        }
+    }
+
+    #[test]
+    fn changing_the_shortcut_never_holds_the_lock_the_main_thread_takes() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = recording_for(d.path());
+        let old: Shortcut = "CmdOrCtrl+Shift+1".parse().unwrap();
+        let new: Shortcut = "CmdOrCtrl+Shift+5".parse().unwrap();
+        let busy: Shortcut = "CmdOrCtrl+Shift+6".parse().unwrap();
+        *rec.shortcut.lock().unwrap() = Some(old);
+        let probe = LockProbe {
+            rec: &rec,
+            taken: vec![busy],
+            calls: Mutex::new(vec![]),
+        };
+        let cfg = swap_shortcut(&rec, &probe, new, "CmdOrCtrl+Shift+5").unwrap();
+        assert_eq!(cfg.shortcut, "CmdOrCtrl+Shift+5");
+        assert_eq!(*rec.shortcut.lock().unwrap(), Some(new));
+        // A shortcut another app holds: the old one is put back.
+        let err = swap_shortcut(&rec, &probe, busy, "CmdOrCtrl+Shift+6").unwrap_err();
+        assert_eq!(err, crate::commands::SHORTCUT_IN_USE);
+        assert_eq!(*rec.shortcut.lock().unwrap(), Some(new));
+        assert_eq!(rec.settings.get().shortcut, "CmdOrCtrl+Shift+5");
     }
 
     #[test]
