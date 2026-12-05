@@ -41,7 +41,7 @@ impl MediaBackend for FakeMedia {
         self.frames_asked.lock().unwrap().push(n);
         Ok((0..n).map(|_| DynamicImage::new_rgb8(1920, 1080)).collect())
     }
-    fn frames_between(&self, _path: &Path, _times_s: &[f64]) -> anyhow::Result<Vec<DynamicImage>> {
+    fn frames_between(&self, _path: &Path, _times_s: &[f64]) -> anyhow::Result<Vec<anyhow::Result<DynamicImage>>> {
         anyhow::bail!("no frames")
     }
     fn video_duration_secs(&self, _path: &Path) -> anyhow::Result<f64> {

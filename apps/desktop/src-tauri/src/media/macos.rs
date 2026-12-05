@@ -69,14 +69,18 @@ impl MediaBackend for MacMedia {
             .collect()
     }
 
-    fn frames_between(&self, path: &Path, times_s: &[f64]) -> anyhow::Result<Vec<DynamicImage>> {
+    fn frames_between(
+        &self,
+        path: &Path,
+        times_s: &[f64],
+    ) -> anyhow::Result<Vec<anyhow::Result<DynamicImage>>> {
         let asset = open_asset(path)?;
         // No maximumSize is set, so frames come back at the video's full pixel size.
         let generator = exact_generator(&asset);
-        times_s
+        Ok(times_s
             .iter()
             .map(|&t| frame_at(&generator, t).with_context(|| format!("frame at {t:.3}s")))
-            .collect()
+            .collect())
     }
 
     fn video_duration_secs(&self, path: &Path) -> anyhow::Result<f64> {

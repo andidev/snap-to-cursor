@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use anyhow::bail;
+
 use image::{DynamicImage, GenericImageView};
 
 use crate::media::{to_agent_jpeg, MediaBackend};
@@ -62,38 +64,65 @@ pub fn plan(q: &FramesQuery, trim: Trim, take_fps: u32) -> FramesPlan {
     }
 }
 
-/// Crops `img` to (x, y, w, h), clamping a rectangle that runs past the frame.
-fn crop_to(img: DynamicImage, crop: (u32, u32, u32, u32)) -> DynamicImage {
+/// Crops `img` to (x, y, w, h), clamping a rectangle that runs partly past the frame. A crop that
+/// is empty or does not touch the frame is an error naming the frame size.
+fn crop_to(img: DynamicImage, crop: (u32, u32, u32, u32)) -> anyhow::Result<DynamicImage> {
     let (fw, fh) = img.dimensions();
-    let x = crop.0.min(fw.saturating_sub(1));
-    let y = crop.1.min(fh.saturating_sub(1));
-    let w = crop.2.min(fw - x).max(1);
-    let h = crop.3.min(fh - y).max(1);
-    img.crop_imm(x, y, w, h)
+    let (x, y, w, h) = crop;
+    if w == 0 || h == 0 || x >= fw || y >= fh {
+        bail!("The crop ({x}, {y}, {w}\u{d7}{h}) is outside the {fw}\u{d7}{fh} recording.");
+    }
+    Ok(img.crop_imm(x, y, w.min(fw - x), h.min(fh - y)))
 }
 
-/// Decodes the planned frames at full resolution, crops them, and encodes agent JPEGs.
-/// Each result carries its take-time ms.
+/// What a drill-down call got: JPEGs paired with their take-time ms, and the times that could
+/// not be decoded, with why.
+#[derive(Debug)]
+pub struct Rendered {
+    pub frames: Vec<(u64, Vec<u8>)>,
+    pub failed: Vec<(u64, String)>,
+}
+
+/// Decodes the planned frames at full resolution, crops them, and encodes agent JPEGs. One
+/// undecodable frame goes to `failed` and the rest are kept. A crop that is empty or outside the
+/// recording is an error.
 pub fn render(
     media: &dyn MediaBackend,
     take: &Path,
     plan: &FramesPlan,
     crop: Option<(u32, u32, u32, u32)>,
-) -> anyhow::Result<Vec<(u64, Vec<u8>)>> {
+) -> anyhow::Result<Rendered> {
+    if let Some((x, y, w, h)) = crop {
+        if w == 0 || h == 0 {
+            bail!("The crop ({x}, {y}, {w}\u{d7}{h}) is empty.");
+        }
+    }
     let secs: Vec<f64> = plan.times_ms.iter().map(|&t| t as f64 / 1000.0).collect();
     let images = media.frames_between(take, &secs)?;
-    Ok(plan
-        .times_ms
-        .iter()
-        .zip(images)
-        .map(|(&t, img)| {
-            let img = match crop {
-                Some(c) => crop_to(img, c),
-                None => img,
-            };
-            (t, to_agent_jpeg(&img))
-        })
-        .collect())
+    if images.len() != plan.times_ms.len() {
+        bail!(
+            "decoder returned {} frames for {} times",
+            images.len(),
+            plan.times_ms.len()
+        );
+    }
+    let mut out = Rendered {
+        frames: vec![],
+        failed: vec![],
+    };
+    for (&t, img) in plan.times_ms.iter().zip(images) {
+        match img {
+            Err(e) => out.failed.push((t, format!("{e:#}"))),
+            Ok(img) => {
+                let img = match crop {
+                    Some(c) => crop_to(img, c)?,
+                    None => img,
+                };
+                out.frames.push((t, to_agent_jpeg(&img)));
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -204,15 +233,111 @@ mod tests {
     #[test]
     fn crop_is_clamped_to_the_frame() {
         let img = DynamicImage::new_rgb8(200, 100);
-        assert_eq!(
-            crop_to(img.clone(), (10, 10, 100, 50)).dimensions(),
-            (100, 50)
-        );
-        assert_eq!(
-            crop_to(img.clone(), (150, 80, 100, 50)).dimensions(),
-            (50, 20)
-        );
-        assert_eq!(crop_to(img, (500, 500, 10, 10)).dimensions(), (1, 1));
+        let d = |c| crop_to(img.clone(), c).unwrap().dimensions();
+        assert_eq!(d((10, 10, 100, 50)), (100, 50));
+        assert_eq!(d((150, 80, 100, 50)), (50, 20));
+    }
+
+    /// Returns a 2240x1680 frame per time, except the times listed in `bad`.
+    struct Fake {
+        bad: Vec<f64>,
+        short: bool,
+    }
+    impl MediaBackend for Fake {
+        fn decode(&self, _: &Path) -> anyhow::Result<DynamicImage> {
+            unimplemented!()
+        }
+        fn video_frames(&self, _: &Path, _: u32) -> anyhow::Result<Vec<DynamicImage>> {
+            unimplemented!()
+        }
+        fn frames_between(
+            &self,
+            _: &Path,
+            times_s: &[f64],
+        ) -> anyhow::Result<Vec<anyhow::Result<DynamicImage>>> {
+            let mut v: Vec<_> = times_s
+                .iter()
+                .map(|t| {
+                    if self.bad.contains(t) {
+                        Err(anyhow::anyhow!("no frame at {t}"))
+                    } else {
+                        Ok(DynamicImage::new_rgb8(2240, 1680))
+                    }
+                })
+                .collect();
+            if self.short {
+                v.pop();
+            }
+            Ok(v)
+        }
+        fn video_duration_secs(&self, _: &Path) -> anyhow::Result<f64> {
+            Ok(1.0)
+        }
+    }
+
+    fn five() -> FramesPlan {
+        FramesPlan {
+            times_ms: vec![1000, 1100, 1200, 1300, 1400],
+            thinned: false,
+        }
+    }
+
+    #[test]
+    fn one_bad_frame_keeps_the_rest() {
+        let m = Fake {
+            bad: vec![1.2],
+            short: false,
+        };
+        let r = render(&m, Path::new("t.mov"), &five(), None).unwrap();
+        let ok: Vec<u64> = r.frames.iter().map(|f| f.0).collect();
+        assert_eq!(ok, vec![1000, 1100, 1300, 1400]);
+        assert_eq!(r.failed.len(), 1);
+        assert_eq!(r.failed[0].0, 1200);
+        assert!(r.failed[0].1.contains("no frame"));
+    }
+
+    #[test]
+    fn render_crops_and_pairs_times() {
+        let m = Fake {
+            bad: vec![],
+            short: false,
+        };
+        let r = render(&m, Path::new("t.mov"), &five(), Some((100, 100, 100, 50))).unwrap();
+        assert_eq!(r.frames.len(), 5);
+        assert_eq!(r.frames[2].0, 1200);
+        for (_, jpg) in &r.frames {
+            let img = image::load_from_memory(jpg).unwrap();
+            assert_eq!(img.dimensions(), (100, 50));
+        }
+    }
+
+    #[test]
+    fn crop_outside_the_frame_is_an_error() {
+        let m = Fake {
+            bad: vec![],
+            short: false,
+        };
+        let e = render(&m, Path::new("t.mov"), &five(), Some((3000, 10, 100, 50))).unwrap_err();
+        assert!(e.to_string().contains("2240\u{d7}1680"), "{e}");
+    }
+
+    #[test]
+    fn zero_size_crop_is_an_error() {
+        let m = Fake {
+            bad: vec![],
+            short: false,
+        };
+        assert!(render(&m, Path::new("t.mov"), &five(), Some((0, 0, 0, 50))).is_err());
+        assert!(render(&m, Path::new("t.mov"), &five(), Some((0, 0, 50, 0))).is_err());
+    }
+
+    #[test]
+    fn wrong_backend_length_is_an_error() {
+        let m = Fake {
+            bad: vec![],
+            short: true,
+        };
+        assert!(render(&m, Path::new("t.mov"), &five(), None).is_err());
     }
 
     #[cfg(target_os = "macos")]
@@ -247,8 +372,9 @@ mod tests {
         let p = plan(&q(200, 700), take_trim, info.fps);
         assert!(!p.times_ms.is_empty());
         let jpegs = render(&PlatformMedia, &info.path, &p, Some((20, 20, 100, 50))).unwrap();
-        assert_eq!(jpegs.len(), p.times_ms.len());
-        for (_, jpg) in &jpegs {
+        assert!(jpegs.failed.is_empty(), "{:?}", jpegs.failed);
+        assert_eq!(jpegs.frames.len(), p.times_ms.len());
+        for (_, jpg) in &jpegs.frames {
             let img = image::load_from_memory(jpg).unwrap();
             assert_eq!(
                 img.dimensions(),
@@ -260,6 +386,9 @@ mod tests {
         }
         // Uncropped frames are the take's pixel size, not downscaled below it.
         let full = PlatformMedia.frames_between(&info.path, &[0.5]).unwrap();
-        assert_eq!(full[0].dimensions(), (info.width, info.height));
+        assert_eq!(
+            full[0].as_ref().unwrap().dimensions(),
+            (info.width, info.height)
+        );
     }
 }

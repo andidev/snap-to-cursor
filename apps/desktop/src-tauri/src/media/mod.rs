@@ -46,8 +46,13 @@ pub trait MediaBackend: Send + Sync {
     fn decode(&self, path: &Path) -> anyhow::Result<DynamicImage>;
     /// `n` stills spread evenly over the whole video, at `(i + 0.5) * duration / n`.
     fn video_frames(&self, path: &Path, n: u32) -> anyhow::Result<Vec<DynamicImage>>;
-    /// Full-resolution stills at exactly these times (seconds), in order.
-    fn frames_between(&self, path: &Path, times_s: &[f64]) -> anyhow::Result<Vec<DynamicImage>>;
+    /// Full-resolution stills at exactly these times (seconds), in order. The outer error means the
+    /// file could not be opened; otherwise one result per time, same order and length.
+    fn frames_between(
+        &self,
+        path: &Path,
+        times_s: &[f64],
+    ) -> anyhow::Result<Vec<anyhow::Result<DynamicImage>>>;
     fn video_duration_secs(&self, path: &Path) -> anyhow::Result<f64>;
 }
 
