@@ -1,0 +1,169 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import Ready from "../src/recording/Ready";
+import RecPill from "../src/recording/RecPill";
+import Outline from "../src/recording/Outline";
+
+type Handler = (e: { payload: unknown }) => void;
+let handlers: Record<string, Handler[]> = {};
+let current: object | null = null;
+
+const state = (over: object = {}) => ({
+  phase: "ready",
+  elapsed_ms: 0,
+  disk_warning: false,
+  mic: false,
+  computer_audio: false,
+  show_clicks: true,
+  countdown_s: 0,
+  source: { area: { display: 1, rect: { x: 340, y: 196, w: 560, h: 420 } } },
+  frame: { x: 340, y: 196, w: 560, h: 420 },
+  overlay: { x: 100, y: 100, w: 1280, h: 800 },
+  ...over,
+});
+
+beforeEach(() => {
+  handlers = {};
+  current = state();
+  vi.mocked(listen).mockImplementation(async (event: string, h: unknown) => {
+    (handlers[event] ??= []).push(h as Handler);
+    return () => {};
+  });
+  vi.mocked(invoke).mockImplementation(async (cmd: string) => (cmd === "recording_state" ? current : null));
+});
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+});
+
+async function mount(ui: React.ReactElement) {
+  render(ui);
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+async function push(payload: object) {
+  await act(async () => {
+    for (const h of handlers["recording://state"] ?? []) h({ payload });
+  });
+}
+
+const calls = (cmd: string) => vi.mocked(invoke).mock.calls.filter(([c]) => c === cmd);
+
+describe("ready control", () => {
+  it("ready_window_pick_has_no_handles", async () => {
+    await mount(<Ready />);
+    expect(screen.getAllByTestId("handle")).toHaveLength(4);
+    await push(state({ source: { window: { id: 7, title: "Acme Projects" } } }));
+    expect(screen.queryAllByTestId("handle")).toHaveLength(0);
+    expect(screen.getByText(/Acme Projects/)).toBeTruthy();
+  });
+
+  it("draws_the_frame_at_frame_minus_overlay", async () => {
+    await mount(<Ready />);
+    const frame = screen.getByTestId("ready-frame");
+    expect(frame.style.left).toBe("240px");
+    expect(frame.style.top).toBe("96px");
+    expect(frame.style.width).toBe("560px");
+  });
+
+  it("ready_shows_audio_icon_only_when_on", async () => {
+    await mount(<Ready />);
+    expect(screen.queryByLabelText("Records computer audio")).toBeNull();
+    await push(state({ computer_audio: true }));
+    expect(screen.getByLabelText("Records computer audio")).toBeTruthy();
+  });
+
+  it("enter_records_and_esc_cancels", async () => {
+    await mount(<Ready />);
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(calls("recording_record")).toHaveLength(1);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(calls("recording_discard")).toHaveLength(1);
+  });
+
+  it("any_key_cancels_the_countdown", async () => {
+    await mount(<Ready />);
+    await push(state({ phase: "countdown", countdown_s: 3 }));
+    expect(screen.getByTestId("count").textContent).toBe("3");
+    fireEvent.keyDown(window, { key: "a" });
+    expect(calls("recording_cancel_countdown")).toHaveLength(1);
+    expect(calls("recording_record")).toHaveLength(0);
+  });
+
+  it("clicks_toggle_calls_the_command", async () => {
+    await mount(<Ready />);
+    fireEvent.click(screen.getByRole("button", { name: /Show clicks/ }));
+    expect(calls("recording_toggle_clicks")).toHaveLength(1);
+  });
+});
+
+describe("recording pill", () => {
+  it("pill_asks_inline_past_ten_seconds", async () => {
+    current = state({ phase: "recording", elapsed_ms: 42_000 });
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "recording_state" ? current : cmd === "recording_discard" ? "confirm_discard" : null,
+    );
+    await mount(<RecPill />);
+    expect(screen.getByText("0:42")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByText("Discard 0:42?")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(calls("recording_confirm")).toHaveLength(1);
+  });
+
+  it("pill_asks_when_the_tray_asks", async () => {
+    current = state({ phase: "recording", elapsed_ms: 12_000 });
+    await mount(<RecPill />);
+    await act(async () => {
+      for (const h of handlers["recording://ask"] ?? []) h({ payload: "confirm_restart" });
+    });
+    expect(screen.getByText("Restart 0:12?")).toBeTruthy();
+  });
+
+  it("pill_shows_disk_warning", async () => {
+    current = state({ phase: "recording", elapsed_ms: 5000, disk_warning: true });
+    await mount(<RecPill />);
+    expect(screen.getByText(/Low disk/)).toBeTruthy();
+  });
+
+  it("pill_stops_and_pauses", async () => {
+    current = state({ phase: "recording", elapsed_ms: 5000 });
+    await mount(<RecPill />);
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    expect(calls("recording_pause")).toHaveLength(1);
+    await push(state({ phase: "paused", elapsed_ms: 5000 }));
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect(calls("recording_resume")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: /Stop/ }));
+    expect(calls("recording_stop")).toHaveLength(1);
+  });
+
+  it("pill_has_a_drag_region", async () => {
+    current = state({ phase: "recording" });
+    await mount(<RecPill />);
+    expect(document.querySelector("[data-tauri-drag-region]")).not.toBeNull();
+  });
+});
+
+describe("outline", () => {
+  it("outline_is_dashed_red_and_grey_when_paused", async () => {
+    current = state({ phase: "recording" });
+    await mount(<Outline />);
+    const o = screen.getByTestId("outline");
+    expect(o.style.left).toBe("240px");
+    expect(o.style.outlineColor).toBe("rgb(217, 45, 32)");
+    await push(state({ phase: "paused" }));
+    expect(screen.getByTestId("outline").style.outlineColor).toBe("rgb(138, 143, 152)");
+  });
+});

@@ -1,0 +1,170 @@
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+/** A rect in global points. */
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Externally tagged, snake_case, like Rust's `Source`. */
+export type Source =
+  | { display: { id: number } }
+  | { area: { display: number; rect: Rect } }
+  | { window: { id: number; title: string } };
+
+export type Phase = "idle" | "ready" | "countdown" | "recording" | "paused" | "editing" | "exporting";
+
+/** `recording://state`, also what `recording_state` returns. */
+export interface StatePayload {
+  phase: Phase;
+  elapsed_ms: number;
+  disk_warning: boolean;
+  mic: boolean;
+  computer_audio: boolean;
+  show_clicks: boolean;
+  countdown_s: number;
+  source: Source | null;
+  frame: Rect | null;
+  /** The full-display window's frame: draw `frame` at `frame - overlay`. */
+  overlay: Rect | null;
+}
+
+export type Ask = "none" | "confirm_discard" | "confirm_restart" | "esc_again";
+
+/** The latest recording state: fetched once, then followed from the event. */
+export function useRecordingState(): StatePayload | null {
+  const [state, setState] = useState<StatePayload | null>(null);
+  useEffect(() => {
+    let live = true;
+    const un = listen<StatePayload>("recording://state", (e) => {
+      if (live) setState(e.payload);
+    });
+    invoke<StatePayload>("recording_state")
+      .then((s) => {
+        // An event that arrived first is newer than this answer.
+        if (live) setState((cur) => cur ?? s);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+      void un.then((f) => f());
+    };
+  }, []);
+  return state;
+}
+
+/** The frame in this window's own points, or null when either is unknown. */
+export function localFrame(s: StatePayload | null): Rect | null {
+  if (!s?.frame || !s.overlay) return null;
+  return { x: s.frame.x - s.overlay.x, y: s.frame.y - s.overlay.y, w: s.frame.w, h: s.frame.h };
+}
+
+/** `m:ss`. */
+export function fmtTime(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+export function isWindowSource(s: Source | null): s is { window: { id: number; title: string } } {
+  return !!s && "window" in s;
+}
+export function isAreaSource(s: Source | null): s is { area: { display: number; rect: Rect } } {
+  return !!s && "area" in s;
+}
+
+/** Icons from the mock (24-grid, stroked in the current colour). */
+export function Icon({ d, size = 14, fill = false }: { d: React.ReactNode; size?: number; fill?: boolean }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill={fill ? "currentColor" : "none"}
+      stroke={fill ? "none" : "currentColor"}
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="block"
+    >
+      {d}
+    </svg>
+  );
+}
+
+const MIC = (
+  <>
+    <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z" />
+    <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" />
+  </>
+);
+export const I = {
+  mic: <Icon d={MIC} />,
+  micOff: (
+    <Icon
+      d={
+        <>
+          {MIC}
+          <path d="M4 4l16 16" />
+        </>
+      }
+    />
+  ),
+  clicks: (
+    <Icon
+      d={
+        <>
+          <path d="M10 10l9.5 3.8-4 1.6-1.6 4z" />
+          <path d="M5.5 3.5l1.2 2M3 8l2.3.5M10 2.5l-.4 2.4" />
+        </>
+      }
+    />
+  ),
+  speaker: (
+    <Icon
+      d={
+        <>
+          <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" />
+          <path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" />
+        </>
+      }
+    />
+  ),
+  pause: (
+    <Icon
+      size={13}
+      fill
+      d={
+        <>
+          <rect x="6.5" y="5" width="3.5" height="14" rx="1" />
+          <rect x="14" y="5" width="3.5" height="14" rx="1" />
+        </>
+      }
+    />
+  ),
+  play: <Icon size={13} fill d={<path d="M8 5.5v13l10.5-6.5z" />} />,
+  restart: (
+    <Icon
+      size={13}
+      d={
+        <>
+          <path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3" />
+          <path d="M4.5 4v4h4" />
+        </>
+      }
+    />
+  ),
+  trash: <Icon size={13} d={<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13" />} />,
+  x: <Icon size={13} d={<path d="M6 6l12 12M18 6L6 18" />} />,
+  check: <Icon size={13} d={<path d="M5.5 12.5l4.5 4.5L19 7.5" />} />,
+  camera: <Icon size={12} d={<><path d="M4 8h3l1.5-2h7L17 8h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></>} />,
+  video: <Icon size={12} d={<><rect x="3" y="6.5" width="12.5" height="11" rx="2" /><path d="M15.5 10.5l5-3v9l-5-3z" /></>} />,
+};
+
+/** Shared class names of the dark controls (the mark menu's look). */
+export const DARK = "flex items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-ink p-1 text-[12.5px] text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]";
+export const DARK_BTN = "flex h-[26px] min-w-[26px] cursor-pointer items-center justify-center gap-[5px] rounded-md border-0 bg-transparent px-[7px] text-inherit hover:bg-[#3b3f48]";

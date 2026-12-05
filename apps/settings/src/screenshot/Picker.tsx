@@ -3,6 +3,7 @@ import { pickerMargin, pickerSize, setPickerMargin, toDisplay, type Margin } fro
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { PICKER_STYLES, PickerHighlight, type PickerStyle } from "./PickerHighlight";
+import { I, type Source } from "../recording/state";
 
 /** A rect in overlay-local points (this display's top-left is 0, 0). */
 export interface Rect {
@@ -23,6 +24,23 @@ interface PickerShow {
   style: PickerStyle;
   /** How far the overlay reaches past the display; sent when it shows, not with the image. */
   margin?: Margin;
+  /** `video` when the record shortcut opened it; Photo otherwise. */
+  mode?: "photo" | "video";
+  /** False below macOS 15 (and where recording isn't available): no Video segment. */
+  video?: boolean;
+}
+
+/** The window under the mouse as `picker_hover` reports it: its rect, and, when Rust knows them, its id and title. */
+type Hover = Rect & { id?: number; title?: string };
+
+/** Set once a pick has ended: the keys in the hint are for the first time only. */
+const HINT_SEEN_KEY = "snaptocursor.picker.hint-seen";
+function hintSeen() {
+  try {
+    return localStorage.getItem(HINT_SEEN_KEY) !== null;
+  } catch {
+    return false;
+  }
 }
 
 /** Rust hid the overlays: session `session` is over. */
@@ -65,7 +83,10 @@ function dragRect(a: Pt, b: Pt): Rect {
  */
 export default function Picker({ display }: { display: number }) {
   const [image, setImage] = useState<string | null>(null);
-  const [hover, setHover] = useState<Rect | null>(null);
+  const [hover, setHover] = useState<Hover | null>(null);
+  const [mode, setMode] = useState<"photo" | "video">("photo");
+  const [video, setVideo] = useState(false);
+  const [firstUse, setFirstUse] = useState(() => !hintSeen());
   const [drag, setDrag] = useState<{ start: Pt; end: Pt } | null>(null);
   const [style, setStyle] = useState<PickerStyle>("glow");
   /** Where the hint goes: the mouse, once it has moved over this overlay. */
@@ -82,11 +103,19 @@ export default function Picker({ display }: { display: number }) {
   /** The newest session seen, and the newest one that is over (finished, cancelled, hidden). */
   const session = useRef(0);
   const closed = useRef(0);
+  /** What the key handlers and `finish` need to know without being rebuilt. */
+  const pick = useRef({ mode: "photo" as "photo" | "video", video: false, frame: { x: 0, y: 0, w: 0, h: 0 } as Rect });
+  const hoverRaw = useRef<Hover | null>(null);
 
   /** Ends the current session here at once: the image goes, and late events for it are ignored. */
   const close = useCallback(() => {
     done.current = true;
     closed.current = Math.max(closed.current, session.current);
+    try {
+      localStorage.setItem(HINT_SEEN_KEY, "1");
+    } catch {
+      /* the hint just shows again */
+    }
     down.current = null;
     setMoving(false);
     setImage(null);
@@ -108,6 +137,13 @@ export default function Picker({ display }: { display: number }) {
           session.current = p.session;
           done.current = false;
           setStyle(styleOf(p));
+          const video = p.video === true;
+          const mode = video && p.mode === "video" ? "video" : "photo";
+          pick.current = { mode, video, frame: p.frame };
+          setVideo(video);
+          setMode(mode);
+          setFirstUse(!hintSeen());
+          hoverRaw.current = null;
           down.current = null;
           setMoving(false);
           setDrag(null);
@@ -133,9 +169,13 @@ export default function Picker({ display }: { display: number }) {
   const finish = useCallback(
     (gesture: Gesture) => {
       if (done.current) return;
+      const hovered = hoverRaw.current;
       close();
       // A failure is already logged by the app, and the overlay is closed either way.
-      invoke("picker_finish", { display, gesture }).catch(() => {});
+      if (pick.current.mode === "video" && pick.current.video) {
+        const { source, frame } = toSource(gesture, display, pick.current.frame, hovered);
+        invoke("recording_ready", { source, frame }).catch(() => {});
+      } else invoke("picker_finish", { display, gesture }).catch(() => {});
     },
     [display, close],
   );
@@ -155,6 +195,10 @@ export default function Picker({ display }: { display: number }) {
         invoke("picker_cancel").catch(() => {});
       } else if (e.key === "Enter" || (plain && e.key.toLowerCase() === "f" && !down.current)) {
         wholeDisplay();
+      } else if (plain && e.key.toLowerCase() === "v" && pick.current.video && !done.current) {
+        const next = pick.current.mode === "video" ? "photo" : "video";
+        pick.current.mode = next;
+        setMode(next);
       } else if (e.code === "Space" || e.key === " ") {
         e.preventDefault();
         if (down.current) setMoving(true);
@@ -186,11 +230,17 @@ export default function Picker({ display }: { display: number }) {
       const p = mouse.current;
       if (!p || down.current || done.current || hoverBusy.current) return;
       hoverBusy.current = true;
-      invoke<Rect | null>("picker_hover", { display, x: p.x, y: p.y })
+      invoke<Hover | null>("picker_hover", { display, x: p.x, y: p.y })
         .then((r) => {
-          if (!down.current) setHover(r ?? null);
+          if (!down.current) {
+            hoverRaw.current = r ?? null;
+            setHover(r ?? null);
+          }
         })
-        .catch(() => setHover(null))
+        .catch(() => {
+          hoverRaw.current = null;
+          setHover(null);
+        })
         .finally(() => {
           hoverBusy.current = false;
         });
@@ -305,7 +355,7 @@ export default function Picker({ display }: { display: number }) {
           </div>
         </>
       )}
-      {!area && at && !done.current && <Hint at={at} window={hover !== null} />}
+      {!area && at && !done.current && <Hint at={at} window={hover !== null} mode={mode} video={video} firstUse={firstUse} />}
       </div>
     </div>
   );
@@ -319,30 +369,93 @@ const LABEL_ROOM = { w: 250, h: 24 };
 /** Room the hint needs beside the mouse before it flips to the other side. */
 const HINT_ROOM = { w: 340, h: 40 };
 
-/** What a click, a drag and the keys do, next to the mouse. */
-function Hint({ at, window: overWindow }: { at: Pt; window: boolean }) {
+/** The picker's gesture as what Rust's recording takes (global points). */
+function toSource(
+  g: Gesture,
+  display: number,
+  frame: Rect,
+  hovered: Hover | null,
+): { source: Source; frame?: Rect } {
+  if (g.kind === "drag") {
+    const r = dragRect({ x: g.x, y: g.y }, { x: g.x2, y: g.y2 });
+    return { source: { area: { display, rect: { ...r, x: r.x + frame.x, y: r.y + frame.y } } } };
+  }
+  if (g.kind === "click" && hovered) {
+    const global = { x: hovered.x + frame.x, y: hovered.y + frame.y, w: hovered.w, h: hovered.h };
+    // Without the window's id (the hover only reports its rect) the window's area is recorded.
+    if (hovered.id !== undefined) {
+      return { source: { window: { id: hovered.id, title: hovered.title ?? "" } }, frame: global };
+    }
+    return { source: { area: { display, rect: global } } };
+  }
+  return { source: { display: { id: display } } };
+}
+
+/** What a click and a drag take, next to the mouse; Photo | Video when recording is available. */
+function Hint({
+  at,
+  window: overWindow,
+  mode,
+  video,
+  firstUse,
+}: {
+  at: Pt;
+  window: boolean;
+  mode: "photo" | "video";
+  video: boolean;
+  firstUse: boolean;
+}) {
   const flipX = at.x + 16 + HINT_ROOM.w > pickerSize().w;
   const flipY = at.y + 20 + HINT_ROOM.h > pickerSize().h;
   const k = (key: string) => <b className="font-semibold text-white">{key}</b>;
+  const seg = (name: "photo" | "video", label: string, icon: React.ReactNode) => (
+    <button
+      type="button"
+      tabIndex={-1}
+      aria-pressed={mode === name}
+      className={`flex h-[18px] items-center gap-1 rounded px-[7px] text-[11px] ${
+        mode === name ? "bg-white font-semibold text-ink" : "text-white/75"
+      }`}
+    >
+      {icon}
+      {label}
+    </button>
+  );
   return (
     <div
       data-testid="hint"
-      className="pointer-events-none absolute whitespace-nowrap rounded-md bg-black/75 px-2 py-1 text-[11px] text-white/80"
+      className={`pointer-events-none absolute flex items-center gap-[7px] whitespace-nowrap rounded-md bg-black/75 py-1 pr-2 text-[11px] text-white/80 ${
+        video ? "pl-1" : "pl-2"
+      }`}
       style={{
         left: flipX ? at.x - 16 : at.x + 16,
         top: flipY ? at.y - 20 : at.y + 20,
         transform: `translate(${flipX ? "-100%" : "0"}, ${flipY ? "-100%" : "0"})`,
       }}
     >
-      {overWindow ? (
-        <>
-          {k("Click")} this window · {k("Drag")} an area · {k("F")} whole screen · {k("Esc")} cancel
-        </>
-      ) : (
-        <>
-          {k("Click")} or {k("F")} whole screen · {k("Drag")} an area · {k("Esc")} cancel
-        </>
+      {video && (
+        <span role="radiogroup" aria-label="Take" className="inline-flex rounded-[5px] bg-white/15 p-0.5">
+          {seg("photo", "Photo", I.camera)}
+          {seg("video", "Video", I.video)}
+        </span>
       )}
+      <span>
+        {k("Click:")} {overWindow ? "this window" : "whole screen"} · {k("Drag:")} an area
+        {firstUse && (
+          <>
+            {" · "}
+            {k("F")} whole screen
+            {video && (
+              <>
+                {" · "}
+                {k("V")} photo/video
+              </>
+            )}
+            {" · "}
+            {k("Esc")} cancel
+          </>
+        )}
+      </span>
     </div>
   );
 }

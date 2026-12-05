@@ -12,6 +12,7 @@ type Handler = (e: { payload: unknown }) => void;
 let handlers: Record<string, Handler[]> = {};
 
 beforeEach(() => {
+  localStorage.clear();
   handlers = {};
   vi.mocked(listen).mockImplementation(async (event: string, h: unknown) => {
     (handlers[event] ??= []).push(h as Handler);
@@ -388,5 +389,100 @@ describe("picker overlay", () => {
     fireEvent.mouseUp(el, { clientX: 5, clientY: 5, button: 0 });
     fireEvent.keyDown(window, { key: "Enter" });
     expect(finishCalls().length).toBe(1);
+  });
+
+  describe("video mode", () => {
+    const showVideo = (session: number, mode: "photo" | "video", video = true) =>
+      send("picker:show", { display: 1, session, frame: FRAME, image: "frozen://1?s=1", style: "glow", mode, video });
+    const hoverHint = async (el: HTMLElement) => {
+      fireEvent.mouseMove(el, { clientX: 200, clientY: 100 });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      return screen.getByTestId("hint");
+    };
+    const pressed = (name: string) => screen.getByRole("button", { name }).getAttribute("aria-pressed");
+
+    it("hint_shows_photo_video_and_one_line", async () => {
+      render(<Picker display={1} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await showVideo(1, "photo");
+      const el = screen.getByTestId("picker");
+      const hint = await hoverHint(el);
+      expect(pressed("Photo")).toBe("true");
+      expect(pressed("Video")).toBe("false");
+      expect(hint.textContent).toContain("Click:");
+      expect(hint.textContent).toContain("Drag:");
+      // First use: the keys are listed too.
+      expect(hint.textContent).toContain("V");
+      expect(hint.textContent).toContain("Esc");
+      fireEvent.keyDown(window, { key: "v" });
+      expect(pressed("Photo")).toBe("false");
+      expect(pressed("Video")).toBe("true");
+      fireEvent.keyDown(window, { key: "V" });
+      expect(pressed("Photo")).toBe("true");
+    });
+
+    it("the_keys_show_only_on_first_use", async () => {
+      localStorage.setItem("snaptocursor.picker.hint-seen", "1");
+      render(<Picker display={1} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await showVideo(1, "photo");
+      const hint = await hoverHint(screen.getByTestId("picker"));
+      expect(hint.textContent).toContain("Click:");
+      expect(hint.textContent).not.toContain("Esc");
+      expect(hint.textContent).not.toContain("cancel");
+    });
+
+    it("below_macos_15_there_is_no_video_segment", async () => {
+      render(<Picker display={1} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await showVideo(1, "photo", false);
+      const hint = await hoverHint(screen.getByTestId("picker"));
+      expect(screen.queryByRole("button", { name: "Video" })).toBeNull();
+      expect(hint.textContent).toContain("Click:");
+      // V does nothing then.
+      fireEvent.keyDown(window, { key: "v" });
+      fireEvent.mouseDown(screen.getByTestId("picker"), { clientX: 10, clientY: 20, button: 0 });
+      fireEvent.mouseUp(screen.getByTestId("picker"), { clientX: 110, clientY: 70, button: 0 });
+      expect(finishCalls()).toHaveLength(1);
+    });
+
+    it("video_finish_calls_recording_ready_with_the_area_in_global_points", async () => {
+      render(<Picker display={1} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await send("picker:show", {
+        display: 1, session: 1, frame: { x: 100, y: 50, w: 1512, h: 982 }, image: "frozen://1?s=1",
+        style: "glow", mode: "video", video: true,
+      });
+      const el = screen.getByTestId("picker");
+      fireEvent.mouseDown(el, { clientX: 10, clientY: 20, button: 0 });
+      fireEvent.mouseMove(el, { clientX: 110, clientY: 70 });
+      fireEvent.mouseUp(el, { clientX: 110, clientY: 70, button: 0 });
+      expect(finishCalls()).toHaveLength(0);
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toEqual([
+        ["recording_ready", { source: { area: { display: 1, rect: { x: 110, y: 70, w: 100, h: 50 } } }, frame: undefined }],
+      ]);
+    });
+
+    it("video_whole_screen_is_a_display_source", async () => {
+      render(<Picker display={1} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await showVideo(1, "video");
+      fireEvent.keyDown(window, { key: "f" });
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toEqual([
+        ["recording_ready", { source: { display: { id: 1 } }, frame: undefined }],
+      ]);
+    });
   });
 });
