@@ -1,6 +1,6 @@
 # Checklist results: Mac screen recording, 2026-12-05
 
-Section 15 of [manual-checklist.md](manual-checklist.md), run on the release build installed in /Applications (branch `claude/screen-cost-recording-a21a38` at a6ad64f), signed with the andidev certificate. MacBook Air, built-in Retina display (1680 × 1050 pt), macOS 27.2, one display.
+Section 15 of [manual-checklist.md](manual-checklist.md), run on the release build installed in /Applications (branch `claude/screen-cost-recording-a21a38` at a6ad64f), signed with the andidev certificate. MacBook Air, built-in Retina display (1680 × 1050 pt), macOS 27.2; for step 25 an external 3440 × 1440 display at 1×.
 
 Most steps were run by Claude with scripted input: CGEvent keys and clicks from a small driver, window captures with `screencapture -l`, and the MCP tools called over HTTP. Key presses were sent only after checking that SnapToCursor was the front app. The test page was the token test's fixture, opened in its own Chrome profile. Steps marked **owner** need a person: a human click on the tray menu, unplugging hardware, a second display, Slack, or a voice.
 
@@ -30,7 +30,7 @@ Most steps were run by Claude with scripted input: CGEvent keys and clicks from 
 | 22 | Our UI out of the video | ✅ The pill, outline, countdown and the ⌘⇧2 picker opened mid-recording are in none of the frames. |
 | 23 | ⌘⇧2 during a recording | ✅ ⌘⇧2 opens the photo picker while recording; ⌘⇧1 stops the recording. During an export: **owner**. |
 | 24 | Transparent windows, pill drag | ✅ Transparent, with no box around the controls. Clicks outside the pill reach the app below, and Chrome keeps the menu bar after Record. ⚠️ A synthetic drag on the pill didn't move it (twice): **owner** to check by hand. |
-| 25 | Two displays | **owner** |
+| 25 | Two displays | ✅ With an external 3440 × 1440 display at 1× above the built-in one: the picker and its toolbar follow the mouse to the external display. An area there records at 600 × 400 for 600 × 400 pt (1×), and the whole external display at 3440 × 1440; the editor opens on that display. Dragging a ready area towards the other display stops it at its own display's edge. ⚠️ With the mouse on the external display, the F key picked the built-in display; the toolbar's Full screen button picked the right one (finding 7). ⚠️ The first picker after connecting the display drew nothing on it, not even the toolbar; the second try was fine (finding 8). |
 | 26 | Settings shortcut | **owner** |
 | 27 | macOS 14 | Not run (no macOS 14 machine). |
 
@@ -42,3 +42,5 @@ Most steps were run by Claude with scripted input: CGEvent keys and clicks from 
 4. The ready control changes width when Show clicks turns off and on, which moves the buttons under the mouse.
 5. Once, the editor's first clicks after Stop were ignored. Not reproduced since.
 6. Checklist step 21 can't produce a failed export as written.
+7. With the mouse on another display, the F key takes the display of the focused picker window instead of the one under the mouse.
+8. The first picker after a display is connected draws nothing on that display.
