@@ -1361,13 +1361,18 @@ pub async fn set_screenshot_mark_style(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rect { x, y, w, h }
+    }
 
     /// A second display: F with the keyboard in the main display's overlay and the mouse on the
     /// other goes to the other (the hands-on test took the main one).
     #[test]
     fn a_key_goes_to_the_overlay_under_the_mouse() {
-        let main = Rect { x: 0., y: 0., w: 1680., h: 1050. };
-        let above = Rect { x: -671., y: -1440., w: 3440., h: 1440. };
+        let main = r(0., 0., 1680., 1050.);
+        let above = r(-671., -1440., 3440., 1440.);
         let displays = [(1, main), (2, above)];
         let at = |x: f64, y: f64| Some(crate::screenshot::Point { x, y });
         assert_eq!(key_target(&displays, at(1000., -700.), 1), Some(2));
@@ -1376,11 +1381,6 @@ mod tests {
         assert_eq!(key_target(&displays, at(800., 500.), 1), None);
         assert_eq!(key_target(&displays, at(5000., 5000.), 1), None);
         assert_eq!(key_target(&displays, None, 1), None);
-    }
-    use super::*;
-
-    fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
-        Rect { x, y, w, h }
     }
 
     #[test]
