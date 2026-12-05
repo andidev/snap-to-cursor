@@ -1,0 +1,7 @@
+# Settings for zizmor, the GitHub Actions scanner in security.yml.
+rules:
+  cache-poisoning:
+    ignore:
+      # release.yml turns both caches off for a tag (the only run that publishes), with
+      # conditions zizmor can't read. Pull request dry runs keep the caches, to stay fast.
+      - release.yml
