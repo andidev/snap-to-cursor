@@ -25,6 +25,10 @@
     minimumReleaseAge: null,
     automerge: true,
   },
+  // Renovate merges by itself only when every check on the PR is green (tests included).
+  // GitHub's own auto-merge would wait only for the checks branch protection requires, and
+  // the tests can't be required there: they skip docs-only changes.
+  platformAutomerge: false,
   packageRules: [
     {
       // Everything except major versions: one PR, merged by itself once the tests pass.
