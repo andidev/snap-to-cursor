@@ -243,6 +243,23 @@ pub fn write_clipboard(input: &PasteInput) -> anyhow::Result<()> {
     })
 }
 
+/// A finished file for ⌘V: its file URL plus its absolute path as plain text, which Finder,
+/// Slack and terminals accept.
+pub fn write_file_clipboard(path: &Path) -> anyhow::Result<()> {
+    autoreleasepool(|_| {
+        let path = absolute(path);
+        anyhow::ensure!(path.is_file(), "{} is not a file", path.display());
+        let url = file_url_string(&path)?;
+        let text = NSString::from_str(&path.to_string_lossy());
+        let pb = NSPasteboard::generalPasteboard();
+        pb.clearContents();
+        let ok = pb.setString_forType(&url, unsafe { NSPasteboardTypeFileURL })
+            && pb.setString_forType(&text, unsafe { NSPasteboardTypeString });
+        anyhow::ensure!(ok, "could not write the file to the clipboard");
+        Ok(())
+    })
+}
+
 /// Locked when `CGSSessionScreenIsLocked` is true or `kCGSSessionOnConsoleKey`
 /// is false (fast user switching, or asleep at the login window). A missing key
 /// says nothing either way.

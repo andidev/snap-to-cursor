@@ -5,3 +5,6 @@ pub mod model;
 pub mod motion;
 pub mod settings;
 pub mod tap;
+pub mod contact;
+pub mod deliver;
+pub mod gif;
