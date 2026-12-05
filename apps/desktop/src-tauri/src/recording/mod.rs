@@ -5,6 +5,9 @@ pub mod model;
 pub mod motion;
 pub mod settings;
 pub mod tap;
+// Used by the Mac recorder; the Windows one comes in a later task.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod capture_rules;
 pub mod contact;
 pub mod deliver;
 pub mod frames;
@@ -22,3 +25,5 @@ pub mod serve;
 pub mod session;
 pub mod tray;
 pub mod ui;
+#[cfg(target_os = "windows")]
+mod windows;

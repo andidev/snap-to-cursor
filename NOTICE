@@ -3,3 +3,5 @@ Copyright 2026 Anders Steiner
 
 This product is licensed under the Apache License, Version 2.0.
 See the LICENSE file for the full text.
+
+crates/scap-direct3d: from Cap (https://github.com/CapSoftware/Cap), MIT License, Copyright (c) 2023 Cap Software, Inc.
