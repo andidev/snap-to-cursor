@@ -8,3 +8,5 @@ pub mod tap;
 pub mod contact;
 pub mod deliver;
 pub mod gif;
+pub mod recorder;
+pub mod session;
