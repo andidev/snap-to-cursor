@@ -8,6 +8,15 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ### Added
 
+- Screen recording on the Mac: press ⌘⇧1 (or choose **Record Screen**) to pick a window, an area
+  or a whole screen, then record with an optional microphone, computer audio, a ring drawn at each
+  click and an optional 3 or 5 s countdown. A small pill (stop, pause, restart, discard) and the
+  menu bar icon control it, and neither is in the video. The editor plays the clip, trims both ends
+  on a filmstrip, and exports MP4 or GIF (up to 30 s) to the clipboard or a folder in the background;
+  **Edit Last Capture** reopens it. Agents get a cheap overview from `get_latest_capture` (a contact
+  sheet, the clicks and where the screen moved, as text) and can look closer with the new
+  `get_recording_frames` tool. Needs macOS 15 and Screen Recording permission (Microphone, if you
+  turn it on). Windows and Linux are next.
 - Screenshots on the Mac: press ⌘⇧2 to pick a window, an area or the whole screen, and mark it
   up with arrows, rectangles, multi-line text, pencil and blur in three sizes (keys A or L, R, T, P, B;
   ⇧, ⌥, ⌘D, ⌘⇧> / ⌘⇧< and the arrow keys work as in Figma; ⇧-click or ⌘A selects several marks to

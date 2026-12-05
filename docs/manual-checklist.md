@@ -278,3 +278,73 @@ Expected:
 - 14: Each colour dot sits in the middle of its ring.
 
 - [ ] two displays  - [ ] Retina and 1×  - [ ] Settings in the image  - [ ] full screen  - [ ] colours  - [ ] paste in each app  - [ ] folder and fallback  - [ ] Esc  - [ ] shortcut again  - [ ] agent  - [ ] display added  - [ ] quit  - [ ] no permission  - [ ] swatches
+
+## 15. Mac screen recording
+
+Recording is built and unit-tested, but capture, the permissions, the transparent controls, video playback in the editor and the real exports are only checked here. Do this with a debug build run from a terminal (log lines show there), and the release install for the permission prompts. Results go in `checklist-results-<date>-mac-recording.md`, written in the same way as [checklist-results-2026-12-04-screenshots.md](checklist-results-2026-12-04-screenshots.md).
+
+Before you start:
+- macOS 15 or later, Screen Recording allowed. Microphone not asked yet (reset it with `tccutil reset Microphone dev.andidev.snaptocursor`) for step 3.
+- Steps 18 and 25 need a second Retina display, and a 1× one if you have it.
+- Settings → Screen recordings: Goes to Clipboard, Format MP4, Countdown Off, Record computer audio off, Microphone Off, Show clicks on.
+- A page with something moving and clickable (the token test's fixture, `scripts/eval/recording-tokens/fixture/index.html`, will do), and a few seconds of speech or music for the audio steps.
+
+Steps:
+1. **Start.** Press ⌘⇧1. Press V twice in the picker, then Esc. Open the menu bar icon and choose **Record Screen**.
+2. **Sources.** Record, in turn: a window (click it), an area (drag one), and a whole screen (click its outer edge). Move the window while you record it. Stop each with ■ in the pill.
+3. **Mic.** In the ready control, click Mic the first time (permission not asked yet) and allow it; record a few seconds of speech. Then repeat with the permission denied in System Settings (turn Mic off for SnapToCursor) and click Mic. Then with Mic off.
+4. **Mic device list.** Settings → Screen recordings → Microphone: open the list with a USB or Bluetooth mic connected, pick it, then record. Unplug the mic mid-recording.
+5. **Computer audio.** Turn on Settings → Record computer audio, play a sound from another app, record, and play the result.
+6. **Show clicks.** Record with Show clicks on, click three times, play the clip. Repeat with it off.
+7. **Countdown.** Set Countdown to 3 s, press Record. Press a key during the count. Press Record again and let it run.
+8. **Pause.** Record, pause for about 5 s with something moving on screen, resume, stop.
+9. **Restart and discard, under 10 s.** Record for under 10 s, then press ↺ and then 🗑 in the pill.
+10. **Restart and discard, over 10 s.** The same, after 15 s. Answer the question with its tick once, and with Keep recording once.
+11. **Tray menu while recording.** Open the menu bar icon, choose Pause, Resume, Restart, Discard and Stop Recording (one per recording).
+12. **Editor.** Stop a 20 s recording. Click the stage and press Space to play. Drag each trim handle, watch the label, press Space again.
+13. **Filmstrip.** Look at the strip under the clip with a moving page, and at its thumbnails after you trim.
+14. **Format.** Pick MP4, then GIF. Trim to over 30 s kept, and then to under. Turn the mic on before recording and pick GIF.
+15. **To the clipboard.** MP4 and then GIF with Goes to Clipboard, Done. ⌘V into Slack, a Finder window, and Claude Code in a terminal.
+16. **To a folder.** Switch Goes to to a folder, Done, twice in the same minute. Delete the folder and do it again.
+17. **Esc.** Stop a recording under 10 s and press Esc. Stop one over 10 s, or trim a short one, and press Esc, then Esc again. Press the window's close button on another. Copy some text first, and check the clipboard afterwards.
+18. **Edit Last Capture.** After Done, choose **Edit Last Capture** from the menu bar icon. Change the trim, press Done, press Esc on another reopen.
+19. **Agent.** After Done on a clip with clicks and a change on screen, ask an agent to call `get_latest_capture`, then `get_recording_frames` for a time range and a crop.
+20. **Click times.** Record three clicks you time against the clock on screen. Read the clicks in `get_latest_capture` and watch the video at those times.
+21. **Failed export.** Mount a small disk image (`hdiutil create -size 5m -fs HFS+ -volname Full /tmp/full.dmg`), fill it, set it as the save folder, record 20 s and press Done.
+22. **Our UI out of the video.** Record with the pill and the outline visible, with the countdown on, and press ⌘⇧2 during the recording. Play the clip.
+23. **⌘⇧2 during a recording.** Take a screenshot while recording, and again while an export runs. Press ⌘⇧1 while recording.
+24. **Transparent windows and the pill.** While Ready and Recording, look at the ready control, the outline and the pill over a busy desktop. Drag the pill. Click through the area around it.
+25. **Two displays.** Record an area on each display, and a whole screen on each. Drag the area from one display to the other in the ready state.
+26. **Settings.** Change the shortcut in Settings → Screen recordings, then press the new keys, and the old ones. Change Goes to, Format and Countdown and open the picker again. On macOS 14, read the Settings group.
+27. **macOS 14.** In a VM, or by reading the check: the menu item, the picker and Settings.
+
+Expected:
+- 1: The picker opens with Photo | Video, Video chosen; V switches it; the hint's key line shows only the first time. The menu item does the same as the shortcut.
+- 2: The window outline is plain, labelled "follows the window", and the recording follows the window when it moves. The area has the white corners, and the label shows its size. The screen has a plain outline. The pill sits under the area, or near the bottom centre for a whole screen.
+- 3: The first click asks for microphone permission, and the clip has the voice. When denied, a small popover offers **Open Settings** and recording still works without sound. With Mic off the clip is silent, and the pill shows no mic icon (it does when on).
+- 4: The list holds the real devices, with Off at the top; the choice sticks (the ready control shows the name). Unplugging keeps the recording going, without the mic, and says so.
+- 5: The clip has the other app's sound; the pill shows the speaker icon while it records.
+- 6: With it on, a ring appears in the video at each click. With it off, no ring, but the agent still gets the clicks as text.
+- 7: The count shows 3, 2, 1 inside the frame, and is not in the video. A key cancels it and goes back to ready. Without one, the recording starts at 0.
+- 8: The timer stops during the pause, the outline turns grey, and the video has no gap or frozen stretch where you paused.
+- 9: Under 10 s, both act at once and ask nothing. Restart starts a new take; Discard returns to idle and the editor doesn't open.
+- 10: A question like "Discard 0:15? ✓" shows inline in the pill; ✓ confirms, and Keep recording leaves the recording running.
+- 11: Each item does what it says; Restart and Discard past 10 s ask in the pill first. The menu bar shows `● m:ss`, and the menu names the time.
+- 12: The editor opens on the clip at its own size, on the source's display. Click or Space plays and pauses; playback stops at the kept end. Dragging a handle scrubs the video and the label shows "0:03.1 – 0:18.6 · 15.5 s of 0:21.4". The handles stop 1 s short of each other.
+- 13: The strip shows frames across the whole take, and still does after a trim.
+- 14: GIF greys out past 30 s of kept range, with a hint to trim. With the mic on and GIF, the bar says "GIF has no sound" and Done still works. The estimate in the bar follows the choice (≈ 4.2 MB style).
+- 15: Done closes the editor at once. The menu shows "Exporting recording… n%" with Cancel, then a notification: "Copied. Press ⌘V where you want it." It pastes as a video or a GIF in Slack, as a file in Finder, and as the file's path in Claude Code.
+- 16: A notification says "Saved to <folder>: SnapToCursor <date> at <time>.mp4"; the second file doesn't overwrite the first (it has "(2)"). The deleted folder falls back to Downloads, and a notification says so.
+- 17: Under 10 s and untrimmed, one Esc discards. Otherwise the first Esc shows "Press Esc again to discard this recording", and the second discards. The close button does the same. The clipboard holds what it did before.
+- 18: The editor reopens on the untrimmed take, with the earlier trim. Done again re-exports. Esc on a reopened clip closes the editor and deletes nothing.
+- 19: `get_latest_capture` returns `contact.jpg` (up to 8 stamped tiles), the clicks as text (`0:02.4 click at (954, 342)`), the motion list, the duration, size, fps and audio, and the file paths. `get_recording_frames` returns at most 20 images, says when it thinned them, and crops. Times count from the kept start.
+- 20: The clicks in the overview match the video at those times, within a frame or two.
+- 21: The export fails. The tray shows `⚠︎`, and its menu has "Couldn't save the recording" with **Try again** and **Open in editor** (the actions are in the tray menu, not in the notification). Try again after freeing space works. Open in editor reopens the clip. While it's failed, the agent tools say it failed.
+- 22: The pill, the outline, the countdown, the ready control and the picker are in none of the clip, including the ⌘⇧2 picker.
+- 23: ⌘⇧2 works and gives a normal screenshot, with no recording controls in it. ⌘⇧1 during a recording stops it. Record Screen and Edit Last Capture are greyed out while recording or editing.
+- 24: The windows are transparent, with no grey or black box around the control, outline or pill. The pill drags by its background, and clicks outside it reach the app below. The recorded app keeps the keyboard after Record.
+- 25: Each display records at its own scale: Retina clips have twice the pixels of the points picked. The picker and ready control show on the right display.
+- 26: The shortcut changes at once, with no restart; the old keys do nothing and the menu bar item shows the new ones. The picker uses the new settings.
+- 27: On macOS 14 the menu item reads "Record Screen — Needs macOS 15" and is greyed out, the picker has no Video segment, and Settings shows one line saying recordings need macOS 15.
+
+- [ ] start  - [ ] window, area, screen  - [ ] mic on, off, denied  - [ ] mic device list  - [ ] computer audio  - [ ] show clicks  - [ ] countdown  - [ ] pause  - [ ] restart and discard under 10 s  - [ ] restart and discard over 10 s  - [ ] tray menu  - [ ] editor plays `rec://` video and trims  - [ ] filmstrip  - [ ] MP4 and GIF (over 30 s greyed out)  - [ ] GIF with mic  - [ ] clipboard in Slack, Finder, Claude Code  - [ ] folder  - [ ] Esc rules  - [ ] Edit Last Capture  - [ ] agent results  - [ ] click times  - [ ] failed export  - [ ] our UI not in the video  - [ ] ⌘⇧2 during a recording  - [ ] transparent windows and pill drag  - [ ] two displays, Retina  - [ ] Settings shortcut  - [ ] macOS 14
