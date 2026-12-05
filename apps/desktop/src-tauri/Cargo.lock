@@ -4293,7 +4293,6 @@ dependencies = [
  "windows",
  "wl-clipboard-rs",
  "x11rb 0.14.0",
- "zbus 5.19.0",
  "zbus 6.6.0",
 ]
 
@@ -5098,6 +5097,7 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -6371,6 +6371,7 @@ dependencies = [
  "serde_repr",
  "socket2",
  "tokio",
+ "tracing",
  "uds_windows",
  "uuid",
  "windows-sys 0.61.2",
@@ -6575,6 +6576,7 @@ dependencies = [
  "futures-io",
  "rustix",
  "socket2",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 

@@ -90,7 +90,7 @@ objc2-user-notifications = "0.3"
 libc = "0.2"
 dirs = "6"
 tempfile = "3"
-zbus = "5"
+zbus = "6"
 x11rb = { version = "0.14", features = ["xtest"] }
 wl-clipboard-rs = "0.9"
 # The RemoteDesktop portal presses Ctrl+V on Wayland. Both features are needed: remote_desktop
