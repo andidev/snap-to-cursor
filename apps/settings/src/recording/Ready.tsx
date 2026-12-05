@@ -287,7 +287,8 @@ export default function Ready() {
               className={`${DARK_BTN} ${micOn ? "bg-[#3b3f48]" : ""}`}
               onClick={toggleMic}
             >
-              {micOn ? I.mic : I.micOff}Mic{!micOn && <span className="text-white/60"> off</span>}
+              {micOn ? I.mic : I.micOff}Mic
+              <OffTag off={!micOn} />
             </button>
           )}
           {s.computer_audio && (
@@ -308,7 +309,8 @@ export default function Ready() {
             onClick={toggleClicks}
           >
             {/* On has the hover's colour: under the mouse, only "off" shows that it changed. */}
-            {I.clicks}Show clicks{!showClicks && <span className="text-white/60"> off</span>}
+            {I.clicks}Show clicks
+            <OffTag off={!showClicks} />
           </button>
           <span className="mx-0.5 h-4 w-px bg-white/20" />
           <button
@@ -366,5 +368,20 @@ export default function Ready() {
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * A toggle's grey "off". When on, it keeps its room with an invisible "off" drawn by CSS (not
+ * text, so the button's name and text don't say off), so the control's width never changes
+ * and its buttons don't move under the mouse.
+ */
+function OffTag({ off }: { off: boolean }) {
+  return off ? (
+    <span data-testid="off-tag" className="text-white/60">
+      {" off"}
+    </span>
+  ) : (
+    <span data-testid="off-tag" aria-hidden="true" className="invisible after:content-['off']" />
   );
 }

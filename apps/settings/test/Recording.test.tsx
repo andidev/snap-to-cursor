@@ -173,6 +173,31 @@ describe("ready control", () => {
     expect(btn().textContent).not.toMatch(/off/);
   });
 
+  it("show_clicks_and_mic_keep_room_for_off_so_the_control_never_changes_width", async () => {
+    // The hands-on test: "off" coming and going moved the buttons by about 10 pt under the mouse.
+    let on = true;
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "recording_state") return current;
+      if (cmd === "recording_toggle_clicks") return (on = !on);
+      return null;
+    });
+    await mount(<Ready />);
+    const tag = (name: RegExp) => screen.getByRole("button", { name }).querySelector('[data-testid="off-tag"]');
+    // On: the room is there, invisible, drawn by CSS rather than text.
+    expect(tag(/Show clicks/)?.className).toMatch(/\binvisible\b/);
+    expect(tag(/Show clicks/)?.className).toContain("after:content-['off']");
+    expect(tag(/Show clicks/)?.textContent).toBe("");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Show clicks/ }));
+      await Promise.resolve();
+    });
+    // Off: the same slot shows "off".
+    expect(tag(/Show clicks/)?.className).not.toMatch(/\binvisible\b/);
+    expect(tag(/Show clicks/)?.textContent).toBe(" off");
+    // Mic keeps the same slot whichever way it is.
+    expect(tag(/Mic/)).toBeTruthy();
+  });
+
   it("show_clicks_follows_every_new_state_from_rust", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
       if (cmd === "recording_state") return current;
