@@ -96,6 +96,8 @@
 - ⌘⇧2 still takes screenshots during a recording or export.
 - Record Screen and Edit Last Capture are greyed out while a recording or its editor is open.
 
+**Execution order:** 1, 2, 3, 4, 7, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15. Task 7 (GIF, contact sheet, `Deliver`) runs before Task 5, which uses all three. Task 7's `platform_deliver` needs no `Recorder`.
+
 ## Review Focus
 
 1. **The recorded window closes, or the display goes away, mid-recording.** The recording should stop on its own, keep what it has and open the editor. It must never hang or lose the take. → `source_lost_stops_and_keeps_take` (Task 5).
@@ -303,7 +305,7 @@
   - `only_one_recording`: `ready()` while Recording is an error.
 - [ ] **Step 2: Run** them and expect FAIL.
 - [ ] **Step 3: Implement.**
-  - Finishing (clipboard or folder) goes through the `Deliver` trait (defined here in `recorder.rs`: `clipboard_file(&Path)` and `to_folder(&Path) -> PathBuf`), injected so it can be faked. Task 7 gives the real one, `platform_deliver`.
+  - Finishing (clipboard or folder) goes through the `Deliver` trait from Task 7 (`recording::deliver`), injected so it can be faked.
   - `done()` spawns the export on a thread. GIF goes through Task 7's `gif::encode`, and MP4 through `Recorder::export_mp4`.
   - Then Task 7's `contact::build` runs, then the record becomes `Ready`.
 - [ ] **Step 4: Run** them and expect PASS.
@@ -353,6 +355,7 @@ What it does:
   pub fn gif::encode(index: &TapIndex, trim: Trim, out: &Path, progress: &dyn Fn(u8)) -> anyhow::Result<()>; // ≤15 fps, loops, errors if trim > 30 s
   pub fn contact::pick(index: &TapIndex, motion: &[Motion], trim: Trim) -> Vec<u64>;  // ≤8 t_ms, first frame always, then largest-change frames, sorted
   pub fn contact::build(index: &TapIndex, picks: &[u64], trim: Trim, out: &Path) -> anyhow::Result<()>; // 4×2 grid, long edge ≤1568, kept-time stamps bottom-left
+  pub trait Deliver: Send + Sync { fn clipboard_file(&self, path: &Path) -> anyhow::Result<()>; fn to_folder(&self, path: &Path) -> anyhow::Result<PathBuf>; }
   pub fn platform_deliver(settings: Arc<DeliverySettings>) -> Arc<dyn Deliver>;
   ```
 - The time stamps on the sheet are drawn with the bitmap digits already used for picker labels, or a tiny built-in 5 × 7 font. No font crate.
@@ -430,7 +433,7 @@ What it does:
 
 - [ ] **Step 1: Write the failing tests** for the pure parts:
   - `menu_items_for_phase`: a function `menu_model(phase, supported, exporting_pct) -> Vec<MenuItem>`. Idle on 15 gives Record Screen enabled. Idle on 14 gives it disabled, with the accessory `Needs macOS 15`. Recording gives Stop, Pause, Restart, Discard and Take Screenshot. Exporting gives a header with the percentage and a Cancel item.
-  - `trim_keeps_one_second_and_order`: `recording_set_trim(18000, 3000)` on a 21 s take gives 17000–18000, keeping order with 1 s minimum. A trim of 5000–5200 gives 5000–6000.
+  - `trim_keeps_one_second_and_order`: `recording_set_trim(18000, 3000)` on a 21 s take gives 18000–19000 (when end < start + 1 s, end becomes start + 1 s, capped at the take length, and start then becomes end − 1 s). `recording_set_trim(20500, 3000)` gives 20000–21000. A trim of 5000–5200 gives 5000–6000.
   - `shortcut_stops_while_recording`: the record shortcut in Recording calls `stop`.
 - [ ] **Step 2: Run** them and expect FAIL.
 - [ ] **Step 3: Implement.** The overlays are created hidden ahead of time, like the picker's, so showing them is immediate.
