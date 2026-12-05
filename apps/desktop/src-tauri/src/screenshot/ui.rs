@@ -491,6 +491,8 @@ struct Shown {
 impl Shown {
     /// Keeps `p`: a newer session replaces what was kept; the same session's later payloads
     /// add to it (the image comes after the show, the show's mouse, Dock and shortcuts stay).
+    /// The mode stays as kept: a payload's mode was read before it went out, so it can be
+    /// older than a switch [`Shown::set_mode`] already has.
     fn remember(&mut self, p: &ShowPayload) {
         if p.session <= self.closed {
             return;
@@ -499,7 +501,6 @@ impl Shown {
             Some(kept) if kept.session == p.session => {
                 kept.frame = p.frame;
                 kept.style = p.style;
-                kept.mode = p.mode;
                 kept.video = p.video;
                 if p.image.is_some() {
                     kept.image.clone_from(&p.image);
@@ -548,10 +549,21 @@ static SHOWN: std::sync::Mutex<Shown> = std::sync::Mutex::new(Shown {
     closed: 0,
 });
 
-/// What overlay `display` should show now, for its page once it has loaded (see [`Shown`]).
+/// What overlay `display` should show now, for its page once it has loaded (see [`Shown`]),
+/// in the session's mode as it is now.
 #[tauri::command]
-pub fn picker_current(display: u32) -> Option<ShowPayload> {
-    SHOWN.lock().unwrap().current(display)
+pub async fn picker_current(app: AppHandle, display: u32) -> Option<ShowPayload> {
+    let mut p = SHOWN.lock().unwrap().current(display)?;
+    let session = session_state(&app);
+    let id = p.session;
+    let mode = tauri::async_runtime::spawn_blocking(move || session?.picking_mode(id))
+        .await
+        .ok()
+        .flatten();
+    if let Some(mode) = mode {
+        p.mode = mode;
+    }
+    Some(p)
 }
 
 /// ⌘⇧2 or the menu's Take Screenshot. The session may wait on a pick being saved or ask for
@@ -1579,6 +1591,11 @@ mod tests {
         assert_eq!(now.mouse, Some(true));
         assert_eq!(now.dock, Some(0.));
         assert_eq!(now.mode, PickerMode::Photo);
+        // An image read before a switch doesn't undo it.
+        let mut late = show(5, Some("frozen://2?s=5"), None);
+        late.mode = PickerMode::Video;
+        shown.remember(&late);
+        assert_eq!(shown.current(2).unwrap().mode, PickerMode::Photo);
         // An older session's late image changes nothing.
         shown.remember(&show(4, Some("frozen://2?s=4"), None));
         assert_eq!(shown.current(2).unwrap().session, 5);
