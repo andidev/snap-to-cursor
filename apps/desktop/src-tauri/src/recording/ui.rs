@@ -268,6 +268,21 @@ impl Recording {
         }
     }
 
+    /// Try again (`retry`) or Open in editor after a failed export. The tray's failure clears,
+    /// and comes back if this fails too, so Try again stays on offer.
+    fn after_failure(&self, retry: bool) -> anyhow::Result<()> {
+        self.failed.store(false, Ordering::Relaxed);
+        let result = if retry {
+            self.session.retry_export()
+        } else {
+            self.session.reopen_last().map(|_| ())
+        };
+        if result.is_err() {
+            self.failed.store(true, Ordering::Relaxed);
+        }
+        result
+    }
+
     /// Settings' recording group. Devices are listed only where recording is supported.
     pub fn view(&self, devices: impl FnOnce() -> Vec<MicDevice>) -> RecordingView {
         let supported = self.supported();
@@ -391,6 +406,27 @@ fn state(app: &AppHandle) -> Option<Arc<Recording>> {
 /// Whether this Mac records (macOS 15+); false before setup.
 pub fn supported(app: &AppHandle) -> bool {
     state(app).is_some_and(|r| r.supported())
+}
+
+/// Whether the picker offers Video: supported, and no recording, editor or export open.
+/// Reads the published phase only, so any thread may ask.
+pub fn video_offered(app: &AppHandle) -> bool {
+    state(app).is_some_and(|r| offers_video(r.supported(), r.session.current_phase()))
+}
+
+fn offers_video(supported: bool, phase: Phase) -> bool {
+    supported && phase == Phase::Idle
+}
+
+/// Whether a Video pick can become (or resize) the ready state now; checked before the pick
+/// is ended, so a refused pick stays open.
+fn can_take_pick(supported: bool, phase: Phase) -> Result<(), String> {
+    match phase {
+        Phase::Ready | Phase::Countdown => Ok(()),
+        Phase::Idle if supported => Ok(()),
+        Phase::Idle => Err(crate::recording::session::NEEDS_MACOS_15.into()),
+        _ => Err("A recording is already open".into()),
+    }
 }
 
 /// Sets up recording: marks interrupted recordings failed, makes the session, and on macOS
@@ -644,13 +680,7 @@ pub fn on_menu(app: &AppHandle, id: &str) {
             tray::DISCARD => emit_ask(&app, s.discard()),
             tray::CANCEL_EXPORT => s.cancel_export(),
             tray::RETRY_EXPORT | tray::OPEN_FAILED => {
-                rec.failed.store(false, Ordering::Relaxed);
-                let result = if id == tray::RETRY_EXPORT {
-                    s.retry_export()
-                } else {
-                    s.reopen_last().map(|_| ())
-                };
-                if let Err(e) = result {
+                if let Err(e) = rec.after_failure(id == tray::RETRY_EXPORT) {
                     TauriNotifier(app.clone()).notify(REOPEN_FAILED_TITLE, &format!("{e:#}"));
                     rec.refresh_tray(&app, s.current_phase(), 0, 0);
                 }
@@ -1041,6 +1071,7 @@ pub async fn recording_ready(
     source: Source,
     frame: Option<Rect>,
 ) -> Result<(), String> {
+    blocking(&app, |r| can_take_pick(r.supported(), r.session.phase())).await??;
     crate::screenshot::ui::end_pick_for_recording(&app);
     blocking(&app, move |r| {
         *r.picked_frame.lock().unwrap() = frame;
@@ -1115,6 +1146,8 @@ pub struct EditorView {
     pub format: Format,
     pub goes_to: GoesTo,
     pub folder_name: String,
+    /// Reopened after a failed export: why it failed (the editor's red pill).
+    pub failed: Option<String>,
 }
 
 /// `init` with the take's URL and size, `cfg`'s format and Goes to, and the save folder's
@@ -1126,6 +1159,15 @@ pub fn editor_view(init: EditorInit, cfg: &RecordingConfig, folder: Option<&Path
         .and_then(Path::parent)
         .and_then(|captures| crate::recording::serve::file_url(captures, &init.take));
     let (width, height) = take_size(&init).unwrap_or((0, 0));
+    let failed = init
+        .take
+        .parent()
+        .and_then(|d| Store::read_recording_record(d).ok())
+        .and_then(|r| r.media)
+        .and_then(|m| match m.export {
+            Export::Failed { reason } if reason != "cancelled" => Some(reason),
+            _ => None,
+        });
     EditorView {
         init,
         video_url,
@@ -1136,6 +1178,7 @@ pub fn editor_view(init: EditorInit, cfg: &RecordingConfig, folder: Option<&Path
         folder_name: folder
             .map(crate::delivery::folder_display_name)
             .unwrap_or_else(|| "Downloads".into()),
+        failed,
     }
 }
 
@@ -1464,6 +1507,41 @@ mod tests {
     }
 
     #[test]
+    fn video_is_offered_and_taken_only_when_nothing_is_open() {
+        assert!(offers_video(true, Phase::Idle));
+        assert!(!offers_video(false, Phase::Idle));
+        for p in [
+            Phase::Ready,
+            Phase::Countdown,
+            Phase::Recording,
+            Phase::Paused,
+            Phase::Editing,
+            Phase::Exporting,
+        ] {
+            assert!(!offers_video(true, p), "{p:?}");
+        }
+        assert!(can_take_pick(true, Phase::Idle).is_ok());
+        assert!(can_take_pick(true, Phase::Ready).is_ok());
+        assert!(can_take_pick(true, Phase::Countdown).is_ok());
+        assert!(can_take_pick(false, Phase::Idle).is_err());
+        for p in [Phase::Recording, Phase::Paused, Phase::Editing, Phase::Exporting] {
+            assert!(can_take_pick(true, p).is_err(), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_try_again_keeps_the_failure_on_offer() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = recording_for(d.path());
+        rec.failed.store(true, Ordering::Relaxed);
+        // Nothing to reopen: both fail, and the tray still says it failed.
+        assert!(rec.after_failure(true).is_err());
+        assert!(rec.failed.load(Ordering::Relaxed));
+        assert!(rec.after_failure(false).is_err());
+        assert!(rec.failed.load(Ordering::Relaxed));
+    }
+
+    #[test]
     fn settings_view_carries_config_permission_and_devices() {
         let d = tempfile::tempdir().unwrap();
         let rec = recording_for(d.path());
@@ -1778,6 +1856,31 @@ mod tests {
         assert_eq!(json["format"], "gif");
         assert_eq!(json["goes_to"], "folder");
         assert_eq!(json["trim"]["end_ms"], 21_400);
+        assert_eq!(json["failed"], serde_json::Value::Null);
         assert_eq!(editor_view(init, &cfg, None).folder_name, "Downloads");
+    }
+
+    /// Open in editor after a failed export: the editor gets the cause for its red pill; a
+    /// cancelled export is no failure.
+    #[test]
+    fn editor_view_carries_a_failed_exports_cause() {
+        let d = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(FakeRecorder::default());
+        recorder.fail_export.store(true, Ordering::SeqCst);
+        let s = session(d.path(), recorder.clone());
+        recording(&s);
+        s.stop().unwrap();
+        let dir = recorder.dir.lock().unwrap().clone().unwrap();
+        std::fs::write(dir.join("take.mov"), b"mov").unwrap();
+        s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        s.wait_export();
+        let init = s.reopen_last().unwrap();
+        let v = editor_view(init, &RecordingConfig::default(), None);
+        assert_eq!(v.failed.as_deref(), Some("disk full"));
+        s.esc();
+        // A fresh take has none.
+        recording(&s);
+        let init = s.stop().unwrap();
+        assert_eq!(editor_view(init, &RecordingConfig::default(), None).failed, None);
     }
 }

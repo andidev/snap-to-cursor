@@ -625,7 +625,7 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
                 style,
                 margin: Some(margin),
                 mode: picker_mode(),
-                video: crate::recording::ui::supported(app),
+                video: crate::recording::ui::video_offered(app),
             },
         );
         let _ = w.show();
@@ -693,7 +693,7 @@ fn grab_and_publish(
                                     style,
                                     margin: None,
                                     mode: picker_mode(),
-                                    video: crate::recording::ui::supported(app),
+                                    video: crate::recording::ui::video_offered(app),
                                 },
                             );
                         }

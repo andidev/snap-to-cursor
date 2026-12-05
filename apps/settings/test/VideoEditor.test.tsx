@@ -23,6 +23,7 @@ const INIT = {
   format: "mp4",
   goes_to: "clipboard",
   folder_name: "Downloads",
+  failed: null as string | null,
 };
 let init: typeof INIT = INIT;
 let escAnswer = "esc_again";
@@ -235,6 +236,66 @@ describe("video editor", () => {
     expect(last).toEqual({ startMs: 3_200, endMs: 4_200 });
     // The handles' keys don't reach the editor (no play, no Done).
     expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+  });
+
+  it("reopened_after_a_failed_export_shows_the_red_pill", async () => {
+    init = { ...INIT, reopened: true, failed: "disk full" };
+    await mount();
+    expect(screen.getByRole("alert").textContent).toBe("Couldn't save the recording: disk full.");
+  });
+
+  it("format_buttons_are_a_group_of_toggles", async () => {
+    await mount();
+    const group = screen.getByRole("group", { name: "Format" });
+    expect(group.querySelectorAll("[aria-pressed]")).toHaveLength(2);
+    expect(screen.queryByRole("radiogroup", { name: "Format" })).toBeNull();
+  });
+
+  it("esc_waits_for_the_trim_to_be_saved", async () => {
+    let answer: () => void = () => {};
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "recording_editor_init") return init;
+      if (cmd === "recording_esc") return escAnswer;
+      if (cmd === "recording_set_trim") {
+        const a = args as { startMs: number; endMs: number };
+        await new Promise<void>((r) => (answer = r));
+        return { start_ms: a.startMs, end_ms: a.endMs };
+      }
+      return null;
+    });
+    await mount();
+    await key("ArrowRight", screen.getByRole("slider", { name: "Trim start" }));
+    await key("Escape");
+    expect(calls("recording_esc")).toHaveLength(0);
+    await act(async () => answer());
+    await settle();
+    const order = vi.mocked(invoke).mock.calls.map(([c]) => c).filter((c) => c !== "recording_editor_init");
+    expect(order).toEqual(["recording_set_trim", "recording_esc"]);
+  });
+
+  it("a_late_trim_answer_never_undoes_a_drag", async () => {
+    const answers: (() => void)[] = [];
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "recording_editor_init") return init;
+      if (cmd === "recording_set_trim") {
+        const a = args as { startMs: number; endMs: number };
+        await new Promise<void>((r) => answers.push(r));
+        return { start_ms: a.startMs, end_ms: a.endMs };
+      }
+      return null;
+    });
+    await mount();
+    const start = screen.getByRole("slider", { name: "Trim start" });
+    await key("ArrowRight", start);
+    // A drag to the very start, still under way when the earlier answer comes back.
+    await act(async () => {
+      fireEvent.pointerDown(start, { clientX: 0 });
+      fireEvent.pointerMove(window, { clientX: 0 });
+    });
+    expect(start.getAttribute("aria-valuenow")).toBe("0");
+    await act(async () => answers[0]());
+    await settle();
+    expect(start.getAttribute("aria-valuenow")).toBe("0");
   });
 
   it("done_waits_for_the_trim_to_be_saved", async () => {

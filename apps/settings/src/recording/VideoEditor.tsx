@@ -24,6 +24,8 @@ export interface EditorView {
   format: Format;
   goes_to: GoesTo;
   folder_name: string;
+  /** Reopened after a failed export: its cause, for the red pill. */
+  failed: string | null;
 }
 
 interface Trim {
@@ -82,6 +84,7 @@ export default function VideoEditor() {
         setPlayhead(i.trim.start_ms);
         setFormat(i.format);
         setGoesTo(i.goes_to);
+        if (i.failed) setError(`Couldn't save the recording: ${i.failed}.`);
       })
       .catch((e) => setError(String(e)));
     const un = listen(ESC_AGAIN_EVENT, () => setEscArmed(true));
@@ -198,6 +201,8 @@ export default function VideoEditor() {
     if (busy || gone || !init) return;
     video.current?.pause();
     try {
+      // The app decides on the trim it has: the last one sent must be saved first.
+      await saving.current.catch(() => {});
       const ask = await invoke<string>("recording_esc");
       if (ask === "esc_again") setEscArmed(true);
       // Discarded, or a reopened recording closed: the app closes the window.
@@ -303,6 +308,8 @@ export default function VideoEditor() {
         trim={trim}
         playhead={playhead}
         onDrag={(which, ms) => {
+          // An answer to an earlier trim must not move the handle back mid-drag.
+          trimSeq.current += 1;
           const next = moved(which, ms, trimRef.current);
           setTrimState(next);
           setEscArmed(false);
@@ -330,7 +337,7 @@ export default function VideoEditor() {
           ) : null
         }
       >
-        <div role="radiogroup" aria-label="Format" className={TOOL_GROUP}>
+        <div role="group" aria-label="Format" className={TOOL_GROUP}>
           {(["mp4", "gif"] as const).map((f) => (
             <button
               key={f}
