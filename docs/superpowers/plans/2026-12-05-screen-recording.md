@@ -190,7 +190,8 @@
 **Interfaces:**
 - Produces:
   ```rust
-  pub struct TapFrame { pub t_ms: u64, pub width: u32, pub height: u32, pub bgra: Vec<u8> }
+  pub struct TapFrame { pub t_ms: u64, pub width: u32, pub height: u32, pub stride: usize, pub bgra: Vec<u8>,
+      pub cursor: Option<(u32, u32, u32, u32)> } // cursor box (x, y, w, h) in recording px, if known
   pub struct TapWriter; // writes dir/tap/<t_ms>.jpg and tap/index.json
   impl TapWriter {
       pub fn new(dir: &Path, source_size: (u32, u32)) -> io::Result<TapWriter>;
@@ -331,6 +332,7 @@ What it does:
 - **Stream settings.** `showsCursor = true`, `showMouseClicks = show_clicks`, `capturesAudio = computer_audio`, and `captureMicrophone` plus `microphoneCaptureDeviceID` set from `mic_device`.
 - **The take.** `SCRecordingOutput` writes `segment_<n>.mov`. Pause ends the segment and resume starts a new one. Stop joins the segments with an `AVMutableComposition` passthrough export into `take.mov`.
 - **The tap.** The stream's video output sends every 4th frame or so (≤15 fps) as `RecorderEvent::Frame`, scaled to a long edge of at most 960.
+- **Cursor box.** Each `Frame` carries the cursor box in recording px: `NSEvent.mouseLocation` at frame time, sized to the current cursor image (`NSCursor.currentSystemCursor`) times the backing scale, falling back to 32 × 32 pt. Motion masks it out.
 - **Clicks.** `NSEvent.addGlobalMonitorForEventsMatchingMask(LeftMouseDown)` sends `Click`. The app already holds Accessibility.
 - **Lost sources.** Stream errors map to `SourceLost` (a window closed, a display removed, permission revoked) or `MicLost`.
 - **Export.** `export_mp4` uses an `AVAssetExportSession` passthrough with `timeRange` = trim, and reports progress through a polled `progress`.
