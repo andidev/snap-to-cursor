@@ -319,6 +319,23 @@ pub fn run() {
             crate::screenshot::ui::screenshot_discard,
             crate::screenshot::ui::set_screenshot_goes_to,
             crate::screenshot::ui::set_screenshot_mark_style,
+            crate::recording::ui::recording_ready,
+            crate::recording::ui::recording_record,
+            crate::recording::ui::recording_cancel_countdown,
+            crate::recording::ui::recording_stop,
+            crate::recording::ui::recording_pause,
+            crate::recording::ui::recording_resume,
+            crate::recording::ui::recording_discard,
+            crate::recording::ui::recording_restart,
+            crate::recording::ui::recording_confirm,
+            crate::recording::ui::recording_state,
+            crate::recording::ui::recording_editor_init,
+            crate::recording::ui::recording_set_trim,
+            crate::recording::ui::recording_esc,
+            crate::recording::ui::recording_done,
+            crate::recording::ui::recording_toggle_mic,
+            crate::recording::ui::recording_toggle_clicks,
+            crate::recording::ui::recording_open_mic_settings,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -347,10 +364,8 @@ pub fn run() {
             // "Take Screenshot", showing the shortcut (macOS 14+ only).
             let take_screenshot = if crate::screenshot::supported() {
                 let item = take_screenshot_item(app.handle(), &screenshot_settings.get().shortcut)?;
-                let edit_last =
-                    MenuItemBuilder::with_id("edit-last-screenshot", "Edit Last Screenshot")
-                        .build(app)?;
-                menu = menu.separator().item(&item).item(&edit_last);
+                // Record Screen and Edit Last Capture come in around it (`recording::tray`).
+                menu = menu.separator().item(&item);
                 Some(item)
             } else {
                 None
@@ -467,6 +482,15 @@ pub fn run() {
                 )
                 .with_notifier(Arc::new(TauriNotifier(app.handle().clone()))),
             );
+            // ⌘⇧1 (macOS 15+): record the screen. After screenshots, whose shortcut plugin it
+            // shares; its controls exist before any recording starts.
+            crate::recording::ui::setup(
+                app.handle(),
+                &paths.data_dir,
+                Arc::new(Store::new(paths.captures_dir.clone())),
+                latest.clone(),
+                delivery.clone(),
+            );
             // Started by the shortcut while the app wasn't running: take the screenshot now.
             #[cfg(target_os = "linux")]
             if std::env::args().any(|a| a == crate::screenshot::SCREENSHOT_ARG) {
@@ -578,6 +602,7 @@ pub fn run() {
             let menu = menu.separator().item(&quit).build()?;
             keep_update_item_in_step(app.handle(), &menu, &app_updates)?;
             if let Some(item) = take_screenshot {
+                crate::recording::ui::install_menu(app.handle(), &menu);
                 keep_screenshot_item_in_step(&menu, item, shortcut_warning, &screenshots);
                 app.manage(EditorMenuItem {
                     menu: menu.clone(),
@@ -590,14 +615,16 @@ pub fn run() {
                 tauri::async_runtime::spawn(updates::run(app.handle().clone(), app_updates));
             }
 
-            let mut tray = TrayIconBuilder::new()
+            let mut tray = TrayIconBuilder::with_id(crate::recording::ui::TRAY_ID)
                 .tooltip(APP_NAME)
                 .menu(&menu)
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "connect-phone" => show_pair(app),
                     "settings" => show_settings(app),
                     "take-screenshot" => crate::screenshot::ui::take_screenshot_from_menu(app),
-                    "edit-last-screenshot" => crate::screenshot::ui::edit_last_screenshot(app),
+                    id if crate::recording::ui::is_menu_id(id) => {
+                        crate::recording::ui::on_menu(app, id)
+                    }
                     SHOW_EDITOR_ID => {
                         crate::screenshot::ui::bring_editor_back(app);
                     }

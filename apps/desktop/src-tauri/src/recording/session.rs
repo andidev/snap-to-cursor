@@ -269,6 +269,35 @@ impl RecSession {
         self.recorder.supported() && self.lock().phase == Phase::Idle
     }
 
+    /// The source picked (Ready, Countdown) or being recorded.
+    pub fn source(&self) -> Option<Source> {
+        self.lock().source.clone()
+    }
+
+    /// Where the source is on screen (points), from the recorder, while recording.
+    pub fn bounds(&self) -> Option<Rect> {
+        let st = self.lock();
+        st.take.as_ref().and_then(|t| t.bounds).map(|(r, _)| r)
+    }
+
+    /// The ready state's area resized (Ready or Countdown only).
+    pub fn set_source(&self, source: Source) -> anyhow::Result<()> {
+        let mut st = self.lock();
+        anyhow::ensure!(
+            matches!(st.phase, Phase::Ready | Phase::Countdown),
+            "Nothing is ready to record"
+        );
+        st.source = Some(source);
+        Ok(())
+    }
+
+    /// The record of the last recording sent to export (or stopped with an error), as last
+    /// written: its export state says how the export ended.
+    pub fn last_recording(&self) -> Option<CaptureRecord> {
+        let dir = self.lock().last.clone()?;
+        Store::read_recording_record(&dir).ok()
+    }
+
     /// A pick in Video mode: shows the ready state for `source`.
     pub fn ready(&self, source: Source) -> anyhow::Result<()> {
         anyhow::ensure!(self.recorder.supported(), NEEDS_MACOS_15);

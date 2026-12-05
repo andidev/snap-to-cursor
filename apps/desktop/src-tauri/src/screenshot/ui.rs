@@ -164,6 +164,26 @@ pub struct ShowPayload {
     /// shows, not with its image.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub margin: Option<Margin>,
+    /// Photo (⌘⇧2) or Video (the record shortcut, Record Screen).
+    pub mode: PickerMode,
+    /// Whether the picker offers Video at all (macOS 15+).
+    pub video: bool,
+}
+
+/// What a pick takes: a screenshot, or the source of a recording (the picker then calls
+/// `recording_ready` instead of `picker_finish`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PickerMode {
+    Photo,
+    Video,
+}
+
+/// The mode the picker opens in next; set by whichever shortcut or menu item opened it.
+static PICKER_MODE: std::sync::Mutex<PickerMode> = std::sync::Mutex::new(PickerMode::Photo);
+
+fn picker_mode() -> PickerMode {
+    *PICKER_MODE.lock().unwrap()
 }
 
 /// An overlay's reach past its display on each side, in points.
@@ -235,7 +255,9 @@ fn install_shortcut_plugin(app: &AppHandle) -> tauri::Result<()> {
                             super::windows_overlay::break_alt_menu();
                         }
                     }
-                    take_screenshot(app);
+                    if !crate::recording::ui::on_shortcut(app, _shortcut) {
+                        take_screenshot(app);
+                    }
                 }
             })
             .build(),
@@ -429,6 +451,25 @@ fn emit_show(app: &AppHandle, payload: ShowPayload) {
 /// ⌘⇧2 or the menu's Take Screenshot. The session may wait on a pick being saved or ask for
 /// permission, so it runs on a background thread.
 pub fn take_screenshot(app: &AppHandle) {
+    open_picker(app, PickerMode::Photo);
+}
+
+/// The record shortcut or the menu's Record Screen: the picker in Video mode.
+pub fn record_screen(app: &AppHandle) {
+    open_picker(app, PickerMode::Video);
+}
+
+/// A pick in Video mode became a recording's source: picking ends without a capture, and the
+/// overlays hide without handing the keyboard back (the ready control takes it).
+pub fn end_pick_for_recording(app: &AppHandle) {
+    if let Some(session) = session_state(app) {
+        session.cancel_pick();
+        hide_overlays(app, session.last_id(), false);
+    }
+}
+
+fn open_picker(app: &AppHandle, mode: PickerMode) {
+    *PICKER_MODE.lock().unwrap() = mode;
     let pressed = Instant::now();
     let Some(session) = session_state(app) else {
         return;
@@ -583,6 +624,8 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
                 image: None,
                 style,
                 margin: Some(margin),
+                mode: picker_mode(),
+                video: crate::recording::ui::supported(app),
             },
         );
         let _ = w.show();
@@ -649,6 +692,8 @@ fn grab_and_publish(
                                     image: Some(image_url(d.id, id)),
                                     style,
                                     margin: None,
+                                    mode: picker_mode(),
+                                    video: crate::recording::ui::supported(app),
                                 },
                             );
                         }
@@ -1276,6 +1321,8 @@ mod tests {
                 right: 0.,
                 bottom: 8.,
             }),
+            mode: PickerMode::Video,
+            video: true,
         };
         let v = serde_json::to_value(&show).unwrap();
         assert_eq!(
@@ -1284,6 +1331,11 @@ mod tests {
         );
         // The overlay draws in the style chosen in Settings.
         assert_eq!(v["style"], "frosted");
+        // The record shortcut opens it in Video mode.
+        assert_eq!(
+            (v["mode"].as_str(), v["video"].as_bool()),
+            (Some("video"), Some(true))
+        );
         assert_eq!(
             v["margin"],
             serde_json::json!({ "left": 8., "top": 8., "right": 0., "bottom": 8. })

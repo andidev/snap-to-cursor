@@ -19,3 +19,5 @@ mod macos_rules;
 mod macos_stream;
 pub mod recorder;
 pub mod session;
+pub mod tray;
+pub mod ui;
