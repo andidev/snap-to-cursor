@@ -44,3 +44,10 @@ Most steps were run by Claude with scripted input: CGEvent keys and clicks from 
 6. Checklist step 21 can't produce a failed export as written.
 7. With the mouse on another display, the F key takes the display of the focused picker window instead of the one under the mouse.
 8. The first picker after a display is connected draws nothing on that display.
+
+## Re-test after the fixes (cffb6c1)
+
+- Finding 1 fixed: for a whole-screen pick on the built-in display, the ready control and the pill sit just above the Dock.
+- Finding 7 fixed: F takes the display under the mouse. With the mouse on the external monitor it picked the monitor (3440 × 1440); on the built-in display it picked that one.
+- Finding 8 fixed: after the monitor was reconnected, the first picker drew its toolbar on it.
+- Findings 2–4 and 6 are covered by unit tests; they weren't re-checked by hand.
