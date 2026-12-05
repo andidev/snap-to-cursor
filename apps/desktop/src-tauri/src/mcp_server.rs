@@ -55,7 +55,7 @@ fn no_phone_message() -> String {
 const PHOTO_DESCRIPTION: &str = "Ask the person at the computer to take a photo with their phone, for when you need to see something in the physical world. Phrase `prompt` as an instruction to a person, e.g. \"Photo of the router's front panel with all LEDs visible\". Blocks until they send it, decline, or the wait ends. They may send a video, or a file such as an earlier screenshot, instead; the result says what arrived.";
 const VIDEO_DESCRIPTION: &str = "Ask the person at the computer to record a short video with their phone, for when you need to see something in the physical world. Phrase `prompt` as an instruction to a person, e.g. \"Video of the router's LEDs while it restarts\". Blocks until they send it, decline, or the wait ends. You receive still frames spread across the video and the path to the video file. They may send a photo, or a file made earlier, instead; the result says what arrived.";
 const LATEST_DESCRIPTION: &str = "Get the most recent photo, video or file the person sent from their phone, or screenshot or screen recording they made on the computer, on their own (not one you requested). Use it when they say they just sent, took, recorded or showed you something. A screen recording comes back as one contact-sheet image plus its clicks and motion as text; call get_recording_frames to see a moment closely.";
-const FRAMES_DESCRIPTION: &str = "Get frames from the screen recording you got from get_latest_capture, for a moment you need to see closely after the overview. `from` and `to` count from the start of the kept range, as the overview's times do (m:ss.s or seconds). Returns up to 20 images with their times; use `crop` to zoom into a region in recording pixels.";
+const FRAMES_DESCRIPTION: &str = "Get frames from the screen recording you got from get_latest_capture, for a moment you need to see closely after the overview. First check whether the overview's contact sheet, clicks and motion already answer the question; often they do. `from` and `to` count from the start of the kept range, as the overview's times do (m:ss.s or seconds). Every image costs tokens, so make one narrow call: a range of about 0.5 s around a click or motion time from the overview, with `crop` set to that motion's box plus a margin. Returns up to 8 images by default (`max` up to 20) with their times; uncropped or many frames are scaled down, so crop to read detail.";
 const DEFAULT_LATEST_MINUTES: i64 = 15;
 const MAX_LATEST_MINUTES: i64 = 1440;
 const WAIT_DESCRIPTION: &str =
@@ -142,7 +142,7 @@ pub struct FramesArgs {
     pub fps: Option<u32>,
     /// Crop to [x, y, width, height] in recording pixels, to zoom into a region.
     pub crop: Option<Vec<u32>>,
-    /// Most images to return (1 to 20, default 20).
+    /// Most images to return (1 to 20, default 8).
     pub max: Option<u32>,
     /// A recording's id (its `rec_<id>` folder name). Default: the latest recording.
     pub id: Option<String>,
@@ -553,7 +553,7 @@ impl SnapServer {
         let (clicks, motion) = kept(&m.clicks, &m.motion, m.trim);
         let secs = m.trim.end_ms.saturating_sub(m.trim.start_ms) as f64 / 1000.0;
         let summary = format!(
-            "Screen recording saved at {} ({secs:.1} s, {} \u{d7} {}, {} fps, audio: {}). Untrimmed take: {}. The image is a contact sheet of the kept range. Times count from the start of the kept range; x, y are recording pixels.\nClicks:\n{}\nMotion:\n{}\nFor frames, call get_recording_frames.",
+            "Screen recording saved at {} ({secs:.1} s, {} \u{d7} {}, {} fps, audio: {}). Untrimmed take: {}. The image is a contact sheet of the kept range. Times count from the start of the kept range; x, y are recording pixels. The sheet shows the first frame, the frames just before and after each motion range, and the screen as the recording ends.\nClicks:\n{}\nMotion:\n{}\nIf the sheet does not settle it, call get_recording_frames once, on a short range around one motion time, cropped to its box.",
             rec.path.display(),
             m.width,
             m.height,
@@ -702,6 +702,12 @@ impl SnapServer {
             text.push_str(&format!(
                 "\nThinned to {} frames; narrow the range or lower fps for every frame.",
                 rendered.frames.len() + rendered.failed.len()
+            ));
+        }
+        if rendered.scale < 1.0 {
+            text.push_str(&format!(
+                "\nShown at {:.0}% of recording pixels; crop to see detail.",
+                rendered.scale * 100.0
             ));
         }
         let mut content: Vec<ContentBlock> =

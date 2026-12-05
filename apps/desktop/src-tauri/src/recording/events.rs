@@ -59,6 +59,10 @@ pub fn clicks_text(clicks: &[Click]) -> String {
         .join("\n")
 }
 
+/// A change that happens within this long is no animation: it is marked `sudden`, so an agent
+/// can tell a jump from a slide without looking at frames.
+pub const SUDDEN_MS: u64 = 100;
+
 pub fn motion_text(motion: &[Motion]) -> String {
     if motion.is_empty() {
         return "no motion".into();
@@ -67,8 +71,13 @@ pub fn motion_text(motion: &[Motion]) -> String {
         .iter()
         .map(|m| {
             let (x, y, w, h) = m.rect;
+            let sudden = if m.end_ms.saturating_sub(m.start_ms) <= SUDDEN_MS {
+                ", sudden (under 0.1 s)"
+            } else {
+                ""
+            };
             format!(
-                "{}–{} motion in ({x}, {y}, {w}×{h})",
+                "{}–{} motion in ({x}, {y}, {w}×{h}){sudden}",
                 fmt_time(m.start_ms),
                 fmt_time(m.end_ms)
             )
@@ -204,6 +213,14 @@ mod tests {
                 rect: (880, 300, 160, 80)
             }]),
             "0:06.1–0:06.5 motion in (880, 300, 160×80)"
+        );
+        assert_eq!(
+            motion_text(&[Motion {
+                start_ms: 2330,
+                end_ms: 2400,
+                rect: (1440, 176, 336, 1088)
+            }]),
+            "0:02.3–0:02.4 motion in (1440, 176, 336×1088), sudden (under 0.1 s)"
         );
         assert_eq!(motion_text(&[]), "no motion");
     }

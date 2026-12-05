@@ -1215,7 +1215,7 @@ async fn latest_recording_overview_text_and_one_image() {
     let video = dir.join("video.mp4");
     let take = dir.join("take.mov");
     let want = format!(
-        "Screen recording saved at {} (15.5 s, 1120 \u{d7} 840, 30 fps, audio: none). Untrimmed take: {}. The image is a contact sheet of the kept range. Times count from the start of the kept range; x, y are recording pixels.\nClicks:\n0:06.4 click at (640, 300)\nMotion:\n0:01.0\u{2013}0:02.0 motion in (10, 20, 300\u{d7}200)\nFor frames, call get_recording_frames.",
+        "Screen recording saved at {} (15.5 s, 1120 \u{d7} 840, 30 fps, audio: none). Untrimmed take: {}. The image is a contact sheet of the kept range. Times count from the start of the kept range; x, y are recording pixels. The sheet shows the first frame, the frames just before and after each motion range, and the screen as the recording ends.\nClicks:\n0:06.4 click at (640, 300)\nMotion:\n0:01.0\u{2013}0:02.0 motion in (10, 20, 300\u{d7}200)\nIf the sheet does not settle it, call get_recording_frames once, on a short range around one motion time, cropped to its box.",
         video.display(),
         take.display()
     );
@@ -1273,13 +1273,24 @@ async fn frames_tool_returns_requested_times_and_crop() {
 async fn frames_tool_says_when_thinned() {
     let e = start().await;
     recording_in(&e, Export::Ready);
-    let r = call_frames(&e, serde_json::json!({"from": "0:00.0", "to": "0:10.0", "fps": 30})).await;
+    let r = call_frames(
+        &e,
+        serde_json::json!({"from": "0:00.0", "to": "0:10.0", "fps": 30, "max": 20}),
+    )
+    .await;
     assert!(!is_error(&r), "{r:?}");
     assert_eq!(images(&r).len(), 20);
     assert!(
         texts(&r).join("\n").contains(
             "Thinned to 20 frames; narrow the range or lower fps for every frame."
         ),
+        "{:?}",
+        texts(&r)
+    );
+    // Twenty 1120x840 frames are past the per-call pixel budget, so they come back smaller.
+    assert!(images(&r)[0].dimensions().0 < 1120);
+    assert!(
+        texts(&r).join("\n").contains("% of recording pixels; crop to see detail."),
         "{:?}",
         texts(&r)
     );

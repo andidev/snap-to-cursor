@@ -11,7 +11,16 @@ use crate::recording::model::Trim;
 
 /// Most images one call returns.
 pub const MAX_FRAMES: u32 = 20;
+/// Images one call returns when `max` is not given: enough for a short range around a moment.
+pub const DEFAULT_MAX: u32 = 8;
 const DEFAULT_FPS: u32 = 10;
+/// Long edge of one returned image, in px. A retina recording at half size is still 1 px per
+/// point, so text stays readable; anything larger costs tokens and adds nothing.
+pub const FRAME_LONG_EDGE: u32 = 1024;
+/// Total pixels of the images one call returns (about 4,000 image tokens). Past this every
+/// image is scaled down by the same factor, so a wide uncropped range stays affordable and a
+/// crop is the way to see detail.
+pub const CALL_PIXELS: u64 = 3_000_000;
 
 /// A drill-down request. `from_ms`/`to_ms` are kept-range time; `crop` is (x, y, w, h) in
 /// recording pixels.
@@ -31,7 +40,7 @@ pub struct FramesPlan {
     pub thinned: bool,
 }
 
-/// Kept-range time in, take time out. At most `min(max, 20)` times; when the range holds more
+/// Kept-range time in, take time out. At most `min(max, 20)` times (`max` defaults to 8); when the range holds more
 /// frames than that, they are spread evenly across it and `thinned` is set.
 pub fn plan(q: &FramesQuery, trim: Trim, take_fps: u32) -> FramesPlan {
     let kept = trim.end_ms.saturating_sub(trim.start_ms);
@@ -45,7 +54,7 @@ pub fn plan(q: &FramesQuery, trim: Trim, take_fps: u32) -> FramesPlan {
     }
     let span = to.saturating_sub(from);
     let fps = u64::from(q.fps.unwrap_or(DEFAULT_FPS).min(take_fps).max(1));
-    let cap = u64::from(q.max.unwrap_or(MAX_FRAMES).clamp(1, MAX_FRAMES));
+    let cap = u64::from(q.max.unwrap_or(DEFAULT_MAX).clamp(1, MAX_FRAMES));
     let wanted = (span * fps / 1000).max(1);
     let (times, thinned) = if wanted > cap {
         let t: Vec<u64> = (0..cap)
@@ -75,12 +84,31 @@ fn crop_to(img: DynamicImage, crop: (u32, u32, u32, u32)) -> anyhow::Result<Dyna
     Ok(img.crop_imm(x, y, w.min(fw - x), h.min(fh - y)))
 }
 
-/// What a drill-down call got: JPEGs paired with their take-time ms, and the times that could
-/// not be decoded, with why.
+/// What a drill-down call got: JPEGs paired with their take-time ms, the times that could
+/// not be decoded, with why, and the scale the images were shown at (1.0: recording pixels).
 #[derive(Debug)]
 pub struct Rendered {
     pub frames: Vec<(u64, Vec<u8>)>,
     pub failed: Vec<(u64, String)>,
+    pub scale: f64,
+}
+
+/// One scale for every image of a call: long edge at most `FRAME_LONG_EDGE`, all together at
+/// most `CALL_PIXELS`. Never above 1.
+pub fn call_scale(sizes: &[(u32, u32)]) -> f64 {
+    let long = sizes.iter().map(|&(w, h)| w.max(h)).max().unwrap_or(0);
+    let total: u64 = sizes
+        .iter()
+        .map(|&(w, h)| u64::from(w) * u64::from(h))
+        .sum();
+    let mut s: f64 = 1.0;
+    if long > FRAME_LONG_EDGE {
+        s = s.min(f64::from(FRAME_LONG_EDGE) / f64::from(long));
+    }
+    if total > 0 {
+        s = s.min((CALL_PIXELS as f64 / total as f64).sqrt());
+    }
+    s.min(1.0)
 }
 
 /// Decodes the planned frames at full resolution, crops them, and encodes agent JPEGs. One
@@ -109,18 +137,33 @@ pub fn render(
     let mut out = Rendered {
         frames: vec![],
         failed: vec![],
+        scale: 1.0,
     };
+    let mut ok = vec![];
     for (&t, img) in plan.times_ms.iter().zip(images) {
         match img {
             Err(e) => out.failed.push((t, format!("{e:#}"))),
-            Ok(img) => {
-                let img = match crop {
+            Ok(img) => ok.push((
+                t,
+                match crop {
                     Some(c) => crop_to(img, c)?,
                     None => img,
-                };
-                out.frames.push((t, to_agent_jpeg(&img)));
-            }
+                },
+            )),
         }
+    }
+    let sizes: Vec<(u32, u32)> = ok.iter().map(|(_, i)| i.dimensions()).collect();
+    out.scale = call_scale(&sizes);
+    for (t, img) in ok {
+        let img = if out.scale < 1.0 {
+            let (w, h) = img.dimensions();
+            let w = ((f64::from(w) * out.scale).round() as u32).max(1);
+            let h = ((f64::from(h) * out.scale).round() as u32).max(1);
+            img.resize_exact(w, h, image::imageops::FilterType::Triangle)
+        } else {
+            img
+        };
+        out.frames.push((t, to_agent_jpeg(&img)));
     }
     Ok(out)
 }
@@ -150,6 +193,7 @@ mod tests {
         let p = plan(
             &FramesQuery {
                 fps: Some(30),
+                max: Some(20),
                 ..q(6000, 6600)
             },
             trim(),
@@ -167,6 +211,7 @@ mod tests {
         let p = plan(
             &FramesQuery {
                 fps: Some(30),
+                max: Some(20),
                 ..q(0, 15000)
             },
             trim(),
@@ -187,7 +232,14 @@ mod tests {
     #[test]
     fn plan_clamps_to_kept_range() {
         // Kept range is 20 s long; asking past it stops at the end (take time 21 s).
-        let p = plan(&q(19000, 90000), trim(), 30);
+        let p = plan(
+            &FramesQuery {
+                max: Some(20),
+                ..q(19000, 90000)
+            },
+            trim(),
+            30,
+        );
         assert_eq!(
             p.times_ms,
             vec![20000, 20100, 20200, 20300, 20400, 20500, 20600, 20700, 20800, 20900]
@@ -202,6 +254,7 @@ mod tests {
         let p = plan(
             &FramesQuery {
                 fps: Some(60),
+                max: Some(20),
                 ..q(0, 500)
             },
             trim(),
@@ -228,6 +281,30 @@ mod tests {
             30,
         );
         assert_eq!(p.times_ms.len(), 20);
+    }
+
+    #[test]
+    fn plan_defaults_to_eight() {
+        let p = plan(&q(0, 5000), trim(), 30);
+        assert_eq!(p.times_ms.len(), 8);
+        assert!(p.thinned);
+        let p = plan(&q(0, 500), trim(), 30);
+        assert_eq!(p.times_ms.len(), 5);
+        assert!(!p.thinned);
+    }
+
+    #[test]
+    fn call_scale_caps_long_edge_and_total() {
+        assert_eq!(call_scale(&[(700, 300); 8]), 1.0);
+        assert!((call_scale(&[(2048, 1000)]) - 0.5).abs() < 1e-9);
+        // Eight uncropped 1920x1320 frames share 3 MP.
+        let s = call_scale(&[(1920, 1320); 8]);
+        let total = 8.0 * 1920.0 * 1320.0 * s * s;
+        assert!(
+            total <= CALL_PIXELS as f64 + 1.0 && total > 2_900_000.0,
+            "{s}"
+        );
+        assert_eq!(call_scale(&[]), 1.0);
     }
 
     #[test]
@@ -289,6 +366,14 @@ mod tests {
             short: false,
         };
         let r = render(&m, Path::new("t.mov"), &five(), None).unwrap();
+        // Four 2240x1680 frames: long edge 1024 would be 4 x 0.73 MP; the 3 MP budget is less.
+        assert!(r.scale < 1024.0 / 2240.0, "{}", r.scale);
+        let img = image::load_from_memory(&r.frames[0].1).unwrap();
+        assert!(
+            img.width() < 1024 && img.width() > 800,
+            "{:?}",
+            img.dimensions()
+        );
         let ok: Vec<u64> = r.frames.iter().map(|f| f.0).collect();
         assert_eq!(ok, vec![1000, 1100, 1300, 1400]);
         assert_eq!(r.failed.len(), 1);

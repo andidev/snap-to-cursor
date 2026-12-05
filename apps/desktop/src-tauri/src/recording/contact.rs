@@ -21,9 +21,10 @@ fn nearest(kept: &[u64], t: u64) -> Option<u64> {
     kept.iter().copied().min_by_key(|k| k.abs_diff(t))
 }
 
-/// Up to 8 take times: the first kept frame, then the frames nearest the start of the
-/// biggest motion ranges (area x duration), then evenly spaced frames if there are fewer
-/// ranges than tiles. Sorted, no duplicates.
+/// Up to 8 take times: the first and last kept frames, then the frame after each motion range
+/// (biggest first, by area x duration), then the frame before each, then evenly spaced frames
+/// if there is room. The before/after pairs let an agent read most changes off the sheet, and
+/// the last frame shows how the recording ends. Sorted, no duplicates.
 pub fn pick(index: &TapIndex, motion: &[Motion], trim: Trim) -> Vec<u64> {
     let mut kept: Vec<u64> = index
         .frames
@@ -32,43 +33,65 @@ pub fn pick(index: &TapIndex, motion: &[Motion], trim: Trim) -> Vec<u64> {
         .filter(|t| (trim.start_ms..=trim.end_ms).contains(t))
         .collect();
     kept.sort_unstable();
-    let Some(&first) = kept.first() else {
+    let (Some(&first), Some(&last)) = (kept.first(), kept.last()) else {
         return Vec::new();
     };
     let mut picks = vec![first];
-    let mut ranges: Vec<(u128, u64)> = motion
+    let mut add = |picks: &mut Vec<u64>, t: Option<u64>| {
+        if let Some(t) = t {
+            if picks.len() < MAX_TILES && !picks.contains(&t) {
+                picks.push(t);
+            }
+        }
+    };
+    add(&mut picks, Some(last));
+    let mut ranges: Vec<(u128, u64, u64)> = motion
         .iter()
         .filter(|m| m.end_ms > trim.start_ms && m.start_ms < trim.end_ms)
         .map(|m| {
             let start = m.start_ms.max(trim.start_ms);
-            let dur = m.end_ms.min(trim.end_ms) - start;
+            let end = m.end_ms.min(trim.end_ms);
             let area = m.rect.2 as u128 * m.rect.3 as u128;
-            (area * dur as u128, start)
+            (area * (end - start) as u128, start, end)
         })
         .collect();
     ranges.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    for (_, start) in ranges {
-        if picks.len() >= MAX_TILES {
-            break;
-        }
-        if let Some(t) = nearest(&kept, start) {
-            if !picks.contains(&t) {
-                picks.push(t);
-            }
-        }
+    // After first: the end state is what changed; the start (the frame before) comes second.
+    for &(_, _, end) in &ranges {
+        add(&mut picks, nearest(&kept, end));
+    }
+    for &(_, start, _) in &ranges {
+        add(&mut picks, nearest(&kept, start));
     }
     // Fill with evenly spaced frames, then any others if those collided.
     let spaced = (0..MAX_TILES).map(|i| kept[i * (kept.len() - 1) / (MAX_TILES - 1)]);
     for t in spaced.chain(kept.iter().copied()) {
-        if picks.len() >= MAX_TILES {
-            break;
-        }
-        if !picks.contains(&t) {
-            picks.push(t);
-        }
+        add(&mut picks, Some(t));
     }
     picks.sort_unstable();
     picks
+}
+
+/// Tile labels: kept-range time as m:ss.s, or m:ss.ss where two neighbours would read the same.
+fn labels(picks: &[u64], trim: Trim) -> Vec<String> {
+    let kept: Vec<u64> = picks
+        .iter()
+        .map(|t| t.saturating_sub(trim.start_ms))
+        .collect();
+    let tenths = |t: u64| fmt_time(t);
+    kept.iter()
+        .enumerate()
+        .map(|(i, &t)| {
+            let clash = (i > 0 && tenths(kept[i - 1]) == tenths(t))
+                || (i + 1 < kept.len() && tenths(kept[i + 1]) == tenths(t));
+            if clash {
+                let h = t / 10;
+                format!("{}:{:02}.{:02}", h / 6000, h / 100 % 60, h % 100)
+            } else {
+                tenths(t)
+            }
+        })
+        .collect()
 }
 
 /// 5 x 7 glyphs, one byte per row, bit 4 is the leftmost column.
@@ -150,13 +173,13 @@ pub fn build(index: &TapIndex, picks: &[u64], trim: Trim, out: &Path) -> anyhow:
     let (sw, sh) = (cols * tw + (cols + 1) * GAP, rows * th + (rows + 1) * GAP);
     let mut sheet = image::RgbImage::from_pixel(sw, sh, image::Rgb([20, 20, 24]));
     let scale = if tw >= 300 { 2 } else { 1 };
-    for (n, (t, img)) in tiles.iter().enumerate() {
+    let labels = labels(picks, trim);
+    for (n, ((_, img), label)) in tiles.iter().zip(&labels).enumerate() {
         let (c, r) = (n as u32 % cols, n as u32 / cols);
         let (x, y) = (GAP + c * (tw + GAP), GAP + r * (th + GAP));
         let tile = image::imageops::resize(img, tw, th, image::imageops::FilterType::Triangle);
         image::imageops::replace(&mut sheet, &tile, x as i64, y as i64);
-        let label = fmt_time(t.saturating_sub(trim.start_ms));
-        stamp(&mut sheet, x + 4, y + th - 4, &label, scale);
+        stamp(&mut sheet, x + 4, y + th - 4, label, scale);
     }
     let mut w = std::io::BufWriter::new(
         std::fs::File::create(out).with_context(|| format!("creating {}", out.display()))?,
@@ -202,6 +225,29 @@ mod tests {
         let picks = pick(&index, &many, trim());
         assert_eq!(picks.len(), 8, "{picks:?}");
         assert_eq!(picks[0], 0);
+    }
+
+    #[test]
+    fn contact_pick_has_last_frame_and_before_after_of_each_change() {
+        let d = tempfile::tempdir().unwrap();
+        let index = synthetic_index(d.path(), 100);
+        let m = |s, e| Motion {
+            start_ms: s,
+            end_ms: e,
+            rect: (0, 0, 32, 20),
+        };
+        let picks = pick(&index, &[m(2_300, 2_400), m(5_000, 5_100)], trim());
+        for t in [0, 2_300, 2_400, 5_000, 5_100] {
+            assert!(picks.contains(&t), "{t} missing from {picks:?}");
+        }
+        assert!(*picks.last().unwrap() >= 9_900, "{picks:?}");
+        assert_eq!(picks.len(), 8, "{picks:?}");
+    }
+
+    #[test]
+    fn labels_show_hundredths_only_to_tell_neighbours_apart() {
+        let l = labels(&[1_000, 3_300, 6_030, 6_070, 9_000], trim());
+        assert_eq!(l, ["0:01.0", "0:03.3", "0:06.03", "0:06.07", "0:09.0"]);
     }
 
     #[test]
