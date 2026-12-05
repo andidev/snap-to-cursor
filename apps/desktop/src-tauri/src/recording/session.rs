@@ -5,6 +5,10 @@
 //! points, recording px per point) on start and when a followed window moves. Clicks are
 //! mapped with the latest one; the first one also sizes the tap. Clicks before any `Bounds`
 //! are dropped.
+//!
+//! Time: every time in a take (clicks, tap frames and so motion, trim, the drill-down) counts
+//! from the video's first frame, with paused stretches left out. The recorder stamps each
+//! click on that clock when it happens; the session's own clock only runs the pill's timer.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
@@ -630,8 +634,6 @@ impl RecSession {
         if st.gen != gen || !matches!(st.phase, Phase::Recording | Phase::Paused) {
             return;
         }
-        let recording = st.phase == Phase::Recording;
-        let now = self.clock.now_ms();
         let take = st.take.as_mut().expect("a take while recording");
         match ev {
             RecorderEvent::Frame(f) => {
@@ -648,12 +650,13 @@ impl RecSession {
                     eprintln!("writing a tap frame failed: {e}");
                 }
             }
-            RecorderEvent::Click { at } => {
-                let t_ms = take.elapsed(now);
+            RecorderEvent::Click { at, t_ms } => {
+                // The recorder stamped it while recording (it sends none while paused), so
+                // a click handled just after a pause still counts.
                 let px = take
                     .bounds
                     .and_then(|(r, s)| events::to_recording_px(at, r, s));
-                if let (true, Some((x, y))) = (recording, px) {
+                if let Some((x, y)) = px {
                     take.media().clicks.push(Click { t_ms, x, y });
                 }
             }
@@ -1424,6 +1427,7 @@ mod tests {
         r.clock.advance(500);
         r.s.on_event(RecorderEvent::Click {
             at: Point { x: 110., y: 105. },
+            t_ms: 500,
         });
         r.clock.advance(500);
         r.s.stop().unwrap();
@@ -1453,6 +1457,53 @@ mod tests {
             vec![dir.join("video.mp4")]
         );
         assert!(r.deliver.folder.lock().unwrap().is_empty());
+    }
+
+    /// The recorder's first frame came 300 ms after `record()` and clicks reach the session
+    /// late (queued behind tap frames): a click keeps the take time it was stamped with, on
+    /// the video's clock, not when the session got it or the session's own clock.
+    #[test]
+    fn clicks_keep_the_video_time_they_were_stamped_with() {
+        let r = rig();
+        let dir = start(&r);
+        r.s.on_event(RecorderEvent::Bounds {
+            rect: Rect {
+                x: 0.,
+                y: 0.,
+                w: 100.,
+                h: 100.,
+            },
+            scale: 1.0,
+        });
+        r.clock.advance(2_820);
+        r.s.on_event(RecorderEvent::Click {
+            at: Point { x: 10., y: 20. },
+            t_ms: 2_020,
+        });
+        // Stamped just before a pause, handled after it: still a click.
+        r.clock.advance(1_000);
+        r.s.pause();
+        r.s.on_event(RecorderEvent::Click {
+            at: Point { x: 30., y: 40. },
+            t_ms: 2_990,
+        });
+        r.s.resume();
+        r.rec.duration_ms.store(5_000, Ordering::SeqCst);
+        r.s.stop().unwrap();
+        let want = vec![
+            Click {
+                t_ms: 2_020,
+                x: 10,
+                y: 20,
+            },
+            Click {
+                t_ms: 2_990,
+                x: 30,
+                y: 40,
+            },
+        ];
+        assert_eq!(record(&dir).media.unwrap().clicks, want);
+        assert_eq!(events::read_events(&dir).unwrap(), want);
     }
 
     #[test]

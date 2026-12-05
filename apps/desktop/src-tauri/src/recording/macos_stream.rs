@@ -733,10 +733,17 @@ impl ClickMonitor {
     pub fn install(&self, shared: Arc<Shared>) {
         let slot = self.0.clone();
         DispatchQueue::main().exec_async(move || {
-            let block = RcBlock::new(move |_event: NonNull<NSEvent>| {
+            let block = RcBlock::new(move |event: NonNull<NSEvent>| {
+                // When the click happened, on the host clock frames are presented on; the
+                // time it is handled can be much later.
+                let ts = unsafe { event.as_ref().timestamp() };
+                let Some(t_ms) = lock(&shared.clock).event_time(ts) else {
+                    return;
+                };
                 let p = NSEvent::mouseLocation();
                 shared.send(RecorderEvent::Click {
                     at: flip_cocoa((p.x, p.y), main_height()),
+                    t_ms,
                 });
             });
             let token = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(

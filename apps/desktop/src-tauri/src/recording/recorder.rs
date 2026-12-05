@@ -26,9 +26,11 @@ pub struct StartOptions {
 pub enum RecorderEvent {
     /// A small frame for the tap; `t_ms` is take time.
     Frame(TapFrame),
-    /// A mouse-down at a global point (points).
+    /// A mouse-down at a global point (points). `t_ms` is take time on the video's clock
+    /// (its first frame is 0, paused stretches left out), stamped when the click happened.
     Click {
         at: Point,
+        t_ms: u64,
     },
     /// Where the source is on screen (points) and recording px per point. The recorder sends
     /// it once on start and again whenever a followed window moves; clicks are mapped with

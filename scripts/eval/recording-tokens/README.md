@@ -43,8 +43,9 @@ they touch the window and are no wider than it plus 1 s.
 Known times are measured on the video: the first click is found as the first 30 fps frame
 whose JPEG size jumps (cursor and click ring appear), then `#jump` adds 0.3 s, `#double`
 adds the gap to the second click, and `#wrong` spans 3 s from the click. The click times in
-`record.json` can lag the video by about 0.3 s, so they aren't used directly
-(`truth.json` keeps both, as `clicks_s` and `video_click_s`).
+`record.json` are when the click happened, on the video's clock; the click ring shows in
+the video up to about 2 frames later, and the page reacts to what is on screen, so the
+video time is used (`truth.json` keeps both, as `clicks_s` and `video_click_s`).
 
 PASS when, for every bug, C is correct (found and on time) at least as often as A and as B,
 and its mean tokens (input + cache creation + cache read + output) are at most half those

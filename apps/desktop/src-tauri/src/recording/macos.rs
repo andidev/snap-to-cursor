@@ -357,7 +357,9 @@ mod tests {
                     eprintln!("bounds {rect:?} at {scale} px/pt");
                     bounds += 1;
                 }
-                RecorderEvent::Click { at } => other.push(format!("click {at:?}")),
+                RecorderEvent::Click { at, t_ms } => {
+                    other.push(format!("click {at:?} at {t_ms} ms"))
+                }
                 RecorderEvent::SourceLost => other.push("source lost".into()),
                 RecorderEvent::MicLost => other.push("mic lost".into()),
                 RecorderEvent::Failed(why) => other.push(format!("failed: {why}")),

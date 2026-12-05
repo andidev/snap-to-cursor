@@ -172,7 +172,7 @@ def truth_for(bug, rec):
     if len(clicks) != want:
         raise SystemExit(f"#{bug} recorded {len(clicks)} clicks, expected {want}")
     # Known times are video times (what all three arms see as "when"), measured from the
-    # video: the recorded click times can lag the video (see the README).
+    # video: the click ring shows a frame or two after the recorded click (see the README).
     vclick = video_click_time(rec_dir / "video.mp4", clicks[0], OUT / "probe")
     gap = clicks[-1] - clicks[0]
     if bug == "jump":

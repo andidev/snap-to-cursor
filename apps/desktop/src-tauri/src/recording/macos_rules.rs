@@ -44,6 +44,19 @@ impl TakeClock {
         Some((self.done_ms + ((pts - first) * 1000.0).max(0.0)).round() as u64)
     }
 
+    /// The take time of an input event stamped `ts` seconds on the host clock (the clock
+    /// frames are presented on, and `NSEvent.timestamp`'s), so clicks share the video's t=0;
+    /// `None` while paused. An event before the segment's first frame counts as its start.
+    pub fn event_time(&self, ts: f64) -> Option<u64> {
+        if self.paused || !ts.is_finite() {
+            return None;
+        }
+        let since = self
+            .seg_first
+            .map_or(0.0, |first| ((ts - first) * 1000.0).max(0.0));
+        Some((self.done_ms + since).round() as u64)
+    }
+
     /// Whether a frame at take time `t_ms` goes to the tap: at most [`TAP_FPS`] a second. A
     /// millisecond of slack keeps every other frame of a 30 fps stream (gaps of 66 or 67 ms).
     pub fn should_send(&mut self, t_ms: u64) -> bool {
@@ -287,6 +300,33 @@ mod tests {
         c.pause();
         c.resume();
         assert_eq!(c.frame_time(300.0, true), Some(1280));
+    }
+
+    /// Recording was asked for at host time 100.0 s, but the first frame written is
+    /// presented at 100.3 s: that frame is the video's t=0, and clicks (stamped on the same
+    /// host clock) count from it, across a pause too, exactly as the frames do.
+    #[test]
+    fn clicks_and_frames_share_the_first_frame_as_zero() {
+        let mut c = TakeClock::new();
+        // A click before any frame counts as the start.
+        assert_eq!(c.event_time(100.1), Some(0));
+        assert_eq!(c.frame_time(100.3, true), Some(0));
+        assert_eq!(c.event_time(100.25), Some(0));
+        // A click and the frame showing it land on the same take time.
+        assert_eq!(c.event_time(102.32), Some(2020));
+        assert_eq!(c.frame_time(102.3333, true), Some(2033));
+        assert_eq!(c.frame_time(103.3, true), Some(3000));
+        // Paused: no click time. The segment file holds 3.02 s.
+        c.pause();
+        c.set_segment_length(Some(3020.0));
+        assert_eq!(c.event_time(103.5), None);
+        // Resumed at 110.0 s; its first frame comes at 110.4 s, which is take time 3020.
+        c.resume();
+        assert_eq!(c.event_time(110.2), Some(3020));
+        assert_eq!(c.frame_time(110.4, true), Some(3020));
+        assert_eq!(c.event_time(111.4), Some(4020));
+        assert_eq!(c.frame_time(111.4, true), Some(4020));
+        assert_eq!(c.event_time(f64::NAN), None);
     }
 
     #[test]
