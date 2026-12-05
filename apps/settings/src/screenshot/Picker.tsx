@@ -253,7 +253,8 @@ export default function Picker({ display }: { display: number }) {
         wholeDisplay();
       } else if (plain && (e.key.toLowerCase() === "p" || e.key.toLowerCase() === "v")) {
         // Either key flips the mode: the segment shows the global shortcuts, these are the
-        // quick way to switch.
+        // quick way to switch. A held key flips once.
+        if (e.repeat) return;
         chooseMode(pick.current.mode === "video" ? "photo" : "video");
       } else if (e.code === "Space" || e.key === " ") {
         e.preventDefault();
@@ -486,7 +487,7 @@ function Hint({ at, window: overWindow }: { at: Pt; window: boolean }) {
         transform: `translate(${flipX ? "-100%" : "0"}, ${flipY ? "-100%" : "0"})`,
       }}
     >
-      {k("Click:")} {overWindow ? "this window" : "whole screen"} · {k("Drag:")} an area
+      {k("Click:")} {overWindow ? "this window" : "full screen"} · {k("Drag:")} an area
     </div>
   );
 }
@@ -550,6 +551,8 @@ function Toolbar({
         type="button"
         tabIndex={-1}
         aria-pressed={mode === name}
+        // Without the key symbols, which a screen reader would read out.
+        aria-label={label}
         title={keys ? `${label} (${keys}; P or V switches)` : `${label} (P or V switches)`}
         onClick={() => onMode(name)}
         className={`flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] ${

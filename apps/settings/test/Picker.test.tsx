@@ -186,7 +186,8 @@ describe("picker overlay", () => {
     };
     await moveTo(200, 100);
     let hint = screen.getByTestId("hint");
-    expect(hint.textContent).toContain("whole screen");
+    // The same words as the toolbar's F.
+    expect(hint.textContent).toContain("Click: full screen");
     expect(hint.style.left).toBe("216px");
     over = { x: 100, y: 50, w: 400, h: 300 };
     await moveTo(210, 100);
@@ -467,6 +468,32 @@ describe("picker overlay", () => {
       ]);
     });
 
+    it("a_held_p_or_v_flips_once", async () => {
+      await mount();
+      await showVideo(1, "photo");
+      await hoverHint(screen.getByTestId("picker"));
+      fireEvent.keyDown(window, { key: "v" });
+      fireEvent.keyDown(window, { key: "v", repeat: true });
+      fireEvent.keyDown(window, { key: "v", repeat: true });
+      expect(pressed("Video")).toBe("true");
+      fireEvent.keyDown(window, { key: "p" });
+      fireEvent.keyDown(window, { key: "p", repeat: true });
+      expect(pressed("Photo")).toBe("true");
+      expect(setModeCalls()).toEqual([
+        ["picker_set_mode", { session: 1, mode: "video" }],
+        ["picker_set_mode", { session: 1, mode: "photo" }],
+      ]);
+    });
+
+    it("the_segments_are_named_without_their_keys", async () => {
+      await mount();
+      await showVideo(1, "photo");
+      await hoverHint(screen.getByTestId("picker"));
+      // Screen readers say "Photo", not the shortcut's symbols.
+      expect(screen.getByRole("button", { name: "Photo" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Video" })).toBeTruthy();
+    });
+
     it("the_segment_shows_the_shortcuts_settings_has_now", async () => {
       await mount();
       await showVideo(1, "photo", true, { photo: "Alt+Shift+S", video: "CmdOrCtrl+Alt+R" });
@@ -621,8 +648,9 @@ describe("picker overlay", () => {
       const bar = screen.getByTestId("toolbar");
       expect(bar.textContent).toContain("Full screen");
       expect(bar.textContent).toContain("cancel");
-      // V does nothing then.
+      // V and P do nothing then.
       fireEvent.keyDown(window, { key: "v" });
+      fireEvent.keyDown(window, { key: "p" });
       expect(setModeCalls()).toHaveLength(0);
       await send("picker:mode", { session: 1, mode: "video" });
       fireEvent.mouseDown(screen.getByTestId("picker"), { clientX: 10, clientY: 20, button: 0 });
