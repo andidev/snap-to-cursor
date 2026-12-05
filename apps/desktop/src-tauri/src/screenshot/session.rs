@@ -76,6 +76,8 @@ pub enum StartOutcome {
     /// Picking session `id` was open: the press cancelled it (an escape hatch when Esc can't
     /// reach the overlay).
     CancelledPick(u64),
+    /// Picking session `id` stays open: the other mode's shortcut switched its mode.
+    Switched(u64),
     /// No Screen Recording permission: the system prompt was asked for; nothing else happened.
     NeedsPermission,
     Unsupported,
@@ -269,6 +271,14 @@ impl Session {
     /// The shortcut. Editing: ask the editor to finish. Picking: cancel it. Otherwise open a
     /// picking session, or ask for permission when there is none.
     pub fn start(&self) -> StartOutcome {
+        self.start_or_switch(|| false)
+    }
+
+    /// [`start`](Self::start), except that an open pick stays open when `switch` says so (the
+    /// other mode's shortcut switches the picker instead of closing it): `Switched(id)`.
+    /// `switch` runs under the session's lock, only while picking, so a pick can't close or
+    /// open between the decision and the outcome.
+    pub fn start_or_switch(&self, switch: impl FnOnce() -> bool) -> StartOutcome {
         let mut st = self.lock();
         match &mut st.phase {
             Phase::Editing(ed) => {
@@ -277,6 +287,9 @@ impl Session {
             }
             Phase::Picking(p) => {
                 let id = p.id;
+                if switch() {
+                    return StartOutcome::Switched(id);
+                }
                 st.phase = Phase::Idle;
                 self.changed.notify_all();
                 return StartOutcome::CancelledPick(id);
@@ -1502,6 +1515,23 @@ mod tests {
         assert!(!f.session.is_picking(1));
         assert!(f.clipboard.pngs().is_empty());
         assert_eq!(f.session.start(), StartOutcome::Picking(2));
+    }
+
+    #[test]
+    fn the_other_modes_shortcut_keeps_the_pick_open() {
+        let f = fixture();
+        assert_eq!(f.session.start(), StartOutcome::Picking(1));
+        // The other mode's shortcut switches the open picker: it stays open.
+        assert_eq!(f.session.start_or_switch(|| true), StartOutcome::Switched(1));
+        assert!(f.session.is_picking(1));
+        // Its own mode's shortcut still closes it.
+        assert_eq!(f.session.start_or_switch(|| false), StartOutcome::CancelledPick(1));
+        assert!(!f.session.is_picking(1));
+        // With nothing open, `switch` isn't asked: a pick opens.
+        assert_eq!(
+            f.session.start_or_switch(|| panic!("not picking")),
+            StartOutcome::Picking(2)
+        );
     }
 
     #[test]

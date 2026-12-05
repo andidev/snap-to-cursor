@@ -387,6 +387,7 @@ pub fn run() {
             crate::screenshot::ui::picker_log,
             crate::screenshot::ui::picker_finish,
             crate::screenshot::ui::picker_cancel,
+            crate::screenshot::ui::picker_set_mode,
             crate::screenshot::ui::screenshot_current,
             crate::screenshot::ui::screenshot_done,
             crate::screenshot::ui::screenshot_discard,
