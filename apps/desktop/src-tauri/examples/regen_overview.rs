@@ -1,7 +1,7 @@
 //! Token test (scripts/eval/recording-tokens): remake a recording's overview in place, as an
 //! export does, without recording again: motion from the tap frames, the contact sheet's
-//! picks and `contact.jpg`, and `media.motion` in `record.json`. Clicks (`events.json`) are
-//! left as they are.
+//! picks and `contact.jpg`, `media.motion` in `record.json`, and `events.json` (the clicks
+//! as recorded, with the new motion).
 //!
 //! ```text
 //! cargo run --example regen_overview -- REC_DIR [REC_DIR ...]
@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 
-use snaptocursor::recording::{contact, motion, tap};
+use snaptocursor::recording::{contact, events, motion, tap};
 use snaptocursor::store::Store;
 
 fn main() -> anyhow::Result<()> {
@@ -28,6 +28,7 @@ fn main() -> anyhow::Result<()> {
         media.motion = motion::motion(&index)?;
         let picks = contact::pick(&index, &media.motion, media.trim);
         contact::build(&index, &picks, media.trim, &dir.join("contact.jpg"))?;
+        events::write_events(&dir, &media.clicks, &media.motion)?;
         let store = Store::new(dir.parent().unwrap_or(&dir).to_path_buf());
         store.write_recording_record(&dir, &rec)?;
         println!("{}: tiles at {picks:?} ms", dir.display());

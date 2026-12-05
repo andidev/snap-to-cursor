@@ -3,6 +3,8 @@
 use std::io;
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use crate::recording::model::{Click, Motion, Trim};
 use crate::screenshot::{Point, Rect};
 
@@ -17,8 +19,16 @@ pub fn to_recording_px(global: Point, source_rect_points: Rect, scale: f64) -> O
     Some(((dx * scale).floor() as u32, (dy * scale).floor() as u32))
 }
 
+/// A motion range in kept-range time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptMotion {
+    pub motion: Motion,
+    /// The whole change, before clipping to the trim, took at most [`QUICK_MS`].
+    pub quick: bool,
+}
+
 /// Clicks and motion in kept-range time: outside the trim dropped, motion clipped, all shifted.
-pub fn kept(clicks: &[Click], motion: &[Motion], trim: Trim) -> (Vec<Click>, Vec<Motion>) {
+pub fn kept(clicks: &[Click], motion: &[Motion], trim: Trim) -> (Vec<Click>, Vec<KeptMotion>) {
     let clicks = clicks
         .iter()
         .filter(|c| c.t_ms >= trim.start_ms && c.t_ms < trim.end_ms)
@@ -32,10 +42,13 @@ pub fn kept(clicks: &[Click], motion: &[Motion], trim: Trim) -> (Vec<Click>, Vec
         .filter_map(|m| {
             let start = m.start_ms.max(trim.start_ms);
             let end = m.end_ms.min(trim.end_ms);
-            (start < end).then(|| Motion {
-                start_ms: start - trim.start_ms,
-                end_ms: end - trim.start_ms,
-                rect: m.rect,
+            (start < end).then(|| KeptMotion {
+                motion: Motion {
+                    start_ms: start - trim.start_ms,
+                    end_ms: end - trim.start_ms,
+                    rect: m.rect,
+                },
+                quick: m.end_ms.saturating_sub(m.start_ms) <= QUICK_MS,
             })
         })
         .collect();
@@ -59,25 +72,22 @@ pub fn clicks_text(clicks: &[Click]) -> String {
         .join("\n")
 }
 
-/// A change that happens within this long is no animation: it is marked `sudden`, so an agent
-/// can tell a jump from a slide without looking at frames.
-pub const SUDDEN_MS: u64 = 100;
+/// A change over within this long (at most; about one tap frame step) is marked "all within
+/// 0.1 s", so an agent can tell a jump from a slide without looking at frames.
+pub const QUICK_MS: u64 = 100;
 
-pub fn motion_text(motion: &[Motion]) -> String {
+pub fn motion_text(motion: &[KeptMotion]) -> String {
     if motion.is_empty() {
         return "no motion".into();
     }
     motion
         .iter()
-        .map(|m| {
+        .map(|k| {
+            let m = &k.motion;
             let (x, y, w, h) = m.rect;
-            let sudden = if m.end_ms.saturating_sub(m.start_ms) <= SUDDEN_MS {
-                ", sudden (under 0.1 s)"
-            } else {
-                ""
-            };
+            let quick = if k.quick { ", all within 0.1 s" } else { "" };
             format!(
-                "{}–{} motion in ({x}, {y}, {w}×{h}){sudden}",
+                "{}–{} motion in ({x}, {y}, {w}×{h}){quick}",
                 fmt_time(m.start_ms),
                 fmt_time(m.end_ms)
             )
@@ -86,12 +96,24 @@ pub fn motion_text(motion: &[Motion]) -> String {
         .join("\n")
 }
 
-pub fn write_events(dir: &Path, clicks: &[Click]) -> io::Result<()> {
-    let json = serde_json::to_vec(clicks).map_err(io::Error::other)?;
+/// `events.json`: the clicks and the motion, in take time. Written at stop with the clicks
+/// (motion is found at export), and again by each export with both.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Events {
+    pub clicks: Vec<Click>,
+    pub motion: Vec<Motion>,
+}
+
+pub fn write_events(dir: &Path, clicks: &[Click], motion: &[Motion]) -> io::Result<()> {
+    let events = Events {
+        clicks: clicks.to_vec(),
+        motion: motion.to_vec(),
+    };
+    let json = serde_json::to_vec(&events).map_err(io::Error::other)?;
     std::fs::write(dir.join("events.json"), json)
 }
 
-pub fn read_events(dir: &Path) -> io::Result<Vec<Click>> {
+pub fn read_events(dir: &Path) -> io::Result<Events> {
     let bytes = std::fs::read(dir.join("events.json"))?;
     serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
@@ -187,10 +209,60 @@ mod tests {
             clicks.iter().map(|c| c.t_ms).collect::<Vec<_>>(),
             vec![2400]
         );
-        assert_eq!(motion, vec![m(14900, 15500)]);
+        assert_eq!(
+            motion,
+            vec![KeptMotion {
+                motion: m(14900, 15500),
+                quick: false
+            }]
+        );
         // end is exclusive, start inclusive
         let (clicks, _) = kept(&[c(3100), c(18600)], &[], trim);
         assert_eq!(clicks.iter().map(|c| c.t_ms).collect::<Vec<_>>(), vec![0]);
+    }
+
+    /// Ranges that start before the trim or end after it are clipped to it, and judged quick
+    /// or not on their whole length.
+    #[test]
+    fn kept_clips_ranges_that_straddle_the_trim() {
+        let trim = Trim {
+            start_ms: 1_000,
+            end_ms: 5_000,
+        };
+        let m = |s, e| Motion {
+            start_ms: s,
+            end_ms: e,
+            rect: (1, 2, 3, 4),
+        };
+        let (_, motion) = kept(
+            &[],
+            &[m(400, 1_300), m(4_950, 5_040), m(900, 5_500), m(4_000, 4_060)],
+            trim,
+        );
+        let got: Vec<(u64, u64, bool)> = motion
+            .iter()
+            .map(|k| (k.motion.start_ms, k.motion.end_ms, k.quick))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (0, 300, false),
+                // 90 ms in all, though only 50 ms are kept.
+                (3_950, 4_000, true),
+                (0, 4_000, false),
+                (3_000, 3_060, true),
+            ]
+        );
+        // A long range of which only 60 ms are kept is not quick.
+        let (_, motion) = kept(&[], &[m(4_000, 5_800)], trim);
+        assert_eq!(motion[0].motion.end_ms - motion[0].motion.start_ms, 1_000);
+        assert!(!motion[0].quick);
+        let (_, motion) = kept(&[], &[m(4_940, 5_800)], trim);
+        assert_eq!(motion[0].motion.end_ms - motion[0].motion.start_ms, 60);
+        assert!(!motion[0].quick);
+        // Entirely outside: dropped; touching the end only: dropped.
+        let (_, motion) = kept(&[], &[m(5_000, 5_050), m(0, 1_000)], trim);
+        assert!(motion.is_empty());
     }
 
     #[test]
@@ -206,21 +278,21 @@ mod tests {
             "0:02.4 click at (954, 342)"
         );
         assert_eq!(clicks_text(&[]), "no clicks");
+        let k = |start_ms, end_ms, rect, quick| KeptMotion {
+            motion: Motion {
+                start_ms,
+                end_ms,
+                rect,
+            },
+            quick,
+        };
         assert_eq!(
-            motion_text(&[Motion {
-                start_ms: 6100,
-                end_ms: 6500,
-                rect: (880, 300, 160, 80)
-            }]),
+            motion_text(&[k(6100, 6500, (880, 300, 160, 80), false)]),
             "0:06.1–0:06.5 motion in (880, 300, 160×80)"
         );
         assert_eq!(
-            motion_text(&[Motion {
-                start_ms: 2330,
-                end_ms: 2400,
-                rect: (1440, 176, 336, 1088)
-            }]),
-            "0:02.3–0:02.4 motion in (1440, 176, 336×1088), sudden (under 0.1 s)"
+            motion_text(&[k(2330, 2400, (1440, 176, 336, 1088), true)]),
+            "0:02.3–0:02.4 motion in (1440, 176, 336×1088), all within 0.1 s"
         );
         assert_eq!(motion_text(&[]), "no motion");
     }
@@ -234,8 +306,13 @@ mod tests {
             x: 6,
             y: 7,
         }];
-        write_events(&dir, &clicks).unwrap();
-        assert_eq!(read_events(&dir).unwrap(), clicks);
+        let motion = vec![Motion {
+            start_ms: 1,
+            end_ms: 2,
+            rect: (3, 4, 5, 6),
+        }];
+        write_events(&dir, &clicks, &motion).unwrap();
+        assert_eq!(read_events(&dir).unwrap(), Events { clicks, motion });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

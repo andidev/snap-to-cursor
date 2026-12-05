@@ -16,9 +16,22 @@ const MAX_EDGE: u32 = 1568;
 pub(crate) const GAP: u32 = 6;
 const QUALITY: u8 = 85;
 
-/// `t_ms` of the frame nearest `t` among the kept ones (`kept` is sorted by time).
-fn nearest(kept: &[u64], t: u64) -> Option<u64> {
-    kept.iter().copied().min_by_key(|k| k.abs_diff(t))
+/// `t_ms` of the frame on screen at `t` among the kept ones (`kept` is sorted by time): the
+/// last at or before it, else the first kept.
+fn at_or_before(kept: &[u64], t: u64) -> Option<u64> {
+    kept.iter()
+        .rev()
+        .copied()
+        .find(|&k| k <= t)
+        .or(kept.first().copied())
+}
+
+/// Of `ranges` motion ranges, how many [`pick`] shows the frame after (biggest first) and
+/// how many also the frame before, at the least (a frame two picks share leaves room for more).
+pub fn coverage(ranges: usize) -> (usize, usize) {
+    let room = MAX_TILES - 2;
+    let after = ranges.min(room);
+    (after, ranges.min(room - after))
 }
 
 /// Up to 8 take times: the first and last kept frames, then the frame after each motion range
@@ -37,7 +50,7 @@ pub fn pick(index: &TapIndex, motion: &[Motion], trim: Trim) -> Vec<u64> {
         return Vec::new();
     };
     let mut picks = vec![first];
-    let mut add = |picks: &mut Vec<u64>, t: Option<u64>| {
+    let add = |picks: &mut Vec<u64>, t: Option<u64>| {
         if let Some(t) = t {
             if picks.len() < MAX_TILES && !picks.contains(&t) {
                 picks.push(t);
@@ -58,10 +71,10 @@ pub fn pick(index: &TapIndex, motion: &[Motion], trim: Trim) -> Vec<u64> {
     ranges.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     // After first: the end state is what changed; the start (the frame before) comes second.
     for &(_, _, end) in &ranges {
-        add(&mut picks, nearest(&kept, end));
+        add(&mut picks, at_or_before(&kept, end));
     }
     for &(_, start, _) in &ranges {
-        add(&mut picks, nearest(&kept, start));
+        add(&mut picks, at_or_before(&kept, start));
     }
     // Fill with evenly spaced frames, then any others if those collided.
     let spaced = (0..MAX_TILES).map(|i| kept[i * (kept.len() - 1) / (MAX_TILES - 1)]);
@@ -242,6 +255,31 @@ mod tests {
         }
         assert!(*picks.last().unwrap() >= 9_900, "{picks:?}");
         assert_eq!(picks.len(), 8, "{picks:?}");
+    }
+
+    /// A time between frames shows the frame on screen then: the one at or before it.
+    #[test]
+    fn contact_pick_takes_the_frame_at_or_before() {
+        let d = tempfile::tempdir().unwrap();
+        let index = synthetic_index(d.path(), 100);
+        let m = Motion {
+            start_ms: 2_380,
+            end_ms: 2_480,
+            rect: (0, 0, 32, 20),
+        };
+        let picks = pick(&index, &[m], trim());
+        assert!(picks.contains(&2_300) && picks.contains(&2_400), "{picks:?}");
+        assert!(!picks.contains(&2_500), "{picks:?}");
+    }
+
+    #[test]
+    fn coverage_counts_what_fits_on_the_sheet() {
+        assert_eq!(coverage(0), (0, 0));
+        assert_eq!(coverage(3), (3, 3));
+        assert_eq!(coverage(4), (4, 2));
+        assert_eq!(coverage(5), (5, 1));
+        assert_eq!(coverage(6), (6, 0));
+        assert_eq!(coverage(20), (6, 0));
     }
 
     #[test]

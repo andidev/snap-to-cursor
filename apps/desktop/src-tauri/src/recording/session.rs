@@ -543,7 +543,7 @@ impl RecSession {
             end_ms: info.duration_ms,
         };
         let clicks = &take.record.media.as_ref().expect("media").clicks;
-        if let Err(e) = events::write_events(&take.dir, clicks) {
+        if let Err(e) = events::write_events(&take.dir, clicks, &[]) {
             eprintln!("writing events.json failed: {e}");
         }
         self.write_record(&take.dir, &take.record);
@@ -922,6 +922,9 @@ impl RecSession {
             media.motion = motion::motion(index)?;
             let picks = contact::pick(index, &media.motion, trim);
             contact::build(index, &picks, trim, &part_contact)?;
+        }
+        if let Err(e) = events::write_events(dir, &media.clicks, &media.motion) {
+            eprintln!("writing events.json failed: {e}");
         }
         {
             let st = self.lock();
@@ -1594,7 +1597,11 @@ mod tests {
         );
         assert_eq!(rec.path, dir.join("video.mp4"));
         assert!(dir.join("contact.jpg").exists());
-        assert!(dir.join("events.json").exists());
+        // events.json has the clicks and the motion the export found.
+        let ev = events::read_events(&dir).unwrap();
+        assert_eq!(ev.clicks, media.clicks);
+        assert!(!media.motion.is_empty());
+        assert_eq!(ev.motion, media.motion);
         assert_eq!(r.latest.get(), Some(rec));
         assert_eq!(
             *r.deliver.clipboard.lock().unwrap(),
@@ -1647,7 +1654,7 @@ mod tests {
             },
         ];
         assert_eq!(record(&dir).media.unwrap().clicks, want);
-        assert_eq!(events::read_events(&dir).unwrap(), want);
+        assert_eq!(events::read_events(&dir).unwrap().clicks, want);
     }
 
     /// A long recording, or a slow export, still counts as just captured once it is ready,

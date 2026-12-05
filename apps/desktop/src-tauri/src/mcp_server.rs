@@ -33,6 +33,7 @@ use crate::media::{to_agent_jpeg, MediaBackend};
 use crate::notify::Notifier;
 use crate::phone_server::Presence;
 use crate::queue::{Outcome, Queue, QueueError, WaitResult};
+use crate::recording::contact;
 use crate::recording::events::{clicks_text, fmt_time, kept, motion_text};
 use crate::recording::frames::{self, FramesQuery};
 use crate::recording::model::{Audio, Export, Media};
@@ -157,11 +158,14 @@ fn parse_time(s: &str) -> Option<u64> {
         None => (0, s, f64::INFINITY),
     };
     let secs: f64 = secs.parse().ok()?;
-    (secs.is_finite() && secs >= 0.0 && secs < max)
-        .then(|| mins * 60_000 + (secs * 1000.0).round() as u64)
+    if !(secs.is_finite() && secs >= 0.0 && secs < max) {
+        return None;
+    }
+    mins.checked_mul(60_000)?
+        .checked_add((secs * 1000.0).round() as u64)
 }
 
-const TIME_ERROR: &str = "from and to must be times like \"0:05.0\" (m:ss.s, seconds under 60) or plain seconds like \"5.0\": use 0:05.0 or 5.0, not 5:00.0 or 0:50.";
+const TIME_ERROR: &str = "from and to must be times like \"0:05.0\" (m:ss.s, seconds under 60) or plain seconds like \"5.0\". Five seconds is 0:05.0 or 5.0; 5:00.0 is five minutes.";
 
 /// The text for a recording whose export is not `Ready`; `None` when it is.
 fn not_ready_text(export: &Export, take: &std::path::Path) -> Option<String> {
@@ -191,6 +195,52 @@ fn audio_text(a: Audio) -> &'static str {
         Audio::Mic => "microphone",
         Audio::Computer => "computer",
         Audio::Both => "microphone and computer",
+    }
+}
+
+/// The audio of the kept range: a mic lost mid-recording says until when (kept-range time).
+fn kept_audio_text(m: &Media) -> String {
+    let Some(stopped) = m.mic_stopped_ms else {
+        return audio_text(m.audio).into();
+    };
+    if stopped <= m.trim.start_ms {
+        return audio_text(m.audio.without_mic()).into();
+    }
+    if stopped >= m.trim.end_ms {
+        return audio_text(m.audio).into();
+    }
+    let until = fmt_time(stopped - m.trim.start_ms);
+    match m.audio {
+        Audio::Mic => format!("microphone until {until}"),
+        Audio::Both => format!("computer, and microphone until {until}"),
+        a => audio_text(a).into(),
+    }
+}
+
+/// What the contact sheet shows, as the overview says it (see [`contact::pick`]).
+fn sheet_text(ranges: usize) -> String {
+    let (after, before) = contact::coverage(ranges);
+    if ranges == 0 {
+        "The sheet shows the first frame, frames spread over the kept range, and the screen as the recording ends.".into()
+    } else if after == ranges && before == ranges {
+        "The sheet shows the first frame, the frames just before and after each motion range, and the screen as the recording ends.".into()
+    } else {
+        let before = if before > 0 {
+            format!(", with the frame just before for the biggest {before}")
+        } else {
+            String::new()
+        };
+        format!("The sheet shows the first frame, the screen as the recording ends, and the frame just after each of the {after} biggest of the {ranges} motion ranges (by area \u{d7} time){before}.")
+    }
+}
+
+/// How to drill down, honest about how much of the motion the sheet holds.
+fn drill_text(ranges: usize) -> &'static str {
+    let (after, before) = contact::coverage(ranges);
+    if after == ranges && before == ranges {
+        "If the sheet already shows what changed, you don't need frames. If not, call get_recording_frames once, on about 0.5 s around one motion time, with `crop` set to its box plus a margin; its images are scaled down, so crop to read detail."
+    } else {
+        "If what you need is in a range the sheet leaves out, or the sheet doesn't show what changed, call get_recording_frames on about 0.5 s around that motion time, with `crop` set to its box plus a margin; its images are scaled down, so crop to read detail."
     }
 }
 
@@ -319,7 +369,7 @@ impl SnapServer {
         {
             Some(rec) => Ok(self.render_capture(rec, None, DEFAULT_FRAMES).await),
             None => Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-                "No photo or video from the phone in the last {minutes} minutes."
+                "No photo, video or file from the phone, and no screenshot or screen recording, in the last {minutes} minutes."
             ))])),
         }
     }
@@ -557,15 +607,17 @@ impl SnapServer {
         let (clicks, motion) = kept(&m.clicks, &m.motion, m.trim);
         let secs = m.trim.end_ms.saturating_sub(m.trim.start_ms) as f64 / 1000.0;
         let summary = format!(
-            "Screen recording saved at {} ({secs:.1} s, {} \u{d7} {}, {} fps, audio: {}). Untrimmed take: {}. The image is a contact sheet of the kept range. Times count from the start of the kept range; x, y are recording pixels. The sheet shows the first frame, the frames just before and after each motion range, and the screen as the recording ends.\nClicks:\n{}\nMotion:\n{}\nIf the sheet already shows what changed, you don't need frames. If not, call get_recording_frames once, on about 0.5 s around one motion time, with `crop` set to its box plus a margin; its images are scaled down, so crop to read detail.",
+            "Screen recording saved at {} ({secs:.1} s, {} \u{d7} {}, {} fps, audio: {}). Untrimmed take: {}. The image is a contact sheet of the kept range. Times count from the start of the kept range; x, y are recording pixels. {}\nClicks:\n{}\nMotion:\n{}\n{}",
             rec.path.display(),
             m.width,
             m.height,
             m.fps,
-            audio_text(m.audio),
+            kept_audio_text(m),
             take.display(),
+            sheet_text(motion.len()),
             clicks_text(&clicks),
             motion_text(&motion),
+            drill_text(motion.len()),
         );
         let contact = dir.map(|d| d.join("contact.jpg")).filter(|p| p.exists());
         let media = self.deps.media.clone();
@@ -595,7 +647,7 @@ impl SnapServer {
         let latest = || {
             self.deps
                 .latest
-                .get_since(chrono::Duration::days(3650))
+                .get()
                 .filter(|r| r.kind == CaptureKind::Recording)
         };
         match id {
@@ -700,6 +752,12 @@ impl SnapServer {
                 .collect();
             text.push_str(&format!("\nCould not read frames at: {}.", failed.join(", ")));
         }
+        if to_ms > kept_ms {
+            text.push_str(&format!(
+                "\nto was past the end of the kept range, so frames stop at {}.",
+                fmt_time(kept_ms)
+            ));
+        }
         if thinned {
             text.push_str(&format!(
                 "\nThinned to {} frames; narrow the range or lower fps for every frame.",
@@ -799,5 +857,12 @@ mod time_tests {
         assert_eq!(parse_time("0:60"), None);
         assert_eq!(parse_time("-1"), None);
         assert_eq!(parse_time("abc"), None);
+        // What the error text says.
+        assert_eq!(parse_time("5:00.0"), Some(300_000));
+        assert_eq!(parse_time("0:50"), Some(50_000));
+        assert!(!super::TIME_ERROR.contains("not"));
+        // Too big for milliseconds: refused, not wrapped.
+        assert_eq!(parse_time("307445734561826:00"), None);
+        assert_eq!(parse_time(&format!("{}:00", u64::MAX)), None);
     }
 }

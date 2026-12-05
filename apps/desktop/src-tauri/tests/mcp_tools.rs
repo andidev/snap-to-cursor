@@ -1016,7 +1016,7 @@ async fn latest_ignores_agent_captures() {
     assert!(images(&r).is_empty());
     assert_eq!(
         texts(&r),
-        vec!["No photo or video from the phone in the last 15 minutes."]
+        vec!["No photo, video or file from the phone, and no screenshot or screen recording, in the last 15 minutes."]
     );
 }
 
@@ -1027,7 +1027,7 @@ async fn latest_none_text() {
     assert!(!is_error(&r));
     assert_eq!(
         texts(&r),
-        vec!["No photo or video from the phone in the last 15 minutes."]
+        vec!["No photo, video or file from the phone, and no screenshot or screen recording, in the last 15 minutes."]
     );
 }
 
@@ -1053,7 +1053,7 @@ async fn latest_clamps_age() {
         assert_eq!(
             texts(&r),
             vec![format!(
-                "No photo or video from the phone in the last {shown} minutes."
+                "No photo, video or file from the phone, and no screenshot or screen recording, in the last {shown} minutes."
             )]
         );
     }
@@ -1250,6 +1250,78 @@ async fn pending_and_failed_texts() {
     );
 }
 
+/// Rewrites the latest recording's record with `f` applied.
+fn edit_recording(e: &Env, dir: &std::path::Path, f: impl FnOnce(&mut Media)) {
+    let store = Store::new(e.dir.path().to_path_buf());
+    let mut rec = Store::read_recording_record(dir).unwrap();
+    f(rec.media.as_mut().unwrap());
+    store.write_recording_record(dir, &rec).unwrap();
+    e.latest.set(rec);
+}
+
+/// With more motion ranges than the sheet has room for, the overview says which ones it shows.
+#[tokio::test]
+async fn overview_says_what_the_sheet_covers_for_many_ranges() {
+    let e = start().await;
+    let dir = recording_in(&e, Export::Ready);
+    edit_recording(&e, &dir, |m| {
+        m.motion = (0..5)
+            .map(|i| Motion {
+                start_ms: 2_000 + i * 2_000,
+                end_ms: 2_500 + i * 2_000,
+                rect: (10, 20, 30, 40),
+            })
+            .collect();
+    });
+    let t = texts(&call_latest(&e, serde_json::json!({})).await).join("\n");
+    assert!(
+        t.contains("The sheet shows the first frame, the screen as the recording ends, and the frame just after each of the 5 biggest of the 5 motion ranges (by area \u{d7} time), with the frame just before for the biggest 1."),
+        "{t}"
+    );
+    assert!(!t.contains("before and after each motion range"), "{t}");
+    assert!(!t.contains("you don't need frames"), "{t}");
+    assert!(t.contains("If what you need is in a range the sheet leaves out"), "{t}");
+    // No motion: no claim about ranges.
+    edit_recording(&e, &dir, |m| m.motion.clear());
+    let t = texts(&call_latest(&e, serde_json::json!({})).await).join("\n");
+    assert!(
+        t.contains("The sheet shows the first frame, frames spread over the kept range, and the screen as the recording ends."),
+        "{t}"
+    );
+}
+
+/// A mic lost mid-recording: the overview says when, in kept-range time.
+#[tokio::test]
+async fn overview_says_when_the_mic_stopped() {
+    let e = start().await;
+    let dir = recording_in(&e, Export::Ready);
+    edit_recording(&e, &dir, |m| {
+        m.audio = Audio::Mic;
+        m.mic_stopped_ms = Some(4_200);
+    });
+    let t = texts(&call_latest(&e, serde_json::json!({})).await).join("\n");
+    assert!(t.contains("audio: microphone until 0:03.2)"), "{t}");
+    // Lost before the kept range: none of it has the mic.
+    edit_recording(&e, &dir, |m| m.mic_stopped_ms = Some(500));
+    let t = texts(&call_latest(&e, serde_json::json!({})).await).join("\n");
+    assert!(t.contains("audio: none)"), "{t}");
+}
+
+#[tokio::test]
+async fn frames_tool_says_when_to_was_past_the_end() {
+    let e = start().await;
+    recording_in(&e, Export::Ready);
+    let r = call_frames(&e, serde_json::json!({"from": "0:15.0", "to": "0:20.0"})).await;
+    assert!(!is_error(&r), "{r:?}");
+    let t = texts(&r).join("\n");
+    assert!(
+        t.contains("to was past the end of the kept range, so frames stop at 0:15.5."),
+        "{t}"
+    );
+    let r = call_frames(&e, serde_json::json!({"from": "0:01.0", "to": "0:02.0"})).await;
+    assert!(!texts(&r).join("\n").contains("past the end"));
+}
+
 #[tokio::test]
 async fn frames_tool_returns_requested_times_and_crop() {
     let e = start().await;
@@ -1358,12 +1430,17 @@ async fn frames_tool_id_lookup_is_confined_to_the_captures_dir() {
     let hostile = [
         format!("{id}/../../{}", e.dir.path().file_name().unwrap().to_string_lossy()),
         format!("{id}/../{id}"),
+        // These two would reach the real recording if the id weren't checked.
+        format!("x/../rec_{id}"),
+        format!("{id}/../rec_{id}"),
         "x/../../y".to_string(),
         "../x".to_string(),
         "/abs".to_string(),
         "rec_rec_".to_string() + &id,
         "".to_string(),
     ];
+    // rec_x exists, so rec_x/../rec_<id> resolves.
+    std::fs::create_dir_all(e.dir.path().join("rec_x")).unwrap();
     for bad in hostile {
         let r = call_frames(&e, serde_json::json!({"from": "0", "to": "1", "id": bad})).await;
         assert!(is_error(&r), "{bad:?} was accepted: {r:?}");

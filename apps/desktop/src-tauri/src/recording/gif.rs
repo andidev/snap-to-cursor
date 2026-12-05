@@ -20,15 +20,17 @@ fn delay_cs(step: u64) -> u16 {
 /// NeuQuant sample factor: 1 is best and slowest, 30 is fastest.
 const SAMPLE: i32 = 10;
 
-/// The frame nearest `t_ms`, preferring frames inside the trim.
-fn nearest(index: &TapIndex, trim: Trim, t_ms: u64) -> Option<usize> {
+/// The frame on screen at `t_ms` within the trim: the last one inside it at or before `t_ms`,
+/// else the first inside it. Only when no frame is inside the trim, the last at or before
+/// `t_ms` (or the first) of all.
+fn frame_at(index: &TapIndex, trim: Trim, t_ms: u64) -> Option<usize> {
     let pick = |inside: bool| {
-        index
-            .frames
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| !inside || (trim.start_ms..=trim.end_ms).contains(&f.t_ms))
-            .min_by_key(|(_, f)| f.t_ms.abs_diff(t_ms))
+        let ok = |t: u64| !inside || (trim.start_ms..=trim.end_ms).contains(&t);
+        let frames = || index.frames.iter().enumerate().filter(|(_, f)| ok(f.t_ms));
+        frames()
+            .filter(|(_, f)| f.t_ms <= t_ms)
+            .max_by_key(|(_, f)| f.t_ms)
+            .or_else(|| frames().min_by_key(|(_, f)| f.t_ms))
             .map(|(i, _)| i)
     };
     pick(true).or_else(|| pick(false))
@@ -70,7 +72,7 @@ fn write(
     progress(0);
     for step in 0..steps {
         let t = trim.start_ms + step * 1000 / FPS;
-        let i = nearest(index, trim, t).ok_or_else(|| anyhow!("the recording has no frames"))?;
+        let i = frame_at(index, trim, t).ok_or_else(|| anyhow!("the recording has no frames"))?;
         if cache.as_ref().map(|c| c.0) != Some(i) {
             let img = image::open(&index.frames[i].path)
                 .with_context(|| format!("reading {}", index.frames[i].path.display()))?
@@ -155,6 +157,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gif_shows_the_frame_at_or_before_and_stays_in_the_trim() {
+        let d = tempfile::tempdir().unwrap();
+        let index = synthetic_index(d.path(), 10);
+        let t = |i: Option<usize>| i.map(|i| index.frames[i].t_ms);
+        let all = Trim {
+            start_ms: 0,
+            end_ms: 900,
+        };
+        // 190 ms: the 100 ms frame is still on screen (nearest would be 200).
+        assert_eq!(t(frame_at(&index, all, 190)), Some(100));
+        assert_eq!(t(frame_at(&index, all, 200)), Some(200));
+        // A trim starting between frames: its first frame, not the one before it.
+        let trim = Trim {
+            start_ms: 150,
+            end_ms: 650,
+        };
+        assert_eq!(t(frame_at(&index, trim, 150)), Some(200));
+        assert_eq!(t(frame_at(&index, trim, 640)), Some(600));
+        // No frame inside: the one on screen.
+        let none = Trim {
+            start_ms: 920,
+            end_ms: 950,
+        };
+        assert_eq!(t(frame_at(&index, none, 930)), Some(900));
+    }
+
+    #[test]
     fn gif_refuses_over_thirty_seconds() {
         let d = tempfile::tempdir().unwrap();
         let index = synthetic_index(d.path(), 5);
@@ -216,7 +245,7 @@ mod tests {
             start_ms: 500,
             end_ms: 1_000,
         };
-        assert_eq!(nearest(&index, t, 0), Some(5));
+        assert_eq!(frame_at(&index, t, 0), Some(5));
         encode(&index, t, &out, &|_| {}).unwrap();
         // Frame k is shade k*20 in red; the trimmed range is frames 5..=10 (red 100..=200).
         let mut opts = ::gif::DecodeOptions::new();
