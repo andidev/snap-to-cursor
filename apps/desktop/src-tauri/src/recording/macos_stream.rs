@@ -1,0 +1,781 @@
+//! The Mac recorder's ScreenCaptureKit side: the content filter and stream settings for a
+//! source, the stream's sample and error callbacks (tap frames, cursor box, followed-window
+//! bounds, lost sources), the `SCRecordingOutput` segments and the global click monitor.
+//!
+//! Everything here only sends on the session's channel; nothing calls back into the session.
+
+use std::panic::AssertUnwindSafe;
+use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
+
+use anyhow::{anyhow, Context};
+use block2::RcBlock;
+use dispatch2::DispatchQueue;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass};
+use objc2_app_kit::{NSCursor, NSEvent, NSEventMask};
+use objc2_core_foundation::{CFDictionary, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{
+    kCGColorSpaceSRGB, CGDisplayBounds, CGMainDisplayID, CGRectMakeWithDictionaryRepresentation,
+};
+use objc2_core_media::{CMSampleBuffer, CMTime};
+use objc2_core_video::{
+    kCVPixelFormatType_32BGRA, CVPixelBuffer, CVPixelBufferGetBaseAddress,
+    CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight, CVPixelBufferGetWidth,
+    CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
+};
+use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSString, NSURL};
+use objc2_screen_capture_kit::{
+    SCContentFilter, SCFrameStatus, SCRecordingOutput, SCRecordingOutputConfiguration,
+    SCRecordingOutputDelegate, SCRunningApplication, SCShareableContent, SCStream,
+    SCStreamConfiguration, SCStreamDelegate, SCStreamFrameInfoContentScale,
+    SCStreamFrameInfoScaleFactor, SCStreamFrameInfoScreenRect, SCStreamFrameInfoStatus,
+    SCStreamOutput, SCStreamOutputType, SCWindow,
+};
+
+use super::macos_rules::{
+    cursor_box, downscale_bgra, flip_cocoa, recording_size, stream_loss, StreamLoss, TakeClock,
+    TAP_MAX_EDGE,
+};
+use crate::recording::model::Source;
+use crate::recording::recorder::{RecorderEvent, StartOptions};
+use crate::recording::tap::TapFrame;
+use crate::screenshot::{Point, Rect};
+
+/// How long one ScreenCaptureKit call may take.
+pub(super) const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Moves an Objective-C result from its completion queue to the waiting thread.
+pub(super) struct Sendable<T>(pub T);
+// SAFETY: the wrapped objects are results handed over once; ScreenCaptureKit and AppKit
+// objects used here may be messaged from any thread.
+unsafe impl<T> Send for Sendable<T> {}
+
+pub(super) fn ns_error(what: &str, error: *mut NSError) -> anyhow::Error {
+    match unsafe { error.as_ref() } {
+        Some(e) => anyhow!("{what}: {}", e.localizedDescription()),
+        None => anyhow!("{what}: no result"),
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Where the source is on screen and how it maps to recording px.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Geometry {
+    /// Global points, top-left origin.
+    pub rect: Rect,
+    /// Recording px per point.
+    pub scale: f64,
+    /// The recording's size in px.
+    pub size: (u32, u32),
+    /// A window source: the rect follows the window.
+    pub follows_window: bool,
+    /// Px per point the display has (window sources: scaled further to fit the frame).
+    pub base_scale: f64,
+}
+
+/// A tap frame's pixels, kept to send again while the screen doesn't change.
+struct SmallFrame {
+    bgra: Vec<u8>,
+    width: u32,
+    height: u32,
+    stride: usize,
+}
+
+/// State shared by the recorder, the stream callbacks and the click monitor.
+pub(super) struct Shared {
+    events: Sender<RecorderEvent>,
+    stopping: AtomicBool,
+    lost: AtomicBool,
+    pub clock: Mutex<TakeClock>,
+    pub geometry: Mutex<Geometry>,
+    last: Mutex<Option<Arc<SmallFrame>>>,
+}
+
+impl Shared {
+    pub fn new(events: Sender<RecorderEvent>, geometry: Geometry) -> Arc<Shared> {
+        Arc::new(Shared {
+            events,
+            stopping: AtomicBool::new(false),
+            lost: AtomicBool::new(false),
+            clock: Mutex::new(TakeClock::new()),
+            geometry: Mutex::new(geometry),
+            last: Mutex::new(None),
+        })
+    }
+
+    /// Sends unless the take is being stopped or discarded.
+    pub fn send(&self, ev: RecorderEvent) {
+        if !self.stopping.load(Ordering::SeqCst) {
+            let _ = self.events.send(ev);
+        }
+    }
+
+    /// From here on nothing more is sent.
+    /// Whether the stream ended on its own (a lost source or a failure).
+    pub fn was_lost(&self) -> bool {
+        self.lost.load(Ordering::SeqCst)
+    }
+
+    pub fn stop_sending(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+    }
+
+    pub fn bounds_event(&self) -> RecorderEvent {
+        let g = *lock(&self.geometry);
+        RecorderEvent::Bounds {
+            rect: g.rect,
+            scale: g.scale,
+        }
+    }
+
+    /// The stream ended on its own: one `SourceLost` (or `MicLost` and `Failed`).
+    fn lost(&self, loss: StreamLoss, why: String) {
+        if self.lost.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        match loss {
+            StreamLoss::Source => self.send(RecorderEvent::SourceLost),
+            StreamLoss::Mic => {
+                self.send(RecorderEvent::MicLost);
+                self.send(RecorderEvent::Failed(why));
+            }
+            StreamLoss::Other => self.send(RecorderEvent::Failed(why)),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Filter and settings
+
+/// The filter, settings and geometry for a source.
+pub(super) struct Capture {
+    pub filter: Retained<SCContentFilter>,
+    pub config: Retained<SCStreamConfiguration>,
+    pub geometry: Geometry,
+}
+
+/// All displays and windows, off-screen ones too (our hidden windows list our app).
+pub(super) fn shareable_content() -> anyhow::Result<Retained<SCShareableContent>> {
+    let (tx, rx) = mpsc::channel();
+    let handler = RcBlock::new(
+        move |content: *mut SCShareableContent, error: *mut NSError| {
+            let result = unsafe { Retained::retain(content) }
+                .map(Sendable)
+                .ok_or_else(|| ns_error("listing displays and windows", error));
+            let _ = tx.send(result);
+        },
+    );
+    unsafe {
+        SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
+            true, false, &handler,
+        );
+    }
+    let result = rx
+        .recv_timeout(TIMEOUT)
+        .map_err(|_| anyhow!("listing displays and windows timed out"))?;
+    Ok(result?.0)
+}
+
+fn to_rect(r: CGRect) -> Rect {
+    Rect {
+        x: r.origin.x,
+        y: r.origin.y,
+        w: r.size.width,
+        h: r.size.height,
+    }
+}
+
+/// A display filter leaving out our windows titled in `exclude`. Our app as a whole is left
+/// out, except its listed windows with other titles: a control window shown after the list
+/// was taken stays out too. When our app isn't listed, the titled windows are left out.
+fn display_filter(
+    content: &SCShareableContent,
+    display_id: u32,
+    exclude: &[String],
+) -> anyhow::Result<Retained<SCContentFilter>> {
+    let display = unsafe { content.displays() }
+        .iter()
+        .find(|d| unsafe { d.displayID() } == display_id)
+        .ok_or_else(|| anyhow!("display {display_id} isn't available"))?;
+    let own_pid = std::process::id() as i32;
+    let own_apps: Vec<Retained<SCRunningApplication>> = unsafe { content.applications() }
+        .iter()
+        .filter(|a| unsafe { a.processID() } == own_pid)
+        .collect();
+    let own_windows: Vec<(Retained<SCWindow>, bool)> = unsafe { content.windows() }
+        .iter()
+        .filter(|w| {
+            unsafe { w.owningApplication() }.is_some_and(|a| unsafe { a.processID() } == own_pid)
+        })
+        .map(|w| {
+            let title = unsafe { w.title() }.map_or_else(String::new, |t| t.to_string());
+            let excluded = exclude.iter().any(|e| *e == title);
+            (w, excluded)
+        })
+        .collect();
+    let filter = if own_apps.is_empty() {
+        let out: Vec<Retained<SCWindow>> = own_windows
+            .into_iter()
+            .filter(|(_, ex)| *ex)
+            .map(|(w, _)| w)
+            .collect();
+        unsafe {
+            SCContentFilter::initWithDisplay_excludingWindows(
+                SCContentFilter::alloc(),
+                &display,
+                &NSArray::from_retained_slice(&out),
+            )
+        }
+    } else {
+        let kept: Vec<Retained<SCWindow>> = own_windows
+            .into_iter()
+            .filter(|(_, ex)| !*ex)
+            .map(|(w, _)| w)
+            .collect();
+        unsafe {
+            SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
+                SCContentFilter::alloc(),
+                &display,
+                &NSArray::from_retained_slice(&own_apps),
+                &NSArray::from_retained_slice(&kept),
+            )
+        }
+    };
+    Ok(filter)
+}
+
+/// The filter, settings and geometry for `opts.source`.
+pub(super) fn capture_for(
+    content: &SCShareableContent,
+    opts: &StartOptions,
+) -> anyhow::Result<Capture> {
+    let (filter, rect, source_rect, follows_window) = match &opts.source {
+        Source::Display { id } => {
+            let filter = display_filter(content, *id, &opts.exclude_window_titles)?;
+            (filter, to_rect(CGDisplayBounds(*id)), None, false)
+        }
+        Source::Area { display, rect } => {
+            let filter = display_filter(content, *display, &opts.exclude_window_titles)?;
+            let frame = to_rect(CGDisplayBounds(*display));
+            let local = CGRect::new(
+                CGPoint::new(rect.x - frame.x, rect.y - frame.y),
+                CGSize::new(rect.w, rect.h),
+            );
+            (filter, *rect, Some(local), false)
+        }
+        Source::Window { id, .. } => {
+            let window = unsafe { content.windows() }
+                .iter()
+                .find(|w| unsafe { w.windowID() } == *id)
+                .ok_or_else(|| anyhow!("the window isn't available any more"))?;
+            let filter = unsafe {
+                SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &window)
+            };
+            (filter, to_rect(unsafe { window.frame() }), None, true)
+        }
+    };
+    anyhow::ensure!(rect.w >= 1.0 && rect.h >= 1.0, "the source is empty");
+    let base_scale =
+        (unsafe { SCShareableContent::infoForFilter(&filter).pointPixelScale() } as f64).max(1.0);
+    let (size, scale) = recording_size((rect.w, rect.h), base_scale);
+    let config = unsafe { SCStreamConfiguration::new() };
+    unsafe {
+        config.setWidth(size.0 as usize);
+        config.setHeight(size.1 as usize);
+        if let Some(r) = source_rect {
+            config.setSourceRect(r);
+        }
+        config.setPixelFormat(kCVPixelFormatType_32BGRA);
+        config.setColorSpaceName(kCGColorSpaceSRGB);
+        config.setMinimumFrameInterval(CMTime::with_seconds(
+            1.0 / opts.fps.max(1) as f64,
+            600 * opts.fps.max(1) as i32,
+        ));
+        config.setQueueDepth(6);
+        config.setShowsCursor(true);
+        config.setShowMouseClicks(opts.show_clicks);
+        config.setCapturesAudio(opts.computer_audio);
+        config.setExcludesCurrentProcessAudio(true);
+        config.setCaptureMicrophone(opts.mic_device.is_some());
+        if let Some(dev) = opts.mic_device.as_deref().filter(|d| *d != "default") {
+            config.setMicrophoneCaptureDeviceID(Some(&NSString::from_str(dev)));
+        }
+    }
+    Ok(Capture {
+        filter,
+        config,
+        geometry: Geometry {
+            rect,
+            scale,
+            size,
+            follows_window,
+            base_scale: scale,
+        },
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// The stream's callbacks
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements; the ivars are dropped with the object.
+    #[unsafe(super(NSObject))]
+    #[name = "SnapToCursorRecordingStream"]
+    #[ivars = Arc<Shared>]
+    pub(super) struct StreamHandler;
+
+    unsafe impl NSObjectProtocol for StreamHandler {}
+
+    unsafe impl SCStreamOutput for StreamHandler {
+        #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
+        fn stream_did_output(
+            &self,
+            _stream: &SCStream,
+            sample: &CMSampleBuffer,
+            kind: SCStreamOutputType,
+        ) {
+            if kind != SCStreamOutputType::Screen {
+                return;
+            }
+            let shared = self.ivars();
+            let _ = std::panic::catch_unwind(AssertUnwindSafe(|| on_screen_sample(shared, sample)));
+        }
+    }
+
+    unsafe impl SCStreamDelegate for StreamHandler {
+        #[unsafe(method(stream:didStopWithError:))]
+        fn stream_did_stop(&self, _stream: &SCStream, error: &NSError) {
+            let code = error.code();
+            let why = format!("the screen recording stopped: {}", error.localizedDescription());
+            eprintln!("recording: stream stopped ({} {code}): {why}", error.domain());
+            self.ivars().lost(stream_loss(code), why);
+        }
+    }
+);
+
+impl StreamHandler {
+    pub fn new(shared: Arc<Shared>) -> Retained<StreamHandler> {
+        let this = StreamHandler::alloc().set_ivars(shared);
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// What ScreenCaptureKit attaches to a frame.
+#[derive(Default)]
+struct FrameInfo {
+    status: Option<isize>,
+    screen_rect: Option<Rect>,
+    scale_factor: Option<f64>,
+    content_scale: Option<f64>,
+}
+
+fn frame_info(sample: &CMSampleBuffer) -> FrameInfo {
+    let mut info = FrameInfo::default();
+    let Some(array) = (unsafe { sample.sample_attachments_array(false) }) else {
+        return info;
+    };
+    if array.count() < 1 {
+        return info;
+    }
+    // SAFETY: the attachments array holds CFDictionaries, toll-free bridged to NSDictionary.
+    let dict = unsafe { &*(array.value_at_index(0) as *const NSDictionary<NSString, AnyObject>) };
+    let number = |key: &NSString| -> Option<Retained<NSNumber>> {
+        dict.objectForKey(key)
+            .and_then(|v| v.downcast::<NSNumber>().ok())
+    };
+    unsafe {
+        info.status = number(SCStreamFrameInfoStatus).map(|n| n.integerValue());
+        info.scale_factor = number(SCStreamFrameInfoScaleFactor).map(|n| n.doubleValue());
+        info.content_scale = number(SCStreamFrameInfoContentScale).map(|n| n.doubleValue());
+        if let Some(v) = dict.objectForKey(SCStreamFrameInfoScreenRect) {
+            let cf = &*(Retained::as_ptr(&v) as *const CFDictionary);
+            let mut r = CGRect::default();
+            if CGRectMakeWithDictionaryRepresentation(Some(cf), &mut r) {
+                info.screen_rect = Some(to_rect(r));
+            }
+        }
+    }
+    info
+}
+
+/// One screen frame: take time, followed-window bounds, and a tap frame at ≤15 fps.
+fn on_screen_sample(shared: &Shared, sample: &CMSampleBuffer) {
+    if shared.stopping.load(Ordering::SeqCst) {
+        return;
+    }
+    let info = frame_info(sample);
+    let image = unsafe { sample.image_buffer() };
+    let complete = match info.status.map(SCFrameStatus) {
+        Some(SCFrameStatus::Complete) => true,
+        Some(SCFrameStatus::Idle) => false,
+        Some(SCFrameStatus::Stopped) => {
+            // Pausing stops the stream too.
+            if !lock(&shared.clock).is_paused() {
+                shared.lost(StreamLoss::Source, "the recorded source went away".into());
+            }
+            return;
+        }
+        Some(_) => return,
+        None => image.is_some(),
+    };
+    let pts = unsafe { sample.presentation_time_stamp().seconds() };
+    let t_ms = {
+        let mut clock = lock(&shared.clock);
+        let Some(t) = clock.frame_time(pts, complete) else {
+            return;
+        };
+        if !clock.should_send(t) {
+            return;
+        }
+        t
+    };
+
+    let geometry = {
+        let mut g = lock(&shared.geometry);
+        if g.follows_window {
+            if let Some(rect) = info.screen_rect.filter(|r| r.w >= 1.0 && r.h >= 1.0) {
+                let scale = match (info.scale_factor, info.content_scale) {
+                    (Some(f), Some(c)) if f > 0.0 && c > 0.0 => (f * c)
+                        .min(g.size.0 as f64 / rect.w)
+                        .min(g.size.1 as f64 / rect.h),
+                    _ => g.base_scale,
+                };
+                let moved = (rect.x - g.rect.x).abs() > 0.5
+                    || (rect.y - g.rect.y).abs() > 0.5
+                    || (rect.w - g.rect.w).abs() > 0.5
+                    || (rect.h - g.rect.h).abs() > 0.5
+                    || (scale - g.scale).abs() > 1e-3;
+                if moved {
+                    g.rect = rect;
+                    g.scale = scale;
+                    shared.send(RecorderEvent::Bounds { rect, scale });
+                }
+            }
+        }
+        *g
+    };
+
+    let frame = match image.filter(|_| complete) {
+        Some(buffer) => match small_frame(&buffer) {
+            Some(f) => {
+                let f = Arc::new(f);
+                *lock(&shared.last) = Some(f.clone());
+                f
+            }
+            None => return,
+        },
+        None => match lock(&shared.last).clone() {
+            Some(f) => f,
+            None => return,
+        },
+    };
+    let (at, cursor_pt) = cursor_now();
+    let cursor = cursor_box(at, cursor_pt, geometry.rect, geometry.scale, geometry.size);
+    shared.send(RecorderEvent::Frame(TapFrame {
+        t_ms,
+        width: frame.width,
+        height: frame.height,
+        stride: frame.stride,
+        bgra: frame.bgra.clone(),
+        cursor,
+    }));
+}
+
+/// The frame's BGRA pixels, scaled to the tap's long edge.
+fn small_frame(buffer: &CVPixelBuffer) -> Option<SmallFrame> {
+    let flags = CVPixelBufferLockFlags::ReadOnly;
+    if unsafe { CVPixelBufferLockBaseAddress(buffer, flags) } != 0 {
+        return None;
+    }
+    let (w, h) = (
+        CVPixelBufferGetWidth(buffer),
+        CVPixelBufferGetHeight(buffer),
+    );
+    let stride = CVPixelBufferGetBytesPerRow(buffer);
+    let base = CVPixelBufferGetBaseAddress(buffer) as *const u8;
+    let out = if base.is_null() || h == 0 {
+        None
+    } else {
+        // SAFETY: the base address is locked and holds `stride * h` bytes.
+        let src = unsafe { std::slice::from_raw_parts(base, stride * h) };
+        downscale_bgra(src, w, h, stride, TAP_MAX_EDGE)
+    };
+    unsafe { CVPixelBufferUnlockBaseAddress(buffer, flags) };
+    let (bgra, width, height, stride) = out?;
+    Some(SmallFrame {
+        bgra,
+        width,
+        height,
+        stride,
+    })
+}
+
+/// The main display's height in points (Cocoa's y axis flips around it).
+fn main_height() -> f64 {
+    CGDisplayBounds(CGMainDisplayID()).size.height
+}
+
+/// The mouse in global points (top-left origin) and the cursor image's size in points.
+fn cursor_now() -> (Point, Option<(f64, f64)>) {
+    let p = NSEvent::mouseLocation();
+    let at = flip_cocoa((p.x, p.y), main_height());
+    // Deprecated, but the only way to see the cursor other apps show (I-beam, drag images).
+    #[allow(deprecated)]
+    let size = NSCursor::currentSystemCursor().map(|c| {
+        let s = c.image().size();
+        (s.width, s.height)
+    });
+    (at, size.filter(|s| s.0 > 0.0 && s.1 > 0.0))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Segments
+
+#[derive(Default)]
+struct SegmentState {
+    started: bool,
+    finished: bool,
+    error: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct SegmentSignal {
+    state: Mutex<SegmentState>,
+    changed: Condvar,
+}
+
+impl SegmentSignal {
+    fn update(&self, f: impl FnOnce(&mut SegmentState)) {
+        f(&mut lock(&self.state));
+        self.changed.notify_all();
+    }
+
+    fn wait(&self, timeout: Duration, done: impl Fn(&SegmentState) -> bool) -> Result<(), String> {
+        let guard = lock(&self.state);
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(guard, timeout, |s| !done(s) && s.error.is_none())
+            .unwrap_or_else(|e| e.into_inner());
+        match (&state.error, done(&state)) {
+            (_, true) => Ok(()),
+            (Some(e), _) => Err(e.clone()),
+            (None, false) => Err("timed out".into()),
+        }
+    }
+}
+
+pub(super) struct SegmentIvars {
+    signal: Arc<SegmentSignal>,
+    shared: Arc<Shared>,
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements; the ivars are dropped with the object.
+    #[unsafe(super(NSObject))]
+    #[name = "SnapToCursorRecordingSegment"]
+    #[ivars = SegmentIvars]
+    pub(super) struct SegmentDelegate;
+
+    unsafe impl NSObjectProtocol for SegmentDelegate {}
+
+    unsafe impl SCRecordingOutputDelegate for SegmentDelegate {
+        #[unsafe(method(recordingOutputDidStartRecording:))]
+        fn did_start(&self, _output: &SCRecordingOutput) {
+            self.ivars().signal.update(|s| s.started = true);
+        }
+
+        #[unsafe(method(recordingOutput:didFailWithError:))]
+        fn did_fail(&self, _output: &SCRecordingOutput, error: &NSError) {
+            let why = format!(
+                "writing the recording failed: {}",
+                error.localizedDescription()
+            );
+            eprintln!("recording: {why}");
+            let iv = self.ivars();
+            let started = lock(&iv.signal.state).started;
+            iv.signal.update(|s| s.error = Some(why.clone()));
+            // A failure mid-take ends it; one while starting is the caller's error.
+            if started {
+                iv.shared.lost(StreamLoss::Other, why);
+            }
+        }
+
+        #[unsafe(method(recordingOutputDidFinishRecording:))]
+        fn did_finish(&self, _output: &SCRecordingOutput) {
+            self.ivars().signal.update(|s| s.finished = true);
+        }
+    }
+);
+
+/// One `segment_<n>.mov` being written. The output holds its delegate weakly, so the
+/// segment keeps it.
+pub(super) struct Segment {
+    pub path: PathBuf,
+    output: Retained<SCRecordingOutput>,
+    _delegate: Retained<SegmentDelegate>,
+    signal: Arc<SegmentSignal>,
+}
+
+impl Segment {
+    /// Adds a recording output writing `path` to `stream` and waits until it writes.
+    pub fn start(stream: &SCStream, path: &Path, shared: &Arc<Shared>) -> anyhow::Result<Segment> {
+        let signal = Arc::new(SegmentSignal::default());
+        let delegate = SegmentDelegate::alloc().set_ivars(SegmentIvars {
+            signal: signal.clone(),
+            shared: shared.clone(),
+        });
+        let delegate: Retained<SegmentDelegate> = unsafe { msg_send![super(delegate), init] };
+        let config = unsafe { SCRecordingOutputConfiguration::new() };
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+        unsafe {
+            config.setOutputURL(&url);
+            if let Some(mov) = objc2_av_foundation::AVFileTypeQuickTimeMovie {
+                config.setOutputFileType(mov);
+            }
+        }
+        let output = unsafe {
+            SCRecordingOutput::initWithConfiguration_delegate(
+                SCRecordingOutput::alloc(),
+                &config,
+                ProtocolObject::from_ref(&*delegate),
+            )
+        };
+        unsafe { stream.addRecordingOutput_error(&output) }
+            .map_err(|e| anyhow!("starting the recording file: {}", e.localizedDescription()))?;
+        Ok(Segment {
+            path: path.to_path_buf(),
+            output,
+            _delegate: delegate,
+            signal,
+        })
+    }
+
+    /// Waits until the file is being written (after the stream has started).
+    pub fn wait_started(&self) -> anyhow::Result<()> {
+        self.signal
+            .wait(TIMEOUT, |s| s.started)
+            .map_err(|e| anyhow!("the recording didn't start: {e}"))
+    }
+
+    /// Removes the output from `stream` and waits (up to `timeout`) until the file is
+    /// complete.
+    pub fn finish(self, stream: &SCStream, timeout: Duration) -> anyhow::Result<PathBuf> {
+        unsafe { stream.removeRecordingOutput_error(&self.output) }
+            .map_err(|e| anyhow!("ending the recording file: {}", e.localizedDescription()))?;
+        self.signal
+            .wait(timeout, |s| s.finished)
+            .map_err(|e| anyhow!("finishing {}: {e}", self.path.display()))?;
+        Ok(self.path)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The stream
+
+/// Waits for a ScreenCaptureKit call that answers through an error-only completion handler.
+pub(super) fn wait_for(
+    what: &str,
+    timeout: Duration,
+    call: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>),
+) -> anyhow::Result<()> {
+    let (tx, rx) = mpsc::channel();
+    let what_owned = what.to_string();
+    let handler = RcBlock::new(move |error: *mut NSError| {
+        let result = if error.is_null() {
+            Ok(())
+        } else {
+            Err(ns_error(&what_owned, error).to_string())
+        };
+        let _ = tx.send(result);
+    });
+    call(&handler);
+    rx.recv_timeout(timeout)
+        .map_err(|_| anyhow!("{what} timed out"))?
+        .map_err(|e| anyhow!(e))
+}
+
+/// A stream over `capture` with our handler as its screen (and audio) output and delegate.
+pub(super) fn new_stream(
+    capture: &Capture,
+    handler: &StreamHandler,
+    queue: &DispatchQueue,
+    opts: &StartOptions,
+) -> anyhow::Result<Retained<SCStream>> {
+    let delegate = ProtocolObject::<dyn SCStreamDelegate>::from_ref(handler);
+    let stream = unsafe {
+        SCStream::initWithFilter_configuration_delegate(
+            SCStream::alloc(),
+            &capture.filter,
+            &capture.config,
+            Some(delegate),
+        )
+    };
+    let output = ProtocolObject::<dyn SCStreamOutput>::from_ref(handler);
+    let mut kinds = vec![SCStreamOutputType::Screen];
+    if opts.computer_audio {
+        kinds.push(SCStreamOutputType::Audio);
+    }
+    if opts.mic_device.is_some() {
+        kinds.push(SCStreamOutputType::Microphone);
+    }
+    for kind in kinds {
+        unsafe { stream.addStreamOutput_type_sampleHandlerQueue_error(output, kind, Some(queue)) }
+            .map_err(|e| anyhow!("adding a stream output: {}", e.localizedDescription()))
+            .context("setting up the screen recording")?;
+    }
+    Ok(stream)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Clicks
+
+/// The global monitor's token; only touched on the main thread.
+struct MonitorToken(Retained<AnyObject>);
+// SAFETY: created and removed on the main queue only; the other threads just move it.
+unsafe impl Send for MonitorToken {}
+
+/// A global left-mouse-down monitor sending `Click`. AppKit wants monitors added and
+/// removed on the main thread, so both are queued there (in order); where the main queue
+/// isn't serviced (tests) there are simply no clicks.
+pub(super) struct ClickMonitor(Arc<Mutex<Option<MonitorToken>>>);
+
+impl ClickMonitor {
+    pub fn new() -> ClickMonitor {
+        ClickMonitor(Arc::new(Mutex::new(None)))
+    }
+
+    pub fn install(&self, shared: Arc<Shared>) {
+        let slot = self.0.clone();
+        DispatchQueue::main().exec_async(move || {
+            let block = RcBlock::new(move |_event: NonNull<NSEvent>| {
+                let p = NSEvent::mouseLocation();
+                shared.send(RecorderEvent::Click {
+                    at: flip_cocoa((p.x, p.y), main_height()),
+                });
+            });
+            let token = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
+                NSEventMask::LeftMouseDown,
+                &block,
+            );
+            *lock(&slot) = token.map(MonitorToken);
+        });
+    }
+
+    pub fn remove(&self) {
+        let slot = self.0.clone();
+        DispatchQueue::main().exec_async(move || {
+            if let Some(token) = lock(&slot).take() {
+                unsafe { NSEvent::removeMonitor(&token.0) };
+            }
+        });
+    }
+}

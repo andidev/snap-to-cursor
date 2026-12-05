@@ -8,5 +8,13 @@ pub mod tap;
 pub mod contact;
 pub mod deliver;
 pub mod gif;
+#[cfg(target_os = "macos")]
+pub mod macos;
+#[cfg(target_os = "macos")]
+mod macos_export;
+#[cfg(target_os = "macos")]
+mod macos_rules;
+#[cfg(target_os = "macos")]
+mod macos_stream;
 pub mod recorder;
 pub mod session;

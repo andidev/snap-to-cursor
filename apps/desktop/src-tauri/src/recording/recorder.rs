@@ -147,7 +147,14 @@ impl Recorder for Unsupported {
     }
 }
 
-/// This OS's recorder. Unsupported everywhere until the macOS recorder lands.
+/// This OS's recorder: ScreenCaptureKit on the Mac, unsupported elsewhere for now.
 pub fn platform_recorder() -> Arc<dyn Recorder> {
-    Arc::new(Unsupported)
+    #[cfg(target_os = "macos")]
+    {
+        Arc::new(crate::recording::macos::MacRecorder::new())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Arc::new(Unsupported)
+    }
 }
