@@ -183,6 +183,15 @@ impl TrayMenu {
         })
     }
 
+    /// Shows `accelerator` on Record Screen and Stop (a changed record shortcut).
+    pub fn set_shortcut(&self, accelerator: &str) {
+        for id in [RECORD_SCREEN, STOP] {
+            if let Some(item) = self.items.get(id) {
+                let _ = item.set_accelerator(Some(accelerator));
+            }
+        }
+    }
+
     /// Puts `model` in the menu: moves lines in and out only when the set changed, and sets
     /// every line's text and state.
     pub fn render(&mut self, model: &[MenuItem]) {

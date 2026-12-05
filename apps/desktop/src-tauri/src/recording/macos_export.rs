@@ -195,3 +195,18 @@ pub(super) fn request_mic() {
     });
     unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(audio, &handler) };
 }
+
+/// The microphones the Mac has now: `AVCaptureDevice.devicesWithMediaType(audio)`, as
+/// (unique id, name). Deprecated in favour of a discovery session, which Settings doesn't
+/// need: it lists the devices when it opens and on each refresh.
+#[allow(deprecated)]
+pub(super) fn mic_devices() -> Vec<(String, String)> {
+    let Some(audio) = (unsafe { AVMediaTypeAudio }) else {
+        return Vec::new();
+    };
+    let devices = unsafe { AVCaptureDevice::devicesWithMediaType(audio) };
+    devices
+        .iter()
+        .map(|d| unsafe { (d.uniqueID().to_string(), d.localizedName().to_string()) })
+        .collect()
+}

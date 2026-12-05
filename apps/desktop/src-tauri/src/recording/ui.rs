@@ -27,7 +27,8 @@ use crate::notify::{Notifier, TauriNotifier};
 use crate::recording::deliver::platform_deliver;
 use crate::recording::model::{Export, Format, Source, Trim};
 use crate::recording::recorder::{
-    platform_recorder, DiskSpace, Permission, Recorder, RECORDING_CONTROLS_TITLE,
+    mic_devices, platform_recorder, DiskSpace, MicDevice, Permission, Recorder,
+    RECORDING_CONTROLS_TITLE,
 };
 use crate::recording::session::{Ask, EditorInit, ExportEnd, Phase, RecSession};
 use crate::recording::settings::{RecordingConfig, RecordingSettings};
@@ -98,6 +99,17 @@ pub struct MicState {
     pub device: Option<String>,
     /// `not_asked`, `allowed` or `denied`.
     pub permission: &'static str,
+}
+
+/// What Settings shows in its Screen recordings group and the Microphone permission row.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RecordingView {
+    /// macOS 15 or later.
+    pub supported: bool,
+    pub config: RecordingConfig,
+    /// `not_asked`, `allowed` or `denied`.
+    pub mic_permission: &'static str,
+    pub mic_devices: Vec<MicDevice>,
 }
 
 /// What the record shortcut did.
@@ -226,17 +238,52 @@ impl Recording {
         }
     }
 
+    fn mic_permission_name(&self) -> &'static str {
+        match self.recorder.mic_permission() {
+            Permission::NotAsked => "not_asked",
+            Permission::Allowed => "allowed",
+            Permission::Denied => "denied",
+        }
+    }
+
     fn mic_state(&self) -> MicState {
         let cfg = self.settings.get();
         MicState {
             mic: cfg.mic_device.is_some(),
             device: cfg.mic_device,
-            permission: match self.recorder.mic_permission() {
-                Permission::NotAsked => "not_asked",
-                Permission::Allowed => "allowed",
-                Permission::Denied => "denied",
-            },
+            permission: self.mic_permission_name(),
         }
+    }
+
+    /// Settings' recording group. Devices are listed only where recording is supported.
+    pub fn view(&self, devices: impl FnOnce() -> Vec<MicDevice>) -> RecordingView {
+        let supported = self.supported();
+        RecordingView {
+            supported,
+            config: self.settings.get(),
+            mic_permission: self.mic_permission_name(),
+            mic_devices: if supported { devices() } else { Vec::new() },
+        }
+    }
+
+    /// Settings' Microphone: a device, or `None` for off. A device also becomes the one the
+    /// ready control's Mic restores, and the first one asks for permission, as turning Mic on
+    /// does there.
+    pub fn set_mic_device(&self, device: Option<String>) -> Result<RecordingConfig, String> {
+        let device = device.filter(|d| !d.is_empty());
+        let cfg = self
+            .settings
+            .update(|c| {
+                if device.is_some() {
+                    c.last_mic_device = device.clone();
+                }
+                c.mic_device = device;
+            })
+            .map_err(|e| format!("Could not save the microphone: {e}"))?;
+        if cfg.mic_device.is_some() && self.recorder.mic_permission() == Permission::NotAsked {
+            self.recorder.request_mic();
+        }
+        Ok(cfg)
     }
 }
 
@@ -393,6 +440,80 @@ fn register_shortcut(app: &AppHandle, rec: &Recording) {
         Ok(()) => *rec.shortcut.lock().unwrap() = Some(parsed),
         Err(e) => eprintln!("recording: could not register {accelerator}: {e}"),
     }
+}
+
+/// Makes `accelerator` the record shortcut at once. One that is invalid, or that another app
+/// holds, changes nothing (the old one stays registered).
+pub fn change_shortcut(app: &AppHandle, accelerator: &str) -> Result<RecordingConfig, String> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let rec = state(app).ok_or("Screen recording isn't available")?;
+    if !rec.supported() {
+        return Err("Screen recordings need macOS 15 Sequoia or later.".into());
+    }
+    crate::commands::validate_shortcut(accelerator)?;
+    let parsed: Shortcut = accelerator
+        .parse()
+        .map_err(|_| crate::commands::INVALID_SHORTCUT.to_string())?;
+    let mut registered = rec.shortcut.lock().unwrap();
+    if *registered == Some(parsed) {
+        return Ok(rec.settings.get());
+    }
+    let gs = app.global_shortcut();
+    let old = registered.take();
+    if let Some(old) = old {
+        let _ = gs.unregister(old);
+    }
+    let put_back = |registered: &mut Option<Shortcut>| {
+        if let Some(old) = old {
+            if gs.register(old).is_ok() {
+                *registered = Some(old);
+            }
+        }
+    };
+    if gs.register(parsed).is_err() {
+        put_back(&mut registered);
+        return Err(crate::commands::SHORTCUT_IN_USE.into());
+    }
+    match rec
+        .settings
+        .update(|c| c.shortcut = accelerator.to_string())
+    {
+        Ok(cfg) => {
+            *registered = Some(parsed);
+            if let Some(menu) = rec.menu.lock().unwrap().as_ref() {
+                menu.set_shortcut(accelerator);
+            }
+            Ok(cfg)
+        }
+        Err(e) => {
+            let _ = gs.unregister(parsed);
+            put_back(&mut registered);
+            Err(format!("Could not save the shortcut: {e}"))
+        }
+    }
+}
+
+/// The recording group for Settings; `None` before recording is set up.
+pub fn settings_view(app: &AppHandle) -> Option<RecordingView> {
+    state(app).map(|r| r.view(mic_devices))
+}
+
+/// A Settings setter: changes the recording config and returns it.
+pub fn update_settings(
+    app: &AppHandle,
+    f: impl FnOnce(&mut RecordingConfig),
+) -> Result<RecordingConfig, String> {
+    let rec = state(app).ok_or("Screen recording isn't available")?;
+    rec.settings
+        .update(f)
+        .map_err(|e| format!("Could not save the setting: {e}"))
+}
+
+/// Settings' Microphone.
+pub fn set_mic_device(app: &AppHandle, device: Option<String>) -> Result<RecordingConfig, String> {
+    state(app)
+        .ok_or("Screen recording isn't available")?
+        .set_mic_device(device)
 }
 
 /// The global-shortcut plugin's handler: true when `shortcut` is the record shortcut (then
@@ -1231,6 +1352,55 @@ mod tests {
         s.wait_export();
         assert!(rec.tray_update(Phase::Exporting, 0, 100).is_none());
         assert!(rec.tray_update(Phase::Idle, 0, 0).is_some());
+    }
+
+    fn recording_for(d: &Path) -> Recording {
+        let recorder = Arc::new(FakeRecorder::default());
+        let s = session(d, recorder.clone());
+        let settings = RecordingSettings::load(&d.join(RECORDING_FILE));
+        Recording::new(s, settings, recorder, Arc::new(LatestCapture::default()))
+    }
+
+    #[test]
+    fn settings_view_carries_config_permission_and_devices() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = recording_for(d.path());
+        let mic = || {
+            vec![MicDevice {
+                id: "BuiltIn".into(),
+                name: "MacBook Pro Microphone".into(),
+            }]
+        };
+        let v = rec.view(mic);
+        assert!(v.supported);
+        assert_eq!(v.config, RecordingConfig::default());
+        assert_eq!(v.mic_permission, "allowed");
+        assert_eq!(v.mic_devices, mic());
+        let json = serde_json::to_value(&v).unwrap();
+        assert_eq!(json["config"]["countdown_s"], 0);
+        assert_eq!(json["mic_devices"][0]["name"], "MacBook Pro Microphone");
+    }
+
+    #[test]
+    fn picking_a_device_in_settings_sets_the_one_mic_restores() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = recording_for(d.path());
+        let c = rec.set_mic_device(Some("AirPods".into())).unwrap();
+        assert_eq!(c.mic_device.as_deref(), Some("AirPods"));
+        assert_eq!(c.last_mic_device.as_deref(), Some("AirPods"));
+        // Off keeps the last device, so the ready control's Mic turns it back on.
+        let c = rec.set_mic_device(None).unwrap();
+        assert_eq!(
+            (c.mic_device, c.last_mic_device.as_deref()),
+            (None, Some("AirPods"))
+        );
+        let c = rec.settings.toggle_mic().unwrap();
+        assert_eq!(c.mic_device.as_deref(), Some("AirPods"));
+        // An empty choice is off.
+        assert_eq!(
+            rec.set_mic_device(Some(String::new())).unwrap().mic_device,
+            None
+        );
     }
 
     #[test]

@@ -363,6 +363,9 @@ pub struct Status {
     /// Linux: `x11` or `wayland`. `None` elsewhere, and without a graphical session.
     pub session: Option<&'static str>,
     pub screenshots: ScreenshotsView,
+    /// Screen recording's settings and microphone permission; `get_status` fills it in
+    /// (`None` before recording is set up).
+    pub recording: Option<crate::recording::ui::RecordingView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -433,6 +436,7 @@ pub(crate) fn build_status(
             .screenshots
             .as_ref()
             .map_or_else(ScreenshotsView::unsupported, |shots| shots.view()),
+        recording: None,
     }
 }
 
@@ -477,6 +481,7 @@ pub async fn get_status(
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
         let mut status = build_status(&state, host.as_deref(), ip, launch, &exe);
+        status.recording = crate::recording::ui::settings_view(&app);
         status.network_public = hostname::lan_ipv4()
             .and_then(crate::platform::network_is_public)
             .unwrap_or(false);
@@ -668,6 +673,59 @@ pub fn set_screenshot_picker_style(
     style: PickerStyle,
 ) -> Result<ScreenshotConfig, String> {
     apply_picker_style(&state, style)
+}
+
+/// Settings' Screen recordings shortcut. Async: registering waits on the main thread.
+#[tauri::command]
+pub async fn set_recording_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::recording::ui::change_shortcut(&app, &shortcut).map(|_| ())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn set_recording_goes_to(app: AppHandle, goes_to: GoesTo) -> Result<(), String> {
+    crate::recording::ui::update_settings(&app, |c| c.goes_to = goes_to).map(|_| ())
+}
+
+#[tauri::command]
+pub fn set_recording_format(
+    app: AppHandle,
+    format: crate::recording::model::Format,
+) -> Result<(), String> {
+    crate::recording::ui::update_settings(&app, |c| c.format = format).map(|_| ())
+}
+
+/// 0, 3 or 5 seconds; anything else is saved as 0.
+#[tauri::command]
+pub fn set_recording_countdown(app: AppHandle, seconds: u8) -> Result<(), String> {
+    crate::recording::ui::update_settings(&app, |c| c.countdown_s = seconds).map(|_| ())
+}
+
+#[tauri::command]
+pub fn set_recording_computer_audio(app: AppHandle, enabled: bool) -> Result<(), String> {
+    crate::recording::ui::update_settings(&app, |c| c.computer_audio = enabled).map(|_| ())
+}
+
+#[tauri::command]
+pub fn set_recording_show_clicks(app: AppHandle, enabled: bool) -> Result<(), String> {
+    crate::recording::ui::update_settings(&app, |c| c.show_clicks = enabled).map(|_| ())
+}
+
+/// Settings' Microphone: a device id, or `null` for off. Also the device the ready control's
+/// Mic restores. Async: the first device asks the system for microphone access.
+#[tauri::command]
+pub async fn set_recording_mic_device(
+    app: AppHandle,
+    device: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::recording::ui::set_mic_device(&app, device).map(|_| ())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

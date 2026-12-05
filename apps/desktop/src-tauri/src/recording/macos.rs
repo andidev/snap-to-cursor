@@ -41,6 +41,11 @@ pub fn os_supported() -> bool {
     })
 }
 
+/// The microphones, as (id, name).
+pub fn mic_devices() -> Vec<(String, String)> {
+    export::mic_devices()
+}
+
 /// One stream writing one segment. Pausing stops both: a running stream only sends a frame
 /// when the screen changes, and a segment file starts at its first frame, so a segment added
 /// to an idle stream would start late; a new stream sends its first frame at once.

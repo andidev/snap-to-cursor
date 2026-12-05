@@ -158,3 +158,25 @@ pub fn platform_recorder() -> Arc<dyn Recorder> {
         Arc::new(Unsupported)
     }
 }
+
+/// A microphone Settings can pick: `id` is what the recorder is given, `name` what people see.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct MicDevice {
+    pub id: String,
+    pub name: String,
+}
+
+/// The microphones this system has now; empty where recording isn't supported.
+pub fn mic_devices() -> Vec<MicDevice> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::recording::macos::mic_devices()
+            .into_iter()
+            .map(|(id, name)| MicDevice { id, name })
+            .collect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+}

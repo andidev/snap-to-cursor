@@ -51,7 +51,38 @@ interface Status {
   session?: "x11" | "wayland" | null;
   /** The ⌘⇧2 screenshot (macOS 14+). Absent from an app before screenshots. */
   screenshots?: Screenshots;
+  /** Screen recording (macOS 15+). Absent from an app before recording. */
+  recording?: RecordingStatus | null;
 }
+
+interface RecordingStatus {
+  /** macOS 15 or later. */
+  supported: boolean;
+  config: {
+    shortcut: string;
+    goes_to: GoesTo;
+    format: "mp4" | "gif";
+    countdown_s: number;
+    /** `null` is off; "default" is the system's default microphone. */
+    mic_device: string | null;
+    last_mic_device: string | null;
+    computer_audio: boolean;
+    show_clicks: boolean;
+  };
+  mic_permission: "not_asked" | "allowed" | "denied";
+  mic_devices: { id: string; name: string }[];
+}
+
+const RECORDING_FORMATS: ["mp4" | "gif", string][] = [
+  ["mp4", "MP4"],
+  ["gif", "GIF"],
+];
+
+const COUNTDOWNS: [string, string][] = [
+  ["0", "Off"],
+  ["3", "3 s"],
+  ["5", "5 s"],
+];
 
 interface Screenshots {
   /** macOS 14 or later. */
@@ -235,6 +266,7 @@ export default function App() {
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
   /** A shortcut just recorded that couldn't be used; cleared by the next try. */
   const [shortcutError, setShortcutError] = useState<string | null>(null);
+  const [recShortcutError, setRecShortcutError] = useState<string | null>(null);
   const seq = useRef(0);
   const inFlight = useRef(false);
   const [status, setStatus] = useState<Status | null>(null);
@@ -329,6 +361,22 @@ export default function App() {
   };
   const setScreenshotGoesTo = (goesTo: GoesTo) => act(() => invoke("set_screenshot_goes_to", { goesTo }));
   const setPickerStyle = (style: PickerStyle) => act(() => invoke("set_screenshot_picker_style", { style }));
+  const rec = status.recording;
+  const recordRecordingShortcut = async (shortcut: string) => {
+    setRecShortcutError(null);
+    try {
+      await invoke("set_recording_shortcut", { shortcut });
+    } catch (e) {
+      setRecShortcutError(String(e));
+    }
+    await refresh(true);
+  };
+  const setRecordingGoesTo = (goesTo: GoesTo) => act(() => invoke("set_recording_goes_to", { goesTo }));
+  const setRecordingFormat = (format: "mp4" | "gif") => act(() => invoke("set_recording_format", { format }));
+  const setRecordingCountdown = (seconds: number) => act(() => invoke("set_recording_countdown", { seconds }));
+  const setRecordingAudio = (enabled: boolean) => act(() => invoke("set_recording_computer_audio", { enabled }));
+  const setRecordingClicks = (enabled: boolean) => act(() => invoke("set_recording_show_clicks", { enabled }));
+  const setRecordingMic = (device: string | null) => act(() => invoke("set_recording_mic_device", { device }));
   const answerPair = (allow: boolean) =>
     act(() => invoke("answer_pair_request", { code: status.pair_request!.code, allow }));
 
@@ -610,6 +658,117 @@ export default function App() {
         </Group>
       )}
 
+      {mac && rec && (
+        <Group title="Screen recordings">
+          {rec.supported ? (
+            <>
+              <Row>
+                <div className="flex-1">
+                  Shortcut
+                  {recShortcutError && <div className="mt-0.5 text-xs text-danger">{recShortcutError}</div>}
+                </div>
+                <ShortcutRecorder
+                  shortcut={rec.config.shortcut}
+                  onRecord={recordRecordingShortcut}
+                  retry={Boolean(recShortcutError)}
+                />
+              </Row>
+              <Row>
+                <span>Goes to</span>
+                <GoesToToggle
+                  label="Recordings go to"
+                  goesTo={rec.config.goes_to}
+                  folderName={folderName ?? "Downloads"}
+                  onChange={setRecordingGoesTo}
+                />
+              </Row>
+              <Row>
+                <span>Format</span>
+                <Segmented
+                  label="Format"
+                  name="recording-format"
+                  options={RECORDING_FORMATS}
+                  value={rec.config.format}
+                  onChange={setRecordingFormat}
+                />
+              </Row>
+              <Row>
+                <span>Countdown</span>
+                <Segmented
+                  label="Countdown"
+                  name="recording-countdown"
+                  options={COUNTDOWNS}
+                  value={String(rec.config.countdown_s)}
+                  onChange={(v) => setRecordingCountdown(Number(v))}
+                />
+              </Row>
+              <Row>
+                <div>
+                  Record computer audio
+                  <div className="mt-0.5 text-xs text-muted">Sound from apps, not the microphone</div>
+                </div>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  aria-label="Record computer audio"
+                  checked={rec.config.computer_audio}
+                  onChange={(e) => setRecordingAudio(e.target.checked)}
+                  className={SWITCH}
+                />
+              </Row>
+              <Row>
+                <div>
+                  Microphone
+                  {rec.mic_permission === "denied" && rec.config.mic_device !== null && (
+                    <div className="mt-0.5 text-xs text-danger">
+                      Microphone access is off; recordings have no voice.
+                    </div>
+                  )}
+                </div>
+                <select
+                  aria-label="Microphone"
+                  value={rec.config.mic_device ?? ""}
+                  onChange={(e) => setRecordingMic(e.target.value === "" ? null : e.target.value)}
+                  className="h-[26px] max-w-[220px] cursor-pointer truncate rounded-[6px] bg-[#e8e8ed] px-2 text-[12.5px] focus-visible:outline-2 focus-visible:outline-cursor"
+                >
+                  <option value="">Off</option>
+                  {rec.config.mic_device !== null && !rec.mic_devices.some((d) => d.id === rec.config.mic_device) && (
+                    <option value={rec.config.mic_device}>
+                      {rec.config.mic_device === "default" ? "Default microphone" : rec.config.mic_device}
+                    </option>
+                  )}
+                  {rec.mic_devices.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
+                  ))}
+                </select>
+              </Row>
+              <Row>
+                <div>
+                  Show clicks
+                  <div className="mt-0.5 text-xs text-muted">
+                    Draws a ring where you click into the video. Agents always get the clicks as text.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  aria-label="Show clicks"
+                  checked={rec.config.show_clicks}
+                  onChange={(e) => setRecordingClicks(e.target.checked)}
+                  className={SWITCH}
+                />
+              </Row>
+            </>
+          ) : (
+            <Row>
+              <span className="text-muted">Screen recordings need macOS 15 Sequoia or later.</span>
+            </Row>
+          )}
+        </Group>
+      )}
+
       <Group title="Agents">
         <Row>
           <div>
@@ -678,6 +837,35 @@ export default function App() {
           )}
           {shots?.supported &&
             permission("Screen Recording", screenRecordingOk, screenRecordingOk ? "Allowed" : "Off", "screen_recording")}
+          {rec?.supported && (
+            <Row>
+              <div>
+                Microphone
+                {rec.mic_permission === "not_asked" && (
+                  <div className="mt-0.5 text-xs text-muted">Asked the first time you turn on Mic</div>
+                )}
+              </div>
+              <span className="flex items-center gap-3">
+                <span className="flex items-center gap-1.5">
+                  <Dot
+                    color={
+                      rec.mic_permission === "allowed"
+                        ? "bg-ok"
+                        : rec.mic_permission === "denied"
+                          ? "bg-danger"
+                          : "bg-[#b0b3ba]"
+                    }
+                  />
+                  <span>
+                    {rec.mic_permission === "allowed" ? "Allowed" : rec.mic_permission === "denied" ? "Off" : "Not asked yet"}
+                  </span>
+                </span>
+                {rec.mic_permission === "denied" && (
+                  <MacButton onClick={() => act(() => invoke("recording_open_mic_settings"))}>Open Settings</MacButton>
+                )}
+              </span>
+            </Row>
+          )}
         </Group>
       )}
 
