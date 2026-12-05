@@ -1000,9 +1000,14 @@ pub fn cors_origin<'a>(origin: &'a str, dev_origin: Option<&str>) -> Option<&'a 
 
 /// The window under the mouse, in overlay-local points, while the picker is open.
 #[tauri::command]
-pub async fn picker_hover(app: AppHandle, display: u32, x: f64, y: f64) -> Option<Rect> {
+pub async fn picker_hover(
+    app: AppHandle,
+    display: u32,
+    x: f64,
+    y: f64,
+) -> Option<super::session::HoverInfo> {
     let session = session_state(&app)?;
-    tauri::async_runtime::spawn_blocking(move || session.hover(display, x, y))
+    tauri::async_runtime::spawn_blocking(move || session.hover_info(display, x, y))
         .await
         .ok()
         .flatten()

@@ -473,6 +473,29 @@ describe("picker overlay", () => {
       ]);
     });
 
+    it("video_click_on_a_window_is_a_window_source", async () => {
+      const win = { id: 42, title: "Acme Projects", frame: { x: 90, y: 40, w: 420, h: 320 } };
+      vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+        cmd === "picker_hover" ? { x: 100, y: 50, w: 400, h: 300, window: win } : null,
+      );
+      render(<Picker display={1} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await showVideo(1, "video");
+      const el = screen.getByTestId("picker");
+      fireEvent.mouseMove(el, { clientX: 200, clientY: 100 });
+      await act(async () => {
+        await new Promise((r) => requestAnimationFrame(() => r(null)));
+        await Promise.resolve();
+      });
+      fireEvent.mouseDown(el, { clientX: 200, clientY: 100, button: 0 });
+      fireEvent.mouseUp(el, { clientX: 200, clientY: 100, button: 0 });
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toEqual([
+        ["recording_ready", { source: { window: { id: 42, title: "Acme Projects" } }, frame: win.frame }],
+      ]);
+    });
+
     it("video_whole_screen_is_a_display_source", async () => {
       render(<Picker display={1} />);
       await act(async () => {

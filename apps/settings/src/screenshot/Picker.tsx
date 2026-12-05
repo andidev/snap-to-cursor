@@ -30,8 +30,9 @@ interface PickerShow {
   video?: boolean;
 }
 
-/** The window under the mouse as `picker_hover` reports it: its rect, and, when Rust knows them, its id and title. */
-type Hover = Rect & { id?: number; title?: string };
+/** The window under the mouse as `picker_hover` reports it: its visible rect, and which window it is
+ *  (`frame` is the whole window in global points). */
+type Hover = Rect & { window?: { id: number; title: string; frame: Rect } };
 
 /** Set once a pick has ended: the keys in the hint are for the first time only. */
 const HINT_SEEN_KEY = "snaptocursor.picker.hint-seen";
@@ -381,11 +382,12 @@ function toSource(
     return { source: { area: { display, rect: { ...r, x: r.x + frame.x, y: r.y + frame.y } } } };
   }
   if (g.kind === "click" && hovered) {
-    const global = { x: hovered.x + frame.x, y: hovered.y + frame.y, w: hovered.w, h: hovered.h };
-    // Without the window's id (the hover only reports its rect) the window's area is recorded.
-    if (hovered.id !== undefined) {
-      return { source: { window: { id: hovered.id, title: hovered.title ?? "" } }, frame: global };
+    if (hovered.window) {
+      const { id, title, frame: wf } = hovered.window;
+      return { source: { window: { id, title } }, frame: wf };
     }
+    // Without which window it is, the visible rect is recorded as an area.
+    const global = { x: hovered.x + frame.x, y: hovered.y + frame.y, w: hovered.w, h: hovered.h };
     return { source: { area: { display, rect: global } } };
   }
   return { source: { display: { id: display } } };

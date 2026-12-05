@@ -8,6 +8,23 @@
 //! Free of Tauri, so it is tested with fakes; `ui.rs` is the glue.
 
 use std::collections::HashMap;
+
+/// The window under the mouse: its visible rect in overlay-local points (flattened, so the
+/// shape stays `{x,y,w,h}`), and which window it is.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct HoverInfo {
+    #[serde(flatten)]
+    pub rect: Rect,
+    pub window: HoverWindow,
+}
+
+/// `frame` is the whole window in global points (what a recording of it starts from).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct HoverWindow {
+    pub id: u32,
+    pub title: String,
+    pub frame: Rect,
+}
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
@@ -371,13 +388,24 @@ impl Session {
 
     /// The window under an overlay-local point, clipped to that display, in overlay-local points.
     pub fn hover(&self, display: u32, x: f64, y: f64) -> Option<Rect> {
+        self.hover_info(display, x, y).map(|h| h.rect)
+    }
+
+    /// `hover`, with which window it is (for a recording that follows it).
+    pub fn hover_info(&self, display: u32, x: f64, y: f64) -> Option<HoverInfo> {
         let frozen = self.wait_frozen().ok()?;
         let frame = frozen.displays.iter().find(|d| d.id == display)?.frame;
         let p = picker::to_global(&frame, x, y);
         let w = picker::window_at(&frozen.windows, p, self.own_pid)?;
-        w.frame
-            .intersect(&frame)
-            .map(|r| picker::to_local(&frame, r))
+        let rect = w.frame.intersect(&frame).map(|r| picker::to_local(&frame, r))?;
+        Some(HoverInfo {
+            rect,
+            window: HoverWindow {
+                id: w.id,
+                title: w.title.clone(),
+                frame: w.frame,
+            },
+        })
     }
 
     /// The overlay's gesture as a selection; `None` picks nothing (off every display). Enter takes
@@ -1443,6 +1471,12 @@ mod tests {
         assert_eq!(f.session.hover(1, 15., 15.), Some(r(10., 10., 30., 20.)));
         // Only our own (overlay) window there: nothing to outline.
         assert_eq!(f.session.hover(1, 80., 40.), None);
+        // It says which window, and serialises flat plus `window`.
+        let h = f.session.hover_info(1, 15., 15.).unwrap();
+        assert_eq!(h.window.id, 5);
+        let v = serde_json::to_value(&h).unwrap();
+        assert_eq!(v["x"], 10.);
+        assert_eq!(v["window"]["id"], 5);
     }
 
     #[test]
