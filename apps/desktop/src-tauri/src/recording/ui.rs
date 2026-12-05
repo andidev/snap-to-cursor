@@ -211,6 +211,14 @@ impl Recording {
         }
     }
 
+    /// A new read of the Dock insets; `None` (the read timed out) keeps the last good one,
+    /// rather than putting the controls on the Dock until the next phase change.
+    fn set_docks(&self, read: Option<HashMap<u32, f64>>) {
+        if let Some(docks) = read {
+            *self.docks.lock().unwrap() = docks;
+        }
+    }
+
     /// The Dock's inset on display `id`, as last read (0 when none).
     fn dock(&self, id: u32) -> f64 {
         self.docks.lock().unwrap().get(&id).copied().unwrap_or(0.)
@@ -786,7 +794,7 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
             while tauri::async_runtime::block_on(rx.changed()).is_ok() {
                 rx.borrow_and_update();
                 let displays = crate::screenshot::display_frames();
-                *rec.docks.lock().unwrap() = crate::screenshot::ui::dock_insets(&app, &displays);
+                rec.set_docks(crate::screenshot::ui::dock_insets(&app, &displays));
                 // Waits out a recorder start or stop, then reads the phase it left.
                 let st = rec.state(&displays);
                 let phase = st.phase;
@@ -1800,6 +1808,20 @@ mod tests {
         // A second display's own frame counts from its top.
         let second = r(1680., -200., 1920., 1080.);
         assert_eq!(pill_frame(second, second, 0.).y, 880. - h - 12.);
+    }
+
+    #[test]
+    fn a_dock_read_that_timed_out_keeps_the_last_insets() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = recording_for(d.path());
+        let displays = [(1, r(0., 0., 1680., 1050.))];
+        rec.session.ready(Source::Display { id: 1 }).unwrap();
+        rec.set_docks(Some(HashMap::from([(1, 70.)])));
+        rec.set_docks(None);
+        assert_eq!(rec.state(&displays).dock, 70.);
+        // A read that worked replaces it, also with no Dock at all.
+        rec.set_docks(Some(HashMap::new()));
+        assert_eq!(rec.state(&displays).dock, 0.);
     }
 
     #[test]
