@@ -180,6 +180,17 @@ pub struct ShowPayload {
     /// inset): the toolbar sits above it. Sent when the overlay shows, not with the image.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dock: Option<f64>,
+    /// The global shortcuts as Settings has them now, shown in the Photo | Video segment. Sent
+    /// when the overlay shows, not with the image.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shortcuts: Option<PickerShortcuts>,
+}
+
+/// The screenshot and record shortcuts (accelerators, e.g. `CmdOrCtrl+Shift+2`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PickerShortcuts {
+    pub photo: String,
+    pub video: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -604,8 +615,15 @@ fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant, mode: Picker
 fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, pressed: Instant) {
     ensure_overlays(app, displays);
     let mouse = super::mouse_location();
-    let style =
-        session_state(app).map_or_else(PickerStyle::default, |s| s.settings().get().picker_style);
+    let settings = session_state(app).map(|s| s.settings().get());
+    let style = settings
+        .as_ref()
+        .map_or_else(PickerStyle::default, |s| s.picker_style);
+    // Read on every show, so a shortcut changed in Settings shows in the next picker.
+    let shortcuts = settings.map(|s| PickerShortcuts {
+        photo: s.shortcut,
+        video: crate::recording::ui::shortcut_accelerator(app).unwrap_or_default(),
+    });
     let mut key = None;
     let toolbar = toolbar_display(displays, mouse);
     let mode = session_state(app)
@@ -658,6 +676,7 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
                 dock: docks.get(&id).copied(),
                 #[cfg(not(target_os = "macos"))]
                 dock: None,
+                shortcuts: shortcuts.clone(),
             },
         );
         let _ = w.show();
@@ -728,6 +747,7 @@ fn grab_and_publish(
                                     video: crate::recording::ui::video_offered(app),
                                     mouse: None,
                                     dock: None,
+                                    shortcuts: None,
                                 },
                             );
                         }
@@ -1394,6 +1414,10 @@ mod tests {
             video: true,
             mouse: Some(true),
             dock: Some(70.),
+            shortcuts: Some(PickerShortcuts {
+                photo: "CmdOrCtrl+Shift+2".into(),
+                video: "CmdOrCtrl+Shift+1".into(),
+            }),
         };
         let v = serde_json::to_value(&show).unwrap();
         assert_eq!(
@@ -1411,6 +1435,11 @@ mod tests {
         assert_eq!(v["mouse"], true);
         // The toolbar sits above the Dock.
         assert_eq!(v["dock"], 70.);
+        // Each mode's segment shows its global shortcut, as Settings has it.
+        assert_eq!(
+            v["shortcuts"],
+            serde_json::json!({ "photo": "CmdOrCtrl+Shift+2", "video": "CmdOrCtrl+Shift+1" })
+        );
         assert_eq!(
             v["margin"],
             serde_json::json!({ "left": 8., "top": 8., "right": 0., "bottom": 8. })

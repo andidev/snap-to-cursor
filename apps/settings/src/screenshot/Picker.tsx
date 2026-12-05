@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { PICKER_STYLES, PickerHighlight, type PickerStyle } from "./PickerHighlight";
 import { I, type Source } from "../recording/state";
+import { shortcutSymbols } from "./shortcut";
 
 /** A rect in overlay-local points (this display's top-left is 0, 0). */
 export interface Rect {
@@ -33,6 +34,14 @@ interface PickerShow {
   mouse?: boolean;
   /** Points at the display's bottom the Dock takes; sent when the overlay shows. */
   dock?: number;
+  /** The two global shortcuts as Settings has them now (accelerators); sent when the overlay
+   *  shows, so a changed shortcut shows in the next picker. */
+  shortcuts?: Shortcuts;
+}
+
+interface Shortcuts {
+  photo: string;
+  video: string;
 }
 
 type Mode = "photo" | "video";
@@ -97,6 +106,8 @@ export default function Picker({ display }: { display: number }) {
   const onBarRef = useRef(false);
   /** The Dock's height at this display's bottom: the toolbar sits above it. */
   const [dock, setDock] = useState(0);
+  /** Each mode's global shortcut, shown in its segment. */
+  const [shortcuts, setShortcuts] = useState<Shortcuts | null>(null);
   const [drag, setDrag] = useState<{ start: Pt; end: Pt } | null>(null);
   const [style, setStyle] = useState<PickerStyle>("glow");
   /** Where the hint goes: the mouse, once it has moved over this overlay. */
@@ -170,6 +181,7 @@ export default function Picker({ display }: { display: number }) {
           setMode(mode);
           setHere(p.mouse === true);
           setDock(p.dock ?? 0);
+          setShortcuts(p.shortcuts ?? null);
           onBarRef.current = false;
           setOnBar(false);
           hoverRaw.current = null;
@@ -184,6 +196,7 @@ export default function Picker({ display }: { display: number }) {
           if (p.image !== null) setImage(p.image);
           if (p.mouse !== undefined) setHere(p.mouse);
           if (p.dock !== undefined) setDock(p.dock);
+          if (p.shortcuts !== undefined) setShortcuts(p.shortcuts);
         }
       }),
       listen<PickerModeEvent>("picker:mode", (e) => {
@@ -238,10 +251,10 @@ export default function Picker({ display }: { display: number }) {
         cancel();
       } else if (e.key === "Enter" || (plain && e.key.toLowerCase() === "f" && !down.current)) {
         wholeDisplay();
-      } else if (plain && e.key.toLowerCase() === "p") {
-        chooseMode("photo");
-      } else if (plain && e.key.toLowerCase() === "v") {
-        chooseMode("video");
+      } else if (plain && (e.key.toLowerCase() === "p" || e.key.toLowerCase() === "v")) {
+        // Either key flips the mode: the segment shows the global shortcuts, these are the
+        // quick way to switch.
+        chooseMode(pick.current.mode === "video" ? "photo" : "video");
       } else if (e.code === "Space" || e.key === " ") {
         e.preventDefault();
         if (down.current) setMoving(true);
@@ -408,6 +421,7 @@ export default function Picker({ display }: { display: number }) {
           mode={mode}
           video={video}
           dock={dock}
+          shortcuts={shortcuts}
           onMode={chooseMode}
           onWhole={wholeDisplay}
           onCancel={cancel}
@@ -495,13 +509,14 @@ function Cap({ k, on }: { k: string; on?: boolean }) {
 
 /**
  * Always there while picking, like the ⌘⇧5 toolbar: bottom centre of the display under the mouse,
- * above the Dock. Photo | Video (where recording is offered), whole screen and cancel, each a
- * button with its key.
+ * above the Dock. Photo | Video (where recording is offered) with their global shortcuts, Full
+ * screen and cancel with their keys, each a button.
  */
 function Toolbar({
   mode,
   video,
   dock,
+  shortcuts,
   onMode,
   onWhole,
   onCancel,
@@ -510,6 +525,7 @@ function Toolbar({
   mode: Mode;
   video: boolean;
   dock: number;
+  shortcuts: Shortcuts | null;
   onMode: (m: Mode) => void;
   onWhole: () => void;
   onCancel: () => void;
@@ -527,22 +543,25 @@ function Toolbar({
       {label}
     </button>
   );
-  const seg = (name: Mode, label: string, key: string, icon: React.ReactNode) => (
-    <button
-      type="button"
-      tabIndex={-1}
-      aria-pressed={mode === name}
-      title={`${label} (${key})`}
-      onClick={() => onMode(name)}
-      className={`flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] ${
-        mode === name ? "bg-white font-semibold text-ink" : "text-white hover:bg-[#3b3f48]"
-      }`}
-    >
-      {icon}
-      {label}
-      <Cap k={key} on={mode === name} />
-    </button>
-  );
+  const seg = (name: Mode, label: string, accelerator: string | undefined, icon: React.ReactNode) => {
+    const keys = accelerator ? shortcutSymbols(accelerator) : null;
+    return (
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-pressed={mode === name}
+        title={keys ? `${label} (${keys}; P or V switches)` : `${label} (P or V switches)`}
+        onClick={() => onMode(name)}
+        className={`flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] ${
+          mode === name ? "bg-white font-semibold text-ink" : "text-white hover:bg-[#3b3f48]"
+        }`}
+      >
+        {icon}
+        {label}
+        {keys && <Cap k={keys} on={mode === name} />}
+      </button>
+    );
+  };
   return (
     <div
       data-testid="toolbar"
@@ -556,13 +575,13 @@ function Toolbar({
       {video && (
         <>
           <span role="radiogroup" aria-label="Take" className="flex items-center gap-0.5">
-            {seg("photo", "Photo", "P", I.camera)}
-            {seg("video", "Video", "V", I.video)}
+            {seg("photo", "Photo", shortcuts?.photo, I.camera)}
+            {seg("video", "Video", shortcuts?.video, I.video)}
           </span>
           <span className="mx-1 h-4 w-px bg-white/20" />
         </>
       )}
-      {action("F", "whole screen", "Take the whole screen (F)", onWhole)}
+      {action("F", "Full screen", "Take the full screen (F)", onWhole)}
       {action("Esc", "cancel", "Cancel (Esc)", onCancel)}
     </div>
   );

@@ -403,6 +403,11 @@ fn state(app: &AppHandle) -> Option<Arc<Recording>> {
     app.try_state::<Arc<Recording>>().map(|s| s.inner().clone())
 }
 
+/// The record shortcut as Settings has it (an accelerator); `None` before setup.
+pub fn shortcut_accelerator(app: &AppHandle) -> Option<String> {
+    state(app).map(|r| r.settings.get().shortcut)
+}
+
 /// Whether this Mac records (macOS 15+); false before setup.
 pub fn supported(app: &AppHandle) -> bool {
     state(app).is_some_and(|r| r.supported())

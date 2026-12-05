@@ -393,8 +393,11 @@ describe("picker overlay", () => {
   });
 
   describe("video mode", () => {
-    const showVideo = (session: number, mode: "photo" | "video", video = true) =>
-      send("picker:show", { display: 1, session, frame: FRAME, image: "frozen://1?s=1", style: "glow", mode, video });
+    const SHORTCUTS = { photo: "CmdOrCtrl+Shift+2", video: "CmdOrCtrl+Shift+1" };
+    const showVideo = (session: number, mode: "photo" | "video", video = true, shortcuts: object = SHORTCUTS) =>
+      send("picker:show", {
+        display: 1, session, frame: FRAME, image: "frozen://1?s=1", style: "glow", mode, video, shortcuts,
+      });
     const hoverHint = async (el: HTMLElement) => {
       fireEvent.mouseMove(el, { clientX: 200, clientY: 100 });
       await act(async () => {
@@ -425,10 +428,12 @@ describe("picker overlay", () => {
       const bar = screen.getByTestId("toolbar");
       expect(pressed("Photo")).toBe("true");
       expect(pressed("Video")).toBe("false");
-      expect(bar.textContent).toMatch(/Photo\s*P/);
-      expect(bar.textContent).toMatch(/Video\s*V/);
+      // Each mode with its global shortcut, as the tray menu writes it.
+      expect(screen.getByRole("button", { name: /^Photo/ }).textContent).toBe("Photo⌘⇧2");
+      expect(screen.getByRole("button", { name: /^Video/ }).textContent).toBe("Video⌘⇧1");
       expect(bar.textContent).toContain("F");
-      expect(bar.textContent).toContain("whole screen");
+      expect(bar.textContent).toContain("Full screen");
+      expect(bar.textContent).not.toContain("whole screen");
       expect(bar.textContent).toContain("Esc");
       expect(bar.textContent).toContain("cancel");
       // It takes clicks; the cursor hint doesn't.
@@ -436,29 +441,42 @@ describe("picker overlay", () => {
       expect(bar.className).toContain("pointer-events-auto");
     });
 
-    it("p_selects_photo_and_v_selects_video", async () => {
+    it("p_and_v_each_flip_the_mode", async () => {
       await mount();
       await showVideo(1, "photo");
       await hoverHint(screen.getByTestId("picker"));
+      // V on Photo: Video. V on Video: Photo.
       fireEvent.keyDown(window, { key: "v" });
       expect(pressed("Video")).toBe("true");
-      // V again stays on Video: it is not a toggle.
       fireEvent.keyDown(window, { key: "V" });
-      expect(pressed("Video")).toBe("true");
-      fireEvent.keyDown(window, { key: "p" });
       expect(pressed("Photo")).toBe("true");
+      // P on Photo: Video. P on Video: Photo.
+      fireEvent.keyDown(window, { key: "p" });
+      expect(pressed("Video")).toBe("true");
       fireEvent.keyDown(window, { key: "P" });
       expect(pressed("Photo")).toBe("true");
-      // ⌘P and the like are not P.
+      // ⌘V and the like are not V.
       fireEvent.keyDown(window, { key: "v", metaKey: true });
       expect(pressed("Photo")).toBe("true");
       // Rust hears each change, so the other overlays and the shortcuts follow it.
       expect(setModeCalls()).toEqual([
         ["picker_set_mode", { session: 1, mode: "video" }],
+        ["picker_set_mode", { session: 1, mode: "photo" }],
         ["picker_set_mode", { session: 1, mode: "video" }],
         ["picker_set_mode", { session: 1, mode: "photo" }],
-        ["picker_set_mode", { session: 1, mode: "photo" }],
       ]);
+    });
+
+    it("the_segment_shows_the_shortcuts_settings_has_now", async () => {
+      await mount();
+      await showVideo(1, "photo", true, { photo: "Alt+Shift+S", video: "CmdOrCtrl+Alt+R" });
+      await hoverHint(screen.getByTestId("picker"));
+      expect(screen.getByRole("button", { name: /^Photo/ }).textContent).toBe("Photo⌥⇧S");
+      expect(screen.getByRole("button", { name: /^Video/ }).textContent).toBe("Video⌘⌥R");
+      // Changed in Settings since: the next picker shows the new keys.
+      await showVideo(2, "photo", true, { photo: "CmdOrCtrl+Shift+3", video: "CmdOrCtrl+Shift+1" });
+      await hoverHint(screen.getByTestId("picker"));
+      expect(screen.getByRole("button", { name: /^Photo/ }).textContent).toBe("Photo⌘⇧3");
     });
 
     it("clicking_the_segment_switches_and_picks_nothing", async () => {
@@ -552,7 +570,7 @@ describe("picker overlay", () => {
       await mount();
       await showVideo(1, "photo");
       await hoverHint(screen.getByTestId("picker"));
-      const whole = screen.getByRole("button", { name: /whole screen/ });
+      const whole = screen.getByRole("button", { name: /Full screen/ });
       fireEvent.mouseDown(whole, { button: 0 });
       fireEvent.click(whole);
       expect(finishCalls()).toEqual([["picker_finish", { display: 1, gesture: { kind: "enter", x: 200, y: 100 } }]]);
@@ -601,7 +619,7 @@ describe("picker overlay", () => {
       expect(screen.queryByRole("button", { name: /Video/ })).toBeNull();
       expect(screen.queryByRole("button", { name: /Photo/ })).toBeNull();
       const bar = screen.getByTestId("toolbar");
-      expect(bar.textContent).toContain("whole screen");
+      expect(bar.textContent).toContain("Full screen");
       expect(bar.textContent).toContain("cancel");
       // V does nothing then.
       fireEvent.keyDown(window, { key: "v" });
