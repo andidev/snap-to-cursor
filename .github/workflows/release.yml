@@ -10,7 +10,12 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
-      - apps/desktop/**
+      # The phone page and Settings are built into the app, and the dependencies and pnpm
+      # build it, so a change to any of them (a Renovate update, for one) gets a dry run too.
+      - apps/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
       - scripts/check-version.sh
       - scripts/changelog-section.sh
       - scripts/andidev.pem
