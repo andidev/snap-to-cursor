@@ -12,7 +12,7 @@ import RecPill from "./recording/RecPill";
 // One page serves every window: the Mac app opens `index.html#pair` for "Connect a phone…" and
 // `index.html?display=<id>#picker` for the screenshot picker on each display, and
 // `index.html#editor` for the screenshot editor, and `#ready`, `#recpill` and `#outline` for the
-// screen-recording controls. (`#editor?kind=video` still loads Settings until the video editor.)
+// screen-recording controls, and `#editor?kind=video` for the recording editor.
 function page() {
   // The recording controls are transparent windows: only what they draw shows.
   if (["#ready", "#recpill", "#outline"].includes(window.location.hash)) {
@@ -23,7 +23,7 @@ function page() {
     return <Outline />;
   }
   if (window.location.hash === "#pair") return <PairWindow />;
-  if (window.location.hash === "#editor") return <Editor />;
+  if (window.location.hash.split("?")[0] === "#editor") return <Editor />;
   if (window.location.hash === "#picker") {
     // The overlay window is transparent until the frozen image arrives.
     document.documentElement.style.background = "transparent";
