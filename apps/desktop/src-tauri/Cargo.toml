@@ -27,7 +27,7 @@ subtle = "2"
 anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 gif = "0.14"
-color_quant = "1.1"
+color_quant = "2.0"
 png-fast = { path = "crates/png-fast" }
 rmcp = { version = "3.12", features = ["server", "macros", "transport-streamable-http-server", "transport-io", "client", "transport-streamable-http-client-reqwest"] }
 tauri-plugin-notification = "2"
