@@ -49,5 +49,21 @@
       matchUpdateTypes: ["major"],
       groupName: "Tauri major",
     },
+    {
+      // A Rust crate below 1.0 (rand 0.9, base64 0.22…) may break its API in a "minor"
+      // release. Its own PR, so a breaking one can't hold up the weekly group; it still
+      // merges by itself if it builds and the tests pass.
+      matchManagers: ["cargo"],
+      matchCurrentValue: "/^0\\./",
+      matchUpdateTypes: ["minor"],
+      groupName: null,
+      groupSlug: null,
+    },
+    {
+      // A new major of a GitHub Action is checked by the very workflows it runs in.
+      matchManagers: ["github-actions"],
+      matchUpdateTypes: ["major"],
+      automerge: true,
+    },
   ],
 }
