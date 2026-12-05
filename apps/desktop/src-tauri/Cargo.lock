@@ -4437,7 +4437,6 @@ dependencies = [
  "windows",
  "wl-clipboard-rs",
  "x11rb 0.14.0",
- "zbus 5.19.0",
  "zbus 6.6.0",
 ]
 

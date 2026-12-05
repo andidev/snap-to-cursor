@@ -399,22 +399,24 @@ fn session_object_path(id: Option<&str>) -> String {
     out
 }
 
-fn logind_bool(proxy: &zbus::blocking::Proxy<'_>, name: &str) -> Option<bool> {
-    proxy.get_property::<bool>(name).ok()
+async fn logind_bool(proxy: &zbus::Proxy<'_>, name: &str) -> Option<bool> {
+    proxy.get_property::<bool>(name).await.ok()
 }
 
 /// The object path of the user's graphical session, logind's `Display` on `user/self`: the
 /// session that shows the lock screen, whatever session this process was started from.
-fn logind_display_session(conn: &zbus::blocking::Connection) -> Option<String> {
-    let proxy = zbus::blocking::Proxy::new(
+async fn logind_display_session(conn: &zbus::Connection) -> Option<String> {
+    let proxy = zbus::Proxy::new(
         conn,
         LOGIND,
         "/org/freedesktop/login1/user/self",
         "org.freedesktop.login1.User",
     )
+    .await
     .ok()?;
     let (_id, path) = proxy
-        .get_property::<(String, zbus::zvariant::OwnedObjectPath)>("Display")
+        .get_property::<(String, zbus::OwnedObjectPath)>("Display")
+        .await
         .ok()?;
     Some(path.as_str().to_string())
 }
@@ -422,21 +424,24 @@ fn logind_display_session(conn: &zbus::blocking::Connection) -> Option<String> {
 /// The session logind is asked about, and its `LockedHint` and `Active`. The user's display
 /// session first: `XDG_SESSION_ID` may name an SSH session, and an app scope has no `auto`.
 fn logind_lock_state() -> Option<(String, Option<bool>, Option<bool>)> {
-    let conn = zbus::blocking::Connection::system().ok()?;
-    let path = lock_session_path(
-        logind_display_session(&conn).as_deref(),
-        session_object_path(env("XDG_SESSION_ID").as_deref()),
-    );
-    let proxy = zbus::blocking::Proxy::new(
-        &conn,
-        LOGIND,
-        path.clone(),
-        "org.freedesktop.login1.Session",
-    )
-    .ok()?;
-    let hint = logind_bool(&proxy, "LockedHint");
-    let active = logind_bool(&proxy, "Active");
-    Some((path, hint, active))
+    crate::platform::dbus_block_on(async {
+        let conn = zbus::Connection::system().await.ok()?;
+        let path = lock_session_path(
+            logind_display_session(&conn).await.as_deref(),
+            session_object_path(env("XDG_SESSION_ID").as_deref()),
+        );
+        let proxy = zbus::Proxy::new(
+            &conn,
+            LOGIND,
+            path.clone(),
+            "org.freedesktop.login1.Session",
+        )
+        .await
+        .ok()?;
+        let hint = logind_bool(&proxy, "LockedHint").await;
+        let active = logind_bool(&proxy, "Active").await;
+        Some((path, hint, active))
+    })
 }
 
 /// Whether the screen is locked or the session is not the active one, per logind. Any D-Bus
@@ -454,9 +459,9 @@ pub fn screen_locked() -> bool {
 }
 
 /// The bool in a logind property value; `None` for any other type.
-fn value_bool(v: &zbus::zvariant::Value<'_>) -> Option<bool> {
+fn value_bool(v: &zbus::Variant<'_>) -> Option<bool> {
     match v {
-        zbus::zvariant::Value::Bool(b) => Some(*b),
+        zbus::Variant::Bool(b) => Some(*b),
         _ => None,
     }
 }
@@ -465,43 +470,47 @@ fn value_bool(v: &zbus::zvariant::Value<'_>) -> Option<bool> {
 /// `Active`, from its PropertiesChanged signal) and calls `on_change(was_locked, now_locked)`
 /// each time it changes. Blocks while the system bus is up, so run it on its own thread.
 fn watch_lock(mut on_change: impl FnMut(bool, bool)) -> zbus::Result<()> {
+    use futures_util::StreamExt;
     const SESSION: &str = "org.freedesktop.login1.Session";
-    let conn = zbus::blocking::Connection::system()?;
-    let path = lock_session_path(
-        logind_display_session(&conn).as_deref(),
-        session_object_path(env("XDG_SESSION_ID").as_deref()),
-    );
-    let properties = zbus::blocking::fdo::PropertiesProxy::builder(&conn)
-        .destination(LOGIND)?
-        .path(path.clone())?
-        .build()?;
-    // Subscribe before looking, so a change in between is not missed.
-    let changes = properties.receive_properties_changed()?;
-    let session = zbus::blocking::Proxy::new(&conn, LOGIND, path, SESSION)?;
-    let mut hint = logind_bool(&session, "LockedHint");
-    let mut active = logind_bool(&session, "Active");
-    let mut was_locked = is_locked(hint, active);
-    for change in changes {
-        let Ok(args) = change.args() else {
-            continue;
-        };
-        if args.interface_name().as_str() != SESSION {
-            continue;
+    crate::platform::dbus_block_on(async {
+        let conn = zbus::Connection::system().await?;
+        let path = lock_session_path(
+            logind_display_session(&conn).await.as_deref(),
+            session_object_path(env("XDG_SESSION_ID").as_deref()),
+        );
+        let properties = zbus::fdo::PropertiesProxy::builder(&conn)
+            .destination(LOGIND)
+            .path(path.clone())
+            .build()
+            .await?;
+        // Subscribe before looking, so a change in between is not missed.
+        let mut changes = properties.receive_properties_changed().await?;
+        let session = zbus::Proxy::new(&conn, LOGIND, path, SESSION).await?;
+        let mut hint = logind_bool(&session, "LockedHint").await;
+        let mut active = logind_bool(&session, "Active").await;
+        let mut was_locked = is_locked(hint, active);
+        while let Some(change) = changes.next().await {
+            let Ok(args) = change.args() else {
+                continue;
+            };
+            if args.interface_name().as_str() != SESSION {
+                continue;
+            }
+            let changed = args.changed_properties();
+            if let Some(v) = changed.get("LockedHint").and_then(value_bool) {
+                hint = Some(v);
+            }
+            if let Some(v) = changed.get("Active").and_then(value_bool) {
+                active = Some(v);
+            }
+            let now_locked = is_locked(hint, active);
+            if now_locked != was_locked {
+                on_change(was_locked, now_locked);
+                was_locked = now_locked;
+            }
         }
-        let changed = args.changed_properties();
-        if let Some(v) = changed.get("LockedHint").and_then(value_bool) {
-            hint = Some(v);
-        }
-        if let Some(v) = changed.get("Active").and_then(value_bool) {
-            active = Some(v);
-        }
-        let now_locked = is_locked(hint, active);
-        if now_locked != was_locked {
-            on_change(was_locked, now_locked);
-            was_locked = now_locked;
-        }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// The Wayland keyboard, when this is a Wayland session: started once, shared by paste and

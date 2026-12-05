@@ -57,6 +57,19 @@ fn within<T: Send + 'static>(
     rx.recv_timeout(limit).ok()
 }
 
+/// Runs a zbus future to its end on the calling thread, which must be a plain thread (or a
+/// `spawn_blocking` one), never a Tokio worker: it blocks it. zbus 6 has no blocking API.
+///
+/// The future runs on the app's runtime, not `zbus::block_on`: with the `tokio` feature (ashpd
+/// needs it) that is one single-threaded runtime shared by every thread that calls it, whose
+/// connections only move while some thread is inside it. The lock and tray watchers stay in it
+/// for the whole run and call back into the app from there, so a callback that blocked would
+/// hold up every other D-Bus call, and one that waited on such a call would never return. On
+/// the app's multi-threaded runtime each caller only waits for its own future.
+pub fn dbus_block_on<F: std::future::Future>(future: F) -> F::Output {
+    tauri::async_runtime::block_on(future)
+}
+
 /// Which D-Bus bus a service name lives on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Bus {
@@ -80,12 +93,16 @@ fn bus_for(name: &str) -> Bus {
 fn name_has_owner(name: &'static str) -> bool {
     let bus = bus_for(name);
     within(DBUS_TIMEOUT, move || -> zbus::Result<bool> {
-        let conn = match bus {
-            Bus::System => zbus::blocking::Connection::system()?,
-            Bus::Session => zbus::blocking::Connection::session()?,
-        };
-        let proxy = zbus::blocking::fdo::DBusProxy::new(&conn)?;
-        Ok(proxy.name_has_owner(zbus::names::BusName::try_from(name)?)?)
+        dbus_block_on(async {
+            let conn = match bus {
+                Bus::System => zbus::Connection::system().await?,
+                Bus::Session => zbus::Connection::session().await?,
+            };
+            let proxy = zbus::fdo::DBusProxy::new(&conn).await?;
+            Ok(proxy
+                .name_has_owner(zbus::names::BusName::try_from(name)?)
+                .await?)
+        })
     })
     .and_then(Result::ok)
     .unwrap_or(false)
@@ -101,15 +118,24 @@ pub fn avahi_running() -> bool {
 /// loses its owner (e.g. the AppIndicator extension starting after the app at login, or being
 /// turned off). Blocks while the session bus is up, so run it on its own thread.
 pub fn watch_tray_host(mut on_change: impl FnMut(bool)) -> zbus::Result<()> {
-    let conn = zbus::blocking::Connection::session()?;
-    let proxy = zbus::blocking::fdo::DBusProxy::new(&conn)?;
-    // Subscribe before looking, so a watcher that appears in between is not missed.
-    let changes = proxy.receive_name_owner_changed_with_args(&[(0, STATUS_NOTIFIER_WATCHER)])?;
-    on_change(proxy.name_has_owner(zbus::names::BusName::try_from(STATUS_NOTIFIER_WATCHER)?)?);
-    for change in changes {
-        on_change(change.args()?.new_owner().is_some());
-    }
-    Ok(())
+    use futures_util::StreamExt;
+    dbus_block_on(async {
+        let conn = zbus::Connection::session().await?;
+        let proxy = zbus::fdo::DBusProxy::new(&conn).await?;
+        // Subscribe before looking, so a watcher that appears in between is not missed.
+        let mut changes = proxy
+            .receive_name_owner_changed_with_args(&[(0, STATUS_NOTIFIER_WATCHER)])
+            .await?;
+        on_change(
+            proxy
+                .name_has_owner(zbus::names::BusName::try_from(STATUS_NOTIFIER_WATCHER)?)
+                .await?,
+        );
+        while let Some(change) = changes.next().await {
+            on_change(change.args()?.new_owner().is_some());
+        }
+        Ok(())
+    })
 }
 
 /// The `file://` URI the file manager is asked to show, or `None` for a relative path.
@@ -124,17 +150,18 @@ pub fn show_in_folder(file: &Path) {
     let file = file.to_path_buf();
     std::thread::spawn(move || {
         let shown = file_uri(&file).is_some_and(|uri| {
-            zbus::blocking::Connection::session()
-                .and_then(|conn| {
-                    conn.call_method(
-                        Some("org.freedesktop.FileManager1"),
-                        "/org/freedesktop/FileManager1",
-                        Some("org.freedesktop.FileManager1"),
-                        "ShowItems",
-                        &(vec![uri], ""),
-                    )
-                })
-                .is_ok()
+            dbus_block_on(async {
+                let conn = zbus::Connection::session().await?;
+                conn.call_method(
+                    Some("org.freedesktop.FileManager1"),
+                    "/org/freedesktop/FileManager1",
+                    Some("org.freedesktop.FileManager1"),
+                    "ShowItems",
+                    &(vec![uri], ""),
+                )
+                .await
+            })
+            .is_ok()
         });
         if !shown {
             if let Some(parent) = file.parent() {

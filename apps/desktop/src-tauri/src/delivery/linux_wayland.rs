@@ -211,8 +211,8 @@ const PORTAL: &str = "org.freedesktop.portal.Desktop";
 /// (`org.freedesktop.portal.Request.Close`). Closing the session does not take down a Start
 /// dialog nobody answered on GNOME; closing its request does. This connection only ever has
 /// the one start in flight, so whatever is listed is it. Bounded; failures are ignored.
-async fn dismiss_requests(conn: &zbus6::Connection) {
-    async fn work(conn: &zbus6::Connection) -> Option<()> {
+async fn dismiss_requests(conn: &zbus::Connection) {
+    async fn work(conn: &zbus::Connection) -> Option<()> {
         let dir = portal_request_dir(conn.unique_name()?.as_str());
         let reply = conn
             .call_method(
@@ -490,7 +490,7 @@ async fn connect(
     };
     // Our own connection (not ashpd's shared one), so the pending request can be closed on it.
     let opened = tokio::time::timeout(setup, async {
-        let conn = zbus6::Connection::session().await.ok()?;
+        let conn = zbus::Connection::session().await.ok()?;
         let portal = RemoteDesktop::with_connection(conn.clone()).await.ok()?;
         Some((conn, portal))
     })
