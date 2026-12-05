@@ -117,6 +117,24 @@ describe("picker overlay", () => {
     expect(await clickAt(1020, 400)).toEqual({ display: 1, gesture: { kind: "click", x: 1012, y: 392 } });
   });
 
+  it("a_page_that_loads_after_its_show_asks_for_it", async () => {
+    // A display connected since launch: its overlay showed before the page listened, and
+    // stayed blank. Once listening, the page asks Rust what to show.
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
+      cmd === "picker_current" && (args as { display: number }).display === 1
+        ? { display: 1, session: 7, frame: FRAME, image: "frozen://1?s=7", style: "glow", mouse: true }
+        : null,
+    );
+    render(<Picker display={1} />);
+    await act(async () => {
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+    });
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("picker_current", { display: 1 });
+    expect(frozenSrc()).toBe("frozen://1?s=7");
+    // The toolbar shows too: the mouse is on this display.
+    expect(screen.getByRole("button", { name: /Full screen/ })).toBeTruthy();
+  });
+
   it("enter_reports_enter_at_the_mouse", async () => {
     const el = await renderPicker();
     fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });

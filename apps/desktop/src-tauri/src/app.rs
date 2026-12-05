@@ -385,6 +385,7 @@ pub fn run() {
             commands::set_recording_mic_device,
             crate::screenshot::ui::picker_hover,
             crate::screenshot::ui::picker_key_elsewhere,
+            crate::screenshot::ui::picker_current,
             crate::screenshot::ui::picker_log,
             crate::screenshot::ui::picker_finish,
             crate::screenshot::ui::picker_cancel,

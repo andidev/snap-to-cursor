@@ -210,6 +210,7 @@ fn toolbar_display(displays: &[(u32, Rect)], mouse: Option<super::Point>) -> Opt
 }
 
 fn emit_mode(app: &AppHandle, session: u64, mode: PickerMode) {
+    SHOWN.lock().unwrap().set_mode(session, mode);
     let _ = app.emit(MODE_EVENT, ModePayload { session, mode });
 }
 
@@ -471,8 +472,86 @@ fn ensure_overlays(app: &AppHandle, displays: &[(u32, Rect)]) {
 }
 
 fn emit_show(app: &AppHandle, payload: ShowPayload) {
+    SHOWN.lock().unwrap().remember(&payload);
     let target = EventTarget::webview_window(label(payload.display));
     let _ = app.emit_to(target, SHOW_EVENT, payload);
+}
+
+/// What each overlay was last told to show, for a page that loads after the events went out:
+/// an overlay built for a display connected since launch is shown before its page has loaded,
+/// so it missed `picker:show` and stayed blank. The page asks for it (`picker_current`) once its
+/// listeners are up.
+#[derive(Debug, Default)]
+struct Shown {
+    open: std::collections::BTreeMap<u32, ShowPayload>,
+    /// The newest session that is over: nothing of it or older is kept.
+    closed: u64,
+}
+
+impl Shown {
+    /// Keeps `p`: a newer session replaces what was kept; the same session's later payloads
+    /// add to it (the image comes after the show, the show's mouse, Dock and shortcuts stay).
+    fn remember(&mut self, p: &ShowPayload) {
+        if p.session <= self.closed {
+            return;
+        }
+        match self.open.get_mut(&p.display) {
+            Some(kept) if kept.session == p.session => {
+                kept.frame = p.frame;
+                kept.style = p.style;
+                kept.mode = p.mode;
+                kept.video = p.video;
+                if p.image.is_some() {
+                    kept.image.clone_from(&p.image);
+                }
+                if p.margin.is_some() {
+                    kept.margin = p.margin;
+                }
+                if p.mouse.is_some() {
+                    kept.mouse = p.mouse;
+                }
+                if p.dock.is_some() {
+                    kept.dock = p.dock;
+                }
+                if p.shortcuts.is_some() {
+                    kept.shortcuts.clone_from(&p.shortcuts);
+                }
+            }
+            Some(kept) if kept.session > p.session => {}
+            _ => {
+                self.open.insert(p.display, p.clone());
+            }
+        }
+    }
+
+    /// P, V or the segment switched session `session`'s mode.
+    fn set_mode(&mut self, session: u64, mode: PickerMode) {
+        for kept in self.open.values_mut().filter(|k| k.session == session) {
+            kept.mode = mode;
+        }
+    }
+
+    /// Session `session` (and every older one) is over.
+    fn close(&mut self, session: u64) {
+        self.closed = self.closed.max(session);
+        let closed = self.closed;
+        self.open.retain(|_, k| k.session > closed);
+    }
+
+    fn current(&self, display: u32) -> Option<ShowPayload> {
+        self.open.get(&display).cloned()
+    }
+}
+
+static SHOWN: std::sync::Mutex<Shown> = std::sync::Mutex::new(Shown {
+    open: std::collections::BTreeMap::new(),
+    closed: 0,
+});
+
+/// What overlay `display` should show now, for its page once it has loaded (see [`Shown`]).
+#[tauri::command]
+pub fn picker_current(display: u32) -> Option<ShowPayload> {
+    SHOWN.lock().unwrap().current(display)
 }
 
 /// ⌘⇧2 or the menu's Take Screenshot. The session may wait on a pick being saved or ask for
@@ -790,6 +869,7 @@ fn grab_and_publish(
 /// Hides every overlay and tells it session `session` is over (it drops the image, and ignores a
 /// late one). With `release`, hands the keyboard back to the previous app as well.
 fn hide_overlays(app: &AppHandle, session: u64, release: bool) {
+    SHOWN.lock().unwrap().close(session);
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         // Windows lets only the app in front hand the keyboard on: do it while we still are.
@@ -1472,6 +1552,46 @@ mod tests {
             Some((std::path::PathBuf::from("/b.png"), true))
         );
         assert_eq!(held.take(), None);
+    }
+
+    /// A display connected after launch: its overlay's page loads after the show went out, and
+    /// asks for it. It gets the session's show with its image and mode, and nothing once over.
+    #[test]
+    fn a_late_page_gets_what_its_overlay_shows() {
+        let show = |session: u64, image: Option<&str>, mouse: Option<bool>| ShowPayload {
+            display: 2,
+            session,
+            frame: r(-671., -1440., 3440., 1440.),
+            image: image.map(str::to_string),
+            style: PickerStyle::Glow,
+            margin: None,
+            mode: PickerMode::Video,
+            video: true,
+            mouse,
+            dock: mouse.map(|_| 0.),
+            shortcuts: None,
+        };
+        let mut shown = Shown::default();
+        assert_eq!(shown.current(2), None);
+        shown.remember(&show(5, None, Some(true)));
+        shown.remember(&show(5, Some("frozen://2?s=5"), None));
+        shown.set_mode(5, PickerMode::Photo);
+        let now = shown.current(2).unwrap();
+        assert_eq!(now.image.as_deref(), Some("frozen://2?s=5"));
+        assert_eq!(now.mouse, Some(true));
+        assert_eq!(now.dock, Some(0.));
+        assert_eq!(now.mode, PickerMode::Photo);
+        // An older session's late image changes nothing.
+        shown.remember(&show(4, Some("frozen://2?s=4"), None));
+        assert_eq!(shown.current(2).unwrap().session, 5);
+        // Over: nothing to show, and a late image for it isn't kept.
+        shown.close(5);
+        assert_eq!(shown.current(2), None);
+        shown.remember(&show(5, Some("frozen://2?s=5"), None));
+        assert_eq!(shown.current(2), None);
+        // The next session replaces it.
+        shown.remember(&show(6, None, Some(false)));
+        assert_eq!(shown.current(2).unwrap().session, 6);
     }
 
     #[test]

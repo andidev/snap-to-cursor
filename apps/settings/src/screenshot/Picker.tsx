@@ -161,47 +161,48 @@ export default function Picker({ display }: { display: number }) {
   }, []);
 
   useEffect(() => {
+    let live = true;
+    const onShow = (p: PickerShow) => {
+      if (p.display !== display || p.session <= closed.current || p.session < session.current) return;
+      if (p.margin) {
+        setPickerMargin(p.margin);
+        setMargin(pickerMargin());
+      }
+      if (p.session > session.current) {
+        // A new session: start clean, with or without its image yet.
+        session.current = p.session;
+        done.current = false;
+        setStyle(styleOf(p));
+        const video = p.video === true;
+        const wanted = early.current?.session === p.session ? early.current.mode : p.mode;
+        early.current = null;
+        const mode = video && wanted === "video" ? "video" : "photo";
+        pick.current = { mode, video, frame: p.frame };
+        setVideo(video);
+        setMode(mode);
+        setHere(p.mouse === true);
+        setDock(p.dock ?? 0);
+        setShortcuts(p.shortcuts ?? null);
+        onBarRef.current = false;
+        setOnBar(false);
+        hoverRaw.current = null;
+        down.current = null;
+        setMoving(false);
+        setDrag(null);
+        setHover(null);
+        setAt(null);
+        mouseHere.current = false;
+        setImage(p.image);
+      } else {
+        // The same session's null (from showing the overlay) can arrive after its image: keep it.
+        if (p.image !== null) setImage(p.image);
+        if (p.mouse !== undefined) setHere(p.mouse);
+        if (p.dock !== undefined) setDock(p.dock);
+        if (p.shortcuts !== undefined) setShortcuts(p.shortcuts);
+      }
+    };
     const unlisteners: Promise<() => void>[] = [
-      listen<PickerShow>("picker:show", (e) => {
-        const p = e.payload;
-        if (p.display !== display || p.session <= closed.current || p.session < session.current) return;
-        if (p.margin) {
-          setPickerMargin(p.margin);
-          setMargin(pickerMargin());
-        }
-        if (p.session > session.current) {
-          // A new session: start clean, with or without its image yet.
-          session.current = p.session;
-          done.current = false;
-          setStyle(styleOf(p));
-          const video = p.video === true;
-          const wanted = early.current?.session === p.session ? early.current.mode : p.mode;
-          early.current = null;
-          const mode = video && wanted === "video" ? "video" : "photo";
-          pick.current = { mode, video, frame: p.frame };
-          setVideo(video);
-          setMode(mode);
-          setHere(p.mouse === true);
-          setDock(p.dock ?? 0);
-          setShortcuts(p.shortcuts ?? null);
-          onBarRef.current = false;
-          setOnBar(false);
-          hoverRaw.current = null;
-          down.current = null;
-          setMoving(false);
-          setDrag(null);
-          setHover(null);
-          setAt(null);
-          mouseHere.current = false;
-          setImage(p.image);
-        } else {
-          // The same session's null (from showing the overlay) can arrive after its image: keep it.
-          if (p.image !== null) setImage(p.image);
-          if (p.mouse !== undefined) setHere(p.mouse);
-          if (p.dock !== undefined) setDock(p.dock);
-          if (p.shortcuts !== undefined) setShortcuts(p.shortcuts);
-        }
-      }),
+      listen<PickerShow>("picker:show", (e) => onShow(e.payload)),
       listen<PickerModeEvent>("picker:mode", (e) => {
         const { session: s, mode: m } = e.payload;
         if (s <= closed.current) return;
@@ -214,7 +215,16 @@ export default function Picker({ display }: { display: number }) {
         if (e.payload.session >= session.current) close();
       }),
     ];
+    // An overlay built for a display connected since launch shows before this page has
+    // loaded, and its show went out unheard: once listening, ask what it should show.
+    void Promise.all(unlisteners)
+      .then(() => invoke<PickerShow | null>("picker_current", { display }))
+      .then((p) => {
+        if (live && p) onShow(p);
+      })
+      .catch(() => {});
     return () => {
+      live = false;
       for (const u of unlisteners) void u.then((f) => f());
     };
   }, [display, close, applyMode]);
