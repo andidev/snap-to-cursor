@@ -52,7 +52,9 @@ export default function Ready() {
 
   // Rust's answers win once they arrive.
   useEffect(() => setMic(null), [s?.mic_wanted, s?.mic_permission]);
-  useEffect(() => setClicks(null), [s?.show_clicks]);
+  // Every new state from Rust wins over the toggle's answer, even with the same value as before
+  // (Settings may have changed it meanwhile).
+  useEffect(() => setClicks(null), [s]);
   useEffect(() => {
     if (phase === "ready") setDraft(null);
     else if (phase !== "countdown") setError(null);
@@ -305,7 +307,8 @@ export default function Ready() {
             className={`${DARK_BTN} ${showClicks ? "bg-[#3b3f48]" : ""}`}
             onClick={toggleClicks}
           >
-            {I.clicks}Show clicks
+            {/* On has the hover's colour: under the mouse, only "off" shows that it changed. */}
+            {I.clicks}Show clicks{!showClicks && <span className="text-white/60"> off</span>}
           </button>
           <span className="mx-0.5 h-4 w-px bg-white/20" />
           <button

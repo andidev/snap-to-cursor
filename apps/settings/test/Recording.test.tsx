@@ -145,6 +145,72 @@ describe("ready control", () => {
     fireEvent.click(screen.getByRole("button", { name: /Show clicks/ }));
     expect(calls("recording_toggle_clicks")).toHaveLength(1);
   });
+
+  it("show_clicks_off_looks_off_even_under_the_mouse", async () => {
+    // The owner's bug: On was the hover colour, so under the mouse a click changed nothing
+    // visible. Off now says so, like Mic.
+    let on = true;
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "recording_state") return current;
+      if (cmd === "recording_toggle_clicks") return (on = !on);
+      return null;
+    });
+    await mount(<Ready />);
+    const btn = () => screen.getByRole("button", { name: /Show clicks/ });
+    expect(btn().getAttribute("aria-pressed")).toBe("true");
+    expect(btn().textContent).not.toMatch(/off/);
+    await act(async () => {
+      fireEvent.click(btn());
+      await Promise.resolve();
+    });
+    expect(btn().getAttribute("aria-pressed")).toBe("false");
+    expect(btn().textContent).toMatch(/Show clicks off/);
+    await act(async () => {
+      fireEvent.click(btn());
+      await Promise.resolve();
+    });
+    expect(btn().getAttribute("aria-pressed")).toBe("true");
+    expect(btn().textContent).not.toMatch(/off/);
+  });
+
+  it("show_clicks_follows_every_new_state_from_rust", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "recording_state") return current;
+      if (cmd === "recording_toggle_clicks") return false;
+      return null;
+    });
+    await mount(<Ready />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Show clicks/ }));
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("button", { name: /Show clicks/ }).getAttribute("aria-pressed")).toBe("false");
+    // Settings turned it back on: Rust's next state wins, even with the same value as before.
+    await push(state({ show_clicks: true }));
+    expect(screen.getByRole("button", { name: /Show clicks/ }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("no_control_button_has_two_backgrounds", async () => {
+    // Two plain bg-* classes on one element: the one later in the built CSS wins, not the one
+    // meant. DARK_BTN's bg-transparent came after bg-danger and bg-[#3b3f48], so Record was
+    // red only on hover and Show clicks On looked like Off.
+    current = state({ mic_wanted: true, mic_permission: "denied" });
+    await mount(<Ready />);
+    for (const b of screen.getAllByRole("button")) {
+      const bgs = b.className.split(/\s+/).filter((c) => /^!?bg-/.test(c));
+      expect(bgs.length, `${b.textContent}: ${bgs.join(" ")}`).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it("record_is_red_all_the_time", async () => {
+    await mount(<Ready />);
+    const rec = screen.getByRole("button", { name: /Record/ });
+    const classes = rec.className.split(/\s+/);
+    expect(classes).toContain("bg-danger");
+    expect(classes.filter((c) => /^!?bg-/.test(c))).toEqual(["bg-danger"]);
+    // Hover is a slightly darker red, and wins over the other buttons' grey hover.
+    expect(classes).toContain("hover:!bg-[#c02418]");
+  });
 });
 
 describe("recording pill", () => {
