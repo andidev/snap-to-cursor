@@ -159,6 +159,28 @@ fn parse_time(s: &str) -> Option<u64> {
     (secs.is_finite() && secs >= 0.0).then(|| mins * 60_000 + (secs * 1000.0).round() as u64)
 }
 
+/// The text for a recording whose export is not `Ready`; `None` when it is.
+fn not_ready_text(export: &Export, take: &std::path::Path) -> Option<String> {
+    match export {
+        Export::Pending => {
+            Some("The screen recording is still being saved; try again in a few seconds.".into())
+        }
+        Export::Failed { reason } => Some(format!(
+            "The screen recording could not be saved: {reason}. Its take is at {}.",
+            take.display()
+        )),
+        Export::Ready => None,
+    }
+}
+
+/// A recording id: one optional `rec_` prefix, then letters, digits, `_` or `-`.
+fn clean_recording_id(id: &str) -> Option<&str> {
+    let id = id.trim();
+    let id = id.strip_prefix("rec_").unwrap_or(id);
+    (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .then_some(id)
+}
+
 fn audio_text(a: Audio) -> &'static str {
     match a {
         Audio::None => "none",
@@ -525,19 +547,8 @@ impl SnapServer {
         let Some(m) = rec.media.as_ref() else {
             return text(format!("Screen recording saved at {}", rec.path.display()));
         };
-        match &m.export {
-            Export::Pending => {
-                return text(
-                    "The screen recording is still being saved; try again in a few seconds.".into(),
-                )
-            }
-            Export::Failed { reason } => {
-                return text(format!(
-                    "The screen recording could not be saved: {reason}. Its take is at {}.",
-                    take.display()
-                ))
-            }
-            Export::Ready => {}
+        if let Some(t) = not_ready_text(&m.export, &take) {
+            return text(t);
         }
         let (clicks, motion) = kept(&m.clicks, &m.motion, m.trim);
         let secs = m.trim.end_ms.saturating_sub(m.trim.start_ms) as f64 / 1000.0;
@@ -585,7 +596,11 @@ impl SnapServer {
         };
         match id {
             Some(id) => {
-                let id = id.trim().trim_start_matches("rec_");
+                let Some(id) = clean_recording_id(id) else {
+                    return Err(
+                        "id must be a recording id: letters, digits, _ and - only.".to_string()
+                    );
+                };
                 let from_disk = self.deps.captures_dir.as_ref().and_then(|d| {
                     Store::read_recording_record(&d.join(format!("rec_{id}"))).ok()
                 });
@@ -629,19 +644,8 @@ impl SnapServer {
         let Some(m): Option<&Media> = rec.media.as_ref() else {
             return error_text("That capture is not a screen recording.");
         };
-        match &m.export {
-            Export::Pending => {
-                return error_text(
-                    "The screen recording is still being saved; try again in a few seconds.",
-                )
-            }
-            Export::Failed { reason } => {
-                return error_text(format!(
-                    "The screen recording could not be saved: {reason}. Its take is at {}.",
-                    dir.join("take.mov").display()
-                ))
-            }
-            Export::Ready => {}
+        if let Some(t) = not_ready_text(&m.export, &dir.join("take.mov")) {
+            return error_text(t);
         }
         let trim = m.trim;
         let kept_ms = trim.end_ms.saturating_sub(trim.start_ms);

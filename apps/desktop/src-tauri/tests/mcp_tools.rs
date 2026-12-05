@@ -1295,3 +1295,66 @@ async fn frames_tool_reports_bad_crop_and_no_recording() {
     assert!(is_error(&r));
     assert!(texts(&r).join("").contains("1120\u{d7}840"), "{:?}", texts(&r));
 }
+
+#[tokio::test]
+async fn frames_tool_not_ready_texts() {
+    let e = start().await;
+    recording_in(&e, Export::Pending);
+    let r = call_frames(&e, serde_json::json!({"from": "0", "to": "1"})).await;
+    assert!(is_error(&r) && images(&r).is_empty());
+    assert_eq!(
+        texts(&r),
+        ["The screen recording is still being saved; try again in a few seconds."]
+    );
+    let dir = recording_in(&e, Export::Failed { reason: "disk full".into() });
+    let r = call_frames(&e, serde_json::json!({"from": "0", "to": "1"})).await;
+    assert!(is_error(&r));
+    assert_eq!(
+        texts(&r),
+        [format!(
+            "The screen recording could not be saved: disk full. Its take is at {}.",
+            dir.join("take.mov").display()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn frames_tool_id_lookup_is_confined_to_the_captures_dir() {
+    // A server with captures_dir set; the latest is empty, so only the disk lookup can answer.
+    let mut e = start().await;
+    let dir = recording_in(&e, Export::Ready);
+    let id = dir.file_name().unwrap().to_string_lossy().trim_start_matches("rec_").to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut d = deps(
+        &e.queue,
+        &e.presence,
+        &e.media,
+        &e.notifier,
+        &Arc::new(LatestCapture::default()),
+    );
+    d.captures_dir = Some(e.dir.path().to_path_buf());
+    tokio::spawn(async move { mcp_server::serve_on(listener, d).await.unwrap() });
+    e.base = format!("http://{addr}");
+
+    for ok in [id.clone(), format!("rec_{id}")] {
+        let r = call_frames(&e, serde_json::json!({"from": "0", "to": "1", "id": ok})).await;
+        assert!(!is_error(&r), "{r:?}");
+        assert!(!images(&r).is_empty());
+    }
+    // A second recording a hostile id could reach by walking out of and back into the dir.
+    let hostile = [
+        format!("{id}/../../{}", e.dir.path().file_name().unwrap().to_string_lossy()),
+        format!("{id}/../{id}"),
+        "x/../../y".to_string(),
+        "../x".to_string(),
+        "/abs".to_string(),
+        "rec_rec_".to_string() + &id,
+        "".to_string(),
+    ];
+    for bad in hostile {
+        let r = call_frames(&e, serde_json::json!({"from": "0", "to": "1", "id": bad})).await;
+        assert!(is_error(&r), "{bad:?} was accepted: {r:?}");
+        assert!(images(&r).is_empty());
+    }
+}
