@@ -119,12 +119,17 @@ impl Shared {
         }
     }
 
-    /// From here on nothing more is sent.
     /// Whether the stream ended on its own (a lost source or a failure).
     pub fn was_lost(&self) -> bool {
         self.lost.load(Ordering::SeqCst)
     }
 
+    /// A new stream is starting after a lost mic: its own loss is reported again.
+    pub fn clear_lost(&self) {
+        self.lost.store(false, Ordering::SeqCst);
+    }
+
+    /// From here on nothing more is sent.
     pub fn stop_sending(&self) {
         self.stopping.store(true, Ordering::SeqCst);
     }
@@ -137,7 +142,8 @@ impl Shared {
         }
     }
 
-    /// The stream ended on its own: one `SourceLost` (or `MicLost` and `Failed`).
+    /// The stream ended on its own: one `SourceLost`, `MicLost` (the session goes on without
+    /// the mic) or `Failed`.
     fn lost(&self, loss: StreamLoss, why: String) {
         if self.lost.swap(true, Ordering::SeqCst) {
             return;
@@ -145,8 +151,8 @@ impl Shared {
         match loss {
             StreamLoss::Source => self.send(RecorderEvent::SourceLost),
             StreamLoss::Mic => {
+                eprintln!("recording: {why}");
                 self.send(RecorderEvent::MicLost);
-                self.send(RecorderEvent::Failed(why));
             }
             StreamLoss::Other => self.send(RecorderEvent::Failed(why)),
         }

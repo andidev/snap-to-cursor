@@ -45,16 +45,24 @@ export default function Ready() {
   const [clicks, setClicks] = useState<boolean | null>(null);
   const [popDismissed, setPopDismissed] = useState(false);
   const [count, setCount] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const drag = useRef<{ anchor: { x: number; y: number }; box: Rect } | null>(null);
   const live = useRef({ s, draft });
   live.current = { s, draft };
 
   // Rust's answers win once they arrive.
-  useEffect(() => setMic(null), [s?.mic]);
+  useEffect(() => setMic(null), [s?.mic_wanted, s?.mic_permission]);
   useEffect(() => setClicks(null), [s?.show_clicks]);
   useEffect(() => {
     if (phase === "ready") setDraft(null);
+    else if (phase !== "countdown") setError(null);
   }, [phase]);
+
+  // Record (the button, Enter, or the countdown's end); a refusal shows under the control.
+  const record = useCallback(() => {
+    setError(null);
+    invoke("recording_record").catch((e: unknown) => setError(String(e)));
+  }, []);
 
   // The countdown runs here; at its end the page asks Rust to record.
   const countdown = phase === "countdown";
@@ -70,25 +78,30 @@ export default function Ready() {
       n -= 1;
       if (n <= 0) {
         clearInterval(t);
-        void invoke("recording_record").catch(() => {});
+        record();
       } else setCount(n);
     }, 1000);
     return () => clearInterval(t);
-  }, [countdown, countdownS]);
+  }, [countdown, countdownS, record]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // A held key repeats: it neither records twice nor cancels the countdown it started.
+      if (e.repeat) return;
+      // A focused button takes Enter and Space itself (its click).
+      const onButton = e.target instanceof HTMLElement && e.target.closest("button") !== null;
+      if (onButton && (e.key === "Enter" || e.key === " ")) return;
       const p = live.current.s?.phase;
       if (p === "countdown") {
         void invoke("recording_cancel_countdown").catch(() => {});
       } else if (p === "ready") {
-        if (e.key === "Enter") void invoke("recording_record").catch(() => {});
+        if (e.key === "Enter") record();
         else if (e.key === "Escape") void invoke("recording_discard").catch(() => {});
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [record]);
 
   // Resizing an area: the opposite corner stays, and the new area goes to Rust on release.
   const move = useCallback((e: MouseEvent) => {
@@ -139,9 +152,10 @@ export default function Ready() {
     setDraft(r);
   };
 
-  const micOn = mic?.mic ?? s.mic;
+  const micOn = mic?.mic ?? s.mic_wanted;
   const showClicks = clicks ?? s.show_clicks;
-  const denied = mic?.permission === "denied" && !popDismissed;
+  // Mic on but not allowed: known up front, so the popover shows before any toggle.
+  const denied = micOn && (mic?.permission ?? s.mic_permission) === "denied" && !popDismissed;
   const toggleMic = async () => {
     try {
       const m = await invoke<MicResult>("recording_toggle_mic");
@@ -298,7 +312,7 @@ export default function Ready() {
             type="button"
             title="Record (Enter)"
             className={`${DARK_BTN} bg-danger px-2.5 font-semibold hover:!bg-[#c02418]`}
-            onClick={() => void invoke("recording_record").catch(() => {})}
+            onClick={record}
           >
             <span className="h-[9px] w-[9px] rounded-full bg-white" />
             Record <span className="text-[10px] font-medium text-white/65">↵</span>
@@ -312,6 +326,15 @@ export default function Ready() {
           >
             {I.x}
           </button>
+        </div>
+      )}
+      {!countdown && error && (
+        <div
+          role="alert"
+          className="absolute max-w-[420px] -translate-x-1/2 rounded-[10px] bg-ink px-3 py-2 text-[12px] leading-[1.45] text-[#ffb4ab] shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
+          style={{ left: cx, top: barTop + 44 > H - 40 ? Math.max(8, barTop - 44) : barTop + 44 }}
+        >
+          Couldn't start the recording: {error}
         </div>
       )}
       {!countdown && denied && (

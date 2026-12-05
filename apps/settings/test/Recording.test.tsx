@@ -18,6 +18,8 @@ const state = (over: object = {}) => ({
   elapsed_ms: 0,
   disk_warning: false,
   mic: false,
+  mic_wanted: false,
+  mic_permission: "allowed",
   computer_audio: false,
   show_clicks: true,
   countdown_s: 0,
@@ -96,6 +98,46 @@ describe("ready control", () => {
     fireEvent.keyDown(window, { key: "a" });
     expect(calls("recording_cancel_countdown")).toHaveLength(1);
     expect(calls("recording_record")).toHaveLength(0);
+  });
+
+  it("a_denied_mic_shows_at_once", async () => {
+    current = state({ mic: false, mic_wanted: true, mic_permission: "denied" });
+    await mount(<Ready />);
+    expect(screen.getByText(/Microphone is off for SnapToCursor/)).toBeTruthy();
+    // The mic that is on but not denied: no popover.
+    await push(state({ mic: true, mic_wanted: true, mic_permission: "allowed" }));
+    expect(screen.queryByText(/Microphone is off for SnapToCursor/)).toBeNull();
+  });
+
+  it("a_record_that_fails_says_why", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "recording_state") return current;
+      if (cmd === "recording_record") throw "the window isn't available any more";
+      return null;
+    });
+    await mount(<Ready />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Record/ }));
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("alert").textContent).toMatch(/the window isn't available any more/);
+  });
+
+  it("enter_on_a_focused_button_and_auto_repeat_do_nothing_more", async () => {
+    await mount(<Ready />);
+    const btn = screen.getByRole("button", { name: /Show clicks/ });
+    btn.focus();
+    fireEvent.keyDown(btn, { key: "Enter" });
+    fireEvent.keyDown(btn, { key: " " });
+    expect(calls("recording_record")).toHaveLength(0);
+    // A held Enter repeats: one record only.
+    fireEvent.keyDown(window, { key: "Enter" });
+    fireEvent.keyDown(window, { key: "Enter", repeat: true });
+    expect(calls("recording_record")).toHaveLength(1);
+    // Auto-repeat never cancels the countdown it started.
+    await push(state({ phase: "countdown", countdown_s: 3 }));
+    fireEvent.keyDown(window, { key: "Enter", repeat: true });
+    expect(calls("recording_cancel_countdown")).toHaveLength(0);
   });
 
   it("clicks_toggle_calls_the_command", async () => {

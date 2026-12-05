@@ -71,7 +71,12 @@ pub struct StatePayload {
     pub phase: Phase,
     pub elapsed_ms: u64,
     pub disk_warning: bool,
+    /// The mic is (or will be) recorded: on, and allowed; while recording, what the take has.
     pub mic: bool,
+    /// The Mic setting is on, whatever the permission says.
+    pub mic_wanted: bool,
+    /// `not_asked`, `allowed` or `denied`.
+    pub mic_permission: &'static str,
     pub computer_audio: bool,
     pub show_clicks: bool,
     pub countdown_s: u8,
@@ -181,7 +186,11 @@ impl Recording {
             phase,
             elapsed_ms: self.session.elapsed_ms(),
             disk_warning: self.session.disk_warning(),
-            mic: cfg.mic_device.is_some(),
+            mic: self.session.recording_mic().unwrap_or(
+                cfg.mic_device.is_some() && self.recorder.mic_permission() == Permission::Allowed,
+            ),
+            mic_wanted: cfg.mic_device.is_some(),
+            mic_permission: self.mic_permission_name(),
             computer_audio: cfg.computer_audio,
             show_clicks: cfg.show_clicks,
             countdown_s: cfg.countdown_s,
@@ -1230,6 +1239,7 @@ mod tests {
         dir: Mutex<Option<PathBuf>>,
         stops: AtomicUsize,
         fail_export: AtomicBool,
+        mic_denied: AtomicBool,
     }
 
     impl Recorder for FakeRecorder {
@@ -1237,7 +1247,11 @@ mod tests {
             true
         }
         fn mic_permission(&self) -> Permission {
-            Permission::Allowed
+            if self.mic_denied.load(Ordering::SeqCst) {
+                Permission::Denied
+            } else {
+                Permission::Allowed
+            }
         }
         fn request_mic(&self) {}
         fn start(
@@ -1253,6 +1267,9 @@ mod tests {
             Ok(())
         }
         fn resume(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn drop_mic(&self) -> anyhow::Result<()> {
             Ok(())
         }
         fn stop(&self) -> anyhow::Result<TakeInfo> {
@@ -1405,6 +1422,45 @@ mod tests {
         let s = session(d, recorder.clone());
         let settings = RecordingSettings::load(&d.join(RECORDING_FILE));
         Recording::new(s, settings, recorder, Arc::new(LatestCapture::default()))
+    }
+
+    /// A denied mic: Ready knows at once (the setting stays on), and the pill shows no mic.
+    #[test]
+    fn state_says_the_mic_is_off_when_denied() {
+        let d = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(FakeRecorder::default());
+        let settings = RecordingSettings::load(&d.path().join(RECORDING_FILE));
+        settings
+            .update(|c| c.mic_device = Some("default".into()))
+            .unwrap();
+        let s = RecSession::new(
+            Arc::new(Store::new(d.path().join("captures"))),
+            settings.clone(),
+            recorder.clone(),
+            Arc::new(Plenty),
+            Arc::new(LatestCapture::default()),
+            Arc::new(NoNotifier),
+            Arc::new(NoDeliver),
+        );
+        let rec = Recording::new(
+            s.clone(),
+            settings,
+            recorder.clone(),
+            Arc::new(LatestCapture::default()),
+        );
+        let st = rec.state(&[]);
+        assert!(st.mic && st.mic_wanted);
+        assert_eq!(st.mic_permission, "allowed");
+        recorder.mic_denied.store(true, Ordering::SeqCst);
+        s.ready(Source::Display { id: 1 }).unwrap();
+        let st = rec.state(&[]);
+        assert!(!st.mic);
+        assert!(st.mic_wanted);
+        assert_eq!(st.mic_permission, "denied");
+        s.record().unwrap();
+        // Recording without the mic, even once the permission is given meanwhile.
+        recorder.mic_denied.store(false, Ordering::SeqCst);
+        assert!(!rec.state(&[]).mic);
     }
 
     #[test]
@@ -1640,6 +1696,8 @@ mod tests {
             elapsed_ms: 1,
             disk_warning: false,
             mic: true,
+            mic_wanted: true,
+            mic_permission: "allowed",
             computer_audio: false,
             show_clicks: true,
             countdown_s: 0,
@@ -1650,7 +1708,14 @@ mod tests {
         let v = serde_json::to_value(st).unwrap();
         assert_eq!(v["phase"], "recording");
         assert_eq!(v["source"], serde_json::json!({ "display": { "id": 1 } }));
-        for k in ["elapsed_ms", "disk_warning", "mic", "computer_audio"] {
+        for k in [
+            "elapsed_ms",
+            "disk_warning",
+            "mic",
+            "mic_wanted",
+            "mic_permission",
+            "computer_audio",
+        ] {
             assert!(v.get(k).is_some(), "{k}");
         }
     }

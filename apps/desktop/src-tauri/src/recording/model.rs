@@ -22,6 +22,17 @@ pub enum Audio {
     Both,
 }
 
+impl Audio {
+    /// The same audio with the mic left out.
+    pub fn without_mic(self) -> Audio {
+        match self {
+            Audio::Mic => Audio::None,
+            Audio::Both => Audio::Computer,
+            a => a,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
@@ -66,6 +77,9 @@ pub struct Media {
     pub height: u32,
     pub fps: u32,
     pub audio: Audio,
+    /// When the mic was lost (take time): the recording went on without it from there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mic_stopped_ms: Option<u64>,
     pub format: Format,
     pub trim: Trim,
     pub export: Export,

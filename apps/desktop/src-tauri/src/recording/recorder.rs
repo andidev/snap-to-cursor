@@ -28,6 +28,8 @@ pub enum RecorderEvent {
     Frame(TapFrame),
     /// A mouse-down at a global point (points). `t_ms` is take time on the video's clock
     /// (its first frame is 0, paused stretches left out), stamped when the click happened.
+    /// Recorders must not send clicks while paused: a paused take has no time to stamp them
+    /// with, and the session counts every click it gets.
     Click {
         at: Point,
         t_ms: u64,
@@ -40,6 +42,8 @@ pub enum RecorderEvent {
         scale: f64,
     },
     SourceLost,
+    /// The microphone went away (unplugged). The session goes on without it through
+    /// [`Recorder::drop_mic`]; send no `Failed` for it.
     MicLost,
     Failed(String),
 }
@@ -74,6 +78,10 @@ pub trait Recorder: Send + Sync {
     ) -> anyhow::Result<()>;
     fn pause(&self) -> anyhow::Result<()>;
     fn resume(&self) -> anyhow::Result<()>;
+    /// After `MicLost`: ends the segment being written and goes on in a new one without the
+    /// mic, as pause and resume do; a paused take resumes without it. The take's audio still
+    /// names the mic, which the earlier segments hold.
+    fn drop_mic(&self) -> anyhow::Result<()>;
     /// Ends the take; segments are joined into `dir/take.mov`.
     fn stop(&self) -> anyhow::Result<TakeInfo>;
     fn discard(&self);
@@ -138,6 +146,9 @@ impl Recorder for Unsupported {
         anyhow::bail!(UNSUPPORTED)
     }
     fn resume(&self) -> anyhow::Result<()> {
+        anyhow::bail!(UNSUPPORTED)
+    }
+    fn drop_mic(&self) -> anyhow::Result<()> {
         anyhow::bail!(UNSUPPORTED)
     }
     fn stop(&self) -> anyhow::Result<TakeInfo> {

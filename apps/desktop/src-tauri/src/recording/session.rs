@@ -25,7 +25,7 @@ use crate::notify::Notifier;
 use crate::recording::deliver::Deliver;
 use crate::recording::model::{Audio, Click, Export, Format, Media, Source, Trim};
 use crate::recording::recorder::{
-    FreeSpace, Recorder, RecorderEvent, StartOptions, RECORDING_CONTROLS_TITLE,
+    FreeSpace, Permission, Recorder, RecorderEvent, StartOptions, RECORDING_CONTROLS_TITLE,
 };
 use crate::recording::settings::RecordingSettings;
 use crate::recording::tap::TapWriter;
@@ -102,7 +102,8 @@ struct Take {
     run_ms: u64,
     running_since: Option<u64>,
     bounds: Option<(Rect, f64)>,
-    mic_lost: bool,
+    /// The mic is being recorded: on, allowed, and not lost since.
+    mic: bool,
     tap: Option<TapWriter>,
     reopened: bool,
 }
@@ -318,6 +319,15 @@ impl RecSession {
         st.take.as_ref().and_then(|t| t.bounds).map(|(r, _)| r)
     }
 
+    /// Whether the take being recorded has the mic: `None` with no take recording.
+    pub fn recording_mic(&self) -> Option<bool> {
+        let st = self.lock();
+        match st.phase {
+            Phase::Recording | Phase::Paused => st.take.as_ref().map(|t| t.mic),
+            _ => None,
+        }
+    }
+
     /// The ready state's area resized (Ready or Countdown only).
     pub fn set_source(&self, source: Source) -> anyhow::Result<()> {
         let mut st = self.lock();
@@ -378,10 +388,15 @@ impl RecSession {
         let cfg = self.settings.get();
         let (id, dir) = self.store.new_recording_dir()?;
         let record = new_record(&dir, &source, cfg.format);
+        // A mic not allowed (denied, or not asked yet) is left off: the recording still works.
+        let mic_device = cfg
+            .mic_device
+            .filter(|_| self.recorder.mic_permission() == Permission::Allowed);
+        let mic = mic_device.is_some();
         let opts = StartOptions {
             source,
             fps: FPS,
-            mic_device: cfg.mic_device,
+            mic_device,
             computer_audio: cfg.computer_audio,
             show_clicks: cfg.show_clicks,
             // The controls, and the ⌘⇧2 picker should a screenshot be taken meanwhile.
@@ -409,7 +424,7 @@ impl RecSession {
             run_ms: 0,
             running_since: Some(self.clock.now_ms()),
             bounds: None,
-            mic_lost: false,
+            mic,
             tap: None,
             reopened: false,
         });
@@ -492,13 +507,19 @@ impl RecSession {
         let info = match self.recorder.stop() {
             Ok(info) => info,
             Err(e) => {
-                take.media().export = Export::Failed {
-                    reason: format!("{e:#}"),
+                // Never silent: the record, the toast and the tray all say it failed.
+                let reason = format!("{e:#}");
+                let failed = Export::Failed {
+                    reason: reason.clone(),
                 };
+                take.media().export = failed.clone();
                 self.write_record(&take.dir, &take.record);
                 st.last = Some(take.dir.clone());
                 st.disk_warning = false;
                 self.set_phase(st, Phase::Idle);
+                self.export_ended(failed);
+                self.notifier
+                    .notify(FAILURE_TITLE, &format!("{FAILURE_TITLE}: {reason}."));
                 return Err(e);
             }
         };
@@ -507,11 +528,7 @@ impl RecSession {
                 eprintln!("writing the tap index failed: {e}");
             }
         }
-        let audio = if take.mic_lost {
-            without_mic(info.audio)
-        } else {
-            info.audio
-        };
+        let audio = info.audio;
         let bytes = std::fs::metadata(&info.path).map_or(0, |m| m.len());
         take.record.path = info.path.clone();
         take.record.bytes = bytes;
@@ -661,7 +678,22 @@ impl RecSession {
                 }
             }
             RecorderEvent::Bounds { rect, scale } => take.bounds = Some((rect, scale)),
-            RecorderEvent::MicLost => take.mic_lost = true,
+            RecorderEvent::MicLost => {
+                // The recording goes on without the mic, in a new segment.
+                if !take.mic {
+                    return;
+                }
+                take.mic = false;
+                let now = self.clock.now_ms();
+                let at = take.elapsed(now);
+                take.media().mic_stopped_ms = Some(at);
+                if let Err(e) = self.recorder.drop_mic() {
+                    eprintln!("going on without the mic failed: {e:#}");
+                    if let Err(e) = self.stop_locked(&mut st) {
+                        eprintln!("stopping after a lost mic failed: {e:#}");
+                    }
+                }
+            }
             RecorderEvent::SourceLost | RecorderEvent::Failed(_) => {
                 if let RecorderEvent::Failed(why) = &ev {
                     eprintln!("the recorder failed: {why}");
@@ -759,7 +791,10 @@ impl RecSession {
         let m = take.media();
         m.format = format;
         m.export = Export::Pending;
+        take.record.captured_at = Utc::now();
         self.write_record(&take.dir, &take.record);
+        // Agents see it at once, as still being saved (the record on disk says how it ends).
+        self.latest.set(take.record.clone());
         st.export_gen += 1;
         st.progress = 0;
         st.last = Some(take.dir.clone());
@@ -768,15 +803,38 @@ impl RecSession {
         let (me, eg) = (self.me.clone(), st.export_gen);
         let (dir, record) = (take.dir, take.record);
         st.exports.retain(|h| !h.is_finished());
-        let handle = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("rec-export".into())
-            .spawn(move || {
-                if let Some(s) = me.upgrade() {
-                    s.run_export(eg, dir, record, goes_to);
+            .spawn({
+                let (dir, record) = (dir.clone(), record.clone());
+                move || {
+                    if let Some(s) = me.upgrade() {
+                        s.run_export(eg, dir, record, goes_to);
+                    }
                 }
-            })?;
-        st.exports.push(handle);
-        Ok(())
+            });
+        match spawned {
+            Ok(handle) => {
+                st.exports.push(handle);
+                Ok(())
+            }
+            Err(e) => {
+                // No export runs: the record says so and the session is Idle again.
+                let mut record = record;
+                let failed = Export::Failed {
+                    reason: format!("{e}"),
+                };
+                if let Some(m) = record.media.as_mut() {
+                    m.export = failed.clone();
+                }
+                self.write_record(&dir, &record);
+                self.latest.set(record);
+                st.export_gen += 1;
+                self.set_phase(st, Phase::Idle);
+                self.export_ended(failed);
+                Err(e.into())
+            }
+        }
     }
 
     fn run_export(&self, eg: u64, dir: PathBuf, mut rec: CaptureRecord, goes_to: GoesTo) {
@@ -793,6 +851,8 @@ impl RecSession {
         let note = match result {
             Ok((title, body)) => {
                 rec.media.as_mut().expect("media").export = Export::Ready;
+                // Ready now: a long recording or a slow export still counts as just captured.
+                rec.captured_at = Utc::now();
                 self.write_record(&dir, &rec);
                 self.latest.set(rec.clone());
                 (title.to_string(), body)
@@ -803,6 +863,7 @@ impl RecSession {
                     reason: reason.clone(),
                 };
                 self.write_record(&dir, &rec);
+                self.latest.set(rec.clone());
                 (
                     FAILURE_TITLE.to_string(),
                     format!("{FAILURE_TITLE}: {reason}."),
@@ -915,6 +976,7 @@ impl RecSession {
                     };
                 }
                 self.write_record(&dir, &rec);
+                self.latest.set(rec);
             }
         }
         self.set_phase(&mut st, Phase::Idle);
@@ -986,7 +1048,7 @@ impl RecSession {
             run_ms: 0,
             running_since: None,
             bounds: None,
-            mic_lost: false,
+            mic: false,
             tap: None,
             reopened: true,
         };
@@ -1021,6 +1083,7 @@ fn new_record(dir: &Path, source: &Source, format: Format) -> CaptureRecord {
             height: 0,
             fps: FPS,
             audio: Audio::None,
+            mic_stopped_ms: None,
             format,
             trim: Trim {
                 start_ms: 0,
@@ -1040,14 +1103,6 @@ fn part_names(eg: u64) -> [String; 3] {
         format!("video.{eg}.part.gif"),
         format!("contact.{eg}.part.jpg"),
     ]
-}
-
-fn without_mic(audio: Audio) -> Audio {
-    match audio {
-        Audio::Mic => Audio::None,
-        Audio::Both => Audio::Computer,
-        a => a,
-    }
 }
 
 /// Both ends within the take; when the range is under 1 s (or reversed) the end moves to
@@ -1084,6 +1139,11 @@ mod tests {
         /// Each export waits on the next gate, if any.
         gates: Mutex<std::collections::VecDeque<mpsc::Receiver<()>>>,
         discarded: AtomicUsize,
+        /// The mic permission; `None` is Allowed.
+        mic: Mutex<Option<Permission>>,
+        fail_stop: Mutex<Option<String>>,
+        fail_drop_mic: Mutex<Option<String>>,
+        dropped_mic: AtomicUsize,
     }
 
     impl Recorder for FakeRecorder {
@@ -1091,7 +1151,7 @@ mod tests {
             true
         }
         fn mic_permission(&self) -> Permission {
-            Permission::Allowed
+            self.mic.lock().unwrap().unwrap_or(Permission::Allowed)
         }
         fn request_mic(&self) {}
         fn start(
@@ -1111,7 +1171,18 @@ mod tests {
         fn resume(&self) -> anyhow::Result<()> {
             Ok(())
         }
+        fn drop_mic(&self) -> anyhow::Result<()> {
+            if let Some(why) = self.fail_drop_mic.lock().unwrap().clone() {
+                anyhow::bail!("{why}");
+            }
+            self.dropped_mic.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
         fn stop(&self) -> anyhow::Result<TakeInfo> {
+            if let Some(why) = self.fail_stop.lock().unwrap().clone() {
+                self.sender.lock().unwrap().take();
+                anyhow::bail!("{why}");
+            }
             let dir = self.dir.lock().unwrap().clone().unwrap();
             let opts = self.opts.lock().unwrap().clone().unwrap();
             self.sender.lock().unwrap().take();
@@ -1367,6 +1438,7 @@ mod tests {
         let dir = start(&r);
         let opts = r.rec.opts.lock().unwrap().clone().unwrap();
         assert_eq!(opts.mic_device.as_deref(), Some("default"));
+        assert_eq!(r.s.recording_mic(), Some(true));
         // Our controls and the ⌘⇧2 picker are never in the video.
         assert_eq!(
             opts.exclude_window_titles,
@@ -1375,12 +1447,80 @@ mod tests {
                 crate::screenshot::OVERLAY_TITLE.to_string()
             ]
         );
+        r.clock.advance(1_500);
         r.s.on_event(RecorderEvent::MicLost);
+        // A new segment without the mic, and the recording goes on.
+        assert_eq!(r.rec.dropped_mic.load(Ordering::SeqCst), 1);
         assert_eq!(r.s.phase(), Phase::Recording);
+        assert_eq!(r.s.recording_mic(), Some(false));
         r.clock.advance(3_000);
         let init = r.s.stop().unwrap();
-        assert!(!init.mic);
-        assert_eq!(record(&dir).media.unwrap().audio, Audio::None);
+        // The take holds the mic up to the unplug; the record says when it stopped.
+        assert!(init.mic);
+        let m = record(&dir).media.unwrap();
+        assert_eq!(m.audio, Audio::Mic);
+        assert_eq!(m.mic_stopped_ms, Some(1_500));
+    }
+
+    #[test]
+    fn mic_lost_that_cannot_go_on_stops_and_keeps_the_take() {
+        let r = rig();
+        r.settings
+            .update(|c| c.mic_device = Some("default".into()))
+            .unwrap();
+        let dir = start(&r);
+        *r.rec.fail_drop_mic.lock().unwrap() = Some("the stream won't start".into());
+        r.clock.advance(2_000);
+        r.s.on_event(RecorderEvent::MicLost);
+        assert_eq!(r.s.phase(), Phase::Editing);
+        assert!(dir.join("take.mov").exists());
+        assert_eq!(record(&dir).media.unwrap().mic_stopped_ms, Some(2_000));
+    }
+
+    #[test]
+    fn denied_mic_records_without_it() {
+        for perm in [Permission::Denied, Permission::NotAsked] {
+            let r = rig();
+            r.settings
+                .update(|c| c.mic_device = Some("default".into()))
+                .unwrap();
+            *r.rec.mic.lock().unwrap() = Some(perm);
+            let dir = start(&r);
+            let opts = r.rec.opts.lock().unwrap().clone().unwrap();
+            assert_eq!(opts.mic_device, None, "{perm:?}");
+            assert_eq!(r.s.recording_mic(), Some(false));
+            r.clock.advance(3_000);
+            let init = r.s.stop().unwrap();
+            assert!(!init.mic);
+            assert_eq!(record(&dir).media.unwrap().audio, Audio::None);
+            // The setting stays on, for when the permission is given.
+            assert!(r.settings.get().mic_device.is_some());
+        }
+    }
+
+    #[test]
+    fn a_failed_stop_is_never_silent() {
+        let r = rig();
+        let mut ends = r.s.export_ends();
+        ends.borrow_and_update();
+        let dir = start(&r);
+        *r.rec.fail_stop.lock().unwrap() = Some("joining failed".into());
+        r.clock.advance(5_000);
+        r.s.on_event(RecorderEvent::SourceLost);
+        assert_eq!(r.s.phase(), Phase::Idle);
+        let notes = r.notifier.0.lock().unwrap().clone();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].0, FAILURE_TITLE);
+        assert!(notes[0].1.contains("joining failed"), "{}", notes[0].1);
+        assert!(ends.has_changed().unwrap());
+        assert!(matches!(
+            ends.borrow_and_update().export,
+            Some(Export::Failed { .. })
+        ));
+        assert!(matches!(
+            record(&dir).media.unwrap().export,
+            Export::Failed { .. }
+        ));
     }
 
     #[test]
@@ -1434,6 +1574,10 @@ mod tests {
         r.s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
         assert_eq!(r.s.phase(), Phase::Exporting);
         assert_eq!(record(&dir).media.unwrap().export, Export::Pending);
+        // Agents see it at once, as still being saved.
+        let pending = r.latest.get().unwrap();
+        assert_eq!(pending.path.parent(), Some(dir.as_path()));
+        assert_eq!(pending.media.unwrap().export, Export::Pending);
         open.send(()).unwrap();
         r.s.wait_export();
         assert_eq!(r.s.phase(), Phase::Idle);
@@ -1506,6 +1650,33 @@ mod tests {
         assert_eq!(events::read_events(&dir).unwrap(), want);
     }
 
+    /// A long recording, or a slow export, still counts as just captured once it is ready,
+    /// and again after a re-export.
+    #[test]
+    fn latest_is_stamped_when_the_export_ends() {
+        let r = rig();
+        let (dir, _) = take(&r, 5_000);
+        // The take began two hours ago.
+        if let Some(t) = r.s.lock().take.as_mut() {
+            t.record.captured_at = Utc::now() - chrono::Duration::hours(2);
+        }
+        let before = Utc::now();
+        r.s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        r.s.wait_export();
+        let latest = r.latest.get().unwrap();
+        assert!(latest.captured_at >= before);
+        assert_eq!(record(&dir).captured_at, latest.captured_at);
+        // Reopened and exported again, two hours later.
+        let mut rec = record(&dir);
+        rec.captured_at = Utc::now() - chrono::Duration::hours(2);
+        r.s.write_record(&dir, &rec);
+        r.s.reopen_last().unwrap();
+        let before = Utc::now();
+        r.s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        r.s.wait_export();
+        assert!(r.latest.get().unwrap().captured_at >= before);
+    }
+
     #[test]
     fn failed_export_keeps_take_and_reopens() {
         let r = rig();
@@ -1523,7 +1694,15 @@ mod tests {
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0].0.starts_with("Couldn't save the recording"));
         assert!(dir.join("take.mov").exists());
-        assert!(r.latest.get().is_none());
+        // Agents are told it failed.
+        let latest = r.latest.get().unwrap();
+        assert_eq!(latest.path.parent(), Some(dir.as_path()));
+        assert_eq!(
+            latest.media.unwrap().export,
+            Export::Failed {
+                reason: "disk full".into()
+            }
+        );
         assert!(r.deliver.folder.lock().unwrap().is_empty());
         let init = r.s.reopen_last().unwrap();
         assert!(init.reopened);
@@ -1638,7 +1817,7 @@ mod tests {
         open.send(()).unwrap();
         r.s.wait_export();
         assert_eq!(record(&dir).media.unwrap().export, cancelled());
-        assert!(r.latest.get().is_none());
+        assert_eq!(r.latest.get().unwrap().media.unwrap().export, cancelled());
         assert!(r.deliver.clipboard.lock().unwrap().is_empty());
         assert!(outputs(&dir).is_empty(), "{:?}", outputs(&dir));
         assert!(r.notifier.0.lock().unwrap().is_empty());

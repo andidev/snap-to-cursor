@@ -102,6 +102,9 @@ struct Active {
     running: Option<Running>,
     /// Finished segments, in order.
     done: Vec<PathBuf>,
+    /// The audio the take was started with: a mic lost later is still in the earlier
+    /// segments.
+    audio: Audio,
     next: u32,
     clicks: ClickMonitor,
 }
@@ -177,6 +180,7 @@ fn start_take(
     let handler = StreamHandler::new(shared.clone());
     let queue = DispatchQueue::new("com.snaptocursor.recording", None);
     let clicks = ClickMonitor::new();
+    let audio = audio_of(&opts);
     let mut a = Active {
         dir: dir.to_path_buf(),
         opts,
@@ -186,6 +190,7 @@ fn start_take(
         shared,
         running: None,
         done: Vec::new(),
+        audio,
         next: 2,
         clicks,
     };
@@ -265,6 +270,46 @@ impl Recorder for MacRecorder {
         }
     }
 
+    fn drop_mic(&self) -> anyhow::Result<()> {
+        let mut guard = self.lock();
+        let a = guard
+            .as_mut()
+            .ok_or_else(|| anyhow!("Nothing is recording"))?;
+        // Every later segment's stream leaves the mic out.
+        a.opts.mic_device = None;
+        unsafe { a.capture.config.setCaptureMicrophone(false) };
+        let Some(running) = a.running.take() else {
+            return Ok(()); // paused: resume starts without it
+        };
+        // As a pause then a resume: the segment so far is kept (when it can be read).
+        a.clock().pause();
+        let (path, error) = autoreleasepool(|_| running.finish(&a.shared));
+        if let Some(e) = error {
+            eprintln!("recording: finishing the segment before the mic was lost: {e:#}");
+        }
+        let ms = export::duration_ms(&path);
+        a.clock().set_segment_length(ms.map(|m| m as f64));
+        if ms.is_some() {
+            a.done.push(path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+        a.shared.clear_lost();
+        let path = a.dir.join(segment_name(a.next));
+        a.next += 1;
+        a.clock().resume();
+        match autoreleasepool(|_| Running::start(a, &path)) {
+            Ok(r) => {
+                a.running = Some(r);
+                Ok(())
+            }
+            Err(e) => {
+                a.clock().pause();
+                Err(e)
+            }
+        }
+    }
+
     fn stop(&self) -> anyhow::Result<TakeInfo> {
         let mut a = self
             .lock()
@@ -278,7 +323,7 @@ impl Recorder for MacRecorder {
                 Err(e) => return Err(error.map_or(e, |first| first.context("joining failed"))),
             };
             let audio = if export::has_audio(&take) {
-                audio_of(&a.opts)
+                a.audio
             } else {
                 Audio::None
             };

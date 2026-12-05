@@ -23,7 +23,11 @@ export interface StatePayload {
   phase: Phase;
   elapsed_ms: number;
   disk_warning: boolean;
+  /** The mic is (or will be) recorded: on and allowed; while recording, what the take has. */
   mic: boolean;
+  /** The Mic setting is on, whatever the permission says. */
+  mic_wanted: boolean;
+  mic_permission: "not_asked" | "allowed" | "denied";
   computer_audio: boolean;
   show_clicks: boolean;
   countdown_s: number;
