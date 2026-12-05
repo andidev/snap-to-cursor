@@ -10,8 +10,9 @@ use crate::delivery::DeliverySettings;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Delete the files directly in `dir` last modified more than `days` days before `now`.
-/// Folders and anything unreadable are left alone. Returns how many files were deleted.
+/// Delete the files directly in `dir` last modified more than `days` days before `now`, and
+/// the `rec_*` recording folders whose `record.json` was. Other folders and anything
+/// unreadable are left alone. Returns how many files and recording folders were deleted.
 pub fn prune(dir: &Path, days: u32, now: SystemTime) -> usize {
     let Some(cutoff) = now.checked_sub(DAY * days) else {
         return 0;
@@ -19,16 +20,22 @@ pub fn prune(dir: &Path, days: u32, now: SystemTime) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
     };
+    let old = |m: std::fs::Metadata| m.modified().ok().is_some_and(|t| t < cutoff);
     entries
         .flatten()
         .filter(|e| {
-            e.metadata()
-                .ok()
-                .filter(|m| m.is_file())
-                .and_then(|m| m.modified().ok())
-                .is_some_and(|t| t < cutoff)
+            let Ok(meta) = e.metadata() else {
+                return false;
+            };
+            if meta.is_file() {
+                old(meta) && std::fs::remove_file(e.path()).is_ok()
+            } else {
+                let is_rec = e.file_name().to_string_lossy().starts_with("rec_");
+                is_rec
+                    && std::fs::metadata(e.path().join("record.json")).is_ok_and(old)
+                    && std::fs::remove_dir_all(e.path()).is_ok()
+            }
         })
-        .filter(|e| std::fs::remove_file(e.path()).is_ok())
         .count()
 }
 
@@ -75,6 +82,22 @@ mod tests {
         assert!(!old.exists());
         assert!(fresh.exists());
         assert!(sub.is_dir());
+    }
+
+    #[test]
+    fn prune_deletes_old_recording_folders_only() {
+        let d = tempfile::tempdir().unwrap();
+        for (name, age) in [("rec_a", 8), ("rec_b", 1), ("other", 8)] {
+            let dir = d.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            touch(&dir, "record.json", DAY * age);
+        }
+        touch(d.path(), "old.jpg", DAY * 8);
+        assert_eq!(prune(d.path(), 7, SystemTime::now()), 2);
+        assert!(!d.path().join("rec_a").exists());
+        assert!(d.path().join("rec_b").is_dir());
+        assert!(d.path().join("other").is_dir());
+        assert!(!d.path().join("old.jpg").exists());
     }
 
     #[test]

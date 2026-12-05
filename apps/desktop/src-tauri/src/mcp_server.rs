@@ -263,6 +263,7 @@ fn a_kind(kind: CaptureKind) -> &'static str {
         CaptureKind::Video => "a video",
         CaptureKind::File => "a file",
         CaptureKind::Screenshot => "a screenshot",
+        CaptureKind::Recording => "a screen recording",
     }
 }
 
@@ -306,6 +307,8 @@ impl SnapServer {
                 CaptureKind::File => "An agent is asking for a file",
                 // Agents never request screenshots.
                 CaptureKind::Screenshot => "An agent is asking for a screenshot",
+                // Nor screen recordings.
+                CaptureKind::Recording => "An agent is asking for a screen recording",
             };
             self.deps.notifier.notify(title, &prompt);
             (self.deps.on_no_phone)();
@@ -416,6 +419,8 @@ impl SnapServer {
                     }
                     // Files are never decoded; the agent reads them from the path.
                     CaptureKind::File => Ok((vec![], None)),
+                    // Replaced when recordings are shown to agents.
+                    CaptureKind::Recording => Ok((vec![], None)),
                 }
             });
         let shown = rec.path.display();

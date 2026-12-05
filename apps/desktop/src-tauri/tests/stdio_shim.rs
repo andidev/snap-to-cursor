@@ -192,6 +192,7 @@ fn photo(s: &Server, req: &PendingRequest) -> CaptureRecord {
         prompt: Some(req.prompt.clone()),
         origin: snaptocursor::store::Origin::Agent,
         name: None,
+        media: None,
     }
 }
 

@@ -176,6 +176,7 @@ fn capture(e: &Env, req: &PendingRequest) -> CaptureRecord {
         CaptureKind::Video => ("clip.mov", "video/quicktime"),
         CaptureKind::File => unreachable!("agents never request files yet"),
         CaptureKind::Screenshot => unreachable!("agents never request screenshots"),
+        CaptureKind::Recording => unreachable!("agents never request recordings"),
     };
     let path: PathBuf = e.dir.path().join(name);
     CaptureRecord {
@@ -188,6 +189,7 @@ fn capture(e: &Env, req: &PendingRequest) -> CaptureRecord {
         prompt: Some(req.prompt.clone()),
         origin: snaptocursor::store::Origin::Agent,
         name: None,
+        media: None,
     }
 }
 
@@ -842,6 +844,7 @@ fn owner_capture(e: &Env, kind: CaptureKind, age: chrono::Duration) -> CaptureRe
         CaptureKind::Video => ("sample.mov", "owner.mov", "video/quicktime"),
         CaptureKind::File => ("", "notes.txt", "text/plain"),
         CaptureKind::Screenshot => ("", "shot.png", "image/png"),
+        CaptureKind::Recording => unreachable!("recordings are not made by this helper"),
     };
     let path = e.dir.path().join(name);
     let bytes = if kind == CaptureKind::Screenshot {
@@ -873,6 +876,7 @@ fn owner_capture(e: &Env, kind: CaptureKind, age: chrono::Duration) -> CaptureRe
         prompt: None,
         origin: snaptocursor::store::Origin::Owner,
         name: (kind == CaptureKind::File).then(|| "notes.txt".into()),
+        media: None,
     }
 }
 

@@ -932,6 +932,7 @@ mod tests {
             prompt: None,
             origin: crate::store::Origin::Agent,
             name: None,
+            media: None,
         };
         l.set(rec.clone());
         assert!(l.get_since(chrono::Duration::seconds(60)).is_none());

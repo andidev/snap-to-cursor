@@ -10,6 +10,8 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 
+use crate::recording::model::{Audio, Export, Format, Media, Source, Trim};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CaptureKind {
@@ -18,6 +20,8 @@ pub enum CaptureKind {
     File,
     /// Taken on the computer by the owner; never sent from the phone.
     Screenshot,
+    /// A screen recording the owner made on the computer.
+    Recording,
 }
 
 impl CaptureKind {
@@ -27,6 +31,7 @@ impl CaptureKind {
             CaptureKind::Video => "video",
             CaptureKind::File => "file",
             CaptureKind::Screenshot => "screenshot",
+            CaptureKind::Recording => "recording",
         }
     }
 }
@@ -55,6 +60,9 @@ pub struct CaptureRecord {
     /// The sanitized file name; set for `File` captures only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// What a recording captured and its export state; set for `Recording` captures only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<Media>,
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +113,9 @@ impl Drop for FileGuard {
         }
     }
 }
+
+/// The record kept in each `rec_<id>/` folder.
+const RECORD_FILE: &str = "record.json";
 
 pub struct Store {
     captures_dir: PathBuf,
@@ -222,6 +233,105 @@ impl Store {
         Store { captures_dir }
     }
 
+    /// A fresh `rec_<id>/` folder for a recording, with its id.
+    pub fn new_recording_dir(&self) -> std::io::Result<(String, PathBuf)> {
+        let id = format!(
+            "{}_{}",
+            Local::now().format("%Y-%m-%d_%H-%M-%S"),
+            random_suffix()
+        );
+        let dir = self.captures_dir.join(format!("rec_{id}"));
+        std::fs::create_dir_all(&dir)?;
+        Ok((id, dir))
+    }
+
+    /// Writes `dir/record.json` atomically.
+    pub fn write_recording_record(&self, dir: &Path, rec: &CaptureRecord) -> std::io::Result<()> {
+        let json = serde_json::to_vec_pretty(rec).map_err(std::io::Error::other)?;
+        let part = dir.join("record.json.part");
+        std::fs::write(&part, json)?;
+        std::fs::rename(&part, dir.join(RECORD_FILE))
+    }
+
+    pub fn read_recording_record(dir: &Path) -> std::io::Result<CaptureRecord> {
+        let bytes = std::fs::read(dir.join(RECORD_FILE))?;
+        serde_json::from_slice(&bytes).map_err(std::io::Error::other)
+    }
+
+    /// At launch: every recording whose export never finished (`Pending`, or a folder with a
+    /// take but no record) becomes `Failed { reason: "interrupted" }`, written back. Returns
+    /// the recordings it marked.
+    pub fn recover_recordings(&self) -> Vec<CaptureRecord> {
+        let Ok(entries) = std::fs::read_dir(&self.captures_dir) else {
+            return vec![];
+        };
+        let interrupted = Export::Failed {
+            reason: "interrupted".into(),
+        };
+        let mut recovered = vec![];
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let is_rec = entry.file_name().to_string_lossy().starts_with("rec_") && dir.is_dir();
+            if !is_rec {
+                continue;
+            }
+            let rec = match Store::read_recording_record(&dir) {
+                Ok(mut rec) => match rec.media.as_mut() {
+                    Some(m) if m.export == Export::Pending => {
+                        m.export = interrupted.clone();
+                        rec
+                    }
+                    _ => continue,
+                },
+                Err(_) => match self.orphan_record(&dir, &interrupted) {
+                    Some(rec) => rec,
+                    None => continue,
+                },
+            };
+            if self.write_recording_record(&dir, &rec).is_ok() {
+                recovered.push(rec);
+            }
+        }
+        recovered
+    }
+
+    /// A record for a folder with a take but no readable `record.json`: the app quit mid-take.
+    fn orphan_record(&self, dir: &Path, export: &Export) -> Option<CaptureRecord> {
+        let take = dir.join("take.mov");
+        let meta = std::fs::metadata(&take).ok()?;
+        let captured_at = meta
+            .modified()
+            .map(DateTime::<Utc>::from)
+            .unwrap_or_else(|_| Utc::now());
+        Some(CaptureRecord {
+            request_id: None,
+            kind: CaptureKind::Recording,
+            path: take,
+            mime: "video/quicktime".into(),
+            bytes: meta.len(),
+            captured_at,
+            prompt: None,
+            origin: Origin::Owner,
+            name: None,
+            media: Some(Media {
+                source: Source::Display { id: 0 },
+                duration_ms: 0,
+                width: 0,
+                height: 0,
+                fps: 0,
+                audio: Audio::None,
+                format: Format::Mp4,
+                trim: Trim {
+                    start_ms: 0,
+                    end_ms: 0,
+                },
+                export: export.clone(),
+                clicks: vec![],
+                motion: vec![],
+            }),
+        })
+    }
+
     /// The capture time, the sanitized name (File captures only) and the stored file name.
     fn plan(&self, meta: &SaveMeta) -> (DateTime<Utc>, Option<String>, String) {
         let now = Utc::now();
@@ -270,6 +380,7 @@ impl Store {
             prompt: meta.prompt,
             origin: meta.origin,
             name: file_name,
+            media: None,
         })
     }
 
@@ -310,6 +421,7 @@ impl Store {
             prompt: meta.prompt,
             origin: meta.origin,
             name: file_name,
+            media: None,
         };
         if let Err(e) = tokio::fs::rename(&part_path, &final_path).await {
             let _ = tokio::fs::remove_file(&part_path).await;
@@ -352,6 +464,7 @@ impl Store {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::recording::model::{Click, Motion};
     use futures_util::stream;
 
     fn meta() -> SaveMeta {
@@ -619,6 +732,98 @@ pub(crate) mod tests {
         assert!(serde_json::to_string(&owner)
             .unwrap()
             .contains(r#""origin":"owner""#));
+    }
+
+    fn recording(export: Export) -> CaptureRecord {
+        CaptureRecord {
+            request_id: None,
+            kind: CaptureKind::Recording,
+            path: PathBuf::from("video.mp4"),
+            mime: "video/mp4".into(),
+            bytes: 9,
+            captured_at: Utc::now(),
+            prompt: None,
+            origin: Origin::Owner,
+            name: None,
+            media: Some(Media {
+                source: Source::Window {
+                    id: 7,
+                    title: "Docs".into(),
+                },
+                duration_ms: 12_500,
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                audio: Audio::Both,
+                format: Format::Gif,
+                trim: Trim {
+                    start_ms: 500,
+                    end_ms: 9_000,
+                },
+                export,
+                clicks: vec![Click {
+                    t_ms: 1_000,
+                    x: 10,
+                    y: 20,
+                }],
+                motion: vec![Motion {
+                    start_ms: 0,
+                    end_ms: 2_000,
+                    rect: (1, 2, 3, 4),
+                }],
+            }),
+        }
+    }
+
+    #[test]
+    fn recording_record_round_trips() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::new(d.path().to_path_buf());
+        let (id, dir) = store.new_recording_dir().unwrap();
+        assert_eq!(dir, d.path().join(format!("rec_{id}")));
+        let rec = recording(Export::Failed {
+            reason: "disk full".into(),
+        });
+        store.write_recording_record(&dir, &rec).unwrap();
+        assert_eq!(Store::read_recording_record(&dir).unwrap(), rec);
+        let json = std::fs::read_to_string(dir.join("record.json")).unwrap();
+        assert!(json.contains(r#""kind": "recording""#));
+        assert!(json.contains(r#""window""#));
+        // A record from before recordings existed has no `media`.
+        let old = r#"{"request_id":null,"kind":"photo","path":"/x.jpg","mime":"image/jpeg","bytes":1,"captured_at":"2026-01-01T00:00:00Z","prompt":null}"#;
+        let rec: CaptureRecord = serde_json::from_str(old).unwrap();
+        assert_eq!(rec.media, None);
+        assert!(!serde_json::to_string(&rec).unwrap().contains("media"));
+    }
+
+    #[test]
+    fn startup_recovers_interrupted_recordings() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::new(d.path().to_path_buf());
+        let interrupted = Export::Failed {
+            reason: "interrupted".into(),
+        };
+        let (_, pending) = store.new_recording_dir().unwrap();
+        store
+            .write_recording_record(&pending, &recording(Export::Pending))
+            .unwrap();
+        let (_, no_record) = store.new_recording_dir().unwrap();
+        std::fs::write(no_record.join("take.mov"), b"mov").unwrap();
+        let (_, ready) = store.new_recording_dir().unwrap();
+        store
+            .write_recording_record(&ready, &recording(Export::Ready))
+            .unwrap();
+        std::fs::create_dir(d.path().join("other")).unwrap();
+
+        assert_eq!(store.recover_recordings().len(), 2);
+        for dir in [&pending, &no_record] {
+            let media = Store::read_recording_record(dir).unwrap().media.unwrap();
+            assert_eq!(media.export, interrupted);
+        }
+        let media = Store::read_recording_record(&ready).unwrap().media.unwrap();
+        assert_eq!(media.export, Export::Ready);
+        // Recovering again changes nothing.
+        assert!(store.recover_recordings().is_empty());
     }
 
     #[test]

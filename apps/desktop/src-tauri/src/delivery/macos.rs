@@ -221,6 +221,9 @@ pub fn write_clipboard(input: &PasteInput) -> anyhow::Result<()> {
             CaptureKind::Screenshot => {
                 anyhow::bail!("screenshots are copied by the screenshot session")
             }
+            CaptureKind::Recording => {
+                anyhow::bail!("recordings are copied by the recording session")
+            }
             CaptureKind::Video | CaptureKind::File => {
                 let what = if input.kind == CaptureKind::File {
                     "file"
