@@ -4248,7 +4248,7 @@ dependencies = [
  "bytes",
  "chrono",
  "color_quant",
- "dirs 6.0.0",
+ "dirs 7.0.0",
  "dispatch2",
  "futures-util",
  "gdkx11",
