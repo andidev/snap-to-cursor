@@ -28,7 +28,7 @@ afterEach(() => {
 
 const FRAME = { x: 0, y: 0, w: 1512, h: 982 };
 
-async function send(event: string, payload: object) {
+async function send(event: string, payload: unknown) {
   await act(async () => {
     for (const h of handlers[event] ?? []) h({ payload });
   });
@@ -132,6 +132,36 @@ describe("picker overlay", () => {
     fireEvent.keyDown(window, { key: "f", metaKey: true });
     expect(finishCalls()).toEqual([]);
     fireEvent.keyDown(window, { key: "F", shiftKey: true });
+    expect(finishCalls()).toEqual([
+      ["picker_finish", { display: 1, gesture: { kind: "enter", x: 30, y: 40 } }],
+    ]);
+  });
+
+  it("f_with_the_mouse_on_another_display_is_handed_to_its_overlay", async () => {
+    // The hands-on test: the keyboard was in the main display's overlay, the mouse on the
+    // other display, and F took the main one.
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => (cmd === "picker_key_elsewhere" ? true : null));
+    await renderPicker();
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "f" });
+      await Promise.resolve();
+    });
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("picker_key_elsewhere", { display: 1, key: "f" });
+    expect(finishCalls()).toEqual([]);
+  });
+
+  it("f_after_the_mouse_left_asks_rust_and_a_handed_key_takes_this_display", async () => {
+    const el = await renderPicker();
+    fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
+    fireEvent.mouseLeave(el);
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => (cmd === "picker_key_elsewhere" ? true : null));
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "Enter" });
+      await Promise.resolve();
+    });
+    expect(finishCalls()).toEqual([]);
+    // The overlay under the mouse gets the key from Rust.
+    await send("picker:key", "f");
     expect(finishCalls()).toEqual([
       ["picker_finish", { display: 1, gesture: { kind: "enter", x: 30, y: 40 } }],
     ]);
@@ -706,7 +736,12 @@ describe("picker overlay", () => {
         await Promise.resolve();
       });
       await showVideo(1, "video");
-      fireEvent.keyDown(window, { key: "f" });
+      // No mouse move here yet: Rust is asked whether the mouse is elsewhere, and says no.
+      await act(async () => {
+        fireEvent.keyDown(window, { key: "f" });
+        await Promise.resolve();
+      });
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith("picker_key_elsewhere", { display: 1, key: "f" });
       expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toEqual([
         ["recording_ready", { source: { display: { id: 1 } }, frame: undefined }],
       ]);

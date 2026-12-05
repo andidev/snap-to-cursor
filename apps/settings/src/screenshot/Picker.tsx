@@ -117,6 +117,8 @@ export default function Picker({ display }: { display: number }) {
   /** The overlay's reach past the display (see edge.ts), kept here to redraw when it changes. */
   const [margin, setMargin] = useState<Margin>(pickerMargin);
   const mouse = useRef<Pt | null>(null);
+  /** The mouse moved over this overlay since it showed and hasn't left: a key here is for here. */
+  const mouseHere = useRef(false);
   const down = useRef<Pt | null>(null);
   const done = useRef(false);
   const frame = useRef(0);
@@ -190,6 +192,7 @@ export default function Picker({ display }: { display: number }) {
           setDrag(null);
           setHover(null);
           setAt(null);
+          mouseHere.current = false;
           setImage(p.image);
         } else {
           // The same session's null (from showing the overlay) can arrive after its image: keep it.
@@ -237,6 +240,25 @@ export default function Picker({ display }: { display: number }) {
     finish({ kind: "enter", x: p.x, y: p.y });
   }, [finish]);
 
+  /**
+   * Enter or F from the keyboard. The overlay holding the keyboard need not be the one under the
+   * mouse (on a second display, F took the main one): unless the mouse is known to be here, Rust
+   * hands the key to the overlay under the mouse, and this one acts only when Rust says it's
+   * this one (or can't tell).
+   */
+  const wholeDisplayKey = useCallback(
+    (key: "Enter" | "f") => {
+      if (done.current) return;
+      if (mouseHere.current) return wholeDisplay();
+      invoke<boolean>("picker_key_elsewhere", { display, key })
+        .then((sent) => {
+          if (!sent) wholeDisplay();
+        })
+        .catch(() => wholeDisplay());
+    },
+    [display, wholeDisplay],
+  );
+
   /** Esc or the toolbar's Esc: nothing is taken. */
   const cancel = useCallback(() => {
     if (done.current) return;
@@ -250,7 +272,7 @@ export default function Picker({ display }: { display: number }) {
       if (e.key === "Escape") {
         cancel();
       } else if (e.key === "Enter" || (plain && e.key.toLowerCase() === "f" && !down.current)) {
-        wholeDisplay();
+        wholeDisplayKey(e.key === "Enter" ? "Enter" : "f");
       } else if (plain && (e.key.toLowerCase() === "p" || e.key.toLowerCase() === "v")) {
         // Either key flips the mode: the segment shows the global shortcuts, these are the
         // quick way to switch. A held key flips once.
@@ -267,6 +289,7 @@ export default function Picker({ display }: { display: number }) {
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onKeyUp);
     // Linux: the window takes Enter and F from the page (WebKitGTK may drop them) and sends them.
+    // Also an Enter or F that another overlay had the keyboard for (`picker_key_elsewhere`).
     const unlisten = listen<string>("picker:key", (e) => {
       if (e.payload === "Enter" || (e.payload === "f" && !down.current)) wholeDisplay();
     });
@@ -275,7 +298,7 @@ export default function Picker({ display }: { display: number }) {
       window.removeEventListener("keyup", onKeyUp);
       void unlisten.then((f) => f());
     };
-  }, [wholeDisplay, cancel, chooseMode]);
+  }, [wholeDisplay, wholeDisplayKey, cancel, chooseMode]);
 
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
@@ -311,6 +334,7 @@ export default function Picker({ display }: { display: number }) {
     const p = point(e);
     const before = mouse.current;
     mouse.current = p;
+    mouseHere.current = true;
     setAt(p);
     setHere(true);
     if (down.current && moving && before) {
@@ -372,6 +396,7 @@ export default function Picker({ display }: { display: number }) {
         setHover(null);
         setAt(null);
         setHere(false);
+        mouseHere.current = false;
         onBarRef.current = false;
         setOnBar(false);
       }}

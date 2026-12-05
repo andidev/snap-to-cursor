@@ -35,9 +35,9 @@ pub const HIDE_EVENT: &str = "picker:hide";
 /// Rust → overlays: the open picker's mode changed (P or V on one overlay, or the other mode's
 /// shortcut); every overlay shows it.
 pub const MODE_EVENT: &str = "picker:mode";
-/// Rust → overlay (Linux): Enter or F reached the window; the page acts on it (see
-/// `linux_overlay::handle_keys`).
-#[cfg(target_os = "linux")]
+/// Rust → overlay: Enter or F for this overlay; the page takes the whole display. On Linux the
+/// window takes them from the page (see `linux_overlay::handle_keys`); everywhere, another
+/// overlay that had the keyboard hands them over (`picker_key_elsewhere`).
 pub const KEY_EVENT: &str = "picker:key";
 /// Rust → editor: ⌘⇧2 while editing; finish as if Done were pressed.
 pub const FINISH_REQUEST_EVENT: &str = "screenshot:finish-request";
@@ -1069,6 +1069,41 @@ pub fn cors_origin<'a>(origin: &'a str, dev_origin: Option<&str>) -> Option<&'a 
     ours.then_some(origin)
 }
 
+/// The overlay an Enter or F pressed in `from`'s overlay is for: the display under the mouse,
+/// when that is another display. `None` when it is `from` itself or can't be told.
+fn key_target(displays: &[(u32, Rect)], mouse: Option<super::Point>, from: u32) -> Option<u32> {
+    let p = mouse?;
+    let (id, _) = displays.iter().find(|(_, f)| f.contains(p))?;
+    (*id != from).then_some(*id)
+}
+
+/// Enter or F in an overlay the mouse isn't known to be over: the overlay holding the keyboard
+/// can be on another display than the mouse. Sends the key to the overlay under the mouse
+/// (`picker:key`, which takes the whole display there) and says whether it did; when not, the
+/// asking overlay acts itself.
+#[tauri::command]
+pub async fn picker_key_elsewhere(app: AppHandle, display: u32, key: String) -> bool {
+    if key != "Enter" && key != "f" {
+        return false;
+    }
+    let target = tauri::async_runtime::spawn_blocking(move || {
+        key_target(&super::display_frames(), super::mouse_location(), display)
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(target) = target else {
+        return false;
+    };
+    let visible = app
+        .get_webview_window(&label(target))
+        .is_some_and(|w| w.is_visible().unwrap_or(false));
+    visible
+        && app
+            .emit_to(EventTarget::webview_window(label(target)), KEY_EVENT, key)
+            .is_ok()
+}
+
 /// The window under the mouse, in overlay-local points, while the picker is open.
 #[tauri::command]
 pub async fn picker_hover(
@@ -1236,6 +1271,22 @@ pub async fn set_screenshot_mark_style(
 
 #[cfg(test)]
 mod tests {
+
+    /// A second display: F with the keyboard in the main display's overlay and the mouse on the
+    /// other goes to the other (the hands-on test took the main one).
+    #[test]
+    fn a_key_goes_to_the_overlay_under_the_mouse() {
+        let main = Rect { x: 0., y: 0., w: 1680., h: 1050. };
+        let above = Rect { x: -671., y: -1440., w: 3440., h: 1440. };
+        let displays = [(1, main), (2, above)];
+        let at = |x: f64, y: f64| Some(crate::screenshot::Point { x, y });
+        assert_eq!(key_target(&displays, at(1000., -700.), 1), Some(2));
+        assert_eq!(key_target(&displays, at(800., 500.), 2), Some(1));
+        // Already there, off every display, or no mouse: the asking overlay acts.
+        assert_eq!(key_target(&displays, at(800., 500.), 1), None);
+        assert_eq!(key_target(&displays, at(5000., 5000.), 1), None);
+        assert_eq!(key_target(&displays, None, 1), None);
+    }
     use super::*;
 
     fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
