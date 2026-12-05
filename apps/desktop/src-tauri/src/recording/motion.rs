@@ -99,8 +99,7 @@ fn changed_bounds(
 ) -> Option<Bounds> {
     let (w, h) = a.dimensions();
     let (ra, rb) = (a.as_raw(), b.as_raw());
-    let row = |buf: &'_ [u8], y: u32, x0: u32, x1: u32| -> std::ops::Range<usize> {
-        let _ = buf;
+    let row = |y: u32, x0: u32, x1: u32| -> std::ops::Range<usize> {
         (y * w + x0) as usize..(y * w + x1) as usize
     };
     let mut out: Option<Bounds> = None;
@@ -116,7 +115,7 @@ fn changed_bounds(
             }
             let mut sum = 0u64;
             for y in cy..y1 {
-                let r = row(ra, y, cx, x1);
+                let r = row(y, cx, x1);
                 sum += ra[r.clone()]
                     .iter()
                     .zip(&rb[r])
@@ -127,7 +126,7 @@ fn changed_bounds(
                 continue;
             }
             for y in cy..y1 {
-                let r = row(ra, y, cx, x1);
+                let r = row(y, cx, x1);
                 for (i, (p, q)) in ra[r.clone()].iter().zip(&rb[r]).enumerate() {
                     if p.abs_diff(*q) as f64 > CELL_THRESHOLD {
                         let x = cx + i as u32;

@@ -8,23 +8,6 @@
 //! Free of Tauri, so it is tested with fakes; `ui.rs` is the glue.
 
 use std::collections::HashMap;
-
-/// The window under the mouse: its visible rect in overlay-local points (flattened, so the
-/// shape stays `{x,y,w,h}`), and which window it is.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct HoverInfo {
-    #[serde(flatten)]
-    pub rect: Rect,
-    pub window: HoverWindow,
-}
-
-/// `frame` is the whole window in global points (what a recording of it starts from).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct HoverWindow {
-    pub id: u32,
-    pub title: String,
-    pub frame: Rect,
-}
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
@@ -44,6 +27,23 @@ use crate::delivery::{
 };
 use crate::notify::{NoNotifier, Notifier};
 use crate::store::{CaptureKind, CaptureRecord, Origin, SaveMeta, Store};
+
+/// The window under the mouse: its visible rect in overlay-local points (flattened, so the
+/// shape stays `{x,y,w,h}`), and which window it is.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct HoverInfo {
+    #[serde(flatten)]
+    pub rect: Rect,
+    pub window: HoverWindow,
+}
+
+/// `frame` is the whole window in global points (what a recording of it starts from).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct HoverWindow {
+    pub id: u32,
+    pub title: String,
+    pub frame: Rect,
+}
 
 /// The editor's image: the capture's current file, served on the overlays' `frozen://` scheme
 /// (which WebView2, on Windows, serves as `http://frozen.localhost/`).

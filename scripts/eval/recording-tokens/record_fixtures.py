@@ -7,8 +7,10 @@ the shot), finds the window's id, and runs the `record_fixture` example: MacReco
 RecSession record that window for 7 s while synthetic clicks press the bug's button, then
 export the MP4, contact sheet, events and tap into out/captures/rec_<id>/.
 
-Writes out/captures/truth.json: each bug's recording folder and its known time, from the
-recorded click times (take time, the same clock as the MP4 and the MCP overview).
+Writes out/captures/truth.json: each bug's recording folder, its recorded clicks, and its
+known time, counted from when the first click shows in the MP4 itself (the click ring lands a
+frame or two after the recorded click; see the README). Times are take time, the same clock as
+the MP4 and the MCP overview.
 
 Needs Screen Recording for the terminal's responsible app, and Accessibility for the
 synthetic clicks. If a permission prompt appears, read it with scripts/dev/system-alerts.sh;

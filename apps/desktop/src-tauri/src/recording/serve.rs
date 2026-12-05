@@ -155,7 +155,13 @@ pub fn respond(captures_dir: &Path, rel: &str, range: Option<&str>) -> Response<
         return status_only(StatusCode::INTERNAL_SERVER_ERROR);
     };
     let kind = content_type(&path);
-    match range.map(|r| parse_range(r, len)) {
+    // No range (or one this doesn't understand): the whole file when it fits in one chunk,
+    // else its first chunk as `bytes=0-` would get.
+    let range = match range.map(|r| parse_range(r, len)) {
+        None | Some(Ok(None)) if len > MAX_CHUNK => Some(Ok(Some((0, MAX_CHUNK - 1)))),
+        r => r,
+    };
+    match range {
         Some(Err(())) => base()
             .status(StatusCode::RANGE_NOT_SATISFIABLE)
             .header("Content-Range", format!("bytes */{len}"))
@@ -246,6 +252,26 @@ mod tests {
         assert_eq!(header(&r, "Accept-Ranges"), Some("bytes"));
         let mp4 = respond(&caps, "rec_1/video.mp4", None);
         assert_eq!(header(&mp4, "Content-Type"), Some("video/mp4"));
+    }
+
+    /// A request without a range never reads a whole long take into memory: past one chunk
+    /// it gets the first chunk as a 206, and the player asks for the rest.
+    #[test]
+    fn full_request_for_a_long_file_gets_the_first_chunk() {
+        let (_d, caps) = store();
+        let len = MAX_CHUNK + 10;
+        std::fs::write(caps.join("rec_1/big.mov"), vec![7u8; len as usize]).unwrap();
+        let r = respond(&caps, "rec_1/big.mov", None);
+        assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r.body().len() as u64, MAX_CHUNK);
+        assert_eq!(
+            header(&r, "Content-Range"),
+            Some(format!("bytes 0-{}/{len}", MAX_CHUNK - 1).as_str())
+        );
+        // A range this doesn't understand, likewise.
+        let r = respond(&caps, "rec_1/big.mov", Some("items=1-2"));
+        assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r.body().len() as u64, MAX_CHUNK);
     }
 
     #[test]

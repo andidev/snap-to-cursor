@@ -36,7 +36,9 @@ pub struct TapIndex {
 }
 
 const MAX_EDGE: u32 = 960;
-const MIN_GAP_MS: f64 = 1000.0 / 15.0;
+/// At most 15 fps; a millisecond of slack keeps every other frame of a 30 fps stream, whose
+/// gaps round to 66 or 67 ms.
+const MIN_GAP_MS: f64 = 1000.0 / 15.0 - 1.0;
 const QUALITY: u8 = 80;
 
 pub struct TapWriter {
@@ -241,6 +243,23 @@ mod tests {
             let (iw, ih) = image::image_dimensions(&e.path).unwrap();
             assert!(iw.max(ih) <= 960);
         }
+    }
+
+    /// A 30 fps stream's frames are 33 or 34 ms apart: every other one is kept (15 fps), the
+    /// gaps of 66 ms included.
+    #[test]
+    fn tap_keeps_every_other_frame_of_30_fps() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = TapWriter::new(dir.path(), (64, 40)).unwrap();
+        let mut f = frame(0, 64, 40, &[]);
+        let mut kept = 0;
+        for i in 0..30u64 {
+            f.t_ms = (i * 1000 + 15) / 30;
+            if w.push(&f).unwrap() {
+                kept += 1;
+            }
+        }
+        assert_eq!(kept, 15);
     }
 
     #[test]

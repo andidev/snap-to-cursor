@@ -183,8 +183,9 @@ impl TrayMenu {
         })
     }
 
-    /// Shows `accelerator` on Record Screen and Stop (a changed record shortcut). Menu changes
-    /// belong on the main thread.
+    /// Shows `accelerator` on Record Screen and Stop (a changed record shortcut). Call it off
+    /// the main thread, under the menu lock as [`TrayMenu::render`] is: the item setters
+    /// marshal to the main thread and wait for it, so the main thread must never hold that lock.
     pub fn set_shortcut(&self, accelerator: &str) -> tauri::Result<()> {
         let mut result = Ok(());
         for id in [RECORD_SCREEN, STOP] {
