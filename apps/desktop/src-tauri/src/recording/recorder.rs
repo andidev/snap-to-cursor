@@ -8,6 +8,9 @@ use crate::recording::model::{Audio, Source, Trim};
 use crate::recording::tap::TapFrame;
 use crate::screenshot::{Point, Rect};
 
+/// The title of our recording overlay windows (pill, outline); left out of every capture.
+pub const RECORDING_CONTROLS_TITLE: &str = "SnapToCursor Recording Controls";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct StartOptions {
     pub source: Source,

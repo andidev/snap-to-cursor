@@ -20,7 +20,9 @@ use crate::delivery::{folder_display_name, LatestCapture};
 use crate::notify::Notifier;
 use crate::recording::deliver::Deliver;
 use crate::recording::model::{Audio, Click, Export, Format, Media, Source, Trim};
-use crate::recording::recorder::{FreeSpace, Recorder, RecorderEvent, StartOptions};
+use crate::recording::recorder::{
+    FreeSpace, Recorder, RecorderEvent, StartOptions, RECORDING_CONTROLS_TITLE,
+};
 use crate::recording::settings::RecordingSettings;
 use crate::recording::tap::TapWriter;
 use crate::recording::{contact, events, gif, motion, tap};
@@ -143,7 +145,8 @@ struct State {
     progress: u8,
     /// The folder of the last recording sent to export, for Edit Last Capture.
     last: Option<PathBuf>,
-    export: Option<JoinHandle<()>>,
+    /// Every export thread not yet joined, a cancelled one still running included.
+    exports: Vec<JoinHandle<()>>,
 }
 
 pub struct RecSession {
@@ -218,7 +221,7 @@ impl RecSession {
                 disk_warning: false,
                 progress: 0,
                 last: None,
-                export: None,
+                exports: Vec::new(),
             }),
             phase_tx: watch::channel(Phase::Idle).0,
         })
@@ -314,7 +317,7 @@ impl RecSession {
             mic_device: cfg.mic_device,
             computer_audio: cfg.computer_audio,
             show_clicks: cfg.show_clicks,
-            exclude_window_titles: vec![],
+            exclude_window_titles: vec![RECORDING_CONTROLS_TITLE.into()],
         };
         let (tx, rx) = mpsc::channel();
         let started = self
@@ -689,19 +692,25 @@ impl RecSession {
         self.set_phase(&mut st, Phase::Exporting);
         let (me, eg) = (self.me.clone(), st.export_gen);
         let (dir, record) = (take.dir, take.record);
-        st.export = std::thread::Builder::new()
+        st.exports.retain(|h| !h.is_finished());
+        let handle = std::thread::Builder::new()
             .name("rec-export".into())
             .spawn(move || {
                 if let Some(s) = me.upgrade() {
                     s.run_export(eg, dir, record, goes_to);
                 }
-            })
-            .ok();
+            })?;
+        st.exports.push(handle);
         Ok(())
     }
 
     fn run_export(&self, eg: u64, dir: PathBuf, mut rec: CaptureRecord, goes_to: GoesTo) {
         let result = self.produce(eg, &dir, &mut rec, goes_to);
+        // Whatever this export left under its own part names (all of it when it failed or
+        // was cancelled; nothing once committed).
+        for part in part_names(eg) {
+            let _ = std::fs::remove_file(dir.join(part));
+        }
         let mut st = self.lock();
         if st.export_gen != eg {
             return; // cancelled; Cancel wrote the record
@@ -731,7 +740,10 @@ impl RecSession {
         self.notifier.notify(&note.0, &note.1);
     }
 
-    /// Export, then motion and the contact sheet, then delivery. Returns the toast.
+    /// Export, then motion and the contact sheet, then delivery. Returns the toast. Files are
+    /// written under this export's own part names and renamed to `video.<ext>` and
+    /// `contact.jpg` only while it is still the current export, so a cancelled export that
+    /// finishes late never touches a newer one's files.
     fn produce(
         &self,
         eg: u64,
@@ -741,13 +753,17 @@ impl RecSession {
     ) -> anyhow::Result<(&'static str, String)> {
         let media = rec.media.as_mut().expect("media");
         let (trim, format) = (media.trim, media.format);
-        let (out, mime) = match format {
-            Format::Mp4 => (dir.join("video.mp4"), "video/mp4"),
-            Format::Gif => (dir.join("video.gif"), "image/gif"),
+        let (ext, mime) = match format {
+            Format::Mp4 => ("mp4", "video/mp4"),
+            Format::Gif => ("gif", "image/gif"),
         };
-        for old in ["video.mp4", "video.gif", "contact.jpg"] {
-            let _ = std::fs::remove_file(dir.join(old));
-        }
+        let out = dir.join(format!("video.{ext}"));
+        let [part_mp4, part_gif, part_contact] = part_names(eg).map(|n| dir.join(n));
+        let part = if format == Format::Mp4 {
+            part_mp4
+        } else {
+            part_gif
+        };
         let index = tap::read_index(dir).ok().filter(|i| !i.frames.is_empty());
         let progress = |p: u8| {
             let mut st = self.lock();
@@ -756,20 +772,30 @@ impl RecSession {
             }
         };
         match (format, &index) {
-            (Format::Gif, Some(index)) => gif::encode(index, trim, &out, &progress)?,
+            (Format::Gif, Some(index)) => gif::encode(index, trim, &part, &progress)?,
             (Format::Gif, None) => anyhow::bail!("the recording has no frames for a GIF"),
             (Format::Mp4, _) => {
                 self.recorder
-                    .export_mp4(&dir.join("take.mov"), trim, &out, &progress)?
+                    .export_mp4(&dir.join("take.mov"), trim, &part, &progress)?
             }
         }
         self.still_exporting(eg)?;
         if let Some(index) = &index {
             media.motion = motion::motion(index)?;
             let picks = contact::pick(index, &media.motion, trim);
-            contact::build(index, &picks, trim, &dir.join("contact.jpg"))?;
+            contact::build(index, &picks, trim, &part_contact)?;
         }
-        self.still_exporting(eg)?;
+        {
+            let st = self.lock();
+            anyhow::ensure!(st.export_gen == eg, "cancelled");
+            for old in ["video.mp4", "video.gif", "contact.jpg"] {
+                let _ = std::fs::remove_file(dir.join(old));
+            }
+            std::fs::rename(&part, &out)?;
+            if part_contact.exists() {
+                std::fs::rename(&part_contact, dir.join("contact.jpg"))?;
+            }
+        }
         let note = match goes_to {
             GoesTo::Clipboard => {
                 self.deliver.clipboard_file(&out)?;
@@ -817,10 +843,10 @@ impl RecSession {
         self.set_phase(&mut st, Phase::Idle);
     }
 
-    /// Blocks until the running export (if any) ends.
+    /// Blocks until every export thread (a cancelled one still running included) ends.
     pub fn wait_export(&self) {
-        let handle = self.lock().export.take();
-        if let Some(h) = handle {
+        let handles = std::mem::take(&mut self.lock().exports);
+        for h in handles {
             let _ = h.join();
         }
     }
@@ -904,6 +930,15 @@ fn new_record(dir: &Path, source: &Source, format: Format) -> CaptureRecord {
     }
 }
 
+/// The files one export writes before it commits: MP4, GIF, contact sheet.
+fn part_names(eg: u64) -> [String; 3] {
+    [
+        format!("video.{eg}.part.mp4"),
+        format!("video.{eg}.part.gif"),
+        format!("contact.{eg}.part.jpg"),
+    ]
+}
+
 fn without_mic(audio: Audio) -> Audio {
     match audio {
         Audio::Mic => Audio::None,
@@ -943,7 +978,8 @@ mod tests {
         sender: Mutex<Option<Sender<RecorderEvent>>>,
         duration_ms: AtomicU64,
         fail_export: Mutex<Option<String>>,
-        gate: Mutex<Option<mpsc::Receiver<()>>>,
+        /// Each export waits on the next gate, if any.
+        gates: Mutex<std::collections::VecDeque<mpsc::Receiver<()>>>,
         discarded: AtomicUsize,
     }
 
@@ -1004,7 +1040,7 @@ mod tests {
             out: &Path,
             progress: &dyn Fn(u8),
         ) -> anyhow::Result<()> {
-            let gate = self.gate.lock().unwrap().take();
+            let gate = self.gates.lock().unwrap().pop_front();
             if let Some(rx) = gate {
                 let _ = rx.recv();
             }
@@ -1228,6 +1264,10 @@ mod tests {
         let dir = start(&r);
         let opts = r.rec.opts.lock().unwrap().clone().unwrap();
         assert_eq!(opts.mic_device.as_deref(), Some("default"));
+        assert_eq!(
+            opts.exclude_window_titles,
+            vec![RECORDING_CONTROLS_TITLE.to_string()]
+        );
         r.s.on_event(RecorderEvent::MicLost);
         assert_eq!(r.s.phase(), Phase::Recording);
         r.clock.advance(3_000);
@@ -1256,7 +1296,7 @@ mod tests {
     fn done_exports_in_background_and_sets_latest() {
         let r = rig();
         let (open, gate) = mpsc::channel();
-        *r.rec.gate.lock().unwrap() = Some(gate);
+        r.rec.gates.lock().unwrap().push_back(gate);
         r.rec.duration_ms.store(1_000, Ordering::SeqCst);
         let dir = start(&r);
         r.s.on_event(RecorderEvent::Bounds {
@@ -1352,6 +1392,71 @@ mod tests {
         r.s.confirm();
         assert_eq!(r.s.phase(), Phase::Recording);
         assert!(!second.exists());
+    }
+
+    /// Export output in the folder: `video*` and `contact*` names.
+    fn outputs(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("video") || n.starts_with("contact"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn cancelled() -> Export {
+        Export::Failed {
+            reason: "cancelled".into(),
+        }
+    }
+
+    #[test]
+    fn cancel_then_late_completion_stays_cancelled() {
+        let r = rig();
+        let (open, gate) = mpsc::channel();
+        r.rec.gates.lock().unwrap().push_back(gate);
+        let (dir, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        r.s.cancel_export();
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert_eq!(record(&dir).media.unwrap().export, cancelled());
+        open.send(()).unwrap();
+        r.s.wait_export();
+        assert_eq!(record(&dir).media.unwrap().export, cancelled());
+        assert!(r.latest.get().is_none());
+        assert!(r.deliver.clipboard.lock().unwrap().is_empty());
+        assert!(outputs(&dir).is_empty(), "{:?}", outputs(&dir));
+        assert!(r.notifier.0.lock().unwrap().is_empty());
+        assert!(dir.join("take.mov").exists());
+    }
+
+    #[test]
+    fn reexport_after_cancel_succeeds() {
+        let r = rig();
+        let (open_old, gate_old) = mpsc::channel();
+        let (open_new, gate_new) = mpsc::channel();
+        r.rec.gates.lock().unwrap().push_back(gate_old);
+        r.rec.gates.lock().unwrap().push_back(gate_new);
+        let (dir, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
+        r.s.cancel_export();
+        let init = r.s.reopen_last().unwrap();
+        assert!(init.reopened);
+        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
+        assert_eq!(r.s.phase(), Phase::Exporting);
+        open_new.send(()).unwrap();
+        open_old.send(()).unwrap();
+        r.s.wait_export();
+        assert_eq!(r.s.phase(), Phase::Idle);
+        let rec = record(&dir);
+        assert_eq!(rec.media.clone().unwrap().export, Export::Ready);
+        assert_eq!(outputs(&dir), vec!["video.mp4".to_string()]);
+        assert_eq!(
+            *r.deliver.folder.lock().unwrap(),
+            vec![dir.join("video.mp4")]
+        );
+        assert_eq!(r.latest.get(), Some(rec));
     }
 
     #[test]
