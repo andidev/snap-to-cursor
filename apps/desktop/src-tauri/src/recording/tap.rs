@@ -4,18 +4,35 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// (x, y, w, h)
+pub type Rect = (u32, u32, u32, u32);
+
 pub struct TapFrame {
     pub t_ms: u64,
     pub width: u32,
     pub height: u32,
+    /// Bytes per row of `bgra` (rows may be padded).
+    pub stride: usize,
     pub bgra: Vec<u8>,
+    /// The cursor's box in recording pixels, if known.
+    pub cursor: Option<Rect>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TapEntry {
+    pub t_ms: u64,
+    pub path: PathBuf,
+    /// The cursor's box in recording pixels, if known.
+    pub cursor: Option<Rect>,
 }
 
 #[derive(Debug, Clone)]
 pub struct TapIndex {
     /// Tap px / recording px.
     pub scale: f64,
-    pub frames: Vec<(u64, PathBuf)>,
+    /// Recording size in px.
+    pub source: (u32, u32),
+    pub frames: Vec<TapEntry>,
 }
 
 const MAX_EDGE: u32 = 960;
@@ -25,8 +42,10 @@ const QUALITY: u8 = 80;
 pub struct TapWriter {
     dir: PathBuf,
     scale: f64,
+    source: (u32, u32),
+    size: (u32, u32),
     last_kept: Option<u64>,
-    frames: Vec<(u64, PathBuf)>,
+    frames: Vec<TapEntry>,
 }
 
 impl TapWriter {
@@ -36,9 +55,15 @@ impl TapWriter {
         std::fs::create_dir_all(&tap)?;
         let long = source_size.0.max(source_size.1).max(1);
         let scale = (MAX_EDGE as f64 / long as f64).min(1.0);
+        let size = (
+            ((source_size.0 as f64 * scale).round() as u32).max(1),
+            ((source_size.1 as f64 * scale).round() as u32).max(1),
+        );
         Ok(TapWriter {
             dir: tap,
             scale,
+            source: source_size,
+            size,
             last_kept: None,
             frames: Vec::new(),
         })
@@ -50,48 +75,76 @@ impl TapWriter {
                 return Ok(false);
             }
         }
+        let bad = || io::Error::new(io::ErrorKind::InvalidInput, "bad tap frame");
         let (w, h) = (frame.width as usize, frame.height as usize);
-        if w == 0 || h == 0 || frame.bgra.len() < w * h * 4 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad tap frame"));
+        if w == 0
+            || h == 0
+            || frame.stride < w * 4
+            || frame.bgra.len() < frame.stride * (h - 1) + w * 4
+        {
+            return Err(bad());
         }
-        let mut rgb = Vec::with_capacity(w * h * 3);
-        for px in frame.bgra[..w * h * 4].chunks_exact(4) {
-            rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+        let mut rgb = vec![0u8; w * h * 3];
+        for (row, out) in frame
+            .bgra
+            .chunks(frame.stride)
+            .zip(rgb.chunks_exact_mut(w * 3))
+        {
+            for (px, o) in row[..w * 4].chunks_exact(4).zip(out.chunks_exact_mut(3)) {
+                o[0] = px[2];
+                o[1] = px[1];
+                o[2] = px[0];
+            }
         }
-        let img = image::RgbImage::from_raw(frame.width, frame.height, rgb)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad tap frame"))?;
-        let img = if self.scale < 1.0 {
-            let nw = ((frame.width as f64 * self.scale).round() as u32).max(1);
-            let nh = ((frame.height as f64 * self.scale).round() as u32).max(1);
-            image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle)
+        let img = image::RgbImage::from_raw(frame.width, frame.height, rgb).ok_or_else(bad)?;
+        // Everything is written at the tap size (a frame of another size is resized to it).
+        let img = if (frame.width, frame.height) != self.size {
+            image::imageops::resize(
+                &img,
+                self.size.0,
+                self.size.1,
+                image::imageops::FilterType::Triangle,
+            )
         } else {
             img
         };
         let name = format!("{}.jpg", frame.t_ms);
-        let path = self.dir.join(&name);
-        let mut out = io::BufWriter::new(std::fs::File::create(&path)?);
+        let mut out = io::BufWriter::new(std::fs::File::create(self.dir.join(&name))?);
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, QUALITY)
             .encode_image(&img)
             .map_err(io::Error::other)?;
         io::Write::flush(&mut out)?;
         self.last_kept = Some(frame.t_ms);
-        self.frames.push((frame.t_ms, PathBuf::from(name)));
+        self.frames.push(TapEntry {
+            t_ms: frame.t_ms,
+            path: PathBuf::from(name),
+            cursor: frame.cursor,
+        });
         Ok(true)
     }
 
     pub fn finish(self) -> io::Result<TapIndex> {
         let json = serde_json::json!({
             "scale": self.scale,
-            "frames": self.frames.iter().map(|(t, p)| (t, p.to_string_lossy())).collect::<Vec<_>>(),
+            "source": [self.source.0, self.source.1],
+            "frames": self.frames.iter().map(|e| serde_json::json!({
+                "t": e.t_ms,
+                "file": e.path.to_string_lossy(),
+                "cursor": e.cursor,
+            })).collect::<Vec<_>>(),
         });
         std::fs::write(self.dir.join("index.json"), serde_json::to_vec(&json)?)?;
         let frames = self
             .frames
             .into_iter()
-            .map(|(t, p)| (t, self.dir.join(p)))
+            .map(|e| TapEntry {
+                path: self.dir.join(e.path),
+                ..e
+            })
             .collect();
         Ok(TapIndex {
             scale: self.scale,
+            source: self.source,
             frames,
         })
     }
@@ -103,13 +156,35 @@ pub fn read_index(dir: &Path) -> io::Result<TapIndex> {
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(tap.join("index.json"))?)?;
     let bad = || io::Error::new(io::ErrorKind::InvalidData, "bad tap index");
     let scale = v["scale"].as_f64().ok_or_else(bad)?;
+    let source = (
+        v["source"][0].as_u64().ok_or_else(bad)? as u32,
+        v["source"][1].as_u64().ok_or_else(bad)? as u32,
+    );
     let mut frames = Vec::new();
     for f in v["frames"].as_array().ok_or_else(bad)? {
-        let t = f[0].as_u64().ok_or_else(bad)?;
-        let name = f[1].as_str().ok_or_else(bad)?;
-        frames.push((t, tap.join(name)));
+        let cursor = match f["cursor"].as_array() {
+            Some(c) if c.len() == 4 => {
+                let n = |i: usize| c[i].as_u64().map(|x| x as u32);
+                Some((
+                    n(0).ok_or_else(bad)?,
+                    n(1).ok_or_else(bad)?,
+                    n(2).ok_or_else(bad)?,
+                    n(3).ok_or_else(bad)?,
+                ))
+            }
+            _ => None,
+        };
+        frames.push(TapEntry {
+            t_ms: f["t"].as_u64().ok_or_else(bad)?,
+            path: tap.join(f["file"].as_str().ok_or_else(bad)?),
+            cursor,
+        });
     }
-    Ok(TapIndex { scale, frames })
+    Ok(TapIndex {
+        scale,
+        source,
+        frames,
+    })
 }
 
 #[cfg(test)]
@@ -134,7 +209,9 @@ pub(crate) mod test_support {
             t_ms,
             width: w,
             height: h,
+            stride: (w * 4) as usize,
             bgra,
+            cursor: None,
         }
     }
 }
@@ -160,8 +237,8 @@ mod tests {
         assert!(kept <= 15 && kept >= 10, "kept {kept}");
         assert_eq!(index.frames.len(), kept);
         assert!((index.scale - 960.0 / 3024.0).abs() < 1e-6);
-        for (_, p) in &index.frames {
-            let (iw, ih) = image::image_dimensions(p).unwrap();
+        for e in &index.frames {
+            let (iw, ih) = image::image_dimensions(&e.path).unwrap();
             assert!(iw.max(ih) <= 960);
         }
     }
@@ -179,7 +256,41 @@ mod tests {
         std::fs::rename(&rec, &moved).unwrap();
         let read = read_index(&moved).unwrap();
         assert_eq!(read.frames.len(), 2);
-        assert_eq!(read.frames[1].0, 100);
-        assert!(read.frames[1].1.starts_with(&moved) && read.frames[1].1.exists());
+        assert_eq!(read.frames[1].t_ms, 100);
+        assert!(read.frames[1].path.starts_with(&moved) && read.frames[1].path.exists());
+    }
+
+    #[test]
+    fn padded_stride_frames_encode_correctly() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = TapWriter::new(dir.path(), (64, 32)).unwrap();
+        let mut f = frame(0, 64, 32, &[(0, 0, 32, 32)]);
+        // Re-pack with 40 junk bytes at the end of every row.
+        let mut padded = Vec::new();
+        for row in f.bgra.chunks(256) {
+            padded.extend_from_slice(row);
+            padded.extend_from_slice(&[7u8; 40]);
+        }
+        f.bgra = padded;
+        f.stride = 296;
+        f.cursor = Some((5, 6, 7, 8));
+        assert!(w.push(&f).unwrap());
+        let idx = w.finish().unwrap();
+        assert_eq!(idx.frames[0].cursor, Some((5, 6, 7, 8)));
+        let img = image::open(&idx.frames[0].path).unwrap().to_luma8();
+        assert_eq!(img.dimensions(), (64, 32));
+        assert!(img.get_pixel(10, 16)[0] > 240);
+        assert!(img.get_pixel(50, 16)[0] < 15);
+        assert!(img.get_pixel(63, 31)[0] < 15);
+    }
+
+    #[test]
+    fn odd_sized_frames_are_resized_to_the_tap_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = TapWriter::new(dir.path(), (3024, 1964)).unwrap();
+        assert!(w.push(&frame(0, 3200, 2000, &[])).unwrap());
+        let idx = w.finish().unwrap();
+        let (iw, ih) = image::image_dimensions(&idx.frames[0].path).unwrap();
+        assert!(iw.max(ih) <= 960);
     }
 }
