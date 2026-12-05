@@ -117,8 +117,6 @@ export default function Picker({ display }: { display: number }) {
   /** The overlay's reach past the display (see edge.ts), kept here to redraw when it changes. */
   const [margin, setMargin] = useState<Margin>(pickerMargin);
   const mouse = useRef<Pt | null>(null);
-  /** The mouse moved over this overlay since it showed and hasn't left: a key here is for here. */
-  const mouseHere = useRef(false);
   const down = useRef<Pt | null>(null);
   const done = useRef(false);
   const frame = useRef(0);
@@ -191,7 +189,6 @@ export default function Picker({ display }: { display: number }) {
         setDrag(null);
         setHover(null);
         setAt(null);
-        mouseHere.current = false;
         setImage(p.image);
       } else {
         // The same session's null (from showing the overlay) can arrive after its image: keep it.
@@ -252,14 +249,13 @@ export default function Picker({ display }: { display: number }) {
 
   /**
    * Enter or F from the keyboard. The overlay holding the keyboard need not be the one under the
-   * mouse (on a second display, F took the main one): unless the mouse is known to be here, Rust
-   * hands the key to the overlay under the mouse, and this one acts only when Rust says it's
-   * this one (or can't tell).
+   * mouse (on a second display, F took the main one). Rust is always asked, so no mouse event
+   * the page might miss decides it: it hands the key to the overlay under the mouse, and this
+   * one acts only when Rust says it's this one (or can't tell).
    */
   const wholeDisplayKey = useCallback(
     (key: "Enter" | "f") => {
       if (done.current) return;
-      if (mouseHere.current) return wholeDisplay();
       invoke<boolean>("picker_key_elsewhere", { display, key })
         .then((sent) => {
           if (!sent) wholeDisplay();
@@ -344,7 +340,6 @@ export default function Picker({ display }: { display: number }) {
     const p = point(e);
     const before = mouse.current;
     mouse.current = p;
-    mouseHere.current = true;
     setAt(p);
     setHere(true);
     if (down.current && moving && before) {
@@ -406,7 +401,6 @@ export default function Picker({ display }: { display: number }) {
         setHover(null);
         setAt(null);
         setHere(false);
-        mouseHere.current = false;
         onBarRef.current = false;
         setOnBar(false);
       }}

@@ -38,6 +38,14 @@ function show(session: number, image: string | null, display = 1, style = "glow"
   return send("picker:show", { display, session, frame: FRAME, image, style });
 }
 
+/** A key on the window, then Rust's answer to `picker_key_elsewhere`. */
+async function key(k: string, opts: object = {}) {
+  await act(async () => {
+    fireEvent.keyDown(window, { key: k, ...opts });
+    await Promise.resolve();
+  });
+}
+
 async function renderPicker() {
   render(<Picker display={1} />);
   await act(async () => {
@@ -138,7 +146,9 @@ describe("picker overlay", () => {
   it("enter_reports_enter_at_the_mouse", async () => {
     const el = await renderPicker();
     fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
-    fireEvent.keyDown(window, { key: "Enter" });
+    await key("Enter");
+    // Rust is asked even with the mouse here (it says this overlay: picker_key_elsewhere false).
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("picker_key_elsewhere", { display: 1, key: "Enter" });
     expect(finishCalls()).toEqual([
       ["picker_finish", { display: 1, gesture: { kind: "enter", x: 30, y: 40 } }],
     ]);
@@ -147,9 +157,9 @@ describe("picker overlay", () => {
   it("f_takes_the_whole_screen_at_the_mouse", async () => {
     const el = await renderPicker();
     fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
-    fireEvent.keyDown(window, { key: "f", metaKey: true });
+    await key("f", { metaKey: true });
     expect(finishCalls()).toEqual([]);
-    fireEvent.keyDown(window, { key: "F", shiftKey: true });
+    await key("F", { shiftKey: true });
     expect(finishCalls()).toEqual([
       ["picker_finish", { display: 1, gesture: { kind: "enter", x: 30, y: 40 } }],
     ]);
@@ -168,10 +178,10 @@ describe("picker overlay", () => {
     expect(finishCalls()).toEqual([]);
   });
 
-  it("f_after_the_mouse_left_asks_rust_and_a_handed_key_takes_this_display", async () => {
+  it("f_with_the_mouse_seen_here_still_asks_rust_and_a_handed_key_takes_this_display", async () => {
+    // No mouseleave: a page that missed one still asks.
     const el = await renderPicker();
     fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
-    fireEvent.mouseLeave(el);
     vi.mocked(invoke).mockImplementation(async (cmd: string) => (cmd === "picker_key_elsewhere" ? true : null));
     await act(async () => {
       fireEvent.keyDown(window, { key: "Enter" });
