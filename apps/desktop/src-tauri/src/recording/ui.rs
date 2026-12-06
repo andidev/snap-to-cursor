@@ -1495,10 +1495,41 @@ pub async fn recording_ready(
     .await?
 }
 
-/// ● Record (or the countdown's end).
+/// ● Record (or the countdown's end). On Linux the ready control goes first: the portal can't
+/// leave it out, and a whole-screen take opened on it. It comes back if the start fails (the
+/// session stays Ready, so no phase change would show it).
 #[tauri::command]
 pub async fn recording_record(app: AppHandle) -> Result<(), String> {
-    blocking(&app, |r| r.session.record().map_err(|e| format!("{e:#}"))).await?
+    let countdown_s = blocking(&app, |r| r.settings.get().countdown_s).await?;
+    let phase = blocking(&app, |r| r.session.phase()).await?;
+    let hide_first = PILL_OUTSIDE_ONLY && record_starts_now(phase, countdown_s);
+    if hide_first {
+        if let Some(w) = app.get_webview_window(READY_LABEL) {
+            let _ = w.hide();
+        }
+        // The compositor takes a frame or two to take it off the screen.
+        tokio::time::sleep(READY_GONE).await;
+    }
+    let started = blocking(&app, |r| r.session.record().map_err(|e| format!("{e:#}"))).await?;
+    if hide_first && started.is_err() {
+        if let Some(w) = app.get_webview_window(READY_LABEL) {
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    }
+    started
+}
+
+/// How long the ready control takes to leave the screen once hidden (Linux).
+const READY_GONE: Duration = Duration::from_millis(200);
+
+/// Whether Record starts the take now (rather than the countdown).
+fn record_starts_now(phase: Phase, countdown_s: u8) -> bool {
+    match phase {
+        Phase::Countdown => true,
+        Phase::Ready => countdown_s == 0,
+        _ => false,
+    }
 }
 
 /// A key during the countdown.
@@ -2268,6 +2299,16 @@ mod tests {
         let p = pill_frame(area, work, 0., true).unwrap();
         assert!(p.x >= 66. && p.y >= 29.);
         assert_eq!(p.y, 712.);
+    }
+
+    #[test]
+    fn record_starts_now_unless_a_countdown_comes_first() {
+        assert!(record_starts_now(Phase::Ready, 0));
+        assert!(!record_starts_now(Phase::Ready, 3));
+        // The countdown's end.
+        assert!(record_starts_now(Phase::Countdown, 3));
+        assert!(!record_starts_now(Phase::Recording, 0));
+        assert!(!record_starts_now(Phase::Idle, 0));
     }
 
     #[test]
