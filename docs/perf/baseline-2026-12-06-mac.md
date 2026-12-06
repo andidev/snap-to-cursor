@@ -47,10 +47,31 @@ run in macOS's own processes (ScreenCaptureKit), which these numbers don't inclu
    only each window's own code (one bundle of 345 KB is loaded by all of them today) can save at
    most a part of that.
 
+## Repeat use: a plateau, not a leak (S8, S9)
+
+A second set of 3 runs added three more screenshot-and-recording cycles after S7, and a reading
+5 minutes after the last. Memory once everything is closed (MB, median of 3, min–max):
+
+| Reading | Total | Main process | WebKit pages |
+|---|---|---|---|
+| S1 idle at start | 237 (234–239) | 36 (36–36) | 171 (169–173) |
+| S7 after cycle 1 | 556 (510–633) | 58 (41–107) | 460 (431–488) |
+| S8 after cycle 2 | 607 (599–632) | 90 (71–95) | 498 (472–498) |
+| S8 after cycle 3 | 620 (533–629) | 90 (56–109) | 473 (439–500) |
+| S8 after cycle 4 | 599 (587–668) | 89 (69–99) | 480 (472–530) |
+| S9 5 minutes later | 580 (558–641) | 62 (49–72) | 480 (471–531) |
+
+The pages grow on the first use and then hold: no climb per cycle over four cycles. Per process
+(run 2), the largest page goes 71 → 193 after the first cycle and stays at 197–201; two others go
+16 → 101–103 and 16 → 76–106, and stay. Waiting 5 minutes gives nothing back. The main process
+moves between 50 and 110 MB from reading to reading.
+
+So the cost is a one-time ~250–300 MB, held for as long as the app runs, by the hidden pages. The
+installed app's 855 MB after 25 hours is more than four cycles reach here: either slower growth
+over many more uses, or larger captures than these.
+
 ## Not measured here
 
-- S8 (repeat use) and S9 (late idle) were added after this run. They answer whether the S7
-  growth keeps climbing with each use (a leak) or levels off (a cache), and are still to run.
 - Frame times of the picker and the time until the editors first draw (the picker's frame log
   exists only in dev builds).
 - Windows (WebView2) and Linux (WebKitGTK): measured separately on the HP Omen.
