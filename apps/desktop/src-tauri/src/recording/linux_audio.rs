@@ -2,7 +2,9 @@
 //! each a GStreamer `pulsesrc` (PipeWire's Pulse server) converted to float 48 kHz stereo and
 //! pulled into the shared mixer, which hands it out by the take clock as 16-bit PCM.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
@@ -61,6 +63,7 @@ pub fn mic_devices() -> Vec<(String, String)> {
 struct Source {
     pipeline: gst::Pipeline,
     /// Frames the appsink has delivered so far.
+    #[cfg(test)]
     frames: Arc<AtomicU64>,
 }
 
@@ -69,7 +72,9 @@ impl Source {
     fn open(device: Option<&str>, mixer: Arc<Mutex<Mixer>>, index: usize) -> anyhow::Result<Source> {
         init()?;
         let pipeline = gst::Pipeline::new();
+        #[cfg(test)]
         let frames = Arc::new(AtomicU64::new(0));
+        #[cfg(test)]
         let counted = frames.clone();
         let mut src = gst::ElementFactory::make("pulsesrc");
         if let Some(d) = device {
@@ -97,6 +102,7 @@ impl Source {
                                 .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
                                 .collect();
                             if !samples.is_empty() {
+                                #[cfg(test)]
                                 counted.fetch_add(samples.len() as u64 / 2, Ordering::Relaxed);
                                 mixer.lock().unwrap_or_else(|e| e.into_inner()).push(index, &samples);
                             }
@@ -109,7 +115,11 @@ impl Source {
         pipeline.add_many([&src, &convert, &resample, sink.upcast_ref()])?;
         gst::Element::link_many([&src, &convert, &resample, sink.upcast_ref()])
             .context("cannot link the audio capture")?;
-        let source = Source { pipeline, frames };
+        let source = Source {
+            pipeline,
+            #[cfg(test)]
+            frames,
+        };
         // Drop (Null) also runs when this fails.
         reach(&source.pipeline, gst::State::Playing, "cannot capture audio")?;
         Ok(source)
