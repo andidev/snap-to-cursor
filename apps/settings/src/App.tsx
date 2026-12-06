@@ -51,12 +51,12 @@ interface Status {
   session?: "x11" | "wayland" | null;
   /** The ⌘⇧2 screenshot (macOS 14+). Absent from an app before screenshots. */
   screenshots?: Screenshots;
-  /** Screen recording (macOS 15+). Absent from an app before recording. */
+  /** Screen recording (macOS 15+, Windows 10 2004+, Linux). Absent from an app before recording. */
   recording?: RecordingStatus | null;
 }
 
 interface RecordingStatus {
-  /** macOS 15 or later. */
+  /** macOS 15 or later; Windows 10 2004 or later; Linux with the ScreenCast portal and GStreamer. */
   supported: boolean;
   config: {
     shortcut: string;
@@ -71,6 +71,8 @@ interface RecordingStatus {
   };
   mic_permission: "not_asked" | "allowed" | "denied";
   mic_devices: { id: string; name: string }[];
+  /** Linux: why this desktop has no record shortcut (Wayland other than GNOME). */
+  shortcut_error?: string | null;
 }
 
 const RECORDING_FORMATS: ["mp4" | "gif", string][] = [
@@ -658,19 +660,21 @@ export default function App() {
         </Group>
       )}
 
-      {(mac || windows) && rec && (
+      {rec && (
         <Group title="Screen recordings">
           {rec.supported ? (
             <>
               <Row>
                 <div className="flex-1">
                   Shortcut
-                  {recShortcutError && <div className="mt-0.5 text-xs text-danger">{recShortcutError}</div>}
+                  {(recShortcutError ?? rec.shortcut_error) && (
+                    <div className="mt-0.5 text-xs text-danger">{recShortcutError ?? rec.shortcut_error}</div>
+                  )}
                 </div>
                 <ShortcutRecorder
                   shortcut={rec.config.shortcut}
                   onRecord={recordRecordingShortcut}
-                  retry={Boolean(recShortcutError)}
+                  retry={Boolean(recShortcutError ?? rec.shortcut_error)}
                 />
               </Row>
               <Row>
@@ -764,7 +768,11 @@ export default function App() {
           ) : (
             <Row>
               <span className="text-muted">
-                {windows ? "Screen recordings need Windows 10 version 2004 or later." : "Screen recordings need macOS 15 Sequoia or later."}
+                {windows
+                  ? "Screen recordings need Windows 10 version 2004 or later."
+                  : mac
+                    ? "Screen recordings need macOS 15 Sequoia or later."
+                    : "Screen recordings need the ScreenCast portal and GStreamer's PipeWire and VP8 plugins (gstreamer1.0-pipewire, gstreamer1.0-plugins-good)."}
               </span>
             </Row>
           )}

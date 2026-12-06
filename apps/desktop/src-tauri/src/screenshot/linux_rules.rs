@@ -226,6 +226,32 @@ pub const GNOME_BINDING_PATH: &str =
 pub const GNOME_BINDING_NAME: &str = "SnapToCursor: Take Screenshot";
 /// The argument that takes a screenshot in the running app (or starts it and takes one).
 pub const SCREENSHOT_ARG: &str = "--screenshot";
+/// The argument that acts as the record shortcut in the running app (or starts it and opens
+/// the picker in Video mode): opens the picker, or stops a recording.
+pub const RECORD_ARG: &str = "--record";
+
+/// One of the app's GNOME custom shortcuts: where it lives, its name in GNOME's Keyboard
+/// settings, and the argument its command passes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GnomeBinding {
+    pub path: &'static str,
+    pub name: &'static str,
+    pub arg: &'static str,
+}
+
+/// The screenshot shortcut.
+pub const SCREENSHOT_BINDING: GnomeBinding = GnomeBinding {
+    path: GNOME_BINDING_PATH,
+    name: GNOME_BINDING_NAME,
+    arg: SCREENSHOT_ARG,
+};
+
+/// The record shortcut.
+pub const RECORD_BINDING: GnomeBinding = GnomeBinding {
+    path: "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/snaptocursor-record/",
+    name: "SnapToCursor: Record Screen",
+    arg: RECORD_ARG,
+};
 
 /// A Tauri accelerator (`Alt+Shift+2`) as GNOME writes a key binding (`<Alt><Shift>2`); `None`
 /// when GNOME can't bind it (no key, or a key it has no name for).
@@ -300,10 +326,10 @@ fn sh_quote(s: &str) -> String {
 
 /// The command GNOME runs on the shortcut: tell the running app over D-Bus (through the
 /// single-instance plugin's own service, so no second copy has to start, which is slow for an
-/// AppImage), or start the app with `--screenshot` when none runs.
-pub fn gnome_command(exe: &str, dbus_name: &str, dbus_path: &str) -> String {
+/// AppImage), or start the app with `arg` (`--screenshot`, `--record`) when none runs.
+pub fn gnome_command(exe: &str, dbus_name: &str, dbus_path: &str, arg: &str) -> String {
     let call = format!(
-        "gdbus call --session --dest {dbus_name} --object-path {dbus_path} --method org.SingleInstance.DBus.ExecuteCallback \"['snaptocursor', '{SCREENSHOT_ARG}']\" '' >/dev/null 2>&1 || exec {} {SCREENSHOT_ARG}",
+        "gdbus call --session --dest {dbus_name} --object-path {dbus_path} --method org.SingleInstance.DBus.ExecuteCallback \"['snaptocursor', '{arg}']\" '' >/dev/null 2>&1 || exec {} {arg}",
         sh_quote(exe),
     );
     format!("sh -c {}", sh_quote(&call))
@@ -615,12 +641,34 @@ mod tests {
         let (name, path) = single_instance_bus("dev.andidev.snaptocursor");
         assert_eq!(name, "dev.andidev.snaptocursor.SingleInstance");
         assert_eq!(path, "/dev/andidev/snaptocursor/SingleInstance");
-        let cmd = gnome_command("/home/u/Apps/Snap'To.AppImage", &name, &path);
+        let cmd = gnome_command(
+            "/home/u/Apps/Snap'To.AppImage",
+            &name,
+            &path,
+            SCREENSHOT_BINDING.arg,
+        );
         assert!(cmd.starts_with("sh -c '"));
         assert!(cmd.contains("--dest dev.andidev.snaptocursor.SingleInstance"));
         assert!(cmd.contains("--object-path /dev/andidev/snaptocursor/SingleInstance"));
         assert!(cmd.contains("ExecuteCallback"));
         assert!(cmd.ends_with("--screenshot'"));
+    }
+
+    #[test]
+    fn gnome_record_binding_runs_record_arg() {
+        let (name, path) = single_instance_bus("dev.andidev.snaptocursor");
+        let cmd = gnome_command("/opt/snaptocursor", &name, &path, RECORD_BINDING.arg);
+        assert!(cmd.starts_with("sh -c '"));
+        // The running app first, over the single-instance D-Bus service...
+        assert!(cmd.contains("gdbus call --session --dest dev.andidev.snaptocursor.SingleInstance"));
+        assert!(cmd.contains("ExecuteCallback"));
+        assert!(cmd.contains(r#"['\''snaptocursor'\'', '\''--record'\'']"#), "{cmd}");
+        // ...else start it with the argument.
+        assert!(cmd.contains("|| exec"));
+        assert!(cmd.ends_with("--record'"));
+        assert!(!cmd.contains("--screenshot"));
+        assert_ne!(RECORD_BINDING.path, SCREENSHOT_BINDING.path);
+        assert_eq!(RECORD_BINDING.name, "SnapToCursor: Record Screen");
     }
 
     #[test]

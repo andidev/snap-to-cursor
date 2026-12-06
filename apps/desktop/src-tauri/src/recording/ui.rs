@@ -123,6 +123,8 @@ pub struct RecordingView {
     /// `not_asked`, `allowed` or `denied`.
     pub mic_permission: &'static str,
     pub mic_devices: Vec<MicDevice>,
+    /// Why there's no record shortcut on this desktop (Linux: Wayland other than GNOME).
+    pub shortcut_error: Option<String>,
 }
 
 /// What the record shortcut did.
@@ -156,9 +158,12 @@ pub struct Recording {
     title: Mutex<Option<String>>,
     /// The last export failed: the tray says so until the next recording opens.
     failed: AtomicBool,
-    /// Windows: the tray shows the recording icon.
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    /// Windows and Linux: the tray shows the recording icon.
+    #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
     tray_red: AtomicBool,
+    /// The pill is up for this take. Linux has none when the area leaves it no room: Discard
+    /// and Restart from the tray then ask in a dialog.
+    pill_shown: AtomicBool,
 }
 
 impl Recording {
@@ -182,6 +187,7 @@ impl Recording {
             title: Mutex::new(None),
             failed: AtomicBool::new(false),
             tray_red: AtomicBool::new(false),
+            pill_shown: AtomicBool::new(false),
         }
     }
 
@@ -279,11 +285,15 @@ impl Recording {
             if let Some(t) = app.tray_by_id(TRAY_ID) {
                 let _ = t.set_tooltip(Some(tray_tooltip(title.as_deref())));
             }
+            // AppIndicator shows the title next to the icon (KDE as its tooltip); it has no
+            // tooltip of its own.
             #[cfg(target_os = "linux")]
-            let _ = app;
+            if let Some(t) = app.tray_by_id(TRAY_ID) {
+                let _ = t.set_title(title.as_deref());
+            }
             *shown = title;
         }
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         {
             let red = matches!(phase, Phase::Recording | Phase::Paused);
             if self.tray_red.load(Ordering::Relaxed) != red {
@@ -337,6 +347,7 @@ impl Recording {
             config: self.settings.get(),
             mic_permission: self.mic_permission_name(),
             mic_devices: if supported { devices() } else { Vec::new() },
+            shortcut_error: None,
         }
     }
 
@@ -384,7 +395,7 @@ pub fn tray_tooltip(title: Option<&str>) -> String {
 
 /// `rgba` (`w` × `h`, 4 bytes a pixel) with a red dot (`#ff3b30`, radius 7 px) in the
 /// bottom-right corner, edge pixels blended for a smooth rim.
-#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux", test)), allow(dead_code))]
 fn with_recording_dot(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
     const R: f32 = 7.;
     let (cx, cy) = (w as f32 - R - 1., h as f32 - R - 1.);
@@ -407,8 +418,8 @@ fn with_recording_dot(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
     out
 }
 
-/// The tray icon (Windows): the app's, or with the recording dot. Built once.
-#[cfg(target_os = "windows")]
+/// The tray icon (Windows, Linux): the app's, or with the recording dot. Built once.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn tray_icon(recording: bool) -> tauri::image::Image<'static> {
     use std::sync::OnceLock;
     static ICONS: OnceLock<(tauri::image::Image<'static>, tauri::image::Image<'static>)> =
@@ -496,20 +507,53 @@ fn display_for(frame: Rect, displays: &[(u32, Rect)]) -> Option<(u32, Rect)> {
         .copied()
 }
 
+/// Linux: the ScreenCast portal can't leave our windows out, so the pill is never inside the
+/// recorded area (see [`pill_frame`]).
+const PILL_OUTSIDE_ONLY: bool = cfg!(target_os = "linux");
+
 /// The pill: centred under the recorded area, or at the display's bottom centre when there's
 /// no room below it (a whole screen). Either way above the Dock, which takes `dock` points at
 /// the display's bottom.
-pub fn pill_frame(frame: Rect, display: Rect, dock: f64) -> Rect {
+///
+/// `outside_only` (Linux, where the pill would be in the video): under the area, else above
+/// it, else to its right, else to its left, each wholly on the display and clear of the area.
+/// `None` when none fits (a whole screen): then there's no pill, and the tray and the record
+/// shortcut control the take.
+pub fn pill_frame(frame: Rect, display: Rect, dock: f64, outside_only: bool) -> Option<Rect> {
     let (w, h) = PILL_SIZE;
-    let bottom = display.y + display.h - dock.max(0.) - h - PILL_GAP;
+    let bottom_edge = display.y + display.h - dock.max(0.);
+    let bottom = bottom_edge - h - PILL_GAP;
     let below = frame.y + frame.h + PILL_GAP;
-    let (cx, y) = if below <= bottom {
-        (frame.x + frame.w / 2., below)
-    } else {
-        (display.x + display.w / 2., bottom)
+    if !outside_only {
+        let (cx, y) = if below <= bottom {
+            (frame.x + frame.w / 2., below)
+        } else {
+            (display.x + display.w / 2., bottom)
+        };
+        let x = (cx - w / 2.).clamp(display.x, display.x + display.w - w);
+        return Some(Rect { x, y, w, h });
+    }
+    let centred_x = (frame.x + frame.w / 2. - w / 2.).clamp(display.x, display.x + display.w - w);
+    let centred_y = (frame.y + frame.h / 2. - h / 2.).clamp(display.y, bottom_edge - h);
+    let candidates = [
+        Rect { x: centred_x, y: below, w, h },
+        Rect { x: centred_x, y: frame.y - PILL_GAP - h, w, h },
+        Rect { x: frame.x + frame.w + PILL_GAP, y: centred_y, w, h },
+        Rect { x: frame.x - PILL_GAP - w, y: centred_y, w, h },
+    ];
+    let on_display = |p: &Rect| {
+        p.x >= display.x
+            && p.y >= display.y
+            && p.x + p.w <= display.x + display.w
+            && p.y + p.h <= bottom_edge
     };
-    let x = (cx - w / 2.).clamp(display.x, display.x + display.w - w);
-    Rect { x, y, w, h }
+    let clear = |p: &Rect| {
+        p.x >= frame.x + frame.w
+            || p.x + p.w <= frame.x
+            || p.y >= frame.y + frame.h
+            || p.y + p.h <= frame.y
+    };
+    candidates.into_iter().find(|p| on_display(p) && clear(p))
 }
 
 fn state(app: &AppHandle) -> Option<Arc<Recording>> {
@@ -595,7 +639,6 @@ pub fn setup(
 }
 
 fn register_shortcut(app: &AppHandle, rec: &Recording) {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
     let accelerator = rec.settings.get().shortcut;
     let parsed: Shortcut = match accelerator.parse() {
         Ok(s) => s,
@@ -604,7 +647,7 @@ fn register_shortcut(app: &AppHandle, rec: &Recording) {
             return;
         }
     };
-    match app.global_shortcut().register(parsed) {
+    match RealPlugin(app).register(parsed) {
         Ok(()) => *rec.shortcut.lock().unwrap() = Some(parsed),
         Err(e) => eprintln!("recording: could not register {accelerator}: {e}"),
     }
@@ -617,10 +660,30 @@ trait ShortcutPlugin {
     fn unregister(&self, shortcut: Shortcut);
 }
 
+/// The plugin, or on Linux whatever the desktop allows (see `screenshot::linux_shortcut`):
+/// GNOME's custom shortcut running `snaptocursor --record`, the plugin on other X11 desktops,
+/// nothing on other Wayland desktops.
 struct RealPlugin<'a>(&'a AppHandle);
 
 impl ShortcutPlugin for RealPlugin<'_> {
     fn register(&self, shortcut: Shortcut) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        {
+            use crate::screenshot::linux_shortcut::{
+                register_gnome_record, route, Route, NO_RECORD_SHORTCUT_HERE,
+            };
+            match route() {
+                Route::Plugin => {}
+                // `into_string` is `shift+alt+Digit1`, which GNOME's binding rule reads.
+                Route::Gnome => {
+                    return register_gnome_record(
+                        &shortcut.into_string(),
+                        &self.0.config().identifier,
+                    )
+                }
+                Route::None => return Err(NO_RECORD_SHORTCUT_HERE.into()),
+            }
+        }
         use tauri_plugin_global_shortcut::GlobalShortcutExt;
         self.0
             .global_shortcut()
@@ -628,9 +691,30 @@ impl ShortcutPlugin for RealPlugin<'_> {
             .map_err(|e| e.to_string())
     }
     fn unregister(&self, shortcut: Shortcut) {
+        #[cfg(target_os = "linux")]
+        {
+            use crate::screenshot::linux_shortcut::{route, unregister_gnome_record, Route};
+            match route() {
+                Route::Plugin => {}
+                Route::Gnome => return unregister_gnome_record(),
+                Route::None => return,
+            }
+        }
         use tauri_plugin_global_shortcut::GlobalShortcutExt;
         let _ = self.0.global_shortcut().unregister(shortcut);
     }
+}
+
+/// Why this desktop has no record shortcut (Linux: Wayland other than GNOME), if it has none.
+fn record_shortcut_unavailable() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        use crate::screenshot::linux_shortcut::{route, Route, NO_RECORD_SHORTCUT_HERE};
+        if route() == Route::None {
+            return Some(NO_RECORD_SHORTCUT_HERE.into());
+        }
+    }
+    None
 }
 
 /// Makes `accelerator` the record shortcut at once. One that is invalid, or that another app
@@ -641,6 +725,9 @@ pub fn change_shortcut(app: &AppHandle, accelerator: &str) -> Result<RecordingCo
         return Err("Screen recordings need macOS 15 Sequoia or later.".into());
     }
     crate::commands::validate_shortcut(accelerator)?;
+    if let Some(why) = record_shortcut_unavailable() {
+        return Err(why);
+    }
     let parsed: Shortcut = accelerator
         .parse()
         .map_err(|_| crate::commands::INVALID_SHORTCUT.to_string())?;
@@ -705,7 +792,13 @@ fn swap_shortcut(
 
 /// The recording group for Settings; `None` before recording is set up.
 pub fn settings_view(app: &AppHandle) -> Option<RecordingView> {
-    state(app).map(|r| r.view(mic_devices))
+    state(app).map(|r| {
+        let mut view = r.view(mic_devices);
+        if view.supported {
+            view.shortcut_error = record_shortcut_unavailable();
+        }
+        view
+    })
 }
 
 /// A Settings setter: changes the recording config and returns it.
@@ -735,13 +828,25 @@ pub fn on_shortcut(app: &AppHandle, shortcut: &Shortcut) -> bool {
     if rec.shortcut.lock().unwrap().as_ref() != Some(shortcut) {
         return false;
     }
+    record_shortcut_pressed(app);
+    true
+}
+
+/// The record shortcut, however it arrived (the plugin, or on Linux `snaptocursor --record`
+/// from GNOME's custom shortcut): opens the picker in Video mode, or stops a recording.
+pub fn record_shortcut_pressed(app: &AppHandle) {
+    let Some(rec) = state(app) else {
+        return;
+    };
+    if !rec.supported() {
+        return;
+    }
     let app = app.clone();
     std::thread::spawn(move || {
         if on_record_shortcut(&rec.session) == ShortcutAction::OpenPicker {
             crate::screenshot::ui::record_screen(&app);
         }
     });
-    true
 }
 
 /// Puts the recording lines in the tray menu, around its Take Screenshot item, and keeps them
@@ -795,8 +900,8 @@ pub fn on_menu(app: &AppHandle, id: &str) {
             }
             tray::PAUSE_RESUME if s.phase() == Phase::Paused => s.resume(),
             tray::PAUSE_RESUME => s.pause(),
-            tray::RESTART => emit_ask(&app, s.restart()),
-            tray::DISCARD => emit_ask(&app, s.discard()),
+            tray::RESTART => ask_from_tray(&app, &rec, s.restart()),
+            tray::DISCARD => ask_from_tray(&app, &rec, s.discard()),
             tray::CANCEL_EXPORT => s.cancel_export(),
             tray::RETRY_EXPORT | tray::OPEN_FAILED => {
                 if let Err(e) = rec.after_failure(id == tray::RETRY_EXPORT) {
@@ -807,6 +912,35 @@ pub fn on_menu(app: &AppHandle, id: &str) {
             _ => {}
         }
     });
+}
+
+/// Discard or Restart from the tray past 10 s: the pill asks; with no pill (Linux, an area that
+/// leaves it no room) a dialog does, as the pill would ("Discard 0:42?"). Blocks while it shows:
+/// a worker thread only.
+fn ask_from_tray(app: &AppHandle, rec: &Recording, ask: Ask) {
+    if rec.pill_shown.load(Ordering::Relaxed) {
+        return emit_ask(app, ask);
+    }
+    let verb = match ask {
+        Ask::ConfirmDiscard => "Discard",
+        Ask::ConfirmRestart => "Restart",
+        _ => return,
+    };
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let time = tray::fmt_elapsed(rec.session.elapsed_ms());
+    let yes = app
+        .dialog()
+        .message(format!("{verb} {time}?"))
+        .title("SnapToCursor")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            verb.into(),
+            "Cancel".into(),
+        ))
+        .blocking_show();
+    if yes {
+        rec.session.confirm();
+    }
 }
 
 fn emit_ask(app: &AppHandle, ask: Ask) {
@@ -1036,10 +1170,16 @@ fn apply(app: &AppHandle, rec: &Recording, layout: Layout) {
                     let _ = w.set_ignore_cursor_events(true);
                     let _ = w.show();
                 }
-                if let (Some(w), Some(f), Some((_, d))) =
-                    (window(PILL_LABEL), layout.frame, layout.display)
-                {
-                    place(&w, pill_frame(f, d, layout.dock));
+                let pill = match (window(PILL_LABEL), layout.frame, layout.display) {
+                    (Some(w), Some(f), Some((_, d))) => {
+                        pill_frame(f, d, layout.dock, PILL_OUTSIDE_ONLY).map(|p| (w, p))
+                    }
+                    _ => None,
+                };
+                // No place outside the area (Linux): no pill; the tray and the shortcut stop.
+                rec.pill_shown.store(pill.is_some(), Ordering::Relaxed);
+                if let Some((w, p)) = pill {
+                    place(&w, p);
                     let _ = w.show();
                 }
                 // The recorded app gets the keyboard back; the pill takes clicks anyway.
@@ -1916,13 +2056,13 @@ mod tests {
         let display = r(0., 0., 1512., 982.);
         let (w, h) = PILL_SIZE;
         // Under the area, centred on it.
-        let p = pill_frame(r(100., 100., 600., 400.), display, 0.);
+        let p = pill_frame(r(100., 100., 600., 400.), display, 0., false).unwrap();
         assert_eq!(p, r(400. - w / 2., 512., w, h));
         // A whole screen: bottom centre, inside it.
-        let p = pill_frame(display, display, 0.);
+        let p = pill_frame(display, display, 0., false).unwrap();
         assert_eq!(p, r(756. - w / 2., 982. - h - 12., w, h));
         // Never off the display's side.
-        assert_eq!(pill_frame(r(0., 100., 40., 40.), display, 0.).x, 0.);
+        assert_eq!(pill_frame(r(0., 100., 40., 40.), display, 0., false).unwrap().x, 0.);
     }
 
     /// The hands-on test: for a whole screen the pill covered the Dock's icons.
@@ -1932,17 +2072,56 @@ mod tests {
         let (w, h) = PILL_SIZE;
         let dock = 70.;
         // A whole screen: bottom centre, above the Dock.
-        let p = pill_frame(display, display, dock);
+        let p = pill_frame(display, display, dock, false).unwrap();
         assert_eq!(p, r(840. - w / 2., 1050. - dock - h - 12., w, h));
         // An area whose pill would land on the Dock: above it, at the bottom centre.
-        let p = pill_frame(r(100., 100., 600., 900.), display, dock);
+        let p = pill_frame(r(100., 100., 600., 900.), display, dock, false).unwrap();
         assert_eq!(p.y, 1050. - dock - h - 12.);
         // An area with room above the Dock: under the area, as before.
-        let p = pill_frame(r(100., 100., 600., 400.), display, dock);
+        let p = pill_frame(r(100., 100., 600., 400.), display, dock, false).unwrap();
         assert_eq!(p.y, 512.);
         // A second display's own frame counts from its top.
         let second = r(1680., -200., 1920., 1080.);
-        assert_eq!(pill_frame(second, second, 0.).y, 880. - h - 12.);
+        assert_eq!(pill_frame(second, second, 0., false).unwrap().y, 880. - h - 12.);
+    }
+
+    /// Linux: the portal records every window, so the pill sits outside the area or nowhere.
+    #[test]
+    fn pill_outside_the_area_on_linux() {
+        let display = r(0., 0., 1280., 800.);
+        let (w, h) = PILL_SIZE;
+        let overlaps = |a: Rect, b: Rect| {
+            a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+        };
+        let on = |p: Rect, d: Rect| {
+            p.x >= d.x && p.y >= d.y && p.x + p.w <= d.x + d.w && p.y + p.h <= d.y + d.h
+        };
+        // Under the area, centred on it.
+        let area = r(100., 100., 400., 300.);
+        let p = pill_frame(area, display, 0., true).unwrap();
+        assert_eq!(p, r(300. - w / 2., 412., w, h));
+        assert!(!overlaps(p, area) && on(p, display));
+        // At the display's bottom: above it.
+        let area = r(100., 500., 400., 300.);
+        let p = pill_frame(area, display, 0., true).unwrap();
+        assert_eq!(p, r(300. - w / 2., 500. - 12. - h, w, h));
+        assert!(!overlaps(p, area) && on(p, display));
+        // Full height: beside it, right first, then left.
+        let area = r(0., 0., 600., 800.);
+        let p = pill_frame(area, display, 0., true).unwrap();
+        assert_eq!(p, r(612., 400. - h / 2., w, h));
+        let area = r(680., 0., 600., 800.);
+        let p = pill_frame(area, display, 0., true).unwrap();
+        assert_eq!(p, r(680. - 12. - w, 400. - h / 2., w, h));
+        assert!(!overlaps(p, area) && on(p, display));
+        // The whole display, or an area that leaves no room: no pill.
+        assert_eq!(pill_frame(display, display, 0., true), None);
+        assert_eq!(pill_frame(r(10., 10., 1260., 780.), display, 0., true), None);
+        // A second display's frame counts from its own edges.
+        let second = r(1280., -200., 1920., 1080.);
+        let p = pill_frame(r(1300., -100., 400., 300.), second, 0., true).unwrap();
+        assert_eq!(p.y, 212.);
+        assert!(on(p, second));
     }
 
     #[test]
@@ -2082,6 +2261,18 @@ mod tests {
             .parse()
             .unwrap();
         assert_eq!(s.key, tauri_plugin_global_shortcut::Code::Digit1);
+    }
+
+    /// Linux hands GNOME the parsed shortcut's `into_string` (`shift+alt+Digit1`).
+    #[test]
+    fn a_parsed_shortcut_becomes_a_gnome_binding() {
+        use crate::screenshot::linux_rules::gnome_binding;
+        let s: Shortcut = "Alt+Shift+1".parse().unwrap();
+        assert_eq!(gnome_binding(&s.into_string()).as_deref(), Some("<Shift><Alt>1"));
+        let s: Shortcut = "CmdOrCtrl+Shift+KeyR".parse().unwrap();
+        assert!(gnome_binding(&s.into_string()).is_some());
+        let s: Shortcut = "Super+Alt+F9".parse().unwrap();
+        assert_eq!(gnome_binding(&s.into_string()).as_deref(), Some("<Alt><Super>F9"));
     }
 
     #[test]

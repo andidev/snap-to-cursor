@@ -342,6 +342,12 @@ pub fn run() {
                 crate::screenshot::ui::take_screenshot(app);
                 return;
             }
+            // Its record shortcut runs `snaptocursor --record` the same way.
+            #[cfg(target_os = "linux")]
+            if _args.iter().any(|a| a == crate::screenshot::RECORD_ARG) {
+                crate::recording::ui::record_shortcut_pressed(app);
+                return;
+            }
             // Windows' Open With starts a second instance with the image as an argument.
             #[cfg(target_os = "windows")]
             if let Some(path) =
@@ -571,6 +577,11 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             if std::env::args().any(|a| a == crate::screenshot::SCREENSHOT_ARG) {
                 crate::screenshot::ui::take_screenshot(app.handle());
+            }
+            // Or by the record shortcut: open the picker in Video mode.
+            #[cfg(target_os = "linux")]
+            if std::env::args().any(|a| a == crate::screenshot::RECORD_ARG) {
+                crate::recording::ui::record_shortcut_pressed(app.handle());
             }
             let screenshots = Arc::new(commands::Screenshots::new(
                 crate::screenshot::supported(),
