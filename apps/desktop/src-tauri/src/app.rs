@@ -37,7 +37,7 @@ fn phone_status_label(connected: bool) -> &'static str {
     }
 }
 
-/// Build the settings window hidden, so its page is loaded before the owner first asks for it.
+/// Build the settings window, hidden until `show_window` shows it.
 fn build_settings(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     WebviewWindowBuilder::new(app, SETTINGS_LABEL, WebviewUrl::App("index.html".into()))
         .title(format!("{APP_NAME} Settings"))
@@ -791,10 +791,10 @@ pub fn run() {
                 tray = tray.icon(tray_icon);
             }
             tray.build(app)?;
-            // Preload both pages so the first open is instant, and so a window shown for a
-            // phone or an agent (from a server thread) is never created at that moment.
-            let _ = build_settings(app.handle());
-            let _ = build_pair(app.handle());
+            // Settings and Connect a Phone are built when first opened (about 130 ms to load
+            // on an M1), not at launch: hidden, they held ~50 MB for nothing (docs/perf). A
+            // window shown for a phone or an agent is built on the main thread
+            // (`show_pairing_hook`), as the editors are.
             // Without a tray icon the owner has no way in: open Settings.
             #[cfg(target_os = "linux")]
             watch_tray_host(app.handle().clone(), tray_state);
