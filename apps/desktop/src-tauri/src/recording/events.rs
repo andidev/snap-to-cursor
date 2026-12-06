@@ -61,13 +61,14 @@ pub fn fmt_time(ms: u64) -> String {
     format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
 }
 
-/// `unseen`: the recorder can't see clicks (Wayland), so none is not "no clicks happened".
-pub fn clicks_text(clicks: &[Click], unseen: bool) -> String {
+/// `unseen`: the recorder couldn't see clicks (Wayland, or X11 without XInput 2.1), so none is
+/// not "no clicks happened". `wayland`: this is a Wayland session ([`on_wayland`]).
+pub fn clicks_text(clicks: &[Click], unseen: bool, wayland: bool) -> String {
     if clicks.is_empty() {
-        return if unseen {
-            "clicks aren't recorded on Wayland".into()
-        } else {
-            "no clicks".into()
+        return match (unseen, wayland) {
+            (true, true) => "clicks aren't recorded on Wayland".into(),
+            (true, false) => "clicks aren't recorded on this desktop".into(),
+            (false, _) => "no clicks".into(),
         };
     }
     clicks
@@ -75,6 +76,18 @@ pub fn clicks_text(clicks: &[Click], unseen: bool) -> String {
         .map(|c| format!("{} click at ({}, {})", fmt_time(c.t_ms), c.x, c.y))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Whether this is a Wayland session (Linux); false elsewhere.
+pub fn on_wayland() -> bool {
+    use crate::delivery::linux_rules::{session_kind, SessionKind};
+    let env = |n: &str| std::env::var(n).ok().filter(|v| !v.is_empty());
+    cfg!(target_os = "linux")
+        && session_kind(
+            env("XDG_SESSION_TYPE").as_deref(),
+            env("WAYLAND_DISPLAY").as_deref(),
+            env("DISPLAY").as_deref(),
+        ) == SessionKind::Wayland
 }
 
 /// A change over within this long (at most; about one tap frame step) is marked "sudden (0.1 s
@@ -272,8 +285,10 @@ mod tests {
 
     #[test]
     fn unseen_clicks_say_so() {
-        assert_eq!(clicks_text(&[], true), "clicks aren't recorded on Wayland");
-        assert_eq!(clicks_text(&[], false), "no clicks");
+        assert_eq!(clicks_text(&[], true, true), "clicks aren't recorded on Wayland");
+        // X11 without XInput 2.1 sees no clicks either: it isn't Wayland.
+        assert_eq!(clicks_text(&[], true, false), "clicks aren't recorded on this desktop");
+        assert_eq!(clicks_text(&[], false, false), "no clicks");
     }
 
     #[test]
@@ -285,10 +300,10 @@ mod tests {
                 t_ms: 2400,
                 x: 954,
                 y: 342
-            }], false),
+            }], false, false),
             "0:02.4 click at (954, 342)"
         );
-        assert_eq!(clicks_text(&[], false), "no clicks");
+        assert_eq!(clicks_text(&[], false, false), "no clicks");
         let k = |start_ms, end_ms, rect, quick| KeptMotion {
             motion: Motion {
                 start_ms,

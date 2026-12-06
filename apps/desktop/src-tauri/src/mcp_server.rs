@@ -34,7 +34,7 @@ use crate::notify::Notifier;
 use crate::phone_server::Presence;
 use crate::queue::{Outcome, Queue, QueueError, WaitResult};
 use crate::recording::contact;
-use crate::recording::events::{clicks_text, fmt_time, kept, motion_text};
+use crate::recording::events::{clicks_text, fmt_time, kept, motion_text, on_wayland};
 use crate::recording::frames::{self, FramesQuery};
 use crate::recording::model::{Audio, Export, Media};
 use crate::store::{CaptureKind, CaptureRecord, Store};
@@ -615,7 +615,7 @@ impl SnapServer {
             kept_audio_text(m),
             take.display(),
             sheet_text(motion.len()),
-            clicks_text(&clicks, m.clicks_unseen),
+            clicks_text(&clicks, m.clicks_unseen, on_wayland()),
             motion_text(&motion),
             drill_text(motion.len()),
         );
