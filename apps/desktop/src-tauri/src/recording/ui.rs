@@ -541,11 +541,10 @@ pub fn pill_frame(frame: Rect, display: Rect, dock: f64, outside_only: bool) -> 
         Rect { x: frame.x + frame.w + PILL_GAP, y: centred_y, w, h },
         Rect { x: frame.x - PILL_GAP - w, y: centred_y, w, h },
     ];
-    let on_display = |p: &Rect| {
-        p.x >= display.x
-            && p.y >= display.y
-            && p.x + p.w <= display.x + display.w
-            && p.y + p.h <= bottom_edge
+    // Under the area (the first) keeps the gap above the bottom edge, as on the Mac and Windows.
+    let on_display = |i: usize, p: &Rect| {
+        let max_y = if i == 0 { bottom } else { bottom_edge - h };
+        p.x >= display.x && p.y >= display.y && p.x + p.w <= display.x + display.w && p.y <= max_y
     };
     let clear = |p: &Rect| {
         p.x >= frame.x + frame.w
@@ -553,7 +552,11 @@ pub fn pill_frame(frame: Rect, display: Rect, dock: f64, outside_only: bool) -> 
             || p.y >= frame.y + frame.h
             || p.y + p.h <= frame.y
     };
-    candidates.into_iter().find(|p| on_display(p) && clear(p))
+    candidates
+        .into_iter()
+        .enumerate()
+        .find(|(i, p)| on_display(*i, p) && clear(p))
+        .map(|(_, p)| p)
 }
 
 fn state(app: &AppHandle) -> Option<Arc<Recording>> {
@@ -2131,6 +2134,21 @@ mod tests {
         let p = pill_frame(r(1300., -100., 400., 300.), second, 0., true).unwrap();
         assert_eq!(p.y, 212.);
         assert!(on(p, second));
+    }
+
+    #[test]
+    fn pill_under_the_area_keeps_its_gap_above_the_bottom() {
+        let display = r(0., 0., 1280., 800.);
+        let (w, h) = PILL_SIZE;
+        // Room under the area for the pill and its gap: under it, 12 pt clear of the bottom.
+        let bottom = 800. - 12. - h - 12.;
+        let p = pill_frame(r(100., 100., 400., bottom - 100.), display, 0., true).unwrap();
+        assert_eq!(p, r(300. - w / 2., bottom + 12., w, h));
+        // A point less: the pill would touch the bottom edge, so it goes above instead, as on
+        // the Mac and Windows.
+        let area = r(100., 100., 400., bottom - 100. + 1.);
+        let p = pill_frame(area, display, 0., true).unwrap();
+        assert_eq!(p.y, 100. - 12. - h);
     }
 
     #[test]
