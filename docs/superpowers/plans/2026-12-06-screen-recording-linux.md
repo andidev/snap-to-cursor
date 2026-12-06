@@ -23,6 +23,22 @@
 - No GStreamer dev files on the VM or in WSL, and no sudo: `~/gstdev/root` holds them, extracted from the `-dev` debs (`PKG_CONFIG_PATH=$HOME/gstdev/root/usr/lib/x86_64-linux-gnu/pkgconfig`).
 - Restore tokens on GNOME 46 / KDE 5.27, the KDE dialog and two displays are checked in Task 8's checklist.
 
+## GStreamer plugins used, and their licences
+
+Nothing is bundled: these are the system's plugins, loaded at runtime. The app links only the LGPL-2.1+ GStreamer libraries (core, base, app, video, audio, pbutils), dynamically.
+
+| Element | Package (Ubuntu) | Licence | Use |
+|---|---|---|---|
+| `pipewiresrc` | gstreamer1.0-pipewire | MIT (PipeWire) | screen frames |
+| `pulsesrc` | gstreamer1.0-plugins-good | LGPL-2.1+ | mic, computer audio |
+| `videoconvert`, `videocrop`, `videoscale`, `audioconvert`, `audioresample`, `appsrc`, `appsink`, `decodebin`, `opusenc`, `opusdec` | plugins-base (`videocrop`: good) | LGPL-2.1+ | conversion, crop, I/O, Opus |
+| `vp8enc`, `vp8dec`, `webmmux`, `matroskademux`, `mp4mux`, `qtdemux` | gstreamer1.0-plugins-good | LGPL-2.1+ (libvpx BSD) | take and WebM export, MP4 mux |
+| `openh264enc` | gstreamer1.0-plugins-bad + libopenh264-7 | LGPL-2.1+ / BSD-2 | MP4 export, when installed |
+| `vah264enc`, `vaapih264enc`, `nvh264enc` | plugins-bad / gstreamer1.0-vaapi | LGPL-2.1+ | MP4 export on hardware, when installed |
+| `fdkaacenc`, `voaacenc` | plugins-bad | LGPL-2.1+ (fdk-aac: FDK licence; vo-aacenc: Apache-2.0) | AAC in MP4, when installed; else Opus |
+
+Never used, even when installed: `x264enc` (GPL), `avenc_*`/`avdec_*` (gst-libav, ffmpeg).
+
 ## Global Constraints
 
 - No ffmpeg, no AGPL or GPL code linked or bundled. GStreamer and its plugins are the system's, loaded at runtime. Check the licence of every new crate (`cargo deny check licenses` in WSL).
@@ -125,9 +141,10 @@ The portal can't leave windows out, on Wayland or X11. So:
 - Produces, pure in `linux_rules.rs`:
   ```rust
   pub enum VideoEncoder { H264(&'static str), Vp8 }
-  /// First present of: vah264enc, vaapih264enc, openh264enc, x264enc → H264(name); else Vp8.
+  /// First present of: vah264enc, vaapih264enc, nvh264enc, openh264enc → H264(name); else Vp8.
+  /// Never x264enc (GPL), even when installed.
   pub fn encoder_choice(has: &dyn Fn(&str) -> bool) -> VideoEncoder;
-  /// For an MP4: first present of fdkaacenc, voaacenc, avenc_aac, else opusenc (Opus in MP4).
+  /// For an MP4: first present of fdkaacenc, voaacenc, else opusenc (Opus in MP4). Not avenc_aac (gst-libav is ffmpeg).
   pub fn mp4_audio_encoder(has: &dyn Fn(&str) -> bool) -> &'static str;
   ```
 - Produces, in `linux_gst.rs`:
@@ -153,7 +170,7 @@ The portal can't leave windows out, on Wayland or X11. So:
   ```
 
 - [ ] **Step 1: Write the failing tests**
-  - pure: `encoder_choice_prefers_hardware` (vah264enc and openh264enc present → `H264("vah264enc")`), `encoder_choice_without_h264_is_vp8`, `mp4_audio_falls_back_to_opus`.
+  - pure: `encoder_choice_prefers_hardware` (vah264enc and openh264enc present → `H264("vah264enc")`), `encoder_choice_without_h264_is_vp8`, `encoder_choice_never_x264` (only x264enc present → `Vp8`), `mp4_audio_falls_back_to_opus` (only avenc_aac present → `opusenc`).
   - `#[ignore]` (`lx_`, run on the VM): `lx_writer_makes_a_playable_webm` (60 frames 320×240 at 30 fps, frame *i* grey `i*4`, 2 s of a 440 Hz tone, `finish(2000)` → `duration_secs` 2.0 ± 0.1); `lx_frames_between_finds_exact_frames` (`[0.5, 1.0, 1.9]` → centre grey `15*4`, `30*4`, `57*4` ± 8); `lx_still_stretch_keeps_length` (frames at 0 and 100 ms, `finish(3000)` → 3.0 ± 0.1, `frames_between([2.5])` Ok); `lx_export_range_cuts_exactly` (500–1500 ms → 1.0 ± 0.07, first frame grey `15*4` ± 8, progress ends at 100, has audio); `lx_export_without_h264_is_webm` (on the stock VM `video_ext() == "webm"` and the export to `video.webm` plays); `lx_export_to_a_blocked_path_fails_cleanly` (out is a directory → Err, no temp file left).
 - [ ] **Step 2: Run** and expect FAIL.
 - [ ] **Step 3: Implement.** A bus error or EOS timeout is an `Err` with GStreamer's message; pipelines are set to `Null` on every path.
