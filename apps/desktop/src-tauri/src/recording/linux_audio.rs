@@ -2,7 +2,7 @@
 //! each a GStreamer `pulsesrc` (PipeWire's Pulse server) converted to float 48 kHz stereo and
 //! pulled into the shared mixer, which hands it out by the take clock as 16-bit PCM.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
@@ -60,6 +60,8 @@ pub fn mic_devices() -> Vec<(String, String)> {
 /// One `pulsesrc` pipeline feeding one mixer source.
 struct Source {
     pipeline: gst::Pipeline,
+    /// Frames the appsink has delivered so far.
+    frames: Arc<AtomicU64>,
 }
 
 impl Source {
@@ -67,6 +69,8 @@ impl Source {
     fn open(device: Option<&str>, mixer: Arc<Mutex<Mixer>>, index: usize) -> anyhow::Result<Source> {
         init()?;
         let pipeline = gst::Pipeline::new();
+        let frames = Arc::new(AtomicU64::new(0));
+        let counted = frames.clone();
         let mut src = gst::ElementFactory::make("pulsesrc");
         if let Some(d) = device {
             src = src.property("device", d);
@@ -93,6 +97,7 @@ impl Source {
                                 .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
                                 .collect();
                             if !samples.is_empty() {
+                                counted.fetch_add(samples.len() as u64 / 2, Ordering::Relaxed);
                                 mixer.lock().unwrap_or_else(|e| e.into_inner()).push(index, &samples);
                             }
                         }
@@ -104,7 +109,7 @@ impl Source {
         pipeline.add_many([&src, &convert, &resample, sink.upcast_ref()])?;
         gst::Element::link_many([&src, &convert, &resample, sink.upcast_ref()])
             .context("cannot link the audio capture")?;
-        let source = Source { pipeline };
+        let source = Source { pipeline, frames };
         // Drop (Null) also runs when this fails.
         reach(&source.pipeline, gst::State::Playing, "cannot capture audio")?;
         Ok(source)
@@ -203,13 +208,19 @@ impl AudioCapture {
         }
     }
 
+    /// Frames the computer-audio and mic appsinks have delivered so far (test evidence of capture).
+    #[cfg(test)]
+    fn captured(&self) -> (u64, u64) {
+        let n = |s: &Option<Source>| s.as_ref().map_or(0, |s| s.frames.load(Ordering::Relaxed));
+        (n(&self._computer), n(&self.mic))
+    }
+
     /// Stops capturing the mic and drops what it had queued; computer audio goes on.
     pub fn drop_mic(&mut self) {
         self.mic = None;
         self.mixer.lock().unwrap_or_else(|e| e.into_inner()).clear_source(MIC);
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -231,6 +242,8 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
         let pcm = cap.pull(500, false);
         assert!(pcm.len().abs_diff(48_000) <= 2_400, "{} samples", pcm.len());
+        let (computer, _) = cap.captured();
+        assert!(computer > 0, "pulsesrc delivered no frames");
     }
 
     #[test]
@@ -238,6 +251,23 @@ mod tests {
     fn lx_missing_mic_is_not_fatal() {
         let cap = AudioCapture::start(Some("no-such-source"), true).unwrap();
         assert!(!cap.mic_ok());
+        assert!(!cap.mic_lost());
+    }
+
+    #[test]
+    #[ignore = "needs GStreamer, a Pulse server and a virtual source named VirtualMic"]
+    fn lx_named_mic_records() {
+        let devices = mic_devices();
+        eprintln!("mic devices: {devices:?}");
+        let Some((id, _)) = devices.iter().find(|(id, name)| id.contains("vmic") || name.contains("VirtualMic")) else {
+            panic!("no virtual mic listed: {devices:?}");
+        };
+        let mut cap = AudioCapture::start(Some(id), false).unwrap();
+        assert!(cap.mic_ok());
+        std::thread::sleep(Duration::from_millis(500));
+        let (_, mic) = cap.captured();
+        assert!(mic > 0, "the mic delivered no frames");
+        assert_eq!(cap.pull(500, false).len(), 500 * 96);
         assert!(!cap.mic_lost());
     }
 }

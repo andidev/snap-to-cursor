@@ -190,7 +190,7 @@ pub(super) fn bus_error(pipeline: &gst::Pipeline) -> Option<String> {
 }
 
 /// An error naming what failed, with GStreamer's message when the bus has one.
-pub(super) fn failed(pipeline: &gst::Pipeline, what: &str, fallback: &str) -> anyhow::Error {
+fn failed(pipeline: &gst::Pipeline, what: &str, fallback: &str) -> anyhow::Error {
     anyhow!("{what}: {}", bus_error(pipeline).unwrap_or_else(|| fallback.to_string()))
 }
 
