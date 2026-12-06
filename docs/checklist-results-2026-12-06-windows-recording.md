@@ -63,3 +63,12 @@ Steps marked **owner** need a person: the tray menu, pasting into other apps, un
   - 492 cargo unit tests;
   - the 23 hardware tests (`cargo test -- --ignored win_`);
   - 278 Settings tests and 135 phone tests.
+
+## After the final review
+
+A whole-branch review found three more problems, now fixed. Each fix has a test:
+- Audio could lag the video by up to 150 ms (6040578).
+- The recorder paced at about 20 fps instead of 30, and a frame it skipped could leave a stale picture (9f1db27).
+- A window wider than 4096 px couldn't be recorded (ee685b1).
+
+Afterwards, 499 unit tests and 24 hardware tests pass. The new sync test plays a faint hum on the speakers.
