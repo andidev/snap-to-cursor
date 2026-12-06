@@ -117,7 +117,7 @@ pub(super) struct Geometry {
     pub scale: f64,
     /// The source's top-left in physical px.
     pub origin: (i32, i32),
-    /// Recording px per physical px: 1, below only for a display past H.264's limits.
+    /// Recording px per physical px: 1, below only for a source past H.264's limits.
     pub px_per_phys: f64,
 }
 
@@ -130,7 +130,8 @@ pub(super) struct Plan {
     pub size: Option<(u32, u32)>,
     /// The size for a take that got no frame at all.
     pub fallback: (u32, u32),
-    /// Frames are shrunk to this long edge first (a display past H.264's limits).
+    /// Frames are shrunk to this long edge first (a source past H.264's limits). A window's
+    /// first frame sets it.
     pub downscale: Option<u32>,
     /// The recorded window.
     pub window: Option<isize>,
@@ -147,6 +148,13 @@ fn take_size(w: i32, h: i32, points: (f64, f64), scale: f64) -> ((u32, u32), f64
     } else {
         (even, scale, None)
     }
+}
+
+/// The take's size for a window `w`×`h` physical px: as [`take_size`] gives it. Returns the
+/// size, recording px per physical px and the long edge to shrink frames to first, if any.
+fn window_size(w: u32, h: u32) -> ((u32, u32), f64, Option<u32>) {
+    let (w, h) = (w.min(i32::MAX as u32) as i32, h.min(i32::MAX as u32) as i32);
+    take_size(w, h, (w as f64, h as f64), 1.0)
 }
 
 fn settings(fps: u32) -> Settings {
@@ -273,7 +281,7 @@ pub(super) fn plan(opts: &StartOptions, monitors: &Monitors) -> anyhow::Result<P
             let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(HWND(hwnd as _)) }
                 .context("capturing the window")?;
             let s = item.Size()?;
-            let fallback = ((s.Width.max(2) & !1) as u32, (s.Height.max(2) & !1) as u32);
+            let fallback = window_size(s.Width.max(2) as u32, s.Height.max(2) as u32).0;
             settings.follow_item_size = true;
             Ok(Plan {
                 item,
@@ -314,13 +322,13 @@ pub(super) struct Shared {
     frame_errors: AtomicU32,
     pub clock: Mutex<TakeClock>,
     pub geometry: Mutex<Geometry>,
-    size: Mutex<Option<(u32, u32)>>,
+    /// The take's size and the long edge frames are shrunk to first, if any.
+    size: Mutex<Option<((u32, u32), Option<u32>)>>,
     /// Recent clicks as (x, y) recording px and take ms, for the ring.
     clicks: Mutex<VecDeque<(i32, i32, u64)>>,
     last_tap: Mutex<Option<(Arc<TapPixels>, Instant)>>,
     pub monitors: Monitors,
     show_clicks: bool,
-    downscale: Option<u32>,
 }
 
 impl Shared {
@@ -346,12 +354,11 @@ impl Shared {
             frame_errors: AtomicU32::new(0),
             clock: Mutex::new(TakeClock::new()),
             geometry: Mutex::new(geometry),
-            size: Mutex::new(size),
+            size: Mutex::new(size.map(|s| (s, downscale))),
             clicks: Mutex::new(VecDeque::new()),
             last_tap: Mutex::new(None),
             monitors,
             show_clicks,
-            downscale,
         })
     }
 
@@ -413,12 +420,32 @@ impl Shared {
     }
 
     pub fn size(&self) -> Option<(u32, u32)> {
-        *lock(&self.size)
+        lock(&self.size).map(|(size, _)| size)
     }
 
-    /// The take's size; the first frame of a window sets it (made even).
+    /// The long edge frames are shrunk to first, if any (a source past H.264's limits).
+    fn downscale(&self) -> Option<u32> {
+        lock(&self.size).and_then(|(_, edge)| edge)
+    }
+
+    /// The take's size. A window's first frame `w`×`h` sets it: made even, or less when that
+    /// is past H.264's limits, as for a display. Then frames are shrunk first, and the rings
+    /// and the bounds' scale follow. Only the frame callback calls this.
     fn size_for(&self, w: u32, h: u32) -> (u32, u32) {
-        *lock(&self.size).get_or_insert(((w & !1).max(2), (h & !1).max(2)))
+        if let Some(size) = self.size() {
+            return size;
+        }
+        let (size, px_per_phys, downscale) = window_size(w, h);
+        *lock(&self.size) = Some((size, downscale));
+        if downscale.is_some() {
+            {
+                let mut g = lock(&self.geometry);
+                g.scale *= px_per_phys;
+                g.px_per_phys = px_per_phys;
+            }
+            self.send(self.bounds_event());
+        }
+        size
     }
 
     /// A mouse-down at physical (x, y), stamped `ts` seconds on the performance counter: a
@@ -552,7 +579,7 @@ pub(super) fn on_frame(
     let (bw, bh, stride) = (buffer.width(), buffer.height(), buffer.stride() as usize);
     let (w, h) = shared.size_for(bw, bh);
     let mut px = Vec::new();
-    match shared.downscale {
+    match shared.downscale() {
         Some(edge) => {
             let Some((small, sw, sh, ss)) =
                 downscale_bgra(buffer.data(), bw as usize, bh as usize, stride, edge)
@@ -568,5 +595,47 @@ pub(super) fn on_frame(
     match video.try_send(WriterMsg::Frame(t_ms, px)) {
         // Full: the encoder lags, this frame is dropped. Disconnected: the take is ending.
         Ok(()) | Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window_shared(scale: f64) -> (Arc<Shared>, std::sync::mpsc::Receiver<RecorderEvent>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let geometry = Geometry {
+            rect: Rect { x: 0.0, y: 0.0, w: 5120.0 / scale, h: 1440.0 / scale },
+            scale,
+            origin: (0, 0),
+            px_per_phys: 1.0,
+        };
+        (Shared::with(tx, geometry, None, None, Vec::new(), true), rx)
+    }
+
+    /// A window's first frame sets the take's size: within H.264's limits (4096 px edge,
+    /// 4096 × 2304 in all), as a display's is, with the rings and bounds scaled to match.
+    #[test]
+    fn a_window_past_h264_limits_is_recorded_smaller() {
+        let (s, rx) = window_shared(1.0);
+        assert_eq!(s.size_for(5120, 1440), (4096, 1152));
+        // Later frames, of any size, keep it.
+        assert_eq!(s.size_for(5000, 1400), (4096, 1152));
+        let g = *lock(&s.geometry);
+        assert!((g.px_per_phys - 0.8).abs() < 1e-9 && (g.scale - 0.8).abs() < 1e-9, "{g:?}");
+        let bounds: Vec<_> = rx.try_iter().collect();
+        assert!(matches!(bounds[..], [RecorderEvent::Bounds { scale, .. }] if (scale - 0.8).abs() < 1e-9));
+
+        let (s, _) = window_shared(2.0);
+        let (w, h) = s.size_for(5120, 2880);
+        assert!(w <= 4096 && h <= 4096 && w * h <= 4096 * 2304, "{w}x{h}");
+        assert!((lock(&s.geometry).scale - 2.0 * w as f64 / 5120.0).abs() < 1e-9);
+
+        // One that fits is its even size.
+        let (s, rx) = window_shared(1.5);
+        assert_eq!(s.size_for(801, 601), (800, 600));
+        let g = *lock(&s.geometry);
+        assert_eq!((g.px_per_phys, g.scale), (1.0, 1.5));
+        assert!(rx.try_iter().next().is_none());
     }
 }

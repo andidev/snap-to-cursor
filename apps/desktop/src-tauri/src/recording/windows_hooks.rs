@@ -286,7 +286,9 @@ fn follow(shared: &Shared, hwnd: isize) {
         return;
     }
     let mut g = lock(&shared.geometry);
-    let moved = (rect.x - g.rect.x).abs() > 0.5
+    // Recording px per point: less than the display's for a window past H.264's limits.
+    let scale = scale * g.px_per_phys;
+    let moved =(rect.x - g.rect.x).abs() > 0.5
         || (rect.y - g.rect.y).abs() > 0.5
         || (rect.w - g.rect.w).abs() > 0.5
         || (rect.h - g.rect.h).abs() > 0.5
