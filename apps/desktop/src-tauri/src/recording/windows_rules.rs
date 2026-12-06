@@ -152,6 +152,8 @@ pub fn to_points(x: i32, y: i32, monitors: &[(PhysBox, Rect, f64)]) -> Option<Po
 pub const MIX_RATE: u64 = 48_000;
 /// The most a source keeps queued (frames), so an unpulled mix can't grow without bound.
 const MIX_QUEUE_FRAMES: usize = 2 * MIX_RATE as usize;
+/// The most a source keeps queued after a `take` (frames): 150 ms ahead of the take clock.
+pub const MIX_KEEP_FRAMES: usize = MIX_RATE as usize * 150 / 1000;
 
 /// Mixes queued float stereo 48 kHz from each source into `n` frames, zero-filling a source
 /// that is short, and clamps to i16.
@@ -189,6 +191,15 @@ impl Mixer {
                 *m += s;
             }
         }
+        // What's left is ahead of the take clock. A device clock that runs faster than the
+        // take's would let it grow into a lag, so keep only the newest ~150 ms.
+        let keep = MIX_KEEP_FRAMES * 2;
+        for q in &mut self.queues {
+            if q.len() > keep {
+                let extra = q.len() - keep;
+                q.drain(..extra);
+            }
+        }
         mix.into_iter()
             .map(|s| (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16)
             .collect()
@@ -197,6 +208,13 @@ impl Mixer {
     /// Drops everything queued (a pause).
     pub fn clear(&mut self) {
         for q in &mut self.queues {
+            q.clear();
+        }
+    }
+
+    /// Drops what one source has queued (the mic, when it is dropped).
+    pub fn clear_source(&mut self, source: usize) {
+        if let Some(q) = self.queues.get_mut(source) {
             q.clear();
         }
     }
@@ -345,6 +363,23 @@ mod tests {
         assert!(m.take(1).iter().all(|s| *s == 0));
         m.push(0, &[0.5, 0.5]);
         m.clear();
+        assert_eq!(m.take(1), [0, 0]);
+        m.push(0, &[0.5, 0.5]);
+        m.clear_source(0);
+        assert_eq!(m.take(1), [0, 0]);
+    }
+
+    #[test]
+    fn mixer_keeps_little_ahead_of_the_clock() {
+        // 2 s queued: older 0.25, the newest 150 ms 0.5.
+        let all = MIX_RATE as usize * 2;
+        let mut samples = vec![0.25f32; (all - MIX_KEEP_FRAMES) * 2];
+        samples.extend(vec![0.5f32; MIX_KEEP_FRAMES * 2]);
+        let mut m = Mixer::new(2);
+        m.push(0, &samples);
+        assert!(m.take(10).iter().all(|s| *s == 8192));
+        let kept = m.take(MIX_KEEP_FRAMES);
+        assert!(kept.iter().all(|s| *s == 16384));
         assert_eq!(m.take(1), [0, 0]);
     }
 

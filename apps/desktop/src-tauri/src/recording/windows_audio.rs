@@ -8,7 +8,7 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context};
 use windows::core::{w, GUID, HSTRING, PCWSTR};
@@ -17,8 +17,9 @@ use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::Media::Audio::{
     eCapture, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDevice,
     IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT,
-    AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-    AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE,
+    AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_SERVICE_NOT_RUNNING, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE,
     WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0,
 };
 use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc};
@@ -40,6 +41,10 @@ const STEREO_MASK: u32 = 0x3;
 /// The shared-mode buffer (100 ns units): 200 ms, well over the 10 ms poll.
 const BUFFER_HNS: i64 = 2_000_000;
 const POLL: Duration = Duration::from_millis(10);
+/// How often loopback follows the default render endpoint (and re-opens after a loss).
+const LOOPBACK_CHECK: Duration = Duration::from_secs(1);
+/// Failed mic reads in a row (about 0.5 s of polls) before it counts as lost.
+const MIC_MAX_FAILURES: u32 = 50;
 const LOOPBACK: usize = 0;
 const MIC: usize = 1;
 
@@ -51,8 +56,9 @@ pub fn mic_devices() -> Vec<(String, String)> {
     // SAFETY: COM is initialised for this thread; every interface is used while it is alive,
     // and the CoTaskMem strings are copied and then freed.
     unsafe {
-        let Ok(devices) = enumerator().and_then(|e| e.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE))
-        else {
+        let devices =
+            enumerator().and_then(|e| e.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE));
+        let Ok(devices) = devices else {
             return Vec::new();
         };
         let count = devices.GetCount().unwrap_or(0);
@@ -147,7 +153,8 @@ impl Stream {
             dwChannelMask: STEREO_MASK,
             SubFormat: SUBTYPE_FLOAT,
         };
-        let mut flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        let mut flags =
+            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
         if loopback {
             flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
         }
@@ -174,6 +181,10 @@ impl Stream {
             let mut frames = 0u32;
             let mut flags = 0u32;
             self.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
+            if frames == 0 {
+                // AUDCLNT_S_BUFFER_EMPTY: nothing to release.
+                return Ok(());
+            }
             let samples = frames as usize * 2;
             if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
                 out.resize(out.len() + samples, 0.0);
@@ -265,15 +276,17 @@ impl AudioCapture {
         mixer.take(n)
     }
 
-    /// The mic failed while recording (AUDCLNT_E_DEVICE_INVALIDATED: unplugged, disabled, or
-    /// any other read failure); the take goes on with its silence.
+    /// The mic went away while recording (AUDCLNT_E_DEVICE_INVALIDATED: unplugged or
+    /// disabled; AUDCLNT_E_SERVICE_NOT_RUNNING; or ~0.5 s of failed reads in a row); the take
+    /// goes on with its silence.
     pub fn mic_lost(&self) -> bool {
         self.shared.mic_lost.load(Ordering::Relaxed)
     }
 
-    /// Stops capturing the mic; computer audio goes on.
+    /// Stops capturing the mic and drops what it had queued; computer audio goes on.
     pub fn drop_mic(&mut self) {
         self.shared.drop_mic.store(true, Ordering::Relaxed);
+        self.shared.mixer.lock().unwrap_or_else(|e| e.into_inner()).clear_source(MIC);
     }
 }
 
@@ -309,11 +322,9 @@ fn capture_thread(
                 return;
             }
         };
-        let mut loopback = if loopback {
-            match enumerator
-                .GetDefaultAudioEndpoint(eRender, eConsole)
-                .and_then(|d| Stream::open(&d, true))
-            {
+        let want_loopback = loopback;
+        let mut loopback = if want_loopback {
+            match open_loopback(&enumerator) {
                 Ok(s) => Some(s),
                 Err(e) => {
                     let _ = started.send(Err(anyhow!("computer audio (loopback): {e}")));
@@ -342,35 +353,85 @@ fn capture_thread(
         }
 
         let mut buf = Vec::new();
+        let mut mic_failures = 0u32;
+        let mut checked = Instant::now();
         while !shared.stop.load(Ordering::Relaxed) {
-            if shared.drop_mic.load(Ordering::Relaxed) {
-                mic = None;
+            if shared.drop_mic.load(Ordering::Relaxed) && mic.take().is_some() {
+                shared.mixer.lock().unwrap_or_else(|e| e.into_inner()).clear_source(MIC);
             }
-            for (source, stream) in [(LOOPBACK, &mut loopback), (MIC, &mut mic)] {
-                let Some(s) = stream.as_ref() else {
-                    continue;
-                };
+            // Once a second: follow the default render endpoint, re-opening a lost loopback.
+            if want_loopback && checked.elapsed() >= LOOPBACK_CHECK {
+                checked = Instant::now();
+                let default_id = enumerator
+                    .GetDefaultAudioEndpoint(eRender, eConsole)
+                    .ok()
+                    .and_then(|d| device_id(&d));
+                let current = loopback.as_ref().map(|(_, id)| id);
+                if default_id.is_some() && current != default_id.as_ref() {
+                    if loopback.is_some() {
+                        eprintln!(
+                            "snaptocursor: default speakers changed; re-opening computer audio"
+                        );
+                    }
+                    loopback = None;
+                    match open_loopback(&enumerator) {
+                        Ok(l) => {
+                            eprintln!("snaptocursor: computer audio re-opened");
+                            loopback = Some(l);
+                        }
+                        Err(e) => eprintln!("snaptocursor: computer audio not re-opened: {e}"),
+                    }
+                }
+            }
+
+            if let Some((s, _)) = &loopback {
                 buf.clear();
                 let result = s.read(&mut buf);
-                if !buf.is_empty() {
-                    let mut mixer = shared.mixer.lock().unwrap_or_else(|e| e.into_inner());
-                    mixer.push(source, &buf);
-                }
+                push(&shared, LOOPBACK, &buf);
                 if let Err(e) = result {
-                    if source == MIC {
-                        if e.code() != AUDCLNT_E_DEVICE_INVALIDATED {
-                            eprintln!("snaptocursor: microphone read failed: {e}");
+                    // Zeros until it is re-opened, at the next check.
+                    eprintln!("snaptocursor: computer audio lost: {e}");
+                    loopback = None;
+                }
+            }
+            if let Some(s) = &mic {
+                buf.clear();
+                let result = s.read(&mut buf);
+                push(&shared, MIC, &buf);
+                match result {
+                    Ok(()) => mic_failures = 0,
+                    Err(e) => {
+                        let gone = e.code() == AUDCLNT_E_DEVICE_INVALIDATED
+                            || e.code() == AUDCLNT_E_SERVICE_NOT_RUNNING;
+                        mic_failures += 1;
+                        if gone || mic_failures >= MIC_MAX_FAILURES {
+                            eprintln!("snaptocursor: microphone lost: {e}");
+                            shared.mic_lost.store(true, Ordering::Relaxed);
+                            mic = None;
+                        } else if mic_failures == 1 {
+                            eprintln!("snaptocursor: microphone read failed, retrying: {e}");
                         }
-                        shared.mic_lost.store(true, Ordering::Relaxed);
-                    } else {
-                        eprintln!("snaptocursor: computer audio read failed: {e}");
                     }
-                    *stream = None;
                 }
             }
             std::thread::sleep(POLL);
         }
     }
+}
+
+fn push(shared: &Shared, source: usize, samples: &[f32]) {
+    if !samples.is_empty() {
+        shared.mixer.lock().unwrap_or_else(|e| e.into_inner()).push(source, samples);
+    }
+}
+
+/// Loopback on the default render endpoint, with that endpoint's id.
+unsafe fn open_loopback(
+    enumerator: &IMMDeviceEnumerator,
+) -> windows::core::Result<(Stream, String)> {
+    let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+    let stream = Stream::open(&device, true)?;
+    Ok((stream, device_id(&device).unwrap_or_default()))
 }
 
 #[cfg(test)]
