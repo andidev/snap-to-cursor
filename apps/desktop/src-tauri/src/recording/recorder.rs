@@ -85,6 +85,14 @@ pub trait Recorder: Send + Sync {
     /// Ends the take; segments are joined into the take (`dir/take.mov` on the Mac, `dir/take.mp4` on Windows).
     fn stop(&self) -> anyhow::Result<TakeInfo>;
     fn discard(&self);
+    /// The container of the export: `mp4` (H.264), or `webm` when the platform has no H.264 encoder.
+    fn video_ext(&self) -> &'static str {
+        "mp4"
+    }
+    /// Whether this recorder sees mouse clicks (false on Wayland).
+    fn sees_clicks(&self) -> bool {
+        true
+    }
     fn export_mp4(
         &self,
         take: &Path,

@@ -22,6 +22,8 @@ const state = (over: object = {}) => ({
   mic_permission: "allowed",
   computer_audio: false,
   show_clicks: true,
+  clicks: true,
+  video_label: "MP4",
   countdown_s: 0,
   source: { area: { display: 1, rect: { x: 340, y: 196, w: 560, h: 420 } } },
   frame: { x: 340, y: 196, w: 560, h: 420 },
@@ -107,6 +109,13 @@ describe("ready control", () => {
     // The mic that is on but not denied: no popover.
     await push(state({ mic: true, mic_wanted: true, mic_permission: "allowed" }));
     expect(screen.queryByText(/Microphone is off for SnapToCursor/)).toBeNull();
+  });
+
+  it("no_show_clicks_when_the_recorder_cannot_see_clicks", async () => {
+    current = state({ clicks: false });
+    await mount(<Ready />);
+    expect(screen.queryByRole("button", { name: /Show clicks/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Record/ })).toBeTruthy();
   });
 
   it("a_record_that_fails_says_why", async () => {

@@ -30,6 +30,10 @@ export interface StatePayload {
   mic_permission: "not_asked" | "allowed" | "denied";
   computer_audio: boolean;
   show_clicks: boolean;
+  /** The recorder sees clicks (absent: yes); false hides Show clicks. */
+  clicks?: boolean;
+  /** `WebM` or `MP4` (absent: MP4). */
+  video_label?: string;
   countdown_s: number;
   source: Source | null;
   frame: Rect | null;

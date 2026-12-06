@@ -80,6 +80,10 @@ pub struct StatePayload {
     pub mic_permission: &'static str,
     pub computer_audio: bool,
     pub show_clicks: bool,
+    /// The recorder sees clicks: the ready control offers Show clicks only then.
+    pub clicks: bool,
+    /// What the export container is called: `WebM` or `MP4`.
+    pub video_label: &'static str,
     pub countdown_s: u8,
     pub source: Option<Source>,
     /// Where the source is on screen (global points): the picked area or display, or the
@@ -207,6 +211,8 @@ impl Recording {
             mic_permission: self.mic_permission_name(),
             computer_audio: cfg.computer_audio,
             show_clicks: cfg.show_clicks,
+            clicks: self.recorder.sees_clicks(),
+            video_label: video_label(self.recorder.as_ref()),
             countdown_s: cfg.countdown_s,
             source,
             frame,
@@ -1296,13 +1302,29 @@ pub struct EditorView {
     pub format: Format,
     pub goes_to: GoesTo,
     pub folder_name: String,
+    /// What the export container is called: `WebM` when the recorder exports WebM, else `MP4`.
+    pub video_label: &'static str,
     /// Reopened after a failed export: why it failed (the editor's red pill).
     pub failed: Option<String>,
 }
 
+/// The container the export is called in the editor: `WebM` when the recorder exports WebM.
+pub fn video_label(recorder: &dyn Recorder) -> &'static str {
+    if recorder.video_ext() == "webm" {
+        "WebM"
+    } else {
+        "MP4"
+    }
+}
+
 /// `init` with the take's URL and size, `cfg`'s format and Goes to, and the save folder's
 /// name (Downloads when none is set).
-pub fn editor_view(init: EditorInit, cfg: &RecordingConfig, folder: Option<&Path>) -> EditorView {
+pub fn editor_view(
+    init: EditorInit,
+    cfg: &RecordingConfig,
+    folder: Option<&Path>,
+    video_label: &'static str,
+) -> EditorView {
     let video_url = init
         .take
         .parent()
@@ -1330,6 +1352,7 @@ pub fn editor_view(init: EditorInit, cfg: &RecordingConfig, folder: Option<&Path
         folder_name: folder
             .map(crate::delivery::folder_display_name)
             .unwrap_or_else(|| "Downloads".into()),
+        video_label,
         failed,
     }
 }
@@ -1342,7 +1365,12 @@ pub async fn recording_editor_init(app: AppHandle) -> Result<Option<EditorView>,
     blocking(&app, move |r| {
         r.session
             .editor_init()
-            .map(|init| editor_view(init, &r.settings.get(), folder.as_deref()))
+            .map(|init| editor_view(
+                    init,
+                    &r.settings.get(),
+                    folder.as_deref(),
+                    video_label(r.recorder.as_ref()),
+                ))
     })
     .await
 }
@@ -2024,6 +2052,8 @@ mod tests {
             mic_permission: "allowed",
             computer_audio: false,
             show_clicks: true,
+            clicks: true,
+            video_label: "MP4",
             countdown_s: 0,
             source: Some(Source::Display { id: 1 }),
             frame: None,
@@ -2090,7 +2120,7 @@ mod tests {
             goes_to: GoesTo::Folder,
             ..RecordingConfig::default()
         };
-        let v = editor_view(init.clone(), &cfg, Some(Path::new("/Users/x/Receipts")));
+        let v = editor_view(init.clone(), &cfg, Some(Path::new("/Users/x/Receipts")), "MP4");
         let url = v.video_url.clone().unwrap();
         assert!(url.ends_with("/rec_abc/take.mov"), "{url}");
         assert_eq!(
@@ -2107,7 +2137,7 @@ mod tests {
         assert_eq!(json["failed"], serde_json::Value::Null);
         // No take on disk here: its size is unknown.
         assert_eq!(json["take_bytes"], 0);
-        assert_eq!(editor_view(init, &cfg, None).folder_name, "Downloads");
+        assert_eq!(editor_view(init, &cfg, None, "MP4").folder_name, "Downloads");
     }
 
     /// The take's size on disk goes to the editor, for the MP4 estimate.
@@ -2126,7 +2156,7 @@ mod tests {
             mic: false,
         };
         assert_eq!(
-            editor_view(init, &RecordingConfig::default(), None).take_bytes,
+            editor_view(init, &RecordingConfig::default(), None, "MP4").take_bytes,
             1234
         );
     }
@@ -2146,14 +2176,14 @@ mod tests {
         s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
         s.wait_export();
         let init = s.reopen_last().unwrap();
-        let v = editor_view(init, &RecordingConfig::default(), None);
+        let v = editor_view(init, &RecordingConfig::default(), None, "MP4");
         assert_eq!(v.failed.as_deref(), Some("disk full"));
         s.esc();
         // A fresh take has none.
         recording(&s);
         let init = s.stop().unwrap();
         assert_eq!(
-            editor_view(init, &RecordingConfig::default(), None).failed,
+            editor_view(init, &RecordingConfig::default(), None, "MP4").failed,
             None
         );
     }

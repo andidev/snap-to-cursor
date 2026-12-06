@@ -615,7 +615,7 @@ impl SnapServer {
             kept_audio_text(m),
             take.display(),
             sheet_text(motion.len()),
-            clicks_text(&clicks),
+            clicks_text(&clicks, m.clicks_unseen),
             motion_text(&motion),
             drill_text(motion.len()),
         );

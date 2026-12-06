@@ -94,6 +94,7 @@ fn content_type(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()) {
         Some("mov") => "video/quicktime",
         Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
         Some("gif") => "image/gif",
         Some("jpg" | "jpeg") => "image/jpeg",
         _ => "application/octet-stream",
@@ -253,6 +254,9 @@ mod tests {
         std::fs::write(caps.join("rec_1/take.mp4"), vec![0u8; 10]).unwrap();
         let take_mp4 = respond(&caps, "rec_1/take.mp4", None);
         assert_eq!(header(&take_mp4, "Content-Type"), Some("video/mp4"));
+        std::fs::write(caps.join("rec_1/take.webm"), vec![0u8; 10]).unwrap();
+        let webm = respond(&caps, "rec_1/take.webm", None);
+        assert_eq!(header(&webm, "Content-Type"), Some("video/webm"));
         let mp4 = respond(&caps, "rec_1/video.mp4", None);
         assert_eq!(header(&mp4, "Content-Type"), Some("video/mp4"));
     }

@@ -61,9 +61,14 @@ pub fn fmt_time(ms: u64) -> String {
     format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
 }
 
-pub fn clicks_text(clicks: &[Click]) -> String {
+/// `unseen`: the recorder can't see clicks (Wayland), so none is not "no clicks happened".
+pub fn clicks_text(clicks: &[Click], unseen: bool) -> String {
     if clicks.is_empty() {
-        return "no clicks".into();
+        return if unseen {
+            "clicks aren't recorded on Wayland".into()
+        } else {
+            "no clicks".into()
+        };
     }
     clicks
         .iter()
@@ -266,6 +271,12 @@ mod tests {
     }
 
     #[test]
+    fn unseen_clicks_say_so() {
+        assert_eq!(clicks_text(&[], true), "clicks aren't recorded on Wayland");
+        assert_eq!(clicks_text(&[], false), "no clicks");
+    }
+
+    #[test]
     fn text_formats_match_spec() {
         assert_eq!(fmt_time(2400), "0:02.4");
         assert_eq!(fmt_time(65000), "1:05.0");
@@ -274,10 +285,10 @@ mod tests {
                 t_ms: 2400,
                 x: 954,
                 y: 342
-            }]),
+            }], false),
             "0:02.4 click at (954, 342)"
         );
-        assert_eq!(clicks_text(&[]), "no clicks");
+        assert_eq!(clicks_text(&[], false), "no clicks");
         let k = |start_ms, end_ms, rect, quick| KeptMotion {
             motion: Motion {
                 start_ms,

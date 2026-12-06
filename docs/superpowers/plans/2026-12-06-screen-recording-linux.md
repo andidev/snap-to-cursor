@@ -19,7 +19,7 @@
 
 - Ubuntu 24.04.5, GStreamer 1.24.2, PipeWire 1.0.5. Present: `pipewiresrc` (gstreamer1.0-pipewire), `vp8enc`, `vp9enc`, `opusenc`, `vorbisenc`, `webmmux`, `mp4mux`, `matroskademux`, `qtdemux`, `vp8dec`, `pulsesrc`, `audiomixer`, `videocrop`, `appsrc`, `appsink`. Absent: `x264enc`, `openh264enc`, `vah264enc`, `vaapih264enc`, `h264parse`, `avdec_h264`, `openh264dec`, and every AAC encoder.
 - `gstreamer1.0-plugins-bad` (Ubuntu universe, not installed) carries `openh264enc` (with `libopenh264-7`, BSD) and `va`: the `.deb` recommends it.
-- **The AppImage bundles `libgstreamer-1.0.so.0` and friends but no plugins.** With the bundled libs, GStreamer finds **no plugins at all** (1 plugin, 2 features), so neither our pipelines nor WebKit video would work. With `GST_PLUGIN_SYSTEM_PATH=/usr/lib/x86_64-linux-gnu/gstreamer-1.0` it finds all 112 system plugins and encodes. Fix in Task 2: don't bundle `libgst*` (system GStreamer, which every WebKitGTK desktop has), and set the plugin path at startup as a fallback.
+- **The AppImage bundles `libgstreamer-1.0.so.0` and friends but no plugins.** With the bundled libs, GStreamer finds **no plugins at all** (1 plugin, 2 features), so neither our pipelines nor WebKit video would work. With `GST_PLUGIN_SYSTEM_PATH=/usr/lib/x86_64-linux-gnu/gstreamer-1.0` it finds all 112 system plugins and encodes. Fix in Task 2. linuxdeploy has no exclude env var and Tauri passes no `--exclude-library`, so the bundle keeps `libgst*`. A core bundled from the 22.04 build (1.20) also refuses newer plugins (GStreamer rejects a plugin whose minor version is above the core's). So at startup inside an AppImage the app re-execs itself once with a private dir of symlinks to the system's `libgst*` first on `LD_LIBRARY_PATH` (linuxdeploy writes RUNPATH, which LD_LIBRARY_PATH overrides), plus the system plugin path and scanner. WebKit and our pipelines then use the system's GStreamer.
 - No GStreamer dev files on the VM or in WSL, and no sudo: `~/gstdev/root` holds them, extracted from the `-dev` debs (`PKG_CONFIG_PATH=$HOME/gstdev/root/usr/lib/x86_64-linux-gnu/pkgconfig`).
 - Restore tokens on GNOME 46 / KDE 5.27, the KDE dialog and two displays are checked in Task 8's checklist.
 
@@ -57,7 +57,7 @@ The portal can't leave windows out, on Wayland or X11. So:
 2. **No H.264 encoder (stock Ubuntu).** Export must still succeed, as WebM, named `video.webm`, with the bar saying WebM. → `encoder_choice_*` (Task 3), `lx_export_without_h264_is_webm` (Task 3).
 3. **The portal dialog cancelled, or the portal missing** (KDE without xdg-desktop-portal-kde, a minimal WM). `start` returns an error the session already shows ("could not start the recording: …"); nothing is left recording or half-written; the next try asks again. → `lx_cancelled_portal_leaves_nothing` (Task 6, run with the dialog cancelled by Esc).
 4. **The static screen.** Mutter sends frames only on damage, like WGC. A still take keeps its wall-clock length (the writer repeats the last frame at pause and stop). → `lx_still_screen_keeps_its_length` (Task 6).
-5. **The AppImage on a newer distro.** Recording and editor playback must use the system's GStreamer plugins. → `gst_env_*` (Task 2), checklist step 28 (AppImage on the VM).
+5. **The AppImage on a newer distro.** Recording and editor playback must use the system's GStreamer and plugins. → `system_gst_*` (Task 2), checklist step 28 (AppImage on the VM: `/proc/<pid>/maps` shows the system's libgstreamer).
 
 ---
 
@@ -89,24 +89,28 @@ The portal can't leave windows out, on Wayland or X11. So:
 
 **Files:**
 - Modify: `apps/desktop/src-tauri/Cargo.toml` (Linux deps: `gstreamer`, `gstreamer-app`, `gstreamer-video`, `gstreamer-audio`, `gstreamer-pbutils` 0.25, default features; x11rb gains `xinput`). Check `cargo tree -d` shows one `glib` (0.22, shared with gtk); if 0.25 pulls another glib, pick the gstreamer release that matches.
-- Modify: `.github/workflows/test.yml`, `.github/workflows/release.yml` (apt: `libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev`; release's AppImage step gets `LINUXDEPLOY_EXCLUDED_LIBRARIES: "libgst*"` so the system's GStreamer is used); `tauri.linux.conf.json` (`deb.depends` adds `gstreamer1.0-pipewire`, `gstreamer1.0-plugins-good`; `deb.recommends` adds `gstreamer1.0-plugins-bad`)
+- Modify: `.github/workflows/test.yml`, `.github/workflows/release.yml` (apt: `libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev`); `tauri.linux.conf.json` (`deb.depends` adds `gstreamer1.0-pipewire`, `gstreamer1.0-plugins-good`; `deb.recommends` adds `gstreamer1.0-plugins-bad`)
 - Create: `src/recording/linux_rules.rs` (pure, `#[cfg(target_os = "linux")]`), `src/recording/linux_gst.rs`
-- Modify: `src/main.rs` or the earliest Linux setup point in `src/app.rs` (call `linux_gst::fix_plugin_path()` before any thread or WebKit starts)
+- Modify: `src/main.rs` (on Linux, first thing: `linux_gst::use_system_gstreamer()`, before any thread or WebKit starts)
 
 **Interfaces:**
 - Produces, in `linux_rules.rs`:
   ```rust
-  /// The env vars to set so GStreamer loads the system's plugins: only inside an AppImage
-  /// (`appimage` is $APPIMAGE), only for vars not set already. `existing(dir)` says if a dir exists.
-  /// Plugin dirs, first that exist: /usr/lib/x86_64-linux-gnu/gstreamer-1.0, /usr/lib64/gstreamer-1.0, /usr/lib/gstreamer-1.0.
-  /// Scanner, first that exists: /usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner, /usr/libexec/gstreamer-1.0/gst-plugin-scanner, /usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner.
-  pub fn gst_env(appimage: Option<&str>, set: &dyn Fn(&str) -> bool, existing: &dyn Fn(&str) -> bool) -> Vec<(&'static str, String)>;
+  pub struct GstPlan { pub links: Vec<(String, String)>, pub env: Vec<(&'static str, String)> }
+  /// What to do inside an AppImage so GStreamer is the system's. None unless all hold: `appimage` ($APPIMAGE) is set,
+  /// `marker` (SNAPTOCURSOR_SYSTEM_GST) is not, `bundled` (the libgst*.so.0 file names in $APPDIR/usr/lib) is non-empty,
+  /// and each exists in the system lib dir (the first of /usr/lib/x86_64-linux-gnu, /usr/lib64, /usr/lib holding libgstreamer-1.0.so.0).
+  /// links: (link path in `dir`, system target) per bundled lib. env: LD_LIBRARY_PATH = dir, then ":" + the old value if any;
+  /// GST_PLUGIN_SYSTEM_PATH_1_0 = <libdir>/gstreamer-1.0 (unless set); GST_PLUGIN_SCANNER_1_0 = first existing of
+  /// /usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner, /usr/libexec/gstreamer-1.0/gst-plugin-scanner,
+  /// /usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner (unless set); SNAPTOCURSOR_SYSTEM_GST = 1.
+  pub fn system_gst_plan(appimage: Option<&str>, marker: Option<&str>, bundled: &[String], dir: &str,
+      old_ld: Option<&str>, set: &dyn Fn(&str) -> bool, existing: &dyn Fn(&str) -> bool) -> Option<GstPlan>;
   ```
-  It returns `GST_PLUGIN_SYSTEM_PATH_1_0` and `GST_PLUGIN_SCANNER_1_0`.
-- Produces, in `linux_gst.rs`: `pub fn fix_plugin_path()` (applies `gst_env` with `std::env::set_var`), `pub fn init() -> anyhow::Result<()>` (`gst::init` once, `OnceLock`), `pub fn has(element: &str) -> bool` (registry lookup after `init`).
+- Produces, in `linux_gst.rs`: `pub fn use_system_gstreamer()` (reads the environment and `$APPDIR/usr/lib`, applies `system_gst_plan` with `dir` = `$XDG_RUNTIME_DIR/snaptocursor-gst` (else a temp dir), makes the links, sets the env, `execv("/proc/self/exe", args)`; any failure logs and carries on unchanged), `pub fn init() -> anyhow::Result<()>` (`gst::init` once, `OnceLock`), `pub fn has(element: &str) -> bool` (registry lookup after `init`).
 
-- [ ] **Step 1: Write the failing tests**: `gst_env_only_in_an_appimage` (no `$APPIMAGE` → empty), `gst_env_keeps_what_is_set` (`GST_PLUGIN_SYSTEM_PATH_1_0` set → not returned), `gst_env_picks_existing_dirs` (only `/usr/lib64/gstreamer-1.0` exists → that); `lx_gst_finds_the_recording_elements` (`#[ignore]`): after `init`, `has` is true for `pipewiresrc`, `vp8enc`, `opusenc`, `webmmux`, `vp8dec`, `matroskademux`, `pulsesrc`, `appsrc`, `appsink`, `videocrop`.
-- [ ] **Step 2: Run** `lxcargo test gst_env` and expect FAIL.
+- [ ] **Step 1: Write the failing tests**: `system_gst_only_in_an_appimage` (no `$APPIMAGE` → None; marker set → None; no bundled libgst → None); `system_gst_needs_every_lib` (one bundled lib missing on the system → None); `system_gst_links_and_env` (bundled `libgstreamer-1.0.so.0` and `libgstvideo-1.0.so.0`, system dir `/usr/lib64` → two links to `/usr/lib64/…`, LD_LIBRARY_PATH `dir:old`, plugin path `/usr/lib64/gstreamer-1.0`, marker `1`); `system_gst_keeps_what_is_set` (`GST_PLUGIN_SYSTEM_PATH_1_0` set → not in env); `lx_gst_finds_the_recording_elements` (`#[ignore]`): after `init`, `has` is true for `pipewiresrc`, `vp8enc`, `opusenc`, `webmmux`, `vp8dec`, `matroskademux`, `pulsesrc`, `appsrc`, `appsink`, `videocrop`.
+- [ ] **Step 2: Run** `lxcargo test system_gst` and expect FAIL.
 - [ ] **Step 3: Implement**; `cargo deny check licenses` (WSL) passes.
 - [ ] **Step 4: Run** `lxcargo test`, `lxvm cargo test -- --ignored lx_gst`, Windows `cargo test`: PASS.
 - [ ] **Step 5: Commit** `build(linux): gstreamer for recording; the AppImage uses the system's gstreamer`
@@ -270,6 +274,6 @@ What it does (mirrors `WinRecorder`):
 - [ ] **Step 1: Build on the VM** (`cargo build --features tauri/custom-protocol`, CARGO_INCREMENTAL=0; free disk first if needed) and run it with `~/bin/autostartlike`. Alt+Shift+1, record an area 3 s, stop: the editor opens and plays the WebM.
 - [ ] **Step 2: Run section 17 on GNOME Wayland**, driving input with VBox keyboard/mouse, `ydotool`-free scripted D-Bus calls and the MCP tools over HTTP.
 - [ ] **Step 3: Switch to GNOME Xorg, then KDE Plasma** (memory: session switching) and run the steps that differ: portal dialog and restore token, clicks and rings (Xorg), tray label, clipboard paste, two displays (`--monitor-count 2`, then restore the snapshot).
-- [ ] **Step 4: AppImage**: build one on the VM (`tauri build --bundles appimage` with `LINUXDEPLOY_EXCLUDED_LIBRARIES='libgst*'`); check no `libgst*` in it, and that recording and editor playback work from it.
+- [ ] **Step 4: AppImage**: build one on the VM (`tauri build --bundles appimage`); check that the running app maps the system's `libgstreamer-1.0.so.0` (`/proc/<pid>/maps`), and that recording and editor playback work from it.
 - [ ] **Step 5: Fix what fails** (each fix with its test, its own commit), re-run the step.
 - [ ] **Step 6: Write the results file** in the Windows results' format; full tests green; **commit** `docs(recording): linux checklist, readme and changelog`

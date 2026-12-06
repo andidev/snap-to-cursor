@@ -393,7 +393,8 @@ impl RecSession {
         self.set_phase(st, Phase::Ready);
         let cfg = self.settings.get();
         let (id, dir) = self.store.new_recording_dir()?;
-        let record = new_record(&dir, &source, cfg.format);
+        let mut record = new_record(&dir, &source, cfg.format);
+        record.media.as_mut().expect("media").clicks_unseen = !self.recorder.sees_clicks();
         // A mic not allowed (denied, or not asked yet) is left off: the recording still works.
         let mic_device = cfg
             .mic_device
@@ -848,7 +849,7 @@ impl RecSession {
         let result = self.produce(eg, &dir, &mut rec, goes_to);
         // Whatever this export left under its own part names (all of it when it failed or
         // was cancelled; nothing once committed).
-        for part in part_names(eg) {
+        for part in part_names(eg, self.recorder.video_ext()) {
             let _ = std::fs::remove_file(dir.join(part));
         }
         let mut st = self.lock();
@@ -898,12 +899,14 @@ impl RecSession {
     ) -> anyhow::Result<(&'static str, String)> {
         let media = rec.media.as_mut().expect("media");
         let (trim, format) = (media.trim, media.format);
+        let video_ext = self.recorder.video_ext();
         let (ext, mime) = match format {
+            Format::Mp4 if video_ext == "webm" => ("webm", "video/webm"),
             Format::Mp4 => ("mp4", "video/mp4"),
             Format::Gif => ("gif", "image/gif"),
         };
         let out = dir.join(format!("video.{ext}"));
-        let [part_mp4, part_gif, part_contact] = part_names(eg).map(|n| dir.join(n));
+        let [part_mp4, part_gif, part_contact] = part_names(eg, video_ext).map(|n| dir.join(n));
         let part = if format == Format::Mp4 {
             part_mp4
         } else {
@@ -936,7 +939,7 @@ impl RecSession {
         {
             let st = self.lock();
             anyhow::ensure!(st.export_gen == eg, "cancelled");
-            for old in ["video.mp4", "video.gif", "contact.jpg"] {
+            for old in ["video.mp4", "video.webm", "video.gif", "contact.jpg"] {
                 let _ = std::fs::remove_file(dir.join(old));
             }
             std::fs::rename(&part, &out)?;
@@ -1103,14 +1106,15 @@ fn new_record(dir: &Path, source: &Source, format: Format) -> CaptureRecord {
             export: Export::Pending,
             clicks: vec![],
             motion: vec![],
+            clicks_unseen: false,
         }),
     }
 }
 
-/// The files one export writes before it commits: MP4, GIF, contact sheet.
-fn part_names(eg: u64) -> [String; 3] {
+/// The files one export writes before it commits: video (MP4 or WebM), GIF, contact sheet.
+fn part_names(eg: u64, video_ext: &str) -> [String; 3] {
     [
-        format!("video.{eg}.part.mp4"),
+        format!("video.{eg}.part.{video_ext}"),
         format!("video.{eg}.part.gif"),
         format!("contact.{eg}.part.jpg"),
     ]
@@ -1157,6 +1161,10 @@ mod tests {
         dropped_mic: AtomicUsize,
         /// Write `take.mp4` (the Windows recorder) instead of `take.mov`.
         mp4: std::sync::atomic::AtomicBool,
+        /// Export WebM (`video_ext` is `webm`).
+        webm: std::sync::atomic::AtomicBool,
+        /// `sees_clicks` answer; true unless `unseen` is set.
+        unseen: std::sync::atomic::AtomicBool,
         /// The take path the last export was asked to read.
         exported_from: Mutex<Option<PathBuf>>,
     }
@@ -1201,7 +1209,9 @@ mod tests {
             let dir = self.dir.lock().unwrap().clone().unwrap();
             let opts = self.opts.lock().unwrap().clone().unwrap();
             self.sender.lock().unwrap().take();
-            let path = dir.join(if self.mp4.load(Ordering::SeqCst) {
+            let path = dir.join(if self.webm.load(Ordering::SeqCst) {
+                "take.webm"
+            } else if self.mp4.load(Ordering::SeqCst) {
                 "take.mp4"
             } else {
                 "take.mov"
@@ -1221,6 +1231,16 @@ mod tests {
                 fps: 30,
                 audio,
             })
+        }
+        fn video_ext(&self) -> &'static str {
+            if self.webm.load(Ordering::SeqCst) {
+                "webm"
+            } else {
+                "mp4"
+            }
+        }
+        fn sees_clicks(&self) -> bool {
+            !self.unseen.load(Ordering::SeqCst)
         }
         fn discard(&self) {
             self.sender.lock().unwrap().take();
@@ -1752,6 +1772,31 @@ mod tests {
         let rec = record(&dir);
         assert_eq!(rec.path, dir.join("take.mp4"));
         assert_eq!(rec.mime, "video/mp4");
+    }
+
+    #[test]
+    fn webm_recorder_exports_video_webm() {
+        let r = rig();
+        r.rec.webm.store(true, Ordering::SeqCst);
+        let (dir, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
+        r.s.wait_export();
+        assert_eq!(
+            r.rec.exported_from.lock().unwrap().clone(),
+            Some(dir.join("take.webm"))
+        );
+        let rec = record(&dir);
+        assert_eq!(rec.path, dir.join("video.webm"));
+        assert_eq!(rec.mime, "video/webm");
+        assert!(!dir.join("video.mp4").exists());
+    }
+
+    #[test]
+    fn unseen_clicks_are_recorded_in_the_media() {
+        let r = rig();
+        r.rec.unseen.store(true, Ordering::SeqCst);
+        let (dir, _) = take(&r, 5_000);
+        assert!(record(&dir).media.unwrap().clicks_unseen);
     }
 
     #[test]
