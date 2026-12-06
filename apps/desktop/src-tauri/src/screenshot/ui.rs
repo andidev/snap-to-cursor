@@ -601,21 +601,38 @@ fn open_picker(app: &AppHandle, mode: PickerMode) {
     std::thread::spawn(move || start(&app, &session, pressed, mode));
 }
 
-/// The menu's Take Screenshot. Linux grabs before anything shows, while the menu is still fading
-/// out (it was in the image): wait for it to go first. GNOME's was gone after 300 ms; KDE
-/// Plasma's still showed faintly then.
-pub fn take_screenshot_from_menu(app: &AppHandle) {
-    #[cfg(target_os = "linux")]
-    {
-        const MENU_FADE: std::time::Duration = std::time::Duration::from_millis(500);
-        let app = app.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(MENU_FADE);
-            take_screenshot(&app);
-        });
+/// How long a tray menu item waits before its picker grabs the screen. Linux grabs before
+/// anything shows, while the menu is still fading out (it was in the image): wait for it to go
+/// first. GNOME's was gone after 300 ms; KDE Plasma's still showed faintly then.
+fn menu_fade() -> std::time::Duration {
+    if cfg!(target_os = "linux") {
+        std::time::Duration::from_millis(500)
+    } else {
+        std::time::Duration::ZERO
     }
-    #[cfg(not(target_os = "linux"))]
-    take_screenshot(app);
+}
+
+/// Opens a tray menu item's picker once the menu has faded (see [`menu_fade`]).
+fn after_menu_fade(app: &AppHandle, open: fn(&AppHandle)) {
+    let fade = menu_fade();
+    if fade.is_zero() {
+        return open(app);
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(fade);
+        open(&app);
+    });
+}
+
+/// The menu's Take Screenshot.
+pub fn take_screenshot_from_menu(app: &AppHandle) {
+    after_menu_fade(app, take_screenshot);
+}
+
+/// The menu's Record Screen: the Video picker's image showed the fading menu too.
+pub fn record_screen_from_menu(app: &AppHandle) {
+    after_menu_fade(app, record_screen);
 }
 
 /// Open With (an image file) or Edit Last Screenshot: the image opens in the editor on the
@@ -1415,6 +1432,14 @@ mod tests {
         assert_eq!(key_receiver(1, Some(1), shown), 1);
         assert_eq!(key_receiver(1, None, shown), 1);
         assert_eq!(key_receiver(1, Some(3), shown), 1);
+    }
+
+    /// Take Screenshot and Record Screen in the tray wait out the menu's fade on Linux (the VM's
+    /// Record Screen showed the menu in the picker's image).
+    #[test]
+    fn menu_items_wait_for_the_menu_to_fade_on_linux() {
+        let want = if cfg!(target_os = "linux") { 500 } else { 0 };
+        assert_eq!(menu_fade().as_millis(), want);
     }
 
     #[test]

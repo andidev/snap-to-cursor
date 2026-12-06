@@ -952,7 +952,9 @@ pub fn on_menu(app: &AppHandle, id: &str) {
     std::thread::spawn(move || {
         let s = &rec.session;
         match id.as_str() {
-            tray::RECORD_SCREEN if s.can_start() => crate::screenshot::ui::record_screen(&app),
+            tray::RECORD_SCREEN if s.can_start() => {
+                crate::screenshot::ui::record_screen_from_menu(&app)
+            }
             tray::EDIT_LAST => edit_last_capture(&app, &rec),
             tray::STOP => {
                 if let Err(e) = s.stop() {
