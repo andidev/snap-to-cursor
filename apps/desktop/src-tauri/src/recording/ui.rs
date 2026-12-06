@@ -946,17 +946,33 @@ pub fn on_shortcut(app: &AppHandle, shortcut: &Shortcut) -> bool {
     true
 }
 
+const NO_RECORDING_TITLE: &str = "Can't record the screen";
+
+/// The notification for the record shortcut where recording is off: the recorder's reason,
+/// else the platform's line. None where recording works.
+fn unsupported_notice(rec: &Recording) -> Option<(&'static str, &'static str)> {
+    (!rec.supported()).then(|| {
+        let why = rec.recorder.unsupported_reason();
+        (NO_RECORDING_TITLE, why.unwrap_or(crate::recording::session::UNSUPPORTED))
+    })
+}
+
 /// The record shortcut, however it arrived (the plugin, or on Linux `snaptocursor --record`
-/// from GNOME's custom shortcut): opens the picker in Video mode, or stops a recording.
+/// from GNOME's custom shortcut): opens the picker in Video mode, or stops a recording. Where
+/// recording is off it says why (GNOME's shortcut stays bound).
 pub fn record_shortcut_pressed(app: &AppHandle) {
     let Some(rec) = state(app) else {
         return;
     };
-    if !rec.supported() {
-        return;
-    }
     let app = app.clone();
     std::thread::spawn(move || {
+        // Just after login the portal may not have answered yet.
+        #[cfg(target_os = "linux")]
+        let _ = crate::recording::linux::wait_supported(Duration::from_secs(10));
+        if let Some((title, body)) = unsupported_notice(&rec) {
+            TauriNotifier(app.clone()).notify(title, body);
+            return;
+        }
         if on_record_shortcut(&rec.session) == ShortcutAction::OpenPicker {
             crate::screenshot::ui::record_screen(&app);
         }
@@ -1808,7 +1824,7 @@ mod tests {
         stops: AtomicUsize,
         fail_export: AtomicBool,
         mic_denied: AtomicBool,
-        /// Why recording is off here; `None` records.
+        /// Why recording is off here (empty: no more to say than the usual line); `None` records.
         refused: Mutex<Option<&'static str>>,
     }
 
@@ -1825,7 +1841,7 @@ mod tests {
         }
         fn request_mic(&self) {}
         fn unsupported_reason(&self) -> Option<&'static str> {
-            *self.refused.lock().unwrap()
+            self.refused.lock().unwrap().filter(|r| !r.is_empty())
         }
         fn start(
             &self,
@@ -2126,6 +2142,30 @@ mod tests {
         assert_eq!(json["mic_devices"][0]["name"], "MacBook Pro Microphone");
         assert_eq!(json["video_label"], "MP4");
         assert_eq!(json["unsupported_reason"], serde_json::Value::Null);
+    }
+
+    /// GNOME's custom shortcut (`snaptocursor --record`) stays bound when recording is off
+    /// here: pressed, it did nothing. It says why now.
+    #[test]
+    fn the_record_shortcut_says_why_when_recording_is_off() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = recording_for(d.path());
+        assert_eq!(unsupported_notice(&rec), None);
+        let recorder = Arc::new(FakeRecorder::default());
+        *recorder.refused.lock().unwrap() = Some("log in to Plasma (Wayland)");
+        let s = session(d.path(), recorder.clone());
+        let settings = RecordingSettings::load(&d.path().join(RECORDING_FILE));
+        let off = Recording::new(s, settings, recorder.clone(), Arc::new(LatestCapture::default()));
+        assert_eq!(
+            unsupported_notice(&off),
+            Some((NO_RECORDING_TITLE, "log in to Plasma (Wayland)"))
+        );
+        // With nothing more to say: the platform's line.
+        *recorder.refused.lock().unwrap() = Some("");
+        assert_eq!(
+            unsupported_notice(&off),
+            Some((NO_RECORDING_TITLE, crate::recording::session::UNSUPPORTED))
+        );
     }
 
     /// Plasma X11 offered Record Screen, then failed at the portal: it is unsupported up front,
