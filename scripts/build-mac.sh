@@ -36,4 +36,8 @@ if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
 fi
 
 cd "$ROOT"
-npx -y pnpm@10.29.3 build
+# The pnpm version comes from package.json's packageManager, which Renovate keeps current. A
+# version written here went stale when Renovate moved packageManager to 12: pnpm 10 then tried
+# to hand over to 12 and failed.
+PNPM_VERSION="$(node -p 'require("./package.json").packageManager.split("@")[1]')"
+npx -y "pnpm@$PNPM_VERSION" build
