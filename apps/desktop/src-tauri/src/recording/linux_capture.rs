@@ -46,6 +46,15 @@ fn asked_for_share(had_token: bool, took: Duration) -> bool {
     !had_token || took > ASKED_AFTER
 }
 
+/// What to say when the portal refuses even a session, from `XDG_SESSION_TYPE` and
+/// `XDG_CURRENT_DESKTOP`: KDE's portal shares the screen only under KWin on Wayland, and on
+/// Plasma X11 it refuses with "Portal request didn't succeed", which says nothing.
+fn refused_session_hint(session_type: &str, desktop: &str) -> Option<&'static str> {
+    let kde = desktop.split(':').any(|d| d.eq_ignore_ascii_case("KDE"));
+    (kde && session_type.eq_ignore_ascii_case("x11"))
+        .then_some("KDE Plasma shares the screen only in a Wayland session: log in to Plasma (Wayland)")
+}
+
 /// What the portal hands back for one Start.
 struct Shared {
     conn: zbus::Connection,
@@ -92,7 +101,13 @@ async fn share(token: Option<&str>) -> Result<Shared, ShareFailure> {
     };
     let session = match tokio::time::timeout(CALL_TIMEOUT, portal.create_session(Default::default())).await {
         Ok(Ok(s)) => s,
-        Ok(Err(e)) => return Err(other(anyhow!("the ScreenCast portal refused a session: {e}"))),
+        Ok(Err(e)) => {
+            let env = |k| std::env::var(k).unwrap_or_default();
+            return Err(other(match refused_session_hint(&env("XDG_SESSION_TYPE"), &env("XDG_CURRENT_DESKTOP")) {
+                Some(hint) => anyhow!("{hint} ({e})"),
+                None => anyhow!("the ScreenCast portal refused a session: {e}"),
+            }));
+        }
         Err(_) => return Err(other(anyhow!("the ScreenCast portal didn't answer"))),
     };
     let mut shared = Shared {
@@ -524,6 +539,14 @@ mod tests {
         assert!(asked_for_share(false, Duration::from_millis(100)));
         assert!(!asked_for_share(true, Duration::from_millis(300)));
         assert!(asked_for_share(true, Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn plasma_x11_says_to_use_wayland_when_the_portal_refuses() {
+        assert!(refused_session_hint("x11", "KDE").is_some_and(|h| h.contains("Wayland")));
+        assert!(refused_session_hint("x11", "foo:KDE").is_some());
+        assert_eq!(refused_session_hint("wayland", "KDE"), None);
+        assert_eq!(refused_session_hint("x11", "ubuntu:GNOME"), None);
     }
 
     /// An error before `on_lost` is armed stays for start; once armed it fires `on_lost` once, and
