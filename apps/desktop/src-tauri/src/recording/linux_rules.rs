@@ -22,15 +22,17 @@ const SCANNERS: [&str; 3] = [
 /// `libgst*.so.0` but no plugins, and a core older than the plugins refuses them. None unless
 /// `appimage` ($APPIMAGE) is set, `marker` (SNAPTOCURSOR_SYSTEM_GST) is not, `bundled` (the
 /// `libgst*.so.0` names in $APPDIR/usr/lib) is non-empty, and each exists in the system lib dir
-/// (the first of the usual dirs holding `libgstreamer-1.0.so.0`). `set` says whether an
-/// environment variable is set, `existing` whether a path exists.
+/// (the first of the usual dirs holding `libgstreamer-1.0.so.0`). `appdir` is $APPDIR, `var`
+/// an environment variable's value, `existing` whether a path exists.
+#[allow(clippy::too_many_arguments)]
 pub fn system_gst_plan(
     appimage: Option<&str>,
     marker: Option<&str>,
     bundled: &[String],
     dir: &str,
     old_ld: Option<&str>,
-    set: &dyn Fn(&str) -> bool,
+    appdir: &str,
+    var: &dyn Fn(&str) -> Option<String>,
     existing: &dyn Fn(&str) -> bool,
 ) -> Option<GstPlan> {
     if appimage.is_none() || marker.is_some() || bundled.is_empty() {
@@ -52,10 +54,20 @@ pub fn system_gst_plan(
         _ => dir.to_string(),
     };
     let mut env = vec![("LD_LIBRARY_PATH", ld)];
-    if !set("GST_PLUGIN_SYSTEM_PATH_1_0") {
-        env.push(("GST_PLUGIN_SYSTEM_PATH_1_0", format!("{libdir}/gstreamer-1.0")));
+    let plugins = format!("{libdir}/gstreamer-1.0");
+    match var("GST_PLUGIN_SYSTEM_PATH_1_0") {
+        None => env.push(("GST_PLUGIN_SYSTEM_PATH_1_0", plugins)),
+        // The AppImage's AppRun sets it to its own dir (with no plugins), and a set path hides
+        // the system's: add them after it. A path of the owner's own stays as it is.
+        Some(path) => {
+            let mut parts: Vec<&str> = path.split(':').filter(|p| !p.is_empty()).collect();
+            if parts.iter().all(|p| !appdir.is_empty() && p.starts_with(appdir)) {
+                parts.push(&plugins);
+                env.push(("GST_PLUGIN_SYSTEM_PATH_1_0", parts.join(":")));
+            }
+        }
     }
-    if !set("GST_PLUGIN_SCANNER_1_0") {
+    if var("GST_PLUGIN_SCANNER_1_0").is_none() {
         if let Some(s) = SCANNERS.iter().find(|s| existing(s)) {
             env.push(("GST_PLUGIN_SCANNER_1_0", s.to_string()));
         }
@@ -202,21 +214,21 @@ mod tests {
     #[test]
     fn system_gst_only_in_an_appimage() {
         let all = |_: &str| true;
-        let none = |_: &str| false;
+        let none = |_: &str| None;
         let b = libs(&["libgstreamer-1.0.so.0"]);
-        assert_eq!(system_gst_plan(None, None, &b, "/d", None, &none, &all), None);
-        assert_eq!(system_gst_plan(Some("/a.AppImage"), Some("1"), &b, "/d", None, &none, &all), None);
-        assert_eq!(system_gst_plan(Some("/a.AppImage"), None, &[], "/d", None, &none, &all), None);
-        assert!(system_gst_plan(Some("/a.AppImage"), None, &b, "/d", None, &none, &all).is_some());
+        assert_eq!(system_gst_plan(None, None, &b, "/d", None, "/app", &none, &all), None);
+        assert_eq!(system_gst_plan(Some("/a.AppImage"), Some("1"), &b, "/d", None, "/app", &none, &all), None);
+        assert_eq!(system_gst_plan(Some("/a.AppImage"), None, &[], "/d", None, "/app", &none, &all), None);
+        assert!(system_gst_plan(Some("/a.AppImage"), None, &b, "/d", None, "/app", &none, &all).is_some());
     }
 
     #[test]
     fn system_gst_needs_every_lib() {
         let b = libs(&["libgstreamer-1.0.so.0", "libgstvideo-1.0.so.0"]);
         let ex = |p: &str| p == "/usr/lib64/libgstreamer-1.0.so.0";
-        assert_eq!(system_gst_plan(Some("x"), None, &b, "/d", None, &|_| false, &ex), None);
+        assert_eq!(system_gst_plan(Some("x"), None, &b, "/d", None, "/app", &|_| None, &ex), None);
         // No system GStreamer at all.
-        assert_eq!(system_gst_plan(Some("x"), None, &b, "/d", None, &|_| false, &|_| false), None);
+        assert_eq!(system_gst_plan(Some("x"), None, &b, "/d", None, "/app", &|_| None, &|_| false), None);
     }
 
     #[test]
@@ -227,7 +239,7 @@ mod tests {
                 || p == "/usr/lib64/libgstvideo-1.0.so.0"
                 || p == "/usr/libexec/gstreamer-1.0/gst-plugin-scanner"
         };
-        let plan = system_gst_plan(Some("x"), None, &b, "/run/u/g", Some("/old"), &|_| false, &ex).unwrap();
+        let plan = system_gst_plan(Some("x"), None, &b, "/run/u/g", Some("/old"), "/app", &|_| None, &ex).unwrap();
         assert_eq!(
             plan.links,
             vec![
@@ -244,7 +256,7 @@ mod tests {
                 ("SNAPTOCURSOR_SYSTEM_GST", "1".to_string()),
             ]
         );
-        let plan = system_gst_plan(Some("x"), None, &b, "/run/u/g", None, &|_| false, &ex).unwrap();
+        let plan = system_gst_plan(Some("x"), None, &b, "/run/u/g", None, "/app", &|_| None, &ex).unwrap();
         assert_eq!(plan.env[0], ("LD_LIBRARY_PATH", "/run/u/g".to_string()));
     }
 
@@ -252,10 +264,40 @@ mod tests {
     fn system_gst_keeps_what_is_set() {
         let b = libs(&["libgstreamer-1.0.so.0"]);
         let ex = |p: &str| p.starts_with("/usr/lib/x86_64-linux-gnu/libgst") || p.ends_with("gst-plugin-scanner");
-        let set = |n: &str| n == "GST_PLUGIN_SYSTEM_PATH_1_0" || n == "GST_PLUGIN_SCANNER_1_0";
-        let plan = system_gst_plan(Some("x"), None, &b, "/d", None, &set, &ex).unwrap();
+        let set = |n: &str| {
+            (n == "GST_PLUGIN_SYSTEM_PATH_1_0" || n == "GST_PLUGIN_SCANNER_1_0").then(|| "/opt/gst".to_string())
+        };
+        let plan = system_gst_plan(Some("x"), None, &b, "/d", None, "/app", &set, &ex).unwrap();
         let names: Vec<_> = plan.env.iter().map(|(k, _)| *k).collect();
         assert_eq!(names, ["LD_LIBRARY_PATH", "SNAPTOCURSOR_SYSTEM_GST"]);
+    }
+
+    /// The AppImage's AppRun sets the plugin path to its own dir, which has no plugins
+    /// (`$APPDIR/usr/lib/gstreamer-1.0:`): GStreamer then skipped the system's, and recording
+    /// was off in the AppImage on the VM. The system's plugins go after it.
+    #[test]
+    fn system_gst_adds_the_system_plugins_to_the_appruns_path() {
+        let b = libs(&["libgstreamer-1.0.so.0"]);
+        let ex = |p: &str| p.starts_with("/usr/lib/x86_64-linux-gnu/libgst");
+        let apprun = |v: &'static str| {
+            move |n: &str| (n == "GST_PLUGIN_SYSTEM_PATH_1_0").then(|| v.to_string())
+        };
+        let path = |plan: GstPlan| {
+            plan.env
+                .into_iter()
+                .find(|(k, _)| *k == "GST_PLUGIN_SYSTEM_PATH_1_0")
+                .map(|(_, v)| v)
+        };
+        let var = apprun("/tmp/.mount_X/usr/lib/gstreamer-1.0:");
+        let plan = system_gst_plan(Some("x"), None, &b, "/d", None, "/tmp/.mount_X", &var, &ex);
+        assert_eq!(
+            path(plan.unwrap()).as_deref(),
+            Some("/tmp/.mount_X/usr/lib/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0")
+        );
+        // A path of the owner's own, outside the AppImage, stays as it is.
+        let var = apprun("/opt/gst:/tmp/.mount_X/usr/lib/gstreamer-1.0");
+        let plan = system_gst_plan(Some("x"), None, &b, "/d", None, "/tmp/.mount_X", &var, &ex);
+        assert_eq!(path(plan.unwrap()), None);
     }
 
     #[test]

@@ -61,7 +61,8 @@ pub fn use_system_gstreamer() {
     let appimage = std::env::var("APPIMAGE").ok();
     let marker = std::env::var("SNAPTOCURSOR_SYSTEM_GST").ok();
     let Some(appdir) = std::env::var_os("APPDIR") else { return };
-    let mut bundled: Vec<String> = std::fs::read_dir(PathBuf::from(appdir).join("usr/lib"))
+    let appdir_str = appdir.to_string_lossy().into_owned();
+    let mut bundled: Vec<String> = std::fs::read_dir(PathBuf::from(&appdir).join("usr/lib"))
         .map(|rd| {
             rd.flatten()
                 .filter_map(|e| e.file_name().into_string().ok())
@@ -88,7 +89,8 @@ pub fn use_system_gstreamer() {
         &bundled,
         &dir,
         old_ld.as_deref(),
-        &|n| std::env::var_os(n).is_some(),
+        &appdir_str,
+        &|n| std::env::var_os(n).map(|v| v.to_string_lossy().into_owned()),
         &|p| std::path::Path::new(p).exists(),
     ) else {
         if appimage.is_some() && marker.is_none() && !bundled.is_empty() {
