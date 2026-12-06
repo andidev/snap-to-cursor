@@ -471,3 +471,33 @@ mod tests {
         assert!(!cap.mic_ok());
     }
 }
+
+/// When a sound louder than `level` first reaches the default speakers before `until`, by
+/// the loopback stream's own clock (seconds on the performance counter).
+#[cfg(test)]
+pub(crate) fn first_loud(level: f32, until: Instant) -> Option<f64> {
+    let _com = Com::init().ok()?;
+    // SAFETY: COM is initialised for this thread; the packet is read before it is released.
+    unsafe {
+        let (s, _) = open_loopback(&enumerator().ok()?).ok()?;
+        while Instant::now() < until {
+            while s.capture.GetNextPacketSize().ok()? > 0 {
+                let (mut data, mut frames, mut flags, mut qpc) = (null_mut(), 0u32, 0u32, 0u64);
+                s.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc)).ok()?;
+                if frames == 0 {
+                    break;
+                }
+                let loud = (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 == 0 && !data.is_null())
+                    .then(|| std::slice::from_raw_parts(data as *const f32, frames as usize * 2))
+                    .and_then(|pcm| pcm.iter().position(|v| v.abs() > level));
+                s.capture.ReleaseBuffer(frames).ok()?;
+                if let Some(i) = loud {
+                    // The position is in 100 ns units.
+                    return Some(qpc as f64 / 1e7 + (i / 2) as f64 / MIX_RATE as f64);
+                }
+            }
+            std::thread::sleep(POLL);
+        }
+        None
+    }
+}

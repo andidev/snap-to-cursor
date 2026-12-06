@@ -47,6 +47,46 @@ pub(super) struct Opened {
     pub computer: bool,
 }
 
+/// The take file the writer writes: Media Foundation's [`TakeWriter`], or a test's.
+pub(super) trait TakeSink {
+    fn video(&mut self, t_ms: u64, bgra: &[u8]) -> anyhow::Result<()>;
+    fn audio(&mut self, t_ms: u64, pcm: &[i16]) -> anyhow::Result<()>;
+    fn finish(self, end_ms: u64) -> anyhow::Result<()>;
+}
+
+impl TakeSink for TakeWriter {
+    fn video(&mut self, t_ms: u64, bgra: &[u8]) -> anyhow::Result<()> {
+        TakeWriter::video(self, t_ms, bgra)
+    }
+
+    fn audio(&mut self, t_ms: u64, pcm: &[i16]) -> anyhow::Result<()> {
+        TakeWriter::audio(self, t_ms, pcm)
+    }
+
+    fn finish(self, end_ms: u64) -> anyhow::Result<()> {
+        TakeWriter::finish(self, end_ms)
+    }
+}
+
+/// The audio the writer mixes in: WASAPI's [`AudioCapture`], or a test's.
+pub(super) trait MixSource {
+    fn pull(&mut self, t_ms: u64, paused: bool) -> Vec<i16>;
+    fn mic_lost(&self) -> bool;
+}
+
+impl MixSource for AudioCapture {
+    fn pull(&mut self, t_ms: u64, paused: bool) -> Vec<i16> {
+        AudioCapture::pull(self, t_ms, paused)
+    }
+
+    fn mic_lost(&self) -> bool {
+        AudioCapture::mic_lost(self)
+    }
+}
+
+/// Makes the take file at the take's size, with an audio track or not.
+type MakeTake<T> = Box<dyn FnMut((u32, u32), bool) -> anyhow::Result<T>>;
+
 /// The mic and computer audio, as far as they open. Computer audio that can't open is
 /// retried without it; a mic that can't open (privacy settings) records without it.
 fn open_audio(mic: Option<&str>, loopback: bool) -> (Option<AudioCapture>, Opened) {
@@ -85,16 +125,15 @@ fn open_audio(mic: Option<&str>, loopback: bool) -> (Option<AudioCapture>, Opene
 }
 
 /// The writer thread: owns the take writer and the audio capture (both stay on it).
-struct Writer {
-    path: PathBuf,
-    fps: u32,
+struct Writer<T: TakeSink = TakeWriter, A: MixSource = AudioCapture> {
+    make: MakeTake<T>,
     shared: Arc<Shared>,
-    audio: Option<AudioCapture>,
+    audio: Option<A>,
     /// Audio frames handed to the writer so far.
     audio_frames: u64,
     last_pull: Instant,
     mic_reported: bool,
-    take: Option<TakeWriter>,
+    take: Option<T>,
     /// Why writing stopped, once it has.
     broken: Option<String>,
     pacer: Pacer,
@@ -105,7 +144,31 @@ struct Writer {
     fallback: (u32, u32),
 }
 
-impl Writer {
+impl<T: TakeSink, A: MixSource> Writer<T, A> {
+    fn new(
+        make: MakeTake<T>,
+        fps: u32,
+        audio: Option<A>,
+        mic_reported: bool,
+        fallback: (u32, u32),
+        shared: Arc<Shared>,
+    ) -> Self {
+        Writer {
+            make,
+            shared,
+            audio,
+            audio_frames: 0,
+            last_pull: Instant::now(),
+            mic_reported,
+            take: None,
+            broken: None,
+            pacer: Pacer::new(fps),
+            last: None,
+            ringed: false,
+            fallback,
+        }
+    }
+
     fn break_with(&mut self, e: anyhow::Error) {
         let why = format!("writing the recording failed: {e:#}");
         self.shared.fail(why.clone());
@@ -119,8 +182,8 @@ impl Writer {
             return false;
         }
         if self.take.is_none() {
-            let (w, h) = self.shared.size().unwrap_or(self.fallback);
-            match TakeWriter::create(&self.path, w, h, self.fps, self.audio.is_some()) {
+            let size = self.shared.size().unwrap_or(self.fallback);
+            match (self.make)(size, self.audio.is_some()) {
                 Ok(t) => self.take = Some(t),
                 Err(e) => {
                     self.break_with(e);
@@ -183,16 +246,19 @@ impl Writer {
         }
     }
 
-    /// Hands the mix up to take time `t_ms` to the writer (`None`: paused, drop it).
+    /// Hands the mix up to take time `t_ms` to the writer. Paused (`None`), or before the
+    /// stretch's first frame, take time stands still: what was captured is dropped. Kept,
+    /// it would play that much late for the rest of the take.
     fn pull(&mut self, t_ms: Option<u64>) {
         let Some(audio) = self.audio.as_mut() else {
             return;
         };
-        let Some(t_ms) = t_ms else {
+        let started = lock(&self.shared.clock).started();
+        let Some(t_ms) = t_ms.filter(|_| started) else {
             audio.pull(0, true);
             return;
         };
-        // Before the first frame there is no take yet; what is captured waits in the mix.
+        // The first frame is in but the take writer isn't made yet: the audio waits.
         let Some(take) = self.take.as_mut() else {
             return;
         };
@@ -209,11 +275,15 @@ impl Writer {
 
     /// Every 20 ms: audio, a lost mic, and the tap while the screen is still.
     fn tick(&mut self) {
-        let now = lock(&self.shared.clock).event_time(qpc_seconds());
+        let (now, started) = {
+            let clock = lock(&self.shared.clock);
+            (clock.event_time(qpc_seconds()), clock.started())
+        };
         if let Some(t) = now {
             self.repaint_rings(t);
         }
-        if self.last_pull.elapsed() >= AUDIO_EVERY {
+        // Until take time runs, the mix is dropped on every tick, so little of it waits.
+        if !started || self.last_pull.elapsed() >= AUDIO_EVERY {
             self.last_pull = Instant::now();
             self.pull(now);
         }
@@ -274,22 +344,10 @@ pub(super) fn spawn_writer(
         .spawn(move || {
             let (audio, opened) = open_audio(mic.as_deref(), loopback);
             let _ = opened_tx.send(opened);
-            let mut w = Writer {
-                path,
-                fps,
-                shared,
-                audio,
-                audio_frames: 0,
-                last_pull: Instant::now(),
-                // A mic asked for that didn't open is reported once, by the recorder.
-                mic_reported: !opened.mic,
-                take: None,
-                broken: None,
-                pacer: Pacer::new(fps),
-                last: None,
-                ringed: false,
-                fallback,
-            };
+            let make: MakeTake<TakeWriter> =
+                Box::new(move |(w, h), audio| TakeWriter::create(&path, w, h, fps, audio));
+            // A mic asked for that didn't open is reported once, by the recorder.
+            let mut w: Writer = Writer::new(make, fps, audio, !opened.mic, fallback, shared);
             loop {
                 match rx.recv_timeout(AUDIO_EVERY) {
                     Ok(WriterMsg::Frame(t, bgra)) => w.frame(t, bgra),
@@ -316,4 +374,248 @@ pub(super) fn spawn_writer(
         .recv()
         .map_err(|_| anyhow!("the recording writer ended"))?;
     Ok((tx, thread, opened))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::recording::windows_capture::Geometry;
+    use crate::recording::windows_rules::{frames_due, Mixer};
+    use crate::screenshot::Rect;
+
+    /// What a fake take file was given.
+    #[derive(Default)]
+    struct Log {
+        /// (take ms, first byte) of each video frame.
+        video: Vec<(u64, u8)>,
+        /// (take ms, samples) of each audio write.
+        audio: Vec<(u64, Vec<i16>)>,
+        end: Option<u64>,
+    }
+
+    struct FakeTake(Arc<Mutex<Log>>);
+
+    impl TakeSink for FakeTake {
+        fn video(&mut self, t_ms: u64, bgra: &[u8]) -> anyhow::Result<()> {
+            self.0.lock().unwrap().video.push((t_ms, bgra[0]));
+            Ok(())
+        }
+
+        fn audio(&mut self, t_ms: u64, pcm: &[i16]) -> anyhow::Result<()> {
+            self.0.lock().unwrap().audio.push((t_ms, pcm.to_vec()));
+            Ok(())
+        }
+
+        fn finish(self, end_ms: u64) -> anyhow::Result<()> {
+            self.0.lock().unwrap().end = Some(end_ms);
+            Ok(())
+        }
+    }
+
+    /// The mix handed out as `AudioCapture` does, fed by the test.
+    struct FakeAudio {
+        mixer: Arc<Mutex<Mixer>>,
+        emitted: u64,
+    }
+
+    impl MixSource for FakeAudio {
+        fn pull(&mut self, t_ms: u64, paused: bool) -> Vec<i16> {
+            let mut mixer = self.mixer.lock().unwrap();
+            if paused {
+                mixer.clear();
+                return Vec::new();
+            }
+            let n = frames_due(t_ms, self.emitted);
+            self.emitted += n as u64;
+            mixer.take(n)
+        }
+
+        fn mic_lost(&self) -> bool {
+            false
+        }
+    }
+
+    const SIZE: (u32, u32) = (4, 2);
+
+    /// A take frame filled with `v`.
+    fn frame(v: u8) -> Vec<u8> {
+        vec![v; (SIZE.0 * SIZE.1 * 4) as usize]
+    }
+
+    fn shared() -> Arc<Shared> {
+        let (tx, _) = mpsc::channel();
+        let geometry = Geometry {
+            rect: Rect { x: 0.0, y: 0.0, w: 4.0, h: 2.0 },
+            scale: 1.0,
+            origin: (0, 0),
+            px_per_phys: 1.0,
+        };
+        Shared::with(tx, geometry, Some(SIZE), None, Vec::new(), false)
+    }
+
+    fn writer<A: MixSource>(audio: Option<A>) -> (Writer<FakeTake, A>, Arc<Mutex<Log>>, Arc<Shared>) {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let to = log.clone();
+        let make: MakeTake<FakeTake> = Box::new(move |_, _| Ok(FakeTake(to.clone())));
+        let shared = shared();
+        (Writer::new(make, 30, audio, true, SIZE, shared.clone()), log, shared)
+    }
+
+    /// 100 ms of `v` on both channels.
+    fn tone(v: f32) -> Vec<f32> {
+        vec![v; 4800 * 2]
+    }
+
+    /// Audio captured before take time 0 (the capture starting, or before the first frame
+    /// after a resume) isn't in the take: what is written at take time t was heard at t.
+    #[test]
+    fn audio_before_the_first_frame_is_dropped() {
+        let mixer = Arc::new(Mutex::new(Mixer::new(1)));
+        let audio = FakeAudio { mixer: mixer.clone(), emitted: 0 };
+        let (mut w, log, shared) = writer(Some(audio));
+        // 100 ms heard while the capture starts; a tick before the first frame.
+        mixer.lock().unwrap().push(0, &tone(0.25));
+        let now = lock(&shared.clock).event_time(9.9);
+        w.pull(now);
+        // The first frame is take time 0; the next 100 ms are heard after it.
+        assert_eq!(lock(&shared.clock).frame_time(10.0, true), Some(0));
+        w.frame(0, frame(1));
+        mixer.lock().unwrap().push(0, &tone(0.5));
+        w.pull(Some(100));
+        {
+            let log = log.lock().unwrap();
+            let (at, pcm) = &log.audio[0];
+            assert_eq!((*at, pcm.len()), (0, 4800 * 2));
+            assert!(pcm.iter().all(|s| *s == 16384), "audio from before take time 0 at 0");
+        }
+
+        // Paused, resumed: what is heard before the next frame is left out as well.
+        assert_eq!(lock(&shared.clock).frame_time(10.1, true), Some(100));
+        lock(&shared.clock).pause();
+        w.pull(None);
+        lock(&shared.clock).resume();
+        mixer.lock().unwrap().push(0, &tone(0.25));
+        let now = lock(&shared.clock).event_time(20.0);
+        w.pull(now);
+        assert_eq!(lock(&shared.clock).frame_time(20.1, true), Some(100));
+        mixer.lock().unwrap().push(0, &tone(0.5));
+        w.pull(Some(200));
+        let log = log.lock().unwrap();
+        let (at, pcm) = log.audio.last().unwrap();
+        assert_eq!((*at, pcm.len()), (100, 4800 * 2));
+        assert!(pcm.iter().all(|s| *s == 16384), "audio from before the resume's first frame");
+    }
+
+    /// Plays on the default speakers until `until`: a faint hum, so computer audio keeps
+    /// coming as it does while anything plays (loopback sends nothing for silence), and
+    /// 20 ms of a loud 1 kHz square wave at `burst_at`.
+    fn speaker(burst_at: Instant, until: Instant) -> JoinHandle<()> {
+        use windows::Win32::Media::Audio::*;
+        use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+        std::thread::spawn(move || unsafe {
+            let _com = crate::platform::Com::init().unwrap();
+            let e: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
+            let device = e.GetDefaultAudioEndpoint(eRender, eConsole).unwrap();
+            let client: IAudioClient = device.Activate(CLSCTX_ALL, None).unwrap();
+            let format = WAVEFORMATEXTENSIBLE {
+                Format: WAVEFORMATEX {
+                    wFormatTag: 0xFFFE,
+                    nChannels: 2,
+                    nSamplesPerSec: 48_000,
+                    nAvgBytesPerSec: 48_000 * 8,
+                    nBlockAlign: 8,
+                    wBitsPerSample: 32,
+                    cbSize: (size_of::<WAVEFORMATEXTENSIBLE>() - size_of::<WAVEFORMATEX>()) as u16,
+                },
+                Samples: WAVEFORMATEXTENSIBLE_0 { wValidBitsPerSample: 32 },
+                dwChannelMask: 0x3,
+                SubFormat: windows::core::GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71),
+            };
+            // A 50 ms buffer, kept full.
+            client
+                .Initialize(
+                    AUDCLNT_SHAREMODE_SHARED,
+                    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                    500_000,
+                    0,
+                    &format as *const WAVEFORMATEXTENSIBLE as *const WAVEFORMATEX,
+                    None,
+                )
+                .unwrap();
+            let render: IAudioRenderClient = client.GetService().unwrap();
+            let size = client.GetBufferSize().unwrap();
+            let (mut burst, mut started) = (false, false);
+            let square = |i: usize, level: f32| if (i / 2 / 24) % 2 == 0 { level } else { -level };
+            while Instant::now() < until {
+                let n = size - client.GetCurrentPadding().unwrap();
+                if n > 0 {
+                    let data = render.GetBuffer(n).unwrap() as *mut f32;
+                    let out = std::slice::from_raw_parts_mut(data, n as usize * 2);
+                    for (i, s) in out.iter_mut().enumerate() {
+                        *s = square(i, 0.02);
+                    }
+                    if !burst && Instant::now() >= burst_at {
+                        burst = true;
+                        for (i, s) in out.iter_mut().take(960 * 2).enumerate() {
+                            *s = square(i, 0.5);
+                        }
+                    }
+                    render.ReleaseBuffer(n, 0).unwrap();
+                }
+                if !started {
+                    client.Start().unwrap();
+                    started = true;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let _ = client.Stop();
+        })
+    }
+
+    /// Computer audio is in the take at the time it played (by the loopback stream's own
+    /// clock), give or take a tick, even when the capture ran well before the first frame.
+    #[test]
+    #[ignore = "needs a Windows render endpoint"]
+    fn win_audio_lines_up_with_the_first_frame() {
+        let _hw = crate::recording::windows::tests::hardware();
+        let now = Instant::now();
+        let until = now + Duration::from_millis(1600);
+        let speaker = speaker(now + Duration::from_millis(900), until);
+        let reference = std::thread::spawn(move || {
+            crate::recording::windows_audio::first_loud(0.1, until)
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let audio = AudioCapture::start(None, true).expect("computer audio");
+        let (mut w, log, shared) = writer(Some(audio));
+        let ticks = |w: &mut Writer<FakeTake, AudioCapture>, ms: u64| {
+            let until = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < until {
+                w.tick();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        // The capture runs 300 ms before the first frame.
+        ticks(&mut w, 300);
+        let first = qpc_seconds();
+        assert_eq!(lock(&shared.clock).frame_time(first, true), Some(0));
+        w.frame(0, frame(1));
+        ticks(&mut w, 1000);
+        speaker.join().unwrap();
+        let played = reference.join().unwrap().expect("the burst on the speakers");
+        let played_ms = (played - first) * 1000.0;
+        let log = log.lock().unwrap();
+        let heard = log.audio.iter().find_map(|(at, pcm)| {
+            let i = pcm.iter().position(|s| s.unsigned_abs() > 3000)?;
+            Some(*at as f64 + (i / 2) as f64 / 48.0)
+        });
+        let heard = heard.expect("the burst in the take's audio");
+        let lag = heard - played_ms;
+        eprintln!("played at {played_ms:.1} ms, in the take at {heard:.1} ms: {lag:.1} ms late");
+        // About 50 ms: loopback hands packets over 20 to 25 ms late, and up to a tick of what
+        // came before the first frame stays. Without dropping it, about 170 ms.
+        assert!((-20.0..80.0).contains(&lag), "the audio is {lag:.1} ms late");
+    }
 }

@@ -325,6 +325,18 @@ pub(super) struct Shared {
 
 impl Shared {
     pub fn new(events: Sender<RecorderEvent>, plan: &Plan, monitors: Monitors, show_clicks: bool) -> Arc<Shared> {
+        Shared::with(events, plan.geometry, plan.size, plan.downscale, monitors, show_clicks)
+    }
+
+    /// The shared state from its parts, without a capture item (the writer's tests use it).
+    pub fn with(
+        events: Sender<RecorderEvent>,
+        geometry: Geometry,
+        size: Option<(u32, u32)>,
+        downscale: Option<u32>,
+        monitors: Monitors,
+        show_clicks: bool,
+    ) -> Arc<Shared> {
         Arc::new(Shared {
             events,
             stopping: AtomicBool::new(false),
@@ -333,13 +345,13 @@ impl Shared {
             failed: AtomicBool::new(false),
             frame_errors: AtomicU32::new(0),
             clock: Mutex::new(TakeClock::new()),
-            geometry: Mutex::new(plan.geometry),
-            size: Mutex::new(plan.size),
+            geometry: Mutex::new(geometry),
+            size: Mutex::new(size),
             clicks: Mutex::new(VecDeque::new()),
             last_tap: Mutex::new(None),
             monitors,
             show_clicks,
-            downscale: plan.downscale,
+            downscale,
         })
     }
 

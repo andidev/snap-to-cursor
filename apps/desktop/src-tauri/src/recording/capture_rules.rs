@@ -101,6 +101,12 @@ impl TakeClock {
     pub fn is_paused(&self) -> bool {
         self.paused
     }
+
+    /// Whether take time runs: not paused, and the stretch has its first frame. Before that
+    /// first frame, take time stands still.
+    pub fn started(&self) -> bool {
+        !self.paused && self.seg_first.is_some()
+    }
 }
 
 /// A BGRA frame scaled down so its long edge is at most `max_edge`. Rows of `src` are
@@ -236,6 +242,22 @@ mod tests {
         c.pause();
         c.resume();
         assert_eq!(c.frame_time(300.0, true), Some(1280));
+    }
+
+    #[test]
+    fn take_time_runs_from_each_stretch_first_frame() {
+        let mut c = TakeClock::new();
+        assert!(!c.started());
+        assert_eq!(c.frame_time(99.9, false), None);
+        assert!(!c.started());
+        c.frame_time(100.0, true);
+        assert!(c.started());
+        c.pause();
+        assert!(!c.started());
+        c.resume();
+        assert!(!c.started());
+        c.frame_time(101.0, true);
+        assert!(c.started());
     }
 
     /// Recording was asked for at host time 100.0 s, but the first frame written is
