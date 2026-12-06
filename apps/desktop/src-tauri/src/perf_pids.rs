@@ -71,6 +71,8 @@ pub fn page_loaded(label: &str) {
             at.elapsed().as_millis()
         );
     }
+}
+
 /// Windows: WebView2 has no per-webview renderer getter that works here (asking
 /// `GetProcessExtendedInfos` for a renderer's frames crashed WebView2 158 in our process). So this
 /// logs each window's browser pid, and `perf-pids failed <label>` when the window's renderer
