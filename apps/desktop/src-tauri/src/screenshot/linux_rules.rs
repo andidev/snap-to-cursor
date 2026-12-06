@@ -427,9 +427,72 @@ pub fn shortcut_route(session: SessionKind, gnome: bool) -> Route {
     }
 }
 
+/// The X server's work areas (`_GTK_WORKAREAS_D<n>`, else `_NET_WORKAREA`: four cardinals
+/// each), in X root px divided by `x_scale`, so in the layout's coordinates ([`Display::place`]).
+/// X11 sessions scale the root by the display's scale; Xwayland's root is the layout itself (1).
+pub fn work_rects(cardinals: &[u32], x_scale: f64) -> Vec<Rect> {
+    let s = if x_scale > 0. { x_scale } else { 1. };
+    cardinals
+        .chunks_exact(4)
+        .map(|c| Rect {
+            x: c[0] as f64 / s,
+            y: c[1] as f64 / s,
+            w: c[2] as f64 / s,
+            h: c[3] as f64 / s,
+        })
+        .collect()
+}
+
+/// A display's work area in points: the work area over its place in the layout (GNOME's top
+/// bar and Ubuntu's dock left out), mapped into its frame. `None` when no work area covers
+/// part of it (then the whole display counts).
+pub fn work_area(display: &Display, works: &[Rect]) -> Option<Rect> {
+    let p = display.place;
+    let f = display.frame;
+    if p.w <= 0. || p.h <= 0. {
+        return None;
+    }
+    let a = works
+        .iter()
+        .filter_map(|w| w.intersect(&p))
+        .max_by(|a, b| (a.w * a.h).total_cmp(&(b.w * b.h)))?;
+    let (sx, sy) = (f.w / p.w, f.h / p.h);
+    Some(Rect {
+        x: f.x + (a.x - p.x) * sx,
+        y: f.y + (a.y - p.y) * sy,
+        w: a.w * sx,
+        h: a.h * sy,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_area_leaves_out_the_top_bar_and_the_dock() {
+        // The VM's GNOME: top bar 29 px, Ubuntu's dock 66 px on the left.
+        let works = work_rects(&[66, 29, 1214, 771], 1.);
+        let d = Display { id: 1, frame: r(0., 0., 1280., 800.), place: r(0., 0., 1280., 800.) };
+        assert_eq!(work_area(&d, &works), Some(r(66., 29., 1214., 771.)));
+        // A second display to the right, which Mutter's per-display list covers on its own.
+        let works = work_rects(&[66, 29, 1214, 771, 1280, 0, 1200, 675], 1.);
+        let d2 = Display { id: 2, frame: r(1280., 0., 1200., 675.), place: r(1280., 0., 1200., 675.) };
+        assert_eq!(work_area(&d2, &works), Some(r(1280., 0., 1200., 675.)));
+        // None over it: none.
+        assert_eq!(work_area(&d2, &work_rects(&[66, 29, 1214, 771], 1.)), None);
+        assert_eq!(work_area(&d, &[]), None);
+    }
+
+    #[test]
+    fn work_area_follows_the_scale() {
+        // Mutter's physical layout: place 2400x1350 px at scale 2, frame 1200x675 points.
+        let d = Display { id: 2, frame: r(1280., 0., 1200., 675.), place: r(1280., 0., 2400., 1350.) };
+        let works = work_rects(&[1280, 64, 2400, 1286], 1.);
+        assert_eq!(work_area(&d, &works), Some(r(1280., 32., 1200., 643.)));
+        // An X11 session at scale 2: the root is in px, the layout in points.
+        assert_eq!(work_rects(&[0, 58, 2560, 1542], 2.), vec![r(0., 29., 1280., 771.)]);
+    }
 
     #[test]
     fn gnome_keeps_the_shortcut_on_x11_too() {

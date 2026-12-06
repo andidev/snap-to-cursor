@@ -303,6 +303,49 @@ pub fn display_frames() -> Vec<(u32, Rect)> {
     displays().iter().map(|d| (d.id, d.frame)).collect()
 }
 
+/// Display `id`'s work area in points: without GNOME's top bar, Ubuntu's dock or KDE's panel.
+/// GTK on Wayland gives only the whole display, but the compositor also runs Xwayland's
+/// window manager and publishes the work areas there, as it does on X11. `None` without an X
+/// server or an answer.
+pub fn work_area(id: u32) -> Option<Rect> {
+    let display = displays().into_iter().find(|d| d.id == id)?;
+    let x_scale = match session() {
+        SessionKind::X11 => display_scale(id),
+        _ => 1.,
+    };
+    let cardinals = x_work_areas().ok()??;
+    rules::work_area(&display, &rules::work_rects(&cardinals, x_scale))
+}
+
+/// The root window's `_GTK_WORKAREAS_D<desktop>` (Mutter: one per display), else the current
+/// desktop's `_NET_WORKAREA`.
+fn x_work_areas() -> anyhow::Result<Option<Vec<u32>>> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+    let (conn, screen) = x11rb::rust_connection::RustConnection::connect(None)?;
+    let root = conn.setup().roots[screen].root;
+    let atom = |name: &str| -> anyhow::Result<u32> {
+        Ok(conn.intern_atom(false, name.as_bytes())?.reply()?.atom)
+    };
+    let cardinals = |name: u32| -> anyhow::Result<Vec<u32>> {
+        let reply = conn
+            .get_property(false, root, name, AtomEnum::CARDINAL, 0, 1024)?
+            .reply()?;
+        Ok(reply.value32().map(|v| v.collect()).unwrap_or_default())
+    };
+    let desktop = cardinals(atom("_NET_CURRENT_DESKTOP")?)?
+        .first()
+        .copied()
+        .unwrap_or(0);
+    let gtk = cardinals(atom(&format!("_GTK_WORKAREAS_D{desktop}"))?)?;
+    if gtk.len() >= 4 {
+        return Ok(Some(gtk));
+    }
+    let net = cardinals(atom("_NET_WORKAREA")?)?;
+    let start = desktop as usize * 4;
+    Ok(net.get(start..start + 4).map(<[u32]>::to_vec))
+}
+
 /// How long an answer about the layout is kept: one shortcut press asks several times.
 const LAYOUT_KEPT: Duration = Duration::from_secs(1);
 static LAYOUT: Mutex<Option<(Instant, Layout)>> = Mutex::new(None);

@@ -986,6 +986,19 @@ struct Layout {
     take_px: Option<(u32, u32)>,
     /// The Dock's inset on the source's display, in points.
     dock: f64,
+    /// Linux: the source display's work area (without GNOME's top bar and Ubuntu's dock), which
+    /// the pill keeps within; `None` elsewhere or unknown (the whole display).
+    work: Option<Rect>,
+}
+
+/// The work area of display `id` when the pill is about to be placed (Linux only).
+fn work_area(id: u32, phase: Phase) -> Option<Rect> {
+    #[cfg(target_os = "linux")]
+    if matches!(phase, Phase::Recording | Phase::Paused) {
+        return crate::screenshot::linux_grab::work_area(id);
+    }
+    let _ = (id, phase);
+    None
 }
 
 /// Whether a settings change touches what the pages show (the ready control's Mic, computer
@@ -1050,16 +1063,18 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
                     let m = crate::screenshot::mouse_location()?;
                     displays.iter().find(|(_, d)| d.contains(m)).copied()
                 };
+                let display = st
+                    .frame
+                    .and_then(|f| display_for(f, &displays))
+                    .or_else(mouse_display)
+                    .or(displays.first().copied());
                 let layout = Layout {
                     phase,
                     frame: st.frame,
-                    display: st
-                        .frame
-                        .and_then(|f| display_for(f, &displays))
-                        .or_else(mouse_display)
-                        .or(displays.first().copied()),
+                    display,
                     take_px,
                     dock: st.dock,
+                    work: display.and_then(|(id, _)| work_area(id, phase)),
                 };
                 let (a, r) = (app.clone(), rec.clone());
                 let _ = app.run_on_main_thread(move || apply(&a, &r, layout));
@@ -1184,6 +1199,7 @@ fn apply(app: &AppHandle, rec: &Recording, layout: Layout) {
                 }
                 let pill = match (window(PILL_LABEL), layout.frame, layout.display) {
                     (Some(w), Some(f), Some((_, d))) => {
+                        let d = layout.work.and_then(|a| a.intersect(&d)).unwrap_or(d);
                         pill_frame(f, d, layout.dock, PILL_OUTSIDE_ONLY).map(|p| (w, p))
                     }
                     _ => None,
@@ -2134,6 +2150,26 @@ mod tests {
         let p = pill_frame(r(1300., -100., 400., 300.), second, 0., true).unwrap();
         assert_eq!(p.y, 212.);
         assert!(on(p, second));
+    }
+
+    #[test]
+    fn pill_keeps_off_the_top_bar_and_the_dock_in_the_work_area() {
+        // GNOME's top bar (29) and Ubuntu's dock (66, left) on a 1280x800 display.
+        let work = r(66., 29., 1214., 771.);
+        let (w, h) = PILL_SIZE;
+        // Just under the top bar and as low as the bottom allows: above would be under the
+        // bar, so it goes beside, right first.
+        let area = r(300., 40., 400., 740.);
+        let p = pill_frame(area, work, 0., true).unwrap();
+        assert_eq!(p, r(712., 410. - h / 2., w, h));
+        // Touching the dock and filling the width to the right: left would be on the dock,
+        // and there's no room right, under or above: no pill.
+        let area = r(66., 29., 1214., 771.);
+        assert_eq!(pill_frame(area, work, 0., true), None);
+        let area = r(70., 100., 1000., 600.);
+        let p = pill_frame(area, work, 0., true).unwrap();
+        assert!(p.x >= 66. && p.y >= 29.);
+        assert_eq!(p.y, 712.);
     }
 
     #[test]
