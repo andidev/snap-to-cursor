@@ -12,6 +12,9 @@ fn main() {
         }
         return;
     }
+    // First, before any thread or WebKitGTK exists: an AppImage re-execs with the system's GStreamer.
+    #[cfg(target_os = "linux")]
+    snaptocursor::recording::linux_gst::use_system_gstreamer();
     // Before WebKitGTK starts and before any other thread exists, as `set_var` needs.
     #[cfg(target_os = "linux")]
     if snaptocursor::platform::linux_rules::disable_dmabuf_renderer(
