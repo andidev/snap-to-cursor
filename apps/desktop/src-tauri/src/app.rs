@@ -43,6 +43,11 @@ fn build_settings(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
         .title(format!("{APP_NAME} Settings"))
         .inner_size(520.0, 760.0)
         .visible(false)
+        .on_page_load(|w, p| {
+            if p.event() == tauri::webview::PageLoadEvent::Finished {
+                crate::perf_pids::page_loaded(w.label());
+            }
+        })
         .build()
 }
 
@@ -128,7 +133,10 @@ fn show_window(
 ) {
     let window = match app.get_webview_window(label) {
         Some(w) => w,
-        None => match build(app) {
+        None => match {
+            crate::perf_pids::building(label);
+            build(app)
+        } {
             Ok(w) => w,
             Err(_) => return,
         },
@@ -151,6 +159,25 @@ fn show_window(
     let _ = window.show();
     sync_dock(app);
     let _ = window.set_focus();
+}
+
+/// How long a closed Settings or Connect a Phone window stays hidden before it is destroyed.
+const RETIRE_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Destroys the window `label` after [`RETIRE_AFTER`], unless it was shown again meanwhile.
+fn destroy_if_still_hidden(app: &AppHandle, label: &str) {
+    let (app, label) = (app.clone(), label.to_owned());
+    std::thread::spawn(move || {
+        std::thread::sleep(RETIRE_AFTER);
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(w) = handle.get_webview_window(&label) {
+                if !w.is_visible().unwrap_or(true) {
+                    let _ = w.destroy();
+                }
+            }
+        });
+    });
 }
 
 fn show_settings(app: &AppHandle) {
@@ -774,12 +801,16 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing a window only hides it, so it stays loaded for the next open.
+            // Closing hides the window, then destroys it a moment later: a hidden page kept its
+            // last frame and its web process (~50 MB for Settings, docs/perf). The next open
+            // builds it again. Destroying a web view still on screen crashed WebKit (see the
+            // screenshot editor's `destroy_later`), hence the hide first.
             if window.label() == SETTINGS_LABEL || window.label() == PAIR_LABEL {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
                     sync_dock(window.app_handle());
+                    destroy_if_still_hidden(window.app_handle(), window.label());
                 }
             }
         })

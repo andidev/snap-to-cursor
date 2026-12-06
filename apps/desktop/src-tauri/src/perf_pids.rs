@@ -46,3 +46,25 @@ fn web_pid(w: &tauri::WebviewWindow) -> i32 {
 fn web_pid(_: &tauri::WebviewWindow) -> i32 {
     -1
 }
+
+static BUILT_AT: std::sync::Mutex<Option<(String, std::time::Instant)>> =
+    std::sync::Mutex::new(None);
+
+/// A window is being built to be shown now: [`page_loaded`] logs how long its page took.
+pub fn building(label: &str) {
+    if std::env::var_os("SNAPTOCURSOR_PERF_PIDS").is_some() {
+        *BUILT_AT.lock().unwrap() = Some((label.to_owned(), std::time::Instant::now()));
+    }
+}
+
+/// The page of `label` finished loading: logs the time since [`building`], if it was that one.
+pub fn page_loaded(label: &str) {
+    let mut built = BUILT_AT.lock().unwrap();
+    if built.as_ref().is_some_and(|(l, _)| l == label) {
+        let (_, at) = built.take().unwrap();
+        eprintln!(
+            "perf-open {label}: page loaded {} ms after the open",
+            at.elapsed().as_millis()
+        );
+    }
+}

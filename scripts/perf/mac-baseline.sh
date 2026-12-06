@@ -73,7 +73,10 @@ sample S1_idle
 log "S2: settings"
 "$APP/Contents/MacOS/snaptocursor" >/dev/null 2>&1 || true   # a second instance shows Settings
 sleep 10; sample S2_settings
-osascript -e "tell application \"System Events\" to tell (first process whose unix id is $PID) to click (first button whose subrole is \"AXCloseButton\") of window 1" >/dev/null
+close_settings() {
+  osascript -e "tell application \"System Events\" to tell (first process whose unix id is $PID) to click (first button whose subrole is \"AXCloseButton\") of window 1" >/dev/null
+}
+close_settings
 sleep 10
 
 # One screenshot and one recording, closed again: S3–S6, read only when $1 is 1.
@@ -111,7 +114,12 @@ use_cycle 1
 
 log "S7: back to idle"
 sleep 60; sample S7_idle_after
-[[ -n "$DETAIL" ]] && { kill "$PID"; sleep 3; exit 0; }
+if [[ -n "$DETAIL" ]]; then
+  # Settings once more: how long a window closed earlier takes to open again (pids.log).
+  "$APP/Contents/MacOS/snaptocursor" >/dev/null 2>&1 || true
+  sleep 5; close_settings; sleep 3
+  kill "$PID"; sleep 3; exit 0
+fi
 
 # S8: the same use three more times. Climbing per cycle is a leak; level is a cache.
 for c in 1 2 3; do
