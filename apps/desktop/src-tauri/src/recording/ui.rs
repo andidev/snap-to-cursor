@@ -124,6 +124,9 @@ pub struct RecordingView {
     /// `not_asked`, `allowed` or `denied`.
     pub mic_permission: &'static str,
     pub mic_devices: Vec<MicDevice>,
+    /// What Settings calls the video format: `MP4`, or `WebM` where the export is WebM (Linux
+    /// without an H.264 encoder).
+    pub video_label: &'static str,
     /// Why there's no record shortcut on this desktop (Linux: Wayland other than GNOME).
     pub shortcut_error: Option<String>,
 }
@@ -348,6 +351,7 @@ impl Recording {
             config: self.settings.get(),
             mic_permission: self.mic_permission_name(),
             mic_devices: if supported { devices() } else { Vec::new() },
+            video_label: video_label(self.recorder.as_ref()),
             shortcut_error: None,
         }
     }
@@ -1930,9 +1934,11 @@ mod tests {
         assert_eq!(v.config, RecordingConfig::default());
         assert_eq!(v.mic_permission, "allowed");
         assert_eq!(v.mic_devices, mic());
+        assert_eq!(v.video_label, "MP4");
         let json = serde_json::to_value(&v).unwrap();
         assert_eq!(json["config"]["countdown_s"], 0);
         assert_eq!(json["mic_devices"][0]["name"], "MacBook Pro Microphone");
+        assert_eq!(json["video_label"], "MP4");
     }
 
     #[test]

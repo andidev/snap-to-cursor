@@ -71,14 +71,19 @@ interface RecordingStatus {
   };
   mic_permission: "not_asked" | "allowed" | "denied";
   mic_devices: { id: string; name: string }[];
+  /** What the video format is called: `MP4`, or `WebM` (Linux without an H.264 encoder). */
+  video_label?: string;
   /** Linux: why this desktop has no record shortcut (Wayland other than GNOME). */
   shortcut_error?: string | null;
 }
 
-const RECORDING_FORMATS: ["mp4" | "gif", string][] = [
-  ["mp4", "MP4"],
-  ["gif", "GIF"],
-];
+/** The video choice is called what the app exports: `WebM` on Linux without an H.264 encoder. */
+function recordingFormats(videoLabel?: string): ["mp4" | "gif", string][] {
+  return [
+    ["mp4", videoLabel ?? "MP4"],
+    ["gif", "GIF"],
+  ];
+}
 
 const COUNTDOWNS: [string, string][] = [
   ["0", "Off"],
@@ -691,7 +696,7 @@ export default function App() {
                 <Segmented
                   label="Format"
                   name="recording-format"
-                  options={RECORDING_FORMATS}
+                  options={recordingFormats(rec.video_label)}
                   value={rec.config.format}
                   onChange={setRecordingFormat}
                 />

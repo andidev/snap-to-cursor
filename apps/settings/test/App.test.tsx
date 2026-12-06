@@ -1065,6 +1065,16 @@ describe("settings App, screen recordings", () => {
     expect(screen.queryByText(/macOS 15/)).toBeNull();
   });
 
+  it("format_reads_webm_without_h264", async () => {
+    current = { ...withRec, platform: "linux", recording: { ...linuxRec, video_label: "WebM" } };
+    await renderApp();
+    const format = screen.getByRole("radiogroup", { name: "Format" });
+    const webm = within(format).getByRole("radio", { name: "WebM" }) as HTMLInputElement;
+    expect(webm.checked).toBe(true);
+    expect(within(format).queryByRole("radio", { name: "MP4" })).toBeNull();
+    expect(within(format).getByRole("radio", { name: "GIF" })).toBeTruthy();
+  });
+
   it("linux_unsupported_shows_one_line", async () => {
     current = { ...withRec, platform: "linux", recording: { ...linuxRec, supported: false, mic_devices: [] } };
     await renderApp();
