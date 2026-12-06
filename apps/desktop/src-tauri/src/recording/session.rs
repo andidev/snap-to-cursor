@@ -128,7 +128,7 @@ impl Take {
             .expect("a recording record has media");
         EditorInit {
             id: self.id.clone(),
-            take: self.dir.join("take.mov"),
+            take: crate::recording::take_path(&self.dir),
             duration_ms: m.duration_ms,
             trim: m.trim,
             reopened: self.reopened,
@@ -530,6 +530,7 @@ impl RecSession {
         }
         let audio = info.audio;
         let bytes = std::fs::metadata(&info.path).map_or(0, |m| m.len());
+        take.record.mime = crate::recording::take_mime(&info.path).into();
         take.record.path = info.path.clone();
         take.record.bytes = bytes;
         let m = take.media();
@@ -914,7 +915,7 @@ impl RecSession {
             (Format::Gif, None) => anyhow::bail!("the recording has no frames for a GIF"),
             (Format::Mp4, _) => {
                 self.recorder
-                    .export_mp4(&dir.join("take.mov"), trim, &part, &progress)?
+                    .export_mp4(&crate::recording::take_path(dir), trim, &part, &progress)?
             }
         }
         self.still_exporting(eg)?;
@@ -1037,7 +1038,7 @@ impl RecSession {
         let record = Store::read_recording_record(&dir)?;
         anyhow::ensure!(record.media.is_some(), "That capture isn't a recording");
         anyhow::ensure!(
-            dir.join("take.mov").exists(),
+            crate::recording::take_path(&dir).exists(),
             "The recording's take is gone"
         );
         let id = dir
@@ -1072,6 +1073,7 @@ fn new_record(dir: &Path, source: &Source, format: Format) -> CaptureRecord {
     CaptureRecord {
         request_id: None,
         kind: CaptureKind::Recording,
+        // A placeholder until stop(), which sets the real path and mime (take.mp4 on Windows).
         path: dir.join("take.mov"),
         mime: "video/quicktime".into(),
         bytes: 0,
@@ -1147,6 +1149,10 @@ mod tests {
         fail_stop: Mutex<Option<String>>,
         fail_drop_mic: Mutex<Option<String>>,
         dropped_mic: AtomicUsize,
+        /// Write `take.mp4` (the Windows recorder) instead of `take.mov`.
+        mp4: std::sync::atomic::AtomicBool,
+        /// The take path the last export was asked to read.
+        exported_from: Mutex<Option<PathBuf>>,
     }
 
     impl Recorder for FakeRecorder {
@@ -1189,7 +1195,11 @@ mod tests {
             let dir = self.dir.lock().unwrap().clone().unwrap();
             let opts = self.opts.lock().unwrap().clone().unwrap();
             self.sender.lock().unwrap().take();
-            let path = dir.join("take.mov");
+            let path = dir.join(if self.mp4.load(Ordering::SeqCst) {
+                "take.mp4"
+            } else {
+                "take.mov"
+            });
             std::fs::write(&path, b"take")?;
             let audio = match (opts.mic_device.is_some(), opts.computer_audio) {
                 (true, true) => Audio::Both,
@@ -1212,11 +1222,12 @@ mod tests {
         }
         fn export_mp4(
             &self,
-            _take: &Path,
+            take: &Path,
             _trim: Trim,
             out: &Path,
             progress: &dyn Fn(u8),
         ) -> anyhow::Result<()> {
+            *self.exported_from.lock().unwrap() = Some(take.to_path_buf());
             let gate = self.gates.lock().unwrap().pop_front();
             if let Some(rx) = gate {
                 let _ = rx.recv();
@@ -1715,6 +1726,42 @@ mod tests {
         assert!(init.reopened);
         assert_eq!(init.take, dir.join("take.mov"));
         assert_eq!(r.s.phase(), Phase::Editing);
+    }
+
+    #[test]
+    fn editor_init_uses_the_takes_real_path() {
+        let r = rig();
+        r.rec.mp4.store(true, Ordering::SeqCst);
+        let (dir, init) = take(&r, 5_000);
+        assert_eq!(init.take, dir.join("take.mp4"));
+        let rec = record(&dir);
+        assert_eq!(rec.path, dir.join("take.mp4"));
+        assert_eq!(rec.mime, "video/mp4");
+    }
+
+    #[test]
+    fn export_reads_the_mp4_take() {
+        let r = rig();
+        r.rec.mp4.store(true, Ordering::SeqCst);
+        let (dir, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
+        r.s.wait_export();
+        assert_eq!(
+            r.rec.exported_from.lock().unwrap().clone(),
+            Some(dir.join("take.mp4"))
+        );
+    }
+
+    #[test]
+    fn reopen_finds_an_mp4_take() {
+        let r = rig();
+        r.rec.mp4.store(true, Ordering::SeqCst);
+        *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
+        let (dir, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
+        r.s.wait_export();
+        let init = r.s.reopen_last().unwrap();
+        assert_eq!(init.take, dir.join("take.mp4"));
     }
 
     #[test]

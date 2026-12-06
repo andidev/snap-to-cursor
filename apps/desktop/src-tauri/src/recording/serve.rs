@@ -250,6 +250,9 @@ mod tests {
         assert_eq!(r.body().len(), 100);
         assert_eq!(header(&r, "Content-Type"), Some("video/quicktime"));
         assert_eq!(header(&r, "Accept-Ranges"), Some("bytes"));
+        std::fs::write(caps.join("rec_1/take.mp4"), vec![0u8; 10]).unwrap();
+        let take_mp4 = respond(&caps, "rec_1/take.mp4", None);
+        assert_eq!(header(&take_mp4, "Content-Type"), Some("video/mp4"));
         let mp4 = respond(&caps, "rec_1/video.mp4", None);
         assert_eq!(header(&mp4, "Content-Type"), Some("video/mp4"));
     }

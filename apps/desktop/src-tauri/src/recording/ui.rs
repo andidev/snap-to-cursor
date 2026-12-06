@@ -1286,11 +1286,11 @@ pub async fn recording_state(app: AppHandle) -> Result<StatePayload, String> {
 pub struct EditorView {
     #[serde(flatten)]
     pub init: EditorInit,
-    /// `rec://localhost/rec_<id>/take.mov` ([`crate::recording::serve`]).
+    /// `rec://localhost/rec_<id>/take.mov` (`take.mp4` on Windows) ([`crate::recording::serve`]).
     pub video_url: Option<String>,
     pub width: u32,
     pub height: u32,
-    /// take.mov's size on disk (0 when unknown). The MP4 export is a passthrough of the kept
+    /// The take's size on disk (take.mov on the Mac, take.mp4 on Windows) (0 when unknown). The MP4 export is a passthrough of the kept
     /// range, so its size is about this times the kept fraction.
     pub take_bytes: u64,
     pub format: Format,

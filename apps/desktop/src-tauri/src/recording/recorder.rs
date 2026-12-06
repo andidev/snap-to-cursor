@@ -82,7 +82,7 @@ pub trait Recorder: Send + Sync {
     /// mic, as pause and resume do; a paused take resumes without it. The take's audio still
     /// names the mic, which the earlier segments hold.
     fn drop_mic(&self) -> anyhow::Result<()>;
-    /// Ends the take; segments are joined into `dir/take.mov`.
+    /// Ends the take; segments are joined into the take (`dir/take.mov` on the Mac, `dir/take.mp4` on Windows).
     fn stop(&self) -> anyhow::Result<TakeInfo>;
     fn discard(&self);
     fn export_mp4(

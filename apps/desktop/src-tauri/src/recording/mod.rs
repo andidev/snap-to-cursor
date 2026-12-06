@@ -50,6 +50,14 @@ pub fn take_path(dir: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
+/// The MIME type of a take: `video/mp4` for `.mp4` (Windows), else `video/quicktime` (Mac).
+pub fn take_mime(path: &std::path::Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("mp4") => "video/mp4",
+        _ => "video/quicktime",
+    }
+}
+
 #[cfg(test)]
 mod take_path_tests {
     use super::*;
