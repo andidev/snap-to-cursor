@@ -45,6 +45,12 @@ pub const MAX_GIF_MS: u64 = 30_000;
 /// The take's frame rate.
 const FPS: u32 = 30;
 pub const FAILURE_TITLE: &str = "Couldn't save the recording";
+
+/// The notification after a recording goes to the clipboard, with this platform's paste keys.
+#[cfg(target_os = "macos")]
+const COPIED_NOTE: &str = "Copied. Press ⌘V where you want it.";
+#[cfg(not(target_os = "macos"))]
+const COPIED_NOTE: &str = "Copied. Press Ctrl+V where you want it.";
 pub const NEEDS_MACOS_15: &str = "Screen recordings need macOS 15 Sequoia or later.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -943,7 +949,7 @@ impl RecSession {
                 self.deliver.clipboard_file(&out)?;
                 (
                     "Recording copied",
-                    "Copied. Press ⌘V where you want it.".into(),
+                    COPIED_NOTE.into(),
                 )
             }
             GoesTo::Folder => {
@@ -1619,6 +1625,15 @@ mod tests {
             vec![dir.join("video.mp4")]
         );
         assert!(r.deliver.folder.lock().unwrap().is_empty());
+        let notes = r.notifier.0.lock().unwrap().clone();
+        let paste = if cfg!(target_os = "macos") { "⌘V" } else { "Ctrl+V" };
+        assert_eq!(
+            notes,
+            vec![(
+                "Recording copied".to_string(),
+                format!("Copied. Press {paste} where you want it.")
+            )]
+        );
     }
 
     /// The recorder's first frame came 300 ms after `record()` and clicks reach the session
