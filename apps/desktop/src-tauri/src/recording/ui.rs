@@ -230,12 +230,8 @@ impl Recording {
 
     fn model(&self, phase: Phase, elapsed_ms: u64, pct: u8) -> Vec<tray::MenuItem> {
         let failed = self.failed.load(Ordering::Relaxed);
-        let mut model = menu_model(phase, self.supported(), elapsed_ms, pct, failed);
-        // Linux records nothing yet: no record item there.
-        if cfg!(target_os = "linux") {
-            model.retain(|i| i.id != tray::RECORD_SCREEN);
-        }
-        model
+        let model = menu_model(phase, self.supported(), elapsed_ms, pct, failed);
+        menu_for_platform(model, cfg!(target_os = "macos"), self.supported())
     }
 
     /// The menu and title for `phase`, or `None` when the session has moved on since (a
@@ -284,9 +280,12 @@ impl Recording {
         #[cfg(target_os = "windows")]
         {
             let red = matches!(phase, Phase::Recording | Phase::Paused);
-            if self.tray_red.swap(red, Ordering::Relaxed) != red {
+            if self.tray_red.load(Ordering::Relaxed) != red {
                 if let Some(t) = app.tray_by_id(TRAY_ID) {
-                    let _ = t.set_icon(Some(tray_icon(red)));
+                    // Remembered only when set, so a failure is tried again next refresh.
+                    if t.set_icon(Some(tray_icon(red))).is_ok() {
+                        self.tray_red.store(red, Ordering::Relaxed);
+                    }
                 }
             }
         }
@@ -354,6 +353,19 @@ impl Recording {
         }
         Ok(cfg)
     }
+}
+
+/// Off the Mac, "Record Screen" is in the menu only where recording is supported: there is no
+/// "Needs macOS 15" for a Linux desktop or a Windows older than 2004.
+fn menu_for_platform(
+    mut model: Vec<tray::MenuItem>,
+    is_mac: bool,
+    supported: bool,
+) -> Vec<tray::MenuItem> {
+    if !is_mac && !supported {
+        model.retain(|i| i.id != tray::RECORD_SCREEN);
+    }
+    model
 }
 
 /// The tray's tooltip (Windows): the app's name, and the tray title after it when there is one.
@@ -1821,6 +1833,16 @@ mod tests {
                 end_ms: 21_000
             }
         );
+    }
+
+    #[test]
+    fn record_item_only_where_supported_off_the_mac() {
+        let has = |m: &[tray::MenuItem]| m.iter().any(|i| i.id == tray::RECORD_SCREEN);
+        let full = |supported| menu_model(Phase::Idle, supported, 0, 0, false);
+        assert!(has(&full(false)));
+        assert!(!has(&menu_for_platform(full(false), false, false)));
+        assert!(has(&menu_for_platform(full(true), false, true)));
+        assert!(has(&menu_for_platform(full(false), true, false)));
     }
 
     #[test]
