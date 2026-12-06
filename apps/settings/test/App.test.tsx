@@ -1089,6 +1089,19 @@ describe("settings App, screen recordings", () => {
     expect(screen.queryByRole("combobox", { name: "Microphone" })).toBeNull();
   });
 
+  it("plasma_x11_says_to_log_in_to_plasma_wayland", async () => {
+    const why = "KDE Plasma shares the screen only in a Wayland session: log in to Plasma (Wayland)";
+    current = {
+      ...withRec,
+      platform: "linux",
+      recording: { ...linuxRec, supported: false, mic_devices: [], unsupported_reason: why },
+    };
+    await renderApp();
+    expect(screen.getByText(why)).toBeTruthy();
+    expect(screen.queryByText(/gstreamer1.0-pipewire/)).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "Format" })).toBeNull();
+  });
+
   it("linux_without_global_shortcuts_says_to_bind_record", async () => {
     const why =
       "This desktop gives apps no global shortcuts. Use Record Screen in the menu, or add a keyboard shortcut in your desktop's settings that runs: snaptocursor --record";

@@ -55,6 +55,13 @@ fn refused_session_hint(session_type: &str, desktop: &str) -> Option<&'static st
         .then_some("KDE Plasma shares the screen only in a Wayland session: log in to Plasma (Wayland)")
 }
 
+/// Why this session can't share the screen, known up front (`refused_session_hint` for this
+/// session): recording is off, and Settings says why.
+pub fn refused_here() -> Option<&'static str> {
+    let env = |k| std::env::var(k).unwrap_or_default();
+    refused_session_hint(&env("XDG_SESSION_TYPE"), &env("XDG_CURRENT_DESKTOP"))
+}
+
 /// What the portal hands back for one Start.
 struct Shared {
     conn: zbus::Connection,
@@ -102,8 +109,7 @@ async fn share(token: Option<&str>) -> Result<Shared, ShareFailure> {
     let session = match tokio::time::timeout(CALL_TIMEOUT, portal.create_session(Default::default())).await {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => {
-            let env = |k| std::env::var(k).unwrap_or_default();
-            return Err(other(match refused_session_hint(&env("XDG_SESSION_TYPE"), &env("XDG_CURRENT_DESKTOP")) {
+            return Err(other(match refused_here() {
                 Some(hint) => anyhow!("{hint} ({e})"),
                 None => anyhow!("the ScreenCast portal refused a session: {e}"),
             }));

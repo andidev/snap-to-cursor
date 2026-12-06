@@ -24,7 +24,7 @@ use super::capture_rules::{
     RING_MS, TAP_FPS, TAP_MAX_EDGE,
 };
 use super::linux_audio::{self, AudioCapture};
-use super::linux_capture::{portal_available, wait_for_portal, Capture};
+use super::linux_capture::{portal_available, refused_here, wait_for_portal, Capture};
 use super::linux_clicks::ClickHook;
 use super::linux_gst::{self, has, TakeWriter};
 use crate::recording::model::{Audio, Source, Trim};
@@ -61,9 +61,10 @@ fn now_secs() -> f64 {
     secs(Instant::now())
 }
 
-/// A desktop session and GStreamer with `pipewiresrc`, `vp8enc`, `webmmux` and `vp8dec`.
+/// A desktop session that can share the screen (not KDE Plasma on X11: `refused_here`) and
+/// GStreamer with `pipewiresrc`, `vp8enc`, `webmmux` and `vp8dec`.
 fn session_and_plugins() -> bool {
-    linux_grab::os_supported() && ELEMENTS.iter().all(|e| has(e))
+    linux_grab::os_supported() && refused_here().is_none() && ELEMENTS.iter().all(|e| has(e))
 }
 
 /// A desktop session, the ScreenCast portal, and GStreamer with `pipewiresrc`, `vp8enc`,
@@ -1018,6 +1019,10 @@ impl Recorder for LinuxRecorder {
     }
 
     fn request_mic(&self) {}
+
+    fn unsupported_reason(&self) -> Option<&'static str> {
+        refused_here()
+    }
 
     fn start(
         &self,

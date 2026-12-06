@@ -73,6 +73,8 @@ interface RecordingStatus {
   mic_devices: { id: string; name: string }[];
   /** What the video format is called: `MP4`, or `WebM` (Linux without an H.264 encoder). */
   video_label?: string;
+  /** Why recording is off, when there's more to say than the usual line (Linux: KDE Plasma on X11). */
+  unsupported_reason?: string | null;
   /** Linux: why this desktop has no record shortcut (Wayland other than GNOME). */
   shortcut_error?: string | null;
 }
@@ -773,11 +775,13 @@ export default function App() {
           ) : (
             <Row>
               <span className="text-muted">
-                {windows
-                  ? "Screen recordings need Windows 10 version 2004 or later."
-                  : mac
-                    ? "Screen recordings need macOS 15 Sequoia or later."
-                    : "Screen recordings need the ScreenCast portal and GStreamer's PipeWire and VP8 plugins (gstreamer1.0-pipewire, gstreamer1.0-plugins-good)."}
+                {rec.unsupported_reason
+                  ? rec.unsupported_reason
+                  : windows
+                    ? "Screen recordings need Windows 10 version 2004 or later."
+                    : mac
+                      ? "Screen recordings need macOS 15 Sequoia or later."
+                      : "Screen recordings need the ScreenCast portal and GStreamer's PipeWire and VP8 plugins (gstreamer1.0-pipewire, gstreamer1.0-plugins-good)."}
               </span>
             </Row>
           )}

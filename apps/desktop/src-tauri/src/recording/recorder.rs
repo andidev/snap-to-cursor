@@ -66,10 +66,16 @@ pub struct TakeInfo {
 }
 
 pub trait Recorder: Send + Sync {
-    /// macOS 15 or later on the Mac; false elsewhere for now.
+    /// Whether recording works here (macOS 15+, Windows 10 2004+, Linux with the ScreenCast
+    /// portal and GStreamer's plugins).
     fn supported(&self) -> bool;
     fn mic_permission(&self) -> Permission;
     fn request_mic(&self);
+    /// Why recording is off here, when there's more to say than the platform's
+    /// `session::UNSUPPORTED` (Linux: KDE Plasma on X11).
+    fn unsupported_reason(&self) -> Option<&'static str> {
+        None
+    }
     fn start(
         &self,
         dir: &Path,

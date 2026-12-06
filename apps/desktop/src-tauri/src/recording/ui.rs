@@ -132,6 +132,9 @@ pub struct RecordingView {
     /// What Settings calls the video format: `MP4`, or `WebM` where the export is WebM (Linux
     /// without an H.264 encoder).
     pub video_label: &'static str,
+    /// Why recording is off, when there's more to say than Settings' usual line (Linux: KDE
+    /// Plasma on X11). Only when not `supported`.
+    pub unsupported_reason: Option<&'static str>,
     /// Why there's no record shortcut on this desktop (Linux: Wayland other than GNOME).
     pub shortcut_error: Option<String>,
 }
@@ -388,6 +391,7 @@ impl Recording {
             mic_permission: self.mic_permission_name(),
             mic_devices: if supported { devices() } else { Vec::new() },
             video_label: video_label(self.recorder.as_ref()),
+            unsupported_reason: if supported { None } else { self.recorder.unsupported_reason() },
             shortcut_error: None,
         }
     }
@@ -1804,11 +1808,13 @@ mod tests {
         stops: AtomicUsize,
         fail_export: AtomicBool,
         mic_denied: AtomicBool,
+        /// Why recording is off here; `None` records.
+        refused: Mutex<Option<&'static str>>,
     }
 
     impl Recorder for FakeRecorder {
         fn supported(&self) -> bool {
-            true
+            self.refused.lock().unwrap().is_none()
         }
         fn mic_permission(&self) -> Permission {
             if self.mic_denied.load(Ordering::SeqCst) {
@@ -1818,6 +1824,9 @@ mod tests {
             }
         }
         fn request_mic(&self) {}
+        fn unsupported_reason(&self) -> Option<&'static str> {
+            *self.refused.lock().unwrap()
+        }
         fn start(
             &self,
             dir: &Path,
@@ -2116,6 +2125,22 @@ mod tests {
         assert_eq!(json["config"]["countdown_s"], 0);
         assert_eq!(json["mic_devices"][0]["name"], "MacBook Pro Microphone");
         assert_eq!(json["video_label"], "MP4");
+        assert_eq!(json["unsupported_reason"], serde_json::Value::Null);
+    }
+
+    /// Plasma X11 offered Record Screen, then failed at the portal: it is unsupported up front,
+    /// and Settings says why.
+    #[test]
+    fn settings_says_why_recording_is_off_here() {
+        let d = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(FakeRecorder::default());
+        *recorder.refused.lock().unwrap() = Some("log in to Plasma (Wayland)");
+        let s = session(d.path(), recorder.clone());
+        let settings = RecordingSettings::load(&d.path().join(RECORDING_FILE));
+        let rec = Recording::new(s, settings, recorder, Arc::new(LatestCapture::default()));
+        let v = rec.view(Vec::new);
+        assert!(!v.supported);
+        assert_eq!(v.unsupported_reason, Some("log in to Plasma (Wayland)"));
     }
 
     #[test]
