@@ -433,11 +433,17 @@ fn build_overlay(
     #[cfg(target_os = "linux")]
     super::linux_overlay::handle_keys(&w, {
         let app = app.clone();
-        let target = w.label().to_string();
         move |key| match key {
             super::linux_overlay::Key::Escape => cancel_pick(&app),
             super::linux_overlay::Key::Page(name) => {
-                let _ = app.emit_to(EventTarget::webview_window(&target), KEY_EVENT, name);
+                // The keyboard's overlay need not be the pointer's: on a second display F took
+                // the first (and the recording's ready control showed on the other).
+                let under = super::linux_overlay::display_under_pointer(&app);
+                let to = key_receiver(display, under, |d| {
+                    app.get_webview_window(&label(d))
+                        .is_some_and(|w| w.is_visible().unwrap_or(false))
+                });
+                let _ = app.emit_to(EventTarget::webview_window(label(to)), KEY_EVENT, name);
             }
         }
     });
@@ -1172,6 +1178,16 @@ fn key_target(displays: &[(u32, Rect)], mouse: Option<super::Point>, from: u32) 
     (*id != from).then_some(*id)
 }
 
+/// Which overlay an Enter or F goes to on Linux, where the window takes them from the page: the
+/// shown overlay under the pointer, else `own`, the one holding the keyboard.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn key_receiver(own: u32, under: Option<u32>, shown: impl Fn(u32) -> bool) -> u32 {
+    match under {
+        Some(d) if d != own && shown(d) => d,
+        _ => own,
+    }
+}
+
 /// Enter or F in an overlay the mouse isn't known to be over: the overlay holding the keyboard
 /// can be on another display than the mouse. Sends the key to the overlay under the mouse
 /// (`picker:key`, which takes the whole display there) and says whether it did; when not, the
@@ -1386,6 +1402,19 @@ mod tests {
         assert_eq!(key_target(&displays, at(800., 500.), 1), None);
         assert_eq!(key_target(&displays, at(5000., 5000.), 1), None);
         assert_eq!(key_target(&displays, None, 1), None);
+    }
+
+    /// Linux: F in the first display's overlay with the pointer on the second takes the second
+    /// (the VM's two-display run recorded the first).
+    #[test]
+    fn a_linux_key_goes_to_the_shown_overlay_under_the_pointer() {
+        let shown = |d: u32| d == 1 || d == 2;
+        assert_eq!(key_receiver(1, Some(2), shown), 2);
+        assert_eq!(key_receiver(2, Some(1), shown), 1);
+        // Already there, no overlay under the pointer, or that one isn't shown: the own one.
+        assert_eq!(key_receiver(1, Some(1), shown), 1);
+        assert_eq!(key_receiver(1, None, shown), 1);
+        assert_eq!(key_receiver(1, Some(3), shown), 1);
     }
 
     #[test]

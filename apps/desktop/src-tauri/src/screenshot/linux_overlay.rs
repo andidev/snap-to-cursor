@@ -60,6 +60,20 @@ fn present_now(gw: &gtk::ApplicationWindow) {
     }
 }
 
+/// The display of the picker overlay under the pointer, from GDK: on Wayland the pointer's
+/// focus surface, which the compositor names when the overlay maps under a still pointer; on
+/// X11 the X server's answer. `None` over no overlay. Main thread only.
+pub fn display_under_pointer(app: &tauri::AppHandle) -> Option<u32> {
+    use tauri::Manager;
+    let pointer = gtk::gdk::Display::default()?.default_seat()?.pointer()?;
+    let under = pointer.window_at_position().0?.toplevel();
+    app.webview_windows().into_iter().find_map(|(label, w)| {
+        let display = super::ui::display_of_label(&label)?;
+        let own = w.gtk_window().ok()?.window()?;
+        (own == under).then_some(display)
+    })
+}
+
 /// A picker key the window took from the page.
 pub enum Key {
     Escape,
