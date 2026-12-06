@@ -2,7 +2,6 @@
 //! frame-accurate trimmed export (decode and re-encode).
 //!
 //! All calls block the current thread; async callers should use `spawn_blocking`.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
 

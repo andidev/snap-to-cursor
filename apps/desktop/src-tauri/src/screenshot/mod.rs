@@ -26,7 +26,7 @@ pub mod ui;
 #[cfg(target_os = "windows")]
 mod windows_clipboard;
 #[cfg(target_os = "windows")]
-mod windows_grab;
+pub(crate) mod windows_grab;
 #[cfg(target_os = "windows")]
 mod windows_overlay;
 #[cfg(any(target_os = "windows", test))]

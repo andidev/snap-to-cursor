@@ -1,8 +1,6 @@
 //! The Windows recorder's pure parts, apart from the Win32 calls so they can be tested
 //! without hardware: crop box, frame fitting, the click ring, frame pacing and the
 //! physical-to-logical point mapping, the audio mix and the microphone consent mapping.
-// Used by the recorder, which comes in a later task.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::VecDeque;
 
@@ -67,7 +65,7 @@ pub fn fit_frame(
 }
 
 /// How long the click ring takes to fade out.
-const RING_MS: u64 = 400;
+pub const RING_MS: u64 = 400;
 
 /// Draws the click ring (Show clicks) into a BGRA frame: a ring of radius 18 px × scale,
 /// 3 px × scale wide, around (x, y), fading out over 400 ms of `age_ms`. Colour: `#ff3b30` at

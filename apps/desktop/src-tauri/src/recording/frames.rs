@@ -476,4 +476,55 @@ mod tests {
             (info.width, info.height)
         );
     }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore]
+    fn win_crop_reads_full_resolution() {
+        use crate::media::PlatformMedia;
+        use crate::recording::model::Source;
+        use crate::recording::recorder::{platform_recorder, StartOptions};
+        use crate::recording::windows::tests::{hardware, primary};
+
+        let _hw = hardware();
+        let dir = tempfile::tempdir().unwrap();
+        let r = platform_recorder();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let opts = StartOptions {
+            source: Source::Display { id: primary().0 },
+            fps: 30,
+            mic_device: None,
+            computer_audio: false,
+            show_clicks: false,
+            exclude_window_titles: vec![],
+        };
+        r.start(dir.path(), opts, tx).expect("start");
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let info = r.stop().expect("stop");
+        let take_trim = Trim {
+            start_ms: 0,
+            end_ms: info.duration_ms,
+        };
+        let p = plan(&q(200, 700), take_trim, info.fps);
+        assert!(!p.times_ms.is_empty());
+        let jpegs = render(&PlatformMedia, &info.path, &p, Some((20, 20, 100, 50))).unwrap();
+        assert!(jpegs.failed.is_empty(), "{:?}", jpegs.failed);
+        assert_eq!(jpegs.frames.len(), p.times_ms.len());
+        for (_, jpg) in &jpegs.frames {
+            let img = image::load_from_memory(jpg).unwrap();
+            assert_eq!(
+                img.dimensions(),
+                (100, 50),
+                "take is {}x{}",
+                info.width,
+                info.height
+            );
+        }
+        // Uncropped frames are the take's pixel size, not downscaled below it.
+        let full = PlatformMedia.frames_between(&info.path, &[0.5]).unwrap();
+        assert_eq!(
+            full[0].as_ref().unwrap().dimensions(),
+            (info.width, info.height)
+        );
+    }
 }

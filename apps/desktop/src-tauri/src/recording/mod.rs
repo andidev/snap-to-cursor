@@ -5,8 +5,8 @@ pub mod model;
 pub mod motion;
 pub mod settings;
 pub mod tap;
-// Used by the Mac recorder; the Windows one comes in a later task.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+// Used by the Mac and Windows recorders.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod capture_rules;
 pub mod contact;
 pub mod deliver;
@@ -26,10 +26,16 @@ pub mod session;
 pub mod tray;
 pub mod ui;
 #[cfg(target_os = "windows")]
-mod windows;
+pub mod windows;
+#[cfg(target_os = "windows")]
+mod windows_audio;
+#[cfg(target_os = "windows")]
+mod windows_capture;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_encode;
 #[cfg(target_os = "windows")]
+mod windows_hooks;
+#[cfg(target_os = "windows")]
 mod windows_rules;
 #[cfg(target_os = "windows")]
-mod windows_audio;
+mod windows_writer;

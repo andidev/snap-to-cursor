@@ -1,0 +1,531 @@
+//! The Windows recorder's capture side: what a source is to Windows.Graphics.Capture (item,
+//! settings, geometry), the state the capture callbacks, the writer, the click hook and the
+//! poll share, and the frame callback (take time, the click ring, tap frames).
+//!
+//! Everything here only sends on the session's channel; nothing calls back into the session.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, Context};
+use scap_direct3d::{Frame, PixelFormat, Settings};
+use windows::Graphics::Capture::GraphicsCaptureItem;
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Direct3D11::D3D11_BOX;
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, IsWindow};
+
+use super::capture_rules::{
+    cursor_box, downscale_bgra, recording_size, TakeClock, TAP_FPS, TAP_MAX_EDGE,
+};
+use super::windows::monitor_item;
+use super::windows_rules::{area_box, draw_ring, fit_frame, to_points, PhysBox, RING_MS};
+use super::windows_writer::WriterMsg;
+use crate::recording::model::Source;
+use crate::recording::recorder::{RecorderEvent, StartOptions};
+use crate::recording::tap::TapFrame;
+use crate::screenshot::{windows_grab, Rect};
+
+pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Now on the performance counter, in seconds: the clock of WGC's `SystemRelativeTime`.
+pub(super) fn qpc_seconds() -> f64 {
+    let (mut count, mut freq) = (0i64, 0i64);
+    // SAFETY: plain queries with out-parameters.
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut count);
+        let _ = QueryPerformanceFrequency(&mut freq);
+    }
+    count as f64 / freq.max(1) as f64
+}
+
+/// The displays as (physical box, frame in points, scale).
+pub(super) type Monitors = Vec<(PhysBox, Rect, f64)>;
+
+pub(super) fn monitors() -> Monitors {
+    windows_grab::monitors()
+        .iter()
+        .map(|m| {
+            let b = PhysBox {
+                left: m.phys.x,
+                top: m.phys.y,
+                right: m.phys.x + m.phys.w,
+                bottom: m.phys.y + m.phys.h,
+            };
+            (b, m.frame(), m.scale)
+        })
+        .collect()
+}
+
+/// A physical rectangle (a window) in points, through the display holding its centre (the
+/// first one when none does), with that display's scale.
+pub(super) fn phys_to_points(b: PhysBox, monitors: &Monitors) -> Option<(Rect, f64)> {
+    let (cx, cy) = ((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+    let (mb, mr, s) = monitors
+        .iter()
+        .find(|(m, _, _)| cx >= m.left && cx < m.right && cy >= m.top && cy < m.bottom)
+        .or_else(|| monitors.first())?;
+    Some((
+        Rect {
+            x: mr.x + (b.left - mb.left) as f64 / s,
+            y: mr.y + (b.top - mb.top) as f64 / s,
+            w: (b.right - b.left) as f64 / s,
+            h: (b.bottom - b.top) as f64 / s,
+        },
+        *s,
+    ))
+}
+
+/// A window's visible frame (without the invisible resize borders), physical px.
+pub(super) fn window_bounds(hwnd: isize) -> Option<PhysBox> {
+    let mut r = RECT::default();
+    // SAFETY: a plain query; a window closed meanwhile only fails it.
+    unsafe {
+        DwmGetWindowAttribute(
+            HWND(hwnd as _),
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut r as *mut RECT as *mut _,
+            std::mem::size_of::<RECT>() as u32,
+        )
+    }
+    .ok()?;
+    Some(PhysBox {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    })
+}
+
+/// Where the source is on screen and how it maps to recording px.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Geometry {
+    /// Global points.
+    pub rect: Rect,
+    /// Recording px per point.
+    pub scale: f64,
+    /// The source's top-left in physical px.
+    pub origin: (i32, i32),
+    /// Recording px per physical px: 1, below only for a display past H.264's limits.
+    pub px_per_phys: f64,
+}
+
+/// A source as Windows.Graphics.Capture records it.
+pub(super) struct Plan {
+    pub item: GraphicsCaptureItem,
+    pub settings: Settings,
+    pub geometry: Geometry,
+    /// The take's size; `None` for a window, whose first frame sets it.
+    pub size: Option<(u32, u32)>,
+    /// The size for a take that got no frame at all.
+    pub fallback: (u32, u32),
+    /// Frames are shrunk to this long edge first (a display past H.264's limits).
+    pub downscale: Option<u32>,
+    /// The recorded window.
+    pub window: Option<isize>,
+}
+
+/// The take's size for `w`×`h` physical px of a source of `points` at `scale`: the even
+/// physical size, or less when that is past H.264's limits. Returns the size, recording px
+/// per point and the long edge to shrink frames to first, if any.
+fn take_size(w: i32, h: i32, points: (f64, f64), scale: f64) -> ((u32, u32), f64, Option<u32>) {
+    let even = ((w.max(2) & !1) as u32, (h.max(2) & !1) as u32);
+    let (capped, capped_scale) = recording_size(points, scale);
+    if capped.0 < even.0 || capped.1 < even.1 {
+        (capped, capped_scale, Some(capped.0.max(capped.1)))
+    } else {
+        (even, scale, None)
+    }
+}
+
+fn settings(fps: u32) -> Settings {
+    let can = |f: fn() -> windows::core::Result<bool>| f().unwrap_or(false);
+    Settings {
+        is_border_required: can(Settings::can_is_border_required).then_some(false),
+        is_cursor_capture_enabled: can(Settings::can_is_cursor_capture_enabled).then_some(true),
+        min_update_interval: can(Settings::can_min_update_interval)
+            .then(|| Duration::from_secs_f64(1.0 / fps.max(1) as f64)),
+        pixel_format: PixelFormat::B8G8R8A8Unorm,
+        fps: Some(fps),
+        ..Default::default()
+    }
+}
+
+/// The capture item, settings and geometry for `opts.source`.
+pub(super) fn plan(opts: &StartOptions, monitors: &Monitors) -> anyhow::Result<Plan> {
+    let display = |id: u32| {
+        windows_grab::monitors()
+            .into_iter()
+            .find(|m| m.id == id)
+            .ok_or_else(|| anyhow!("display {id} isn't available"))
+    };
+    let monitor_of = |b: PhysBox| -> anyhow::Result<GraphicsCaptureItem> {
+        let centre = POINT {
+            x: (b.left + b.right) / 2,
+            y: (b.top + b.bottom) / 2,
+        };
+        // SAFETY: a plain query.
+        let hmon = unsafe { MonitorFromPoint(centre, MONITOR_DEFAULTTONULL) };
+        anyhow::ensure!(!hmon.is_invalid(), "the display isn't available");
+        monitor_item(hmon).context("capturing the display")
+    };
+    let mut settings = settings(opts.fps);
+    match &opts.source {
+        Source::Display { id } => {
+            let m = display(*id)?;
+            let frame = m.frame();
+            let (size, scale, downscale) =
+                take_size(m.phys.w, m.phys.h, (frame.w, frame.h), m.scale);
+            let b = PhysBox {
+                left: m.phys.x,
+                top: m.phys.y,
+                right: m.phys.x + m.phys.w,
+                bottom: m.phys.y + m.phys.h,
+            };
+            // An odd-sized display is trimmed to even on the GPU.
+            settings.even_dimensions = true;
+            Ok(Plan {
+                item: monitor_of(b)?,
+                settings,
+                geometry: Geometry {
+                    rect: frame,
+                    scale,
+                    origin: (m.phys.x, m.phys.y),
+                    px_per_phys: size.0 as f64 / (m.phys.w & !1).max(2) as f64,
+                },
+                size: Some(size),
+                fallback: size,
+                downscale,
+                window: None,
+            })
+        }
+        Source::Area { display: id, rect } => {
+            let m = display(*id)?;
+            let mb = PhysBox {
+                left: m.phys.x,
+                top: m.phys.y,
+                right: m.phys.x + m.phys.w,
+                bottom: m.phys.y + m.phys.h,
+            };
+            let a = windows_grab::to_physical(*rect).ok_or_else(|| anyhow!("no display"))?;
+            let area = PhysBox {
+                left: a.x,
+                top: a.y,
+                right: a.x + a.w,
+                bottom: a.y + a.h,
+            };
+            let crop = area_box(area, mb).ok_or_else(|| anyhow!("the area is off its display"))?;
+            let (cw, ch) = (crop.right - crop.left, crop.bottom - crop.top);
+            let s = m.scale;
+            let frame = m.frame();
+            let points = Rect {
+                x: frame.x + crop.left as f64 / s,
+                y: frame.y + crop.top as f64 / s,
+                w: cw as f64 / s,
+                h: ch as f64 / s,
+            };
+            let (size, scale, downscale) = take_size(cw, ch, (points.w, points.h), s);
+            settings.crop = Some(D3D11_BOX {
+                left: crop.left as u32,
+                top: crop.top as u32,
+                front: 0,
+                right: crop.right as u32,
+                bottom: crop.bottom as u32,
+                back: 1,
+            });
+            Ok(Plan {
+                item: monitor_of(mb)?,
+                settings,
+                geometry: Geometry {
+                    rect: points,
+                    scale,
+                    origin: (mb.left + crop.left, mb.top + crop.top),
+                    px_per_phys: size.0 as f64 / cw as f64,
+                },
+                size: Some(size),
+                fallback: size,
+                downscale,
+                window: None,
+            })
+        }
+        Source::Window { id, .. } => {
+            let hwnd = *id as usize as isize;
+            // SAFETY: a plain query on a handle that may be stale.
+            let alive = unsafe { IsWindow(Some(HWND(hwnd as _))) }.as_bool();
+            let bounds = window_bounds(hwnd).filter(|_| alive);
+            let bounds = bounds.ok_or_else(|| anyhow!("the window isn't available any more"))?;
+            let (rect, scale) = phys_to_points(bounds, monitors)
+                .ok_or_else(|| anyhow!("the window isn't on a display"))?;
+            let interop =
+                windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+            // SAFETY: a live top-level window handle.
+            let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(HWND(hwnd as _)) }
+                .context("capturing the window")?;
+            let s = item.Size()?;
+            let fallback = ((s.Width.max(2) & !1) as u32, (s.Height.max(2) & !1) as u32);
+            settings.follow_item_size = true;
+            Ok(Plan {
+                item,
+                settings,
+                geometry: Geometry {
+                    rect,
+                    scale,
+                    origin: (bounds.left, bounds.top),
+                    px_per_phys: 1.0,
+                },
+                size: None,
+                fallback,
+                downscale: None,
+                window: Some(hwnd),
+            })
+        }
+    }
+}
+
+/// A tap frame's pixels, kept to send again while the screen doesn't change.
+struct TapPixels {
+    bgra: Vec<u8>,
+    width: u32,
+    height: u32,
+    stride: usize,
+}
+
+/// State shared by the recorder, the capture callbacks, the writer, the click hook and the
+/// poll.
+pub(super) struct Shared {
+    events: Sender<RecorderEvent>,
+    stopping: AtomicBool,
+    /// Frames are refused before they are copied.
+    pub paused: AtomicBool,
+    lost: AtomicBool,
+    failed: AtomicBool,
+    pub clock: Mutex<TakeClock>,
+    pub geometry: Mutex<Geometry>,
+    size: Mutex<Option<(u32, u32)>>,
+    /// Recent clicks as (x, y) recording px and take ms, for the ring.
+    clicks: Mutex<VecDeque<(i32, i32, u64)>>,
+    last_tap: Mutex<Option<(Arc<TapPixels>, Instant)>>,
+    pub monitors: Monitors,
+    show_clicks: bool,
+    downscale: Option<u32>,
+}
+
+impl Shared {
+    pub fn new(events: Sender<RecorderEvent>, plan: &Plan, monitors: Monitors, show_clicks: bool) -> Arc<Shared> {
+        Arc::new(Shared {
+            events,
+            stopping: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            lost: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+            clock: Mutex::new(TakeClock::new()),
+            geometry: Mutex::new(plan.geometry),
+            size: Mutex::new(plan.size),
+            clicks: Mutex::new(VecDeque::new()),
+            last_tap: Mutex::new(None),
+            monitors,
+            show_clicks,
+            downscale: plan.downscale,
+        })
+    }
+
+    /// Sends unless the take is being stopped or discarded.
+    pub fn send(&self, ev: RecorderEvent) {
+        if !self.stopping() {
+            let _ = self.events.send(ev);
+        }
+    }
+
+    pub fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// From here on nothing more is sent.
+    pub fn stop_sending(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+    }
+
+    /// The capture item closed (a window closed, a display unplugged): one `SourceLost`.
+    pub fn source_lost(&self) {
+        if !self.lost.swap(true, Ordering::SeqCst) {
+            self.send(RecorderEvent::SourceLost);
+        }
+    }
+
+    /// Writing the take failed: one `Failed`.
+    pub fn fail(&self, why: String) {
+        eprintln!("recording: {why}");
+        if !self.failed.swap(true, Ordering::SeqCst) {
+            self.send(RecorderEvent::Failed(why));
+        }
+    }
+
+    pub fn bounds_event(&self) -> RecorderEvent {
+        let g = *lock(&self.geometry);
+        RecorderEvent::Bounds {
+            rect: g.rect,
+            scale: g.scale,
+        }
+    }
+
+    pub fn size(&self) -> Option<(u32, u32)> {
+        *lock(&self.size)
+    }
+
+    /// The take's size; the first frame of a window sets it (made even).
+    fn size_for(&self, w: u32, h: u32) -> (u32, u32) {
+        *lock(&self.size).get_or_insert(((w & !1).max(2), (h & !1).max(2)))
+    }
+
+    /// A mouse-down at physical (x, y), stamped `ts` seconds on the performance counter: a
+    /// `Click` in take time (none while paused), and a ring in the video.
+    pub fn click(&self, x: i32, y: i32, ts: f64) {
+        if self.stopping() {
+            return;
+        }
+        let Some(t_ms) = lock(&self.clock).event_time(ts) else {
+            return;
+        };
+        let Some(at) = to_points(x, y, &self.monitors) else {
+            return;
+        };
+        self.send(RecorderEvent::Click { at, t_ms });
+        if self.show_clicks {
+            let g = *lock(&self.geometry);
+            let px = |v: i32, o: i32| ((v - o) as f64 * g.px_per_phys).round() as i32;
+            let mut clicks = lock(&self.clicks);
+            clicks.push_back((px(x, g.origin.0), px(y, g.origin.1), t_ms));
+            while clicks.len() > 16 {
+                clicks.pop_front();
+            }
+        }
+    }
+
+    /// Rings for the clicks younger than 400 ms at take time `t_ms`.
+    fn draw_clicks(&self, bgra: &mut [u8], w: u32, h: u32, t_ms: u64) {
+        let scale = lock(&self.geometry).scale;
+        let mut clicks = lock(&self.clicks);
+        clicks.retain(|&(_, _, at)| at + RING_MS > t_ms);
+        for &(x, y, at) in clicks.iter() {
+            draw_ring(bgra, w, h, w as usize * 4, x, y, scale, t_ms.saturating_sub(at));
+        }
+    }
+
+    fn send_tap(&self, t_ms: u64, frame: &TapPixels, size: (u32, u32)) {
+        let g = *lock(&self.geometry);
+        let mut p = POINT::default();
+        // SAFETY: a plain query with an out-parameter.
+        let at = unsafe { GetCursorPos(&mut p) }
+            .ok()
+            .and_then(|()| to_points(p.x, p.y, &self.monitors));
+        let cursor = at.and_then(|at| cursor_box(at, None, g.rect, g.scale, size));
+        self.send(RecorderEvent::Frame(TapFrame {
+            t_ms,
+            width: frame.width,
+            height: frame.height,
+            stride: frame.stride,
+            bgra: frame.bgra.clone(),
+            cursor,
+        }));
+    }
+
+    /// A tap frame from a take frame.
+    /// A tap frame from the take frame at `t_ms`, at most [`TAP_FPS`] a second. The frame
+    /// callback and the writer's repeats both send tap frames: each decides and sends while
+    /// holding `last_tap`, so their times reach the session in order.
+    fn tap(&self, t_ms: u64, bgra: &[u8], w: u32, h: u32) {
+        let mut last = lock(&self.last_tap);
+        if !lock(&self.clock).should_send(t_ms) {
+            return;
+        }
+        let Some((bgra, width, height, stride)) =
+            downscale_bgra(bgra, w as usize, h as usize, w as usize * 4, TAP_MAX_EDGE)
+        else {
+            return;
+        };
+        let frame = TapPixels {
+            bgra,
+            width,
+            height,
+            stride,
+        };
+        self.send_tap(t_ms, &frame, (w, h));
+        *last = Some((Arc::new(frame), Instant::now()));
+    }
+
+    /// The last tap frame again, at the take time now, while the screen doesn't change
+    /// (Windows.Graphics.Capture only sends a frame when something changes).
+    pub fn repeat_tap(&self) {
+        if self.stopping() {
+            return;
+        }
+        let mut last = lock(&self.last_tap);
+        let Some((frame, sent)) = last.as_mut() else {
+            return;
+        };
+        // A little under the tap interval: the 20 ms tick lands late, and `should_send` keeps
+        // the rate.
+        if sent.elapsed() < Duration::from_secs_f64(0.75 / TAP_FPS) {
+            return;
+        }
+        let t_ms = {
+            let mut clock = lock(&self.clock);
+            match clock.event_time(qpc_seconds()) {
+                Some(t) if clock.should_send(t) => t,
+                _ => return,
+            }
+        };
+        *sent = Instant::now();
+        if let Some(size) = self.size() {
+            self.send_tap(t_ms, frame, size);
+        }
+    }
+}
+
+/// One frame from Windows.Graphics.Capture (on its thread): take time, copied to the CPU and
+/// fitted to the take's size, rings drawn, queued for the writer, and a tap frame at ≤15 fps.
+pub(super) fn on_frame(
+    shared: &Shared,
+    video: &SyncSender<WriterMsg>,
+    frame: &Frame,
+) -> windows::core::Result<()> {
+    if shared.stopping() {
+        return Ok(());
+    }
+    let pts = frame.inner().SystemRelativeTime()?.duration as f64 / 1e7;
+    let Some(t_ms) = lock(&shared.clock).frame_time(pts, true) else {
+        return Ok(());
+    };
+    let buffer = frame.as_buffer()?;
+    let (bw, bh, stride) = (buffer.width(), buffer.height(), buffer.stride() as usize);
+    let (w, h) = shared.size_for(bw, bh);
+    let mut px = Vec::new();
+    match shared.downscale {
+        Some(edge) => {
+            let Some((small, sw, sh, ss)) =
+                downscale_bgra(buffer.data(), bw as usize, bh as usize, stride, edge)
+            else {
+                return Ok(());
+            };
+            fit_frame(&small, sw, sh, ss, w, h, &mut px);
+        }
+        None => fit_frame(buffer.data(), bw, bh, stride, w, h, &mut px),
+    }
+    drop(buffer);
+    if shared.show_clicks {
+        shared.draw_clicks(&mut px, w, h, t_ms);
+    }
+    shared.tap(t_ms, &px, w, h);
+    match video.try_send(WriterMsg::Frame(t_ms, px)) {
+        // Full: the encoder lags, this frame is dropped. Disconnected: the take is ending.
+        Ok(()) | Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => Ok(()),
+    }
+}

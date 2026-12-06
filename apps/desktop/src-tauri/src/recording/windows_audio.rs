@@ -1,8 +1,6 @@
 //! The Windows recorder's audio: the microphone and computer audio (WASAPI loopback), captured
 //! in shared mode as float 48 kHz stereo (Windows converts and resamples) and mixed by the take
 //! clock into 16-bit PCM, plus the mic device list and the privacy (consent) check.
-// Used by the recorder, which comes in a later task.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};

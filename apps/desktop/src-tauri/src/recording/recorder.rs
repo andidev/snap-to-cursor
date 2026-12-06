@@ -121,7 +121,18 @@ fn free_space(dir: &Path) -> Option<u64> {
     Some(s.f_bavail as u64 * s.f_frsize as u64)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(target_os = "windows")]
+fn free_space(dir: &Path) -> Option<u64> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut free = 0u64;
+    // SAFETY: a NUL-terminated path and a writable u64; the other outputs aren't asked for.
+    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(dir.as_os_str()), Some(&mut free), None, None) }
+        .ok()?;
+    Some(free)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 fn free_space(_dir: &Path) -> Option<u64> {
     None
 }
@@ -160,13 +171,18 @@ impl Recorder for Unsupported {
     }
 }
 
-/// This OS's recorder: ScreenCaptureKit on the Mac, unsupported elsewhere for now.
+/// This OS's recorder: ScreenCaptureKit on the Mac, Windows.Graphics.Capture on Windows,
+/// unsupported elsewhere for now.
 pub fn platform_recorder() -> Arc<dyn Recorder> {
     #[cfg(target_os = "macos")]
     {
         Arc::new(crate::recording::macos::MacRecorder::new())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        Arc::new(crate::recording::windows::WinRecorder::new())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         Arc::new(Unsupported)
     }
@@ -181,14 +197,18 @@ pub struct MicDevice {
 
 /// The microphones this system has now; empty where recording isn't supported.
 pub fn mic_devices() -> Vec<MicDevice> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
-        crate::recording::macos::mic_devices()
+        #[cfg(target_os = "macos")]
+        use crate::recording::macos::mic_devices as list;
+        #[cfg(target_os = "windows")]
+        use crate::recording::windows::mic_devices as list;
+        list()
             .into_iter()
             .map(|(id, name)| MicDevice { id, name })
             .collect()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         Vec::new()
     }
