@@ -415,7 +415,15 @@ fn win_closed_window_is_source_lost() {
         seen.other.extend(more.other);
     }
     assert_eq!(seen.other, vec!["source lost".to_string()]);
+    let lost_after = started.elapsed();
+    let stopping = Instant::now();
     let info = r.stop().expect("stop after the window closed");
+    let stop_took = stopping.elapsed();
+    eprintln!("lost after {lost_after:?}, stop took {stop_took:?}");
+    assert!(lost_after < Duration::from_millis(600), "lost after {lost_after:?}");
+    assert!(stop_took < Duration::from_secs(1), "stop took {stop_took:?}");
+    // The take ends when the window closed, not when the stop came.
+    assert!(info.duration_ms <= 1700, "duration {} ms", info.duration_ms);
     eprintln!(
         "window take: {} ms, {}x{}, {} tap frames, bounds {:?}",
         info.duration_ms,
