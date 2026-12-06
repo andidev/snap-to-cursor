@@ -17,6 +17,8 @@ pub mod linux_gst;
 #[cfg(target_os = "linux")]
 pub mod linux_audio;
 #[cfg(target_os = "linux")]
+pub mod linux_capture;
+#[cfg(target_os = "linux")]
 mod linux_rules;
 #[cfg(target_os = "macos")]
 pub mod macos;

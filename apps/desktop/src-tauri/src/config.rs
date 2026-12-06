@@ -30,6 +30,8 @@ pub struct Paths {
     pub update_notified_file: PathBuf,
     /// Linux Wayland: the RemoteDesktop portal's restore token (mode 0600).
     pub portal_token_file: PathBuf,
+    /// Linux: the ScreenCast portal's restore token for recording (mode 0600).
+    pub screencast_token_file: PathBuf,
 }
 
 impl Paths {
@@ -46,6 +48,7 @@ impl Paths {
             phone_seen_file: root.join("phone-seen"),
             update_notified_file: root.join("update-notified"),
             portal_token_file: root.join("portal-token"),
+            screencast_token_file: root.join("screencast-token"),
         }
     }
 
@@ -143,6 +146,7 @@ mod tests {
         assert_eq!(p.token_file, Path::new("/tmp/x/pairing-token"));
         assert_eq!(p.settings_file, Path::new("/tmp/x/settings.json"));
         assert_eq!(p.portal_token_file, Path::new("/tmp/x/portal-token"));
+        assert_eq!(p.screencast_token_file, Path::new("/tmp/x/screencast-token"));
     }
 
     #[test]

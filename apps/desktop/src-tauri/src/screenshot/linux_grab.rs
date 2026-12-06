@@ -286,7 +286,7 @@ fn monitors() -> Vec<Monitor> {
 }
 
 /// Every display's frame in points and its place in the layout.
-fn displays() -> Vec<Display> {
+pub(crate) fn displays() -> Vec<Display> {
     let layout = layout();
     monitors()
         .iter()

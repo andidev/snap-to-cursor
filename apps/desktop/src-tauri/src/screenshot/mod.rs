@@ -5,11 +5,11 @@ mod encode;
 #[cfg(target_os = "linux")]
 mod linux_clipboard;
 #[cfg(target_os = "linux")]
-mod linux_grab;
+pub(crate) mod linux_grab;
 #[cfg(target_os = "linux")]
 mod linux_overlay;
 #[cfg(any(target_os = "linux", test))]
-mod linux_rules;
+pub mod linux_rules;
 #[cfg(target_os = "linux")]
 mod linux_shortcut;
 #[cfg(target_os = "macos")]

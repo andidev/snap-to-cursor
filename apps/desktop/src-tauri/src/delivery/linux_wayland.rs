@@ -211,7 +211,7 @@ const PORTAL: &str = "org.freedesktop.portal.Desktop";
 /// (`org.freedesktop.portal.Request.Close`). Closing the session does not take down a Start
 /// dialog nobody answered on GNOME; closing its request does. This connection only ever has
 /// the one start in flight, so whatever is listed is it. Bounded; failures are ignored.
-async fn dismiss_requests(conn: &zbus::Connection) {
+pub(crate) async fn dismiss_requests(conn: &zbus::Connection) {
     async fn work(conn: &zbus::Connection) -> Option<()> {
         let dir = portal_request_dir(conn.unique_name()?.as_str());
         let reply = conn
@@ -579,14 +579,14 @@ async fn connect(
 
 // ---------------------------------------------------------------- the token file
 
-fn read_token(path: &Path) -> Option<String> {
+pub(crate) fn read_token(path: &Path) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     let token = text.trim();
     (!token.is_empty()).then(|| token.to_string())
 }
 
 /// Writes the token with mode 0600: it restores keyboard access without a dialog.
-fn write_token(path: &Path, token: &str) -> std::io::Result<()> {
+pub(crate) fn write_token(path: &Path, token: &str) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     if read_token(path).as_deref() == Some(token) {
@@ -612,7 +612,7 @@ fn write_token(path: &Path, token: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-fn delete_token(path: &Path) {
+pub(crate) fn delete_token(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 

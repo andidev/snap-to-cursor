@@ -1,5 +1,7 @@
 //! Pure rules for Linux recording (no I/O, so they test anywhere).
 
+use crate::screenshot::Rect;
+
 /// What to do inside an AppImage so GStreamer is the system's.
 #[derive(Debug, PartialEq)]
 pub struct GstPlan {
@@ -147,6 +149,48 @@ pub fn export_is_mp4(out: &std::path::Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
 }
 
+/// A ScreenCast stream: its PipeWire node, and its position and size in the compositor's
+/// layout when the portal says.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StreamInfo {
+    pub node: u32,
+    pub place: Option<(i32, i32)>,
+    pub size: Option<(i32, i32)>,
+}
+
+/// The stream whose layout position equals the display's `place` origin; a single stream with
+/// no position when there's one display.
+pub fn pick_stream(streams: &[StreamInfo], place: (i32, i32), displays: usize) -> Option<u32> {
+    if let Some(s) = streams.iter().find(|s| s.place == Some(place)) {
+        return Some(s.node);
+    }
+    match streams {
+        [only] if displays == 1 && only.place.is_none() => Some(only.node),
+        _ => None,
+    }
+}
+
+/// The area's crop inside its display's frame (frame px): (area - display.frame origin) *
+/// scale, left/top rounded down to even, size even, clamped. None outside.
+pub fn crop_box(area: Rect, display: Rect, frame_w: u32, frame_h: u32) -> Option<(u32, u32, u32, u32)> {
+    if display.w <= 0.0 || display.h <= 0.0 {
+        return None;
+    }
+    // One axis: (start, length) in frame px, or None when under two px of it is in the frame.
+    let axis = |at: f64, len: f64, origin: f64, extent: f64, frame: u32| -> Option<(u32, u32)> {
+        let scale = frame as f64 / extent;
+        let start = ((at - origin) * scale).floor().max(0.0);
+        let end = ((at + len - origin) * scale).round().min(frame as f64);
+        if end - start < 2.0 {
+            return None;
+        }
+        Some(((start as u32) & !1, ((end - start) as u32) & !1))
+    };
+    let (x, w) = axis(area.x, area.w, display.x, display.w, frame_w)?;
+    let (y, h) = axis(area.y, area.h, display.y, display.h, frame_h)?;
+    Some((x, y, w, h))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,5 +332,67 @@ mod tests {
         assert!(export_is_mp4(std::path::Path::new("/a/VIDEO.MP4")));
         assert!(!export_is_mp4(std::path::Path::new("/a/video.webm")));
         assert!(!export_is_mp4(std::path::Path::new("/a/video")));
+    }
+
+    fn stream(node: u32, place: Option<(i32, i32)>) -> StreamInfo {
+        StreamInfo { node, place, size: Some((1280, 800)) }
+    }
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn pick_stream_by_layout_place() {
+        let two = [stream(41, Some((0, 0))), stream(42, Some((1280, 0)))];
+        assert_eq!(pick_stream(&two, (1280, 0), 2), Some(42));
+        assert_eq!(pick_stream(&two, (0, 0), 2), Some(41));
+        assert_eq!(pick_stream(&two, (999, 0), 2), None);
+        // One display, one stream without a position: it.
+        assert_eq!(pick_stream(&[stream(7, None)], (0, 0), 1), Some(7));
+        // Two displays, a stream without a position: can't tell which it is.
+        assert_eq!(pick_stream(&[stream(7, None)], (0, 0), 2), None);
+        assert_eq!(pick_stream(&[], (0, 0), 1), None);
+    }
+
+    #[test]
+    fn crop_box_scales_and_evens() {
+        let display = rect(0.0, 0.0, 1280.0, 800.0);
+        assert_eq!(
+            crop_box(rect(101.0, 51.0, 300.0, 201.0), display, 2560, 1600),
+            Some((202, 102, 600, 402))
+        );
+        // Scale 1: odd left/top go down to even, odd sizes down to even.
+        assert_eq!(
+            crop_box(rect(101.0, 51.0, 301.0, 201.0), display, 1280, 800),
+            Some((100, 50, 300, 200))
+        );
+        // A display not at the origin: relative to it.
+        let right = rect(1280.0, 0.0, 1280.0, 800.0);
+        assert_eq!(
+            crop_box(rect(1280.0, 0.0, 200.0, 100.0), right, 1280, 800),
+            Some((0, 0, 200, 100))
+        );
+        // The whole display at an odd frame size.
+        assert_eq!(crop_box(display, display, 1281, 801), Some((0, 0, 1280, 800)));
+    }
+
+    #[test]
+    fn crop_box_clamps_to_the_frame() {
+        let display = rect(0.0, 0.0, 1280.0, 800.0);
+        assert_eq!(
+            crop_box(rect(-50.0, 700.0, 200.0, 200.0), display, 1280, 800),
+            Some((0, 700, 150, 100))
+        );
+    }
+
+    #[test]
+    fn crop_box_outside_is_none() {
+        let display = rect(0.0, 0.0, 1280.0, 800.0);
+        assert_eq!(crop_box(rect(1300.0, 0.0, 200.0, 100.0), display, 1280, 800), None);
+        assert_eq!(crop_box(rect(0.0, -200.0, 200.0, 100.0), display, 1280, 800), None);
+        // Less than two pixels left: nothing to record.
+        assert_eq!(crop_box(rect(1279.0, 0.0, 200.0, 100.0), display, 1280, 800), None);
+        assert_eq!(crop_box(rect(0.0, 0.0, 200.0, 100.0), rect(0.0, 0.0, 0.0, 0.0), 1280, 800), None);
     }
 }
