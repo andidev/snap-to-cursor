@@ -40,7 +40,12 @@ impl Deliver for PlatformDeliver {
         crate::delivery::windows::write_file_clipboard(path)
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    fn clipboard_file(&self, path: &Path) -> anyhow::Result<()> {
+        crate::delivery::linux::write_file_clipboard(path)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     fn clipboard_file(&self, _path: &Path) -> anyhow::Result<()> {
         anyhow::bail!("Copying a file to the clipboard is not supported yet on this system")
     }

@@ -16,12 +16,24 @@ All notable changes to SnapToCursor are listed here. The format follows
   **Edit Last Capture** reopens it. Agents get a cheap overview from `get_latest_capture` (a contact
   sheet, the clicks and where the screen moved, as text) and can look closer with the new
   `get_recording_frames` tool. Needs macOS 15 and Screen Recording permission (Microphone, if you
-  turn it on). Linux is next.
+  turn it on).
 - Screen recording on Windows too: Alt+Shift+1, the same picker, controls, editor and agent
   tools. Windows.Graphics.Capture and Media Foundation record an MP4 at each display's own scale,
   WASAPI the mic and the system's sound; the controls are kept out of the video, and the tray
   icon's tooltip and a red dot show the time. The clipboard gets the file and its path. Needs
   Windows 10 version 2004 or later.
+- Screen recording on Linux too: Alt+Shift+1 (a GNOME custom shortcut on GNOME, which also
+  starts the app when it isn't running), the same picker, editor and agent tools, for an area or
+  a whole screen, on GNOME (Wayland and Xorg) and KDE Plasma on Wayland (Plasma on X11 can't
+  share the screen, and Settings says so). The xdg ScreenCast portal and GStreamer record VP8 and
+  Opus in WebM (MP4 with plugins-bad and openh264 or a hardware H.264 encoder; its sound is AAC
+  when GStreamer has an AAC encoder, else Opus); PipeWire's Pulse server gives the mic and
+  computer audio. GNOME and Plasma ask once to share the screen and remember it. Wayland can't
+  keep our windows out of the video, so the outline and the pill sit beside the area, and a whole
+  screen has neither (the tray's red dot, GNOME's tray title and GNOME's Stop sharing still
+  work). Clicks are shown on X11. The
+  editor plays the take over a loopback address only it knows. Needs the ScreenCast portal and
+  gstreamer1.0-pipewire and gstreamer1.0-plugins-good (Ubuntu's defaults).
 - Screenshots on the Mac: press ⌘⇧2 to pick a window, an area or the whole screen, and mark it
   up with arrows, rectangles, multi-line text, pencil and blur in three sizes (keys A or L, R, T, P, B;
   ⇧, ⌥, ⌘D, ⌘⇧> / ⌘⇧< and the arrow keys work as in Figma; ⇧-click or ⌘A selects several marks to

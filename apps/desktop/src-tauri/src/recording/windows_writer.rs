@@ -14,7 +14,7 @@ use anyhow::{anyhow, bail, Context};
 use super::windows_audio::AudioCapture;
 use super::windows_capture::{lock, qpc_seconds, Shared};
 use super::windows_encode::TakeWriter;
-use super::windows_rules::{Pacer, MIX_RATE};
+use super::capture_rules::{Pacer, MIX_RATE};
 use crate::recording::recorder::RecorderEvent;
 
 /// The bounded queue between the frame callback and the writer: when the encoder lags, the
@@ -401,7 +401,7 @@ mod tests {
 
     use super::*;
     use crate::recording::windows_capture::Geometry;
-    use crate::recording::windows_rules::{frames_due, Mixer};
+    use crate::recording::capture_rules::{frames_due, Mixer};
     use crate::screenshot::Rect;
 
     /// What a fake take file was given.

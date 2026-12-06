@@ -1040,10 +1040,74 @@ describe("settings App, screen recordings", () => {
     expect(screen.queryByRole("radiogroup", { name: "Format" })).toBeNull();
   });
 
-  it("no recording group on Linux", async () => {
-    current = { ...withRec, platform: "linux", recording: { ...rec, supported: false } };
+  const linuxRec = {
+    ...rec,
+    config: { ...rec.config, shortcut: "Alt+Shift+1" },
+    mic_permission: "allowed",
+    mic_devices: [{ id: "alsa_input.usb", name: "USB Microphone" }],
+    shortcut_error: null as string | null,
+  };
+
+  it("recordings_group_shows_on_linux", async () => {
+    current = { ...withRec, platform: "linux", recording: linuxRec };
     await renderApp();
-    expect(screen.queryByText("Screen recordings")).toBeNull();
+    expect(screen.getByText("Screen recordings")).toBeTruthy();
+    // The keys read as the test browser shows them (it is no Linux browser).
+    expect(screen.getByRole("button", { name: /^Shortcut .*1$/ })).toBeTruthy();
+    expect(screen.getByRole("radiogroup", { name: "Recordings go to" })).toBeTruthy();
+    expect(screen.getByRole("radiogroup", { name: "Format" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Record computer audio" })).toBeTruthy();
+    const mic = screen.getByRole("combobox", { name: "Microphone" }) as HTMLSelectElement;
+    expect(Array.from(mic.options).map((o) => o.textContent)).toEqual(["Off", "USB Microphone"]);
+    // No Microphone permission row: Linux asks nothing.
+    expect(screen.getAllByText("Microphone")).toHaveLength(1);
+    expect(screen.queryByText("Asked the first time you turn on Mic")).toBeNull();
+    expect(screen.queryByText(/macOS 15/)).toBeNull();
+  });
+
+  it("format_reads_webm_without_h264", async () => {
+    current = { ...withRec, platform: "linux", recording: { ...linuxRec, video_label: "WebM" } };
+    await renderApp();
+    const format = screen.getByRole("radiogroup", { name: "Format" });
+    const webm = within(format).getByRole("radio", { name: "WebM" }) as HTMLInputElement;
+    expect(webm.checked).toBe(true);
+    expect(within(format).queryByRole("radio", { name: "MP4" })).toBeNull();
+    expect(within(format).getByRole("radio", { name: "GIF" })).toBeTruthy();
+  });
+
+  it("linux_unsupported_shows_one_line", async () => {
+    current = { ...withRec, platform: "linux", recording: { ...linuxRec, supported: false, mic_devices: [] } };
+    await renderApp();
+    expect(screen.getByText("Screen recordings")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Screen recordings need the ScreenCast portal and GStreamer's PipeWire and VP8 plugins (gstreamer1.0-pipewire, gstreamer1.0-plugins-good).",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/macOS 15/)).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "Format" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Microphone" })).toBeNull();
+  });
+
+  it("plasma_x11_says_to_log_in_to_plasma_wayland", async () => {
+    const why = "KDE Plasma shares the screen only in a Wayland session: log in to Plasma (Wayland)";
+    current = {
+      ...withRec,
+      platform: "linux",
+      recording: { ...linuxRec, supported: false, mic_devices: [], unsupported_reason: why },
+    };
+    await renderApp();
+    expect(screen.getByText(why)).toBeTruthy();
+    expect(screen.queryByText(/gstreamer1.0-pipewire/)).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "Format" })).toBeNull();
+  });
+
+  it("linux_without_global_shortcuts_says_to_bind_record", async () => {
+    const why =
+      "This desktop gives apps no global shortcuts. Use Record Screen in the menu, or add a keyboard shortcut in your desktop's settings that runs: snaptocursor --record";
+    current = { ...withRec, platform: "linux", recording: { ...linuxRec, shortcut_error: why } };
+    await renderApp();
+    expect(screen.getByText(why)).toBeTruthy();
   });
 });
 

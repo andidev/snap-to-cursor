@@ -30,6 +30,10 @@ export interface StatePayload {
   mic_permission: "not_asked" | "allowed" | "denied";
   computer_audio: boolean;
   show_clicks: boolean;
+  /** The recorder sees clicks (absent: yes); false hides Show clicks. */
+  clicks?: boolean;
+  /** `WebM` or `MP4` (absent: MP4). */
+  video_label?: string;
   countdown_s: number;
   source: Source | null;
   frame: Rect | null;
@@ -37,6 +41,11 @@ export interface StatePayload {
   overlay: Rect | null;
   /** The points at that display's bottom the Dock takes (0 when none): stay above them. */
   dock?: number;
+  /**
+   * Linux, while recording: the pill in its window, which covers `overlay` (the work area); the
+   * only part of that window that takes clicks. Absent elsewhere: the pill has its own small window.
+   */
+  pill?: Rect | null;
 }
 
 export type Ask = "none" | "confirm_discard" | "confirm_restart" | "esc_again";

@@ -80,17 +80,26 @@ pub struct StatePayload {
     pub mic_permission: &'static str,
     pub computer_audio: bool,
     pub show_clicks: bool,
+    /// The recorder sees clicks: the ready control offers Show clicks only then.
+    pub clicks: bool,
+    /// What the export container is called: `WebM` or `MP4`.
+    pub video_label: &'static str,
     pub countdown_s: u8,
     pub source: Option<Source>,
     /// Where the source is on screen (global points): the picked area or display, or the
     /// followed window (its latest bounds while recording).
     pub frame: Option<Rect>,
     /// Where the full-display windows (`#ready`, `#outline`) are (global points): the page
-    /// draws `frame` at `frame - overlay`.
+    /// draws `frame` at `frame - overlay`. On Linux the display's work area (see
+    /// [`Recording::control_rect`]), and the pill's window too.
     pub overlay: Option<Rect>,
     /// The points at that display's bottom that the Dock takes: the ready control stays above
     /// them, as the picker's toolbar does. 0 without a Dock there (and off macOS).
     pub dock: f64,
+    /// Linux, while recording: where the pill sits in its window (which covers `overlay`), in
+    /// the window's points; `None` when there's no room for it outside the area. Elsewhere
+    /// always `None`: the pill's own window is placed instead.
+    pub pill: Option<Rect>,
 }
 
 /// `{ "pct": 62 }`, `{ "done": true }` or `{ "failed": "<reason>" }`.
@@ -113,12 +122,21 @@ pub struct MicState {
 /// What Settings shows in its Screen recordings group and the Microphone permission row.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RecordingView {
-    /// macOS 15 or later.
+    /// Recording works here: macOS 15 or later, Windows 10 2004 or later, or Linux with the
+    /// ScreenCast portal and GStreamer's plugins (see [`crate::recording::session::UNSUPPORTED`]).
     pub supported: bool,
     pub config: RecordingConfig,
     /// `not_asked`, `allowed` or `denied`.
     pub mic_permission: &'static str,
     pub mic_devices: Vec<MicDevice>,
+    /// What Settings calls the video format: `MP4`, or `WebM` where the export is WebM (Linux
+    /// without an H.264 encoder).
+    pub video_label: &'static str,
+    /// Why recording is off, when there's more to say than Settings' usual line (Linux: KDE
+    /// Plasma on X11). Only when not `supported`.
+    pub unsupported_reason: Option<&'static str>,
+    /// Why there's no record shortcut on this desktop (Linux: Wayland other than GNOME).
+    pub shortcut_error: Option<String>,
 }
 
 /// What the record shortcut did.
@@ -126,6 +144,8 @@ pub struct RecordingView {
 pub enum ShortcutAction {
     OpenPicker,
     Stopped,
+    /// A take was starting (the portal's dialog up): it is thrown away once started.
+    Cancelled,
     Ignored,
 }
 
@@ -145,6 +165,11 @@ pub struct Recording {
     /// again on every phase change: AppKit's screens are main-thread only, and the ticker
     /// shouldn't ask four times a second.
     docks: Mutex<HashMap<u32, f64>>,
+    /// Linux: each display's work area in points (without the top bar, dock or panels), read
+    /// again on every phase change. The control windows cover it rather than the display:
+    /// Wayland lets no app place a window, and GNOME puts one as big as the work area at its
+    /// corner (a display-sized one went there too, and the outline was drawn 66 × 29 pt off).
+    works: Mutex<HashMap<u32, Rect>>,
     /// The phase the windows were last put in step with.
     shown: Mutex<Phase>,
     menu: Mutex<Option<TrayMenu>>,
@@ -152,9 +177,12 @@ pub struct Recording {
     title: Mutex<Option<String>>,
     /// The last export failed: the tray says so until the next recording opens.
     failed: AtomicBool,
-    /// Windows: the tray shows the recording icon.
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    /// Windows and Linux: the tray shows the recording icon.
+    #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
     tray_red: AtomicBool,
+    /// The pill is up for this take. Linux has none when the area leaves it no room: Discard
+    /// and Restart from the tray then ask in a dialog.
+    pill_shown: AtomicBool,
 }
 
 impl Recording {
@@ -173,11 +201,13 @@ impl Recording {
             changing: Mutex::new(()),
             picked_frame: Mutex::new(None),
             docks: Mutex::new(HashMap::new()),
+            works: Mutex::new(HashMap::new()),
             shown: Mutex::new(Phase::Idle),
             menu: Mutex::new(None),
             title: Mutex::new(None),
             failed: AtomicBool::new(false),
             tray_red: AtomicBool::new(false),
+            pill_shown: AtomicBool::new(false),
         }
     }
 
@@ -196,6 +226,14 @@ impl Recording {
             .bounds()
             .or_else(|| source_frame(source.as_ref()?, picked, displays));
         let overlay = frame.and_then(|f| display_for(f, displays));
+        let dock = overlay.map_or(0., |(id, _)| self.dock(id));
+        let window = overlay.map(|(id, d)| self.control_rect(id, d));
+        let pill = match (phase, frame, window) {
+            (Phase::Recording | Phase::Paused, Some(f), Some(w)) if PILL_OUTSIDE_ONLY => {
+                pill_in_window(f, w, dock)
+            }
+            _ => None,
+        };
         StatePayload {
             phase,
             elapsed_ms: self.session.elapsed_ms(),
@@ -207,12 +245,29 @@ impl Recording {
             mic_permission: self.mic_permission_name(),
             computer_audio: cfg.computer_audio,
             show_clicks: cfg.show_clicks,
+            clicks: self.recorder.sees_clicks(),
+            video_label: video_label(self.recorder.as_ref()),
             countdown_s: cfg.countdown_s,
             source,
             frame,
-            overlay: overlay.map(|(_, d)| d),
-            dock: overlay.map_or(0., |(id, _)| self.dock(id)),
+            overlay: window,
+            dock,
+            pill,
         }
+    }
+
+    /// Linux: new work areas, kept like the Dock insets. Empty (no X answer) keeps the last.
+    fn set_works(&self, read: HashMap<u32, Rect>) {
+        if !read.is_empty() {
+            *self.works.lock().unwrap() = read;
+        }
+    }
+
+    /// Where display `id`'s control windows go: its work area on Linux (when known), else the
+    /// whole display `d`.
+    fn control_rect(&self, id: u32, d: Rect) -> Rect {
+        let works = self.works.lock().unwrap();
+        works.get(&id).and_then(|a| a.intersect(&d)).unwrap_or(d)
     }
 
     /// A new read of the Dock insets; `None` (the read timed out) keeps the last good one,
@@ -273,11 +328,15 @@ impl Recording {
             if let Some(t) = app.tray_by_id(TRAY_ID) {
                 let _ = t.set_tooltip(Some(tray_tooltip(title.as_deref())));
             }
+            // AppIndicator shows the title next to the icon (GNOME; KDE Plasma ignores it, and its
+            // tooltip stays the app's name); it has no tooltip of its own.
             #[cfg(target_os = "linux")]
-            let _ = app;
+            if let Some(t) = app.tray_by_id(TRAY_ID) {
+                let _ = t.set_title(title.as_deref());
+            }
             *shown = title;
         }
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         {
             let red = matches!(phase, Phase::Recording | Phase::Paused);
             if self.tray_red.load(Ordering::Relaxed) != red {
@@ -331,6 +390,9 @@ impl Recording {
             config: self.settings.get(),
             mic_permission: self.mic_permission_name(),
             mic_devices: if supported { devices() } else { Vec::new() },
+            video_label: video_label(self.recorder.as_ref()),
+            unsupported_reason: if supported { None } else { self.recorder.unsupported_reason() },
+            shortcut_error: None,
         }
     }
 
@@ -378,7 +440,7 @@ pub fn tray_tooltip(title: Option<&str>) -> String {
 
 /// `rgba` (`w` × `h`, 4 bytes a pixel) with a red dot (`#ff3b30`, radius 7 px) in the
 /// bottom-right corner, edge pixels blended for a smooth rim.
-#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux", test)), allow(dead_code))]
 fn with_recording_dot(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
     const R: f32 = 7.;
     let (cx, cy) = (w as f32 - R - 1., h as f32 - R - 1.);
@@ -401,8 +463,8 @@ fn with_recording_dot(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
     out
 }
 
-/// The tray icon (Windows): the app's, or with the recording dot. Built once.
-#[cfg(target_os = "windows")]
+/// The tray icon (Windows, Linux): the app's, or with the recording dot. Built once.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn tray_icon(recording: bool) -> tauri::image::Image<'static> {
     use std::sync::OnceLock;
     static ICONS: OnceLock<(tauri::image::Image<'static>, tauri::image::Image<'static>)> =
@@ -435,6 +497,9 @@ pub fn tray_title(phase: Phase, elapsed_ms: u64, pct: u8, failed: bool) -> Optio
 /// The record shortcut: Idle opens the picker in Video mode, Recording or Paused stops (the
 /// editor then opens), anything else is ignored. Blocks while stopping.
 pub fn on_record_shortcut(session: &RecSession) -> ShortcutAction {
+    if session.cancel_start() {
+        return ShortcutAction::Cancelled;
+    }
     match session.phase() {
         Phase::Idle if session.can_start() => ShortcutAction::OpenPicker,
         Phase::Recording | Phase::Paused => match session.stop() {
@@ -490,20 +555,75 @@ fn display_for(frame: Rect, displays: &[(u32, Rect)]) -> Option<(u32, Rect)> {
         .copied()
 }
 
+/// Linux: the ScreenCast portal can't leave our windows out, so the pill is never inside the
+/// recorded area (see [`pill_frame`]).
+const PILL_OUTSIDE_ONLY: bool = cfg!(target_os = "linux");
+
 /// The pill: centred under the recorded area, or at the display's bottom centre when there's
 /// no room below it (a whole screen). Either way above the Dock, which takes `dock` points at
 /// the display's bottom.
-pub fn pill_frame(frame: Rect, display: Rect, dock: f64) -> Rect {
+///
+/// `outside_only` (Linux, where the pill would be in the video): under the area, else above
+/// it, else to its right, else to its left, each wholly on the display and clear of the area.
+/// `None` when none fits (a whole screen): then there's no pill, and the tray and the record
+/// shortcut control the take.
+pub fn pill_frame(frame: Rect, display: Rect, dock: f64, outside_only: bool) -> Option<Rect> {
     let (w, h) = PILL_SIZE;
-    let bottom = display.y + display.h - dock.max(0.) - h - PILL_GAP;
+    let bottom_edge = display.y + display.h - dock.max(0.);
+    let bottom = bottom_edge - h - PILL_GAP;
     let below = frame.y + frame.h + PILL_GAP;
-    let (cx, y) = if below <= bottom {
-        (frame.x + frame.w / 2., below)
-    } else {
-        (display.x + display.w / 2., bottom)
+    if !outside_only {
+        let (cx, y) = if below <= bottom {
+            (frame.x + frame.w / 2., below)
+        } else {
+            (display.x + display.w / 2., bottom)
+        };
+        let x = (cx - w / 2.).clamp(display.x, display.x + display.w - w);
+        return Some(Rect { x, y, w, h });
+    }
+    let centred_x = (frame.x + frame.w / 2. - w / 2.).clamp(display.x, display.x + display.w - w);
+    let centred_y = (frame.y + frame.h / 2. - h / 2.).clamp(display.y, bottom_edge - h);
+    let candidates = [
+        Rect { x: centred_x, y: below, w, h },
+        Rect { x: centred_x, y: frame.y - PILL_GAP - h, w, h },
+        Rect { x: frame.x + frame.w + PILL_GAP, y: centred_y, w, h },
+        Rect { x: frame.x - PILL_GAP - w, y: centred_y, w, h },
+    ];
+    // Under the area (the first) keeps the gap above the bottom edge, as on the Mac and Windows.
+    let on_display = |i: usize, p: &Rect| {
+        let max_y = if i == 0 { bottom } else { bottom_edge - h };
+        p.x >= display.x && p.y >= display.y && p.x + p.w <= display.x + display.w && p.y <= max_y
     };
-    let x = (cx - w / 2.).clamp(display.x, display.x + display.w - w);
-    Rect { x, y, w, h }
+    let clear = |p: &Rect| {
+        p.x >= frame.x + frame.w
+            || p.x + p.w <= frame.x
+            || p.y >= frame.y + frame.h
+            || p.y + p.h <= frame.y
+    };
+    candidates
+        .into_iter()
+        .enumerate()
+        .find(|(i, p)| on_display(*i, p) && clear(p))
+        .map(|(_, p)| p)
+}
+
+/// Linux: the pill inside its window, which covers `window` (global points): where
+/// [`pill_frame`] puts it, outside the area, in the window's own points.
+pub fn pill_in_window(frame: Rect, window: Rect, dock: f64) -> Option<Rect> {
+    let p = pill_frame(frame, window, dock, true)?;
+    Some(Rect {
+        x: p.x - window.x,
+        y: p.y - window.y,
+        ..p
+    })
+}
+
+/// Linux: every display's work area; nothing elsewhere.
+fn work_areas() -> HashMap<u32, Rect> {
+    #[cfg(target_os = "linux")]
+    return crate::screenshot::linux_grab::work_areas();
+    #[cfg(not(target_os = "linux"))]
+    HashMap::new()
 }
 
 fn state(app: &AppHandle) -> Option<Arc<Recording>> {
@@ -536,7 +656,7 @@ fn can_take_pick(supported: bool, phase: Phase) -> Result<(), String> {
     match phase {
         Phase::Ready | Phase::Countdown => Ok(()),
         Phase::Idle if supported => Ok(()),
-        Phase::Idle => Err(crate::recording::session::NEEDS_MACOS_15.into()),
+        Phase::Idle => Err(crate::recording::session::UNSUPPORTED.into()),
         _ => Err("A recording is already open".into()),
     }
 }
@@ -557,7 +677,7 @@ pub fn setup(
         recovered.len()
     );
     let settings = RecordingSettings::load(&data_dir.join(RECORDING_FILE));
-    let recorder = platform_recorder();
+    let recorder = platform_recorder(&crate::config::Paths::under(data_dir).screencast_token_file);
     let session = RecSession::new(
         store,
         settings.clone(),
@@ -570,8 +690,52 @@ pub fn setup(
     let rec = Arc::new(Recording::new(session, settings, recorder, latest));
     app.manage(rec.clone());
     if !rec.supported() {
+        #[cfg(target_os = "linux")]
+        set_up_once_supported(app.clone(), rec);
         return;
     }
+    set_up_controls(app, rec);
+}
+
+/// How long to wait before asking the ScreenCast portal again, after `pause`: doubling, up to
+/// a minute.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn next_portal_pause(pause: std::time::Duration) -> std::time::Duration {
+    (pause * 2).min(std::time::Duration::from_secs(60))
+}
+
+/// Linux: the ScreenCast portal is asked in the background (at login it may still be
+/// starting, and asking held up the app's start). Once it says yes, the controls, the shortcut
+/// and the tray's Record Screen follow; while it gives no answer it is asked again.
+#[cfg(target_os = "linux")]
+fn set_up_once_supported(app: AppHandle, rec: Arc<Recording>) {
+    let _ = std::thread::Builder::new()
+        .name("rec-setup".into())
+        .spawn(move || {
+            let mut pause = std::time::Duration::from_secs(1);
+            loop {
+                match crate::recording::linux::wait_supported(std::time::Duration::from_secs(15)) {
+                    Some(true) => break,
+                    Some(false) => return,
+                    None => {
+                        std::thread::sleep(pause);
+                        pause = next_portal_pause(pause);
+                    }
+                }
+            }
+            eprintln!("recording: the ScreenCast portal answered; recording is on");
+            let (a, r) = (app.clone(), rec.clone());
+            if let Err(e) = app.run_on_main_thread(move || set_up_controls(&a, r)) {
+                eprintln!("recording: could not set up the controls: {e}");
+                return;
+            }
+            rec.refresh_tray(&app, Phase::Idle, 0, 0);
+        });
+}
+
+/// The hidden controls, the record shortcut and the threads that follow the session. Main
+/// thread.
+fn set_up_controls(app: &AppHandle, rec: Arc<Recording>) {
     for (label, route) in [
         (READY_LABEL, "ready"),
         (PILL_LABEL, "recpill"),
@@ -589,7 +753,6 @@ pub fn setup(
 }
 
 fn register_shortcut(app: &AppHandle, rec: &Recording) {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
     let accelerator = rec.settings.get().shortcut;
     let parsed: Shortcut = match accelerator.parse() {
         Ok(s) => s,
@@ -598,7 +761,7 @@ fn register_shortcut(app: &AppHandle, rec: &Recording) {
             return;
         }
     };
-    match app.global_shortcut().register(parsed) {
+    match RealPlugin(app).register(parsed) {
         Ok(()) => *rec.shortcut.lock().unwrap() = Some(parsed),
         Err(e) => eprintln!("recording: could not register {accelerator}: {e}"),
     }
@@ -611,10 +774,30 @@ trait ShortcutPlugin {
     fn unregister(&self, shortcut: Shortcut);
 }
 
+/// The plugin, or on Linux whatever the desktop allows (see `screenshot::linux_shortcut`):
+/// GNOME's custom shortcut running `snaptocursor --record`, the plugin on other X11 desktops,
+/// nothing on other Wayland desktops.
 struct RealPlugin<'a>(&'a AppHandle);
 
 impl ShortcutPlugin for RealPlugin<'_> {
     fn register(&self, shortcut: Shortcut) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        {
+            use crate::screenshot::linux_shortcut::{
+                register_gnome_record, route, Route, NO_RECORD_SHORTCUT_HERE,
+            };
+            match route() {
+                Route::Plugin => {}
+                // `into_string` is `shift+alt+Digit1`, which GNOME's binding rule reads.
+                Route::Gnome => {
+                    return register_gnome_record(
+                        &shortcut.into_string(),
+                        &self.0.config().identifier,
+                    )
+                }
+                Route::None => return Err(NO_RECORD_SHORTCUT_HERE.into()),
+            }
+        }
         use tauri_plugin_global_shortcut::GlobalShortcutExt;
         self.0
             .global_shortcut()
@@ -622,9 +805,30 @@ impl ShortcutPlugin for RealPlugin<'_> {
             .map_err(|e| e.to_string())
     }
     fn unregister(&self, shortcut: Shortcut) {
+        #[cfg(target_os = "linux")]
+        {
+            use crate::screenshot::linux_shortcut::{route, unregister_gnome_record, Route};
+            match route() {
+                Route::Plugin => {}
+                Route::Gnome => return unregister_gnome_record(),
+                Route::None => return,
+            }
+        }
         use tauri_plugin_global_shortcut::GlobalShortcutExt;
         let _ = self.0.global_shortcut().unregister(shortcut);
     }
+}
+
+/// Why this desktop has no record shortcut (Linux: Wayland other than GNOME), if it has none.
+fn record_shortcut_unavailable() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        use crate::screenshot::linux_shortcut::{route, Route, NO_RECORD_SHORTCUT_HERE};
+        if route() == Route::None {
+            return Some(NO_RECORD_SHORTCUT_HERE.into());
+        }
+    }
+    None
 }
 
 /// Makes `accelerator` the record shortcut at once. One that is invalid, or that another app
@@ -632,9 +836,12 @@ impl ShortcutPlugin for RealPlugin<'_> {
 pub fn change_shortcut(app: &AppHandle, accelerator: &str) -> Result<RecordingConfig, String> {
     let rec = state(app).ok_or("Screen recording isn't available")?;
     if !rec.supported() {
-        return Err("Screen recordings need macOS 15 Sequoia or later.".into());
+        return Err(crate::recording::session::UNSUPPORTED.into());
     }
     crate::commands::validate_shortcut(accelerator)?;
+    if let Some(why) = record_shortcut_unavailable() {
+        return Err(why);
+    }
     let parsed: Shortcut = accelerator
         .parse()
         .map_err(|_| crate::commands::INVALID_SHORTCUT.to_string())?;
@@ -699,7 +906,13 @@ fn swap_shortcut(
 
 /// The recording group for Settings; `None` before recording is set up.
 pub fn settings_view(app: &AppHandle) -> Option<RecordingView> {
-    state(app).map(|r| r.view(mic_devices))
+    state(app).map(|r| {
+        let mut view = r.view(mic_devices);
+        if view.supported {
+            view.shortcut_error = record_shortcut_unavailable();
+        }
+        view
+    })
 }
 
 /// A Settings setter: changes the recording config and returns it.
@@ -729,13 +942,41 @@ pub fn on_shortcut(app: &AppHandle, shortcut: &Shortcut) -> bool {
     if rec.shortcut.lock().unwrap().as_ref() != Some(shortcut) {
         return false;
     }
+    record_shortcut_pressed(app);
+    true
+}
+
+const NO_RECORDING_TITLE: &str = "Can't record the screen";
+
+/// The notification for the record shortcut where recording is off: the recorder's reason,
+/// else the platform's line. None where recording works.
+fn unsupported_notice(rec: &Recording) -> Option<(&'static str, &'static str)> {
+    (!rec.supported()).then(|| {
+        let why = rec.recorder.unsupported_reason();
+        (NO_RECORDING_TITLE, why.unwrap_or(crate::recording::session::UNSUPPORTED))
+    })
+}
+
+/// The record shortcut, however it arrived (the plugin, or on Linux `snaptocursor --record`
+/// from GNOME's custom shortcut): opens the picker in Video mode, or stops a recording. Where
+/// recording is off it says why (GNOME's shortcut stays bound).
+pub fn record_shortcut_pressed(app: &AppHandle) {
+    let Some(rec) = state(app) else {
+        return;
+    };
     let app = app.clone();
     std::thread::spawn(move || {
+        // Just after login the portal may not have answered yet.
+        #[cfg(target_os = "linux")]
+        let _ = crate::recording::linux::wait_supported(Duration::from_secs(10));
+        if let Some((title, body)) = unsupported_notice(&rec) {
+            TauriNotifier(app.clone()).notify(title, body);
+            return;
+        }
         if on_record_shortcut(&rec.session) == ShortcutAction::OpenPicker {
             crate::screenshot::ui::record_screen(&app);
         }
     });
-    true
 }
 
 /// Puts the recording lines in the tray menu, around its Take Screenshot item, and keeps them
@@ -780,7 +1021,9 @@ pub fn on_menu(app: &AppHandle, id: &str) {
     std::thread::spawn(move || {
         let s = &rec.session;
         match id.as_str() {
-            tray::RECORD_SCREEN if s.can_start() => crate::screenshot::ui::record_screen(&app),
+            tray::RECORD_SCREEN if s.can_start() => {
+                crate::screenshot::ui::record_screen_from_menu(&app)
+            }
             tray::EDIT_LAST => edit_last_capture(&app, &rec),
             tray::STOP => {
                 if let Err(e) = s.stop() {
@@ -789,8 +1032,9 @@ pub fn on_menu(app: &AppHandle, id: &str) {
             }
             tray::PAUSE_RESUME if s.phase() == Phase::Paused => s.resume(),
             tray::PAUSE_RESUME => s.pause(),
-            tray::RESTART => emit_ask(&app, s.restart()),
-            tray::DISCARD => emit_ask(&app, s.discard()),
+            tray::RESTART | tray::DISCARD if TRAY_DIALOG.load(Ordering::SeqCst) => {}
+            tray::RESTART => ask_from_tray(&app, &rec, s.restart()),
+            tray::DISCARD => ask_from_tray(&app, &rec, s.discard()),
             tray::CANCEL_EXPORT => s.cancel_export(),
             tray::RETRY_EXPORT | tray::OPEN_FAILED => {
                 if let Err(e) = rec.after_failure(id == tray::RETRY_EXPORT) {
@@ -801,6 +1045,43 @@ pub fn on_menu(app: &AppHandle, id: &str) {
             _ => {}
         }
     });
+}
+
+/// Set while the tray's Discard/Restart dialog shows.
+static TRAY_DIALOG: AtomicBool = AtomicBool::new(false);
+
+/// Discard or Restart from the tray past 10 s: the pill asks; with no pill (Linux, an area that
+/// leaves it no room) a dialog does, as the pill would ("Discard 0:42?"). Blocks while it shows:
+/// a worker thread only. One dialog at a time (`TRAY_DIALOG`; Discard and Restart are ignored
+/// while one shows), and yes acts only if its ask is still the open one.
+fn ask_from_tray(app: &AppHandle, rec: &Recording, ask: Ask) {
+    if rec.pill_shown.load(Ordering::Relaxed) {
+        return emit_ask(app, ask);
+    }
+    let verb = match ask {
+        Ask::ConfirmDiscard => "Discard",
+        Ask::ConfirmRestart => "Restart",
+        _ => return,
+    };
+    if TRAY_DIALOG.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let time = tray::fmt_elapsed(rec.session.elapsed_ms());
+    let yes = app
+        .dialog()
+        .message(format!("{verb} {time}?"))
+        .title("SnapToCursor")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            verb.into(),
+            "Cancel".into(),
+        ))
+        .blocking_show();
+    TRAY_DIALOG.store(false, Ordering::SeqCst);
+    if yes {
+        rec.session.confirm_ask(ask);
+    }
 }
 
 fn emit_ask(app: &AppHandle, ask: Ask) {
@@ -834,6 +1115,11 @@ struct Layout {
     take_px: Option<(u32, u32)>,
     /// The Dock's inset on the source's display, in points.
     dock: f64,
+    /// Where the control windows go ([`StatePayload::overlay`]): on Linux the source display's
+    /// work area.
+    overlay: Option<Rect>,
+    /// Linux: the pill in its window ([`StatePayload::pill`]).
+    pill: Option<Rect>,
 }
 
 /// Whether a settings change touches what the pages show (the ready control's Mic, computer
@@ -877,6 +1163,7 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
                 rx.borrow_and_update();
                 let displays = crate::screenshot::display_frames();
                 rec.set_docks(crate::screenshot::ui::dock_insets(&app, &displays));
+                rec.set_works(work_areas());
                 // Waits out a recorder start or stop, then reads the phase it left.
                 let st = rec.state(&displays);
                 let phase = st.phase;
@@ -898,16 +1185,19 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
                     let m = crate::screenshot::mouse_location()?;
                     displays.iter().find(|(_, d)| d.contains(m)).copied()
                 };
+                let display = st
+                    .frame
+                    .and_then(|f| display_for(f, &displays))
+                    .or_else(mouse_display)
+                    .or(displays.first().copied());
                 let layout = Layout {
                     phase,
                     frame: st.frame,
-                    display: st
-                        .frame
-                        .and_then(|f| display_for(f, &displays))
-                        .or_else(mouse_display)
-                        .or(displays.first().copied()),
+                    display,
                     take_px,
                     dock: st.dock,
+                    overlay: st.overlay,
+                    pill: st.pill,
                 };
                 let (a, r) = (app.clone(), rec.clone());
                 let _ = app.run_on_main_thread(move || apply(&a, &r, layout));
@@ -1017,7 +1307,7 @@ fn apply(app: &AppHandle, rec: &Recording, layout: Layout) {
         Phase::Ready | Phase::Countdown => {
             hide(&[PILL_LABEL, OUTLINE_LABEL]);
             if let (Some(w), Some((_, d))) = (window(READY_LABEL), layout.display) {
-                place(&w, d);
+                place(&w, layout.overlay.unwrap_or(d));
                 let _ = w.show();
                 let _ = w.set_focus();
             }
@@ -1026,14 +1316,29 @@ fn apply(app: &AppHandle, rec: &Recording, layout: Layout) {
             hide(&[READY_LABEL]);
             if !recording(prev) {
                 if let (Some(w), Some((_, d))) = (window(OUTLINE_LABEL), layout.display) {
-                    place(&w, d);
+                    // `place` makes the GTK window first: tao's click-through needs it.
+                    place(&w, layout.overlay.unwrap_or(d));
                     let _ = w.set_ignore_cursor_events(true);
                     let _ = w.show();
                 }
-                if let (Some(w), Some(f), Some((_, d))) =
-                    (window(PILL_LABEL), layout.frame, layout.display)
-                {
-                    place(&w, pill_frame(f, d, layout.dock));
+                let pill = match (window(PILL_LABEL), layout.frame, layout.display) {
+                    // Linux: the pill's window covers the work area like the outline's, and the
+                    // page draws the pill at `layout.pill`, the only part that takes clicks.
+                    (Some(w), Some(_), Some((_, d))) if PILL_OUTSIDE_ONLY => {
+                        layout.pill.map(|p| (w, layout.overlay.unwrap_or(d), Some(p)))
+                    }
+                    (Some(w), Some(f), Some((_, d))) => {
+                        pill_frame(f, d, layout.dock, false).map(|p| (w, p, None))
+                    }
+                    _ => None,
+                };
+                // No place outside the area (Linux): no pill; the tray and the shortcut stop.
+                rec.pill_shown.store(pill.is_some(), Ordering::Relaxed);
+                if let Some((w, frame, clicks)) = pill {
+                    place(&w, frame);
+                    if let Some(r) = clicks {
+                        take_clicks_only_in(&w, r);
+                    }
                     let _ = w.show();
                 }
                 // The recorded app gets the keyboard back; the pill takes clicks anyway.
@@ -1086,9 +1391,39 @@ fn place(w: &tauri::WebviewWindow, frame: Rect) {
         unsafe { crate::screenshot::macos_overlay::configure(ns, frame) };
         return;
     }
+    // Linux: the GTK window exists only once realized, and tao's click-through (asked right
+    // after this, before the window shows) unwraps it: it panicked the app on the first take.
+    #[cfg(target_os = "linux")]
+    if let Ok(gw) = w.gtk_window() {
+        gtk::prelude::WidgetExt::realize(&gw);
+    }
     let _ = w.set_position(tauri::LogicalPosition::new(frame.x, frame.y));
     let _ = w.set_size(tauri::LogicalSize::new(frame.w, frame.h));
 }
+
+/// Linux: the window takes clicks only in `r` (its own points), and lets the rest through to
+/// the apps below. Main thread only.
+#[cfg(target_os = "linux")]
+fn take_clicks_only_in(w: &tauri::WebviewWindow, r: Rect) {
+    use gtk::prelude::*;
+    let Ok(gw) = w.gtk_window() else {
+        return;
+    };
+    gw.realize();
+    let Some(gdk) = gw.window() else {
+        return;
+    };
+    let rect = gtk::cairo::RectangleInt::new(
+        r.x.round() as i32,
+        r.y.round() as i32,
+        r.w.round() as i32,
+        r.h.round() as i32,
+    );
+    gdk.input_shape_combine_region(&gtk::cairo::Region::create_rectangle(&rect), 0, 0);
+}
+
+#[cfg(not(target_os = "linux"))]
+fn take_clicks_only_in(_: &tauri::WebviewWindow, _: Rect) {}
 
 /// Hands the keyboard back to the app that was in front: with `hide`, by hiding the app when
 /// none of its windows is on screen; without, by giving up being active (the controls stay).
@@ -1231,10 +1566,41 @@ pub async fn recording_ready(
     .await?
 }
 
-/// ● Record (or the countdown's end).
+/// ● Record (or the countdown's end). On Linux the ready control goes first: the portal can't
+/// leave it out, and a whole-screen take opened on it. It comes back if the start fails (the
+/// session stays Ready, so no phase change would show it).
 #[tauri::command]
 pub async fn recording_record(app: AppHandle) -> Result<(), String> {
-    blocking(&app, |r| r.session.record().map_err(|e| format!("{e:#}"))).await?
+    let countdown_s = blocking(&app, |r| r.settings.get().countdown_s).await?;
+    let phase = blocking(&app, |r| r.session.phase()).await?;
+    let hide_first = PILL_OUTSIDE_ONLY && record_starts_now(phase, countdown_s);
+    if hide_first {
+        if let Some(w) = app.get_webview_window(READY_LABEL) {
+            let _ = w.hide();
+        }
+        // The compositor takes a frame or two to take it off the screen.
+        tokio::time::sleep(READY_GONE).await;
+    }
+    let started = blocking(&app, |r| r.session.record().map_err(|e| format!("{e:#}"))).await?;
+    if hide_first && started.is_err() {
+        if let Some(w) = app.get_webview_window(READY_LABEL) {
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    }
+    started
+}
+
+/// How long the ready control takes to leave the screen once hidden (Linux).
+const READY_GONE: Duration = Duration::from_millis(200);
+
+/// Whether Record starts the take now (rather than the countdown).
+fn record_starts_now(phase: Phase, countdown_s: u8) -> bool {
+    match phase {
+        Phase::Countdown => true,
+        Phase::Ready => countdown_s == 0,
+        _ => false,
+    }
 }
 
 /// A key during the countdown.
@@ -1296,13 +1662,29 @@ pub struct EditorView {
     pub format: Format,
     pub goes_to: GoesTo,
     pub folder_name: String,
+    /// What the export container is called: `WebM` when the recorder exports WebM, else `MP4`.
+    pub video_label: &'static str,
     /// Reopened after a failed export: why it failed (the editor's red pill).
     pub failed: Option<String>,
 }
 
+/// The container the export is called in the editor: `WebM` when the recorder exports WebM.
+pub fn video_label(recorder: &dyn Recorder) -> &'static str {
+    if recorder.video_ext() == "webm" {
+        "WebM"
+    } else {
+        "MP4"
+    }
+}
+
 /// `init` with the take's URL and size, `cfg`'s format and Goes to, and the save folder's
 /// name (Downloads when none is set).
-pub fn editor_view(init: EditorInit, cfg: &RecordingConfig, folder: Option<&Path>) -> EditorView {
+pub fn editor_view(
+    init: EditorInit,
+    cfg: &RecordingConfig,
+    folder: Option<&Path>,
+    video_label: &'static str,
+) -> EditorView {
     let video_url = init
         .take
         .parent()
@@ -1330,6 +1712,7 @@ pub fn editor_view(init: EditorInit, cfg: &RecordingConfig, folder: Option<&Path
         folder_name: folder
             .map(crate::delivery::folder_display_name)
             .unwrap_or_else(|| "Downloads".into()),
+        video_label,
         failed,
     }
 }
@@ -1342,7 +1725,12 @@ pub async fn recording_editor_init(app: AppHandle) -> Result<Option<EditorView>,
     blocking(&app, move |r| {
         r.session
             .editor_init()
-            .map(|init| editor_view(init, &r.settings.get(), folder.as_deref()))
+            .map(|init| editor_view(
+                    init,
+                    &r.settings.get(),
+                    folder.as_deref(),
+                    video_label(r.recorder.as_ref()),
+                ))
     })
     .await
 }
@@ -1436,11 +1824,13 @@ mod tests {
         stops: AtomicUsize,
         fail_export: AtomicBool,
         mic_denied: AtomicBool,
+        /// Why recording is off here (empty: no more to say than the usual line); `None` records.
+        refused: Mutex<Option<&'static str>>,
     }
 
     impl Recorder for FakeRecorder {
         fn supported(&self) -> bool {
-            true
+            self.refused.lock().unwrap().is_none()
         }
         fn mic_permission(&self) -> Permission {
             if self.mic_denied.load(Ordering::SeqCst) {
@@ -1450,6 +1840,9 @@ mod tests {
             }
         }
         fn request_mic(&self) {}
+        fn unsupported_reason(&self) -> Option<&'static str> {
+            self.refused.lock().unwrap().filter(|r| !r.is_empty())
+        }
         fn start(
             &self,
             dir: &Path,
@@ -1522,6 +1915,16 @@ mod tests {
         s.ready(Source::Display { id: 1 }).unwrap();
         s.record().unwrap();
         assert_eq!(s.phase(), Phase::Recording);
+    }
+
+    /// A portal with no answer yet is asked again soon, then at most once a minute.
+    #[test]
+    fn the_portal_is_asked_again_ever_less_often() {
+        let s = std::time::Duration::from_secs;
+        assert_eq!(next_portal_pause(s(1)), s(2));
+        assert_eq!(next_portal_pause(s(16)), s(32));
+        assert_eq!(next_portal_pause(s(32)), s(60));
+        assert_eq!(next_portal_pause(s(60)), s(60));
     }
 
     #[test]
@@ -1694,7 +2097,13 @@ mod tests {
         assert!(can_take_pick(true, Phase::Idle).is_ok());
         assert!(can_take_pick(true, Phase::Ready).is_ok());
         assert!(can_take_pick(true, Phase::Countdown).is_ok());
-        assert!(can_take_pick(false, Phase::Idle).is_err());
+        assert_eq!(can_take_pick(false, Phase::Idle), Err(crate::recording::session::UNSUPPORTED.into()));
+        #[cfg(target_os = "linux")]
+        assert!(crate::recording::session::UNSUPPORTED.contains("ScreenCast portal"));
+        #[cfg(target_os = "windows")]
+        assert!(crate::recording::session::UNSUPPORTED.contains("Windows 10 version 2004"));
+        #[cfg(target_os = "macos")]
+        assert!(crate::recording::session::UNSUPPORTED.contains("macOS 15"));
         for p in [Phase::Recording, Phase::Paused, Phase::Editing, Phase::Exporting] {
             assert!(can_take_pick(true, p).is_err(), "{p:?}");
         }
@@ -1727,9 +2136,51 @@ mod tests {
         assert_eq!(v.config, RecordingConfig::default());
         assert_eq!(v.mic_permission, "allowed");
         assert_eq!(v.mic_devices, mic());
+        assert_eq!(v.video_label, "MP4");
         let json = serde_json::to_value(&v).unwrap();
         assert_eq!(json["config"]["countdown_s"], 0);
         assert_eq!(json["mic_devices"][0]["name"], "MacBook Pro Microphone");
+        assert_eq!(json["video_label"], "MP4");
+        assert_eq!(json["unsupported_reason"], serde_json::Value::Null);
+    }
+
+    /// GNOME's custom shortcut (`snaptocursor --record`) stays bound when recording is off
+    /// here: pressed, it did nothing. It says why now.
+    #[test]
+    fn the_record_shortcut_says_why_when_recording_is_off() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = recording_for(d.path());
+        assert_eq!(unsupported_notice(&rec), None);
+        let recorder = Arc::new(FakeRecorder::default());
+        *recorder.refused.lock().unwrap() = Some("log in to Plasma (Wayland)");
+        let s = session(d.path(), recorder.clone());
+        let settings = RecordingSettings::load(&d.path().join(RECORDING_FILE));
+        let off = Recording::new(s, settings, recorder.clone(), Arc::new(LatestCapture::default()));
+        assert_eq!(
+            unsupported_notice(&off),
+            Some((NO_RECORDING_TITLE, "log in to Plasma (Wayland)"))
+        );
+        // With nothing more to say: the platform's line.
+        *recorder.refused.lock().unwrap() = Some("");
+        assert_eq!(
+            unsupported_notice(&off),
+            Some((NO_RECORDING_TITLE, crate::recording::session::UNSUPPORTED))
+        );
+    }
+
+    /// Plasma X11 offered Record Screen, then failed at the portal: it is unsupported up front,
+    /// and Settings says why.
+    #[test]
+    fn settings_says_why_recording_is_off_here() {
+        let d = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(FakeRecorder::default());
+        *recorder.refused.lock().unwrap() = Some("log in to Plasma (Wayland)");
+        let s = session(d.path(), recorder.clone());
+        let settings = RecordingSettings::load(&d.path().join(RECORDING_FILE));
+        let rec = Recording::new(s, settings, recorder, Arc::new(LatestCapture::default()));
+        let v = rec.view(Vec::new);
+        assert!(!v.supported);
+        assert_eq!(v.unsupported_reason, Some("log in to Plasma (Wayland)"));
     }
 
     #[test]
@@ -1888,13 +2339,13 @@ mod tests {
         let display = r(0., 0., 1512., 982.);
         let (w, h) = PILL_SIZE;
         // Under the area, centred on it.
-        let p = pill_frame(r(100., 100., 600., 400.), display, 0.);
+        let p = pill_frame(r(100., 100., 600., 400.), display, 0., false).unwrap();
         assert_eq!(p, r(400. - w / 2., 512., w, h));
         // A whole screen: bottom centre, inside it.
-        let p = pill_frame(display, display, 0.);
+        let p = pill_frame(display, display, 0., false).unwrap();
         assert_eq!(p, r(756. - w / 2., 982. - h - 12., w, h));
         // Never off the display's side.
-        assert_eq!(pill_frame(r(0., 100., 40., 40.), display, 0.).x, 0.);
+        assert_eq!(pill_frame(r(0., 100., 40., 40.), display, 0., false).unwrap().x, 0.);
     }
 
     /// The hands-on test: for a whole screen the pill covered the Dock's icons.
@@ -1904,17 +2355,126 @@ mod tests {
         let (w, h) = PILL_SIZE;
         let dock = 70.;
         // A whole screen: bottom centre, above the Dock.
-        let p = pill_frame(display, display, dock);
+        let p = pill_frame(display, display, dock, false).unwrap();
         assert_eq!(p, r(840. - w / 2., 1050. - dock - h - 12., w, h));
         // An area whose pill would land on the Dock: above it, at the bottom centre.
-        let p = pill_frame(r(100., 100., 600., 900.), display, dock);
+        let p = pill_frame(r(100., 100., 600., 900.), display, dock, false).unwrap();
         assert_eq!(p.y, 1050. - dock - h - 12.);
         // An area with room above the Dock: under the area, as before.
-        let p = pill_frame(r(100., 100., 600., 400.), display, dock);
+        let p = pill_frame(r(100., 100., 600., 400.), display, dock, false).unwrap();
         assert_eq!(p.y, 512.);
         // A second display's own frame counts from its top.
         let second = r(1680., -200., 1920., 1080.);
-        assert_eq!(pill_frame(second, second, 0.).y, 880. - h - 12.);
+        assert_eq!(pill_frame(second, second, 0., false).unwrap().y, 880. - h - 12.);
+    }
+
+    /// Linux: the portal records every window, so the pill sits outside the area or nowhere.
+    #[test]
+    fn pill_outside_the_area_on_linux() {
+        let display = r(0., 0., 1280., 800.);
+        let (w, h) = PILL_SIZE;
+        let overlaps = |a: Rect, b: Rect| {
+            a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+        };
+        let on = |p: Rect, d: Rect| {
+            p.x >= d.x && p.y >= d.y && p.x + p.w <= d.x + d.w && p.y + p.h <= d.y + d.h
+        };
+        // Under the area, centred on it.
+        let area = r(100., 100., 400., 300.);
+        let p = pill_frame(area, display, 0., true).unwrap();
+        assert_eq!(p, r(300. - w / 2., 412., w, h));
+        assert!(!overlaps(p, area) && on(p, display));
+        // At the display's bottom: above it.
+        let area = r(100., 500., 400., 300.);
+        let p = pill_frame(area, display, 0., true).unwrap();
+        assert_eq!(p, r(300. - w / 2., 500. - 12. - h, w, h));
+        assert!(!overlaps(p, area) && on(p, display));
+        // Full height: beside it, right first, then left.
+        let area = r(0., 0., 600., 800.);
+        let p = pill_frame(area, display, 0., true).unwrap();
+        assert_eq!(p, r(612., 400. - h / 2., w, h));
+        let area = r(680., 0., 600., 800.);
+        let p = pill_frame(area, display, 0., true).unwrap();
+        assert_eq!(p, r(680. - 12. - w, 400. - h / 2., w, h));
+        assert!(!overlaps(p, area) && on(p, display));
+        // The whole display, or an area that leaves no room: no pill.
+        assert_eq!(pill_frame(display, display, 0., true), None);
+        assert_eq!(pill_frame(r(10., 10., 1260., 780.), display, 0., true), None);
+        // A second display's frame counts from its own edges.
+        let second = r(1280., -200., 1920., 1080.);
+        let p = pill_frame(r(1300., -100., 400., 300.), second, 0., true).unwrap();
+        assert_eq!(p.y, 212.);
+        assert!(on(p, second));
+    }
+
+    #[test]
+    fn pill_keeps_off_the_top_bar_and_the_dock_in_the_work_area() {
+        // GNOME's top bar (29) and Ubuntu's dock (66, left) on a 1280x800 display.
+        let work = r(66., 29., 1214., 771.);
+        let (w, h) = PILL_SIZE;
+        // Just under the top bar and as low as the bottom allows: above would be under the
+        // bar, so it goes beside, right first.
+        let area = r(300., 40., 400., 740.);
+        let p = pill_frame(area, work, 0., true).unwrap();
+        assert_eq!(p, r(712., 410. - h / 2., w, h));
+        // Touching the dock and filling the width to the right: left would be on the dock,
+        // and there's no room right, under or above: no pill.
+        let area = r(66., 29., 1214., 771.);
+        assert_eq!(pill_frame(area, work, 0., true), None);
+        let area = r(70., 100., 1000., 600.);
+        let p = pill_frame(area, work, 0., true).unwrap();
+        assert!(p.x >= 66. && p.y >= 29.);
+        assert_eq!(p.y, 712.);
+    }
+
+    #[test]
+    fn record_starts_now_unless_a_countdown_comes_first() {
+        assert!(record_starts_now(Phase::Ready, 0));
+        assert!(!record_starts_now(Phase::Ready, 3));
+        // The countdown's end.
+        assert!(record_starts_now(Phase::Countdown, 3));
+        assert!(!record_starts_now(Phase::Recording, 0));
+        assert!(!record_starts_now(Phase::Idle, 0));
+    }
+
+    #[test]
+    fn linux_pill_is_drawn_in_its_work_area_window() {
+        let work = r(66., 29., 1214., 771.);
+        let (w, h) = PILL_SIZE;
+        // Under the area, in the window's own points.
+        let p = pill_in_window(r(300., 100., 400., 300.), work, 0.).unwrap();
+        assert_eq!(p, r(500. - w / 2. - 66., 412. - 29., w, h));
+        // The whole work area recorded: no pill.
+        assert_eq!(pill_in_window(work, work, 0.), None);
+    }
+
+    #[test]
+    fn control_windows_cover_the_work_area_once_read() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = recording_for(d.path());
+        let display = r(0., 0., 1280., 800.);
+        assert_eq!(rec.control_rect(1, display), display);
+        rec.set_works(HashMap::from([(1, r(66., 29., 1214., 771.))]));
+        assert_eq!(rec.control_rect(1, display), r(66., 29., 1214., 771.));
+        // A read that found nothing keeps the last; another display's is its own.
+        rec.set_works(HashMap::new());
+        assert_eq!(rec.control_rect(1, display), r(66., 29., 1214., 771.));
+        assert_eq!(rec.control_rect(2, r(1280., 0., 800., 600.)), r(1280., 0., 800., 600.));
+    }
+
+    #[test]
+    fn pill_under_the_area_keeps_its_gap_above_the_bottom() {
+        let display = r(0., 0., 1280., 800.);
+        let (w, h) = PILL_SIZE;
+        // Room under the area for the pill and its gap: under it, 12 pt clear of the bottom.
+        let bottom = 800. - 12. - h - 12.;
+        let p = pill_frame(r(100., 100., 400., bottom - 100.), display, 0., true).unwrap();
+        assert_eq!(p, r(300. - w / 2., bottom + 12., w, h));
+        // A point less: the pill would touch the bottom edge, so it goes above instead, as on
+        // the Mac and Windows.
+        let area = r(100., 100., 400., bottom - 100. + 1.);
+        let p = pill_frame(area, display, 0., true).unwrap();
+        assert_eq!(p.y, 100. - 12. - h);
     }
 
     #[test]
@@ -2024,11 +2584,14 @@ mod tests {
             mic_permission: "allowed",
             computer_audio: false,
             show_clicks: true,
+            clicks: true,
+            video_label: "MP4",
             countdown_s: 0,
             source: Some(Source::Display { id: 1 }),
             frame: None,
             overlay: None,
             dock: 70.,
+            pill: None,
         };
         let v = serde_json::to_value(st).unwrap();
         assert_eq!(v["dock"], 70.);
@@ -2052,6 +2615,18 @@ mod tests {
             .parse()
             .unwrap();
         assert_eq!(s.key, tauri_plugin_global_shortcut::Code::Digit1);
+    }
+
+    /// Linux hands GNOME the parsed shortcut's `into_string` (`shift+alt+Digit1`).
+    #[test]
+    fn a_parsed_shortcut_becomes_a_gnome_binding() {
+        use crate::screenshot::linux_rules::gnome_binding;
+        let s: Shortcut = "Alt+Shift+1".parse().unwrap();
+        assert_eq!(gnome_binding(&s.into_string()).as_deref(), Some("<Shift><Alt>1"));
+        let s: Shortcut = "CmdOrCtrl+Shift+KeyR".parse().unwrap();
+        assert!(gnome_binding(&s.into_string()).is_some());
+        let s: Shortcut = "Super+Alt+F9".parse().unwrap();
+        assert_eq!(gnome_binding(&s.into_string()).as_deref(), Some("<Alt><Super>F9"));
     }
 
     #[test]
@@ -2090,7 +2665,7 @@ mod tests {
             goes_to: GoesTo::Folder,
             ..RecordingConfig::default()
         };
-        let v = editor_view(init.clone(), &cfg, Some(Path::new("/Users/x/Receipts")));
+        let v = editor_view(init.clone(), &cfg, Some(Path::new("/Users/x/Receipts")), "MP4");
         let url = v.video_url.clone().unwrap();
         assert!(url.ends_with("/rec_abc/take.mov"), "{url}");
         assert_eq!(
@@ -2107,7 +2682,7 @@ mod tests {
         assert_eq!(json["failed"], serde_json::Value::Null);
         // No take on disk here: its size is unknown.
         assert_eq!(json["take_bytes"], 0);
-        assert_eq!(editor_view(init, &cfg, None).folder_name, "Downloads");
+        assert_eq!(editor_view(init, &cfg, None, "MP4").folder_name, "Downloads");
     }
 
     /// The take's size on disk goes to the editor, for the MP4 estimate.
@@ -2126,7 +2701,7 @@ mod tests {
             mic: false,
         };
         assert_eq!(
-            editor_view(init, &RecordingConfig::default(), None).take_bytes,
+            editor_view(init, &RecordingConfig::default(), None, "MP4").take_bytes,
             1234
         );
     }
@@ -2146,14 +2721,14 @@ mod tests {
         s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
         s.wait_export();
         let init = s.reopen_last().unwrap();
-        let v = editor_view(init, &RecordingConfig::default(), None);
+        let v = editor_view(init, &RecordingConfig::default(), None, "MP4");
         assert_eq!(v.failed.as_deref(), Some("disk full"));
         s.esc();
         // A fresh take has none.
         recording(&s);
         let init = s.stop().unwrap();
         assert_eq!(
-            editor_view(init, &RecordingConfig::default(), None).failed,
+            editor_view(init, &RecordingConfig::default(), None, "MP4").failed,
             None
         );
     }

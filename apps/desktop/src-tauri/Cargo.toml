@@ -94,7 +94,13 @@ tempfile = "3"
 # (dismissing an abandoned dialog, Request.Close, needs that). On Tokio, like ashpd: every call
 # runs on the app's runtime (see `platform::dbus_block_on`).
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
-x11rb = { version = "0.14", features = ["xtest"] }
+x11rb = { version = "0.14", features = ["xtest", "xinput"] }
+# Screen recording: the system's GStreamer, loaded at runtime (floor 1.20: no v1_22+ features).
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = "0.25"
+gstreamer-audio = "0.25"
+gstreamer-pbutils = "0.25"
 wl-clipboard-rs = "0.9"
 # The RemoteDesktop portal presses Ctrl+V on Wayland. Both features are needed: remote_desktop
 # alone does not compile (it uses the screencast types).

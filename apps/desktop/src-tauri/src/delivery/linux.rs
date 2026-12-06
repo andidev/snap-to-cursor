@@ -174,6 +174,27 @@ fn build_targets(cap: &PasteInput) -> anyhow::Result<Vec<(&'static str, Vec<u8>)
     }
 }
 
+/// Serves recordings put on the clipboard as files; made on the first one, then kept for the
+/// app's lifetime, like the paste delivery's owner.
+static FILE_OWNER: Mutex<Option<ClipboardOwner>> = Mutex::new(None);
+
+/// Puts `path` on the clipboard as a file: `text/uri-list`, `x-special/gnome-copied-files` and
+/// the path as text, so a file manager, a chat app or a terminal can paste it.
+pub fn write_file_clipboard(path: &Path) -> anyhow::Result<()> {
+    let targets = super::linux_rules::file_clipboard_targets(&absolute(path));
+    let mut owner = FILE_OWNER.lock().unwrap_or_else(|e| e.into_inner());
+    if owner.is_none() {
+        *owner = Some(
+            ClipboardOwner::start(current_session()).context("could not open the clipboard")?,
+        );
+    }
+    owner
+        .as_ref()
+        .ok_or_else(|| anyhow!("no clipboard"))?
+        .set(targets)
+        .context("could not put the recording on the clipboard")
+}
+
 fn png_from(jpeg: &[u8]) -> Option<Vec<u8>> {
     let img = image::load_from_memory(jpeg).ok()?;
     let mut out = Cursor::new(Vec::new());
@@ -664,6 +685,54 @@ mod tests {
     #[test]
     fn png_from_bad_jpeg_is_none() {
         assert_eq!(png_from(b"not a jpeg"), None);
+    }
+
+    fn run(cmd: &str, args: &[&str]) -> Option<String> {
+        std::process::Command::new(cmd)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    }
+
+    /// What another app reads from the clipboard, and with which tool: `wl-paste` on Wayland
+    /// (it may fail on GNOME, which has no data-control), else `xclip` through X11 or XWayland.
+    /// `target` `None` lists the types.
+    fn clipboard_read(target: Option<&str>) -> (&'static str, String) {
+        let wayland = current_session() == SessionKind::Wayland;
+        let wl = match target {
+            Some(t) => run("wl-paste", &["--no-newline", "--type", t]),
+            None => run("wl-paste", &["-l"]),
+        };
+        if let Some(out) = wl.filter(|o| wayland && !o.trim().is_empty()) {
+            return ("wl-paste", out);
+        }
+        let x = run(
+            "xclip",
+            &["-selection", "clipboard", "-o", "-t", target.unwrap_or("TARGETS")],
+        );
+        ("xclip", x.expect("wl-paste or xclip reads the clipboard"))
+    }
+
+    #[test]
+    #[ignore = "needs a desktop session and wl-paste or xclip"]
+    fn lx_clipboard_file_is_uri_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a b.webm");
+        std::fs::write(&file, b"webm").unwrap();
+        write_file_clipboard(&file).unwrap();
+        let (tool, types) = clipboard_read(None);
+        println!("clipboard types ({tool}):\n{types}");
+        let lines: Vec<&str> = types.lines().map(str::trim).collect();
+        assert!(lines.contains(&"text/uri-list"), "{types}");
+        assert!(lines.contains(&"x-special/gnome-copied-files"), "{types}");
+        assert!(lines.contains(&"UTF8_STRING"), "{types}");
+        let url = url::Url::from_file_path(file.canonicalize().unwrap()).unwrap();
+        let (tool, uris) = clipboard_read(Some("text/uri-list"));
+        println!("text/uri-list ({tool}): {uris:?}");
+        assert_eq!(uris, format!("{url}\r\n"));
+        assert!(uris.contains("a%20b.webm"), "{uris}");
     }
 
     #[test]

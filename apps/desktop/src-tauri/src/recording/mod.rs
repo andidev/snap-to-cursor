@@ -5,13 +5,25 @@ pub mod model;
 pub mod motion;
 pub mod settings;
 pub mod tap;
-// Used by the Mac and Windows recorders.
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+// Used by the Mac, Windows and Linux recorders.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows", target_os = "linux")), allow(dead_code))]
 mod capture_rules;
 pub mod contact;
 pub mod deliver;
 pub mod frames;
 pub mod gif;
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "linux")]
+pub mod linux_gst;
+#[cfg(target_os = "linux")]
+pub mod linux_audio;
+#[cfg(target_os = "linux")]
+pub mod linux_capture;
+#[cfg(target_os = "linux")]
+mod linux_clicks;
+#[cfg(target_os = "linux")]
+mod linux_rules;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "macos")]
@@ -40,20 +52,24 @@ mod windows_rules;
 #[cfg(target_os = "windows")]
 mod windows_writer;
 
-/// The take in a recording's folder: `take.mp4` (Windows) if it exists, else `take.mov` (Mac).
+/// The take in a recording's folder: `take.mp4` (Windows) if it exists, else `take.webm`
+/// (Linux), else `take.mov` (Mac).
 pub fn take_path(dir: &std::path::Path) -> std::path::PathBuf {
-    let mp4 = dir.join("take.mp4");
-    if mp4.exists() {
-        mp4
-    } else {
-        dir.join("take.mov")
+    for name in ["take.mp4", "take.webm"] {
+        let p = dir.join(name);
+        if p.exists() {
+            return p;
+        }
     }
+    dir.join("take.mov")
 }
 
-/// The MIME type of a take: `video/mp4` for `.mp4` (Windows), else `video/quicktime` (Mac).
+/// The MIME type of a take: `video/mp4` for `.mp4` (Windows), `video/webm` for `.webm`
+/// (Linux), else `video/quicktime` (Mac).
 pub fn take_mime(path: &std::path::Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()) {
         Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
         _ => "video/quicktime",
     }
 }
@@ -69,5 +85,15 @@ mod take_path_tests {
         assert_eq!(take_path(d.path()), d.path().join("take.mov"));
         std::fs::write(d.path().join("take.mp4"), b"x").unwrap();
         assert_eq!(take_path(d.path()), d.path().join("take.mp4"));
+    }
+
+    #[test]
+    fn take_path_finds_webm() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("take.webm"), b"x").unwrap();
+        assert_eq!(take_path(d.path()), d.path().join("take.webm"));
+        std::fs::write(d.path().join("take.mp4"), b"x").unwrap();
+        assert_eq!(take_path(d.path()), d.path().join("take.mp4"));
+        assert_eq!(take_mime(&d.path().join("take.webm")), "video/webm");
     }
 }

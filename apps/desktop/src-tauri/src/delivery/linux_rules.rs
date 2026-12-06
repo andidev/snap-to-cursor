@@ -149,6 +149,13 @@ pub fn clipboard_targets(
     out
 }
 
+/// A file on the clipboard (a recording): its URL for file managers and chat apps
+/// (`text/uri-list`, `x-special/gnome-copied-files`), then its path as text.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn file_clipboard_targets(path: &Path) -> Vec<(&'static str, Vec<u8>)> {
+    clipboard_targets(CaptureKind::Video, path, None, None)
+}
+
 /// The X11 window in front: its class and the name the phone shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct X11Target {
@@ -851,6 +858,26 @@ mod tests {
             gnome_copied_files(&[a.as_path(), b.as_path()]),
             "copy\nfile:///tmp/a.jpg\nfile:///tmp/b.jpg"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_clipboard_targets() {
+        let p = PathBuf::from("/tmp/a b.webm");
+        let t = super::file_clipboard_targets(&p);
+        let get = |name: &str| t.iter().find(|(n, _)| *n == name).map(|(_, d)| d.clone());
+        assert_eq!(
+            get("text/uri-list").as_deref(),
+            Some(&b"file:///tmp/a%20b.webm\r\n"[..])
+        );
+        assert_eq!(
+            get("x-special/gnome-copied-files").as_deref(),
+            Some(&b"copy\nfile:///tmp/a%20b.webm"[..])
+        );
+        for name in ["text/plain;charset=utf-8", "UTF8_STRING"] {
+            assert_eq!(get(name).as_deref(), Some(&b"/tmp/a b.webm"[..]), "{name}");
+        }
+        assert!(t.iter().all(|(n, _)| !n.starts_with("image/")));
     }
 
     #[cfg(unix)]

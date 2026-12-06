@@ -28,6 +28,8 @@ export interface EditorView {
   folder_name: string;
   /** Reopened after a failed export: its cause, for the red pill. */
   failed: string | null;
+  /** What the export container is called: "WebM" when there is no H.264 encoder (absent: MP4). */
+  video_label?: string;
 }
 
 interface Trim {
@@ -102,6 +104,7 @@ export default function VideoEditor() {
   const total = init?.duration_ms ?? 0;
   const kept = trim.end - trim.start;
   const gifOff = kept > MAX_GIF_MS;
+  const videoLabel = init?.video_label ?? "MP4";
   // A GIF choice (saved, or made before the range grew) can't stand past 30 s.
   useEffect(() => {
     if (gifOff && format === "gif") setFormat("mp4");
@@ -346,11 +349,11 @@ export default function VideoEditor() {
               type="button"
               aria-pressed={fmt === f}
               disabled={f === "gif" && gifOff}
-              title={f === "gif" ? (gifOff ? GIF_HINT : "GIF: plays everywhere, no sound") : "MP4: small, with sound"}
+              title={f === "gif" ? (gifOff ? GIF_HINT : "GIF: plays everywhere, no sound") : `${videoLabel}: small, with sound`}
               onClick={() => setFormat(f)}
               className={toolButton(fmt === f)}
             >
-              {f === "mp4" ? "MP4" : "GIF"}
+              {f === "mp4" ? videoLabel : "GIF"}
             </button>
           ))}
         </div>

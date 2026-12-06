@@ -226,6 +226,32 @@ pub const GNOME_BINDING_PATH: &str =
 pub const GNOME_BINDING_NAME: &str = "SnapToCursor: Take Screenshot";
 /// The argument that takes a screenshot in the running app (or starts it and takes one).
 pub const SCREENSHOT_ARG: &str = "--screenshot";
+/// The argument that acts as the record shortcut in the running app (or starts it and opens
+/// the picker in Video mode): opens the picker, or stops a recording.
+pub const RECORD_ARG: &str = "--record";
+
+/// One of the app's GNOME custom shortcuts: where it lives, its name in GNOME's Keyboard
+/// settings, and the argument its command passes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GnomeBinding {
+    pub path: &'static str,
+    pub name: &'static str,
+    pub arg: &'static str,
+}
+
+/// The screenshot shortcut.
+pub const SCREENSHOT_BINDING: GnomeBinding = GnomeBinding {
+    path: GNOME_BINDING_PATH,
+    name: GNOME_BINDING_NAME,
+    arg: SCREENSHOT_ARG,
+};
+
+/// The record shortcut.
+pub const RECORD_BINDING: GnomeBinding = GnomeBinding {
+    path: "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/snaptocursor-record/",
+    name: "SnapToCursor: Record Screen",
+    arg: RECORD_ARG,
+};
 
 /// A Tauri accelerator (`Alt+Shift+2`) as GNOME writes a key binding (`<Alt><Shift>2`); `None`
 /// when GNOME can't bind it (no key, or a key it has no name for).
@@ -300,10 +326,10 @@ fn sh_quote(s: &str) -> String {
 
 /// The command GNOME runs on the shortcut: tell the running app over D-Bus (through the
 /// single-instance plugin's own service, so no second copy has to start, which is slow for an
-/// AppImage), or start the app with `--screenshot` when none runs.
-pub fn gnome_command(exe: &str, dbus_name: &str, dbus_path: &str) -> String {
+/// AppImage), or start the app with `arg` (`--screenshot`, `--record`) when none runs.
+pub fn gnome_command(exe: &str, dbus_name: &str, dbus_path: &str, arg: &str) -> String {
     let call = format!(
-        "gdbus call --session --dest {dbus_name} --object-path {dbus_path} --method org.SingleInstance.DBus.ExecuteCallback \"['snaptocursor', '{SCREENSHOT_ARG}']\" '' >/dev/null 2>&1 || exec {} {SCREENSHOT_ARG}",
+        "gdbus call --session --dest {dbus_name} --object-path {dbus_path} --method org.SingleInstance.DBus.ExecuteCallback \"['snaptocursor', '{arg}']\" '' >/dev/null 2>&1 || exec {} {arg}",
         sh_quote(exe),
     );
     format!("sh -c {}", sh_quote(&call))
@@ -401,9 +427,72 @@ pub fn shortcut_route(session: SessionKind, gnome: bool) -> Route {
     }
 }
 
+/// The X server's work areas (`_GTK_WORKAREAS_D<n>`, else `_NET_WORKAREA`: four cardinals
+/// each), in X root px divided by `x_scale`, so in the layout's coordinates ([`Display::place`]).
+/// X11 sessions scale the root by the display's scale; Xwayland's root is the layout itself (1).
+pub fn work_rects(cardinals: &[u32], x_scale: f64) -> Vec<Rect> {
+    let s = if x_scale > 0. { x_scale } else { 1. };
+    cardinals
+        .chunks_exact(4)
+        .map(|c| Rect {
+            x: c[0] as f64 / s,
+            y: c[1] as f64 / s,
+            w: c[2] as f64 / s,
+            h: c[3] as f64 / s,
+        })
+        .collect()
+}
+
+/// A display's work area in points: the work area over its place in the layout (GNOME's top
+/// bar and Ubuntu's dock left out), mapped into its frame. `None` when no work area covers
+/// part of it (then the whole display counts).
+pub fn work_area(display: &Display, works: &[Rect]) -> Option<Rect> {
+    let p = display.place;
+    let f = display.frame;
+    if p.w <= 0. || p.h <= 0. {
+        return None;
+    }
+    let a = works
+        .iter()
+        .filter_map(|w| w.intersect(&p))
+        .max_by(|a, b| (a.w * a.h).total_cmp(&(b.w * b.h)))?;
+    let (sx, sy) = (f.w / p.w, f.h / p.h);
+    Some(Rect {
+        x: f.x + (a.x - p.x) * sx,
+        y: f.y + (a.y - p.y) * sy,
+        w: a.w * sx,
+        h: a.h * sy,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_area_leaves_out_the_top_bar_and_the_dock() {
+        // The VM's GNOME: top bar 29 px, Ubuntu's dock 66 px on the left.
+        let works = work_rects(&[66, 29, 1214, 771], 1.);
+        let d = Display { id: 1, frame: r(0., 0., 1280., 800.), place: r(0., 0., 1280., 800.) };
+        assert_eq!(work_area(&d, &works), Some(r(66., 29., 1214., 771.)));
+        // A second display to the right, which Mutter's per-display list covers on its own.
+        let works = work_rects(&[66, 29, 1214, 771, 1280, 0, 1200, 675], 1.);
+        let d2 = Display { id: 2, frame: r(1280., 0., 1200., 675.), place: r(1280., 0., 1200., 675.) };
+        assert_eq!(work_area(&d2, &works), Some(r(1280., 0., 1200., 675.)));
+        // None over it: none.
+        assert_eq!(work_area(&d2, &work_rects(&[66, 29, 1214, 771], 1.)), None);
+        assert_eq!(work_area(&d, &[]), None);
+    }
+
+    #[test]
+    fn work_area_follows_the_scale() {
+        // Mutter's physical layout: place 2400x1350 px at scale 2, frame 1200x675 points.
+        let d = Display { id: 2, frame: r(1280., 0., 1200., 675.), place: r(1280., 0., 2400., 1350.) };
+        let works = work_rects(&[1280, 64, 2400, 1286], 1.);
+        assert_eq!(work_area(&d, &works), Some(r(1280., 32., 1200., 643.)));
+        // An X11 session at scale 2: the root is in px, the layout in points.
+        assert_eq!(work_rects(&[0, 58, 2560, 1542], 2.), vec![r(0., 29., 1280., 771.)]);
+    }
 
     #[test]
     fn gnome_keeps_the_shortcut_on_x11_too() {
@@ -615,12 +704,34 @@ mod tests {
         let (name, path) = single_instance_bus("dev.andidev.snaptocursor");
         assert_eq!(name, "dev.andidev.snaptocursor.SingleInstance");
         assert_eq!(path, "/dev/andidev/snaptocursor/SingleInstance");
-        let cmd = gnome_command("/home/u/Apps/Snap'To.AppImage", &name, &path);
+        let cmd = gnome_command(
+            "/home/u/Apps/Snap'To.AppImage",
+            &name,
+            &path,
+            SCREENSHOT_BINDING.arg,
+        );
         assert!(cmd.starts_with("sh -c '"));
         assert!(cmd.contains("--dest dev.andidev.snaptocursor.SingleInstance"));
         assert!(cmd.contains("--object-path /dev/andidev/snaptocursor/SingleInstance"));
         assert!(cmd.contains("ExecuteCallback"));
         assert!(cmd.ends_with("--screenshot'"));
+    }
+
+    #[test]
+    fn gnome_record_binding_runs_record_arg() {
+        let (name, path) = single_instance_bus("dev.andidev.snaptocursor");
+        let cmd = gnome_command("/opt/snaptocursor", &name, &path, RECORD_BINDING.arg);
+        assert!(cmd.starts_with("sh -c '"));
+        // The running app first, over the single-instance D-Bus service...
+        assert!(cmd.contains("gdbus call --session --dest dev.andidev.snaptocursor.SingleInstance"));
+        assert!(cmd.contains("ExecuteCallback"));
+        assert!(cmd.contains(r#"['\''snaptocursor'\'', '\''--record'\'']"#), "{cmd}");
+        // ...else start it with the argument.
+        assert!(cmd.contains("|| exec"));
+        assert!(cmd.ends_with("--record'"));
+        assert!(!cmd.contains("--screenshot"));
+        assert_ne!(RECORD_BINDING.path, SCREENSHOT_BINDING.path);
+        assert_eq!(RECORD_BINDING.name, "SnapToCursor: Record Screen");
     }
 
     #[test]

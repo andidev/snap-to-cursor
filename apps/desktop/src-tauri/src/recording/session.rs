@@ -51,7 +51,13 @@ pub const FAILURE_TITLE: &str = "Couldn't save the recording";
 const COPIED_NOTE: &str = "Copied. Press ⌘V where you want it.";
 #[cfg(not(target_os = "macos"))]
 const COPIED_NOTE: &str = "Copied. Press Ctrl+V where you want it.";
-pub const NEEDS_MACOS_15: &str = "Screen recordings need macOS 15 Sequoia or later.";
+/// Why recording isn't available here, in Settings and from the record shortcut.
+#[cfg(target_os = "macos")]
+pub const UNSUPPORTED: &str = "Screen recordings need macOS 15 Sequoia or later.";
+#[cfg(target_os = "windows")]
+pub const UNSUPPORTED: &str = "Screen recordings need Windows 10 version 2004 or later.";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub const UNSUPPORTED: &str = "Screen recordings need the ScreenCast portal and GStreamer's PipeWire and VP8 plugins (gstreamer1.0-pipewire, gstreamer1.0-plugins-good).";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -143,6 +149,14 @@ impl Take {
     }
 }
 
+/// A take starting (the recorder's start can wait on the portal's dialog on Linux), and
+/// whether a stop asked meanwhile cancels it. Not under the state lock, which start holds.
+#[derive(Default)]
+struct Starting {
+    starting: bool,
+    cancel: bool,
+}
+
 struct State {
     phase: Phase,
     /// Bumped per take, so a stale event pump or ticker leaves a newer take alone.
@@ -183,6 +197,7 @@ pub struct RecSession {
     /// How often the disk check runs while recording; `None` runs no ticker thread.
     ticker: Option<Duration>,
     state: Mutex<State>,
+    starting: Mutex<Starting>,
     phase_tx: watch::Sender<Phase>,
     export_tx: watch::Sender<ExportEnd>,
 }
@@ -246,6 +261,7 @@ impl RecSession {
                 exports: Vec::new(),
                 goes_to: None,
             }),
+            starting: Mutex::new(Starting::default()),
             phase_tx: watch::channel(Phase::Idle).0,
             export_tx: watch::channel(ExportEnd {
                 gen: 0,
@@ -257,6 +273,20 @@ impl RecSession {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn starting(&self) -> MutexGuard<'_, Starting> {
+        self.starting.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// While a take starts: it is thrown away once started, and true. Never waits on the
+    /// state lock, which the start holds (on Linux while the portal's dialog is up).
+    pub fn cancel_start(&self) -> bool {
+        let mut s = self.starting();
+        if s.starting {
+            s.cancel = true;
+        }
+        s.starting
     }
 
     fn set_phase(&self, st: &mut State, phase: Phase) {
@@ -354,7 +384,7 @@ impl RecSession {
 
     /// A pick in Video mode: shows the ready state for `source`.
     pub fn ready(&self, source: Source) -> anyhow::Result<()> {
-        anyhow::ensure!(self.recorder.supported(), NEEDS_MACOS_15);
+        anyhow::ensure!(self.recorder.supported(), UNSUPPORTED);
         let mut st = self.lock();
         anyhow::ensure!(st.phase == Phase::Idle, "A recording is already open");
         st.source = Some(source);
@@ -393,7 +423,8 @@ impl RecSession {
         self.set_phase(st, Phase::Ready);
         let cfg = self.settings.get();
         let (id, dir) = self.store.new_recording_dir()?;
-        let record = new_record(&dir, &source, cfg.format);
+        let mut record = new_record(&dir, &source, cfg.format);
+        record.media.as_mut().expect("media").clicks_unseen = !self.recorder.sees_clicks();
         // A mic not allowed (denied, or not asked yet) is left off: the recording still works.
         let mic_device = cfg
             .mic_device
@@ -412,14 +443,29 @@ impl RecSession {
             ],
         };
         let (tx, rx) = mpsc::channel();
+        *self.starting() = Starting {
+            starting: true,
+            cancel: false,
+        };
         let started = self
             .store
             .write_recording_record(&dir, &record)
             .map_err(anyhow::Error::from)
             .and_then(|()| self.recorder.start(&dir, opts, tx));
+        let cancelled = std::mem::take(&mut *self.starting()).cancel;
         if let Err(e) = started {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(e);
+        }
+        if cancelled {
+            // Stopped while it started: no take of a fraction of a second, and no editor.
+            self.recorder.discard();
+            if let Err(e) = std::fs::remove_dir_all(&dir) {
+                eprintln!("removing {} failed: {e}", dir.display());
+            }
+            st.source = None;
+            self.set_phase(st, Phase::Idle);
+            return Ok(());
         }
         st.gen += 1;
         st.disk_warning = false;
@@ -497,7 +543,9 @@ impl RecSession {
         self.set_phase(&mut st, Phase::Recording);
     }
 
+    /// Ends the take and opens the editor; a take still starting is cancelled instead.
     pub fn stop(&self) -> anyhow::Result<EditorInit> {
+        anyhow::ensure!(!self.cancel_start(), "The recording hadn't started yet: it's cancelled");
         let mut st = self.lock();
         self.stop_locked(&mut st)
     }
@@ -612,6 +660,18 @@ impl RecSession {
         let mut st = self.lock();
         let ask = std::mem::replace(&mut st.ask, Ask::None);
         self.apply(&mut st, ask);
+    }
+
+    /// Yes to `ask`, if it is still the open question (a dialog shown for it may have been
+    /// overtaken by another ask). Returns whether it acted.
+    pub fn confirm_ask(&self, ask: Ask) -> bool {
+        let mut st = self.lock();
+        if ask == Ask::None || st.ask != ask {
+            return false;
+        }
+        st.ask = Ask::None;
+        self.apply(&mut st, ask);
+        true
     }
 
     fn apply(&self, st: &mut State, ask: Ask) {
@@ -848,7 +908,7 @@ impl RecSession {
         let result = self.produce(eg, &dir, &mut rec, goes_to);
         // Whatever this export left under its own part names (all of it when it failed or
         // was cancelled; nothing once committed).
-        for part in part_names(eg) {
+        for part in part_names(eg, self.recorder.video_ext()) {
             let _ = std::fs::remove_file(dir.join(part));
         }
         let mut st = self.lock();
@@ -898,12 +958,14 @@ impl RecSession {
     ) -> anyhow::Result<(&'static str, String)> {
         let media = rec.media.as_mut().expect("media");
         let (trim, format) = (media.trim, media.format);
+        let video_ext = self.recorder.video_ext();
         let (ext, mime) = match format {
+            Format::Mp4 if video_ext == "webm" => ("webm", "video/webm"),
             Format::Mp4 => ("mp4", "video/mp4"),
             Format::Gif => ("gif", "image/gif"),
         };
         let out = dir.join(format!("video.{ext}"));
-        let [part_mp4, part_gif, part_contact] = part_names(eg).map(|n| dir.join(n));
+        let [part_mp4, part_gif, part_contact] = part_names(eg, video_ext).map(|n| dir.join(n));
         let part = if format == Format::Mp4 {
             part_mp4
         } else {
@@ -936,7 +998,7 @@ impl RecSession {
         {
             let st = self.lock();
             anyhow::ensure!(st.export_gen == eg, "cancelled");
-            for old in ["video.mp4", "video.gif", "contact.jpg"] {
+            for old in ["video.mp4", "video.webm", "video.gif", "contact.jpg"] {
                 let _ = std::fs::remove_file(dir.join(old));
             }
             std::fs::rename(&part, &out)?;
@@ -1103,14 +1165,15 @@ fn new_record(dir: &Path, source: &Source, format: Format) -> CaptureRecord {
             export: Export::Pending,
             clicks: vec![],
             motion: vec![],
+            clicks_unseen: false,
         }),
     }
 }
 
-/// The files one export writes before it commits: MP4, GIF, contact sheet.
-fn part_names(eg: u64) -> [String; 3] {
+/// The files one export writes before it commits: video (MP4 or WebM), GIF, contact sheet.
+fn part_names(eg: u64, video_ext: &str) -> [String; 3] {
     [
-        format!("video.{eg}.part.mp4"),
+        format!("video.{eg}.part.{video_ext}"),
         format!("video.{eg}.part.gif"),
         format!("contact.{eg}.part.jpg"),
     ]
@@ -1157,8 +1220,14 @@ mod tests {
         dropped_mic: AtomicUsize,
         /// Write `take.mp4` (the Windows recorder) instead of `take.mov`.
         mp4: std::sync::atomic::AtomicBool,
+        /// Export WebM (`video_ext` is `webm`).
+        webm: std::sync::atomic::AtomicBool,
+        /// `sees_clicks` answer; true unless `unseen` is set.
+        unseen: std::sync::atomic::AtomicBool,
         /// The take path the last export was asked to read.
         exported_from: Mutex<Option<PathBuf>>,
+        /// The next start says so on the first, then waits on the second (a portal dialog).
+        start_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
     }
 
     impl Recorder for FakeRecorder {
@@ -1178,6 +1247,11 @@ mod tests {
             *self.dir.lock().unwrap() = Some(dir.to_path_buf());
             *self.opts.lock().unwrap() = Some(opts);
             *self.sender.lock().unwrap() = Some(events);
+            let gate = self.start_gate.lock().unwrap().take();
+            if let Some((entered, go)) = gate {
+                let _ = entered.send(());
+                let _ = go.recv();
+            }
             Ok(())
         }
         fn pause(&self) -> anyhow::Result<()> {
@@ -1201,7 +1275,9 @@ mod tests {
             let dir = self.dir.lock().unwrap().clone().unwrap();
             let opts = self.opts.lock().unwrap().clone().unwrap();
             self.sender.lock().unwrap().take();
-            let path = dir.join(if self.mp4.load(Ordering::SeqCst) {
+            let path = dir.join(if self.webm.load(Ordering::SeqCst) {
+                "take.webm"
+            } else if self.mp4.load(Ordering::SeqCst) {
                 "take.mp4"
             } else {
                 "take.mov"
@@ -1221,6 +1297,16 @@ mod tests {
                 fps: 30,
                 audio,
             })
+        }
+        fn video_ext(&self) -> &'static str {
+            if self.webm.load(Ordering::SeqCst) {
+                "webm"
+            } else {
+                "mp4"
+            }
+        }
+        fn sees_clicks(&self) -> bool {
+            !self.unseen.load(Ordering::SeqCst)
         }
         fn discard(&self) {
             self.sender.lock().unwrap().take();
@@ -1361,6 +1447,49 @@ mod tests {
 
     fn record(dir: &Path) -> CaptureRecord {
         Store::read_recording_record(dir).unwrap()
+    }
+
+    /// Starts recording on another thread with the recorder's start held (as the portal's
+    /// dialog holds it on Linux); returns the thread and the sender that lets start finish.
+    fn start_held(r: &Rig) -> (std::thread::JoinHandle<anyhow::Result<()>>, mpsc::Sender<()>) {
+        let (entered_tx, entered) = mpsc::channel();
+        let (go, go_rx) = mpsc::channel();
+        *r.rec.start_gate.lock().unwrap() = Some((entered_tx, go_rx));
+        r.s.ready(src()).unwrap();
+        let s = r.s.clone();
+        let t = std::thread::spawn(move || s.record());
+        entered.recv().unwrap();
+        (t, go)
+    }
+
+    /// Alt+Shift+1 (or Stop) while the portal's dialog was up waited for the take to start,
+    /// then stopped it: a 0.2 s take and the editor. Now it cancels the starting take.
+    #[test]
+    fn stop_while_the_take_starts_cancels_it() {
+        let r = rig();
+        let (t, go) = start_held(&r);
+        assert!(r.s.stop().is_err());
+        go.send(()).unwrap();
+        t.join().unwrap().unwrap();
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert_eq!(r.rec.discarded.load(Ordering::SeqCst), 1);
+        assert!(!r.rec.dir.lock().unwrap().clone().unwrap().exists());
+        // Nothing lingers: the next take records and stops as usual.
+        let dir = start(&r);
+        assert!(r.s.stop().is_ok());
+        assert_eq!(r.s.phase(), Phase::Editing);
+        assert!(dir.exists());
+    }
+
+    /// Asked with no take starting, nothing is cancelled.
+    #[test]
+    fn cancel_start_only_while_a_take_starts() {
+        let r = rig();
+        assert!(!r.s.cancel_start());
+        let dir = start(&r);
+        assert!(!r.s.cancel_start());
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert!(dir.exists());
     }
 
     #[test]
@@ -1755,6 +1884,31 @@ mod tests {
     }
 
     #[test]
+    fn webm_recorder_exports_video_webm() {
+        let r = rig();
+        r.rec.webm.store(true, Ordering::SeqCst);
+        let (dir, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
+        r.s.wait_export();
+        assert_eq!(
+            r.rec.exported_from.lock().unwrap().clone(),
+            Some(dir.join("take.webm"))
+        );
+        let rec = record(&dir);
+        assert_eq!(rec.path, dir.join("video.webm"));
+        assert_eq!(rec.mime, "video/webm");
+        assert!(!dir.join("video.mp4").exists());
+    }
+
+    #[test]
+    fn unseen_clicks_are_recorded_in_the_media() {
+        let r = rig();
+        r.rec.unseen.store(true, Ordering::SeqCst);
+        let (dir, _) = take(&r, 5_000);
+        assert!(record(&dir).media.unwrap().clicks_unseen);
+    }
+
+    #[test]
     fn export_reads_the_mp4_take() {
         let r = rig();
         r.rec.mp4.store(true, Ordering::SeqCst);
@@ -1854,6 +2008,25 @@ mod tests {
         r.s.confirm();
         assert_eq!(r.s.phase(), Phase::Recording);
         assert!(!second.exists());
+    }
+
+    #[test]
+    fn a_stale_dialog_does_not_confirm_the_newer_ask() {
+        let r = rig();
+        let dir = start(&r);
+        r.clock.advance(42_000);
+        // Discard's dialog shows, then Restart asks too: yes to the first dialog does nothing.
+        assert_eq!(r.s.discard(), Ask::ConfirmDiscard);
+        assert_eq!(r.s.restart(), Ask::ConfirmRestart);
+        assert!(!r.s.confirm_ask(Ask::ConfirmDiscard));
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert!(dir.exists());
+        assert_eq!(r.rec.discarded.load(Ordering::SeqCst), 0);
+        // Yes to the shown ask acts.
+        assert!(r.s.confirm_ask(Ask::ConfirmRestart));
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert!(!dir.exists());
+        assert!(!r.s.confirm_ask(Ask::ConfirmRestart));
     }
 
     /// Export output in the folder: `video*` and `contact*` names.

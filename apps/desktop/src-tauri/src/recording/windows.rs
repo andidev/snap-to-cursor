@@ -255,7 +255,7 @@ impl Recorder for WinRecorder {
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
             os_supported(),
-            "Screen recordings need Windows 10 version 2004 or later."
+            crate::recording::session::UNSUPPORTED
         );
         let mut active = self.lock();
         anyhow::ensure!(active.is_none(), "A recording is already running");

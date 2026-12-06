@@ -286,7 +286,7 @@ fn monitors() -> Vec<Monitor> {
 }
 
 /// Every display's frame in points and its place in the layout.
-fn displays() -> Vec<Display> {
+pub(crate) fn displays() -> Vec<Display> {
     let layout = layout();
     monitors()
         .iter()
@@ -301,6 +301,55 @@ fn displays() -> Vec<Display> {
 /// Every display's id and frame in points.
 pub fn display_frames() -> Vec<(u32, Rect)> {
     displays().iter().map(|d| (d.id, d.frame)).collect()
+}
+
+/// Every display's work area in points, by id: without GNOME's top bar, Ubuntu's dock or KDE's
+/// panel. GTK on Wayland gives only the whole display, but the compositor also runs Xwayland's
+/// window manager and publishes the work areas there, as it does on X11. Empty without an X
+/// server or an answer.
+pub fn work_areas() -> std::collections::HashMap<u32, Rect> {
+    let Ok(Some(cardinals)) = x_work_areas() else {
+        return Default::default();
+    };
+    let x11 = session() == SessionKind::X11;
+    let ms = monitors();
+    displays()
+        .iter()
+        .filter_map(|d| {
+            let scale = ms.iter().find(|m| m.id == d.id).map_or(1., |m| m.scale);
+            let works = rules::work_rects(&cardinals, if x11 { scale } else { 1. });
+            Some((d.id, rules::work_area(d, &works)?))
+        })
+        .collect()
+}
+
+/// The root window's `_GTK_WORKAREAS_D<desktop>` (Mutter: one per display), else the current
+/// desktop's `_NET_WORKAREA`.
+fn x_work_areas() -> anyhow::Result<Option<Vec<u32>>> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+    let (conn, screen) = x11rb::rust_connection::RustConnection::connect(None)?;
+    let root = conn.setup().roots[screen].root;
+    let atom = |name: &str| -> anyhow::Result<u32> {
+        Ok(conn.intern_atom(false, name.as_bytes())?.reply()?.atom)
+    };
+    let cardinals = |name: u32| -> anyhow::Result<Vec<u32>> {
+        let reply = conn
+            .get_property(false, root, name, AtomEnum::CARDINAL, 0, 1024)?
+            .reply()?;
+        Ok(reply.value32().map(|v| v.collect()).unwrap_or_default())
+    };
+    let desktop = cardinals(atom("_NET_CURRENT_DESKTOP")?)?
+        .first()
+        .copied()
+        .unwrap_or(0);
+    let gtk = cardinals(atom(&format!("_GTK_WORKAREAS_D{desktop}"))?)?;
+    if gtk.len() >= 4 {
+        return Ok(Some(gtk));
+    }
+    let net = cardinals(atom("_NET_WORKAREA")?)?;
+    let start = desktop as usize * 4;
+    Ok(net.get(start..start + 4).map(<[u32]>::to_vec))
 }
 
 /// How long an answer about the layout is kept: one shortcut press asks several times.
@@ -375,16 +424,22 @@ pub fn mouse_location() -> Option<Point> {
     }
     let app = APP.get()?;
     let p = app.cursor_position().ok()?;
+    physical_to_points(p.x, p.y)
+}
+
+/// An X11 root-window position (physical px) in points, through the scale of the display
+/// holding it; `None` off every display. Without the app's display list (tests), px are points.
+pub fn physical_to_points(x: f64, y: f64) -> Option<Point> {
     let ms = monitors();
+    if ms.is_empty() && APP.get().is_none() {
+        return Some(Point { x, y });
+    }
     let m = ms.iter().find(|m| {
-        p.x >= m.x as f64
-            && p.y >= m.y as f64
-            && p.x < m.x as f64 + m.w as f64
-            && p.y < m.y as f64 + m.h as f64
+        x >= m.x as f64 && y >= m.y as f64 && x < m.x as f64 + m.w as f64 && y < m.y as f64 + m.h as f64
     })?;
     Some(Point {
-        x: p.x / m.scale,
-        y: p.y / m.scale,
+        x: x / m.scale,
+        y: y / m.scale,
     })
 }
 

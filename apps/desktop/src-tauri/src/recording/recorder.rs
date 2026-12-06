@@ -66,10 +66,16 @@ pub struct TakeInfo {
 }
 
 pub trait Recorder: Send + Sync {
-    /// macOS 15 or later on the Mac; false elsewhere for now.
+    /// Whether recording works here (macOS 15+, Windows 10 2004+, Linux with the ScreenCast
+    /// portal and GStreamer's plugins).
     fn supported(&self) -> bool;
     fn mic_permission(&self) -> Permission;
     fn request_mic(&self);
+    /// Why recording is off here, when there's more to say than the platform's
+    /// `session::UNSUPPORTED` (Linux: KDE Plasma on X11).
+    fn unsupported_reason(&self) -> Option<&'static str> {
+        None
+    }
     fn start(
         &self,
         dir: &Path,
@@ -85,6 +91,14 @@ pub trait Recorder: Send + Sync {
     /// Ends the take; segments are joined into the take (`dir/take.mov` on the Mac, `dir/take.mp4` on Windows).
     fn stop(&self) -> anyhow::Result<TakeInfo>;
     fn discard(&self);
+    /// The container of the export: `mp4` (H.264), or `webm` when the platform has no H.264 encoder.
+    fn video_ext(&self) -> &'static str {
+        "mp4"
+    }
+    /// Whether this recorder sees mouse clicks (false on Wayland).
+    fn sees_clicks(&self) -> bool {
+        true
+    }
     fn export_mp4(
         &self,
         take: &Path,
@@ -171,19 +185,30 @@ impl Recorder for Unsupported {
     }
 }
 
-/// This OS's recorder: ScreenCaptureKit on the Mac, Windows.Graphics.Capture on Windows,
-/// unsupported elsewhere for now.
-pub fn platform_recorder() -> Arc<dyn Recorder> {
+/// This OS's recorder: ScreenCaptureKit on the Mac, Windows.Graphics.Capture on Windows, the
+/// ScreenCast portal and GStreamer on Linux (restoring its grant from `screencast_token_file`,
+/// per launch context), unsupported elsewhere.
+pub fn platform_recorder(screencast_token_file: &Path) -> Arc<dyn Recorder> {
     #[cfg(target_os = "macos")]
     {
+        let _ = screencast_token_file;
         Arc::new(crate::recording::macos::MacRecorder::new())
     }
     #[cfg(target_os = "windows")]
     {
+        let _ = screencast_token_file;
         Arc::new(crate::recording::windows::WinRecorder::new())
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
     {
+        use crate::recording::linux_capture::launch_token_file;
+        Arc::new(crate::recording::linux::LinuxRecorder::new(launch_token_file(
+            screencast_token_file,
+        )))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        let _ = screencast_token_file;
         Arc::new(Unsupported)
     }
 }
@@ -197,18 +222,20 @@ pub struct MicDevice {
 
 /// The microphones this system has now; empty where recording isn't supported.
 pub fn mic_devices() -> Vec<MicDevice> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
         #[cfg(target_os = "macos")]
         use crate::recording::macos::mic_devices as list;
         #[cfg(target_os = "windows")]
         use crate::recording::windows::mic_devices as list;
+        #[cfg(target_os = "linux")]
+        use crate::recording::linux::mic_devices as list;
         list()
             .into_iter()
             .map(|(id, name)| MicDevice { id, name })
             .collect()
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         Vec::new()
     }

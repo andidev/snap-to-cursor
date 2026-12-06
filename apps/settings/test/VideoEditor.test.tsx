@@ -104,6 +104,13 @@ describe("video editor", () => {
     expect(screen.queryByRole("button", { name: "Arrow" })).toBeNull();
   });
 
+  it("the_bar_says_webm_when_the_export_is_webm", async () => {
+    init = { ...INIT, video_label: "WebM" } as typeof INIT;
+    await mount();
+    expect(screen.getByRole("button", { name: "WebM" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByRole("button", { name: "MP4" })).toBeNull();
+  });
+
   it("space_and_click_toggle_play", async () => {
     await mount();
     const video = screen.getByTestId("video") as HTMLVideoElement;

@@ -11,7 +11,8 @@ function questionOf(ask: Ask): Question | null {
 
 /**
  * The floating control while recording (its own 320×52 window, never in the recording, and
- * draggable): stop with the time, pause, restart, discard. Discard and Restart ask once, inline,
+ * draggable; on Linux a window over the work area, with the pill where Rust puts it, outside the
+ * recorded area): stop with the time, pause, restart, discard. Discard and Restart ask once, inline,
  * when Rust says the take is long enough to matter.
  */
 export default function RecPill() {
@@ -38,10 +39,19 @@ export default function RecPill() {
       .catch(() => {});
   };
   const run = (cmd: string) => void invoke(cmd).catch(() => {});
+  // Linux: the window covers the work area and Rust says where the pill goes (outside the
+  // recorded area); it doesn't drag there. Elsewhere the window is the pill's own, and drags.
+  const at = s.pill ?? null;
+  const drag = at ? undefined : true;
 
   return (
-    <div data-tauri-drag-region className="fixed inset-0 flex items-center justify-center select-none">
-      <div data-tauri-drag-region className={DARK}>
+    <div
+      data-testid="recpill"
+      data-tauri-drag-region={drag}
+      className={`fixed flex items-center justify-center select-none ${at ? "" : "inset-0"}`}
+      style={at ? { left: at.x, top: at.y, width: at.w, height: at.h } : undefined}
+    >
+      <div data-tauri-drag-region={drag} className={DARK}>
         {asking ? (
           <>
             <span className="pointer-events-none flex h-[26px] items-center px-[7px] font-semibold tabular-nums">
@@ -68,7 +78,7 @@ export default function RecPill() {
             <button type="button" aria-label="Stop" title="Stop" className={DARK_BTN} onClick={() => run("recording_stop")}>
               <span className="h-2.5 w-2.5 rounded-[2px] bg-[#ff453a]" />
               <span
-                data-tauri-drag-region
+                data-tauri-drag-region={drag}
                 className={`min-w-[34px] text-left font-semibold tabular-nums ${paused ? "animate-pulse" : ""}`}
               >
                 {time}
@@ -92,7 +102,7 @@ export default function RecPill() {
                 {I.speaker}
               </span>
             )}
-            <span data-tauri-drag-region className="mx-0.5 h-4 w-px bg-white/20" />
+            <span data-tauri-drag-region={drag} className="mx-0.5 h-4 w-px bg-white/20" />
             <button
               type="button"
               aria-label={paused ? "Resume" : "Pause"}

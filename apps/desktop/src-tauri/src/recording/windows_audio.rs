@@ -26,7 +26,8 @@ use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_R
 
 use crate::platform::Com;
 use crate::recording::recorder::Permission;
-use crate::recording::windows_rules::{consent, frames_due, Mixer, MIX_RATE};
+use crate::recording::capture_rules::{frames_due, Mixer, MIX_RATE};
+use crate::recording::windows_rules::consent;
 
 const CONSENT_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";

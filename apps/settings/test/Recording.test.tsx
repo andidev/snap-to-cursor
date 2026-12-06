@@ -22,6 +22,8 @@ const state = (over: object = {}) => ({
   mic_permission: "allowed",
   computer_audio: false,
   show_clicks: true,
+  clicks: true,
+  video_label: "MP4",
   countdown_s: 0,
   source: { area: { display: 1, rect: { x: 340, y: 196, w: 560, h: 420 } } },
   frame: { x: 340, y: 196, w: 560, h: 420 },
@@ -107,6 +109,13 @@ describe("ready control", () => {
     // The mic that is on but not denied: no popover.
     await push(state({ mic: true, mic_wanted: true, mic_permission: "allowed" }));
     expect(screen.queryByText(/Microphone is off for SnapToCursor/)).toBeNull();
+  });
+
+  it("no_show_clicks_when_the_recorder_cannot_see_clicks", async () => {
+    current = state({ clicks: false });
+    await mount(<Ready />);
+    expect(screen.queryByRole("button", { name: /Show clicks/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Record/ })).toBeTruthy();
   });
 
   it("a_record_that_fails_says_why", async () => {
@@ -277,6 +286,25 @@ describe("recording pill", () => {
       for (const h of handlers["recording://ask"] ?? []) h({ payload: "confirm_restart" });
     });
     expect(screen.getByText("Restart 0:12?")).toBeTruthy();
+  });
+
+  it("linux_pill_sits_where_rust_puts_it_and_does_not_drag", async () => {
+    current = state({ phase: "recording", elapsed_ms: 5000, pill: { x: 220, y: 383, w: 320, h: 52 } });
+    await mount(<RecPill />);
+    const box = screen.getByTestId("recpill");
+    expect(box.style.left).toBe("220px");
+    expect(box.style.top).toBe("383px");
+    expect(box.style.width).toBe("320px");
+    expect(document.querySelector("[data-tauri-drag-region]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(calls("recording_stop")).toHaveLength(1);
+  });
+
+  it("pill_drags_in_its_own_window", async () => {
+    current = state({ phase: "recording", elapsed_ms: 5000 });
+    await mount(<RecPill />);
+    expect(document.querySelector("[data-tauri-drag-region]")).not.toBeNull();
+    expect(screen.getByTestId("recpill").style.left).toBe("");
   });
 
   it("pill_shows_disk_warning", async () => {

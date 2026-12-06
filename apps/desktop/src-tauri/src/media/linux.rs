@@ -156,6 +156,13 @@ fn is_heic(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// A WebM (our screen recordings): decoded with GStreamer, not ffmpeg.
+fn is_webm(path: &Path) -> bool {
+    path.extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|e| e.eq_ignore_ascii_case("webm"))
+}
+
 /// JPEG or PNG, upright according to its EXIF orientation.
 fn decode_still(path: &Path) -> anyhow::Result<DynamicImage> {
     let mut decoder = ImageReader::open(path)
@@ -186,13 +193,19 @@ impl MediaBackend for LinuxMedia {
 
     fn frames_between(
         &self,
-        _path: &Path,
-        _times_s: &[f64],
+        path: &Path,
+        times_s: &[f64],
     ) -> anyhow::Result<Vec<anyhow::Result<DynamicImage>>> {
+        if is_webm(path) {
+            return crate::recording::linux_gst::frames_between(path, times_s);
+        }
         Err(MissingCodec("Frame stepping is not supported on this system yet.".into()).into())
     }
 
     fn video_duration_secs(&self, path: &Path) -> anyhow::Result<f64> {
+        if is_webm(path) {
+            return crate::recording::linux_gst::duration_secs(path);
+        }
         Tools::from_env().duration(path)
     }
 }
@@ -208,6 +221,14 @@ mod tests {
         let err = tools.duration(Path::new("/v.mov")).unwrap_err();
         let missing = err.downcast_ref::<MissingCodec>().expect("MissingCodec");
         assert_eq!(missing.to_string(), NO_FFMPEG);
+    }
+
+    #[test]
+    fn only_webm_goes_to_gstreamer() {
+        assert!(is_webm(Path::new("/r/take.webm")));
+        assert!(is_webm(Path::new("/r/TAKE.WEBM")));
+        assert!(!is_webm(Path::new("/r/v.mov")));
+        assert!(!is_webm(Path::new("/r/v.mp4")));
     }
 
     #[test]

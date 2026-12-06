@@ -303,17 +303,19 @@ export default function Ready() {
               {I.speaker}
             </span>
           )}
-          <button
-            type="button"
-            aria-pressed={showClicks}
-            title="Show clicks: draws a ring where you click into the video. Agents always get the clicks as text."
-            className={`${DARK_BTN} ${showClicks ? "bg-[#3b3f48]" : ""}`}
-            onClick={toggleClicks}
-          >
-            {/* On has the hover's colour: under the mouse, only "off" shows that it changed. */}
-            {I.clicks}Show clicks
-            <OffTag off={!showClicks} />
-          </button>
+          {s.clicks !== false && (
+            <button
+              type="button"
+              aria-pressed={showClicks}
+              title="Show clicks: draws a ring where you click into the video. Agents always get the clicks as text."
+              className={`${DARK_BTN} ${showClicks ? "bg-[#3b3f48]" : ""}`}
+              onClick={toggleClicks}
+            >
+              {/* On has the hover's colour: under the mouse, only "off" shows that it changed. */}
+              {I.clicks}Show clicks
+              <OffTag off={!showClicks} />
+            </button>
+          )}
           <span className="mx-0.5 h-4 w-px bg-white/20" />
           <button
             type="button"

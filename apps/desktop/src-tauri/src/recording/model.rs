@@ -85,4 +85,7 @@ pub struct Media {
     pub export: Export,
     pub clicks: Vec<Click>,
     pub motion: Vec<Motion>,
+    /// The recorder can't see clicks (Wayland): none seen doesn't mean none happened.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clicks_unseen: bool,
 }

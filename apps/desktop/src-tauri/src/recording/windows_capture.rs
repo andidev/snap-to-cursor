@@ -25,7 +25,8 @@ use super::capture_rules::{
     cursor_box, downscale_bgra, recording_size, TakeClock, TAP_FPS, TAP_MAX_EDGE,
 };
 use super::windows::monitor_item;
-use super::windows_rules::{area_box, draw_ring, fit_frame, to_points, PhysBox, RING_MS};
+use super::capture_rules::{draw_ring, fit_frame, RING_MS};
+use super::windows_rules::{area_box, to_points, PhysBox};
 use super::windows_writer::WriterMsg;
 use crate::recording::model::Source;
 use crate::recording::recorder::{RecorderEvent, StartOptions};

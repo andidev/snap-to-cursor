@@ -5,13 +5,13 @@ mod encode;
 #[cfg(target_os = "linux")]
 mod linux_clipboard;
 #[cfg(target_os = "linux")]
-mod linux_grab;
+pub(crate) mod linux_grab;
 #[cfg(target_os = "linux")]
 mod linux_overlay;
 #[cfg(any(target_os = "linux", test))]
-mod linux_rules;
+pub mod linux_rules;
 #[cfg(target_os = "linux")]
-mod linux_shortcut;
+pub(crate) mod linux_shortcut;
 #[cfg(target_os = "macos")]
 mod macos_clipboard;
 #[cfg(target_os = "macos")]
@@ -36,7 +36,7 @@ mod windows_rules;
 #[cfg(target_os = "linux")]
 pub use linux_grab::leave_app_scope;
 #[cfg(target_os = "linux")]
-pub use linux_rules::SCREENSHOT_ARG;
+pub use linux_rules::{RECORD_ARG, SCREENSHOT_ARG};
 
 /// The picker overlays' window title. The grab leaves windows with this title out of the image;
 /// SnapToCursor's other windows (Settings, pairing) appear like any app's.

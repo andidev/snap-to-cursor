@@ -330,6 +330,7 @@ impl Store {
                 export: export.clone(),
                 clicks: vec![],
                 motion: vec![],
+                clicks_unseen: false,
             }),
         })
     }
@@ -774,6 +775,7 @@ pub(crate) mod tests {
                     end_ms: 2_000,
                     rect: (1, 2, 3, 4),
                 }],
+                clicks_unseen: false,
             }),
         }
     }
