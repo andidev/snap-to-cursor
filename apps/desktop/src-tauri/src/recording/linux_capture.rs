@@ -195,17 +195,53 @@ pub fn portal_available() -> bool {
 
 type LostFn = Box<dyn FnOnce() + Send>;
 
-/// Calls `on_lost` the first time and says so; later calls (and calls before it is armed) do
-/// nothing.
-fn fire(lost: &Mutex<Option<LostFn>>) -> bool {
-    let f = lost.lock().unwrap_or_else(|e| e.into_inner()).take();
-    match f {
-        Some(f) => {
-            f();
-            true
+/// Where `on_lost` is: not armed yet (start still runs), armed, or done with (fired, or
+/// disarmed by a stop).
+enum Lost {
+    Unarmed,
+    Armed(LostFn),
+    Done,
+}
+
+fn lost_state(lost: &Mutex<Lost>) -> std::sync::MutexGuard<'_, Lost> {
+    lost.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Calls `on_lost` if it is armed (once); otherwise does nothing.
+fn fire(lost: &Mutex<Lost>) {
+    let f = {
+        let mut state = lost_state(lost);
+        match std::mem::replace(&mut *state, Lost::Done) {
+            Lost::Armed(f) => Some(f),
+            other => {
+                *state = other;
+                None
+            }
         }
-        None => false,
+    };
+    if let Some(f) = f {
+        f();
     }
+}
+
+/// An error on the bus: fires `on_lost` when armed. True when the error must stay on the bus
+/// for start to see (not armed yet); once fired or disarmed every later error is dropped.
+fn error_stays(lost: &Mutex<Lost>) -> bool {
+    let f = {
+        let mut state = lost_state(lost);
+        match std::mem::replace(&mut *state, Lost::Done) {
+            Lost::Unarmed => {
+                *state = Lost::Unarmed;
+                return true;
+            }
+            Lost::Armed(f) => Some(f),
+            Lost::Done => None,
+        }
+    };
+    if let Some(f) = f {
+        f();
+    }
+    false
 }
 
 /// The crop size for the caps a pad has now, if it has any.
@@ -221,7 +257,7 @@ pub struct Capture {
     pipeline: gst::Pipeline,
     /// The crop size, from the stream's caps; renegotiation updates it.
     size: Arc<(Mutex<Option<(u32, u32)>>, Condvar)>,
-    lost: Arc<Mutex<Option<LostFn>>>,
+    lost: Arc<Mutex<Lost>>,
     shared: Shared,
     /// The PipeWire remote; pipewiresrc uses a duplicate, kept open until the pipeline is Null.
     _remote: OwnedFd,
@@ -318,7 +354,7 @@ impl Capture {
     ) -> anyhow::Result<Capture> {
         let pipeline = gst::Pipeline::new();
         let size: Arc<(Mutex<Option<(u32, u32)>>, Condvar)> = Arc::new((Mutex::new(None), Condvar::new()));
-        let lost: Arc<Mutex<Option<LostFn>>> = Arc::new(Mutex::new(None));
+        let lost: Arc<Mutex<Lost>> = Arc::new(Mutex::new(Lost::Unarmed));
         // From here Drop closes the session and stops the pipeline, whatever fails.
         let capture = Capture {
             pipeline,
@@ -393,17 +429,23 @@ impl Capture {
         reach(&capture.pipeline, gst::State::Playing, "cannot capture the screen")?;
         capture.wait_for_caps()?;
         // Nothing drains the bus during a take, so only an error that start must still see
-        // stays on it: once `on_lost` is armed an error fires it and is dropped; before that it
+        // stays on it: once `on_lost` is armed an error fires it and is dropped (as is every later
+        // one, once it has fired or a stop disarmed it); before that it
         // waits for the check below and is start's error. Everything else is dropped.
         let lost_on_error = capture.lost.clone();
         if let Some(bus) = capture.pipeline.bus() {
             bus.set_sync_handler(move |_, msg| match msg.view() {
-                gst::MessageView::Error(_) if !fire(&lost_on_error) => gst::BusSyncReply::Pass,
+                gst::MessageView::Error(_) if error_stays(&lost_on_error) => gst::BusSyncReply::Pass,
                 _ => gst::BusSyncReply::Drop,
             });
         }
         // Armed only now: a failure before this is start's error, not a lost stream.
-        *capture.lost.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(on_lost));
+        {
+            let mut state = lost_state(&capture.lost);
+            if matches!(*state, Lost::Unarmed) {
+                *state = Lost::Armed(Box::new(on_lost));
+            }
+        }
         if let Some(e) = bus_error(&capture.pipeline) {
             // Dropping the capture disarms `on_lost`, so the error is start's alone.
             return Err(anyhow!("cannot capture the screen: {e}"));
@@ -446,7 +488,7 @@ impl Capture {
 impl Drop for Capture {
     fn drop(&mut self) {
         // A stop is not a lost stream.
-        self.lost.lock().unwrap_or_else(|e| e.into_inner()).take();
+        *lost_state(&self.lost) = Lost::Done;
         if let Some(bus) = self.pipeline.bus() {
             bus.unset_sync_handler();
         }
@@ -459,6 +501,24 @@ impl Drop for Capture {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    /// An error before `on_lost` is armed stays for start; once armed it fires `on_lost` once, and
+    /// every later error is dropped.
+    #[test]
+    fn errors_fire_on_lost_once_then_drop() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let lost = Mutex::new(Lost::Unarmed);
+        assert!(error_stays(&lost));
+        let calls = Arc::new(AtomicU32::new(0));
+        let c = calls.clone();
+        *lost_state(&lost) = Lost::Armed(Box::new(move || {
+            c.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert!(!error_stays(&lost));
+        assert!(!error_stays(&lost));
+        fire(&lost);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
 
     #[test]
     #[ignore = "needs the desktop session, the ScreenCast portal and GStreamer's pipewiresrc"]

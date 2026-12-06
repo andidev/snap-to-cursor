@@ -27,7 +27,6 @@ use super::linux_audio::{self, AudioCapture};
 use super::linux_capture::{portal_available, Capture};
 use super::linux_clicks::ClickHook;
 use super::linux_gst::{self, has, TakeWriter};
-use crate::delivery::linux_rules::SessionKind;
 use crate::recording::model::{Audio, Source, Trim};
 use crate::recording::recorder::{Permission, Recorder, RecorderEvent, StartOptions, TakeInfo};
 use crate::recording::tap::TapFrame;
@@ -51,7 +50,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// `t` in seconds on one clock for frames, clicks and ticks (from the first call).
 fn secs(t: Instant) -> f64 {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
-    let epoch = *EPOCH.get_or_init(|| Instant::now() - Duration::from_secs(1));
+    let epoch = *EPOCH.get_or_init(|| {
+        let now = Instant::now();
+        now.checked_sub(Duration::from_secs(1)).unwrap_or(now)
+    });
     t.saturating_duration_since(epoch).as_secs_f64()
 }
 
@@ -90,6 +92,9 @@ struct TapPixels {
 /// State shared by the recorder, the frame callback, the writer and the click thread.
 struct Shared {
     events: Sender<RecorderEvent>,
+    /// Events held back while the take starts (`Some`): sent once it has started, dropped if it
+    /// fails, so a failed start sends nothing.
+    held: Mutex<Option<Vec<RecorderEvent>>>,
     stopping: AtomicBool,
     lost: AtomicBool,
     failed: AtomicBool,
@@ -107,6 +112,7 @@ impl Shared {
     fn new(events: Sender<RecorderEvent>, rect: Rect, show_clicks: bool) -> Arc<Shared> {
         Arc::new(Shared {
             events,
+            held: Mutex::new(Some(Vec::new())),
             stopping: AtomicBool::new(false),
             lost: AtomicBool::new(false),
             failed: AtomicBool::new(false),
@@ -119,10 +125,28 @@ impl Shared {
         })
     }
 
-    /// Sends unless the take is being stopped or discarded.
+    /// Sends unless the take is being stopped or discarded; held back until it has started.
     fn send(&self, ev: RecorderEvent) {
-        if !self.stopping() {
-            let _ = self.events.send(ev);
+        if self.stopping() {
+            return;
+        }
+        let mut held = lock(&self.held);
+        match held.as_mut() {
+            Some(waiting) => waiting.push(ev),
+            None => {
+                let _ = self.events.send(ev);
+            }
+        }
+    }
+
+    /// The take has started: what was held back goes out, in order, and later events go
+    /// straight through.
+    fn started(&self) {
+        let mut held = lock(&self.held);
+        for ev in held.take().unwrap_or_default() {
+            if !self.stopping() {
+                let _ = self.events.send(ev);
+            }
         }
     }
 
@@ -130,9 +154,12 @@ impl Shared {
         self.stopping.load(Ordering::SeqCst)
     }
 
-    /// From here on nothing more is sent.
+    /// From here on nothing more is sent, and nothing held back.
     fn stop_sending(&self) {
         self.stopping.store(true, Ordering::SeqCst);
+        if let Some(waiting) = lock(&self.held).as_mut() {
+            waiting.clear();
+        }
     }
 
     /// The stream ended (the share was stopped, the display unplugged): one `SourceLost`.
@@ -845,6 +872,18 @@ impl Active {
     }
 }
 
+impl Drop for Active {
+    /// A take dropped without stop or discard (the recorder dropped mid-take): the capture
+    /// stops, the writer sees its queue close and ends, so no thread or pipeline is left.
+    fn drop(&mut self) {
+        self.shut_down();
+        self.queue.close();
+        if let Some(w) = self.writer.take() {
+            let _ = w.join();
+        }
+    }
+}
+
 pub struct LinuxRecorder {
     token_file: PathBuf,
     /// The displays to record from; `None` asks GTK (through the app) each time.
@@ -936,6 +975,8 @@ impl LinuxRecorder {
         }
         let clicks = shared.clone();
         let hook = ClickHook::start(move |at, when| clicks.click(at, when));
+        // Started: the bounds, tap frames and events held back so far go out.
+        shared.started();
         Ok(Active {
             dir: dir.to_path_buf(),
             fps: opts.fps,
@@ -969,6 +1010,9 @@ impl Recorder for LinuxRecorder {
         opts: StartOptions,
         events: Sender<RecorderEvent>,
     ) -> anyhow::Result<()> {
+        if matches!(opts.source, Source::Window { .. }) {
+            bail!("Window recording isn't available on Linux");
+        }
         if !os_supported() {
             bail!("Screen recordings need the ScreenCast portal and GStreamer's PipeWire and VP8 plugins (gstreamer1.0-pipewire, gstreamer1.0-plugins-good).");
         }
@@ -1072,8 +1116,9 @@ impl Recorder for LinuxRecorder {
         linux_gst::video_ext()
     }
 
+    /// X11 with XInput 2.1 (the click hook starts there); never on Wayland.
     fn sees_clicks(&self) -> bool {
-        linux_grab::session() == SessionKind::X11
+        ClickHook::available()
     }
 
     fn export_mp4(
@@ -1155,6 +1200,7 @@ mod writer_tests {
     fn shared(show_clicks: bool) -> (Arc<Shared>, mpsc::Receiver<RecorderEvent>) {
         let (tx, rx) = mpsc::channel();
         let s = Shared::new(tx, Rect { x: 0.0, y: 0.0, w: 4.0, h: 2.0 }, show_clicks);
+        s.started();
         s.size_for(SIZE.0, SIZE.1);
         (s, rx)
     }
@@ -1174,6 +1220,7 @@ mod writer_tests {
         let (tx, rx) = mpsc::channel();
         let rect = Rect { x: 100.0, y: 50.0, w: 400.0, h: 300.0 };
         let s = Shared::new(tx, rect, false);
+        s.started();
         assert_eq!(s.size_for(801, 601), (800, 600));
         assert_eq!(s.size_for(1000, 1000), (800, 600));
         let bounds: Vec<_> = rx.try_iter().collect();
@@ -1183,9 +1230,33 @@ mod writer_tests {
         // Past recording_size's limits: smaller, frames shrunk first.
         let (tx, rx) = mpsc::channel();
         let s = Shared::new(tx, Rect { x: 0.0, y: 0.0, w: 5120.0, h: 1440.0 }, false);
+        s.started();
         assert_eq!(s.size_for(5120, 1440), (4096, 1152));
         assert_eq!(s.downscale(), Some(4096));
         assert!(matches!(rx.try_iter().next(), Some(RecorderEvent::Bounds { scale, .. }) if (scale - 0.8).abs() < 1e-9));
+    }
+
+    /// Until the take has started, events wait: a failed start (stop_sending) sends none of them,
+    /// a started one sends them in order and the rest straight through.
+    #[test]
+    fn events_wait_for_the_start() {
+        let rect = Rect { x: 0.0, y: 0.0, w: 4.0, h: 2.0 };
+        let (tx, rx) = mpsc::channel();
+        let s = Shared::new(tx, rect, false);
+        s.size_for(4, 2);
+        s.send(RecorderEvent::MicLost);
+        assert!(rx.try_iter().next().is_none());
+        s.stop_sending();
+        s.started();
+        assert!(rx.try_iter().next().is_none(), "a failed start sent events");
+
+        let (tx, rx) = mpsc::channel();
+        let s = Shared::new(tx, rect, false);
+        s.size_for(4, 2);
+        s.started();
+        s.send(RecorderEvent::MicLost);
+        let got: Vec<_> = rx.try_iter().collect();
+        assert!(matches!(got[..], [RecorderEvent::Bounds { .. }, RecorderEvent::MicLost]));
     }
 
     /// The queue keeps at most four frames, dropping the oldest, and never a control message.

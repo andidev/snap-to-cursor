@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::media::{MediaBackend, PlatformMedia};
+use crate::delivery::linux_rules::SessionKind;
 use crate::recording::model::{Audio, Source};
 use crate::recording::recorder::RECORDING_CONTROLS_TITLE;
 use crate::screenshot::Rect;
@@ -301,6 +302,102 @@ fn lx_click_is_reported_in_take_time() {
     assert!((800..=1400).contains(&t_ms), "the click is at {t_ms} ms");
     assert!((at.x - (frame.x + 250.0)).abs() <= 1.0, "{at:?}");
     assert!((at.y - (frame.y + 250.0)).abs() <= 1.0, "{at:?}");
+}
+
+/// A pointer grab held by another X client (as a menu, a popup or a drag holds one): its
+/// clicks still reach the recorder, which needs XInput 2.1's raw events for that.
+#[test]
+#[ignore = "needs an X11 desktop session, the ScreenCast portal and GStreamer"]
+fn lx_click_during_a_grab_is_reported() {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConnectionExt as _, EventMask, GrabMode, GrabStatus};
+    let _hw = hardware();
+    if linux_grab::session() != SessionKind::X11 {
+        eprintln!("SKIPPED lx_click_during_a_grab_is_reported: not an X11 session (Wayland has no clicks)");
+        return;
+    }
+    let (_, frame, scale) = primary();
+    let dir = tempfile::tempdir().unwrap();
+    let r = recorder();
+    let (tx, rx) = mpsc::channel();
+    r.start(dir.path(), main_display(), tx).expect("start");
+    std::thread::sleep(Duration::from_millis(800));
+    // Another client grabs the pointer, as a menu does.
+    let (grabber, screen) = x11rb::rust_connection::RustConnection::connect(None).expect("X");
+    let root = grabber.setup().roots[screen].root;
+    let grab = grabber
+        .grab_pointer(
+            false,
+            root,
+            EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+            x11rb::NONE,
+            x11rb::NONE,
+            x11rb::CURRENT_TIME,
+        )
+        .unwrap()
+        .reply()
+        .unwrap();
+    assert_eq!(grab.status, GrabStatus::SUCCESS, "the test couldn't grab the pointer");
+    let phys = |v: f64| (v * scale).round() as i16;
+    xtest_click(phys(frame.x + 300.0), phys(frame.y + 200.0));
+    std::thread::sleep(Duration::from_millis(400));
+    grabber.ungrab_pointer(x11rb::CURRENT_TIME).unwrap();
+    grabber.flush().unwrap();
+    let info = r.stop().expect("stop");
+    let seen = drain(&rx);
+    eprintln!("clicks during the grab {:?}; take {} ms", seen.clicks, info.duration_ms);
+    assert_eq!(seen.clicks.len(), 1, "{:?}", seen.clicks);
+    let (at, _) = seen.clicks[0];
+    assert!((at.x - (frame.x + 300.0)).abs() <= 1.0 && (at.y - (frame.y + 200.0)).abs() <= 1.0, "{at:?}");
+}
+
+/// Whether a file has an audio stream, by GStreamer's Discoverer.
+fn has_audio_stream(path: &Path) -> bool {
+    use gstreamer_pbutils as pbutils;
+    crate::recording::linux_gst::init().unwrap();
+    let uri = gstreamer::glib::filename_to_uri(path, None).unwrap();
+    let info = pbutils::Discoverer::new(gstreamer::ClockTime::from_seconds(10))
+        .unwrap()
+        .discover_uri(&uri)
+        .expect("a readable take");
+    !info.audio_streams().is_empty()
+}
+
+#[test]
+#[ignore = "needs the desktop session, the ScreenCast portal, GStreamer and a Pulse server"]
+fn lx_records_computer_audio() {
+    let _hw = hardware();
+    let dir = tempfile::tempdir().unwrap();
+    let r = recorder();
+    let mut opts = main_display();
+    opts.computer_audio = true;
+    let (info, seen) = record(&r, dir.path(), opts, &[(1000, false)]);
+    assert!(seen.other.is_empty(), "unexpected events: {:?}", seen.other);
+    assert_eq!(info.audio, Audio::Computer);
+    assert!(has_audio_stream(&info.path), "the take has no audio stream");
+}
+
+/// The mic twin, with the PipeWire virtual source `vmic` (VirtualMic) the VM has.
+#[test]
+#[ignore = "needs the desktop session, the ScreenCast portal, GStreamer and a virtual source named VirtualMic"]
+fn lx_records_the_mic() {
+    let _hw = hardware();
+    let Some(mic) = mic_devices()
+        .into_iter()
+        .find(|(id, name)| id.contains("vmic") || name.contains("VirtualMic"))
+    else {
+        panic!("no virtual mic listed: {:?}", mic_devices());
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let r = recorder();
+    let mut opts = main_display();
+    opts.mic_device = Some(mic.0);
+    let (info, seen) = record(&r, dir.path(), opts, &[(1000, false)]);
+    assert!(seen.other.is_empty(), "unexpected events: {:?}", seen.other);
+    assert_eq!(info.audio, Audio::Mic);
+    assert!(has_audio_stream(&info.path), "the take has no audio stream");
 }
 
 /// Run by hand: remove the token file (`~/.local/share/SnapToCursor-dev/screencast-token*`)

@@ -29,7 +29,7 @@ pub struct ClickHook {
 
 impl ClickHook {
     /// Calls `on_click(at, when)` for each press of buttons 1 to 3 anywhere: `at` in points,
-    /// `when` as the press reached us. `None` on Wayland, or when X has no XInput 2.
+    /// `when` as the press reached us. `None` on Wayland, or when X has no XInput 2.1.
     pub fn start(on_click: impl Fn(Point, Instant) + Send + 'static) -> Option<ClickHook> {
         if session() != SessionKind::X11 {
             return None;
@@ -55,6 +55,13 @@ impl ClickHook {
         }
     }
 
+    /// Whether clicks can be watched here: an X11 session whose server has XInput 2.1; probed
+    /// once.
+    pub fn available() -> bool {
+        static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *AVAILABLE.get_or_init(|| session() == SessionKind::X11 && Self::open().is_ok())
+    }
+
     /// A connection with raw button presses selected on the root window.
     fn open() -> anyhow::Result<(RustConnection, u32)> {
         let (conn, screen) = RustConnection::connect(None)?;
@@ -64,8 +71,15 @@ impl ClickHook {
             .get(screen)
             .ok_or_else(|| anyhow::anyhow!("the X server has no screen {screen}"))?
             .root;
-        let version = conn.xinput_xi_query_version(2, 0)?.reply()?;
-        anyhow::ensure!(version.major_version >= 2, "the X server has no XInput 2");
+        // 2.2 announced, 2.1 needed: from 2.1 on, raw events reach root listeners while another
+        // client holds a grab (menus, popups, drags); under 2.0 those clicks never arrive.
+        let version = conn.xinput_xi_query_version(2, 2)?.reply()?;
+        anyhow::ensure!(
+            (version.major_version, version.minor_version) >= (2, 1),
+            "the X server has XInput {}.{}, not 2.1",
+            version.major_version,
+            version.minor_version
+        );
         conn.xinput_xi_select_events(
             root,
             &[xinput::EventMask {
