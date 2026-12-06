@@ -5,6 +5,7 @@ pub mod config;
 #[cfg(debug_assertions)]
 pub mod debug_hooks;
 pub mod delivery;
+pub mod hide_experiment;
 pub mod hostname;
 pub mod mcp_server;
 pub mod mdns;

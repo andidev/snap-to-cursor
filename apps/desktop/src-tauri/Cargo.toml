@@ -113,6 +113,10 @@ gdkx11 = "0.19"
 [target.'cfg(target_os = "windows")'.dependencies]
 # Screen recording on Windows.Graphics.Capture: Cap's MIT crate, vendored (see its README.md).
 scap-direct3d = { path = "crates/scap-direct3d" }
+# The perf experiments (src/perf_pids.rs, src/hide_experiment.rs) talk to WebView2 directly;
+# the same versions tauri uses.
+webview2-com = "0.39"
+windows-core-062 = { package = "windows-core", version = "0.62" }
 windows = { version = "0.101", features = [
   "Foundation_Metadata",
   "Graphics_Capture",

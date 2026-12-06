@@ -850,6 +850,8 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
                 shortcuts: shortcuts.clone(),
             },
         );
+        #[cfg(not(target_os = "macos"))]
+        crate::hide_experiment::before_show(&w);
         let _ = w.show();
         if key.is_none() || toolbar == Some(id) {
             key = Some(w);
@@ -949,7 +951,7 @@ fn hide_overlays(app: &AppHandle, session: u64, release: bool) {
                 #[cfg(target_os = "macos")]
                 shrink_hidden(&w);
                 #[cfg(not(target_os = "macos"))]
-                let _ = w.hide();
+                crate::hide_experiment::hide(&w);
                 let _ = handle.emit_to(
                     EventTarget::webview_window(label(display)),
                     HIDE_EVENT,

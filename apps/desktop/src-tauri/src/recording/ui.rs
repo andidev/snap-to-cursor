@@ -1302,7 +1302,7 @@ fn apply(app: &AppHandle, rec: &Recording, layout: Layout) {
     let hide = |labels: &[&str]| {
         for l in labels {
             if let Some(w) = window(l) {
-                let _ = w.hide();
+                crate::hide_experiment::hide(&w);
             }
         }
     };
@@ -1443,6 +1443,8 @@ fn place(w: &tauri::WebviewWindow, frame: Rect) {
         unsafe { crate::screenshot::macos_overlay::configure(ns, frame) };
         return;
     }
+    // Every control is placed right before it shows (docs/perf experiments, off by default).
+    crate::hide_experiment::before_show(w);
     // Linux: the GTK window exists only once realized, and tao's click-through (asked right
     // after this, before the window shows) unwraps it: it panicked the app on the first take.
     #[cfg(target_os = "linux")]
