@@ -16,6 +16,7 @@
   &nbsp;·&nbsp; <a href="https://github.com/andidev/snap-to-cursor/releases/latest"><b>Download for Linux</b></a>
   &nbsp;·&nbsp; <a href="https://andidev.github.io/snap-to-cursor/">Website</a>
   &nbsp;·&nbsp; <a href="LICENSE">Apache-2.0 licensed</a>
+  &nbsp;·&nbsp; <a href="https://github.com/sponsors/andidev">❤️ Sponsor</a>
 </p>
 
 <p align="center">
@@ -36,6 +37,7 @@
 * [Privacy](#privacy)
 * [FAQ](#faq)
 * [Build from source](#build-from-source)
+* [Support the project](#support-the-project)
 * [License](#license)
 
 ## Features
@@ -284,6 +286,15 @@ pnpm build      # builds the phone page, settings and the app (.app on macOS, se
 pnpm test
 pnpm dev        # runs the app in development
 ```
+
+## Support the project
+
+SnapToCursor is free and open source. Shipping it still costs money every year:
+
+* **macOS:** the Apple Developer Program ($99 a year) signs and notarizes the Mac app, so it opens without Gatekeeper getting in the way.
+* **Windows:** a code signing certificate signs the installer, so Windows SmartScreen stops warning about it. Today it isn't signed yet.
+
+If SnapToCursor saves you time, [sponsor it on GitHub](https://github.com/sponsors/andidev). A one-time beer helps as much as a monthly sponsorship.
 
 ## Security
 
