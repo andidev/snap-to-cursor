@@ -1,14 +1,11 @@
 name: Test
 
-# Docs and the website don't need the tests: no test reads them (the release script test makes its
-# own sample CHANGELOG). A change that touches code too still runs everything.
+# Every pull request runs the tests, docs-only ones too: main requires the three test jobs, and a
+# skipped workflow would leave a docs pull request waiting for them forever.
+# A push to main can skip docs and the website: no test reads them (the release script test makes
+# its own sample CHANGELOG), and a push isn't held by required checks.
 on:
   pull_request:
-    paths-ignore:
-      - "**.md"
-      - docs/**
-      - site/**
-      - LICENSE
   push:
     branches: [main]
     paths-ignore:
