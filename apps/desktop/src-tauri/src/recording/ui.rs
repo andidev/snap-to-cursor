@@ -1295,6 +1295,10 @@ fn apply(app: &AppHandle, rec: &Recording, layout: Layout) {
         return;
     }
     let window = |l: &str| app.get_webview_window(l);
+    // macOS: shrunk to a point at once, hidden a moment later (see `hide_soon`).
+    #[cfg(target_os = "macos")]
+    let hide = |labels: &[&str]| hide_soon(app, labels, false);
+    #[cfg(not(target_os = "macos"))]
     let hide = |labels: &[&str]| {
         for l in labels {
             if let Some(w) = window(l) {
@@ -1350,14 +1354,62 @@ fn apply(app: &AppHandle, rec: &Recording, layout: Layout) {
             open_editor(app, &layout);
         }
         _ => {
-            hide(&[READY_LABEL, PILL_LABEL, OUTLINE_LABEL]);
             close_editors(app);
             // The ready control or the editor had the keyboard.
-            if matches!(prev, Phase::Ready | Phase::Countdown | Phase::Editing) {
-                give_keyboard_back(app, true);
+            let keyboard = matches!(prev, Phase::Ready | Phase::Countdown | Phase::Editing);
+            #[cfg(target_os = "macos")]
+            hide_soon(app, &[READY_LABEL, PILL_LABEL, OUTLINE_LABEL], keyboard);
+            #[cfg(not(target_os = "macos"))]
+            {
+                hide(&[READY_LABEL, PILL_LABEL, OUTLINE_LABEL]);
+                if keyboard {
+                    give_keyboard_back(app, true);
+                }
             }
         }
     }
+}
+
+/// macOS: how long a closing control, already shrunk to a point, stays ordered in so its page
+/// draws once at that size.
+#[cfg(target_os = "macos")]
+const HIDE_AFTER_DRAW: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// macOS: shrinks the controls to a point at once (gone from view), and hides them a moment
+/// later, once their pages have drawn at that size; then, with `keyboard`, hands the keyboard
+/// back. WebKit doesn't draw a hidden page, so one hidden at full size kept its full-display
+/// layers (28 MB each) for as long as the app ran (docs/perf). A control `place`d again
+/// meanwhile is left alone. Main thread only.
+#[cfg(target_os = "macos")]
+fn hide_soon(app: &AppHandle, labels: &[&str], keyboard: bool) {
+    let windows: Vec<_> = labels.iter().filter_map(|l| app.get_webview_window(l)).collect();
+    for w in &windows {
+        if w.is_visible().unwrap_or(false) {
+            crate::screenshot::ui::shrink_hidden(w);
+        }
+    }
+    // The keyboard goes back now: the app hides, unless another window of ours is up; the
+    // shrunk controls stay ordered in until they have drawn.
+    if keyboard
+        && !app.webview_windows().iter().any(|(l, w)| {
+            !labels.contains(&l.as_str()) && w.is_visible().unwrap_or(false)
+        })
+    {
+        crate::screenshot::macos_overlay::hide_app();
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(HIDE_AFTER_DRAW);
+        let _ = app.run_on_main_thread(move || {
+            for w in windows {
+                let shrunk = w.outer_size().is_ok_and(|s| s.width <= 2 && s.height <= 2);
+                if shrunk {
+                    let _ = w.hide();
+                    crate::screenshot::ui::ordered_out(&w);
+                }
+            }
+        });
+    });
 }
 
 /// A hidden, transparent, always-on-top control window, titled so the recorder leaves it out.
