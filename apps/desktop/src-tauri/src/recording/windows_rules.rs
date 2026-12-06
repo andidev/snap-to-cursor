@@ -105,32 +105,31 @@ pub fn draw_ring(
     }
 }
 
-/// Video pacing: which frames the sink writer gets (at most `fps` a second) and the repeats
-/// that keep still stretches.
+/// Video pacing: which frames the sink writer gets, at most `fps` a second. Frames go to the
+/// nearest slot of a fixed grid (one slot every 1/fps from take time 0), one frame per slot.
 pub struct Pacer {
     interval_ms: f64,
-    next_ms: f64,
+    /// The first slot still free.
+    next_slot: u64,
 }
 
 impl Pacer {
     pub fn new(fps: u32) -> Pacer {
         Pacer {
             interval_ms: 1000.0 / fps.max(1) as f64,
-            next_ms: 0.0,
+            next_slot: 0,
         }
     }
 
-    /// Whether the frame at `t_ms` is written. Frames sit on a fixed grid, so a late one
-    /// doesn't shift the ones after it.
+    /// Whether the frame at `t_ms` is written: when its nearest slot is still free. So a
+    /// frame up to half a slot early counts (30 fps stamped to whole ms, 0, 33, 67, 100, …,
+    /// keeps every frame), and a late one doesn't move the grid.
     pub fn admit(&mut self, t_ms: u64) -> bool {
-        let t = t_ms as f64;
-        if t < self.next_ms {
+        let slot = (t_ms as f64 / self.interval_ms).round() as u64;
+        if slot < self.next_slot {
             return false;
         }
-        self.next_ms += self.interval_ms;
-        if self.next_ms <= t {
-            self.next_ms = t + self.interval_ms;
-        }
+        self.next_slot = slot + 1;
         true
     }
 }
@@ -290,14 +289,39 @@ mod tests {
         draw_ring(&mut f, w, h, w as usize * 4, -5, -5, 1.0, 0);
     }
 
+    fn admitted(p: &mut Pacer, times: impl IntoIterator<Item = u64>) -> Vec<u64> {
+        times.into_iter().filter(|t| p.admit(*t)).collect()
+    }
+
     #[test]
     fn pacer_caps_rate() {
         let mut p = Pacer::new(30);
-        let kept: Vec<u64> = [0, 10, 33, 34, 67]
-            .into_iter()
-            .filter(|t| p.admit(*t))
-            .collect();
-        assert_eq!(kept, [0, 34, 67]);
+        assert_eq!(admitted(&mut p, [0, 10, 33, 34, 67]), [0, 33, 67]);
+        // The same time twice: one slot.
+        assert_eq!(admitted(&mut Pacer::new(30), [0, 0]), [0]);
+    }
+
+    /// 30 fps input stamped to whole ms (0, 33, 67, 100, …) keeps every frame.
+    #[test]
+    fn pacer_keeps_steady_30fps() {
+        let times: Vec<u64> = (0..90).map(|i| (i as f64 * 1000.0 / 30.0).round() as u64).collect();
+        assert_eq!(admitted(&mut Pacer::new(30), times.clone()), times);
+        // A little jitter too.
+        let jittered: Vec<u64> = times.iter().enumerate().map(|(i, t)| t + (i as u64 % 3) * 5).collect();
+        assert_eq!(admitted(&mut Pacer::new(30), jittered.clone()), jittered);
+    }
+
+    /// Faster input gets one frame per slot of a fixed grid: 60 fps for 3 s gives 90.
+    #[test]
+    fn pacer_halves_60fps_on_a_fixed_grid() {
+        let times = (0..180).map(|i| (i as f64 * 1000.0 / 60.0).round() as u64);
+        let kept = admitted(&mut Pacer::new(30), times);
+        assert!((89..=91).contains(&kept.len()), "{} frames", kept.len());
+        let slots: Vec<u64> = kept.iter().map(|t| (*t as f64 / (1000.0 / 30.0)).round() as u64).collect();
+        assert!(slots.windows(2).all(|s| s[1] > s[0]), "two frames in one slot: {kept:?}");
+        // After a still stretch the grid stays where it was: 1000 is slot 30, 1017 slot 31.
+        let mut p = Pacer::new(30);
+        assert_eq!(admitted(&mut p, [0, 1000, 1010, 1017, 1040, 1051]), [0, 1000, 1017, 1051]);
     }
 
     #[test]

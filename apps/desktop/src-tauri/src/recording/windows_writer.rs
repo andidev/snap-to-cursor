@@ -137,8 +137,10 @@ struct Writer<T: TakeSink = TakeWriter, A: MixSource = AudioCapture> {
     /// Why writing stopped, once it has.
     broken: Option<String>,
     pacer: Pacer,
-    /// The last frame written, without rings.
+    /// The newest frame, without rings: the last one written, or one the pacer held back.
     last: Option<Vec<u8>>,
+    /// The take time of `last` while it was held back and isn't in the take yet.
+    held: Option<u64>,
     /// Whether the last frame written had a ring in it.
     ringed: bool,
     fallback: (u32, u32),
@@ -164,6 +166,7 @@ impl<T: TakeSink, A: MixSource> Writer<T, A> {
             broken: None,
             pacer: Pacer::new(fps),
             last: None,
+            held: None,
             ringed: false,
             fallback,
         }
@@ -195,10 +198,17 @@ impl<T: TakeSink, A: MixSource> Writer<T, A> {
     }
 
     fn frame(&mut self, t_ms: u64, bgra: Vec<u8>) {
-        if !self.ensure() || !self.pacer.admit(t_ms) {
+        if !self.ensure() {
             return;
         }
-        self.write(t_ms, bgra);
+        if self.pacer.admit(t_ms) {
+            self.write(t_ms, bgra);
+        } else {
+            // Too soon after the last one, but it is what the screen shows now: it goes in
+            // at the next slot (`catch_up`), at a pause or at the end.
+            self.last = Some(bgra);
+            self.held = Some(t_ms);
+        }
     }
 
     /// Writes `clean` at `t_ms` with the click rings of that time drawn on a copy.
@@ -219,15 +229,18 @@ impl<T: TakeSink, A: MixSource> Writer<T, A> {
             Some(Err(e)) => self.break_with(e),
             _ => {
                 self.last = Some(clean);
+                self.held = None;
                 self.ringed = ringed.is_some();
             }
         }
     }
 
-    /// The last frame again at take time `t_ms` while a ring fades, and once after it has
-    /// gone: Windows.Graphics.Capture sends no frame for a click on a still screen.
-    fn repaint_rings(&mut self, t_ms: u64) {
-        if !(self.ringed || self.shared.rings_at(t_ms)) || self.last.is_none() {
+    /// On each tick, at take time `t_ms`, once the pacer has a slot: a frame it held back,
+    /// and the last frame again while a ring fades and once after it has gone
+    /// (Windows.Graphics.Capture sends no frame for a click on a still screen).
+    fn catch_up(&mut self, t_ms: u64) {
+        let due = self.held.is_some() || self.ringed || self.shared.rings_at(t_ms);
+        if !due || self.last.is_none() {
             return;
         }
         if !self.ensure() || !self.pacer.admit(t_ms) {
@@ -238,8 +251,10 @@ impl<T: TakeSink, A: MixSource> Writer<T, A> {
         }
     }
 
+    /// The newest frame again at the pause, so the stretch keeps its length.
     fn pause(&mut self, t_ms: u64) {
         if let (Some(w), Some(last)) = (self.take.as_mut(), self.last.as_ref()) {
+            self.held = None;
             if let Err(e) = w.video(t_ms, last) {
                 self.break_with(e);
             }
@@ -280,7 +295,7 @@ impl<T: TakeSink, A: MixSource> Writer<T, A> {
             (clock.event_time(qpc_seconds()), clock.started())
         };
         if let Some(t) = now {
-            self.repaint_rings(t);
+            self.catch_up(t);
         }
         // Until take time runs, the mix is dropped on every tick, so little of it waits.
         if !started || self.last_pull.elapsed() >= AUDIO_EVERY {
@@ -311,6 +326,10 @@ impl<T: TakeSink, A: MixSource> Writer<T, A> {
                 take.video(0, &black)?;
             }
             self.last = Some(black);
+        }
+        // A frame the pacer held back is the last thing on screen: in at its own time.
+        if let (Some(t), Some(take), Some(last)) = (self.held.take(), self.take.as_mut(), self.last.as_ref()) {
+            take.video(t.min(end_ms), last)?;
         }
         if !lock(&self.shared.clock).is_paused() {
             self.pull(Some(end_ms));
@@ -506,6 +525,41 @@ mod tests {
         let (at, pcm) = log.audio.last().unwrap();
         assert_eq!((*at, pcm.len()), (100, 4800 * 2));
         assert!(pcm.iter().all(|s| *s == 16384), "audio from before the resume's first frame");
+    }
+
+    /// A frame the pacer holds back (too soon after the last) is the screen's newest content:
+    /// it goes in at the next slot, even when nothing changes after it.
+    #[test]
+    fn a_held_back_frame_is_written_at_the_next_slot() {
+        let (mut w, log, _) = writer(None::<FakeAudio>);
+        w.frame(0, frame(1));
+        w.frame(10, frame(2));
+        // A tick before the next slot, then one in it.
+        w.catch_up(12);
+        w.catch_up(30);
+        // Still: nothing more.
+        w.catch_up(70);
+        w.catch_up(400);
+        w.finish(1000).unwrap();
+        let log = log.lock().unwrap();
+        assert_eq!(log.video, [(0, 1), (30, 2)]);
+        assert_eq!(log.end, Some(1000));
+    }
+
+    /// Pause and finish write the newest content, held back or not.
+    #[test]
+    fn pause_and_finish_write_the_newest_frame() {
+        let (mut w, log, _) = writer(None::<FakeAudio>);
+        w.frame(0, frame(1));
+        w.frame(10, frame(2));
+        w.pause(300);
+        assert_eq!(log.lock().unwrap().video, [(0, 1), (300, 2)]);
+
+        let (mut w, log, _) = writer(None::<FakeAudio>);
+        w.frame(0, frame(1));
+        w.frame(10, frame(2));
+        w.finish(500).unwrap();
+        assert_eq!(log.lock().unwrap().video, [(0, 1), (10, 2)]);
     }
 
     /// Plays on the default speakers until `until`: a faint hum, so computer audio keeps
