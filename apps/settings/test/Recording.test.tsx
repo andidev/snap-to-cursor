@@ -288,6 +288,25 @@ describe("recording pill", () => {
     expect(screen.getByText("Restart 0:12?")).toBeTruthy();
   });
 
+  it("linux_pill_sits_where_rust_puts_it_and_does_not_drag", async () => {
+    current = state({ phase: "recording", elapsed_ms: 5000, pill: { x: 220, y: 383, w: 320, h: 52 } });
+    await mount(<RecPill />);
+    const box = screen.getByTestId("recpill");
+    expect(box.style.left).toBe("220px");
+    expect(box.style.top).toBe("383px");
+    expect(box.style.width).toBe("320px");
+    expect(document.querySelector("[data-tauri-drag-region]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(calls("recording_stop")).toHaveLength(1);
+  });
+
+  it("pill_drags_in_its_own_window", async () => {
+    current = state({ phase: "recording", elapsed_ms: 5000 });
+    await mount(<RecPill />);
+    expect(document.querySelector("[data-tauri-drag-region]")).not.toBeNull();
+    expect(screen.getByTestId("recpill").style.left).toBe("");
+  });
+
   it("pill_shows_disk_warning", async () => {
     current = state({ phase: "recording", elapsed_ms: 5000, disk_warning: true });
     await mount(<RecPill />);

@@ -303,18 +303,24 @@ pub fn display_frames() -> Vec<(u32, Rect)> {
     displays().iter().map(|d| (d.id, d.frame)).collect()
 }
 
-/// Display `id`'s work area in points: without GNOME's top bar, Ubuntu's dock or KDE's panel.
-/// GTK on Wayland gives only the whole display, but the compositor also runs Xwayland's
-/// window manager and publishes the work areas there, as it does on X11. `None` without an X
+/// Every display's work area in points, by id: without GNOME's top bar, Ubuntu's dock or KDE's
+/// panel. GTK on Wayland gives only the whole display, but the compositor also runs Xwayland's
+/// window manager and publishes the work areas there, as it does on X11. Empty without an X
 /// server or an answer.
-pub fn work_area(id: u32) -> Option<Rect> {
-    let display = displays().into_iter().find(|d| d.id == id)?;
-    let x_scale = match session() {
-        SessionKind::X11 => display_scale(id),
-        _ => 1.,
+pub fn work_areas() -> std::collections::HashMap<u32, Rect> {
+    let Ok(Some(cardinals)) = x_work_areas() else {
+        return Default::default();
     };
-    let cardinals = x_work_areas().ok()??;
-    rules::work_area(&display, &rules::work_rects(&cardinals, x_scale))
+    let x11 = session() == SessionKind::X11;
+    let ms = monitors();
+    displays()
+        .iter()
+        .filter_map(|d| {
+            let scale = ms.iter().find(|m| m.id == d.id).map_or(1., |m| m.scale);
+            let works = rules::work_rects(&cardinals, if x11 { scale } else { 1. });
+            Some((d.id, rules::work_area(d, &works)?))
+        })
+        .collect()
 }
 
 /// The root window's `_GTK_WORKAREAS_D<desktop>` (Mutter: one per display), else the current

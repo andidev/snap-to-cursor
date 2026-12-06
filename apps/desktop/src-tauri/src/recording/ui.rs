@@ -90,11 +90,16 @@ pub struct StatePayload {
     /// followed window (its latest bounds while recording).
     pub frame: Option<Rect>,
     /// Where the full-display windows (`#ready`, `#outline`) are (global points): the page
-    /// draws `frame` at `frame - overlay`.
+    /// draws `frame` at `frame - overlay`. On Linux the display's work area (see
+    /// [`Recording::control_rect`]), and the pill's window too.
     pub overlay: Option<Rect>,
     /// The points at that display's bottom that the Dock takes: the ready control stays above
     /// them, as the picker's toolbar does. 0 without a Dock there (and off macOS).
     pub dock: f64,
+    /// Linux, while recording: where the pill sits in its window (which covers `overlay`), in
+    /// the window's points; `None` when there's no room for it outside the area. Elsewhere
+    /// always `None`: the pill's own window is placed instead.
+    pub pill: Option<Rect>,
 }
 
 /// `{ "pct": 62 }`, `{ "done": true }` or `{ "failed": "<reason>" }`.
@@ -155,6 +160,11 @@ pub struct Recording {
     /// again on every phase change: AppKit's screens are main-thread only, and the ticker
     /// shouldn't ask four times a second.
     docks: Mutex<HashMap<u32, f64>>,
+    /// Linux: each display's work area in points (without the top bar, dock or panels), read
+    /// again on every phase change. The control windows cover it rather than the display:
+    /// Wayland lets no app place a window, and GNOME puts one as big as the work area at its
+    /// corner (a display-sized one went there too, and the outline was drawn 66 × 29 pt off).
+    works: Mutex<HashMap<u32, Rect>>,
     /// The phase the windows were last put in step with.
     shown: Mutex<Phase>,
     menu: Mutex<Option<TrayMenu>>,
@@ -186,6 +196,7 @@ impl Recording {
             changing: Mutex::new(()),
             picked_frame: Mutex::new(None),
             docks: Mutex::new(HashMap::new()),
+            works: Mutex::new(HashMap::new()),
             shown: Mutex::new(Phase::Idle),
             menu: Mutex::new(None),
             title: Mutex::new(None),
@@ -210,6 +221,14 @@ impl Recording {
             .bounds()
             .or_else(|| source_frame(source.as_ref()?, picked, displays));
         let overlay = frame.and_then(|f| display_for(f, displays));
+        let dock = overlay.map_or(0., |(id, _)| self.dock(id));
+        let window = overlay.map(|(id, d)| self.control_rect(id, d));
+        let pill = match (phase, frame, window) {
+            (Phase::Recording | Phase::Paused, Some(f), Some(w)) if PILL_OUTSIDE_ONLY => {
+                pill_in_window(f, w, dock)
+            }
+            _ => None,
+        };
         StatePayload {
             phase,
             elapsed_ms: self.session.elapsed_ms(),
@@ -226,9 +245,24 @@ impl Recording {
             countdown_s: cfg.countdown_s,
             source,
             frame,
-            overlay: overlay.map(|(_, d)| d),
-            dock: overlay.map_or(0., |(id, _)| self.dock(id)),
+            overlay: window,
+            dock,
+            pill,
         }
+    }
+
+    /// Linux: new work areas, kept like the Dock insets. Empty (no X answer) keeps the last.
+    fn set_works(&self, read: HashMap<u32, Rect>) {
+        if !read.is_empty() {
+            *self.works.lock().unwrap() = read;
+        }
+    }
+
+    /// Where display `id`'s control windows go: its work area on Linux (when known), else the
+    /// whole display `d`.
+    fn control_rect(&self, id: u32, d: Rect) -> Rect {
+        let works = self.works.lock().unwrap();
+        works.get(&id).and_then(|a| a.intersect(&d)).unwrap_or(d)
     }
 
     /// A new read of the Dock insets; `None` (the read timed out) keeps the last good one,
@@ -562,6 +596,25 @@ pub fn pill_frame(frame: Rect, display: Rect, dock: f64, outside_only: bool) -> 
         .enumerate()
         .find(|(i, p)| on_display(*i, p) && clear(p))
         .map(|(_, p)| p)
+}
+
+/// Linux: the pill inside its window, which covers `window` (global points): where
+/// [`pill_frame`] puts it, outside the area, in the window's own points.
+pub fn pill_in_window(frame: Rect, window: Rect, dock: f64) -> Option<Rect> {
+    let p = pill_frame(frame, window, dock, true)?;
+    Some(Rect {
+        x: p.x - window.x,
+        y: p.y - window.y,
+        ..p
+    })
+}
+
+/// Linux: every display's work area; nothing elsewhere.
+fn work_areas() -> HashMap<u32, Rect> {
+    #[cfg(target_os = "linux")]
+    return crate::screenshot::linux_grab::work_areas();
+    #[cfg(not(target_os = "linux"))]
+    HashMap::new()
 }
 
 fn state(app: &AppHandle) -> Option<Arc<Recording>> {
@@ -991,19 +1044,11 @@ struct Layout {
     take_px: Option<(u32, u32)>,
     /// The Dock's inset on the source's display, in points.
     dock: f64,
-    /// Linux: the source display's work area (without GNOME's top bar and Ubuntu's dock), which
-    /// the pill keeps within; `None` elsewhere or unknown (the whole display).
-    work: Option<Rect>,
-}
-
-/// The work area of display `id` when the pill is about to be placed (Linux only).
-fn work_area(id: u32, phase: Phase) -> Option<Rect> {
-    #[cfg(target_os = "linux")]
-    if matches!(phase, Phase::Recording | Phase::Paused) {
-        return crate::screenshot::linux_grab::work_area(id);
-    }
-    let _ = (id, phase);
-    None
+    /// Where the control windows go ([`StatePayload::overlay`]): on Linux the source display's
+    /// work area.
+    overlay: Option<Rect>,
+    /// Linux: the pill in its window ([`StatePayload::pill`]).
+    pill: Option<Rect>,
 }
 
 /// Whether a settings change touches what the pages show (the ready control's Mic, computer
@@ -1047,6 +1092,7 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
                 rx.borrow_and_update();
                 let displays = crate::screenshot::display_frames();
                 rec.set_docks(crate::screenshot::ui::dock_insets(&app, &displays));
+                rec.set_works(work_areas());
                 // Waits out a recorder start or stop, then reads the phase it left.
                 let st = rec.state(&displays);
                 let phase = st.phase;
@@ -1079,7 +1125,8 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
                     display,
                     take_px,
                     dock: st.dock,
-                    work: display.and_then(|(id, _)| work_area(id, phase)),
+                    overlay: st.overlay,
+                    pill: st.pill,
                 };
                 let (a, r) = (app.clone(), rec.clone());
                 let _ = app.run_on_main_thread(move || apply(&a, &r, layout));
@@ -1189,7 +1236,7 @@ fn apply(app: &AppHandle, rec: &Recording, layout: Layout) {
         Phase::Ready | Phase::Countdown => {
             hide(&[PILL_LABEL, OUTLINE_LABEL]);
             if let (Some(w), Some((_, d))) = (window(READY_LABEL), layout.display) {
-                place(&w, d);
+                place(&w, layout.overlay.unwrap_or(d));
                 let _ = w.show();
                 let _ = w.set_focus();
             }
@@ -1198,21 +1245,29 @@ fn apply(app: &AppHandle, rec: &Recording, layout: Layout) {
             hide(&[READY_LABEL]);
             if !recording(prev) {
                 if let (Some(w), Some((_, d))) = (window(OUTLINE_LABEL), layout.display) {
-                    place(&w, d);
+                    // `place` makes the GTK window first: tao's click-through needs it.
+                    place(&w, layout.overlay.unwrap_or(d));
                     let _ = w.set_ignore_cursor_events(true);
                     let _ = w.show();
                 }
                 let pill = match (window(PILL_LABEL), layout.frame, layout.display) {
+                    // Linux: the pill's window covers the work area like the outline's, and the
+                    // page draws the pill at `layout.pill`, the only part that takes clicks.
+                    (Some(w), Some(_), Some((_, d))) if PILL_OUTSIDE_ONLY => {
+                        layout.pill.map(|p| (w, layout.overlay.unwrap_or(d), Some(p)))
+                    }
                     (Some(w), Some(f), Some((_, d))) => {
-                        let d = layout.work.and_then(|a| a.intersect(&d)).unwrap_or(d);
-                        pill_frame(f, d, layout.dock, PILL_OUTSIDE_ONLY).map(|p| (w, p))
+                        pill_frame(f, d, layout.dock, false).map(|p| (w, p, None))
                     }
                     _ => None,
                 };
                 // No place outside the area (Linux): no pill; the tray and the shortcut stop.
                 rec.pill_shown.store(pill.is_some(), Ordering::Relaxed);
-                if let Some((w, p)) = pill {
-                    place(&w, p);
+                if let Some((w, frame, clicks)) = pill {
+                    place(&w, frame);
+                    if let Some(r) = clicks {
+                        take_clicks_only_in(&w, r);
+                    }
                     let _ = w.show();
                 }
                 // The recorded app gets the keyboard back; the pill takes clicks anyway.
@@ -1265,9 +1320,39 @@ fn place(w: &tauri::WebviewWindow, frame: Rect) {
         unsafe { crate::screenshot::macos_overlay::configure(ns, frame) };
         return;
     }
+    // Linux: the GTK window exists only once realized, and tao's click-through (asked right
+    // after this, before the window shows) unwraps it: it panicked the app on the first take.
+    #[cfg(target_os = "linux")]
+    if let Ok(gw) = w.gtk_window() {
+        gtk::prelude::WidgetExt::realize(&gw);
+    }
     let _ = w.set_position(tauri::LogicalPosition::new(frame.x, frame.y));
     let _ = w.set_size(tauri::LogicalSize::new(frame.w, frame.h));
 }
+
+/// Linux: the window takes clicks only in `r` (its own points), and lets the rest through to
+/// the apps below. Main thread only.
+#[cfg(target_os = "linux")]
+fn take_clicks_only_in(w: &tauri::WebviewWindow, r: Rect) {
+    use gtk::prelude::*;
+    let Ok(gw) = w.gtk_window() else {
+        return;
+    };
+    gw.realize();
+    let Some(gdk) = gw.window() else {
+        return;
+    };
+    let rect = gtk::cairo::RectangleInt::new(
+        r.x.round() as i32,
+        r.y.round() as i32,
+        r.w.round() as i32,
+        r.h.round() as i32,
+    );
+    gdk.input_shape_combine_region(&gtk::cairo::Region::create_rectangle(&rect), 0, 0);
+}
+
+#[cfg(not(target_os = "linux"))]
+fn take_clicks_only_in(_: &tauri::WebviewWindow, _: Rect) {}
 
 /// Hands the keyboard back to the app that was in front: with `hide`, by hiding the app when
 /// none of its windows is on screen; without, by giving up being active (the controls stay).
@@ -2186,6 +2271,31 @@ mod tests {
     }
 
     #[test]
+    fn linux_pill_is_drawn_in_its_work_area_window() {
+        let work = r(66., 29., 1214., 771.);
+        let (w, h) = PILL_SIZE;
+        // Under the area, in the window's own points.
+        let p = pill_in_window(r(300., 100., 400., 300.), work, 0.).unwrap();
+        assert_eq!(p, r(500. - w / 2. - 66., 412. - 29., w, h));
+        // The whole work area recorded: no pill.
+        assert_eq!(pill_in_window(work, work, 0.), None);
+    }
+
+    #[test]
+    fn control_windows_cover_the_work_area_once_read() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = recording_for(d.path());
+        let display = r(0., 0., 1280., 800.);
+        assert_eq!(rec.control_rect(1, display), display);
+        rec.set_works(HashMap::from([(1, r(66., 29., 1214., 771.))]));
+        assert_eq!(rec.control_rect(1, display), r(66., 29., 1214., 771.));
+        // A read that found nothing keeps the last; another display's is its own.
+        rec.set_works(HashMap::new());
+        assert_eq!(rec.control_rect(1, display), r(66., 29., 1214., 771.));
+        assert_eq!(rec.control_rect(2, r(1280., 0., 800., 600.)), r(1280., 0., 800., 600.));
+    }
+
+    #[test]
     fn pill_under_the_area_keeps_its_gap_above_the_bottom() {
         let display = r(0., 0., 1280., 800.);
         let (w, h) = PILL_SIZE;
@@ -2314,6 +2424,7 @@ mod tests {
             frame: None,
             overlay: None,
             dock: 70.,
+            pill: None,
         };
         let v = serde_json::to_value(st).unwrap();
         assert_eq!(v["dock"], 70.);
