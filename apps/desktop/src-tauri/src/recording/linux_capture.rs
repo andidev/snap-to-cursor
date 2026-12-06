@@ -6,7 +6,7 @@
 
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context};
@@ -203,20 +203,112 @@ pub fn launch_token_file(base: &Path) -> PathBuf {
     )
 }
 
-/// Whether the ScreenCast portal is there (AvailableSourceTypes has Monitor); asked once.
-pub fn portal_available() -> bool {
-    static AVAILABLE: OnceLock<bool> = OnceLock::new();
-    *AVAILABLE.get_or_init(|| {
-        dbus_block_on(async {
-            tokio::time::timeout(CALL_TIMEOUT, async {
-                Screencast::new().await.ok()?.available_source_types().await.ok()
-            })
-            .await
-            .ok()
-            .flatten()
+/// Where an ask of the portal is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Probe {
+    /// Not asked, or the last ask got no answer (an error, or a timeout).
+    Unasked,
+    Asking,
+    Answered(bool),
+}
+
+/// The ScreenCast portal's answer, asked on a thread of its own and kept once the portal gave
+/// one. At login the portal may still be starting: a timeout or an error kept for the run left
+/// recording off until a restart, and asking on the main thread held up the app's start.
+struct PortalProbe {
+    state: Mutex<Probe>,
+    changed: Condvar,
+}
+
+impl PortalProbe {
+    const fn new() -> Self {
+        PortalProbe {
+            state: Mutex::new(Probe::Unasked),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, Probe> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The portal's answer, if it gave one; never waits. Otherwise `ask` runs on a new thread
+    /// (unless an ask already runs) and its answer is kept when there is one.
+    fn get<F>(&'static self, ask: F) -> Option<bool>
+    where
+        F: FnOnce() -> Option<bool> + Send + 'static,
+    {
+        {
+            let mut st = self.state();
+            match *st {
+                Probe::Answered(a) => return Some(a),
+                Probe::Asking => return None,
+                Probe::Unasked => *st = Probe::Asking,
+            }
+        }
+        let spawned = std::thread::Builder::new()
+            .name("portal-probe".into())
+            .spawn(move || self.settle(ask()));
+        if let Err(e) = spawned {
+            eprintln!("recording: can't ask the ScreenCast portal: {e}");
+            self.settle(None);
+        }
+        None
+    }
+
+    fn settle(&self, answer: Option<bool>) {
+        *self.state() = answer.map_or(Probe::Unasked, Probe::Answered);
+        self.changed.notify_all();
+    }
+
+    /// As `get`, then waits up to `limit` for the ask to end.
+    fn wait<F>(&'static self, ask: F, limit: Duration) -> Option<bool>
+    where
+        F: FnOnce() -> Option<bool> + Send + 'static,
+    {
+        if let Some(a) = self.get(ask) {
+            return Some(a);
+        }
+        let st = self.state();
+        let (st, _) = self
+            .changed
+            .wait_timeout_while(st, limit, |s| *s == Probe::Asking)
+            .unwrap_or_else(|e| e.into_inner());
+        match *st {
+            Probe::Answered(a) => Some(a),
+            _ => None,
+        }
+    }
+}
+
+static PORTAL: PortalProbe = PortalProbe::new();
+
+/// One ask: whether AvailableSourceTypes has Monitor; None when the portal didn't answer.
+fn ask_portal() -> Option<bool> {
+    let types = dbus_block_on(async {
+        tokio::time::timeout(CALL_TIMEOUT, async {
+            Screencast::new().await.ok()?.available_source_types().await.ok()
         })
-        .is_some_and(|types| types.contains(SourceType::MONITOR))
-    })
+        .await
+        .ok()
+        .flatten()
+    });
+    if types.is_none() {
+        eprintln!("recording: the ScreenCast portal didn't answer; asking again later");
+    }
+    types.map(|t| t.contains(SourceType::MONITOR))
+}
+
+/// Whether the ScreenCast portal is there (AvailableSourceTypes has Monitor). Never waits:
+/// false until the portal has answered, asked in the background (again on a later call if it
+/// gave no answer).
+pub fn portal_available() -> bool {
+    PORTAL.get(ask_portal).unwrap_or(false)
+}
+
+/// Asks the portal if it hasn't answered yet, waiting up to `limit`; its answer, if any.
+pub fn wait_for_portal(limit: Duration) -> Option<bool> {
+    PORTAL.wait(ask_portal, limit)
 }
 
 type LostFn = Box<dyn FnOnce() + Send>;
@@ -533,6 +625,62 @@ impl Drop for Capture {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    fn probe() -> &'static PortalProbe {
+        Box::leak(Box::new(PortalProbe::new()))
+    }
+
+    /// At login the portal may still be starting: its first ask timed out, and "unsupported"
+    /// was kept for the run. An ask with no answer is asked again; an answer is kept.
+    #[test]
+    fn a_portal_that_did_not_answer_is_asked_again() {
+        let p = probe();
+        let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ask = |answer: Option<bool>| {
+            let asks = asks.clone();
+            move || {
+                asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                answer
+            }
+        };
+        let limit = Duration::from_secs(5);
+        assert_eq!(p.wait(ask(None), limit), None);
+        assert_eq!(p.wait(ask(Some(true)), limit), Some(true));
+        assert_eq!(asks.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // Kept: no more asks.
+        assert_eq!(p.get(ask(Some(false))), Some(true));
+        assert_eq!(p.wait(ask(Some(false)), limit), Some(true));
+        assert_eq!(asks.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // A definite no is kept too.
+        let p = probe();
+        assert_eq!(p.wait(|| Some(false), limit), Some(false));
+        assert_eq!(p.get(|| Some(true)), Some(false));
+    }
+
+    /// The first ask ran on the main thread at startup, for up to 10 s. `get` never waits, and
+    /// one ask runs at a time.
+    #[test]
+    fn asking_the_portal_never_waits() {
+        let p = probe();
+        let (go, wait) = mpsc::channel::<()>();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let a = asked.clone();
+        let t = Instant::now();
+        assert_eq!(
+            p.get(move || {
+                a.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = wait.recv();
+                Some(true)
+            }),
+            None
+        );
+        assert_eq!(p.get(|| panic!("a second ask while one runs")), None);
+        assert_eq!(p.wait(|| panic!("a second ask while one runs"), Duration::from_millis(50)), None);
+        assert!(t.elapsed() < Duration::from_secs(2));
+        go.send(()).unwrap();
+        assert_eq!(p.wait(|| panic!("asked again"), Duration::from_secs(5)), Some(true));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
 
     #[test]
     fn a_start_that_asked_waits_for_the_dialog_to_fade() {

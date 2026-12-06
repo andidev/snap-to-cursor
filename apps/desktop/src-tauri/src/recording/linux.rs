@@ -24,7 +24,7 @@ use super::capture_rules::{
     RING_MS, TAP_FPS, TAP_MAX_EDGE,
 };
 use super::linux_audio::{self, AudioCapture};
-use super::linux_capture::{portal_available, Capture};
+use super::linux_capture::{portal_available, wait_for_portal, Capture};
 use super::linux_clicks::ClickHook;
 use super::linux_gst::{self, has, TakeWriter};
 use crate::recording::model::{Audio, Source, Trim};
@@ -61,10 +61,25 @@ fn now_secs() -> f64 {
     secs(Instant::now())
 }
 
+/// A desktop session and GStreamer with `pipewiresrc`, `vp8enc`, `webmmux` and `vp8dec`.
+fn session_and_plugins() -> bool {
+    linux_grab::os_supported() && ELEMENTS.iter().all(|e| has(e))
+}
+
 /// A desktop session, the ScreenCast portal, and GStreamer with `pipewiresrc`, `vp8enc`,
-/// `webmmux` and `vp8dec`.
+/// `webmmux` and `vp8dec`. Never waits on the portal: false until it has answered (see
+/// [`wait_supported`]).
 pub fn os_supported() -> bool {
-    linux_grab::os_supported() && ELEMENTS.iter().all(|e| has(e)) && portal_available()
+    session_and_plugins() && portal_available()
+}
+
+/// `os_supported`, waiting up to `limit` for the portal's answer; None while it gives none
+/// (at login it may still be starting).
+pub fn wait_supported(limit: Duration) -> Option<bool> {
+    if !session_and_plugins() {
+        return Some(false);
+    }
+    wait_for_portal(limit)
 }
 
 /// The microphones, as (Pulse source name, description).

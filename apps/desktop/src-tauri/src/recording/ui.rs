@@ -686,8 +686,52 @@ pub fn setup(
     let rec = Arc::new(Recording::new(session, settings, recorder, latest));
     app.manage(rec.clone());
     if !rec.supported() {
+        #[cfg(target_os = "linux")]
+        set_up_once_supported(app.clone(), rec);
         return;
     }
+    set_up_controls(app, rec);
+}
+
+/// How long to wait before asking the ScreenCast portal again, after `pause`: doubling, up to
+/// a minute.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn next_portal_pause(pause: std::time::Duration) -> std::time::Duration {
+    (pause * 2).min(std::time::Duration::from_secs(60))
+}
+
+/// Linux: the ScreenCast portal is asked in the background (at login it may still be
+/// starting, and asking held up the app's start). Once it says yes, the controls, the shortcut
+/// and the tray's Record Screen follow; while it gives no answer it is asked again.
+#[cfg(target_os = "linux")]
+fn set_up_once_supported(app: AppHandle, rec: Arc<Recording>) {
+    let _ = std::thread::Builder::new()
+        .name("rec-setup".into())
+        .spawn(move || {
+            let mut pause = std::time::Duration::from_secs(1);
+            loop {
+                match crate::recording::linux::wait_supported(std::time::Duration::from_secs(15)) {
+                    Some(true) => break,
+                    Some(false) => return,
+                    None => {
+                        std::thread::sleep(pause);
+                        pause = next_portal_pause(pause);
+                    }
+                }
+            }
+            eprintln!("recording: the ScreenCast portal answered; recording is on");
+            let (a, r) = (app.clone(), rec.clone());
+            if let Err(e) = app.run_on_main_thread(move || set_up_controls(&a, r)) {
+                eprintln!("recording: could not set up the controls: {e}");
+                return;
+            }
+            rec.refresh_tray(&app, Phase::Idle, 0, 0);
+        });
+}
+
+/// The hidden controls, the record shortcut and the threads that follow the session. Main
+/// thread.
+fn set_up_controls(app: &AppHandle, rec: Arc<Recording>) {
     for (label, route) in [
         (READY_LABEL, "ready"),
         (PILL_LABEL, "recpill"),
@@ -1846,6 +1890,16 @@ mod tests {
         s.ready(Source::Display { id: 1 }).unwrap();
         s.record().unwrap();
         assert_eq!(s.phase(), Phase::Recording);
+    }
+
+    /// A portal with no answer yet is asked again soon, then at most once a minute.
+    #[test]
+    fn the_portal_is_asked_again_ever_less_often() {
+        let s = std::time::Duration::from_secs;
+        assert_eq!(next_portal_pause(s(1)), s(2));
+        assert_eq!(next_portal_pause(s(16)), s(32));
+        assert_eq!(next_portal_pause(s(32)), s(60));
+        assert_eq!(next_portal_pause(s(60)), s(60));
     }
 
     #[test]
