@@ -328,8 +328,8 @@ impl Recording {
             if let Some(t) = app.tray_by_id(TRAY_ID) {
                 let _ = t.set_tooltip(Some(tray_tooltip(title.as_deref())));
             }
-            // AppIndicator shows the title next to the icon (KDE as its tooltip); it has no
-            // tooltip of its own.
+            // AppIndicator shows the title next to the icon (GNOME; KDE Plasma ignores it, and its
+            // tooltip stays the app's name); it has no tooltip of its own.
             #[cfg(target_os = "linux")]
             if let Some(t) = app.tray_by_id(TRAY_ID) {
                 let _ = t.set_title(title.as_deref());

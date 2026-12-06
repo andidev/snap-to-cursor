@@ -9,7 +9,7 @@ Steps were run by Claude with scripted input, as for the [Linux screenshots](che
 
 The test window was a small GTK fixture with a running clock, a moving box and a click counter. A virtual PipeWire source (`vmic`) stood in for a microphone.
 
-Two displays were run with a second VirtualBox display of 2400 × 1350 to the right of the first. The AppImage (step 28) was built in WSL and run on the VM from the home folder. KDE Plasma on Wayland was not run: see that row.
+Two displays were run with a second VirtualBox display of 2400 × 1350 to the right of the first. The AppImage (step 28) was built in WSL and run on the VM from the home folder. KDE Plasma on Wayland was run after the final review's fixes, from an AppImage built in WSL at 7c81d3a, on the VM's older snapshot that has Plasma's Wayland session (Plasma 5.27.11, xdg-desktop-portal-kde 5.27.11, GStreamer 1.24.2, one 1280 × 800 display, the panel at the bottom): see that section.
 
 ## GNOME on Wayland
 
@@ -43,6 +43,8 @@ Two displays were run with a second VirtualBox display of 2400 × 1350 to the ri
 | 26 | Settings shortcut | ✅ Alt+Shift+3 rewrites GNOME's custom shortcut (`<Shift><Alt>3`, `--record`), and the picker shows "Video Alt+Shift+3". Set back to Alt+Shift+1. |
 | 27 | Unsupported | ✅ With no GStreamer plugins, the tray has no Record Screen, the record shortcut isn't set, and Settings shows the Linux line (0aad556). |
 | 28 | AppImage | ❌→✅ Built in WSL (Ubuntu 24.04), 87 MiB. At first it had no Record Screen (it couldn't find the system's GStreamer plugins, finding 11) and ran as `exe` (finding 12). Now it runs as `snaptocursor` with the system's libgstreamer and plugins; the tray has Record Screen, the record shortcut points at the AppImage, the portal dialog shows, a 560 × 350 take plays in the editor, and Done puts it on the clipboard. GNOME's screen-sharing indicator goes when the app quits. |
+| 28 | AppImage built on Ubuntu 22.04 (GStreamer 1.20), the release CI's output, on 24.04 | Not run: there is no 22.04 build environment here without installing one. **Before release**: run the release workflow's AppImage on the VM as in step 28 (`/proc/<pid>/maps` shows the system's libgstreamer, Record Screen is there, a take plays in the editor). |
+| 28 | AppImage after a self-update | Not run as an update (nothing was published). The re-exec's marker is now the AppImage's mount (`SNAPTOCURSOR_SYSTEM_GST=/tmp/.mount_…`, seen on Plasma), so the new AppImage the updater starts re-execs too (fix F1, unit-tested). |
 | – | No AppIndicator | ✅ Settings opens and says the icon can't show. A whole-screen take has no pill and no tray; Alt+Shift+1 stops it. |
 | – | Cold start | ✅ With the app quit, Alt+Shift+1 starts it with `--record` and the picker opens on Video. |
 | – | VP8 threads | Can't be tested in a VM: the encoder runs one thread under a hypervisor. |
@@ -62,7 +64,22 @@ Two displays were run with a second VirtualBox display of 2400 × 1350 to the ri
 | Step | Result |
 |------|--------|
 | Plasma X11 | ❌→✅ Record fails: KDE's portal shares the screen only on Wayland (`zkde_screencast_unstable_v1 does not seem to be available`), and the message said "Portal request didn't succeed with no information". It now says to use a Wayland session (d1183c9; seen live with F8 from the picker). The picker and the ready control sit above Plasma's panel. |
-| Plasma Wayland | Not run: the VM stalled repeatedly in this run, and Plasma Wayland needs a snapshot restore. **Owner**, or a later run. |
+| Plasma X11, unsupported up front | Not run live. Since the final review, recording is off on Plasma X11 from the start (no Record Screen, no record shortcut), and Settings shows "KDE Plasma shares the screen only in a Wayland session: log in to Plasma (Wayland)" (7834c35; unit and web tests). |
+
+Plasma on Wayland, run from the AppImage:
+
+| Step | Result |
+|------|--------|
+| Start | ✅ The portal answered after the app's start, and Record Screen joined the tray menu then (log: "the ScreenCast portal answered; recording is on"). Plasma Wayland gives apps no global shortcuts, so the tray's Record Screen opened the picker on Video, with its toolbar above the panel. The AppImage maps the system's libgstreamer, and its marker is its mount (`SNAPTOCURSOR_SYSTEM_GST=/tmp/.mount_SnapToFPPjnh`). |
+| Portal dialog | ✅ The first take shows KDE's "Screen Sharing — Portal" dialog, with one tile per output ("New Virtual Output" and "Virtual-1-unknown") and "Allow restoring on future sessions" ticked. Picking Virtual-1-unknown and Share starts the take; the next take starts without the dialog. KDE's own screen-casting icon shows in the panel while recording and goes after. |
+| Area | ✅ A 500 × 270 area at (300, 450) records at 500 × 270; the clip's frames hold the area only, with the cursor, and neither the outline nor the pill. |
+| Pill above the panel | ✅ With room under the area, the pill sits under it, above the panel (pill at y 736, panel from 757). With the area reaching to 720, it sits above the area. The outline sits just outside the area. |
+| Work-area windows | ✅ With the session's environment (`XAUTHORITY` set, as for an autostarted app), the ready control, the outline and the pill line up with the area. See the open observation on an app started without `XAUTHORITY`. |
+| Tray | ❌ The icon gets the red dot, and the menu is the same. The time isn't shown: Plasma ignores the AppIndicator label (`XAyatanaLabel` reads "● 0:31"), and the tooltip stays "snaptocursor" (finding 13). The time is in the pill. |
+| Editor | ✅ It plays the take (WebM), with the filmstrip. |
+| Clipboard | ✅ Done: `text/uri-list` with `video.webm`, `x-special/gnome-copied-files` and the path as text (`wl-paste`), and the notification "Recording copied. Copied. Press Ctrl+V where you want it." |
+| Record command while the dialog is up | ✅ `--record` while KDE's dialog was up, then Share: no take and no editor, and the take's folder is gone (fix m1). |
+| Not run on Plasma | Mic, computer audio, countdown, pause, restart and discard, GIF and folder export, Esc rules, Edit Last Capture, agent tools, failed export, two displays, the Alt+Shift+2 picker during a take: the same code as on GNOME, not repeated on Plasma. |
 
 ## Findings
 
@@ -78,6 +95,9 @@ Two displays were run with a second VirtualBox display of 2400 × 1350 to the ri
 10. The tray's Record Screen opened the picker while the menu was still fading, so the menu was in the frozen frame. It now waits out the fade, like Take Screenshot. Fixed in 21701ea.
 11. The AppImage couldn't record: its AppRun put only the bundle's plugin folder on GStreamer's path, so the system's plugins weren't found. The re-exec now adds the system's folder. Fixed in 7cd557f.
 12. The AppImage's re-exec ran `/proc/self/exe`, so the process was named `exe`. It now runs its own path. Fixed in 594d478.
+13. Plasma shows no recording time in the tray: it ignores the AppIndicator label that GNOME shows next to the icon, and the tooltip is the app's name. Only the red dot shows that it records. Not fixed; the README and the checklist now say so.
+
+The final review's fixes: the AppImage re-execs after a self-update (5085f40); the portal is asked off the main thread and again until it answers, and a take's start waits for its answer (820d594, 2e55df7); the record shortcut or Stop while a take starts cancels it (a1b65fa); Plasma X11 is unsupported up front (7834c35); a stale record shortcut says why recording is off (5595cea); unseen clicks say "Wayland" only on Wayland (a53c55c).
 
 The Task 7 review's minors: two tray dialogs (6a5276a), the pill gap above the bottom (eb593f1), the work area (cec6b5d), the unsupported copy (0aad556), and the WebM label in Settings (9558227).
 
@@ -86,9 +106,10 @@ The Task 7 review's minors: two tray dialogs (6a5276a), the pill gap above the b
 - Twice, early on, a take came out at 13.87 s with the stop seemingly 6–8 s late. Four timed runs later stopped within 0.3 s.
 - Once, Enter right after dragging an area didn't start the take; clicking Record did.
 - Enter on a focused button (Mic, WebM) presses that button rather than Record or Done. This is by design (`Ready.tsx`, `VideoEditor.tsx`) and the same on every platform.
-- A GNOME record shortcut left from an earlier run does nothing, without a word, when recording is unsupported.
+- A GNOME record shortcut left from an earlier run did nothing, without a word, when recording was unsupported. It now shows a notification saying why (5595cea).
+- On Plasma Wayland, an app started without `XAUTHORITY` (from an SSH shell, not from the session) can't read the work area through Xwayland. Its control windows are then as big as the screen, Plasma moves them up by half the panel's height, and the outline sat 22 pt above the area, so its bottom edge was in the clip. Started from the session (autostart, the menu), `XAUTHORITY` is set and they line up.
 - The VM had kernel RCU stalls twice (logind's watchdog ended the session once, and Plasma locked once). They are the VM's, not the app's.
 - Exporting a 60 s whole-screen take took 20–25 s on the debug build in the VM.
-- Alt+Shift+1 pressed while the portal dialog is up stops the take as soon as it starts, leaving a clip of about 0.2 s.
+- Alt+Shift+1 pressed while the portal dialog was up stopped the take as soon as it started, leaving a clip of about 0.2 s. It now cancels the starting take (a1b65fa; seen on Plasma).
 - A whole-screen take across both displays started 4–5 s after Share on the debug build in the VM.
 - The AppImage uses the data folder `SnapToCursor` (not `SnapToCursor-dev`) and rewrites GNOME's shortcuts to its own path.
