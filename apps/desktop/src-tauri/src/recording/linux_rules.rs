@@ -76,6 +76,13 @@ pub fn system_gst_plan(
     Some(GstPlan { links, env })
 }
 
+/// The program the AppImage re-execs: the binary's own path (`current_exe`), so the process
+/// keeps its name. Through `/proc/self/exe` it was named `exe`, in system monitors and to
+/// `pgrep -x snaptocursor`. `/proc/self/exe` only when the path is unknown.
+pub fn reexec_program(current_exe: Option<&str>) -> &str {
+    current_exe.filter(|p| !p.is_empty()).unwrap_or("/proc/self/exe")
+}
+
 /// The video encoder for an export.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum VideoEncoder {
@@ -275,6 +282,15 @@ mod tests {
     /// The AppImage's AppRun sets the plugin path to its own dir, which has no plugins
     /// (`$APPDIR/usr/lib/gstreamer-1.0:`): GStreamer then skipped the system's, and recording
     /// was off in the AppImage on the VM. The system's plugins go after it.
+    /// The AppImage's re-exec ran `/proc/self/exe`, so the app was named `exe` on the VM.
+    #[test]
+    fn the_reexec_keeps_the_programs_name() {
+        let exe = "/tmp/.mount_X/usr/bin/snaptocursor";
+        assert_eq!(reexec_program(Some(exe)), exe);
+        assert_eq!(reexec_program(Some("")), "/proc/self/exe");
+        assert_eq!(reexec_program(None), "/proc/self/exe");
+    }
+
     #[test]
     fn system_gst_adds_the_system_plugins_to_the_appruns_path() {
         let b = libs(&["libgstreamer-1.0.so.0"]);

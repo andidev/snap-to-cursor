@@ -6,7 +6,7 @@
 
 use super::linux_rules::{
     drop_video_frame, encoder_choice, export_is_mp4, h264_bitrate, h264_extra_properties,
-    mp4_audio_encoder, system_gst_plan, vp8_threads, VideoEncoder,
+    mp4_audio_encoder, reexec_program, system_gst_plan, vp8_threads, VideoEncoder,
 };
 use crate::recording::model::Trim;
 use anyhow::{anyhow, bail, ensure, Context};
@@ -125,7 +125,11 @@ pub fn use_system_gstreamer() {
         .collect();
     let mut argv: Vec<*const libc::c_char> = args.iter().map(|a| a.as_ptr()).collect();
     argv.push(std::ptr::null());
-    let exe = CString::new("/proc/self/exe").unwrap();
+    let current = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.into_os_string().into_string().ok());
+    let exe = CString::new(reexec_program(current.as_deref()))
+        .unwrap_or_else(|_| CString::new("/proc/self/exe").unwrap());
     // SAFETY: `exe` and every `argv` entry are NUL-terminated and outlive the call, and `argv`
     // ends with a null pointer. execv only returns on failure.
     unsafe { libc::execv(exe.as_ptr(), argv.as_ptr()) };
