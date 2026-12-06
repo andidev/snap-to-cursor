@@ -101,6 +101,45 @@ pub fn h264_bitrate(encoder: &str) -> (&'static str, u32) {
     }
 }
 
+/// Extra properties an H.264 encoder needs for a constant-bitrate export (openh264enc rates
+/// by quality unless told otherwise).
+pub fn h264_extra_properties(encoder: &str) -> &'static [(&'static str, &'static str)] {
+    match encoder {
+        "openh264enc" => &[("rate-control", "bitrate")],
+        _ => &[],
+    }
+}
+
+/// vp8enc's thread count: `SNAPTOCURSOR_VP8_THREADS` (`env`) when it is 1..=16; else 1 under a
+/// hypervisor (`cpuinfo`, the text of /proc/cpuinfo, has the `hypervisor` flag: libvpx's
+/// multithreaded VP8 encoder hung a VirtualBox guest); else the cores, at most 4.
+pub fn vp8_threads(env: Option<&str>, cpuinfo: &str, cores: usize) -> u32 {
+    if let Some(n) = env.and_then(|v| v.trim().parse::<u32>().ok()) {
+        if (1..=16).contains(&n) {
+            return n;
+        }
+    }
+    let virtual_machine = cpuinfo
+        .lines()
+        .filter(|l| l.starts_with("flags"))
+        .any(|l| l.split_whitespace().any(|w| w == "hypervisor"));
+    if virtual_machine {
+        1
+    } else {
+        cores.clamp(1, 4) as u32
+    }
+}
+
+/// Raw frames the take writer lets wait in front of the encoder; past that it drops the
+/// newest frame (the previous one lasts longer) rather than fill memory.
+pub const TAKE_QUEUE_FRAMES: u64 = 3;
+
+/// Whether the take writer drops an incoming frame, with `queued` raw bytes already waiting
+/// for the encoder and frames of `frame` bytes.
+pub fn drop_video_frame(queued: u64, frame: u64) -> bool {
+    queued >= frame * TAKE_QUEUE_FRAMES
+}
+
 /// Whether an export to `out` is an MP4 (by its extension); anything else is a WebM.
 pub fn export_is_mp4(out: &std::path::Path) -> bool {
     out.extension()
@@ -207,6 +246,40 @@ mod tests {
         for e in ["vah264enc", "vaapih264enc", "nvh264enc"] {
             assert_eq!(h264_bitrate(e), ("bitrate", 6_000), "{e}");
         }
+    }
+
+    #[test]
+    fn vp8_threads_env_then_hypervisor_then_cores() {
+        let vm = "processor\t: 0\nflags\t\t: fpu vme sse2 hypervisor lahf_lm\n";
+        let metal = "processor\t: 0\nflags\t\t: fpu vme sse2 lahf_lm\n";
+        assert_eq!(vp8_threads(Some("6"), vm, 8), 6);
+        assert_eq!(vp8_threads(Some(" 2 "), metal, 8), 2);
+        // Out of range or not a number: ignored.
+        assert_eq!(vp8_threads(Some("0"), metal, 8), 4);
+        assert_eq!(vp8_threads(Some("17"), metal, 8), 4);
+        assert_eq!(vp8_threads(Some("lots"), vm, 8), 1);
+        assert_eq!(vp8_threads(None, vm, 8), 1);
+        assert_eq!(vp8_threads(None, metal, 8), 4);
+        assert_eq!(vp8_threads(None, metal, 2), 2);
+        assert_eq!(vp8_threads(None, metal, 0), 1);
+        // The word elsewhere doesn't count.
+        assert_eq!(vp8_threads(None, "model name\t: hypervisor cpu\nflags\t: fpu\n", 8), 4);
+    }
+
+    #[test]
+    fn take_writer_drops_frames_past_three_waiting() {
+        let f = 4096 * 2304 * 4;
+        assert!(!drop_video_frame(0, f));
+        assert!(!drop_video_frame(2 * f, f));
+        assert!(!drop_video_frame(3 * f - 1, f));
+        assert!(drop_video_frame(3 * f, f));
+        assert!(drop_video_frame(10 * f, f));
+    }
+
+    #[test]
+    fn openh264_rates_by_bitrate() {
+        assert_eq!(h264_extra_properties("openh264enc"), &[("rate-control", "bitrate")]);
+        assert!(h264_extra_properties("vah264enc").is_empty());
     }
 
     #[test]

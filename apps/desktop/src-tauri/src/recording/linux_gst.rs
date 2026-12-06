@@ -5,7 +5,8 @@
 //! All calls block the current thread; async callers should use `spawn_blocking`.
 
 use super::linux_rules::{
-    encoder_choice, export_is_mp4, h264_bitrate, mp4_audio_encoder, system_gst_plan, VideoEncoder,
+    drop_video_frame, encoder_choice, export_is_mp4, h264_bitrate, h264_extra_properties,
+    mp4_audio_encoder, system_gst_plan, vp8_threads, VideoEncoder,
 };
 use crate::recording::model::Trim;
 use anyhow::{anyhow, bail, ensure, Context};
@@ -152,7 +153,17 @@ pub fn has(element: &str) -> bool {
 const VIDEO_BITRATE: u32 = 6_000_000;
 const OPUS_BITRATE: u32 = 128_000;
 const AAC_BITRATE: u32 = 160_000;
-const VP8_THREADS: &str = "1";
+
+/// vp8enc's thread count for this machine (see `linux_rules::vp8_threads`); probed once.
+fn vp8_thread_count() -> u32 {
+    static THREADS: OnceLock<u32> = OnceLock::new();
+    *THREADS.get_or_init(|| {
+        let env = std::env::var("SNAPTOCURSOR_VP8_THREADS").ok();
+        let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        vp8_threads(env.as_deref(), &cpuinfo, cores)
+    })
+}
 const AUDIO_RATE: u64 = 48_000;
 const AUDIO_CHANNELS: u32 = 2;
 /// The length of the closing copy of the last frame that `finish` writes at the end time.
@@ -228,13 +239,11 @@ fn video_chain(container: Container) -> anyhow::Result<Vec<gst::Element>> {
     match container {
         Container::Webm => {
             let bitrate = VIDEO_BITRATE.to_string();
+            let threads = vp8_thread_count().to_string();
             let enc = gst::ElementFactory::make("vp8enc")
                 .property_from_str("deadline", "1")
                 .property_from_str("cpu-used", "8")
-                // One thread: libvpx's multithreaded VP8 encoder (threads=4, Ubuntu 24.04's
-                // libvpx 1.14) hung the test VM, even from a bare gst-launch; one thread
-                // encodes 1080p at ~44 fps there.
-                .property_from_str("threads", VP8_THREADS)
+                .property_from_str("threads", &threads)
                 .property_from_str("end-usage", "cbr")
                 .property_from_str("target-bitrate", &bitrate)
                 .property_from_str("keyframe-max-dist", "60")
@@ -246,16 +255,19 @@ fn video_chain(container: Container) -> anyhow::Result<Vec<gst::Element>> {
         Container::Mp4(h264, _) => {
             let (prop, value) = h264_bitrate(h264);
             let value = value.to_string();
-            let enc = gst::ElementFactory::make(h264)
-                .property_from_str(prop, &value)
+            let mut enc = gst::ElementFactory::make(h264).property_from_str(prop, &value);
+            for (k, v) in h264_extra_properties(h264) {
+                enc = enc.property_from_str(k, v);
+            }
+            let enc = enc
                 .build()
                 .with_context(|| format!("GStreamer has no {h264}"))?;
-            let mut chain = vec![enc];
-            // To the MP4's stream format (avc); the encoders that need it come with it.
-            if has("h264parse") {
-                chain.push(make("h264parse")?);
+            // To the MP4's stream format (avc). It ships with the H.264 encoders (plugins-bad),
+            // so it missing means a broken install: say so rather than link straight to mp4mux.
+            if !has("h264parse") {
+                bail!("GStreamer has {h264} but no h264parse (gstreamer1.0-plugins-bad) for an MP4");
             }
-            Ok(chain)
+            Ok(vec![enc, make("h264parse")?])
         }
     }
 }
@@ -278,6 +290,15 @@ fn audio_encoder(container: Container) -> anyhow::Result<gst::Element> {
         .with_context(|| format!("GStreamer has no {name}"))
 }
 
+/// What a writer does when raw frames pile up in front of the encoder.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Backlog {
+    /// The recording: drop the newest frame (the previous one lasts longer), never wait.
+    DropFrames,
+    /// The export: hold the caller back while more than this many raw bytes wait.
+    Wait(u64),
+}
+
 /// Writes the take: VP8 video from BGRA frames, and optionally Opus audio from 16-bit PCM,
 /// into a WebM. Our own timestamps go on every buffer, so paused time is simply absent.
 pub struct TakeWriter {
@@ -286,8 +307,10 @@ pub struct TakeWriter {
     audio: Option<gst_app::AppSrc>,
     frame_len: usize,
     nominal_ms: u64,
-    /// Hold the caller back while this many raw bytes wait for the encoder (the export).
-    throttle: Option<u64>,
+    /// What to do when the encoder falls behind.
+    backlog: Backlog,
+    /// Frames dropped because the encoder was behind.
+    dropped: u64,
     /// The last frame and its time in ms, written once the next frame (or the end) gives its
     /// duration.
     pending: Option<(u64, gst::Buffer)>,
@@ -387,7 +410,12 @@ impl TakeWriter {
             audio,
             frame_len,
             nominal_ms: (1000 / fps as u64).max(1),
-            throttle: throttle.then_some(frame_len as u64 * EXPORT_QUEUE_FRAMES),
+            backlog: if throttle {
+                Backlog::Wait(frame_len as u64 * EXPORT_QUEUE_FRAMES)
+            } else {
+                Backlog::DropFrames
+            },
+            dropped: 0,
             pending: None,
         };
         if writer.pipeline.set_state(gst::State::Playing).is_err() {
@@ -401,7 +429,8 @@ impl TakeWriter {
     }
 
     /// A frame at `t_ms`, BGRA rows top-down, tightly packed (`width * 4`). It lasts until
-    /// the next frame.
+    /// the next frame. While the encoder is three frames behind, a new frame is dropped and
+    /// the waiting one lasts longer.
     pub fn video(&mut self, t_ms: u64, bgra: &[u8]) -> anyhow::Result<()> {
         ensure!(
             bgra.len() == self.frame_len,
@@ -409,6 +438,14 @@ impl TakeWriter {
             bgra.len(),
             self.frame_len
         );
+        let would_push = matches!(self.pending, Some((prev, _)) if t_ms > prev);
+        if would_push
+            && self.backlog == Backlog::DropFrames
+            && drop_video_frame(self.video.current_level_bytes(), self.frame_len as u64)
+        {
+            self.dropped += 1;
+            return Ok(());
+        }
         let buffer = gst::Buffer::from_slice(bgra.to_vec());
         match self.pending.take() {
             // Not later than the waiting frame: it replaces that frame at that frame's time.
@@ -423,7 +460,12 @@ impl TakeWriter {
         Ok(())
     }
 
-    /// 16-bit interleaved stereo PCM at 48 kHz starting at `t_ms`.
+    /// Frames dropped so far because the encoder was behind.
+    pub fn dropped_frames(&self) -> u64 {
+        self.dropped
+    }
+
+    /// 16-bit interleaved stereo PCM at 48 kHz starting at `t_ms`. Never dropped.
     pub fn audio(&mut self, t_ms: u64, pcm: &[i16]) -> anyhow::Result<()> {
         let Some(src) = &self.audio else {
             bail!("this take has no audio track")
@@ -479,7 +521,7 @@ impl TakeWriter {
         if let Some(e) = bus_error(&self.pipeline) {
             bail!("cannot write video: {e}");
         }
-        if let Some(limit) = self.throttle {
+        if let Backlog::Wait(limit) = self.backlog {
             // Wait for the encoder, but never for long: should it be waiting on us (for audio
             // we hold), going on beats a deadlock.
             let started = Instant::now();
@@ -685,11 +727,32 @@ impl Decoder {
 
     /// The next sample of `sink`; None at the end of the stream.
     fn next(&self, sink: &gst_app::AppSink) -> anyhow::Result<Option<gst::Sample>> {
-        match sink.try_pull_sample(WAIT) {
-            Some(s) => Ok(Some(s)),
-            None if sink.is_eos() => Ok(None),
-            None => Err(failed(&self.pipeline, "cannot decode", "GStreamer timed out")),
+        // In short waits, so an error on the bus fails at once instead of after `WAIT`.
+        let started = Instant::now();
+        loop {
+            if let Some(s) = sink.try_pull_sample(gst::ClockTime::from_mseconds(100)) {
+                return Ok(Some(s));
+            }
+            if sink.is_eos() {
+                return Ok(None);
+            }
+            if let Some(e) = bus_error(&self.pipeline) {
+                bail!("cannot decode: {e}");
+            }
+            if started.elapsed() >= Duration::from_secs(WAIT.seconds()) {
+                return Err(failed(&self.pipeline, "cannot decode", "GStreamer timed out"));
+            }
         }
+    }
+
+    /// Back to a fresh preroll after a failed seek, so later seeks work.
+    fn recover(&self) {
+        let _ = bus_error(&self.pipeline);
+        if self.seek(gst::ClockTime::ZERO, None).is_ok() {
+            return;
+        }
+        let _ = self.pipeline.set_state(gst::State::Ready);
+        let _ = reach(&self.pipeline, gst::State::Paused, "cannot read the video");
     }
 }
 
@@ -728,7 +791,13 @@ pub fn frames_between(
     let decoder = Decoder::open(path, gst_video::VideoFormat::Rgba, false, 1)?;
     Ok(times_s
         .iter()
-        .map(|&t| frame_at(&decoder, t).with_context(|| format!("frame at {t:.3}s")))
+        .map(|&t| {
+            let frame = frame_at(&decoder, t);
+            if frame.is_err() {
+                decoder.recover();
+            }
+            frame.with_context(|| format!("frame at {t:.3}s"))
+        })
         .collect())
 }
 
@@ -985,10 +1054,11 @@ mod tests {
             .collect()
     }
 
-    /// The 2 s test take: 60 frames at 30 fps plus the tone.
+    /// The 2 s test take: 60 frames at 30 fps plus the tone. Written faster than real time, so
+    /// in the export's waiting mode: a recording would drop frames here.
     fn two_second_take(dir: &Path) -> PathBuf {
         let path = dir.join("take.webm");
-        let mut w = TakeWriter::create(&path, W, H, 30, true).unwrap();
+        let mut w = TakeWriter::open(&path, W, H, 30, true, Container::Webm, true).unwrap();
         let mut audio = tone().into_iter().peekable();
         for i in 0..60u32 {
             let t = i as u64 * 1000 / 30;
@@ -1004,6 +1074,7 @@ mod tests {
         for (at, pcm) in audio {
             w.audio(at, &pcm).unwrap();
         }
+        assert_eq!(w.dropped_frames(), 0);
         w.finish(2000).unwrap();
         path
     }
@@ -1101,7 +1172,10 @@ mod tests {
     #[test]
     #[ignore = "needs a stock Ubuntu (no H.264 encoder) with GStreamer's VP8 and Opus"]
     fn lx_export_without_h264_is_webm() {
-        assert_eq!(video_ext(), "webm");
+        if video_ext() != "webm" {
+            eprintln!("skipped: GStreamer has an H.264 encoder here, so exports are MP4");
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let take = two_second_take(dir.path());
         let out = dir.path().join("video.webm");
@@ -1120,6 +1194,42 @@ mod tests {
         let err = export_range(&take, trim, &mp4, &|_| {}).unwrap_err();
         assert!(err.to_string().contains("H.264"), "{err:#}");
         assert!(!mp4.exists());
+    }
+
+    #[test]
+    #[ignore = "needs GStreamer's vp8enc, opusenc and webmmux"]
+    fn lx_frames_between_survives_a_bad_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = two_second_take(dir.path());
+        let frames = frames_between(&path, &[5.0, 1.0]).unwrap();
+        assert!(frames[0].is_err());
+        let f = frames[1].as_ref().unwrap();
+        assert!(near(centre_grey(f), 30 * 4), "grey {}", centre_grey(f));
+    }
+
+    #[test]
+    #[ignore = "needs GStreamer's vp8enc and webmmux"]
+    fn lx_take_writer_drops_frames_it_cant_encode() {
+        // The largest take (4096×2304, ~37.7 MB a frame), fed faster than VP8 encodes it.
+        let (w, h) = (4096u32, 2304u32);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.webm");
+        let mut wr = TakeWriter::create(&path, w, h, 30, false).unwrap();
+        for i in 0..45u64 {
+            let g = (i * 5) as u8;
+            wr.video(i * 1000 / 30, &vec![g; (w * h * 4) as usize]).unwrap();
+            assert!(
+                wr.video.current_level_bytes() <= 4 * (w * h * 4) as u64,
+                "the queue grew to {} bytes",
+                wr.video.current_level_bytes()
+            );
+        }
+        let dropped = wr.dropped_frames();
+        wr.finish(1500).unwrap();
+        eprintln!("dropped {dropped} of 45 frames");
+        assert!(dropped > 0);
+        let d = duration_secs(&path).unwrap();
+        assert!((d - 1.5).abs() <= 0.1, "{d}");
     }
 
     #[test]
