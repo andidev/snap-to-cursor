@@ -615,6 +615,18 @@ impl RecSession {
         self.apply(&mut st, ask);
     }
 
+    /// Yes to `ask`, if it is still the open question (a dialog shown for it may have been
+    /// overtaken by another ask). Returns whether it acted.
+    pub fn confirm_ask(&self, ask: Ask) -> bool {
+        let mut st = self.lock();
+        if ask == Ask::None || st.ask != ask {
+            return false;
+        }
+        st.ask = Ask::None;
+        self.apply(&mut st, ask);
+        true
+    }
+
     fn apply(&self, st: &mut State, ask: Ask) {
         match (ask, st.phase) {
             (Ask::ConfirmDiscard, Phase::Recording | Phase::Paused) => {
@@ -1899,6 +1911,25 @@ mod tests {
         r.s.confirm();
         assert_eq!(r.s.phase(), Phase::Recording);
         assert!(!second.exists());
+    }
+
+    #[test]
+    fn a_stale_dialog_does_not_confirm_the_newer_ask() {
+        let r = rig();
+        let dir = start(&r);
+        r.clock.advance(42_000);
+        // Discard's dialog shows, then Restart asks too: yes to the first dialog does nothing.
+        assert_eq!(r.s.discard(), Ask::ConfirmDiscard);
+        assert_eq!(r.s.restart(), Ask::ConfirmRestart);
+        assert!(!r.s.confirm_ask(Ask::ConfirmDiscard));
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert!(dir.exists());
+        assert_eq!(r.rec.discarded.load(Ordering::SeqCst), 0);
+        // Yes to the shown ask acts.
+        assert!(r.s.confirm_ask(Ask::ConfirmRestart));
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert!(!dir.exists());
+        assert!(!r.s.confirm_ask(Ask::ConfirmRestart));
     }
 
     /// Export output in the folder: `video*` and `contact*` names.

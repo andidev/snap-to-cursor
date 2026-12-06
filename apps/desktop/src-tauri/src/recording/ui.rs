@@ -900,6 +900,7 @@ pub fn on_menu(app: &AppHandle, id: &str) {
             }
             tray::PAUSE_RESUME if s.phase() == Phase::Paused => s.resume(),
             tray::PAUSE_RESUME => s.pause(),
+            tray::RESTART | tray::DISCARD if TRAY_DIALOG.load(Ordering::SeqCst) => {}
             tray::RESTART => ask_from_tray(&app, &rec, s.restart()),
             tray::DISCARD => ask_from_tray(&app, &rec, s.discard()),
             tray::CANCEL_EXPORT => s.cancel_export(),
@@ -914,9 +915,13 @@ pub fn on_menu(app: &AppHandle, id: &str) {
     });
 }
 
+/// Set while the tray's Discard/Restart dialog shows.
+static TRAY_DIALOG: AtomicBool = AtomicBool::new(false);
+
 /// Discard or Restart from the tray past 10 s: the pill asks; with no pill (Linux, an area that
 /// leaves it no room) a dialog does, as the pill would ("Discard 0:42?"). Blocks while it shows:
-/// a worker thread only.
+/// a worker thread only. One dialog at a time (`TRAY_DIALOG`; Discard and Restart are ignored
+/// while one shows), and yes acts only if its ask is still the open one.
 fn ask_from_tray(app: &AppHandle, rec: &Recording, ask: Ask) {
     if rec.pill_shown.load(Ordering::Relaxed) {
         return emit_ask(app, ask);
@@ -926,6 +931,9 @@ fn ask_from_tray(app: &AppHandle, rec: &Recording, ask: Ask) {
         Ask::ConfirmRestart => "Restart",
         _ => return,
     };
+    if TRAY_DIALOG.swap(true, Ordering::SeqCst) {
+        return;
+    }
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     let time = tray::fmt_elapsed(rec.session.elapsed_ms());
     let yes = app
@@ -938,8 +946,9 @@ fn ask_from_tray(app: &AppHandle, rec: &Recording, ask: Ask) {
             "Cancel".into(),
         ))
         .blocking_show();
+    TRAY_DIALOG.store(false, Ordering::SeqCst);
     if yes {
-        rec.session.confirm();
+        rec.session.confirm_ask(ask);
     }
 }
 
