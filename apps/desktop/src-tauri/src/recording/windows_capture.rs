@@ -433,14 +433,21 @@ impl Shared {
         }
     }
 
-    /// Rings for the clicks younger than 400 ms at take time `t_ms`.
-    fn draw_clicks(&self, bgra: &mut [u8], w: u32, h: u32, t_ms: u64) {
+    /// Whether a ring shows at take time `t_ms` (Show clicks on, a click under 400 ms old).
+    pub fn rings_at(&self, t_ms: u64) -> bool {
+        self.show_clicks && lock(&self.clicks).iter().any(|&(_, _, at)| at + RING_MS > t_ms)
+    }
+
+    /// Draws the rings of the clicks younger than 400 ms at take time `t_ms`; false when
+    /// there are none (the frame is untouched).
+    pub fn draw_clicks(&self, bgra: &mut [u8], w: u32, h: u32, t_ms: u64) -> bool {
         let scale = lock(&self.geometry).scale;
         let mut clicks = lock(&self.clicks);
         clicks.retain(|&(_, _, at)| at + RING_MS > t_ms);
         for &(x, y, at) in clicks.iter() {
             draw_ring(bgra, w, h, w as usize * 4, x, y, scale, t_ms.saturating_sub(at));
         }
+        !clicks.is_empty()
     }
 
     fn send_tap(&self, t_ms: u64, frame: &TapPixels, size: (u32, u32)) {
@@ -515,7 +522,8 @@ impl Shared {
 }
 
 /// One frame from Windows.Graphics.Capture (on its thread): take time, copied to the CPU and
-/// fitted to the take's size, rings drawn, queued for the writer, and a tap frame at ≤15 fps.
+/// fitted to the take's size, queued for the writer (which draws the rings), and a tap frame
+/// at ≤15 fps.
 pub(super) fn on_frame(
     shared: &Shared,
     video: &SyncSender<WriterMsg>,
@@ -544,9 +552,6 @@ pub(super) fn on_frame(
         None => fit_frame(buffer.data(), bw, bh, stride, w, h, &mut px),
     }
     drop(buffer);
-    if shared.show_clicks {
-        shared.draw_clicks(&mut px, w, h, t_ms);
-    }
     shared.tap(t_ms, &px, w, h);
     match video.try_send(WriterMsg::Frame(t_ms, px)) {
         // Full: the encoder lags, this frame is dropped. Disconnected: the take is ending.

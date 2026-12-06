@@ -480,6 +480,70 @@ fn win_click_is_reported_in_take_time() {
     assert!((at.y - (frame.y + 250.0)).abs() <= 1.0, "{at:?}");
 }
 
+/// A click on a window that doesn't change: Windows.Graphics.Capture sends no frame for it,
+/// and the ring must still be in the take at once, and gone after 400 ms.
+#[test]
+#[ignore]
+fn win_click_ring_shows_on_a_still_window() {
+    let _hw = hardware();
+    let (_, _, scale, origin) = primary();
+    let phys = |v: f64| (v * scale).round() as i32;
+    let target = TestWindow::open(
+        "SnapToCursor still target",
+        (origin.0 + phys(200.0), origin.1 + phys(200.0), phys(200.0), phys(200.0)),
+        0x00a0a0a0,
+        true,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let r = WinRecorder::new();
+    let (tx, rx) = mpsc::channel();
+    let opts = options(Source::Window {
+        id: target.hwnd as usize as u32,
+        title: "SnapToCursor still target".into(),
+    });
+    let mut was = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut was);
+        let _ = SetCursorPos(origin.0 + phys(300.0), origin.1 + phys(300.0));
+    }
+    r.start(dir.path(), opts, tx).expect("start");
+    std::thread::sleep(Duration::from_millis(1000));
+    unsafe {
+        let click = |flags| INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        let inputs = [click(MOUSEEVENTF_LEFTDOWN), click(MOUSEEVENTF_LEFTUP)];
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+    std::thread::sleep(Duration::from_millis(800));
+    r.stop().expect("stop");
+    unsafe {
+        let _ = SetCursorPos(was.x, was.y);
+    }
+    drop(target);
+    let seen = drain(&rx);
+    assert_eq!(seen.clicks.len(), 1, "{:?}", seen.clicks);
+    let t_ms = seen.clicks[0].1;
+    let take = crate::recording::take_path(dir.path());
+    let times = [(t_ms + 60) as f64 / 1000.0, (t_ms + 500) as f64 / 1000.0];
+    let frames = crate::media::windows::WinMedia.frames_between(&take, &times).unwrap();
+    let ring = |f: &image::DynamicImage| {
+        // The ring's left edge, clear of the cursor arrow (which points down-right).
+        let p = f.to_rgb8().get_pixel((phys(100.0) - phys(18.0)) as u32, phys(100.0) as u32).0;
+        eprintln!("ring pixel {p:?}");
+        p[0] as i32 - p[1] as i32 > 60
+    };
+    let mut frames = frames.into_iter().map(|f| f.unwrap());
+    assert!(ring(&frames.next().unwrap()), "no ring 60 ms after the click");
+    assert!(!ring(&frames.next().unwrap()), "the ring is still there after 500 ms");
+}
+
 /// Only meaningful with Settings → Privacy → Microphone off for desktop apps.
 #[test]
 #[ignore]

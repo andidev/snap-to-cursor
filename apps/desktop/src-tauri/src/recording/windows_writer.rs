@@ -98,7 +98,10 @@ struct Writer {
     /// Why writing stopped, once it has.
     broken: Option<String>,
     pacer: Pacer,
+    /// The last frame written, without rings.
     last: Option<Vec<u8>>,
+    /// Whether the last frame written had a ring in it.
+    ringed: bool,
     fallback: (u32, u32),
 }
 
@@ -132,10 +135,43 @@ impl Writer {
         if !self.ensure() || !self.pacer.admit(t_ms) {
             return;
         }
-        let written = self.take.as_mut().map(|w| w.video(t_ms, &bgra));
+        self.write(t_ms, bgra);
+    }
+
+    /// Writes `clean` at `t_ms` with the click rings of that time drawn on a copy.
+    fn write(&mut self, t_ms: u64, clean: Vec<u8>) {
+        let (w, h) = self.shared.size().unwrap_or(self.fallback);
+        let mut ringed = None;
+        if self.shared.rings_at(t_ms) {
+            let mut px = clean.clone();
+            if self.shared.draw_clicks(&mut px, w, h, t_ms) {
+                ringed = Some(px);
+            }
+        }
+        let written = self
+            .take
+            .as_mut()
+            .map(|wr| wr.video(t_ms, ringed.as_deref().unwrap_or(&clean)));
         match written {
             Some(Err(e)) => self.break_with(e),
-            _ => self.last = Some(bgra),
+            _ => {
+                self.last = Some(clean);
+                self.ringed = ringed.is_some();
+            }
+        }
+    }
+
+    /// The last frame again at take time `t_ms` while a ring fades, and once after it has
+    /// gone: Windows.Graphics.Capture sends no frame for a click on a still screen.
+    fn repaint_rings(&mut self, t_ms: u64) {
+        if !(self.ringed || self.shared.rings_at(t_ms)) || self.last.is_none() {
+            return;
+        }
+        if !self.ensure() || !self.pacer.admit(t_ms) {
+            return;
+        }
+        if let Some(clean) = self.last.take() {
+            self.write(t_ms, clean);
         }
     }
 
@@ -173,10 +209,13 @@ impl Writer {
 
     /// Every 20 ms: audio, a lost mic, and the tap while the screen is still.
     fn tick(&mut self) {
+        let now = lock(&self.shared.clock).event_time(qpc_seconds());
+        if let Some(t) = now {
+            self.repaint_rings(t);
+        }
         if self.last_pull.elapsed() >= AUDIO_EVERY {
             self.last_pull = Instant::now();
-            let t = lock(&self.shared.clock).event_time(qpc_seconds());
-            self.pull(t);
+            self.pull(now);
         }
         if !self.mic_reported && self.audio.as_ref().is_some_and(|a| a.mic_lost()) {
             self.mic_reported = true;
@@ -248,6 +287,7 @@ pub(super) fn spawn_writer(
                 broken: None,
                 pacer: Pacer::new(fps),
                 last: None,
+                ringed: false,
                 fallback,
             };
             loop {
