@@ -149,6 +149,14 @@ impl Take {
     }
 }
 
+/// A take starting (the recorder's start can wait on the portal's dialog on Linux), and
+/// whether a stop asked meanwhile cancels it. Not under the state lock, which start holds.
+#[derive(Default)]
+struct Starting {
+    starting: bool,
+    cancel: bool,
+}
+
 struct State {
     phase: Phase,
     /// Bumped per take, so a stale event pump or ticker leaves a newer take alone.
@@ -189,6 +197,7 @@ pub struct RecSession {
     /// How often the disk check runs while recording; `None` runs no ticker thread.
     ticker: Option<Duration>,
     state: Mutex<State>,
+    starting: Mutex<Starting>,
     phase_tx: watch::Sender<Phase>,
     export_tx: watch::Sender<ExportEnd>,
 }
@@ -252,6 +261,7 @@ impl RecSession {
                 exports: Vec::new(),
                 goes_to: None,
             }),
+            starting: Mutex::new(Starting::default()),
             phase_tx: watch::channel(Phase::Idle).0,
             export_tx: watch::channel(ExportEnd {
                 gen: 0,
@@ -263,6 +273,20 @@ impl RecSession {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn starting(&self) -> MutexGuard<'_, Starting> {
+        self.starting.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// While a take starts: it is thrown away once started, and true. Never waits on the
+    /// state lock, which the start holds (on Linux while the portal's dialog is up).
+    pub fn cancel_start(&self) -> bool {
+        let mut s = self.starting();
+        if s.starting {
+            s.cancel = true;
+        }
+        s.starting
     }
 
     fn set_phase(&self, st: &mut State, phase: Phase) {
@@ -419,14 +443,29 @@ impl RecSession {
             ],
         };
         let (tx, rx) = mpsc::channel();
+        *self.starting() = Starting {
+            starting: true,
+            cancel: false,
+        };
         let started = self
             .store
             .write_recording_record(&dir, &record)
             .map_err(anyhow::Error::from)
             .and_then(|()| self.recorder.start(&dir, opts, tx));
+        let cancelled = std::mem::take(&mut *self.starting()).cancel;
         if let Err(e) = started {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(e);
+        }
+        if cancelled {
+            // Stopped while it started: no take of a fraction of a second, and no editor.
+            self.recorder.discard();
+            if let Err(e) = std::fs::remove_dir_all(&dir) {
+                eprintln!("removing {} failed: {e}", dir.display());
+            }
+            st.source = None;
+            self.set_phase(st, Phase::Idle);
+            return Ok(());
         }
         st.gen += 1;
         st.disk_warning = false;
@@ -504,7 +543,9 @@ impl RecSession {
         self.set_phase(&mut st, Phase::Recording);
     }
 
+    /// Ends the take and opens the editor; a take still starting is cancelled instead.
     pub fn stop(&self) -> anyhow::Result<EditorInit> {
+        anyhow::ensure!(!self.cancel_start(), "The recording hadn't started yet: it's cancelled");
         let mut st = self.lock();
         self.stop_locked(&mut st)
     }
@@ -1185,6 +1226,8 @@ mod tests {
         unseen: std::sync::atomic::AtomicBool,
         /// The take path the last export was asked to read.
         exported_from: Mutex<Option<PathBuf>>,
+        /// The next start says so on the first, then waits on the second (a portal dialog).
+        start_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
     }
 
     impl Recorder for FakeRecorder {
@@ -1204,6 +1247,11 @@ mod tests {
             *self.dir.lock().unwrap() = Some(dir.to_path_buf());
             *self.opts.lock().unwrap() = Some(opts);
             *self.sender.lock().unwrap() = Some(events);
+            let gate = self.start_gate.lock().unwrap().take();
+            if let Some((entered, go)) = gate {
+                let _ = entered.send(());
+                let _ = go.recv();
+            }
             Ok(())
         }
         fn pause(&self) -> anyhow::Result<()> {
@@ -1399,6 +1447,49 @@ mod tests {
 
     fn record(dir: &Path) -> CaptureRecord {
         Store::read_recording_record(dir).unwrap()
+    }
+
+    /// Starts recording on another thread with the recorder's start held (as the portal's
+    /// dialog holds it on Linux); returns the thread and the sender that lets start finish.
+    fn start_held(r: &Rig) -> (std::thread::JoinHandle<anyhow::Result<()>>, mpsc::Sender<()>) {
+        let (entered_tx, entered) = mpsc::channel();
+        let (go, go_rx) = mpsc::channel();
+        *r.rec.start_gate.lock().unwrap() = Some((entered_tx, go_rx));
+        r.s.ready(src()).unwrap();
+        let s = r.s.clone();
+        let t = std::thread::spawn(move || s.record());
+        entered.recv().unwrap();
+        (t, go)
+    }
+
+    /// Alt+Shift+1 (or Stop) while the portal's dialog was up waited for the take to start,
+    /// then stopped it: a 0.2 s take and the editor. Now it cancels the starting take.
+    #[test]
+    fn stop_while_the_take_starts_cancels_it() {
+        let r = rig();
+        let (t, go) = start_held(&r);
+        assert!(r.s.stop().is_err());
+        go.send(()).unwrap();
+        t.join().unwrap().unwrap();
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert_eq!(r.rec.discarded.load(Ordering::SeqCst), 1);
+        assert!(!r.rec.dir.lock().unwrap().clone().unwrap().exists());
+        // Nothing lingers: the next take records and stops as usual.
+        let dir = start(&r);
+        assert!(r.s.stop().is_ok());
+        assert_eq!(r.s.phase(), Phase::Editing);
+        assert!(dir.exists());
+    }
+
+    /// Asked with no take starting, nothing is cancelled.
+    #[test]
+    fn cancel_start_only_while_a_take_starts() {
+        let r = rig();
+        assert!(!r.s.cancel_start());
+        let dir = start(&r);
+        assert!(!r.s.cancel_start());
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert!(dir.exists());
     }
 
     #[test]

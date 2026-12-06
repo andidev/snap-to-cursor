@@ -141,6 +141,8 @@ pub struct RecordingView {
 pub enum ShortcutAction {
     OpenPicker,
     Stopped,
+    /// A take was starting (the portal's dialog up): it is thrown away once started.
+    Cancelled,
     Ignored,
 }
 
@@ -491,6 +493,9 @@ pub fn tray_title(phase: Phase, elapsed_ms: u64, pct: u8, failed: bool) -> Optio
 /// The record shortcut: Idle opens the picker in Video mode, Recording or Paused stops (the
 /// editor then opens), anything else is ignored. Blocks while stopping.
 pub fn on_record_shortcut(session: &RecSession) -> ShortcutAction {
+    if session.cancel_start() {
+        return ShortcutAction::Cancelled;
+    }
     match session.phase() {
         Phase::Idle if session.can_start() => ShortcutAction::OpenPicker,
         Phase::Recording | Phase::Paused => match session.stop() {
