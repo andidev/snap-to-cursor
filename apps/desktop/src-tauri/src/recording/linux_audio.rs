@@ -59,6 +59,22 @@ pub fn mic_devices() -> Vec<(String, String)> {
     out
 }
 
+/// The `pulsesrc` device for the mic setting `id` ("default" or a source name): None the
+/// default source. PipeWire's Pulse server takes an unknown source name and records the default
+/// one, and with no capture device at all its default source is the default sink's monitor,
+/// which would record the computer audio as the mic (twice, with computer audio on). So a named
+/// mic must be one the server lists, and "default" needs at least one listed.
+fn mic_source<'a>(id: &'a str, devices: &[(String, String)]) -> Result<Option<&'a str>, &'static str> {
+    if id == "default" {
+        return if devices.is_empty() { Err("not opened: no capture device") } else { Ok(None) };
+    }
+    if devices.iter().any(|(i, _)| i == id) {
+        Ok(Some(id))
+    } else {
+        Err("not found")
+    }
+}
+
 /// One `pulsesrc` pipeline feeding one mixer source.
 struct Source {
     pipeline: gst::Pipeline,
@@ -159,13 +175,13 @@ impl AudioCapture {
             None
         };
         let mic = mic.and_then(|id| {
-            let device = (id != "default").then_some(id);
-            // PipeWire's Pulse server takes an unknown source name and records the default
-            // one, so a named mic must be one the server lists.
-            if device.is_some_and(|d| !mic_devices().iter().any(|(i, _)| i == d)) {
-                eprintln!("snaptocursor: microphone {id} not found");
-                return None;
-            }
+            let device = match mic_source(id, &mic_devices()) {
+                Ok(d) => d,
+                Err(why) => {
+                    eprintln!("snaptocursor: microphone {id} {why}");
+                    return None;
+                }
+            };
             match Source::open(device, mixer.clone(), MIC) {
                 Ok(s) => Some(s),
                 Err(e) => {
@@ -236,6 +252,18 @@ impl AudioCapture {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn the_default_mic_needs_a_capture_device() {
+        let none: Vec<(String, String)> = Vec::new();
+        let one = vec![("vmic".to_string(), "VirtualMic".to_string())];
+        // No capture device: the default source would be the sink's monitor.
+        assert!(mic_source("default", &none).is_err());
+        assert_eq!(mic_source("default", &one), Ok(None));
+        assert_eq!(mic_source("vmic", &one), Ok(Some("vmic")));
+        assert!(mic_source("gone", &one).is_err());
+        assert!(mic_source("vmic", &none).is_err());
+    }
 
     #[test]
     #[ignore = "needs GStreamer and a Pulse server"]
