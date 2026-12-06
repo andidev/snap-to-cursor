@@ -75,6 +75,22 @@ impl ScreenGrabber for WinGrabber {
 
 /// Every display, in the order Windows lists them.
 pub fn monitors() -> Vec<Monitor> {
+    listed().into_iter().map(|(m, _)| m).collect()
+}
+
+/// The taskbar's (or any docked bar's) bottom inset on each of `displays`, in points: what the
+/// picker's toolbar and the recording controls keep clear of. Zero where the bar is at
+/// another edge or hidden.
+pub fn bottom_insets(displays: &[(u32, Rect)]) -> std::collections::HashMap<u32, f64> {
+    listed()
+        .into_iter()
+        .filter(|(m, _)| displays.iter().any(|&(id, _)| id == m.id))
+        .map(|(m, gap)| (m.id, rules::taskbar_inset(gap, m.scale)))
+        .collect()
+}
+
+/// Every display with the physical pixels between its bottom edge and its work area's.
+fn listed() -> Vec<(Monitor, i32)> {
     unsafe extern "system" fn each(
         monitor: HMONITOR,
         _dc: HDC,
@@ -120,11 +136,12 @@ pub fn monitors() -> Vec<Monitor> {
             // SAFETY: plain query with out-parameters.
             let dpi = unsafe { GetDpiForMonitor(h, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) }
                 .map_or(96, |_| dx);
-            Some(Monitor {
+            let monitor = Monitor {
                 id: rules::display_id(&name, i),
                 phys: PhysRect::from_edges(r.left, r.top, r.right, r.bottom),
                 scale: rules::scale_of_dpi(dpi),
-            })
+            };
+            Some((monitor, r.bottom - info.monitorInfo.rcWork.bottom))
         })
         .collect()
 }

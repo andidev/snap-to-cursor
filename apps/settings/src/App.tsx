@@ -658,7 +658,7 @@ export default function App() {
         </Group>
       )}
 
-      {mac && rec && (
+      {(mac || windows) && rec && (
         <Group title="Screen recordings">
           {rec.supported ? (
             <>
@@ -763,7 +763,9 @@ export default function App() {
             </>
           ) : (
             <Row>
-              <span className="text-muted">Screen recordings need macOS 15 Sequoia or later.</span>
+              <span className="text-muted">
+                {windows ? "Screen recordings need Windows 10 version 2004 or later." : "Screen recordings need macOS 15 Sequoia or later."}
+              </span>
             </Row>
           )}
         </Group>

@@ -39,3 +39,27 @@ mod windows_hooks;
 mod windows_rules;
 #[cfg(target_os = "windows")]
 mod windows_writer;
+
+/// The take in a recording's folder: `take.mp4` (Windows) if it exists, else `take.mov` (Mac).
+pub fn take_path(dir: &std::path::Path) -> std::path::PathBuf {
+    let mp4 = dir.join("take.mp4");
+    if mp4.exists() {
+        mp4
+    } else {
+        dir.join("take.mov")
+    }
+}
+
+#[cfg(test)]
+mod take_path_tests {
+    use super::*;
+
+    #[test]
+    fn take_path_prefers_mp4() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("take.mov"), b"x").unwrap();
+        assert_eq!(take_path(d.path()), d.path().join("take.mov"));
+        std::fs::write(d.path().join("take.mp4"), b"x").unwrap();
+        assert_eq!(take_path(d.path()), d.path().join("take.mp4"));
+    }
+}

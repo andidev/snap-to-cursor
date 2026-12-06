@@ -152,6 +152,9 @@ pub struct Recording {
     title: Mutex<Option<String>>,
     /// The last export failed: the tray says so until the next recording opens.
     failed: AtomicBool,
+    /// Windows: the tray shows the recording icon.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    tray_red: AtomicBool,
 }
 
 impl Recording {
@@ -174,6 +177,7 @@ impl Recording {
             menu: Mutex::new(None),
             title: Mutex::new(None),
             failed: AtomicBool::new(false),
+            tray_red: AtomicBool::new(false),
         }
     }
 
@@ -227,8 +231,8 @@ impl Recording {
     fn model(&self, phase: Phase, elapsed_ms: u64, pct: u8) -> Vec<tray::MenuItem> {
         let failed = self.failed.load(Ordering::Relaxed);
         let mut model = menu_model(phase, self.supported(), elapsed_ms, pct, failed);
-        // Windows and Linux record nothing yet: no "Needs macOS 15" there.
-        if !cfg!(target_os = "macos") {
+        // Linux records nothing yet: no record item there.
+        if cfg!(target_os = "linux") {
             model.retain(|i| i.id != tray::RECORD_SCREEN);
         }
         model
@@ -269,9 +273,22 @@ impl Recording {
             if let Some(t) = app.tray_by_id(TRAY_ID) {
                 let _ = t.set_title(title.as_deref());
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "windows")]
+            if let Some(t) = app.tray_by_id(TRAY_ID) {
+                let _ = t.set_tooltip(Some(tray_tooltip(title.as_deref())));
+            }
+            #[cfg(target_os = "linux")]
             let _ = app;
             *shown = title;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let red = matches!(phase, Phase::Recording | Phase::Paused);
+            if self.tray_red.swap(red, Ordering::Relaxed) != red {
+                if let Some(t) = app.tray_by_id(TRAY_ID) {
+                    let _ = t.set_icon(Some(tray_icon(red)));
+                }
+            }
         }
     }
 
@@ -337,6 +354,59 @@ impl Recording {
         }
         Ok(cfg)
     }
+}
+
+/// The tray's tooltip (Windows): the app's name, and the tray title after it when there is one.
+pub fn tray_tooltip(title: Option<&str>) -> String {
+    match title {
+        Some(t) => format!("SnapToCursor · {t}"),
+        None => "SnapToCursor".into(),
+    }
+}
+
+/// `rgba` (`w` × `h`, 4 bytes a pixel) with a red dot (`#ff3b30`, radius 7 px) in the
+/// bottom-right corner, edge pixels blended for a smooth rim.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn with_recording_dot(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+    const R: f32 = 7.;
+    let (cx, cy) = (w as f32 - R - 1., h as f32 - R - 1.);
+    let mut out = rgba.to_vec();
+    for y in 0..h {
+        for x in 0..w {
+            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            let cover = (R + 0.5 - d).clamp(0., 1.);
+            if cover > 0. {
+                let i = ((y * w + x) * 4) as usize;
+                let dot: [u8; 3] = [0xff, 0x3b, 0x30];
+                for (c, v) in dot.iter().enumerate() {
+                    out[i + c] = (f32::from(out[i + c]) * (1. - cover) + f32::from(*v) * cover)
+                        .round() as u8;
+                }
+                out[i + 3] = out[i + 3].max((cover * 255.).round() as u8);
+            }
+        }
+    }
+    out
+}
+
+/// The tray icon (Windows): the app's, or with the recording dot. Built once.
+#[cfg(target_os = "windows")]
+fn tray_icon(recording: bool) -> tauri::image::Image<'static> {
+    use std::sync::OnceLock;
+    static ICONS: OnceLock<(tauri::image::Image<'static>, tauri::image::Image<'static>)> =
+        OnceLock::new();
+    let (normal, red) = ICONS.get_or_init(|| {
+        let img = image::load_from_memory(include_bytes!("../../icons/32x32.png"))
+            .expect("the tray icon decodes")
+            .to_rgba8();
+        let (w, h) = img.dimensions();
+        let red = with_recording_dot(img.as_raw(), w, h);
+        (
+            tauri::image::Image::new_owned(img.into_raw(), w, h),
+            tauri::image::Image::new_owned(red, w, h),
+        )
+    });
+    if recording { red } else { normal }.clone()
 }
 
 /// The tray's title (macOS): `● m:ss` while recording, the export's percentage while
@@ -1751,6 +1821,21 @@ mod tests {
                 end_ms: 21_000
             }
         );
+    }
+
+    #[test]
+    fn tray_tooltip_text() {
+        assert_eq!(tray_tooltip(None), "SnapToCursor");
+        assert_eq!(tray_tooltip(Some("● 0:42")), "SnapToCursor · ● 0:42");
+    }
+
+    #[test]
+    fn recording_dot_is_red_in_the_corner_only() {
+        let base = vec![10u8; 32 * 32 * 4];
+        let out = with_recording_dot(&base, 32, 32);
+        let px = |x: usize, y: usize| &out[(y * 32 + x) * 4..(y * 32 + x) * 4 + 4];
+        assert_eq!(px(24, 24), [0xff, 0x3b, 0x30, 0xff]);
+        assert_eq!(px(2, 2), [10, 10, 10, 10]);
     }
 
     #[test]
