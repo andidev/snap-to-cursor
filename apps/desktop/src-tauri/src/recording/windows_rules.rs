@@ -1,9 +1,12 @@
 //! The Windows recorder's pure parts, apart from the Win32 calls so they can be tested
 //! without hardware: crop box, frame fitting, the click ring, frame pacing and the
-//! physical-to-logical point mapping.
+//! physical-to-logical point mapping, the audio mix and the microphone consent mapping.
 // Used by the recorder, which comes in a later task.
 #![cfg_attr(not(test), allow(dead_code))]
 
+use std::collections::VecDeque;
+
+use crate::recording::recorder::Permission;
 use crate::screenshot::{Point, Rect};
 
 /// A rectangle in physical px, right and bottom exclusive.
@@ -145,6 +148,75 @@ pub fn to_points(x: i32, y: i32, monitors: &[(PhysBox, Rect, f64)]) -> Option<Po
     })
 }
 
+/// The take's audio rate (Hz); both channels of the mix are at this rate.
+pub const MIX_RATE: u64 = 48_000;
+/// The most a source keeps queued (frames), so an unpulled mix can't grow without bound.
+const MIX_QUEUE_FRAMES: usize = 2 * MIX_RATE as usize;
+
+/// Mixes queued float stereo 48 kHz from each source into `n` frames, zero-filling a source
+/// that is short, and clamps to i16.
+pub struct Mixer {
+    /// Interleaved stereo samples per source.
+    queues: Vec<VecDeque<f32>>,
+}
+
+impl Mixer {
+    pub fn new(sources: usize) -> Mixer {
+        Mixer {
+            queues: (0..sources).map(|_| VecDeque::new()).collect(),
+        }
+    }
+
+    /// Queues interleaved stereo samples of `source`, dropping the oldest past two seconds.
+    pub fn push(&mut self, source: usize, samples: &[f32]) {
+        let Some(q) = self.queues.get_mut(source) else {
+            return;
+        };
+        q.extend(samples);
+        let max = MIX_QUEUE_FRAMES * 2;
+        if q.len() > max {
+            let extra = q.len() - max;
+            q.drain(..extra);
+        }
+    }
+
+    /// The next `frames` stereo frames, interleaved.
+    pub fn take(&mut self, frames: usize) -> Vec<i16> {
+        let mut mix = vec![0f32; frames * 2];
+        for q in &mut self.queues {
+            let n = q.len().min(mix.len());
+            for (m, s) in mix.iter_mut().zip(q.drain(..n)) {
+                *m += s;
+            }
+        }
+        mix.into_iter()
+            .map(|s| (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16)
+            .collect()
+    }
+
+    /// Drops everything queued (a pause).
+    pub fn clear(&mut self) {
+        for q in &mut self.queues {
+            q.clear();
+        }
+    }
+}
+
+/// The frames due by take time `t_ms` at 48 kHz, minus those already emitted.
+pub fn frames_due(t_ms: u64, emitted: u64) -> usize {
+    (t_ms * MIX_RATE / 1000).saturating_sub(emitted) as usize
+}
+
+/// `CapabilityAccessManager\ConsentStore\microphone` (`Value`) and its `NonPackaged` subkey →
+/// permission. Either "Deny" → Denied; otherwise Allowed.
+pub fn consent(global: Option<&str>, non_packaged: Option<&str>) -> Permission {
+    if global == Some("Deny") || non_packaged == Some("Deny") {
+        Permission::Denied
+    } else {
+        Permission::Allowed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,5 +314,53 @@ mod tests {
         let p = to_points(2660, 100, &m).unwrap();
         assert!((p.x - 1806.67).abs() < 1e-6 && (p.y - 100.0).abs() < 1e-6);
         assert!(to_points(5000, 0, &m).is_none());
+    }
+
+    #[test]
+    fn mixer_fills_silence_by_clock() {
+        let mut m = Mixer::new(2);
+        m.push(0, &vec![0.5f32; 480 * 2]);
+        let out = m.take(960);
+        assert_eq!(out.len(), 1920);
+        assert!(out[..960].iter().all(|s| *s == 16384));
+        assert!(out[960..].iter().all(|s| *s == 0));
+    }
+
+    #[test]
+    fn mixer_adds_and_clamps() {
+        let mut m = Mixer::new(2);
+        m.push(0, &[0.75, -0.75]);
+        m.push(1, &[0.75, -0.75]);
+        assert_eq!(m.take(1), [i16::MAX, -i16::MAX]);
+    }
+
+    #[test]
+    fn mixer_keeps_at_most_two_seconds() {
+        let mut m = Mixer::new(1);
+        m.push(0, &vec![0.5f32; MIX_RATE as usize * 2 * 2]);
+        m.push(0, &[1.0, 1.0]);
+        let out = m.take(MIX_RATE as usize * 2);
+        assert_eq!(out.len(), MIX_RATE as usize * 4);
+        assert_eq!(out[out.len() - 1], i16::MAX);
+        assert!(m.take(1).iter().all(|s| *s == 0));
+        m.push(0, &[0.5, 0.5]);
+        m.clear();
+        assert_eq!(m.take(1), [0, 0]);
+    }
+
+    #[test]
+    fn frames_due_counts_48k() {
+        assert_eq!(frames_due(1000, 0), 48000);
+        assert_eq!(frames_due(1000, 47000), 1000);
+        assert_eq!(frames_due(10, 48000), 0);
+    }
+
+    #[test]
+    fn consent_value_maps_to_permission() {
+        assert_eq!(consent(Some("Allow"), Some("Allow")), Permission::Allowed);
+        assert_eq!(consent(Some("Deny"), None), Permission::Denied);
+        assert_eq!(consent(Some("Deny"), Some("Allow")), Permission::Denied);
+        assert_eq!(consent(Some("Allow"), Some("Deny")), Permission::Denied);
+        assert_eq!(consent(None, None), Permission::Allowed);
     }
 }

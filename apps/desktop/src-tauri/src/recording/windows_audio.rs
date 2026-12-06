@@ -1,0 +1,414 @@
+//! The Windows recorder's audio: the microphone and computer audio (WASAPI loopback), captured
+//! in shared mode as float 48 kHz stereo (Windows converts and resamples) and mixed by the take
+//! clock into 16-bit PCM, plus the mic device list and the privacy (consent) check.
+// Used by the recorder, which comes in a later task.
+#![cfg_attr(not(test), allow(dead_code))]
+
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use anyhow::{anyhow, Context};
+use windows::core::{w, GUID, HSTRING, PCWSTR};
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::Media::Audio::{
+    eCapture, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDevice,
+    IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT,
+    AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+    AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE,
+    WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0,
+};
+use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc};
+use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
+use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+
+use crate::platform::Com;
+use crate::recording::recorder::Permission;
+use crate::recording::windows_rules::{consent, frames_due, Mixer, MIX_RATE};
+
+const CONSENT_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
+/// `WAVE_FORMAT_EXTENSIBLE`.
+const FORMAT_EXTENSIBLE: u16 = 0xFFFE;
+/// `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT`.
+const SUBTYPE_FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
+/// `SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT`.
+const STEREO_MASK: u32 = 0x3;
+/// The shared-mode buffer (100 ns units): 200 ms, well over the 10 ms poll.
+const BUFFER_HNS: i64 = 2_000_000;
+const POLL: Duration = Duration::from_millis(10);
+const LOOPBACK: usize = 0;
+const MIC: usize = 1;
+
+/// Active capture endpoints as (endpoint id, friendly name).
+pub fn mic_devices() -> Vec<(String, String)> {
+    let Ok(_com) = Com::init() else {
+        return Vec::new();
+    };
+    // SAFETY: COM is initialised for this thread; every interface is used while it is alive,
+    // and the CoTaskMem strings are copied and then freed.
+    unsafe {
+        let Ok(devices) = enumerator().and_then(|e| e.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE))
+        else {
+            return Vec::new();
+        };
+        let count = devices.GetCount().unwrap_or(0);
+        (0..count)
+            .filter_map(|i| {
+                let device = devices.Item(i).ok()?;
+                let id = device_id(&device)?;
+                let name = friendly_name(&device).unwrap_or_else(|| id.clone());
+                Some((id, name))
+            })
+            .collect()
+    }
+}
+
+/// The microphone privacy setting for desktop apps, from the HKCU consent store.
+pub fn mic_permission() -> Permission {
+    let non_packaged = format!(r"{CONSENT_KEY}\NonPackaged");
+    consent(
+        reg_value(CONSENT_KEY).as_deref(),
+        reg_value(&non_packaged).as_deref(),
+    )
+}
+
+/// The REG_SZ `Value` under `HKCU\<subkey>`.
+fn reg_value(subkey: &str) -> Option<String> {
+    let mut buf = [0u16; 64];
+    let mut len = (buf.len() * 2) as u32;
+    // SAFETY: the buffer and its byte length are valid for the call.
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(subkey),
+            w!("Value"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut len),
+        )
+    };
+    if r != ERROR_SUCCESS {
+        return None;
+    }
+    let chars = &buf[..(len as usize / 2).min(buf.len())];
+    let end = chars.iter().position(|c| *c == 0).unwrap_or(chars.len());
+    Some(String::from_utf16_lossy(&chars[..end]))
+}
+
+unsafe fn enumerator() -> windows::core::Result<IMMDeviceEnumerator> {
+    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+}
+
+unsafe fn device_id(device: &IMMDevice) -> Option<String> {
+    let p = device.GetId().ok()?;
+    let id = p.to_string().ok();
+    CoTaskMemFree(Some(p.0 as _));
+    id.filter(|id| !id.is_empty())
+}
+
+unsafe fn friendly_name(device: &IMMDevice) -> Option<String> {
+    let store = device.OpenPropertyStore(STGM_READ).ok()?;
+    let mut value = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
+    let name = PropVariantToStringAlloc(&value).ok().map(|p| {
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as _));
+        s
+    });
+    let _ = PropVariantClear(&mut value);
+    name.flatten().filter(|n| !n.is_empty())
+}
+
+/// One opened WASAPI capture stream.
+struct Stream {
+    client: IAudioClient,
+    capture: IAudioCaptureClient,
+}
+
+impl Stream {
+    /// Opens `device` for capture (a render endpoint with `loopback`) as float 48 kHz stereo.
+    unsafe fn open(device: &IMMDevice, loopback: bool) -> windows::core::Result<Stream> {
+        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+        let format = WAVEFORMATEXTENSIBLE {
+            Format: WAVEFORMATEX {
+                wFormatTag: FORMAT_EXTENSIBLE,
+                nChannels: 2,
+                nSamplesPerSec: MIX_RATE as u32,
+                nAvgBytesPerSec: MIX_RATE as u32 * 8,
+                nBlockAlign: 8,
+                wBitsPerSample: 32,
+                cbSize: (size_of::<WAVEFORMATEXTENSIBLE>() - size_of::<WAVEFORMATEX>()) as u16,
+            },
+            Samples: WAVEFORMATEXTENSIBLE_0 { wValidBitsPerSample: 32 },
+            dwChannelMask: STEREO_MASK,
+            SubFormat: SUBTYPE_FLOAT,
+        };
+        let mut flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        if loopback {
+            flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
+        }
+        client.Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            flags,
+            BUFFER_HNS,
+            0,
+            &format as *const WAVEFORMATEXTENSIBLE as *const WAVEFORMATEX,
+            None,
+        )?;
+        let capture: IAudioCaptureClient = client.GetService()?;
+        client.Start()?;
+        Ok(Stream { client, capture })
+    }
+
+    /// Appends every waiting packet to `out` (interleaved stereo); silent packets as zeros.
+    unsafe fn read(&self, out: &mut Vec<f32>) -> windows::core::Result<()> {
+        loop {
+            if self.capture.GetNextPacketSize()? == 0 {
+                return Ok(());
+            }
+            let mut data = null_mut();
+            let mut frames = 0u32;
+            let mut flags = 0u32;
+            self.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
+            let samples = frames as usize * 2;
+            if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
+                out.resize(out.len() + samples, 0.0);
+            } else {
+                out.extend_from_slice(std::slice::from_raw_parts(data as *const f32, samples));
+            }
+            self.capture.ReleaseBuffer(frames)?;
+        }
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        // SAFETY: the client is alive; stopping a stopped or invalidated stream only fails.
+        let _ = unsafe { self.client.Stop() };
+    }
+}
+
+struct Shared {
+    mixer: Mutex<Mixer>,
+    stop: AtomicBool,
+    drop_mic: AtomicBool,
+    mic_lost: AtomicBool,
+}
+
+/// Captures the mic and/or computer audio on its own thread (COM MTA, polled every 10 ms) and
+/// hands out the mix by the take clock.
+pub struct AudioCapture {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+    mic_ok: bool,
+    /// Frames handed out so far; follows take time, so it stands still while paused.
+    emitted: u64,
+}
+
+impl AudioCapture {
+    /// `mic`: None off, "default" the default capture endpoint, else an endpoint id. Shared
+    /// mode with AUTOCONVERTPCM to float 48 kHz stereo; loopback on the default render
+    /// endpoint. A mic that can't open (E_ACCESSDENIED from privacy settings, a missing id) is
+    /// not an error: `mic_ok()` is false and the rest records.
+    pub fn start(mic: Option<&str>, loopback: bool) -> anyhow::Result<AudioCapture> {
+        let shared = Arc::new(Shared {
+            mixer: Mutex::new(Mixer::new(2)),
+            stop: AtomicBool::new(false),
+            drop_mic: AtomicBool::new(false),
+            mic_lost: AtomicBool::new(false),
+        });
+        let (tx, rx) = mpsc::channel();
+        let mic = mic.map(str::to_owned);
+        let thread_shared = shared.clone();
+        let thread = std::thread::Builder::new()
+            .name("audio-capture".into())
+            .spawn(move || capture_thread(mic, loopback, thread_shared, tx))
+            .context("audio capture thread")?;
+        let mic_ok = match rx.recv() {
+            Ok(Ok(mic_ok)) => mic_ok,
+            Ok(Err(e)) => {
+                let _ = thread.join();
+                return Err(e);
+            }
+            Err(_) => {
+                let _ = thread.join();
+                return Err(anyhow!("audio capture thread ended"));
+            }
+        };
+        Ok(AudioCapture {
+            shared,
+            thread: Some(thread),
+            mic_ok,
+            emitted: 0,
+        })
+    }
+
+    pub fn mic_ok(&self) -> bool {
+        self.mic_ok
+    }
+
+    /// The mixed PCM (interleaved stereo i16, 48 kHz) due by take time `t_ms`: exactly the
+    /// frames since the last call, silence where a source had nothing. While paused, drains
+    /// and drops what was captured and returns nothing.
+    pub fn pull(&mut self, t_ms: u64, paused: bool) -> Vec<i16> {
+        let mut mixer = self.shared.mixer.lock().unwrap_or_else(|e| e.into_inner());
+        if paused {
+            mixer.clear();
+            return Vec::new();
+        }
+        let n = frames_due(t_ms, self.emitted);
+        self.emitted += n as u64;
+        mixer.take(n)
+    }
+
+    /// The mic failed while recording (AUDCLNT_E_DEVICE_INVALIDATED: unplugged, disabled, or
+    /// any other read failure); the take goes on with its silence.
+    pub fn mic_lost(&self) -> bool {
+        self.shared.mic_lost.load(Ordering::Relaxed)
+    }
+
+    /// Stops capturing the mic; computer audio goes on.
+    pub fn drop_mic(&mut self) {
+        self.shared.drop_mic.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for AudioCapture {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn capture_thread(
+    mic: Option<String>,
+    loopback: bool,
+    shared: Arc<Shared>,
+    started: mpsc::Sender<anyhow::Result<bool>>,
+) {
+    let _com = match Com::init() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = started.send(Err(anyhow!("COM for audio capture: {e}")));
+            return;
+        }
+    };
+    // SAFETY: COM is initialised for this thread, which owns every interface it creates and
+    // drops them before `_com`.
+    unsafe {
+        let enumerator = match enumerator() {
+            Ok(e) => e,
+            Err(e) => {
+                let _ = started.send(Err(anyhow!("audio device enumerator: {e}")));
+                return;
+            }
+        };
+        let mut loopback = if loopback {
+            match enumerator
+                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .and_then(|d| Stream::open(&d, true))
+            {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    let _ = started.send(Err(anyhow!("computer audio (loopback): {e}")));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let mut mic = mic.and_then(|id| {
+            let device = if id == "default" {
+                enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)
+            } else {
+                enumerator.GetDevice(PCWSTR(HSTRING::from(id.as_str()).as_ptr()))
+            };
+            match device.and_then(|d| Stream::open(&d, false)) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    eprintln!("snaptocursor: microphone {id} not opened: {e}");
+                    None
+                }
+            }
+        });
+        if started.send(Ok(mic.is_some())).is_err() {
+            return;
+        }
+
+        let mut buf = Vec::new();
+        while !shared.stop.load(Ordering::Relaxed) {
+            if shared.drop_mic.load(Ordering::Relaxed) {
+                mic = None;
+            }
+            for (source, stream) in [(LOOPBACK, &mut loopback), (MIC, &mut mic)] {
+                let Some(s) = stream.as_ref() else {
+                    continue;
+                };
+                buf.clear();
+                let result = s.read(&mut buf);
+                if !buf.is_empty() {
+                    let mut mixer = shared.mixer.lock().unwrap_or_else(|e| e.into_inner());
+                    mixer.push(source, &buf);
+                }
+                if let Err(e) = result {
+                    if source == MIC {
+                        if e.code() != AUDCLNT_E_DEVICE_INVALIDATED {
+                            eprintln!("snaptocursor: microphone read failed: {e}");
+                        }
+                        shared.mic_lost.store(true, Ordering::Relaxed);
+                    } else {
+                        eprintln!("snaptocursor: computer audio read failed: {e}");
+                    }
+                    *stream = None;
+                }
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs Windows audio endpoints"]
+    fn win_lists_mic_devices() {
+        let devices = mic_devices();
+        eprintln!("mic devices: {devices:?}; permission {:?}", mic_permission());
+        assert!(devices.iter().all(|(id, _)| !id.is_empty()));
+    }
+
+    #[test]
+    #[ignore = "needs a Windows render endpoint"]
+    fn win_loopback_runs() {
+        let mut cap = AudioCapture::start(None, true).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let pcm = cap.pull(500, false);
+        assert!(pcm.len().abs_diff(48_000) <= 2_400, "{} samples", pcm.len());
+    }
+
+    #[test]
+    #[ignore = "needs a Windows microphone and render endpoint"]
+    fn win_mic_and_loopback_mix() {
+        let mut cap = AudioCapture::start(Some("default"), true).unwrap();
+        eprintln!("mic_ok {}", cap.mic_ok());
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(cap.pull(300, false).len(), 300 * 96);
+        // Paused: drained, nothing out, and take time doesn't advance.
+        assert!(cap.pull(300, true).is_empty());
+        cap.drop_mic();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(cap.pull(400, false).len(), 100 * 96);
+        assert!(!cap.mic_lost());
+
+        let cap = AudioCapture::start(Some("no such endpoint"), false).unwrap();
+        assert!(!cap.mic_ok());
+    }
+}

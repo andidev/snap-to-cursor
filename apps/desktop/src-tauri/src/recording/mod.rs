@@ -31,3 +31,5 @@ mod windows;
 pub(crate) mod windows_encode;
 #[cfg(target_os = "windows")]
 mod windows_rules;
+#[cfg(target_os = "windows")]
+mod windows_audio;
