@@ -597,7 +597,7 @@ impl SnapServer {
             .and_then(|d| Store::read_recording_record(d).ok())
             .unwrap_or(rec);
         let text = |t: String| CallToolResult::success(vec![ContentBlock::text(t)]);
-        let take = dir.as_deref().map(|d| d.join("take.mov")).unwrap_or_default();
+        let take = dir.as_deref().map(|d| crate::recording::take_path(d)).unwrap_or_default();
         let Some(m) = rec.media.as_ref() else {
             return text(format!("Screen recording saved at {}", rec.path.display()));
         };
@@ -698,7 +698,7 @@ impl SnapServer {
         let Some(m): Option<&Media> = rec.media.as_ref() else {
             return error_text("That capture is not a screen recording.");
         };
-        if let Some(t) = not_ready_text(&m.export, &dir.join("take.mov")) {
+        if let Some(t) = not_ready_text(&m.export, &crate::recording::take_path(&dir)) {
             return error_text(t);
         }
         let trim = m.trim;
@@ -721,7 +721,7 @@ impl SnapServer {
             m.fps,
         );
         let thinned = plan.thinned;
-        let take = dir.join("take.mov");
+        let take = crate::recording::take_path(&dir);
         let media = self.deps.media.clone();
         let rendered = tokio::task::spawn_blocking(move || {
             frames::render(media.as_ref(), &take, &plan, crop)

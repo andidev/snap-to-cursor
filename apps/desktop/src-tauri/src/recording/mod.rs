@@ -5,6 +5,9 @@ pub mod model;
 pub mod motion;
 pub mod settings;
 pub mod tap;
+// Used by the Mac and Windows recorders.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+mod capture_rules;
 pub mod contact;
 pub mod deliver;
 pub mod frames;
@@ -22,3 +25,49 @@ pub mod serve;
 pub mod session;
 pub mod tray;
 pub mod ui;
+#[cfg(target_os = "windows")]
+pub mod windows;
+#[cfg(target_os = "windows")]
+mod windows_audio;
+#[cfg(target_os = "windows")]
+mod windows_capture;
+#[cfg(target_os = "windows")]
+pub(crate) mod windows_encode;
+#[cfg(target_os = "windows")]
+mod windows_hooks;
+#[cfg(target_os = "windows")]
+mod windows_rules;
+#[cfg(target_os = "windows")]
+mod windows_writer;
+
+/// The take in a recording's folder: `take.mp4` (Windows) if it exists, else `take.mov` (Mac).
+pub fn take_path(dir: &std::path::Path) -> std::path::PathBuf {
+    let mp4 = dir.join("take.mp4");
+    if mp4.exists() {
+        mp4
+    } else {
+        dir.join("take.mov")
+    }
+}
+
+/// The MIME type of a take: `video/mp4` for `.mp4` (Windows), else `video/quicktime` (Mac).
+pub fn take_mime(path: &std::path::Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("mp4") => "video/mp4",
+        _ => "video/quicktime",
+    }
+}
+
+#[cfg(test)]
+mod take_path_tests {
+    use super::*;
+
+    #[test]
+    fn take_path_prefers_mp4() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("take.mov"), b"x").unwrap();
+        assert_eq!(take_path(d.path()), d.path().join("take.mov"));
+        std::fs::write(d.path().join("take.mp4"), b"x").unwrap();
+        assert_eq!(take_path(d.path()), d.path().join("take.mp4"));
+    }
+}

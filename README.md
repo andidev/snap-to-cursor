@@ -78,16 +78,16 @@ A small editor opens to mark it up (going to the clipboard, the screenshot is al
 
 **Done** (Enter) replaces the clipboard's screenshot with the marked-up one, or saves it to your save folder: the editor's own toggle (**Clipboard** or the folder's name) chooses, and Settings has the same choice. It never pastes by itself, and Esc deletes the screenshot and puts back what the clipboard held before (with a mark selected, Esc first lets go of it; with marks drawn, it asks for a second Esc). Your agent gets it from `get_latest_capture`. On Windows and Linux, Ctrl stands for ⌘ (Ctrl+Z, Ctrl+D, Ctrl+V). Needs macOS 14 Sonoma or later and Screen Recording permission on the Mac; any Windows 10 or 11 (no permission needed); on Linux, a desktop with the screenshot portal (GNOME and KDE have it): GNOME asks once to **Allow** screenshots.
 
-### Screen recording (Mac now; Windows and Linux next)
+### Screen recording (Mac and Windows; Linux next)
 
-Press **⌘⇧1** (or choose **Record Screen** in the menu bar) and pick a window, an area or a whole screen, the way you do for a screenshot. Press **V** in the picker to switch between photo and video. A small dark control lets you turn the microphone and **Show clicks** on or off; **Enter** starts recording (Settings can add a 3 or 5 s countdown, and computer audio).
+Press **⌘⇧1** (**Alt+Shift+1** on Windows), or choose **Record Screen** in the menu bar or tray, and pick a window, an area or a whole screen, the way you do for a screenshot. Press **V** in the picker to switch between photo and video. A small dark control lets you turn the microphone and **Show clicks** on or off; **Enter** starts recording (Settings can add a 3 or 5 s countdown, and computer audio).
 
-- While it records, a small pill under the area holds stop (with the timer), pause, restart and discard; the menu bar icon shows the time and has the same actions. The pill, the outline and the countdown are never in the video. Pressing ⌘⇧1 again stops it. Restart and discard ask first once the recording is past 10 s.
+- While it records, a small pill under the area holds stop (with the timer), pause, restart and discard; the menu bar icon (on Windows, the tray icon's tooltip and red dot) shows the time and has the same actions. The pill, the outline and the countdown are never in the video. Pressing ⌘⇧1 again stops it. Restart and discard ask first once the recording is past 10 s.
 - The editor plays the clip and has a filmstrip with two trim handles. Pick **MP4** or **GIF** (GIF up to 30 s, and without sound), and **Clipboard** or a folder as in the screenshot editor. **Done** closes the editor and exports in the background; the menu bar shows the progress. If the export fails, the menu bar menu offers **Try again** and **Open in editor**.
-- The clipboard gets the file, so ⌘V pastes it into Slack, Finder or a mail; a terminal agent gets its path. **Edit Last Capture** reopens the last recording, untrimmed, to change the trim.
+- The clipboard gets the file, so ⌘V (Ctrl+V) pastes it into Slack, Finder or Explorer, or a mail; a terminal agent gets its path. **Edit Last Capture** reopens the last recording, untrimmed, to change the trim.
 - Agents can't watch video, so they get a cheap overview from `get_latest_capture`: one contact sheet of up to 8 time-stamped frames from where the screen changed, plus the clicks (`0:02.4 click at (954, 342)`) and where the screen moved, as text. The tool `get_recording_frames` returns the frames of a time range, cropped if needed (up to 20 images a call), so an agent can check an animation frame by frame.
 
-Needs macOS 15 Sequoia or later and Screen Recording permission, and Microphone permission if you turn the mic on. On older macOS, **Record Screen** is greyed out and the rest of SnapToCursor works as before.
+Needs macOS 15 Sequoia or later and Screen Recording permission, and Microphone permission if you turn the mic on. On older macOS, **Record Screen** is greyed out and the rest of SnapToCursor works as before. On Windows it needs Windows 10 version 2004 or later and no permission; for the mic, **Settings → Privacy & security → Microphone → Let desktop apps access your microphone** must be on (if it isn't, the ready control says so and offers **Open Settings**). Computer audio on Windows is the whole system's sound.
 
 ### Pair once
 

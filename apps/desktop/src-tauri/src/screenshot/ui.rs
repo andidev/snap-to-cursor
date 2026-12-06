@@ -706,8 +706,8 @@ fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant, mode: Picker
 /// The Dock's bottom inset on each display, in points (AppKit's visible frames, see
 /// `macos_overlay::bottom_insets`): what the picker's toolbar and the recording controls keep
 /// clear of. From any thread: off the main thread it asks the main thread and waits up to a
-/// second, and is `None` when that wait runs out (keep what you had). Empty off macOS, and for
-/// displays AppKit doesn't list.
+/// second, and is `None` when that wait runs out (keep what you had). Empty on Linux, and for
+/// displays the system doesn't list.
 pub fn dock_insets(
     app: &AppHandle,
     displays: &[(u32, Rect)],
@@ -725,7 +725,12 @@ pub fn dock_insets(
         .ok()?;
         rx.recv_timeout(std::time::Duration::from_secs(1)).ok()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let _ = app;
+        Some(super::windows_grab::bottom_insets(displays))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, displays);
         Some(Default::default())

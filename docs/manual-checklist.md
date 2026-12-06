@@ -348,3 +348,27 @@ Expected:
 - 27: On macOS 14 the menu item reads "Record Screen — Needs macOS 15" and is greyed out, the picker's toolbar has no Photo | Video segment (only F and Esc) and V does nothing, and Settings shows one line saying recordings need macOS 15.
 
 - [ ] start  - [ ] window, area, screen  - [ ] mic on, off, denied  - [ ] mic device list  - [ ] computer audio  - [ ] show clicks  - [ ] countdown  - [ ] pause  - [ ] restart and discard under 10 s  - [ ] restart and discard over 10 s  - [ ] tray menu  - [ ] editor plays `rec://` video and trims  - [ ] filmstrip  - [ ] MP4 and GIF (over 30 s greyed out)  - [ ] GIF with mic  - [ ] clipboard in Slack, Finder, Claude Code  - [ ] folder  - [ ] Esc rules  - [ ] Edit Last Capture  - [ ] agent results  - [ ] click times  - [ ] failed export  - [ ] our UI not in the video  - [ ] ⌘⇧2 during a recording  - [ ] transparent windows and pill drag  - [ ] two displays, Retina  - [ ] Settings shortcut  - [ ] macOS 14
+
+## 16. Windows screen recording
+
+Section 15 again on Windows 10 version 2004 or later, where capture is Windows.Graphics.Capture, the take is written with Media Foundation (`take.mp4`), and audio comes through WASAPI. The steps and their expected results are section 15's, with the changes below. Do this with a debug build run from a terminal (log lines show there), and the release install for the tray. Results go in `checklist-results-<date>-windows-recording.md`.
+
+Before you start:
+- Settings → Privacy & security → Microphone: "Let desktop apps access your microphone" on, for step 3 (turn it off for the "denied" part, and back on afterwards).
+- Steps 18 and 25 need a second display at another scale (150 % and 100 %, say).
+- Settings → Screen recordings as in section 15.
+- Something moving and clickable on screen, and a few seconds of speech or music.
+
+What changes:
+- **Keys.** Alt+Shift+1 records and Alt+Shift+2 takes a screenshot (⌘⇧1 and ⌘⇧2 on the Mac). F, Enter, P, V and Esc are the same.
+- **The taskbar, not the Dock.** In steps 1 and 2 the picker's toolbar, the ready control and the pill sit just above the taskbar, on whichever edge the taskbar is.
+- **Tray, not the menu bar.** The tray icon has no title: while recording its tooltip reads "SnapToCursor · ● 0:20" and the icon gets a red dot; a failed export reads "SnapToCursor · ⚠︎". Steps 11, 18 and 21 use the tray icon's menu (right-click).
+- **Step 3.** No permission prompt appears on Windows. "Denied" is the Microphone privacy switch above: with it off and Mic on, the popover shows with **Open Settings** (it opens Settings → Privacy → Microphone), and the recording works without sound.
+- **Step 5.** Computer audio is the whole system's sound (WASAPI loopback), for every source, including a window.
+- **Step 15.** The clipboard holds the file (CF_HDROP) and its path as text. Paste into Slack, an Explorer window (instead of Finder), and Claude Code in Windows Terminal. The notification reads "Copied. Press Ctrl+V where you want it."
+- **Step 21.** The recording's folder is under `%LOCALAPPDATA%\dev.andidev.snaptocursor\captures` (`dev.andidev.snaptocursor-dev` for a debug build). In PowerShell: `$d = (Get-ChildItem "$env:LOCALAPPDATA\dev.andidev.snaptocursor-dev\captures" -Directory | Sort-Object LastWriteTime | Select-Object -Last 1).FullName; New-Item -ItemType Directory "$d\video.mp4\block", "$d\video.gif\block"`. The cause reads "Access is denied. (os error 5)". Afterwards, `Remove-Item -Recurse "$d\video.mp4", "$d\video.gif"` and press Try again.
+- **Step 22.** Our windows are kept out with `WDA_EXCLUDEFROMCAPTURE`; they show in other apps' screen shares only while a recording runs.
+- **Step 25.** Also: with the mouse on the other display, F and Enter pick the display under the mouse, and the first picker after connecting a display draws on it.
+- **Step 27.** On Windows older than 10 version 2004 (by reading the check, `recording/recorder.rs`): the tray has no Record Screen item, the shortcut does nothing, and Settings shows one line: "Screen recordings need Windows 10 version 2004 or later."
+
+- [ ] start  - [ ] window, area, screen  - [ ] mic on, off, denied  - [ ] mic device list  - [ ] computer audio  - [ ] show clicks  - [ ] countdown  - [ ] pause  - [ ] restart and discard under 10 s  - [ ] restart and discard over 10 s  - [ ] tray menu and tooltip  - [ ] editor plays `take.mp4` and trims  - [ ] filmstrip  - [ ] MP4 and GIF (over 30 s greyed out)  - [ ] GIF with mic  - [ ] clipboard in Slack, Explorer, Claude Code  - [ ] folder  - [ ] Esc rules  - [ ] Edit Last Capture  - [ ] agent results  - [ ] click times  - [ ] failed export  - [ ] our UI not in the video  - [ ] Alt+Shift+2 during a recording  - [ ] transparent windows and pill drag  - [ ] two displays at two scales  - [ ] Settings shortcut  - [ ] older Windows

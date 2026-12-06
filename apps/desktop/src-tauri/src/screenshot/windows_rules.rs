@@ -228,9 +228,24 @@ pub fn bgra_to_rgba(buf: &mut [u8]) {
     }
 }
 
+/// The taskbar's bottom inset in points, from the physical pixels between a display's bottom
+/// edge and its work area's (zero for a bar at another edge).
+pub fn taskbar_inset(gap_px: i32, scale: f64) -> f64 {
+    f64::from(gap_px.max(0)) / scale
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn taskbar_inset_in_points() {
+        // Monitor bottom 1600, work bottom 1528, at 150%.
+        assert_eq!(taskbar_inset(1600 - 1528, 1.5), 48.0);
+        // A taskbar on the left leaves the work bottom at the monitor's.
+        assert_eq!(taskbar_inset(0, 1.5), 0.0);
+        assert_eq!(taskbar_inset(-4, 1.0), 0.0);
+    }
 
     fn mon(id: u32, x: i32, y: i32, w: i32, h: i32, scale: f64) -> Monitor {
         Monitor {

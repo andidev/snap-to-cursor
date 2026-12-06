@@ -3987,6 +3987,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "scap-direct3d"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "schannel"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4417,6 +4425,7 @@ dependencies = [
  "reqwest",
  "rmcp",
  "rust-embed",
+ "scap-direct3d",
  "serde",
  "serde_json",
  "socket2",

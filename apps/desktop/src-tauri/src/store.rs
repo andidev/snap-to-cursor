@@ -297,8 +297,9 @@ impl Store {
 
     /// A record for a folder with a take but no readable `record.json`: the app quit mid-take.
     fn orphan_record(&self, dir: &Path, export: &Export) -> Option<CaptureRecord> {
-        let take = dir.join("take.mov");
+        let take = crate::recording::take_path(dir);
         let meta = std::fs::metadata(&take).ok()?;
+        let mime = crate::recording::take_mime(&take);
         let captured_at = meta
             .modified()
             .map(DateTime::<Utc>::from)
@@ -307,7 +308,7 @@ impl Store {
             request_id: None,
             kind: CaptureKind::Recording,
             path: take,
-            mime: "video/quicktime".into(),
+            mime: mime.into(),
             bytes: meta.len(),
             captured_at,
             prompt: None,

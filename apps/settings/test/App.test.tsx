@@ -1022,8 +1022,26 @@ describe("settings App, screen recordings", () => {
     expect((screen.getByRole("combobox", { name: "Microphone" }) as HTMLSelectElement).value).toBe("AirPods");
   });
 
-  it("no recording group off the Mac", async () => {
-    current = { ...withRec, platform: "windows", recording: { ...rec, supported: false } };
+  it("recordings_group_shows_on_windows", async () => {
+    current = { ...withRec, platform: "windows" };
+    await renderApp();
+    expect(screen.getByText("Screen recordings")).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Record computer audio" })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Microphone" })).toBeTruthy();
+    expect(screen.getAllByText("Microphone")).toHaveLength(1);
+    expect(screen.queryByText("Asked the first time you turn on Mic")).toBeNull();
+  });
+
+  it("old_windows_shows_one_line", async () => {
+    current = { ...withRec, platform: "windows", recording: { ...rec, supported: false, mic_devices: [] } };
+    await renderApp();
+    expect(screen.getByText("Screen recordings")).toBeTruthy();
+    expect(screen.getByText("Screen recordings need Windows 10 version 2004 or later.")).toBeTruthy();
+    expect(screen.queryByRole("radiogroup", { name: "Format" })).toBeNull();
+  });
+
+  it("no recording group on Linux", async () => {
+    current = { ...withRec, platform: "linux", recording: { ...rec, supported: false } };
     await renderApp();
     expect(screen.queryByText("Screen recordings")).toBeNull();
   });
