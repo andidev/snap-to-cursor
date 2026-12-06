@@ -179,7 +179,7 @@ fn error_text(e: &gst::message::Error) -> String {
 }
 
 /// The first error waiting on the pipeline's bus, if any (other messages are dropped).
-fn bus_error(pipeline: &gst::Pipeline) -> Option<String> {
+pub(super) fn bus_error(pipeline: &gst::Pipeline) -> Option<String> {
     let bus = pipeline.bus()?;
     while let Some(msg) = bus.pop_filtered(&[gst::MessageType::Error]) {
         if let gst::MessageView::Error(e) = msg.view() {
@@ -190,12 +190,12 @@ fn bus_error(pipeline: &gst::Pipeline) -> Option<String> {
 }
 
 /// An error naming what failed, with GStreamer's message when the bus has one.
-fn failed(pipeline: &gst::Pipeline, what: &str, fallback: &str) -> anyhow::Error {
+pub(super) fn failed(pipeline: &gst::Pipeline, what: &str, fallback: &str) -> anyhow::Error {
     anyhow!("{what}: {}", bus_error(pipeline).unwrap_or_else(|| fallback.to_string()))
 }
 
 /// Sets `state` and waits (up to `WAIT`) until the pipeline is there.
-fn reach(pipeline: &gst::Pipeline, state: gst::State, what: &str) -> anyhow::Result<()> {
+pub(super) fn reach(pipeline: &gst::Pipeline, state: gst::State, what: &str) -> anyhow::Result<()> {
     if pipeline.set_state(state).is_err() {
         return Err(failed(pipeline, what, "the pipeline didn't start"));
     }
@@ -207,7 +207,7 @@ fn reach(pipeline: &gst::Pipeline, state: gst::State, what: &str) -> anyhow::Res
     }
 }
 
-fn make(factory: &str) -> anyhow::Result<gst::Element> {
+pub(super) fn make(factory: &str) -> anyhow::Result<gst::Element> {
     gst::ElementFactory::make(factory)
         .build()
         .with_context(|| format!("GStreamer has no {factory}"))
