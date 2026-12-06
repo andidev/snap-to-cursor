@@ -420,6 +420,7 @@ pub fn run() {
             crate::recording::ui::recording_open_mic_settings,
         ])
         .setup(|app| {
+            crate::perf_pids::start(app.handle());
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let paths = Paths::default_root().expect("no per-user data folder");

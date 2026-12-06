@@ -6,6 +6,10 @@
 #   scripts/perf/mac-baseline.sh <path to SnapToCursor.app> <run number> > run.tsv
 #
 # Output (TSV): scenario, pid, name, footprint_mb, cpu_pct (over a 10 s window).
+#
+# With PERF_DETAIL=<dir>: the app logs which page process serves each window to <dir>/pids.log,
+# each reading also saves `footprint` (memory by category) of every page process to
+# <dir>/<scenario>-<pid>.txt, and the run stops after S7.
 set -euo pipefail
 
 APP="$1"; RUN="$2"
@@ -40,6 +44,11 @@ sample() {
     { cpu = ($1 in t) ? ($3 - t[$1]) / 1e9 / 10 * 100 : 0
       printf "%s\t%s\t%s\t%s\t%.1f\t%.1f\n", r, s, $1, $4, $2 / 1048576, cpu }' \
     <(echo "$a") <(echo "$b")
+  if [[ -n "$DETAIL" ]]; then
+    echo "$b" | awk -F'\t' '$4 ~ /WebContent|GPU/ {print $1}' | while read -r p; do
+      footprint --pid "$p" > "$DETAIL/$label-$p.txt" 2>&1 || true
+    done
+  fi
   log "$label: $(echo "$b" | awk -F'\t' '{m += $2} END {printf "%.0f MB in %d processes", m/1048576, NR}')"
 }
 
@@ -48,7 +57,14 @@ read -r _ DX DY DW DH _ < <("$IN" displays | head -1)
 CX=$((DX + DW / 2)); CY=$((DY + DH / 2))
 
 log "launching $APP"
-open "$APP"
+DETAIL="${PERF_DETAIL:-}"
+if [[ -n "$DETAIL" ]]; then
+  mkdir -p "$DETAIL"
+  # Through `open`, so macOS holds the app (not this shell) responsible for its page processes.
+  open --env SNAPTOCURSOR_PERF_PIDS=1 --stderr "$DETAIL/pids.log" "$APP"
+else
+  open "$APP"
+fi
 for _ in $(seq 30); do PID="$(pgrep -f "^$APP/Contents/MacOS/snaptocursor" | head -1 || true)"; [[ -n "$PID" ]] && break; sleep 1; done
 [[ -n "${PID:-}" ]] || { log "app did not start"; exit 1; }
 sleep 30
@@ -95,6 +111,7 @@ use_cycle 1
 
 log "S7: back to idle"
 sleep 60; sample S7_idle_after
+[[ -n "$DETAIL" ]] && { kill "$PID"; sleep 3; exit 0; }
 
 # S8: the same use three more times. Climbing per cycle is a leak; level is a cache.
 for c in 1 2 3; do

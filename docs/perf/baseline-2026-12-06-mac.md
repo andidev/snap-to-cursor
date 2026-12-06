@@ -75,3 +75,4 @@ over many more uses, or larger captures than these.
 - Frame times of the picker and the time until the editors first draw (the picker's frame log
   exists only in dev builds).
 - Windows (WebView2) and Linux (WebKitGTK): measured separately on the HP Omen.
+- Which window each page serves: see [what the hidden windows hold](hidden-windows-2026-12-06-mac.md).
