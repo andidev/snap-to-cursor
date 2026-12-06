@@ -704,6 +704,55 @@ mod tests {
         assert_eq!(names.len(), 2, "{names:?}");
     }
 
+    /// A `w`×`h` take of one frame: dark, with a white band over columns 100..140 on every
+    /// row, so a decoder that reads rows at the wrong stride shears the band sideways.
+    fn band_take(dir: &Path, w: u32, h: u32) -> PathBuf {
+        let path = dir.join("band.mp4");
+        let mut v = Vec::with_capacity((w * h * 4) as usize);
+        for _ in 0..h {
+            for x in 0..w {
+                let c = if (100..140).contains(&x) { 255 } else { 20 };
+                v.extend_from_slice(&[c, c, c, 255]);
+            }
+        }
+        let mut wr = TakeWriter::create(&path, w, h, 30, false).unwrap();
+        wr.video(0, &v).unwrap();
+        wr.finish(1000).unwrap();
+        path
+    }
+
+    fn band_is_straight(img: &DynamicImage) {
+        let rgb = img.to_rgb8();
+        for y in [10, img.height() / 2, img.height() - 10] {
+            let inside = rgb.get_pixel(120, y).0[1];
+            let outside = rgb.get_pixel(300, y).0[1];
+            assert!(inside > 200 && outside < 60, "row {y}: {inside} / {outside}");
+        }
+    }
+
+    // A window source gives sizes like 938 × 618, whose decoded rows are padded.
+    #[test]
+    #[ignore = "needs the Media Foundation H.264 encoder"]
+    fn win_odd_width_take_decodes_straight() {
+        for (w, h) in [(938, 618), (840, 510), (2560, 1600)] {
+            let dir = tempfile::tempdir().unwrap();
+            let take = band_take(dir.path(), w, h);
+            let f = WinMedia.frames_between(&take, &[0.5]).unwrap();
+            let f = f.into_iter().next().unwrap().unwrap();
+            assert_eq!((f.width(), f.height()), (w, h));
+            band_is_straight(&f);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let take = band_take(dir.path(), 938, 618);
+        let out = dir.path().join("out.mp4");
+        let trim = Trim {
+            start_ms: 0,
+            end_ms: 1000,
+        };
+        export_range(&take, trim, &out, &|_| {}).unwrap();
+        let f = WinMedia.frames_between(&out, &[0.5]).unwrap();
+        band_is_straight(&f.into_iter().next().unwrap().unwrap());
+    }
     #[test]
     #[ignore = "needs the Media Foundation H.264 and AAC encoders"]
     fn win_export_to_a_blocked_path_fails_cleanly() {
