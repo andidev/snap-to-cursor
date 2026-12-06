@@ -109,6 +109,9 @@ ashpd = { version = "0.14", features = ["remote_desktop", "screencast", "screens
 gtk = "0.19"
 # On X11 the overlays take the keyboard with the X server's time (focus-stealing prevention).
 gdkx11 = "0.19"
+# The perf logger (src/perf_pids.rs) watches each page for its web process ending; the version
+# tauri uses.
+webkit2gtk = "3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Screen recording on Windows.Graphics.Capture: Cap's MIT crate, vendored (see its README.md).

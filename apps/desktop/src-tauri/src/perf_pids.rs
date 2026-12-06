@@ -1,6 +1,6 @@
 //! For the performance measurements (`scripts/perf/`): with `SNAPTOCURSOR_PERF_PIDS` set, logs
 //! which page process (pid) serves each window, to stderr, whenever that changes: the WebKit
-//! page process on macOS; -1 on Linux (WebKitGTK has no getter). Windows: see `pids` below.
+//! page process on macOS. Windows and Linux have no getter: see their `pids` below.
 
 use tauri::{AppHandle, Manager};
 
@@ -25,7 +25,7 @@ pub fn start(app: &AppHandle) {
     });
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 fn pids(app: &AppHandle) -> Vec<String> {
     app.webview_windows()
         .into_iter()
@@ -47,8 +47,35 @@ fn web_pid(w: &tauri::WebviewWindow) -> i32 {
 }
 
 #[cfg(target_os = "linux")]
-fn web_pid(_: &tauri::WebviewWindow) -> i32 {
-    -1
+fn pids(app: &AppHandle) -> Vec<String> {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
+    // WebKitGTK has no pid getter: like Windows, `perf-pids failed <label>` when the window's web
+    // process ends, so ending them one at a time (scripts/perf/linux-map-web-processes.sh) maps them.
+    static WATCHED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    let mut lines = Vec::new();
+    for (label, w) in app.webview_windows() {
+        let fresh = WATCHED
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashSet::new)
+            .insert(label.clone());
+        if fresh {
+            let l = label.clone();
+            let _ = w.with_webview(move |pw| {
+                use webkit2gtk::WebViewExt;
+                pw.inner().connect_web_process_terminated(move |_, reason| {
+                    eprintln!(
+                        "perf-pids failed {l} {reason:?} {}",
+                        chrono::Utc::now().format("%H:%M:%S%.3f")
+                    );
+                });
+            });
+        }
+        lines.push(label);
+    }
+    lines
 }
 
 static BUILT_AT: std::sync::Mutex<Option<(String, std::time::Instant)>> =

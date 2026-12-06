@@ -1,6 +1,6 @@
-<#
+﻿<#
 .SYNOPSIS
-  Measures SnapToCursor's memory and CPU on Windows across scenarios S1–S9
+  Measures SnapToCursor's memory and CPU on Windows across scenarios S1â€“S9
   (docs/perf/README.md), with the same steps and timings as scripts/perf/mac-baseline.sh.
 
 .DESCRIPTION
@@ -37,6 +37,11 @@ function KeyToApp($k) {
   }
   Send-Key $k
 }
+# Drags only onto SnapToCursor's own windows (the picker, the editor): never onto another app's.
+function DragInApp($x1, $y1, $x2, $y2) {
+  if ([PerfInput]::ForegroundPid() -ne $script:AppPid) { throw "front window is pid $([PerfInput]::ForegroundPid()), not SnapToCursor: stopping before a drag" }
+  Send-Drag $x1 $y1 $x2 $y2
+}
 function Shortcut($digit) { Send-Chord "Alt+Shift+$digit" }   # Windows' default shortcuts
 $s = [PerfInput]::Scale()
 function P([double]$v) { [int][math]::Round($v * $s) }        # logical -> physical pixels
@@ -67,11 +72,11 @@ function UseCycle([bool]$measure) {
   Move-Mouse $CX $CY; Shortcut 2; Start-Sleep 10; MaybeSample S3_picker
 
   Log 'S4: editor with 10 marks'
-  Send-Drag ($CX - (P 400)) ($CY - (P 250)) ($CX + (P 400)) ($CY + (P 250)); Start-Sleep 4
+  DragInApp ($CX - (P 400)) ($CY - (P 250)) ($CX + (P 400)) ($CY + (P 250)); Start-Sleep 4
   KeyToApp 'R'
   for ($i = 0; $i -le 9; $i++) {
     $x = $CX + (P (-300 + $i * 50)); $y = $CY + (P (-180 + ($i % 3) * 60))
-    Send-Drag $x $y ($x + (P 60)) ($y + (P 40))
+    DragInApp $x $y ($x + (P 60)) ($y + (P 40))
   }
   Start-Sleep 10; MaybeSample S4_editor
   KeyToApp 'Escape'; Start-Sleep 1; KeyToApp 'Escape'; Start-Sleep 1
