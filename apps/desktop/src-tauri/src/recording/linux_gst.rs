@@ -93,7 +93,7 @@ pub fn use_system_gstreamer() {
         &|n| std::env::var_os(n).map(|v| v.to_string_lossy().into_owned()),
         &|p| std::path::Path::new(p).exists(),
     ) else {
-        if appimage.is_some() && marker.is_none() && !bundled.is_empty() {
+        if appimage.is_some() && marker.as_deref() != Some(appdir_str.as_str()) && !bundled.is_empty() {
             eprintln!("system gstreamer: a bundled GStreamer library is missing on this system; using the bundled one");
         }
         return;

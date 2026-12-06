@@ -20,10 +20,12 @@ const SCANNERS: [&str; 3] = [
 
 /// What to do inside an AppImage so GStreamer is the system's: the AppImage bundles
 /// `libgst*.so.0` but no plugins, and a core older than the plugins refuses them. None unless
-/// `appimage` ($APPIMAGE) is set, `marker` (SNAPTOCURSOR_SYSTEM_GST) is not, `bundled` (the
-/// `libgst*.so.0` names in $APPDIR/usr/lib) is non-empty, and each exists in the system lib dir
-/// (the first of the usual dirs holding `libgstreamer-1.0.so.0`). `appdir` is $APPDIR, `var`
-/// an environment variable's value, `existing` whether a path exists.
+/// `appimage` ($APPIMAGE) is set, `marker` (SNAPTOCURSOR_SYSTEM_GST) isn't `appdir` ($APPDIR,
+/// which the re-exec sets it to: a self-update's new AppImage inherits the old mount's, while
+/// its AppRun has reset the plugin path), `bundled` (the `libgst*.so.0` names in
+/// $APPDIR/usr/lib) is non-empty, and each exists in the system lib dir (the first of the usual
+/// dirs holding `libgstreamer-1.0.so.0`). `var` is an environment variable's value, `existing`
+/// whether a path exists.
 #[allow(clippy::too_many_arguments)]
 pub fn system_gst_plan(
     appimage: Option<&str>,
@@ -35,7 +37,7 @@ pub fn system_gst_plan(
     var: &dyn Fn(&str) -> Option<String>,
     existing: &dyn Fn(&str) -> bool,
 ) -> Option<GstPlan> {
-    if appimage.is_none() || marker.is_some() || bundled.is_empty() {
+    if appimage.is_none() || marker == Some(appdir) || bundled.is_empty() {
         return None;
     }
     let libdir = SYSTEM_LIB_DIRS
@@ -50,8 +52,12 @@ pub fn system_gst_plan(
         links.push((format!("{dir}/{lib}"), target));
     }
     let ld = match old_ld {
-        Some(old) if !old.is_empty() => format!("{dir}:{old}"),
-        _ => dir.to_string(),
+        // A self-update's new AppImage inherits the dir in the path: once, first.
+        Some(old) => std::iter::once(dir)
+            .chain(old.split(':').filter(|p| !p.is_empty() && *p != dir))
+            .collect::<Vec<_>>()
+            .join(":"),
+        None => dir.to_string(),
     };
     let mut env = vec![("LD_LIBRARY_PATH", ld)];
     let plugins = format!("{libdir}/gstreamer-1.0");
@@ -72,7 +78,7 @@ pub fn system_gst_plan(
             env.push(("GST_PLUGIN_SCANNER_1_0", s.to_string()));
         }
     }
-    env.push(("SNAPTOCURSOR_SYSTEM_GST", "1".to_string()));
+    env.push(("SNAPTOCURSOR_SYSTEM_GST", appdir.to_string()));
     Some(GstPlan { links, env })
 }
 
@@ -224,7 +230,7 @@ mod tests {
         let none = |_: &str| None;
         let b = libs(&["libgstreamer-1.0.so.0"]);
         assert_eq!(system_gst_plan(None, None, &b, "/d", None, "/app", &none, &all), None);
-        assert_eq!(system_gst_plan(Some("/a.AppImage"), Some("1"), &b, "/d", None, "/app", &none, &all), None);
+        assert_eq!(system_gst_plan(Some("/a.AppImage"), Some("/app"), &b, "/d", None, "/app", &none, &all), None);
         assert_eq!(system_gst_plan(Some("/a.AppImage"), None, &[], "/d", None, "/app", &none, &all), None);
         assert!(system_gst_plan(Some("/a.AppImage"), None, &b, "/d", None, "/app", &none, &all).is_some());
     }
@@ -260,7 +266,7 @@ mod tests {
                 ("LD_LIBRARY_PATH", "/run/u/g:/old".to_string()),
                 ("GST_PLUGIN_SYSTEM_PATH_1_0", "/usr/lib64/gstreamer-1.0".to_string()),
                 ("GST_PLUGIN_SCANNER_1_0", "/usr/libexec/gstreamer-1.0/gst-plugin-scanner".to_string()),
-                ("SNAPTOCURSOR_SYSTEM_GST", "1".to_string()),
+                ("SNAPTOCURSOR_SYSTEM_GST", "/app".to_string()),
             ]
         );
         let plan = system_gst_plan(Some("x"), None, &b, "/run/u/g", None, "/app", &|_| None, &ex).unwrap();
@@ -289,6 +295,29 @@ mod tests {
         assert_eq!(reexec_program(Some(exe)), exe);
         assert_eq!(reexec_program(Some("")), "/proc/self/exe");
         assert_eq!(reexec_program(None), "/proc/self/exe");
+    }
+
+    /// After a self-update the updater starts the new AppImage from this process, so the
+    /// marker came along; the new mount's AppRun had reset the plugin path, the marker stopped
+    /// the re-exec, and recording was gone. A marker naming another mount re-execs.
+    #[test]
+    fn system_gst_reexecs_with_a_marker_from_another_appdir() {
+        let b = libs(&["libgstreamer-1.0.so.0"]);
+        let all = |_: &str| true;
+        let none = |_: &str| None;
+        // Our own re-exec: the marker names this mount.
+        let a = "/tmp/.mount_A";
+        assert_eq!(system_gst_plan(Some("x"), Some(a), &b, "/d", None, a, &none, &all), None);
+        // A marker from another mount (or an older build's "1").
+        let n = "/tmp/.mount_B";
+        let old_ld = "/tmp/.mount_B/usr/lib:/d:/tmp/.mount_A/usr/lib";
+        for marker in [a, "1"] {
+            let plan = system_gst_plan(Some("x"), Some(marker), &b, "/d", Some(old_ld), n, &none, &all).unwrap();
+            assert!(plan.env.contains(&("SNAPTOCURSOR_SYSTEM_GST", n.to_string())));
+            // The private dir comes first, once.
+            let ld = "/d:/tmp/.mount_B/usr/lib:/tmp/.mount_A/usr/lib".to_string();
+            assert!(plan.env.contains(&("LD_LIBRARY_PATH", ld)));
+        }
     }
 
     #[test]
