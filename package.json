@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "pnpm --filter @snaptocursor/desktop dev",
     "build": "pnpm --filter @snaptocursor/phone build && pnpm --filter @snaptocursor/settings build && pnpm --filter @snaptocursor/desktop build",
-    "test": "pnpm --filter @snaptocursor/phone build && pnpm -r --if-present test && cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml"
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm typecheck && pnpm --filter @snaptocursor/phone build && pnpm -r --if-present test && cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml"
   }
 }
