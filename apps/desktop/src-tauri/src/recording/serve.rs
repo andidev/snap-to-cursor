@@ -13,7 +13,8 @@ pub const SCHEME: &str = "rec";
 pub const MAX_CHUNK: u64 = 4 * 1024 * 1024;
 
 /// The URL the editor plays `file` (inside `captures_dir`) from: `rec://localhost/rec_<id>/take.mov`
-/// (`http://rec.localhost/…` on Windows, as WebView2 asks for custom schemes).
+/// (`http://rec.localhost/…` on Windows, as WebView2 asks for custom schemes; on Linux the
+/// loopback server's `http://127.0.0.1:<port>/<token>/…` once it runs, see [`LOOPBACK`]).
 pub fn file_url(captures_dir: &Path, file: &Path) -> Option<String> {
     let rel = file.strip_prefix(captures_dir).ok()?;
     let parts: Vec<String> = rel
@@ -23,7 +24,9 @@ pub fn file_url(captures_dir: &Path, file: &Path) -> Option<String> {
             _ => None,
         })
         .collect::<Option<_>>()?;
-    let base = if cfg!(target_os = "windows") {
+    let base = if let Some((port, token)) = LOOPBACK.get() {
+        format!("http://127.0.0.1:{port}/{token}")
+    } else if cfg!(target_os = "windows") {
         format!("http://{SCHEME}.localhost")
     } else {
         format!("{SCHEME}://localhost")
@@ -194,6 +197,112 @@ pub fn respond(captures_dir: &Path, rel: &str, range: Option<&str>) -> Response<
                 .expect("response")
         }
     }
+}
+
+
+/// Linux: WebKitGTK's `<video>` plays through GStreamer, which opens only http(s), blob and file
+/// URLs, never an app's own scheme: `rec://` failed at once ("Loading failed, error:
+/// FormatError"), so the editor showed no video and no filmstrip. There the editor's files come
+/// from a loopback HTTP server instead: 127.0.0.1 on a free port, behind a random token as the
+/// first path segment, serving what `rec://` would ([`respond`]). Its port and token.
+static LOOPBACK: std::sync::OnceLock<(u16, String)> = std::sync::OnceLock::new();
+
+/// Starts the loopback server for `captures_dir` (Linux; see [`LOOPBACK`]). Once.
+#[cfg(target_os = "linux")]
+pub fn start_loopback(captures_dir: PathBuf) -> std::io::Result<()> {
+    use base64::Engine;
+    use rand::Rng;
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+    let port = listener.local_addr()?.port();
+    let mut bytes = [0u8; 24];
+    rand::rng().fill_bytes(&mut bytes);
+    let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    if LOOPBACK.set((port, token.clone())).is_err() {
+        return Ok(());
+    }
+    std::thread::Builder::new()
+        .name("rec-loopback".into())
+        .spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let (dir, token) = (captures_dir.clone(), token.clone());
+                std::thread::spawn(move || serve_loopback(conn, &dir, &token));
+            }
+        })?;
+    Ok(())
+}
+
+/// One request on a loopback connection, then it closes.
+#[cfg(target_os = "linux")]
+fn serve_loopback(mut conn: std::net::TcpStream, captures_dir: &Path, token: &str) {
+    use std::io::Write;
+    let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+    let mut head = Vec::new();
+    let mut buf = [0u8; 2048];
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 16 * 1024 {
+        match conn.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => head.extend_from_slice(&buf[..n]),
+        }
+    }
+    let head = String::from_utf8_lossy(&head);
+    let response = match loopback_request(&head, token) {
+        Some((rel, range, head_only)) => {
+            (respond(captures_dir, &rel, range.as_deref()), head_only)
+        }
+        None => (
+            Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .body(Vec::new())
+                .expect("response"),
+            false,
+        ),
+    };
+    let _ = conn.write_all(&http_bytes(&response.0, response.1));
+}
+
+/// A loopback request's head: the file it asks for (relative to the captures directory), its
+/// `Range` header, and whether it is a HEAD. `None` for another method, or a path without the
+/// token.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn loopback_request(head: &str, token: &str) -> Option<(String, Option<String>, bool)> {
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next()?.split(' ');
+    let method = first.next()?;
+    let target = first.next()?;
+    if !matches!(method, "GET" | "HEAD") {
+        return None;
+    }
+    let path = target.split(['?', '#']).next()?;
+    let rest = path.strip_prefix('/')?.strip_prefix(token)?.strip_prefix('/')?;
+    let rel: Vec<String> = rest.split('/').map(percent_decode).collect::<Option<_>>()?;
+    let range = lines
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("range"))
+        .map(|(_, v)| v.trim().to_string());
+    Some((rel.join("/"), range, method == "HEAD"))
+}
+
+/// `r` as HTTP/1.1 bytes, closing the connection after it; no body for a HEAD.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn http_bytes(r: &Response<Vec<u8>>, head_only: bool) -> Vec<u8> {
+    let s = r.status();
+    let mut out = format!(
+        "HTTP/1.1 {} {}\r\n",
+        s.as_u16(),
+        s.canonical_reason().unwrap_or("")
+    );
+    for (k, v) in r.headers() {
+        out.push_str(&format!("{}: {}\r\n", k, v.to_str().unwrap_or("")));
+    }
+    if !r.headers().contains_key("Content-Length") {
+        out.push_str(&format!("Content-Length: {}\r\n", r.body().len()));
+    }
+    out.push_str("Connection: close\r\n\r\n");
+    let mut bytes = out.into_bytes();
+    if !head_only {
+        bytes.extend_from_slice(r.body());
+    }
+    bytes
 }
 
 /// The `rec://` handler: files are read off the main thread.
@@ -370,5 +479,34 @@ mod tests {
         assert_eq!(rec_path("http://rec.localhost.evil/rec_1/take.mov"), None);
         assert_eq!(rec_path("frozen://localhost/rec_1/take.mov"), None);
         assert_eq!(file_url(&caps, Path::new("/elsewhere/take.mov")), None);
+    }
+
+    #[test]
+    fn loopback_requests_need_the_token() {
+        let get = "GET /tok/rec_a%20b/take.webm HTTP/1.1\r\nHost: 127.0.0.1\r\nrange: bytes=10-\r\n\r\n";
+        assert_eq!(
+            loopback_request(get, "tok"),
+            Some(("rec_a b/take.webm".into(), Some("bytes=10-".into()), false))
+        );
+        let head = "HEAD /tok/rec_1/take.webm?x=1 HTTP/1.1\r\n\r\n";
+        assert_eq!(loopback_request(head, "tok"), Some(("rec_1/take.webm".into(), None, true)));
+        assert_eq!(loopback_request("GET /rec_1/take.webm HTTP/1.1\r\n\r\n", "tok"), None);
+        assert_eq!(loopback_request("GET /tokx/rec_1/take.webm HTTP/1.1\r\n\r\n", "tok"), None);
+        assert_eq!(loopback_request("POST /tok/rec_1/take.webm HTTP/1.1\r\n\r\n", "tok"), None);
+        // `..` is refused later, by `resolve`.
+        let (rel, _, _) = loopback_request("GET /tok/rec_1/../x HTTP/1.1\r\n\r\n", "tok").unwrap();
+        let (_d, caps) = store();
+        assert_eq!(respond(&caps, &rel, None).status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn loopback_answers_are_plain_http() {
+        let (_d, caps) = store();
+        let r = respond(&caps, "rec_1/take.mov", Some("bytes=0-9"));
+        let text = String::from_utf8(http_bytes(&r, false)).unwrap();
+        assert!(text.starts_with("HTTP/1.1 206 Partial Content\r\n"), "{text}");
+        assert!(text.contains("content-range: bytes 0-9/100\r\n"), "{text}");
+        assert!(text.contains("Connection: close\r\n\r\n"));
+        assert_eq!(http_bytes(&r, false).len() - http_bytes(&r, true).len(), 10);
     }
 }

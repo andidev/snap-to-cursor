@@ -482,6 +482,11 @@ pub fn run() {
                 paths.captures_dir.clone(),
                 delivery.clone(),
             ));
+            // WebKitGTK's `<video>` can't play `rec://`: the editor plays over loopback HTTP.
+            #[cfg(target_os = "linux")]
+            if let Err(e) = crate::recording::serve::start_loopback(paths.captures_dir.clone()) {
+                eprintln!("recording: the editor's video server did not start: {e}");
+            }
             let pair_requests = Arc::new(PairRequests::default());
             // Android can't resolve a Windows PC's `.local` name through Windows' own mDNS
             // responder (see `crate::mdns`), so SnapToCursor answers those lookups itself.
