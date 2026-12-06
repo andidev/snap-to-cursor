@@ -142,7 +142,11 @@ fn new_capturer(
         settings,
         // Paused: refused before the frame is copied.
         move |_| !admit.paused.load(Ordering::SeqCst) && !admit.stopping(),
-        move |frame| on_frame(&frames, &video, &frame),
+        move |frame| {
+            let result = on_frame(&frames, &video, &frame);
+            frames.frame_result(&result);
+            result
+        },
         move || {
             closed.source_lost();
             Ok(())
@@ -316,8 +320,10 @@ impl Recorder for WinRecorder {
             .lock()
             .take()
             .ok_or_else(|| anyhow!("Nothing is recording"))?;
-        let end = a.now_ms();
+        // After the capture has stopped: every frame written was stamped before `end`, so the
+        // take never runs past its `duration_ms`.
         a.shut_down();
+        let end = a.now_ms();
         let (tx, rx) = mpsc::channel();
         let sent = a.video.send(WriterMsg::Stop(end, tx));
         let written = match sent {

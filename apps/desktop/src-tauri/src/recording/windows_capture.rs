@@ -5,7 +5,7 @@
 //! Everything here only sends on the session's channel; nothing calls back into the session.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -31,6 +31,9 @@ use crate::recording::model::Source;
 use crate::recording::recorder::{RecorderEvent, StartOptions};
 use crate::recording::tap::TapFrame;
 use crate::screenshot::{windows_grab, Rect};
+
+/// Frame callback failures in a row (about a second at 30 fps) before the take fails.
+const FRAME_ERRORS: u32 = 30;
 
 pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -307,6 +310,8 @@ pub(super) struct Shared {
     pub paused: AtomicBool,
     lost: AtomicBool,
     failed: AtomicBool,
+    /// Frames in a row the callback failed on.
+    frame_errors: AtomicU32,
     pub clock: Mutex<TakeClock>,
     pub geometry: Mutex<Geometry>,
     size: Mutex<Option<(u32, u32)>>,
@@ -326,6 +331,7 @@ impl Shared {
             paused: AtomicBool::new(false),
             lost: AtomicBool::new(false),
             failed: AtomicBool::new(false),
+            frame_errors: AtomicU32::new(0),
             clock: Mutex::new(TakeClock::new()),
             geometry: Mutex::new(plan.geometry),
             size: Mutex::new(plan.size),
@@ -365,6 +371,24 @@ impl Shared {
         eprintln!("recording: {why}");
         if !self.failed.swap(true, Ordering::SeqCst) {
             self.send(RecorderEvent::Failed(why));
+        }
+    }
+
+    /// Counts the frame callback's failures in a row: a capture that keeps failing (the
+    /// frame's time or pixels can't be read) would leave a silently frozen take, so after
+    /// [`FRAME_ERRORS`] of them the take fails, once.
+    pub fn frame_result(&self, result: &windows::core::Result<()>) {
+        match result {
+            Ok(()) => self.frame_errors.store(0, Ordering::SeqCst),
+            Err(e) => {
+                let n = self.frame_errors.fetch_add(1, Ordering::SeqCst) + 1;
+                if n == 1 {
+                    eprintln!("recording: a frame couldn't be read: {e}");
+                }
+                if n == FRAME_ERRORS {
+                    self.fail(format!("the screen capture keeps failing: {e}"));
+                }
+            }
         }
     }
 

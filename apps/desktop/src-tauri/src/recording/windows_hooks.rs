@@ -15,7 +15,7 @@ use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, EnumWindows, GetMessageW, GetWindowDisplayAffinity,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, PeekMessageW,
+    GetWindowThreadProcessId, InternalGetWindowText, IsIconic, IsWindow, PeekMessageW,
     PostThreadMessageW, SetWindowDisplayAffinity, SetWindowsHookExW, TranslateMessage,
     UnhookWindowsHookEx, HC_ACTION, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WDA_EXCLUDEFROMCAPTURE,
     WDA_NONE, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN,
@@ -142,8 +142,9 @@ fn own_windows() -> Vec<(isize, String)> {
         .into_iter()
         .map(|h| {
             let mut buf = [0u16; 256];
-            // SAFETY: the buffer's length is passed with it.
-            let n = unsafe { GetWindowTextW(HWND(h as _), &mut buf) };
+            // SAFETY: the buffer's length is passed with it. InternalGetWindowText reads the
+            // title without sending WM_GETTEXT, so a busy UI thread (WebView2) can't block us.
+            let n = unsafe { InternalGetWindowText(HWND(h as _), &mut buf) };
             (h, String::from_utf16_lossy(&buf[..n.max(0) as usize]))
         })
         .collect()
@@ -201,6 +202,13 @@ impl Exclusion {
                 }
             }
         }
+    }
+}
+
+impl Drop for Exclusion {
+    /// Our windows never stay excluded, even when the poll thread never ran.
+    fn drop(&mut self) {
+        self.reset();
     }
 }
 
