@@ -46,8 +46,6 @@ struct Shared {
 impl Shared {
     async fn close(&self) {
         let _ = tokio::time::timeout(CLOSE_TIMEOUT, self.session.close()).await;
-        // Keeps the connection the session lives on until it is closed.
-        let _ = &self.conn;
     }
 }
 
@@ -197,11 +195,16 @@ pub fn portal_available() -> bool {
 
 type LostFn = Box<dyn FnOnce() + Send>;
 
-/// Calls `on_lost` the first time; later calls (and calls before it is armed) do nothing.
-fn fire(lost: &Mutex<Option<LostFn>>) {
+/// Calls `on_lost` the first time and says so; later calls (and calls before it is armed) do
+/// nothing.
+fn fire(lost: &Mutex<Option<LostFn>>) -> bool {
     let f = lost.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(f) = f {
-        f();
+    match f {
+        Some(f) => {
+            f();
+            true
+        }
+        None => false,
     }
 }
 
@@ -368,7 +371,9 @@ impl Capture {
                         }
                         Ok(gst::FlowSuccess::Ok)
                     })
-                    .eos(move |_| fire(&lost_at_eos))
+                    .eos(move |_| {
+                        fire(&lost_at_eos);
+                    })
                     .build(),
             )
             .build();
@@ -387,18 +392,20 @@ impl Capture {
             .context("cannot link the screen capture")?;
         reach(&capture.pipeline, gst::State::Playing, "cannot capture the screen")?;
         capture.wait_for_caps()?;
-        // Armed only now: a failure before this is start's error, not a lost stream.
-        *capture.lost.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(on_lost));
+        // Nothing drains the bus during a take, so only an error that start must still see
+        // stays on it: once `on_lost` is armed an error fires it and is dropped; before that it
+        // waits for the check below and is start's error. Everything else is dropped.
         let lost_on_error = capture.lost.clone();
         if let Some(bus) = capture.pipeline.bus() {
-            bus.set_sync_handler(move |_, msg| {
-                if matches!(msg.view(), gst::MessageView::Error(_)) {
-                    fire(&lost_on_error);
-                }
-                gst::BusSyncReply::Pass
+            bus.set_sync_handler(move |_, msg| match msg.view() {
+                gst::MessageView::Error(_) if !fire(&lost_on_error) => gst::BusSyncReply::Pass,
+                _ => gst::BusSyncReply::Drop,
             });
         }
+        // Armed only now: a failure before this is start's error, not a lost stream.
+        *capture.lost.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(on_lost));
         if let Some(e) = bus_error(&capture.pipeline) {
+            // Dropping the capture disarms `on_lost`, so the error is start's alone.
             return Err(anyhow!("cannot capture the screen: {e}"));
         }
         if sink.is_eos() {

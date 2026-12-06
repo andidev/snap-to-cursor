@@ -375,16 +375,22 @@ pub fn mouse_location() -> Option<Point> {
     }
     let app = APP.get()?;
     let p = app.cursor_position().ok()?;
+    physical_to_points(p.x, p.y)
+}
+
+/// An X11 root-window position (physical px) in points, through the scale of the display
+/// holding it; `None` off every display. Without the app's display list (tests), px are points.
+pub fn physical_to_points(x: f64, y: f64) -> Option<Point> {
     let ms = monitors();
+    if ms.is_empty() && APP.get().is_none() {
+        return Some(Point { x, y });
+    }
     let m = ms.iter().find(|m| {
-        p.x >= m.x as f64
-            && p.y >= m.y as f64
-            && p.x < m.x as f64 + m.w as f64
-            && p.y < m.y as f64 + m.h as f64
+        x >= m.x as f64 && y >= m.y as f64 && x < m.x as f64 + m.w as f64 && y < m.y as f64 + m.h as f64
     })?;
     Some(Point {
-        x: p.x / m.scale,
-        y: p.y / m.scale,
+        x: x / m.scale,
+        y: y / m.scale,
     })
 }
 

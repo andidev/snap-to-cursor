@@ -196,7 +196,9 @@ pub fn recording_size(points: (f64, f64), scale: f64) -> ((u32, u32), f64) {
 }
 
 /// Which listed windows (`(owner pid, title)` each) to leave out of a display recording:
-/// only `own_pid`'s windows whose title is exactly one of `titles`.
+/// only `own_pid`'s windows whose title is exactly one of `titles`. (The ScreenCast portal
+/// can't leave windows out, so Linux has no use for it.)
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub fn windows_to_exclude(
     windows: &[(i32, String)],
     own_pid: i32,

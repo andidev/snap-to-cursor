@@ -563,7 +563,7 @@ pub fn setup(
         recovered.len()
     );
     let settings = RecordingSettings::load(&data_dir.join(RECORDING_FILE));
-    let recorder = platform_recorder();
+    let recorder = platform_recorder(&crate::config::Paths::under(data_dir).screencast_token_file);
     let session = RecSession::new(
         store,
         settings.clone(),

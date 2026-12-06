@@ -179,19 +179,30 @@ impl Recorder for Unsupported {
     }
 }
 
-/// This OS's recorder: ScreenCaptureKit on the Mac, Windows.Graphics.Capture on Windows,
-/// unsupported elsewhere for now.
-pub fn platform_recorder() -> Arc<dyn Recorder> {
+/// This OS's recorder: ScreenCaptureKit on the Mac, Windows.Graphics.Capture on Windows, the
+/// ScreenCast portal and GStreamer on Linux (restoring its grant from `screencast_token_file`,
+/// per launch context), unsupported elsewhere.
+pub fn platform_recorder(screencast_token_file: &Path) -> Arc<dyn Recorder> {
     #[cfg(target_os = "macos")]
     {
+        let _ = screencast_token_file;
         Arc::new(crate::recording::macos::MacRecorder::new())
     }
     #[cfg(target_os = "windows")]
     {
+        let _ = screencast_token_file;
         Arc::new(crate::recording::windows::WinRecorder::new())
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
     {
+        use crate::recording::linux_capture::launch_token_file;
+        Arc::new(crate::recording::linux::LinuxRecorder::new(launch_token_file(
+            screencast_token_file,
+        )))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        let _ = screencast_token_file;
         Arc::new(Unsupported)
     }
 }
@@ -205,18 +216,20 @@ pub struct MicDevice {
 
 /// The microphones this system has now; empty where recording isn't supported.
 pub fn mic_devices() -> Vec<MicDevice> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
         #[cfg(target_os = "macos")]
         use crate::recording::macos::mic_devices as list;
         #[cfg(target_os = "windows")]
         use crate::recording::windows::mic_devices as list;
+        #[cfg(target_os = "linux")]
+        use crate::recording::linux::mic_devices as list;
         list()
             .into_iter()
             .map(|(id, name)| MicDevice { id, name })
             .collect()
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         Vec::new()
     }
