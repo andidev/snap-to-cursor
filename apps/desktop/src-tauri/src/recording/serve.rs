@@ -199,7 +199,6 @@ pub fn respond(captures_dir: &Path, rel: &str, range: Option<&str>) -> Response<
     }
 }
 
-
 /// Linux: WebKitGTK's `<video>` plays through GStreamer, which opens only http(s), blob and file
 /// URLs, never an app's own scheme: `rec://` failed at once ("Loading failed, error:
 /// FormatError"), so the editor showed no video and no filmstrip. There the editor's files come

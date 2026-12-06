@@ -285,9 +285,6 @@ mod tests {
         assert_eq!(names, ["LD_LIBRARY_PATH", "SNAPTOCURSOR_SYSTEM_GST"]);
     }
 
-    /// The AppImage's AppRun sets the plugin path to its own dir, which has no plugins
-    /// (`$APPDIR/usr/lib/gstreamer-1.0:`): GStreamer then skipped the system's, and recording
-    /// was off in the AppImage on the VM. The system's plugins go after it.
     /// The AppImage's re-exec ran `/proc/self/exe`, so the app was named `exe` on the VM.
     #[test]
     fn the_reexec_keeps_the_programs_name() {
@@ -320,6 +317,9 @@ mod tests {
         }
     }
 
+    /// The AppImage's AppRun sets the plugin path to its own dir, which has no plugins
+    /// (`$APPDIR/usr/lib/gstreamer-1.0:`): GStreamer then skipped the system's, and recording
+    /// was off in the AppImage on the VM. The system's plugins go after it.
     #[test]
     fn system_gst_adds_the_system_plugins_to_the_appruns_path() {
         let b = libs(&["libgstreamer-1.0.so.0"]);
