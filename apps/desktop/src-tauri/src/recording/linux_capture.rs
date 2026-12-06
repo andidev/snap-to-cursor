@@ -34,6 +34,17 @@ const START_TIMEOUT: Duration = Duration::from_secs(120);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long the stream may take to agree on a frame format once the pipeline plays.
 const CAPS_TIMEOUT: Duration = Duration::from_secs(5);
+/// A Start that took longer than this showed the portal's dialog (a restored grant answers in
+/// about 300 ms).
+const ASKED_AFTER: Duration = Duration::from_millis(900);
+/// How long the portal's dialog takes to fade out after Share: the take waits it out, or its
+/// first frames held the fading dialog (seen on GNOME 46).
+const DIALOG_FADE: Duration = Duration::from_millis(500);
+
+/// Whether a Start showed the dialog: there was no token, or it took as long as a person does.
+fn asked_for_share(had_token: bool, took: Duration) -> bool {
+    !had_token || took > ASKED_AFTER
+}
 
 /// What the portal hands back for one Start.
 struct Shared {
@@ -288,7 +299,9 @@ impl Capture {
         let displays = crate::screenshot::linux_grab::displays().len().max(1);
 
         let saved = read_token(token_file);
+        let asked_at = Instant::now();
         let first = dbus_block_on(share(saved.as_deref()));
+        let mut asked = asked_for_share(saved.is_some(), asked_at.elapsed());
         let shared = match first {
             Ok(s) => s,
             Err(failure) => {
@@ -314,6 +327,7 @@ impl Capture {
                 // The token restored another screen: forget it and ask.
                 delete_token(token_file);
                 let again = dbus_block_on(share(None)).map_err(ShareFailure::error)?;
+                asked = true;
                 match pick_stream(&again.streams, place, displays) {
                     Some(node) => (again, node),
                     None => {
@@ -339,6 +353,9 @@ impl Capture {
                 return Err(e);
             }
         };
+        if asked {
+            std::thread::sleep(DIALOG_FADE);
+        }
         Self::play(shared, remote, node, display, area, on_frame, on_lost)
     }
 
@@ -501,6 +518,13 @@ impl Drop for Capture {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn a_start_that_asked_waits_for_the_dialog_to_fade() {
+        assert!(asked_for_share(false, Duration::from_millis(100)));
+        assert!(!asked_for_share(true, Duration::from_millis(300)));
+        assert!(asked_for_share(true, Duration::from_secs(3)));
+    }
 
     /// An error before `on_lost` is armed stays for start; once armed it fires `on_lost` once, and
     /// every later error is dropped.
