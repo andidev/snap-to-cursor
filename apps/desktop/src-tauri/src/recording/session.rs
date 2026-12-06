@@ -51,7 +51,13 @@ pub const FAILURE_TITLE: &str = "Couldn't save the recording";
 const COPIED_NOTE: &str = "Copied. Press ⌘V where you want it.";
 #[cfg(not(target_os = "macos"))]
 const COPIED_NOTE: &str = "Copied. Press Ctrl+V where you want it.";
-pub const NEEDS_MACOS_15: &str = "Screen recordings need macOS 15 Sequoia or later.";
+/// Why recording isn't available here, in Settings and from the record shortcut.
+#[cfg(target_os = "macos")]
+pub const UNSUPPORTED: &str = "Screen recordings need macOS 15 Sequoia or later.";
+#[cfg(target_os = "windows")]
+pub const UNSUPPORTED: &str = "Screen recordings need Windows 10 version 2004 or later.";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub const UNSUPPORTED: &str = "Screen recordings need the ScreenCast portal and GStreamer's PipeWire and VP8 plugins (gstreamer1.0-pipewire, gstreamer1.0-plugins-good).";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -354,7 +360,7 @@ impl RecSession {
 
     /// A pick in Video mode: shows the ready state for `source`.
     pub fn ready(&self, source: Source) -> anyhow::Result<()> {
-        anyhow::ensure!(self.recorder.supported(), NEEDS_MACOS_15);
+        anyhow::ensure!(self.recorder.supported(), UNSUPPORTED);
         let mut st = self.lock();
         anyhow::ensure!(st.phase == Phase::Idle, "A recording is already open");
         st.source = Some(source);

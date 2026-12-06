@@ -1014,7 +1014,7 @@ impl Recorder for LinuxRecorder {
             bail!("Window recording isn't available on Linux");
         }
         if !os_supported() {
-            bail!("Screen recordings need the ScreenCast portal and GStreamer's PipeWire and VP8 plugins (gstreamer1.0-pipewire, gstreamer1.0-plugins-good).");
+            bail!(crate::recording::session::UNSUPPORTED);
         }
         let mut active = self.lock();
         anyhow::ensure!(active.is_none(), "A recording is already running");

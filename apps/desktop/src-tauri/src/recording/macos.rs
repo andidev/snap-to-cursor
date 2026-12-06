@@ -221,7 +221,7 @@ impl Recorder for MacRecorder {
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
             os_supported(),
-            "Screen recordings need macOS 15 Sequoia or later."
+            crate::recording::session::UNSUPPORTED
         );
         let mut active = self.lock();
         anyhow::ensure!(active.is_none(), "A recording is already running");

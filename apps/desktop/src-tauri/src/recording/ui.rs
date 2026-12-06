@@ -117,7 +117,8 @@ pub struct MicState {
 /// What Settings shows in its Screen recordings group and the Microphone permission row.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RecordingView {
-    /// macOS 15 or later.
+    /// Recording works here: macOS 15 or later, Windows 10 2004 or later, or Linux with the
+    /// ScreenCast portal and GStreamer's plugins (see [`crate::recording::session::UNSUPPORTED`]).
     pub supported: bool,
     pub config: RecordingConfig,
     /// `not_asked`, `allowed` or `denied`.
@@ -589,7 +590,7 @@ fn can_take_pick(supported: bool, phase: Phase) -> Result<(), String> {
     match phase {
         Phase::Ready | Phase::Countdown => Ok(()),
         Phase::Idle if supported => Ok(()),
-        Phase::Idle => Err(crate::recording::session::NEEDS_MACOS_15.into()),
+        Phase::Idle => Err(crate::recording::session::UNSUPPORTED.into()),
         _ => Err("A recording is already open".into()),
     }
 }
@@ -725,7 +726,7 @@ fn record_shortcut_unavailable() -> Option<String> {
 pub fn change_shortcut(app: &AppHandle, accelerator: &str) -> Result<RecordingConfig, String> {
     let rec = state(app).ok_or("Screen recording isn't available")?;
     if !rec.supported() {
-        return Err("Screen recordings need macOS 15 Sequoia or later.".into());
+        return Err(crate::recording::session::UNSUPPORTED.into());
     }
     crate::commands::validate_shortcut(accelerator)?;
     if let Some(why) = record_shortcut_unavailable() {
@@ -1890,7 +1891,13 @@ mod tests {
         assert!(can_take_pick(true, Phase::Idle).is_ok());
         assert!(can_take_pick(true, Phase::Ready).is_ok());
         assert!(can_take_pick(true, Phase::Countdown).is_ok());
-        assert!(can_take_pick(false, Phase::Idle).is_err());
+        assert_eq!(can_take_pick(false, Phase::Idle), Err(crate::recording::session::UNSUPPORTED.into()));
+        #[cfg(target_os = "linux")]
+        assert!(crate::recording::session::UNSUPPORTED.contains("ScreenCast portal"));
+        #[cfg(target_os = "windows")]
+        assert!(crate::recording::session::UNSUPPORTED.contains("Windows 10 version 2004"));
+        #[cfg(target_os = "macos")]
+        assert!(crate::recording::session::UNSUPPORTED.contains("macOS 15"));
         for p in [Phase::Recording, Phase::Paused, Phase::Editing, Phase::Exporting] {
             assert!(can_take_pick(true, p).is_err(), "{p:?}");
         }
