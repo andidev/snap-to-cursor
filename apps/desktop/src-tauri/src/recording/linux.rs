@@ -42,6 +42,8 @@ const VIDEO_QUEUE: usize = 4;
 const AUDIO_EVERY: Duration = Duration::from_millis(20);
 /// The GStreamer elements a take needs.
 const ELEMENTS: [&str; 4] = ["pipewiresrc", "vp8enc", "webmmux", "vp8dec"];
+/// How long a start waits for the ScreenCast portal's first answer.
+const PORTAL_WAIT: Duration = Duration::from_secs(10);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -1033,8 +1035,9 @@ impl Recorder for LinuxRecorder {
         if matches!(opts.source, Source::Window { .. }) {
             bail!("Window recording isn't available on Linux");
         }
-        if !os_supported() {
-            bail!(crate::recording::session::UNSUPPORTED);
+        // The portal is asked in the background: a start soon after launch waits for it.
+        if wait_supported(PORTAL_WAIT) != Some(true) {
+            bail!(refused_here().unwrap_or(crate::recording::session::UNSUPPORTED));
         }
         let mut active = self.lock();
         anyhow::ensure!(active.is_none(), "A recording is already running");

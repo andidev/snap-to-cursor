@@ -163,8 +163,9 @@ fn lx_records_two_seconds_of_main_display() {
     let _hw = hardware();
     let dir = tempfile::tempdir().unwrap();
     let r = recorder();
-    assert!(r.supported());
+    // A new process: the portal hasn't answered yet, and the start waits for it.
     let (info, seen) = record(&r, dir.path(), main_display(), &[(2000, false)]);
+    assert!(r.supported());
     assert_eq!(info.path, dir.path().join("take.webm"));
     assert!(info.path.is_file());
     assert!((1700..=2600).contains(&info.duration_ms), "duration {} ms", info.duration_ms);
@@ -213,7 +214,9 @@ fn lx_still_screen_keeps_its_length() {
     let _hw = hardware();
     let dir = tempfile::tempdir().unwrap();
     let r = recorder();
+    // A new process: the portal hasn't answered yet, and the start waits for it.
     let (info, seen) = record(&r, dir.path(), main_display(), &[(2000, false)]);
+    assert!(r.supported());
     assert!(info.duration_ms >= 1700, "duration {} ms", info.duration_ms);
     let ms = file_ms(&info.path);
     assert!(ms >= 1700, "the file holds {ms} ms");
