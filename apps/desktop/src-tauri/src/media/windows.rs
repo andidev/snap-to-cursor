@@ -155,10 +155,19 @@ impl MediaBackend for WinMedia {
 
     fn frames_between(
         &self,
-        _path: &Path,
-        _times_s: &[f64],
+        path: &Path,
+        times_s: &[f64],
     ) -> anyhow::Result<Vec<anyhow::Result<DynamicImage>>> {
-        Err(MissingCodec("Frame stepping is not supported on this system yet.".into()).into())
+        let _com = Com::init()?;
+        let video = Video::open(path)?;
+        Ok(times_s
+            .iter()
+            .map(|&t| {
+                video
+                    .frame_at(t)
+                    .with_context(|| format!("frame at {t:.3}s"))
+            })
+            .collect())
     }
 
     fn video_duration_secs(&self, path: &Path) -> anyhow::Result<f64> {
@@ -167,7 +176,7 @@ impl MediaBackend for WinMedia {
     }
 }
 
-fn mf_started() -> anyhow::Result<()> {
+pub(crate) fn mf_started() -> anyhow::Result<()> {
     static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
     STARTED
         // SAFETY: MFStartup once per process; never shut down, as the app runs until it exits.

@@ -28,4 +28,6 @@ pub mod ui;
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
+pub(crate) mod windows_encode;
+#[cfg(target_os = "windows")]
 mod windows_rules;
