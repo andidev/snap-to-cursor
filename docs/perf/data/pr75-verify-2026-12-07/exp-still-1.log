@@ -1,0 +1,15 @@
+recording: 1 interrupted recording(s) marked failed
+screenshot: shortcut→overlay visible 65 ms
+grab: 1 displays in 58 ms (window list 2 ms, 9 windows; screenshots 55 ms)
+screenshot: shortcut→frozen ready 74 ms
+screenshot: encode display 1 (2560x1600) 5 ms
+screenshot: shortcut→images sent 99 ms
+perf-rec: transform 0 category 302EA3FC-AA5F-47F9-9F7A-C2188BB16302 name "?" clsid None hardware false
+perf-rec: transform 1 category F79EAC7D-E545-4387-BDEE-D647D7BDE42A name "?" clsid Some(4BE8D3C0-0515-4A37-AD55-E4BAE19AF471) hardware true
+perf-rec: readback=2.07ms x3.0/s (6ms/s) fit=3.49ms x3.0/s (10ms/s) tap=2.01ms x3.0/s (6ms/s) callback=7.59ms x3.0/s (23ms/s) mfbuffer=4.38ms x1.2/s (5ms/s) write_video=0.96ms x1.0/s (1ms/s) dropped=0.00ms x1.8/s (0ms/s)
+perf-rec: readback=1.84ms x1.0/s (2ms/s) fit=1.57ms x1.0/s (2ms/s) tap=1.66ms x1.0/s (2ms/s) callback=5.08ms x1.0/s (5ms/s) mfbuffer=4.32ms x1.0/s (4ms/s) write_video=0.02ms x1.0/s (0ms/s)
+perf-rec: readback=2.10ms x1.0/s (2ms/s) fit=1.69ms x1.0/s (2ms/s) tap=2.23ms x1.0/s (2ms/s) callback=6.03ms x1.0/s (6ms/s) mfbuffer=4.49ms x1.0/s (4ms/s) write_video=0.02ms x1.0/s (0ms/s)
+perf-rec: readback=1.68ms x1.0/s (2ms/s) fit=1.63ms x1.0/s (2ms/s) tap=0.57ms x1.0/s (1ms/s) callback=3.88ms x1.0/s (4ms/s) mfbuffer=4.26ms x1.0/s (4ms/s) write_video=0.02ms x1.0/s (0ms/s)
+perf-rec: readback=1.96ms x1.0/s (2ms/s) fit=1.56ms x1.0/s (2ms/s) tap=0.63ms x1.0/s (1ms/s) callback=4.16ms x1.0/s (4ms/s) mfbuffer=4.42ms x1.0/s (4ms/s) write_video=0.02ms x1.0/s (0ms/s)
+perf-rec: readback=2.01ms x0.4/s (1ms/s) fit=1.47ms x0.4/s (1ms/s) tap=0.00ms x0.4/s (0ms/s) callback=3.49ms x0.4/s (1ms/s) mfbuffer=4.55ms x0.4/s (2ms/s) write_video=0.01ms x0.8/s (0ms/s)
+perf-rec:
