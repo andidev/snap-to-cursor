@@ -7,6 +7,9 @@
 //! - `invisible` (Windows): also tells WebView2 the page is hidden (`ICoreWebView2Controller::
 //!   IsVisible`); hiding a window alone doesn't, so WebView2 still treats it as on screen.
 //! - `lowmem` (Windows): `MemoryUsageTargetLevel` Low while hidden, Normal again before it shows.
+//! - `trim`: 3 s after a hide, gives freed heap memory back to the system: `malloc_trim(0)` on
+//!   Linux (glibc keeps what the recording threads' arenas freed), `HeapOptimizeResources` on
+//!   Windows.
 //!
 //! Unset, [`hide`] is `w.hide()` and [`before_show`] does nothing: the app behaves as before.
 //! macOS has its own fix (`screenshot::ui::shrink_hidden`) and doesn't use this.
@@ -22,6 +25,7 @@ struct Mode {
     shrink: bool,
     invisible: bool,
     lowmem: bool,
+    trim: bool,
 }
 
 fn mode() -> &'static Mode {
@@ -34,6 +38,7 @@ fn mode() -> &'static Mode {
                 "shrink" => m.shrink = true,
                 "invisible" => m.invisible = true,
                 "lowmem" => m.lowmem = true,
+                "trim" => m.trim = true,
                 _ => {}
             }
         }
@@ -54,6 +59,9 @@ static SHOWS: AtomicU64 = AtomicU64::new(0);
 pub fn hide(w: &WebviewWindow) {
     let m = mode();
     page_hidden(w, true);
+    if m.trim {
+        trim_soon();
+    }
     if !m.shrink || !w.is_visible().unwrap_or(false) {
         let _ = w.hide();
         return;
@@ -173,3 +181,52 @@ fn force_hidden(w: &WebviewWindow) {
 
 #[cfg(not(target_os = "windows"))]
 fn force_hidden(_: &WebviewWindow) {}
+
+/// `trim`: once, 3 s after the last of a burst of hides (the editors close meanwhile).
+fn trim_soon() {
+    use std::sync::atomic::AtomicBool;
+    static PENDING: AtomicBool = AtomicBool::new(false);
+    if PENDING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(3));
+        PENDING.store(false, Ordering::Relaxed);
+        trim();
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn trim() {
+    // SAFETY: glibc's malloc_trim, safe from any thread.
+    let freed = unsafe { libc::malloc_trim(0) };
+    eprintln!("hide-experiment: malloc_trim(0) = {freed}");
+}
+
+#[cfg(target_os = "windows")]
+fn trim() {
+    use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
+    // HEAP_OPTIMIZE_RESOURCES_INFORMATION, version 1 (not in the windows crate).
+    #[repr(C)]
+    struct Info {
+        version: u32,
+        flags: u32,
+    }
+    let info = Info {
+        version: 1,
+        flags: 0,
+    };
+    // SAFETY: a null heap means all of the process's heaps; `info` lives through the call.
+    let r = unsafe {
+        HeapSetInformation(
+            None,
+            HeapOptimizeResources,
+            Some(&info as *const _ as *const core::ffi::c_void),
+            std::mem::size_of_val(&info),
+        )
+    };
+    eprintln!("hide-experiment: HeapOptimizeResources {r:?}");
+}
+
+#[cfg(target_os = "macos")]
+fn trim() {}

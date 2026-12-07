@@ -80,22 +80,43 @@ for (const [s, name] of present) out.push(`| ${name} | ${GROUPS.map(([g]) => cel
 
 // Per process: a stable name across scenarios and runs. WebView2 renderers by their
 // --renderer-client-id (creation order); WebKitWebProcess by its first argument (its id).
+// Optional window names: a second argument `names.csv` with lines `<process key>,<window>`
+// (from win-map-renderers.ps1 / linux-map-web-processes.sh, keyed like below).
+const names = process.argv[3]
+  ? Object.fromEntries(readFileSync(process.argv[3], "utf8").split(/\r?\n/).filter((l) => l && !l.startsWith("#")).map((l) => l.split(",").map((s) => s.trim())))
+  : {};
 function key(p) {
-  if (p.group === "wv-renderer") return `renderer #${(p.cmdline.match(/--renderer-client-id=(\d+)/) || [])[1]}`;
-  if (p.group === "wv-utility") return `utility ${(p.cmdline.match(/--utility-sub-type=([\w.]+)/) || [, "?"])[1]}`;
-  if (p.group === "wk-web") return `WebKitWebProcess ${p.cmdline.trim().split(/\s+/)[1] ?? "?"}`;
-  return p.group.replace(/^wv-/, "");
+  let k;
+  if (p.group === "wv-renderer") k = `renderer #${(p.cmdline.match(/--renderer-client-id=(\d+)/) || [])[1]}`;
+  else if (p.group === "wv-utility") k = `utility ${(p.cmdline.match(/--utility-sub-type=([\w.]+)/) || [, "?"])[1]}`;
+  else if (p.group === "wk-web") k = `WebKitWebProcess ${p.cmdline.trim().split(/\s+/)[1] ?? "?"}`;
+  else k = p.group.replace(/^wv-/, "");
+  return names[k] ? `${k} (${names[k]})` : k;
 }
 const PER = ["S1_idle", "S3_picker", "S4_editor", "S5_recording", "S6_video_editor", "S7_idle_after",
   "S8_after_cycle_1", "S8_after_cycle_2", "S8_after_cycle_3", "S9_late_idle"].filter((s) => procs.some((p) => p.scenario === s));
 const keys = [...new Set(procs.map(key))].sort((a, b) => {
-  const n = (k) => Number((k.match(/(\d+)$/) || [, 1e9])[1]);
-  return a.replace(/\d+$/, "").localeCompare(b.replace(/\d+$/, "")) || n(a) - n(b);
+  const base = (k) => k.replace(/ \(.*\)$/, "");
+  const n = (k) => Number((base(k).match(/(\d+)$/) || [, 1e9])[1]);
+  return base(a).replace(/\d+$/, "").localeCompare(base(b).replace(/\d+$/, "")) || n(a) - n(b);
 });
 out.push("", `Per process (${win ? "private bytes" : "Pss"}, MB, median of runs; – = not alive):`, "");
 out.push(`| Process | ${PER.map((s) => s.replace(/_.*/, "").replace("S8", "S8." + (s.match(/(\d)$/) || [, ""])[1]).replace(/\.$/, "")).join(" | ")} |`);
 out.push(`|---|${PER.map(() => "---").join("|")}|`);
 for (const k of keys) {
   out.push(`| ${k} | ${PER.map((s) => { const v = procs.filter((p) => p.scenario === s && key(p) === k).map((p) => Number(p[MEM])); return v.length ? fmt(median(v)) : "–"; }).join(" | ")} |`);
+}
+// The picker's own timings, from the app's stderr (win-baseline.ps1 -AppLog, linux-baseline.sh).
+import { readdirSync } from "node:fs";
+const logs = readdirSync(dir).filter((f) => /^app-run\d+\.log$/.test(f));
+if (logs.length) {
+  const t = {};
+  for (const f of logs) {
+    for (const m of readFileSync(join(dir, f), "utf8").matchAll(/shortcut.{1,3}(overlay visible|frozen ready) (\d+) ms/g)) {
+      (t[m[1]] ??= []).push(Number(m[2]));
+    }
+  }
+  out.push("", `Picker timings over all picker opens (${logs.length} runs), ms:`, "");
+  for (const [k, v] of Object.entries(t)) out.push(`- shortcut→${k}: median ${median(v)}, ${Math.min(...v)}–${Math.max(...v)} (n=${v.length})`);
 }
 console.log(out.join("\n"));

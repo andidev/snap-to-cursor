@@ -83,6 +83,22 @@ try:
         time.sleep(0.06)
         s.NotifyPointerButton(BTN_LEFT, False)
         time.sleep(0.12)
+    elif cmd == "clicks":
+        # x y [x y ...]: clicks one after another, 1.5 s apart, in this one session: a new session
+        # closes an open menu, so a menu item needs the click that opened the menu in the same one.
+        # After the first point the pointer moves relative to the last one: through the top-left
+        # corner (move_to) it would hit GNOME's hot corner, which closes the menu.
+        pts = list(map(float, args))
+        for i in range(0, len(pts), 2):
+            if i == 0:
+                move_to(pts[0], pts[1])
+            else:
+                s.NotifyPointerMotionRelative(pts[i] - pts[i - 2], pts[i + 1] - pts[i - 1])
+                time.sleep(0.3)
+            s.NotifyPointerButton(BTN_LEFT, True)
+            time.sleep(0.06)
+            s.NotifyPointerButton(BTN_LEFT, False)
+            time.sleep(1.5)
     else:
         sys.exit(__doc__)
     time.sleep(0.1)

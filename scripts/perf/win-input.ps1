@@ -35,6 +35,26 @@ public static class PerfInput {
   public static int ScreenW() { return GetSystemMetrics(0); }
   public static int ScreenH() { return GetSystemMetrics(1); }
   public static uint ForegroundPid() { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return p; }
+  delegate bool EnumProc(IntPtr h, IntPtr p);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr p);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+  // Brings a visible "SnapToCursor ..." window of process `pid` back to the front (an Alt tap
+  // first, which Windows requires of a background process): another app had taken it.
+  public static bool ToFront(uint pid) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, p) => {
+      uint wp; GetWindowThreadProcessId(h, out wp);
+      if (wp != pid || !IsWindowVisible(h)) return true;
+      var t = new System.Text.StringBuilder(256); GetWindowText(h, t, 256);
+      if (!t.ToString().StartsWith("SnapToCursor ")) return true;
+      found = h; return false;
+    }, IntPtr.Zero);
+    if (found == IntPtr.Zero) return false;
+    keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
+    SetForegroundWindow(found); Thread.Sleep(300);
+    return ForegroundPid() == pid;
+  }
   public static bool CloseWindow(string title) {
     IntPtr h = FindWindow(null, title); if (h == IntPtr.Zero) return false;
     return PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero);
