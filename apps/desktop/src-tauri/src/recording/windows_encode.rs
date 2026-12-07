@@ -179,7 +179,12 @@ impl TakeWriter {
         };
         let (writer, video, audio) = match gpu {
             Some(w) => w,
-            None => TakeWriter::open(path, width, height, fps, audio, None)?,
+            None => {
+                // A failed `open` has dropped its writer already; a file it made is removed, so
+                // the retry starts from nothing.
+                let _ = std::fs::remove_file(path);
+                TakeWriter::open(path, width, height, fps, audio, None)?
+            }
         };
         Ok(TakeWriter {
             writer,
