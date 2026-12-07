@@ -25,18 +25,61 @@ pub const OVERRIDE_ENV: &str = "SNAPTOCURSOR_UPDATE_URL";
 pub const CONFIRM_TEXT: &str = "An agent is waiting for a capture. Update and restart anyway?";
 
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(10);
-const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 /// How often the loop looks at the clock. Sleep timers stop while the Mac sleeps, so the
 /// schedule is kept in wall-clock time and only this short tick is a timer.
 const TICK: Duration = Duration::from_secs(10 * 60);
+/// A tick this much later than the last one means the computer slept in between.
+const WAKE_GAP: Duration = Duration::from_secs(15 * 60);
+/// On waking, check only when the last check is older than this.
+const WAKE_STALE: Duration = Duration::from_secs(60 * 60);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// A stalled download gives up, so the menu can't stay on "Downloading update…".
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
-/// When to check next: a day after a check that worked, an hour after one that failed.
+/// When to check next: 6 hours after a check that worked, an hour after one that failed.
 pub fn next_check(succeeded: bool, now: SystemTime) -> SystemTime {
     now + if succeeded { CHECK_EVERY } else { RETRY_AFTER }
+}
+
+/// Whether the loop should check on this tick: when the next check is due, or when the
+/// computer has just woken (the last tick is long past) and the last check is over an hour old.
+pub fn should_check_now(
+    now: SystemTime,
+    due: SystemTime,
+    last_tick: SystemTime,
+    checked_at: Option<SystemTime>,
+) -> bool {
+    if now >= due {
+        return true;
+    }
+    let woke = now.duration_since(last_tick).unwrap_or_default() > WAKE_GAP;
+    let stale = checked_at.map_or(true, |c| now.duration_since(c).unwrap_or_default() > WAKE_STALE);
+    woke && stale
+}
+
+/// What a check found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CheckOutcome {
+    Found(String),
+    UpToDate,
+    Failed(String),
+}
+
+/// Whether finding a new version sends the notification. A check the owner asked for answers
+/// in its own dialog or in Settings, so it finds quietly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Announce {
+    Notify,
+    Quiet,
+}
+
+/// The background schedule and what the last check found, for Settings.
+struct Schedule {
+    due: SystemTime,
+    checked_at: Option<SystemTime>,
+    check_failed: bool,
 }
 
 /// Runs `fut`, giving up after `limit` with "<what> timed out."
@@ -129,6 +172,12 @@ pub struct UpdateView {
     pub downloading: bool,
     /// False for a Linux package install: Settings offers the download page, not an install.
     pub self_update: bool,
+    /// A check is running.
+    pub checking: bool,
+    /// When the last check ran, in unix seconds; none before the first.
+    pub checked_at: Option<u64>,
+    /// The last check couldn't reach the update server.
+    pub check_failed: bool,
 }
 
 pub struct Updates {
@@ -143,6 +192,9 @@ pub struct Updates {
     installing: AtomicBool,
     /// See `self_update_supported`.
     self_update: bool,
+    /// Held while a check runs, so the menu, Settings and the schedule never check at once.
+    check: tokio::sync::Mutex<()>,
+    schedule: Mutex<Schedule>,
 }
 
 /// Held while an install runs; dropping it lets the next one start.
@@ -169,6 +221,12 @@ impl Updates {
             announce: Mutex::new(()),
             installing: AtomicBool::new(false),
             self_update,
+            check: tokio::sync::Mutex::new(()),
+            schedule: Mutex::new(Schedule {
+                due: SystemTime::UNIX_EPOCH,
+                checked_at: None,
+                check_failed: false,
+            }),
         })
     }
 
@@ -202,11 +260,76 @@ impl Updates {
             Phase::Available { version } => (Some(version), false),
             Phase::Downloading { version } => (Some(version), true),
         };
-        UpdateView { current: self.current.clone(), available, downloading, self_update: self.self_update }
+        let schedule = self.schedule.lock().unwrap();
+        UpdateView {
+            current: self.current.clone(),
+            available,
+            downloading,
+            self_update: self.self_update,
+            checking: self.checking(),
+            checked_at: schedule
+                .checked_at
+                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs()),
+            check_failed: schedule.check_failed,
+        }
+    }
+
+    /// Waits for any running check, then holds the check until the guard drops.
+    pub async fn lock_check(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.check.lock().await
+    }
+
+    pub fn checking(&self) -> bool {
+        self.check.try_lock().is_err()
+    }
+
+    /// When the background loop checks next.
+    pub fn due(&self) -> SystemTime {
+        self.schedule.lock().unwrap().due
+    }
+
+    pub fn checked_at(&self) -> Option<SystemTime> {
+        self.schedule.lock().unwrap().checked_at
+    }
+
+    /// Apply a check's result: offer or take back the update, note when it ran and whether it
+    /// failed, and move the next scheduled check on from now.
+    pub fn record(
+        &self,
+        result: Result<Option<String>, String>,
+        announce: Announce,
+        now: SystemTime,
+    ) -> CheckOutcome {
+        {
+            let mut schedule = self.schedule.lock().unwrap();
+            schedule.due = next_check(result.is_ok(), now);
+            schedule.checked_at = Some(now);
+            schedule.check_failed = result.is_err();
+        }
+        match result {
+            Ok(Some(version)) => {
+                self.found_with(&version, announce);
+                CheckOutcome::Found(version)
+            }
+            Ok(None) => {
+                self.none_available();
+                CheckOutcome::UpToDate
+            }
+            Err(e) => {
+                self.check_failed(&e);
+                CheckOutcome::Failed(e)
+            }
+        }
     }
 
     /// A newer version exists: offer it, and notify once per version across restarts.
     pub fn found(&self, version: &str) {
+        self.found_with(version, Announce::Notify);
+    }
+
+    /// As `found`; `Announce::Quiet` offers it and marks it announced without notifying.
+    pub fn found_with(&self, version: &str, announce: Announce) {
         let _guard = self.announce.lock().unwrap();
         if matches!(self.phase(), Phase::Downloading { .. }) {
             return;
@@ -216,8 +339,10 @@ impl Updates {
         if announced.trim() == version {
             return;
         }
-        let (title, text) = announcement(version, self.self_update);
-        self.notifier.notify(&title, &text);
+        if announce == Announce::Notify {
+            let (title, text) = announcement(version, self.self_update);
+            self.notifier.notify(&title, &text);
+        }
         if let Err(e) = std::fs::write(&self.notified_file, version) {
             eprintln!("could not save {}: {e}", self.notified_file.display());
         }
@@ -291,28 +416,24 @@ async fn check_once(app: &AppHandle) -> Result<Option<tauri_plugin_updater::Upda
     .await
 }
 
-/// Check shortly after launch, then once a day by the clock (an hour after a failure).
+/// Check now: wait for any running check, ask the update server, and apply the result.
+pub async fn check_now(app: &AppHandle, updates: &Updates, announce: Announce) -> CheckOutcome {
+    let _checking = updates.lock_check().await;
+    let result = check_once(app).await.map(|update| update.map(|u| u.version));
+    updates.record(result, announce, SystemTime::now())
+}
+
+/// Check shortly after launch, then every 6 hours by the clock (an hour after a failure),
+/// and when the computer wakes if the last check is over an hour old.
 pub async fn run(app: AppHandle, updates: Arc<Updates>) {
     tokio::time::sleep(FIRST_CHECK_DELAY).await;
-    let mut due = SystemTime::now();
+    let mut last_tick = SystemTime::now();
     loop {
-        if SystemTime::now() >= due {
-            let succeeded = match check_once(&app).await {
-                Ok(Some(update)) => {
-                    updates.found(&update.version);
-                    true
-                }
-                Ok(None) => {
-                    updates.none_available();
-                    true
-                }
-                Err(e) => {
-                    updates.check_failed(&e);
-                    false
-                }
-            };
-            due = next_check(succeeded, SystemTime::now());
+        let now = SystemTime::now();
+        if should_check_now(now, updates.due(), last_tick, updates.checked_at()) {
+            check_now(&app, &updates, Announce::Notify).await;
         }
+        last_tick = SystemTime::now();
         tokio::time::sleep(TICK).await;
     }
 }
@@ -588,7 +709,10 @@ mod tests {
                 current: "0.1.0".into(),
                 available: None,
                 downloading: false,
-                self_update: true
+                self_update: true,
+                checking: false,
+                checked_at: None,
+                check_failed: false,
             }
         );
         u.found("0.2.0");
@@ -598,7 +722,10 @@ mod tests {
                 current: "0.1.0".into(),
                 available: Some("0.2.0".into()),
                 downloading: false,
-                self_update: true
+                self_update: true,
+                checking: false,
+                checked_at: None,
+                check_failed: false,
             }
         );
     }
@@ -624,7 +751,7 @@ mod tests {
     #[test]
     fn checks_daily_by_the_clock_and_retries_failures_within_the_hour() {
         let now = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-        assert_eq!(next_check(true, now), now + Duration::from_secs(24 * 60 * 60));
+        assert_eq!(next_check(true, now), now + Duration::from_secs(6 * 60 * 60));
         assert_eq!(next_check(false, now), now + Duration::from_secs(60 * 60));
     }
 
@@ -808,5 +935,91 @@ mod tests {
         install_with(&u, &host).await;
         assert_eq!(host.asked.load(Ordering::SeqCst), 2);
         assert!(!host.restarted.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn record_sets_schedule_and_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = updates(&dir, &n);
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        assert_eq!(u.view().checked_at, None);
+        assert_eq!(u.record(Ok(None), Announce::Notify, t), CheckOutcome::UpToDate);
+        assert_eq!(u.due(), t + Duration::from_secs(6 * 3600));
+        assert_eq!(u.view().checked_at, Some(1_000_000));
+        assert!(!u.view().check_failed);
+        assert_eq!(
+            u.record(Err("offline".into()), Announce::Notify, t),
+            CheckOutcome::Failed("offline".into())
+        );
+        assert_eq!(u.due(), t + Duration::from_secs(3600));
+        assert!(u.view().check_failed);
+        assert_eq!(
+            u.record(Ok(Some("0.2.0".into())), Announce::Notify, t),
+            CheckOutcome::Found("0.2.0".into())
+        );
+        assert_eq!(u.view().available.as_deref(), Some("0.2.0"));
+        assert!(!u.view().check_failed);
+    }
+
+    #[test]
+    fn a_quiet_find_marks_the_version_announced() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = updates(&dir, &n);
+        u.found_with("0.2.0", Announce::Quiet);
+        assert!(n.sent().is_empty());
+        assert_eq!(u.phase(), Phase::Available { version: "0.2.0".into() });
+        u.found_with("0.2.0", Announce::Notify);
+        assert!(n.sent().is_empty());
+    }
+
+    #[test]
+    fn record_up_to_date_keeps_a_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = updates(&dir, &n);
+        u.found("0.2.0");
+        u.downloading();
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        assert_eq!(u.record(Ok(None), Announce::Quiet, t), CheckOutcome::UpToDate);
+        assert_eq!(u.phase(), Phase::Downloading { version: "0.2.0".into() });
+    }
+
+    #[test]
+    fn checks_on_wake_only_when_stale() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let h = |n: u64| Duration::from_secs(n * 3600);
+        let tick = Duration::from_secs(600);
+        let due = t0 + h(6);
+        // An ordinary tick, not yet due.
+        assert!(!should_check_now(t0 + h(1), due, t0 + h(1) - tick, Some(t0)));
+        // Due.
+        assert!(should_check_now(t0 + h(6), due, t0 + h(6) - tick, Some(t0)));
+        // Woke after 3 h asleep, the last check 3 h old.
+        assert!(should_check_now(t0 + h(3), due, t0, Some(t0)));
+        // Woke after 40 min asleep, the last check 40 min old.
+        assert!(!should_check_now(t0 + Duration::from_secs(2400), due, t0, Some(t0)));
+        // Woke before any check had run.
+        assert!(should_check_now(t0 + h(1), due, t0, None));
+    }
+
+    #[tokio::test]
+    async fn a_manual_check_waits_for_a_running_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = updates(&dir, &n);
+        assert!(!u.checking());
+        let first = u.lock_check().await;
+        assert!(u.checking());
+        let u2 = u.clone();
+        let second = tokio::spawn(async move {
+            let _g = u2.lock_check().await;
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!second.is_finished());
+        drop(first);
+        second.await.unwrap();
+        assert!(!u.checking());
     }
 }
