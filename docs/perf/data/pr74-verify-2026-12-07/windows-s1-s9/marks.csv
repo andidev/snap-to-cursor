@@ -1,0 +1,12 @@
+﻿run,scenario,utc
+1,S1_idle,09:15:57
+1,S2_settings,09:16:17
+1,S3_picker,09:16:48
+1,S4_editor,09:17:12
+1,S5_recording,09:17:45
+1,S6_video_editor,09:18:08
+1,S7_idle_after,09:19:20
+1,S8_after_cycle_1,09:22:12
+1,S8_after_cycle_2,09:25:05
+1,S8_after_cycle_3,09:27:57
+1,S9_late_idle,09:33:07

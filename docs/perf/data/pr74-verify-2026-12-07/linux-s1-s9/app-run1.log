@@ -1,0 +1,61 @@
+screenshot: left the scope of app id SnapToCursorPerf
+recording: 0 interrupted recording(s) marked failed
+recording: the ScreenCast portal answered; recording is on
+shortcut: GNOME custom shortcut <Alt><Shift>2 set for --screenshot
+shortcut: GNOME custom shortcut <Shift><Alt>1 set for --record
+grab: display 1 1278x798 points at 0,0 (1278x798 in the Physical layout)
+grab: 1 displays in 300 ms (portal 284 ms, image 1278x798)
+screenshot: shortcut→frozen ready 309 ms
+screenshot: shortcut→overlay visible 310 ms
+screenshot: encode display 1 (1278x798) 12 ms
+screenshot: shortcut→images sent 323 ms
+screenshot: mouse up→saved 27 ms
+grab: display 1 1278x798 points at 0,0 (1278x798 in the Physical layout)
+grab: 1 displays in 281 ms (portal 269 ms, image 1278x798)
+screenshot: shortcut→frozen ready 300 ms
+screenshot: shortcut→overlay visible 300 ms
+screenshot: encode display 1 (1278x798) 12 ms
+screenshot: shortcut→images sent 313 ms
+WebKit wasn't able to find a WebVTT encoder. Subtitles handling will be degraded unless gst-plugins-bad is installed.
+WebKit wasn't able to find a WebVTT encoder. Subtitles handling will be degraded unless gst-plugins-bad is installed.
+grab: display 1 1278x798 points at 0,0 (1278x798 in the Physical layout)
+grab: 1 displays in 335 ms (portal 326 ms, image 1278x798)
+screenshot: shortcut→frozen ready 348 ms
+screenshot: shortcut→overlay visible 350 ms
+screenshot: encode display 1 (1278x798) 12 ms
+screenshot: shortcut→images sent 361 ms
+screenshot: mouse up→saved 21 ms
+grab: display 1 1278x798 points at 0,0 (1278x798 in the Physical layout)
+grab: 1 displays in 298 ms (portal 291 ms, image 1278x798)
+screenshot: shortcut→frozen ready 312 ms
+screenshot: shortcut→overlay visible 313 ms
+screenshot: encode display 1 (1278x798) 15 ms
+screenshot: shortcut→images sent 328 ms
+grab: display 1 1278x798 points at 0,0 (1278x798 in the Physical layout)
+grab: 1 displays in 300 ms (portal 285 ms, image 1278x798)
+screenshot: shortcut→frozen ready 312 ms
+screenshot: shortcut→overlay visible 312 ms
+screenshot: encode display 1 (1278x798) 8 ms
+screenshot: shortcut→images sent 322 ms
+screenshot: mouse up→saved 30 ms
+grab: display 1 1278x798 points at 0,0 (1278x798 in the Physical layout)
+grab: 1 displays in 310 ms (portal 302 ms, image 1278x798)
+screenshot: shortcut→frozen ready 322 ms
+screenshot: shortcut→overlay visible 323 ms
+screenshot: encode display 1 (1278x798) 11 ms
+screenshot: shortcut→images sent 337 ms
+WebKit wasn't able to find a WebVTT encoder. Subtitles handling will be degraded unless gst-plugins-bad is installed.
+WebKit wasn't able to find a WebVTT encoder. Subtitles handling will be degraded unless gst-plugins-bad is installed.
+grab: display 1 1278x798 points at 0,0 (1278x798 in the Physical layout)
+grab: 1 displays in 307 ms (portal 299 ms, image 1278x798)
+screenshot: shortcut→frozen ready 327 ms
+screenshot: shortcut→overlay visible 328 ms
+screenshot: encode display 1 (1278x798) 11 ms
+screenshot: shortcut→images sent 341 ms
+screenshot: mouse up→saved 17 ms
+grab: display 1 1278x798 points at 0,0 (1278x798 in the Physical layout)
+grab: 1 displays in 287 ms (portal 278 ms, image 1278x798)
+screenshot: shortcut→frozen ready 298 ms
+screenshot: shortcut→overlay visible 299 ms
+screenshot: encode display 1 (1278x798) 8 ms
+screenshot: shortcut→images sent 309 ms
