@@ -8,21 +8,20 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, bail, ensure, Context};
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Media::MediaFoundation::{
-    eAVEncH264VProfile_High, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSinkWriter,
-    IMFSourceReader, MFAudioFormat_AAC, MFAudioFormat_PCM, MFCreateAttributes,
-    MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL,
-    MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video,
+    eAVEncH264VProfile_High, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaType, IMFSample,
+    IMFSinkWriter, IMFSourceReader, MFAudioFormat_AAC, MFAudioFormat_PCM, MFCreateAttributes,
+    MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
+    MFCreateSinkWriterFromURL, MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video,
     MFTranscodeContainerType_MPEG4, MFVideoFormat_H264, MFVideoFormat_RGB32,
     MFVideoInterlace_Progressive, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
     MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
     MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
     MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO,
     MF_MT_SUBTYPE, MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
-    MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM,
-    MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_ANY_STREAM,
+    MF_SINK_WRITER_D3D_MANAGER, MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED,
+    MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_ANY_STREAM,
     MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
-    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE,
-    MF_TRANSCODE_CONTAINERTYPE,
+    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE, MF_TRANSCODE_CONTAINERTYPE,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PropVariantClear, PropVariantToUInt64, PROPVARIANT,
@@ -96,6 +95,40 @@ fn pcm_type() -> anyhow::Result<IMFMediaType> {
     Ok(t)
 }
 
+/// A D3D11 device manager for the take writer: a hardware device with video support,
+/// multithread-protected as Media Foundation needs.
+fn d3d_manager() -> anyhow::Result<IMFDXGIDeviceManager> {
+    use windows::core::Interface;
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11CreateDevice, ID3D11Device, ID3D11Multithread, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+    };
+    // SAFETY: plain object creation with out-parameters.
+    unsafe {
+        let mut device: Option<ID3D11Device> = None;
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            Default::default(),
+            D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
+        )?;
+        let device = device.ok_or_else(|| anyhow!("no D3D11 device"))?;
+        let _ = device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
+        let mut token = 0u32;
+        let mut manager = None;
+        MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
+        let manager = manager.ok_or_else(|| anyhow!("no device manager"))?;
+        manager.ResetDevice(&device, token)?;
+        Ok(manager)
+    }
+}
+
 /// A memory buffer holding `bytes`.
 fn buffer_of(bytes: &[u8]) -> anyhow::Result<IMFMediaBuffer> {
     // SAFETY: the buffer is allocated with room for `bytes` and unlocked after the copy.
@@ -127,14 +160,59 @@ impl TakeWriter {
         ensure!(fps > 0, "no frame rate");
         let com = Com::init()?;
         mf_started()?;
+        // With a D3D11 device, Media Foundation converts RGB32 to the encoder's NV12 on the GPU;
+        // without one it puts a software converter in front of even a hardware encoder, a third
+        // of the recording's CPU (docs/perf/windows-recording-cpu-2026-12-07.md). Without a
+        // device, or if the writer won't start with it, the take is written as before.
+        let gpu = match d3d_manager() {
+            Ok(m) => match TakeWriter::open(path, width, height, fps, audio, Some(&m)) {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    eprintln!("recording: writing without the GPU: {e:#}");
+                    None
+                }
+            },
+            Err(e) => {
+                eprintln!("recording: no D3D11 device for the writer: {e:#}");
+                None
+            }
+        };
+        let (writer, video, audio) = match gpu {
+            Some(w) => w,
+            None => TakeWriter::open(path, width, height, fps, audio, None)?,
+        };
+        Ok(TakeWriter {
+            writer,
+            video,
+            audio,
+            frame_len: (width * height * 4) as usize,
+            nominal_hns: 10_000_000 / fps as i64,
+            pending: None,
+            _com: com,
+        })
+    }
+
+    /// The sink writer, its video stream and its audio stream if any, started.
+    fn open(
+        path: &Path,
+        width: u32,
+        height: u32,
+        fps: u32,
+        audio: bool,
+        d3d: Option<&IMFDXGIDeviceManager>,
+    ) -> anyhow::Result<(IMFSinkWriter, u32, Option<u32>)> {
         let url = HSTRING::from(path.as_os_str());
-        // SAFETY: Media Foundation objects are used on this thread while COM is held.
+        // SAFETY: Media Foundation objects are used on this thread while COM is held (by the
+        // caller).
         unsafe {
             let mut attrs = None;
-            MFCreateAttributes(&mut attrs, 2)?;
+            MFCreateAttributes(&mut attrs, 3)?;
             let attrs = attrs.ok_or_else(|| anyhow!("no attributes"))?;
             attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
             attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
+            if let Some(m) = d3d {
+                attrs.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, m)?;
+            }
             let writer = MFCreateSinkWriterFromURL(PCWSTR(url.as_ptr()), None, &attrs)
                 .with_context(|| format!("cannot write {}", path.display()))?;
 
@@ -169,15 +247,7 @@ impl TakeWriter {
                 None
             };
             writer.BeginWriting().context("cannot start writing the take")?;
-            Ok(TakeWriter {
-                writer,
-                video,
-                audio,
-                frame_len: (width * height * 4) as usize,
-                nominal_hns: 10_000_000 / fps as i64,
-                pending: None,
-                _com: com,
-            })
+            Ok((writer, video, audio))
         }
     }
 

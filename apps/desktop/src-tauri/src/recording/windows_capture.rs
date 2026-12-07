@@ -25,7 +25,7 @@ use super::capture_rules::{
     cursor_box, downscale_bgra, recording_size, TakeClock, TAP_FPS, TAP_MAX_EDGE,
 };
 use super::windows::monitor_item;
-use super::capture_rules::{draw_ring, fit_frame, RING_MS};
+use super::capture_rules::{draw_ring, fit_frame, fit_frame_opaque, RING_MS};
 use super::windows_rules::{area_box, to_points, PhysBox};
 use super::windows_writer::WriterMsg;
 use crate::recording::model::Source;
@@ -328,6 +328,9 @@ pub(super) struct Shared {
     /// Recent clicks as (x, y) recording px and take ms, for the ring.
     clicks: Mutex<VecDeque<(i32, i32, u64)>>,
     last_tap: Mutex<Option<(Arc<TapPixels>, Instant)>>,
+    /// Frame buffers the writer is done with, for the next frames: a fresh 16 MB one per frame
+    /// cost page faults on every frame.
+    spare: Mutex<Vec<Vec<u8>>>,
     pub monitors: Monitors,
     show_clicks: bool,
 }
@@ -358,6 +361,7 @@ impl Shared {
             size: Mutex::new(size.map(|s| (s, downscale))),
             clicks: Mutex::new(VecDeque::new()),
             last_tap: Mutex::new(None),
+            spare: Mutex::new(Vec::new()),
             monitors,
             show_clicks,
         })
@@ -367,6 +371,14 @@ impl Shared {
     pub fn send(&self, ev: RecorderEvent) {
         if !self.stopping() {
             let _ = self.events.send(ev);
+        }
+    }
+
+    /// A frame buffer the writer is done with, to be reused; a few are kept.
+    pub fn recycle(&self, v: Vec<u8>) {
+        let mut spare = lock(&self.spare);
+        if spare.len() < 4 {
+            spare.push(v);
         }
     }
 
@@ -579,7 +591,7 @@ pub(super) fn on_frame(
     let buffer = frame.as_buffer()?;
     let (bw, bh, stride) = (buffer.width(), buffer.height(), buffer.stride() as usize);
     let (w, h) = shared.size_for(bw, bh);
-    let mut px = Vec::new();
+    let mut px = lock(&shared.spare).pop().unwrap_or_default();
     match shared.downscale() {
         Some(edge) => {
             let Some((small, sw, sh, ss)) =
@@ -589,7 +601,7 @@ pub(super) fn on_frame(
             };
             fit_frame(&small, sw, sh, ss, w, h, &mut px);
         }
-        None => fit_frame(buffer.data(), bw, bh, stride, w, h, &mut px),
+        None => fit_frame_opaque(buffer.data(), bw, bh, stride, w, h, &mut px),
     }
     drop(buffer);
     shared.tap(t_ms, &px, w, h);

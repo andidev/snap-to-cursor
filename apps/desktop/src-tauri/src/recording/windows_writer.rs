@@ -206,7 +206,9 @@ impl<T: TakeSink, A: MixSource> Writer<T, A> {
         } else {
             // Too soon after the last one, but it is what the screen shows now: it goes in
             // at the next slot (`catch_up`), at a pause or at the end.
-            self.last = Some(bgra);
+            if let Some(old) = self.last.replace(bgra) {
+                self.shared.recycle(old);
+            }
             self.held = Some(t_ms);
         }
     }
@@ -228,7 +230,9 @@ impl<T: TakeSink, A: MixSource> Writer<T, A> {
         match written {
             Some(Err(e)) => self.break_with(e),
             _ => {
-                self.last = Some(clean);
+                if let Some(old) = self.last.replace(clean) {
+                    self.shared.recycle(old);
+                }
                 self.held = None;
                 self.ringed = ringed.is_some();
             }
