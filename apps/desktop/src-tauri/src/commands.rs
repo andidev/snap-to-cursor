@@ -448,6 +448,21 @@ pub fn install_update(app: AppHandle, state: State<'_, Arc<SettingsState>>) -> R
     Ok(())
 }
 
+/// Check for an update now. Settings reads what it found from the next status poll.
+/// Development builds never check.
+#[tauri::command]
+pub async fn check_for_updates(
+    app: AppHandle,
+    state: State<'_, Arc<SettingsState>>,
+) -> Result<(), String> {
+    if !crate::updates::should_check(cfg!(debug_assertions)) {
+        return Ok(());
+    }
+    let updates = state.inner().updates.clone();
+    crate::updates::check_now(&app, &updates, crate::updates::Announce::Quiet).await;
+    Ok(())
+}
+
 /// Open a new GitHub issue on the bug report form, with the version and system filled in.
 #[tauri::command]
 pub fn report_issue() {

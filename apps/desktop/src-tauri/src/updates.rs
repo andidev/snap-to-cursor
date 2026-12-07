@@ -545,6 +545,88 @@ impl InstallHost for TauriInstallHost {
     }
 }
 
+/// The menu's "Check for Updates…" item, and its text while a check runs.
+pub const CHECK_MENU_TEXT: &str = "Check for Updates\u{2026}";
+pub const CHECKING_MENU_TEXT: &str = "Checking for Updates\u{2026}";
+
+/// The dialog a check from the menu ends with: its title, its text, and the label of the
+/// button that installs (none when there is nothing to install).
+pub fn result_dialog(
+    outcome: &CheckOutcome,
+    current: &str,
+    self_update: bool,
+) -> (String, String, Option<String>) {
+    match outcome {
+        CheckOutcome::Found(version) => {
+            let (text, action) = if self_update {
+                (
+                    format!("You have {current}. Updating restarts SnapToCursor."),
+                    "Update and Restart".to_string(),
+                )
+            } else {
+                (
+                    format!("You have {current}. This opens the download page."),
+                    format!("Get {version}"),
+                )
+            };
+            (format!("SnapToCursor {version} is available"), text, Some(action))
+        }
+        CheckOutcome::UpToDate => (
+            "You\u{2019}re up to date".into(),
+            format!("SnapToCursor {current} is the latest version."),
+            None,
+        ),
+        CheckOutcome::Failed(e) => ("Couldn\u{2019}t check for updates".into(), e.clone(), None),
+    }
+}
+
+/// "Check for Updates…" in the menu: check now, then say what was found in a dialog, and
+/// install when the owner chooses to. Development builds never check.
+pub fn check_from_menu(
+    app: AppHandle,
+    updates: Arc<Updates>,
+    queue: Arc<Queue>,
+    item: tauri::menu::MenuItem<tauri::Wry>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let _ = item.set_text(CHECKING_MENU_TEXT);
+        let _ = item.set_enabled(false);
+        let outcome = if should_check(cfg!(debug_assertions)) {
+            check_now(&app, &updates, Announce::Quiet).await
+        } else {
+            CheckOutcome::Failed("Update checks are off in development builds.".into())
+        };
+        let _ = item.set_text(CHECK_MENU_TEXT);
+        let _ = item.set_enabled(true);
+        let (title, text, action) = result_dialog(&outcome, updates.current(), updates.self_update());
+        let dialog_app = app.clone();
+        let chose_action = tauri::async_runtime::spawn_blocking(move || {
+            use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+            let dialog = dialog_app.dialog().message(text).title(title);
+            match action {
+                Some(action) => dialog
+                    .kind(MessageDialogKind::Info)
+                    .buttons(MessageDialogButtons::OkCancelCustom(action, "Later".into()))
+                    .blocking_show(),
+                None => {
+                    let kind = if matches!(outcome, CheckOutcome::Failed(_)) {
+                        MessageDialogKind::Warning
+                    } else {
+                        MessageDialogKind::Info
+                    };
+                    dialog.kind(kind).buttons(MessageDialogButtons::Ok).blocking_show();
+                    false
+                }
+            }
+        })
+        .await
+        .unwrap_or(false);
+        if chose_action {
+            start_install(app, updates, queue);
+        }
+    });
+}
+
 /// Where an install that can't replace itself sends the owner for the new version.
 #[cfg(target_os = "linux")]
 const RELEASES_PAGE: &str = "https://github.com/andidev/snap-to-cursor/releases/latest";
@@ -1021,5 +1103,33 @@ mod tests {
         drop(first);
         second.await.unwrap();
         assert!(!u.checking());
+    }
+
+    #[test]
+    fn result_dialog_texts() {
+        assert_eq!(
+            result_dialog(&CheckOutcome::Found("0.4.0".into()), "0.3.0", true),
+            (
+                "SnapToCursor 0.4.0 is available".to_string(),
+                "You have 0.3.0. Updating restarts SnapToCursor.".to_string(),
+                Some("Update and Restart".to_string())
+            )
+        );
+        assert_eq!(
+            result_dialog(&CheckOutcome::Found("0.4.0".into()), "0.3.0", false).2,
+            Some("Get 0.4.0".to_string())
+        );
+        assert_eq!(
+            result_dialog(&CheckOutcome::UpToDate, "0.4.0", true),
+            (
+                "You\u{2019}re up to date".to_string(),
+                "SnapToCursor 0.4.0 is the latest version.".to_string(),
+                None
+            )
+        );
+        assert_eq!(
+            result_dialog(&CheckOutcome::Failed("timed out".into()), "0.4.0", true),
+            ("Couldn\u{2019}t check for updates".to_string(), "timed out".to_string(), None)
+        );
     }
 }
