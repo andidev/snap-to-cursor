@@ -42,13 +42,8 @@ at 9–17 MB in every hidden page through the whole run.
 3. **The picker pays 55 MB before it is ever used**, because it is built at full-display size.
 4. **Settings keeps ~20 MB of graphics after it closes** (hidden, not destroyed).
 
-## Fix to measure next
+## Fix
 
-Shrink a full-display window when it hides (to its smallest size, or a 1×1 point frame), and
-size it again when it shows. WebKit then drops the large backing stores. Checks:
-- memory: S1 and S7 per window, against this table;
-- show latency: the picker logs `shortcut→overlay visible` (21 ms now) and `shortcut→frozen ready`
-  (225–230 ms); resizing on show must not add a visible delay or a flash of the old frame.
-
-The other option, destroying the windows and rebuilding them on demand, gives back the page
-processes too (~15 MB each) but costs a page load at every shortcut press.
+Measured in [Mac after the hidden-window fixes](after-2026-12-07-mac.md): shrinking a window
+while it is hidden wasn't enough (WebKit doesn't redraw a hidden page, so its old layers stay);
+shrinking it and letting the page draw once before hiding was.
