@@ -379,6 +379,7 @@ pub fn run() {
             commands::reset_delivery_folder,
             commands::open_permission_settings,
             commands::install_update,
+            commands::check_for_updates,
             commands::report_issue,
             commands::set_screenshot_shortcut,
             commands::set_screenshot_picker_style,
@@ -431,6 +432,8 @@ pub fn run() {
             let connect =
                 MenuItemBuilder::with_id("connect-phone", "Connect a phone…").build(app)?;
             let settings = MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
+            let check_updates =
+                MenuItemBuilder::with_id("check-updates", updates::CHECK_MENU_TEXT).build(app)?;
             let save_folder =
                 MenuItemBuilder::with_id("save-folder", "Open save folder").build(app)?;
             let test_request =
@@ -454,7 +457,7 @@ pub fn run() {
             };
             let mut menu = menu
                 .separator()
-                .items(&[&settings, &save_folder, &test_request, &report_issue]);
+                .items(&[&settings, &check_updates, &save_folder, &test_request, &report_issue]);
             let pairing = Arc::new(Pairing::load_or_create(&paths.token_file)?);
             // One queue and presence for the whole app, shared by the phone and MCP servers.
             let queue = Queue::new();
@@ -734,6 +737,12 @@ pub fn run() {
                         app.clone(),
                         tray_updates.clone(),
                         install_queue.clone(),
+                    ),
+                    "check-updates" => updates::check_from_menu(
+                        app.clone(),
+                        tray_updates.clone(),
+                        install_queue.clone(),
+                        check_updates.clone(),
                     ),
                     "report-issue" => crate::report_issue::open(),
                     "quit" => app.exit(0),

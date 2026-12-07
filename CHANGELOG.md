@@ -6,6 +6,17 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Check for Updates…** in the menu bar menu, and **Check now** in Settings, look for a new
+  version right away and say what they found. Settings always shows the installed version and
+  when it last checked.
+
+### Changed
+
+- The app checks for updates every 6 hours instead of once a day, and again when the computer
+  wakes if the last check is over an hour old.
+
 ## [0.4.0] - 2026-12-07
 
 Screen recording on the Mac, Windows and Linux, and screenshots with markup.
