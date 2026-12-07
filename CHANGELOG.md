@@ -6,6 +6,10 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-07
+
+Check for updates whenever you like.
+
 ### Added
 
 - **Check for Updates…** in the menu bar menu, and **Check now** in Settings, look for a new
