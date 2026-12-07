@@ -55,7 +55,7 @@ pub fn should_check_now(
         return true;
     }
     let woke = now.duration_since(last_tick).unwrap_or_default() > WAKE_GAP;
-    let stale = checked_at.map_or(true, |c| now.duration_since(c).unwrap_or_default() > WAKE_STALE);
+    let stale = checked_at.is_none_or(|c| now.duration_since(c).unwrap_or_default() > WAKE_STALE);
     woke && stale
 }
 
