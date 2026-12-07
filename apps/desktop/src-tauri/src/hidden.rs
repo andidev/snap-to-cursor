@@ -18,27 +18,35 @@ use tauri::WebviewWindow;
 #[cfg(target_os = "windows")]
 const HIDE_AFTER_DRAW: std::time::Duration = std::time::Duration::from_millis(150);
 
-/// Counts [`before_show`] calls, so a late hide leaves a window shown again meanwhile alone.
+/// Counts [`before_show`] calls per window label, so a late hide leaves a window shown again
+/// meanwhile alone. Per window: one count for all let the recording controls' shows cancel the
+/// picker's pending hide, and the picker stayed on screen at 1×1.
 #[cfg(target_os = "windows")]
-static SHOWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SHOWS: std::sync::Mutex<std::collections::BTreeMap<String, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(target_os = "windows")]
+fn shows(label: &str) -> u64 {
+    let shows = SHOWS.lock().unwrap_or_else(|e| e.into_inner());
+    shows.get(label).copied().unwrap_or(0)
+}
 
 /// Hides `w`. Main thread only.
 #[cfg(target_os = "windows")]
 pub fn hide(w: &WebviewWindow) {
-    use std::sync::atomic::Ordering;
     use tauri::Manager;
     if !w.is_visible().unwrap_or(false) {
         let _ = w.hide();
         return;
     }
     shrink(w);
-    let shows = SHOWS.load(Ordering::Relaxed);
+    let shown = shows(w.label());
     let w = w.clone();
     std::thread::spawn(move || {
         std::thread::sleep(HIDE_AFTER_DRAW);
         let app = w.app_handle().clone();
         let _ = app.run_on_main_thread(move || {
-            if SHOWS.load(Ordering::Relaxed) == shows {
+            if shows(w.label()) == shown {
                 let _ = w.hide();
                 force_hidden(&w);
             }
@@ -56,8 +64,9 @@ pub fn hide(w: &WebviewWindow) {
 /// Call before showing a window [`hide`] may still be hiding. The caller sets the window's frame
 /// again, which undoes the shrink. Main thread only.
 #[cfg(target_os = "windows")]
-pub fn before_show(_: &WebviewWindow) {
-    SHOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+pub fn before_show(w: &WebviewWindow) {
+    let mut shows = SHOWS.lock().unwrap_or_else(|e| e.into_inner());
+    *shows.entry(w.label().to_string()).or_default() += 1;
 }
 
 #[cfg(target_os = "linux")]
@@ -98,7 +107,7 @@ fn force_hidden(w: &WebviewWindow) {
     }
 }
 
-/// Once, 3 s after the last of a burst of hides (the editors close meanwhile).
+/// Once per burst of hides: 3 s after the first, by when the rest (and the editors) have closed.
 #[cfg(target_os = "linux")]
 fn trim_soon() {
     use std::sync::atomic::{AtomicBool, Ordering};
