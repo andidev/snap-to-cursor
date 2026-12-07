@@ -239,6 +239,36 @@ pub fn fit_frame(
     }
 }
 
+/// [`fit_frame`] for a source whose pixels are opaque already (Windows.Graphics.Capture's
+/// BGRA): rows are copied as they are, and only the padding is written (opaque black), into
+/// `out`'s existing allocation. No zero-fill and no per-pixel alpha pass.
+pub fn fit_frame_opaque(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    src_stride: usize,
+    w: u32,
+    h: u32,
+    out: &mut Vec<u8>,
+) {
+    const BLACK: [u8; 4] = [0, 0, 0, 255];
+    out.clear();
+    out.reserve(w as usize * h as usize * 4);
+    let copy_w = src_w.min(w) as usize * 4;
+    for y in 0..h as usize {
+        let row = (y < src_h as usize).then(|| src.get(y * src_stride..y * src_stride + copy_w)).flatten();
+        match row {
+            Some(s) => {
+                out.extend_from_slice(s);
+                for _ in src_w.min(w)..w {
+                    out.extend_from_slice(&BLACK);
+                }
+            }
+            None => (0..w).for_each(|_| out.extend_from_slice(&BLACK)),
+        }
+    }
+}
+
 /// How long the click ring takes to fade out.
 pub const RING_MS: u64 = 400;
 
@@ -598,6 +628,23 @@ mod tests {
         }
         fit_frame(&padded, 4, 2, 32, 4, 2, &mut out);
         assert!(out.chunks(4).all(|p| p[..3] == [255, 255, 255]));
+    }
+
+    #[test]
+    fn fit_frame_opaque_matches_fit_frame_for_opaque_sources() {
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        // Cropped, padded on both sides, and a padded stride: the same bytes as fit_frame.
+        let mut src = vec![255u8; 32 * 3];
+        src[16..32].fill(7);
+        for (sw, sh, w, h) in [(4, 3, 2, 2), (4, 3, 6, 5), (4, 3, 4, 3)] {
+            fit_frame(&src, sw, sh, 32, w, h, &mut a);
+            fit_frame_opaque(&src, sw, sh, 32, w, h, &mut b);
+            assert_eq!(a, b, "{sw}x{sh} -> {w}x{h}");
+        }
+        // A reused buffer keeps its allocation.
+        let cap = b.capacity();
+        fit_frame_opaque(&src, 4, 3, 32, 4, 3, &mut b);
+        assert_eq!(b.capacity(), cap);
     }
 
     #[test]

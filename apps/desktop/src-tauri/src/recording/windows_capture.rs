@@ -25,8 +25,9 @@ use super::capture_rules::{
     cursor_box, downscale_bgra, recording_size, TakeClock, TAP_FPS, TAP_MAX_EDGE,
 };
 use super::windows::monitor_item;
-use super::capture_rules::{draw_ring, fit_frame, RING_MS};
+use super::capture_rules::{draw_ring, fit_frame, fit_frame_opaque, RING_MS};
 use super::windows_rules::{area_box, to_points, PhysBox};
+use super::perf_rec::{self, Stage};
 use super::windows_writer::WriterMsg;
 use crate::recording::model::Source;
 use crate::recording::recorder::{RecorderEvent, StartOptions};
@@ -328,6 +329,8 @@ pub(super) struct Shared {
     /// Recent clicks as (x, y) recording px and take ms, for the ring.
     clicks: Mutex<VecDeque<(i32, i32, u64)>>,
     last_tap: Mutex<Option<(Arc<TapPixels>, Instant)>>,
+    /// Frame buffers the writer is done with, for the next frames (experiment `copy`).
+    spare: Mutex<Vec<Vec<u8>>>,
     pub monitors: Monitors,
     show_clicks: bool,
 }
@@ -358,6 +361,7 @@ impl Shared {
             size: Mutex::new(size.map(|s| (s, downscale))),
             clicks: Mutex::new(VecDeque::new()),
             last_tap: Mutex::new(None),
+            spare: Mutex::new(Vec::new()),
             monitors,
             show_clicks,
         })
@@ -367,6 +371,16 @@ impl Shared {
     pub fn send(&self, ev: RecorderEvent) {
         if !self.stopping() {
             let _ = self.events.send(ev);
+        }
+    }
+
+    /// A frame buffer the writer is done with, to be reused (experiment `copy`).
+    pub fn recycle(&self, v: Vec<u8>) {
+        if perf_rec::experiment("copy") {
+            let mut spare = lock(&self.spare);
+            if spare.len() < 4 {
+                spare.push(v);
+            }
         }
     }
 
@@ -572,14 +586,17 @@ pub(super) fn on_frame(
     if shared.stopping() {
         return Ok(());
     }
+    let started = Instant::now();
     let pts = frame.inner().SystemRelativeTime()?.duration as f64 / 1e7;
     let Some(t_ms) = lock(&shared.clock).frame_time(pts, true) else {
         return Ok(());
     };
-    let buffer = frame.as_buffer()?;
+    let buffer = perf_rec::time(Stage::Readback, || frame.as_buffer())?;
     let (bw, bh, stride) = (buffer.width(), buffer.height(), buffer.stride() as usize);
     let (w, h) = shared.size_for(bw, bh);
-    let mut px = Vec::new();
+    let copy = perf_rec::experiment("copy");
+    let mut px = if copy { lock(&shared.spare).pop().unwrap_or_default() } else { Vec::new() };
+    let fit_at = Instant::now();
     match shared.downscale() {
         Some(edge) => {
             let Some((small, sw, sh, ss)) =
@@ -589,11 +606,18 @@ pub(super) fn on_frame(
             };
             fit_frame(&small, sw, sh, ss, w, h, &mut px);
         }
+        None if copy => fit_frame_opaque(buffer.data(), bw, bh, stride, w, h, &mut px),
         None => fit_frame(buffer.data(), bw, bh, stride, w, h, &mut px),
     }
     drop(buffer);
-    shared.tap(t_ms, &px, w, h);
-    match video.try_send(WriterMsg::Frame(t_ms, px)) {
+    perf_rec::add(Stage::Fit, fit_at.elapsed());
+    perf_rec::time(Stage::Tap, || shared.tap(t_ms, &px, w, h));
+    let sent = video.try_send(WriterMsg::Frame(t_ms, px));
+    if matches!(sent, Err(TrySendError::Full(_))) {
+        perf_rec::add(Stage::Dropped, Duration::ZERO);
+    }
+    perf_rec::add(Stage::Callback, started.elapsed());
+    match sent {
         // Full: the encoder lags, this frame is dropped. Disconnected: the take is ending.
         Ok(()) | Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => Ok(()),
     }

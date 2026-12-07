@@ -51,6 +51,8 @@ mod windows_hooks;
 mod windows_rules;
 #[cfg(target_os = "windows")]
 mod windows_writer;
+#[cfg(target_os = "windows")]
+pub(crate) mod perf_rec;
 
 /// The take in a recording's folder: `take.mp4` (Windows) if it exists, else `take.webm`
 /// (Linux), else `take.mov` (Mac).

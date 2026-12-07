@@ -206,7 +206,9 @@ impl<T: TakeSink, A: MixSource> Writer<T, A> {
         } else {
             // Too soon after the last one, but it is what the screen shows now: it goes in
             // at the next slot (`catch_up`), at a pause or at the end.
-            self.last = Some(bgra);
+            if let Some(old) = self.last.replace(bgra) {
+                self.shared.recycle(old);
+            }
             self.held = Some(t_ms);
         }
     }
@@ -216,10 +218,12 @@ impl<T: TakeSink, A: MixSource> Writer<T, A> {
         let (w, h) = self.shared.size().unwrap_or(self.fallback);
         let mut ringed = None;
         if self.shared.rings_at(t_ms) {
-            let mut px = clean.clone();
-            if self.shared.draw_clicks(&mut px, w, h, t_ms) {
-                ringed = Some(px);
-            }
+            super::perf_rec::time(super::perf_rec::Stage::Rings, || {
+                let mut px = clean.clone();
+                if self.shared.draw_clicks(&mut px, w, h, t_ms) {
+                    ringed = Some(px);
+                }
+            });
         }
         let written = self
             .take
@@ -228,7 +232,9 @@ impl<T: TakeSink, A: MixSource> Writer<T, A> {
         match written {
             Some(Err(e)) => self.break_with(e),
             _ => {
-                self.last = Some(clean);
+                if let Some(old) = self.last.replace(clean) {
+                    self.shared.recycle(old);
+                }
                 self.held = None;
                 self.ringed = ringed.is_some();
             }
@@ -278,12 +284,15 @@ impl<T: TakeSink, A: MixSource> Writer<T, A> {
             return;
         };
         let start_ms = self.audio_frames * 1000 / MIX_RATE;
+        let audio_at = Instant::now();
         let pcm = audio.pull(t_ms, false);
         if pcm.is_empty() {
             return;
         }
         self.audio_frames += pcm.len() as u64 / 2;
-        if let Err(e) = take.audio(start_ms, &pcm) {
+        let r = take.audio(start_ms, &pcm);
+        super::perf_rec::add(super::perf_rec::Stage::Audio, audio_at.elapsed());
+        if let Err(e) = r {
             self.break_with(e);
         }
     }

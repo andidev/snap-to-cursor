@@ -135,6 +135,12 @@ impl TakeWriter {
             let attrs = attrs.ok_or_else(|| anyhow!("no attributes"))?;
             attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
             attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
+            if crate::recording::perf_rec::experiment("d3d") {
+                match crate::recording::perf_rec::d3d_manager() {
+                    Ok(m) => attrs.SetUnknown(&windows::Win32::Media::MediaFoundation::MF_SINK_WRITER_D3D_MANAGER, &m)?,
+                    Err(e) => eprintln!("perf-rec: no D3D manager: {e:#}"),
+                }
+            }
             let writer = MFCreateSinkWriterFromURL(PCWSTR(url.as_ptr()), None, &attrs)
                 .with_context(|| format!("cannot write {}", path.display()))?;
 
@@ -169,6 +175,7 @@ impl TakeWriter {
                 None
             };
             writer.BeginWriting().context("cannot start writing the take")?;
+            crate::recording::perf_rec::log_transforms(&writer, video);
             Ok(TakeWriter {
                 writer,
                 video,
@@ -190,7 +197,7 @@ impl TakeWriter {
             bgra.len(),
             self.frame_len
         );
-        let buffer = buffer_of(bgra)?;
+        let buffer = crate::recording::perf_rec::time(crate::recording::perf_rec::Stage::MfBuffer, || buffer_of(bgra))?;
         match self.pending.take() {
             // Not later than the waiting frame: it replaces that frame at that frame's time.
             Some((prev, _)) if t_ms <= prev => {
@@ -258,9 +265,10 @@ impl TakeWriter {
             sample.AddBuffer(buffer)?;
             sample.SetSampleTime(t_ms as i64 * HNS_PER_MS)?;
             sample.SetSampleDuration(duration_hns)?;
-            self.writer
-                .WriteSample(self.video, &sample)
-                .context("cannot write video")
+            crate::recording::perf_rec::time(crate::recording::perf_rec::Stage::WriteVideo, || {
+                self.writer.WriteSample(self.video, &sample)
+            })
+            .context("cannot write video")
         }
     }
 }
