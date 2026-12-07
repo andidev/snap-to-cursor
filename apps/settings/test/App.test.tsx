@@ -31,7 +31,19 @@ const status = {
   phone_name: { name: "MacBook Pro", custom: null as string | null, default: "MacBook Pro", max_chars: 30 },
   phone_seen: false,
   agent_request: null as { kind: string; prompt: string } | null,
-  update: { current: "0.1.0", available: null as string | null, downloading: false },
+  update: {
+    current: "0.1.0",
+    available: null as string | null,
+    downloading: false,
+  } as {
+    current: string;
+    available: string | null;
+    downloading: boolean;
+    self_update?: boolean;
+    checking?: boolean;
+    checked_at?: number | null;
+    check_failed?: boolean;
+  },
 };
 
 let current = status;
@@ -573,9 +585,40 @@ describe("updates", () => {
     expect(invoke).toHaveBeenCalledWith("install_update");
   });
 
-  it("no update row when up to date", async () => {
+  it("shows the version and Check now when up to date", async () => {
     await renderApp();
     expect(screen.queryByRole("button", { name: /Update to/ })).toBeNull();
+    expect(screen.getByText("Version 0.1.0")).toBeTruthy();
+    expect(screen.getByText(/Not checked yet/)).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+    });
+    expect(invoke).toHaveBeenCalledWith("check_for_updates");
+  });
+
+  it("says when it last checked", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    current = {
+      ...status,
+      update: { current: "0.1.0", available: null, downloading: false, checked_at: now - 9 * 3600 },
+    };
+    await renderApp();
+    expect(screen.getByText(/Checked 9 hours ago/)).toBeTruthy();
+  });
+
+  it("shows a check in progress", async () => {
+    current = { ...status, update: { current: "0.1.0", available: null, downloading: false, checking: true } };
+    await renderApp();
+    expect(screen.getByText("Checking…")).toBeTruthy();
+  });
+
+  it("shows a failed check", async () => {
+    current = {
+      ...status,
+      update: { current: "0.1.0", available: null, downloading: false, check_failed: true },
+    };
+    await renderApp();
+    expect(screen.getByText("Couldn't reach GitHub. Try again.")).toBeTruthy();
   });
 });
 

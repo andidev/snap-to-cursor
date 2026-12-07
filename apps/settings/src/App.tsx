@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   AgentWaiting,
+  checkedAgo,
   Dot,
   Group,
   MacButton,
@@ -40,7 +41,18 @@ interface Status {
   agent_request: AgentRequest | null;
   /** This app's version, and a newer one when GitHub has it. */
   /** `self_update` is false for a Linux package install, which only opens the download page. */
-  update: { current: string; available: string | null; downloading: boolean; self_update?: boolean };
+  update: {
+    current: string;
+    available: string | null;
+    downloading: boolean;
+    self_update?: boolean;
+    /** A check is running. */
+    checking?: boolean;
+    /** When the last check ran, in unix seconds; null before the first. */
+    checked_at?: number | null;
+    /** The last check couldn't reach the update server. */
+    check_failed?: boolean;
+  };
   /** Absent from an app before Windows support: a Mac. */
   platform?: "mac" | "windows" | "linux";
   /** Windows: the Wi-Fi is set to Public, where Windows Firewall keeps phones out. */
@@ -354,6 +366,7 @@ export default function App() {
   const showFolder = () => act(() => invoke("open_save_folder"));
   const setCleanup = (days: number | null) => act(() => invoke("set_cleanup_days", { days }));
   const installUpdate = () => act(() => invoke("install_update"));
+  const checkForUpdates = () => act(() => invoke("check_for_updates"));
   const reportIssue = () => act(() => invoke("report_issue"));
   const setMode = (next: DeliveryMode) => act(() => invoke("set_delivery_mode", { mode: next }));
   const setPhoneName = (name: string) => act(() => invoke("set_phone_name", { name }));
@@ -474,29 +487,43 @@ export default function App() {
         </div>
       )}
 
-      {status.update.available && (
-        <Group title="Update">
-          <Row>
-            {status.update.downloading ? (
-              <span className="text-muted">Downloading update…</span>
-            ) : (
-              <>
-                <div className="flex-1">
-                  SnapToCursor {status.update.available} is available
-                  <div className="mt-0.5 text-xs text-muted">
-                    {status.update.self_update === false
-                      ? "Opens the download page."
-                      : "Installing restarts SnapToCursor."}
-                  </div>
+      <Group title="Update">
+        <Row>
+          {!status.update.available ? (
+            <>
+              <div className="flex-1">
+                Version {status.update.current}
+                <div className="mt-0.5 text-xs text-muted">
+                  {status.update.checking ? (
+                    "Checking…"
+                  ) : status.update.check_failed ? (
+                    <span className="text-danger">Couldn't reach GitHub. Try again.</span>
+                  ) : (
+                    `${checkedAgo(status.update.checked_at ?? null, Date.now() / 1000)} · checks every 6 hours`
+                  )}
                 </div>
-                <MacButton primary onClick={installUpdate}>
-                  {status.update.self_update === false ? "Get" : "Update to"} {status.update.available}
-                </MacButton>
-              </>
-            )}
-          </Row>
-        </Group>
-      )}
+              </div>
+              <MacButton onClick={checkForUpdates}>Check now</MacButton>
+            </>
+          ) : status.update.downloading ? (
+            <span className="text-muted">Downloading update…</span>
+          ) : (
+            <>
+              <div className="flex-1">
+                SnapToCursor {status.update.available} is available
+                <div className="mt-0.5 text-xs text-muted">
+                  {status.update.self_update === false
+                    ? "Opens the download page."
+                    : "Installing restarts SnapToCursor."}
+                </div>
+              </div>
+              <MacButton primary onClick={installUpdate}>
+                {status.update.self_update === false ? "Get" : "Update to"} {status.update.available}
+              </MacButton>
+            </>
+          )}
+        </Row>
+      </Group>
 
       {problems.length > 0 && (
         <Group tone="error">
