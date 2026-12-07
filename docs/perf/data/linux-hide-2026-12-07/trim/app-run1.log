@@ -1,0 +1,78 @@
+screenshot: left the scope of app id SnapToCursorPerf
+recording: 0 interrupted recording(s) marked failed
+recording: the ScreenCast portal answered; recording is on
+shortcut: GNOME custom shortcut <Alt><Shift>2 set for --screenshot
+shortcut: GNOME custom shortcut <Shift><Alt>1 set for --record
+grab: display 1 1278x798 points at 0,0 (1278x798 in the Physical layout)
+grab: 1 displays in 269 ms (portal 261 ms, image 1278x798)
+screenshot: shortcut→frozen ready 279 ms
+screenshot: shortcut→overlay visible 279 ms
+screenshot: encode display 1 (1278x798) 7 ms
+screenshot: shortcut→images sent 286 ms
+hide-experiment: Mode { shrink: false, invisible: false, lowmem: false, trim: true }
+screenshot: mouse up→saved 15 ms
+hide-experiment: malloc_trim(0) = 1
+grab: display 1 1278x798 points at 0,0 (1278x798 in the Physical layout)
+grab: 1 displays in 249 ms (portal 241 ms, image 1278x798)
+screenshot: shortcut→frozen ready 255 ms
+screenshot: shortcut→overlay visible 256 ms
+screenshot: encode display 1 (1278x798) 12 ms
+screenshot: shortcut→images sent 273 ms
+screenshot: ⌘⇧2 again cancelled session 2
+hide-experiment: malloc_trim(0) = 1
+grab: display 1 1278x798 points at 0,0 (1278x798 in the Physical layout)
+grab: 1 displays in 246 ms (portal 234 ms, image 1278x798)
+screenshot: shortcut→frozen ready 254 ms
+screenshot: shortcut→overlay visible 255 ms
+screenshot: encode display 1 (1278x798) 13 ms
+screenshot: shortcut→images sent 271 ms
+screenshot: mouse up→saved 11 ms
+hide-experiment: malloc_trim(0) = 1
+grab: display 1 1278x798 points at 0,0 (1278x798 in the Physical layout)
+grab: 1 displays in 349 ms (portal 341 ms, image 1278x798)
+screenshot: shortcut→frozen ready 358 ms
+screenshot: shortcut→overlay visible 361 ms
+screenshot: encode display 1 (1278x798) 6 ms
+screenshot: shortcut→images sent 366 ms
+hide-experiment: malloc_trim(0) = 1
+hide-experiment: malloc_trim(0) = 1
+WebKit wasn't able to find a WebVTT encoder. Subtitles handling will be degraded unless gst-plugins-bad is installed.
+WebKit wasn't able to find a WebVTT encoder. Subtitles handling will be degraded unless gst-plugins-bad is installed.
+hide-experiment: malloc_trim(0) = 1
+hide-experiment: malloc_trim(0) = 1
+grab: display 1 1278x798 points at 0,0 (1278x798 in the Physical layout)
+grab: 1 displays in 422 ms (portal 410 ms, image 1278x798)
+screenshot: shortcut→frozen ready 431 ms
+screenshot: shortcut→overlay visible 432 ms
+screenshot: encode display 1 (1278x798) 10 ms
+screenshot: shortcut→images sent 442 ms
+screenshot: mouse up→saved 10 ms
+hide-experiment: malloc_trim(0) = 1
+grab: display 1 1278x798 points at 0,0 (1278x798 in the Physical layout)
+grab: 1 displays in 251 ms (portal 245 ms, image 1278x798)
+screenshot: shortcut→frozen ready 262 ms
+screenshot: shortcut→overlay visible 262 ms
+screenshot: encode display 1 (1278x798) 11 ms
+screenshot: shortcut→images sent 274 ms
+hide-experiment: malloc_trim(0) = 1
+hide-experiment: malloc_trim(0) = 1
+grab: display 1 1278x798 points at 0,0 (1278x798 in the Physical layout)
+grab: 1 displays in 370 ms (portal 364 ms, image 1278x798)
+screenshot: shortcut→frozen ready 378 ms
+screenshot: shortcut→overlay visible 378 ms
+screenshot: encode display 1 (1278x798) 9 ms
+screenshot: shortcut→images sent 388 ms
+screenshot: mouse up→saved 18 ms
+hide-experiment: malloc_trim(0) = 1
+grab: display 1 1278x798 points at 0,0 (1278x798 in the Physical layout)
+grab: 1 displays in 396 ms (portal 387 ms, image 1278x798)
+screenshot: shortcut→frozen ready 402 ms
+screenshot: shortcut→overlay visible 403 ms
+screenshot: encode display 1 (1278x798) 17 ms
+screenshot: shortcut→images sent 421 ms
+hide-experiment: malloc_trim(0) = 1
+hide-experiment: malloc_trim(0) = 1
+WebKit wasn't able to find a WebVTT encoder. Subtitles handling will be degraded unless gst-plugins-bad is installed.
+WebKit wasn't able to find a WebVTT encoder. Subtitles handling will be degraded unless gst-plugins-bad is installed.
+hide-experiment: malloc_trim(0) = 1
+hide-experiment: malloc_trim(0) = 1
