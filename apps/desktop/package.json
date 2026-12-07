@@ -1,7 +1,7 @@
 {
   "name": "@snaptocursor/desktop",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "scripts": {
     "dev": "cargo tauri dev",
     "build": "bash ../../scripts/tauri-build.sh",

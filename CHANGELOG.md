@@ -6,6 +6,10 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-07
+
+Screen recording on the Mac, Windows and Linux, and screenshots with markup.
+
 ### Added
 
 - Screen recording on the Mac: press ⌘⇧1 (or choose **Record Screen**) to pick a window, an area
