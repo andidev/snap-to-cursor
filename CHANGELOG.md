@@ -11,6 +11,10 @@ All notable changes to SnapToCursor are listed here. The format follows
 - On a Mac, after a screenshot, SnapToCursor comes right after the app you switch to in ⌘Tab,
   as any app you just used does, instead of last. The video editor now shows SnapToCursor in
   the Dock and in ⌘Tab too, as the screenshot editor, Settings and Connect a Phone already did.
+- macOS: after you answer a system prompt that came up over SnapToCursor (screen capture's
+  Allow over the picker, Microphone over the recording's ready control), the window you were
+  in has the keyboard again, so Esc and Enter work. Before, the keyboard went to the app you
+  were in before, and the first click only brought SnapToCursor forward.
 
 ## [0.4.1] - 2026-12-07
 
