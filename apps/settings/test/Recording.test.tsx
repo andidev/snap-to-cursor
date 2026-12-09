@@ -157,6 +157,45 @@ describe("ready control", () => {
     expect(calls("recording_record")).toHaveLength(2);
   });
 
+  it("an_open_wait_keeps_how_it_began_when_settings_change", async () => {
+    vi.useFakeTimers();
+    try {
+      await mount(<Ready />);
+      await push(state({ phase: "countdown", start: "key", countdown_s: 3 }));
+      // Settings switched to the countdown meanwhile: this wait still waits for the key.
+      await push(state({ phase: "countdown", start: "countdown", countdown_s: 3 }));
+      expect(screen.getByText("Any key starts · Esc cancels")).toBeTruthy();
+      await act(async () => {
+        vi.advanceTimersByTime(4000);
+      });
+      expect(calls("recording_record")).toHaveLength(0);
+      // And a running countdown stays one when Settings switches to the key.
+      await push(state({ phase: "idle" }));
+      await push(state({ phase: "countdown", start: "countdown", countdown_s: 3 }));
+      await push(state({ phase: "countdown", start: "key", countdown_s: 3 }));
+      expect(screen.getByText("Any key cancels")).toBeTruthy();
+      await act(async () => {
+        vi.advanceTimersByTime(3500);
+      });
+      expect(calls("recording_record")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the_wait_says_when_the_keys_went_to_another_app", async () => {
+    await mount(<Ready />);
+    await push(state({ phase: "countdown", start: "key", countdown_s: 3 }));
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    expect(screen.getByText("Keys go to another app · click here")).toBeTruthy();
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(screen.getByText("Any key starts · Esc cancels")).toBeTruthy();
+  });
+
   it("a_denied_mic_shows_at_once", async () => {
     current = state({ mic: false, mic_wanted: true, mic_permission: "denied" });
     await mount(<Ready />);

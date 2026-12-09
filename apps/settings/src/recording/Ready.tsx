@@ -87,9 +87,28 @@ export default function Ready() {
 
   // The countdown runs here; at its end the page asks Rust to record. Started on a key, the same
   // phase waits for the key instead: no timer.
+  // A wait keeps how it began: Settings changed meanwhile applies to the next one.
   const countdown = phase === "countdown";
-  const onKey = countdown && s?.start !== "countdown";
+  const began = useRef<"timed" | "key" | null>(null);
+  if (!countdown) began.current = null;
+  else if (began.current === null) began.current = s?.start === "countdown" ? "timed" : "key";
+  const onKey = countdown && began.current === "key";
   const timed = countdown && !onKey;
+  const onKeyRef = useRef(onKey);
+  onKeyRef.current = onKey;
+  // Keys go elsewhere once the window loses the keyboard (a click on another display): the hint
+  // says so, and a click here brings them back.
+  const [focused, setFocused] = useState(() => document.hasFocus());
+  useEffect(() => {
+    const on = () => setFocused(true);
+    const off = () => setFocused(false);
+    window.addEventListener("focus", on);
+    window.addEventListener("blur", off);
+    return () => {
+      window.removeEventListener("focus", on);
+      window.removeEventListener("blur", off);
+    };
+  }, []);
   const countdownS = s?.countdown_s ?? 0;
   useEffect(() => {
     if (!timed) {
@@ -115,9 +134,8 @@ export default function Ready() {
       // A focused button takes Enter and Space itself (its click).
       const onButton = e.target instanceof HTMLElement && e.target.closest("button") !== null;
       if (onButton && (e.key === "Enter" || e.key === " ")) return;
-      const cur = live.current.s;
-      const p = cur?.phase;
-      if (p === "countdown" && cur?.start !== "countdown") {
+      const p = live.current.s?.phase;
+      if (p === "countdown" && onKeyRef.current) {
         // Waiting for the key: Esc cancels, a modifier alone waits on (it may start a shortcut),
         // any other key starts. The page takes the key, so it isn't in the recording.
         if (e.key === "Escape") void invoke("recording_cancel_countdown").catch(() => {});
@@ -316,7 +334,7 @@ export default function Ready() {
             </div>
           )}
           <div className="rounded-md bg-black/75 px-2 py-1 text-[11px] text-white/85">
-            {onKey ? "Any key starts · Esc cancels" : "Any key cancels"}
+            {!onKey ? "Any key cancels" : focused ? "Any key starts · Esc cancels" : "Keys go to another app · click here"}
           </div>
         </div>
       )}
