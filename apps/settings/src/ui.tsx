@@ -154,3 +154,14 @@ export function FolderIcon() {
     </svg>
   );
 }
+
+/** How long ago the last update check ran, from unix seconds. */
+export function checkedAgo(checkedAt: number | null, nowSeconds: number): string {
+  if (checkedAt == null) return "Not checked yet";
+  const ago = Math.max(0, nowSeconds - checkedAt);
+  const say = (n: number, unit: string) => `Checked ${n} ${unit}${n === 1 ? "" : "s"} ago`;
+  if (ago < 60) return "Checked just now";
+  if (ago < 3600) return say(Math.floor(ago / 60), "minute");
+  if (ago < 86400) return say(Math.floor(ago / 3600), "hour");
+  return say(Math.floor(ago / 86400), "day");
+}
