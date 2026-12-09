@@ -500,6 +500,67 @@ describe("picker overlay", () => {
       expect(bar.className).toContain("pointer-events-auto");
     });
 
+    const REC = {
+      phase: "idle", elapsed_ms: 0, disk_warning: false, mic: false, mic_wanted: false,
+      mic_permission: "allowed", computer_audio: false, show_clicks: true, clicks: true,
+      countdown: true, countdown_s: 3, source: null, frame: null, overlay: null,
+    };
+    const calls = (cmd: string) => vi.mocked(invoke).mock.calls.filter(([c]) => c === cmd);
+
+    it("video_mode_shows_mic_clicks_and_the_countdown_with_their_keys", async () => {
+      await mount();
+      await showVideo(1, "video");
+      await send("recording://state", REC);
+      // The pick starts the recording: the hint says so.
+      expect((await hoverHint(screen.getByTestId("picker"))).textContent).toContain("then it records");
+      const bar = screen.getByTestId("toolbar");
+      expect(screen.getByRole("button", { name: /^Mic/ }).textContent).toBe("MicM");
+      expect(pressed("Mic")).toBe("false");
+      expect(screen.getByRole("button", { name: /^Show clicks/ }).textContent).toBe("Show clicksC");
+      expect(pressed("Show clicks")).toBe("true");
+      expect(screen.getByRole("button", { name: /^3 s/ }).textContent).toBe("3 sT");
+      // Photo mode has none of them.
+      fireEvent.keyDown(window, { key: "p" });
+      expect(bar.textContent).not.toContain("Mic");
+      expect(bar.textContent).not.toContain("3 s");
+    });
+
+    it("m_c_and_t_toggle_in_video_mode_only", async () => {
+      await mount();
+      await showVideo(1, "photo");
+      await send("recording://state", REC);
+      await hoverHint(screen.getByTestId("picker"));
+      // Photo: the keys do nothing.
+      for (const k of ["m", "c", "t"]) fireEvent.keyDown(window, { key: k });
+      expect(calls("recording_toggle_mic").length + calls("recording_toggle_clicks").length).toBe(0);
+      fireEvent.keyDown(window, { key: "v" });
+      fireEvent.keyDown(window, { key: "m" });
+      fireEvent.keyDown(window, { key: "C" });
+      fireEvent.keyDown(window, { key: "t" });
+      // Held, or with ⌘: once, and not at all.
+      fireEvent.keyDown(window, { key: "m", repeat: true });
+      fireEvent.keyDown(window, { key: "c", metaKey: true });
+      expect(calls("recording_toggle_mic")).toHaveLength(1);
+      expect(calls("recording_toggle_clicks")).toHaveLength(1);
+      expect(calls("set_recording_countdown_on")).toEqual([["set_recording_countdown_on", { on: false }]]);
+      // The countdown off: it says so, and T turns it back on.
+      await send("recording://state", { ...REC, countdown: false });
+      expect(screen.getByRole("button", { name: /^No countdown/ })).toBeTruthy();
+      fireEvent.keyDown(window, { key: "t" });
+      expect(calls("set_recording_countdown_on")[1]).toEqual(["set_recording_countdown_on", { on: true }]);
+    });
+
+    it("a_recorder_that_cant_see_clicks_offers_no_show_clicks", async () => {
+      await mount();
+      await showVideo(1, "video");
+      await send("recording://state", { ...REC, clicks: false });
+      await hoverHint(screen.getByTestId("picker"));
+      expect(screen.getByRole("button", { name: /^Mic/ })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /^Show clicks/ })).toBeNull();
+      fireEvent.keyDown(window, { key: "c" });
+      expect(calls("recording_toggle_clicks")).toHaveLength(0);
+    });
+
     it("p_and_v_each_flip_the_mode", async () => {
       await mount();
       await showVideo(1, "photo");

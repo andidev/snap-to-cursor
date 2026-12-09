@@ -947,7 +947,8 @@ describe("settings App, screen recordings", () => {
       shortcut: "CmdOrCtrl+Shift+1",
       goes_to: "clipboard",
       format: "mp4",
-      countdown_s: 0,
+      countdown: true,
+      countdown_s: 3,
       mic_device: null as string | null,
       last_mic_device: null as string | null,
       computer_audio: false,
@@ -973,13 +974,14 @@ describe("settings App, screen recordings", () => {
     expect((within(goesTo).getByRole("radio", { name: "Clipboard" }) as HTMLInputElement).checked).toBe(true);
     const format = screen.getByRole("radiogroup", { name: "Format" });
     expect((within(format).getByRole("radio", { name: "MP4" }) as HTMLInputElement).checked).toBe(true);
-    const countdown = screen.getByRole("radiogroup", { name: "Countdown" });
+    expect((screen.getByRole("switch", { name: "Countdown" }) as HTMLInputElement).checked).toBe(true);
+    const countdown = screen.getByRole("radiogroup", { name: "Count down from" });
     expect(within(countdown).getAllByRole("radio").map((r) => r.parentElement?.textContent)).toEqual([
-      "Off",
       "3 s",
       "5 s",
+      "10 s",
     ]);
-    expect((within(countdown).getByRole("radio", { name: "Off" }) as HTMLInputElement).checked).toBe(true);
+    expect((within(countdown).getByRole("radio", { name: "3 s" }) as HTMLInputElement).checked).toBe(true);
     expect(screen.getByRole("switch", { name: "Record computer audio" })).toBeTruthy();
     const mic = screen.getByRole("combobox", { name: "Microphone" }) as HTMLSelectElement;
     expect(Array.from(mic.options).map((o) => o.textContent)).toEqual([
@@ -1002,8 +1004,10 @@ describe("settings App, screen recordings", () => {
     };
     await click(within(screen.getByRole("radiogroup", { name: "Format" })).getByRole("radio", { name: "GIF" }));
     expect(invoke).toHaveBeenCalledWith("set_recording_format", { format: "gif" });
-    await click(within(screen.getByRole("radiogroup", { name: "Countdown" })).getByRole("radio", { name: "5 s" }));
+    await click(within(screen.getByRole("radiogroup", { name: "Count down from" })).getByRole("radio", { name: "5 s" }));
     expect(invoke).toHaveBeenCalledWith("set_recording_countdown", { seconds: 5 });
+    await click(screen.getByRole("switch", { name: "Countdown" }));
+    expect(invoke).toHaveBeenCalledWith("set_recording_countdown_on", { on: false });
     await click(within(screen.getByRole("radiogroup", { name: "Recordings go to" })).getByRole("radio", { name: "Downloads" }));
     expect(invoke).toHaveBeenCalledWith("set_recording_goes_to", { goesTo: "folder" });
     await click(screen.getByRole("switch", { name: "Record computer audio" }));

@@ -35,8 +35,9 @@ const norm = (a: { x: number; y: number }, b: { x: number; y: number }): Rect =>
 /**
  * The ready state, full display: the source stays clear and the rest is shaded. An area has the
  * viewfinder corners as resize handles; a window or the whole screen gets a plain outline.
- * Below it the small dark control (Mic, Show clicks, Record, Cancel); with a countdown set, the
- * numbers run here and any key cancels them.
+ * A pick starts the recording itself, so this mostly shows the countdown, where any key cancels
+ * the recording. Below it the small dark control (Mic, Show clicks, Record, Cancel) shows only
+ * when the start failed, to try again.
  */
 export default function Ready() {
   const s = useRecordingState();
@@ -96,6 +97,7 @@ export default function Ready() {
       if (onButton && (e.key === "Enter" || e.key === " ")) return;
       const p = live.current.s?.phase;
       if (p === "countdown") {
+        // Nothing is recorded: the countdown is all that shows of the ready step.
         void invoke("recording_cancel_countdown").catch(() => {});
       } else if (p === "ready") {
         if (e.key === "Enter") record();

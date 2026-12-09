@@ -22,7 +22,9 @@ pub struct RecordingConfig {
     pub shortcut: String,
     pub goes_to: GoesTo,
     pub format: Format,
-    /// Only 0, 3 or 5; anything else loads as 0.
+    /// A countdown before the recording starts (the picker's toolbar toggles it).
+    pub countdown: bool,
+    /// The countdown's length, set in Settings: 3, 5 or 10; anything else loads as 3.
     #[serde(deserialize_with = "countdown")]
     pub countdown_s: u8,
     pub mic_device: Option<String>,
@@ -33,9 +35,24 @@ pub struct RecordingConfig {
 
 fn countdown<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
     Ok(match i64::deserialize(d) {
-        Ok(v @ (0 | 3 | 5)) => v as u8,
-        _ => 0,
+        Ok(v) if COUNTDOWNS.contains(&v) => v as u8,
+        _ => DEFAULT_COUNTDOWN_S,
     })
+}
+
+/// The countdown lengths Settings offers.
+const COUNTDOWNS: [i64; 3] = [3, 5, 10];
+const DEFAULT_COUNTDOWN_S: u8 = 3;
+
+impl RecordingConfig {
+    /// The seconds to count down before recording: 0 with the countdown off.
+    pub fn countdown_secs(&self) -> u8 {
+        if self.countdown {
+            self.countdown_s
+        } else {
+            0
+        }
+    }
 }
 
 impl Default for RecordingConfig {
@@ -44,7 +61,8 @@ impl Default for RecordingConfig {
             shortcut: DEFAULT_SHORTCUT.to_string(),
             goes_to: GoesTo::Clipboard,
             format: Format::Mp4,
-            countdown_s: 0,
+            countdown: true,
+            countdown_s: DEFAULT_COUNTDOWN_S,
             mic_device: None,
             last_mic_device: None,
             computer_audio: false,
@@ -85,8 +103,8 @@ impl RecordingSettings {
         let mut guard = self.cfg.lock().unwrap();
         let mut next = guard.clone();
         f(&mut next);
-        if !matches!(next.countdown_s, 0 | 3 | 5) {
-            next.countdown_s = 0;
+        if !COUNTDOWNS.contains(&i64::from(next.countdown_s)) {
+            next.countdown_s = DEFAULT_COUNTDOWN_S;
         }
         write_atomic(
             &self.path,
@@ -128,7 +146,9 @@ mod tests {
         assert_eq!(c.shortcut, "Alt+Shift+1");
         assert_eq!(c.goes_to, GoesTo::Clipboard);
         assert_eq!(c.format, Format::Mp4);
-        assert_eq!(c.countdown_s, 0);
+        assert!(c.countdown);
+        assert_eq!(c.countdown_s, 3);
+        assert_eq!(c.countdown_secs(), 3);
         assert_eq!((c.mic_device, c.last_mic_device), (None, None));
         assert!(!c.computer_audio);
         assert!(c.show_clicks);
@@ -150,15 +170,29 @@ mod tests {
     }
 
     #[test]
-    fn bad_countdown_loads_as_off() {
+    fn a_countdown_length_settings_doesnt_offer_loads_as_3() {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("recording.json");
         std::fs::write(&f, br#"{"countdown_s":4,"format":"gif"}"#).unwrap();
         let c = RecordingSettings::load(&f).get();
-        assert_eq!(c.countdown_s, 0);
+        assert_eq!(c.countdown_s, 3);
         assert_eq!(c.format, Format::Gif);
-        std::fs::write(&f, br#"{"countdown_s":5}"#).unwrap();
-        assert_eq!(RecordingSettings::load(&f).get().countdown_s, 5);
+        // 0 was "off" before the countdown had its own switch.
+        std::fs::write(&f, br#"{"countdown_s":0}"#).unwrap();
+        assert_eq!(RecordingSettings::load(&f).get().countdown_s, 3);
+        std::fs::write(&f, br#"{"countdown_s":10}"#).unwrap();
+        assert_eq!(RecordingSettings::load(&f).get().countdown_s, 10);
+    }
+
+    #[test]
+    fn the_countdown_switched_off_counts_no_seconds() {
+        let d = tempfile::tempdir().unwrap();
+        let s = RecordingSettings::load(&d.path().join("recording.json"));
+        let c = s.update(|c| c.countdown = false).unwrap();
+        assert_eq!((c.countdown_s, c.countdown_secs()), (3, 0));
+        // A length Settings doesn't offer is refused, the switch untouched.
+        let c = s.update(|c| c.countdown_s = 7).unwrap();
+        assert_eq!((c.countdown, c.countdown_s), (false, 3));
     }
 
     #[test]

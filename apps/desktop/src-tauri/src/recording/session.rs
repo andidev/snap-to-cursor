@@ -397,7 +397,7 @@ impl RecSession {
     pub fn record(&self) -> anyhow::Result<()> {
         let mut st = self.lock();
         match st.phase {
-            Phase::Ready if self.settings.get().countdown_s > 0 => {
+            Phase::Ready if self.settings.get().countdown_secs() > 0 => {
                 self.set_phase(&mut st, Phase::Countdown);
                 return Ok(());
             }
@@ -408,11 +408,12 @@ impl RecSession {
         self.start_take(&mut st, source)
     }
 
-    /// A key during the countdown: back to Ready.
+    /// A key during the countdown: nothing is recorded, as Esc in the picker.
     pub fn cancel_countdown(&self) {
         let mut st = self.lock();
         if st.phase == Phase::Countdown {
-            self.set_phase(&mut st, Phase::Ready);
+            st.source = None;
+            self.set_phase(&mut st, Phase::Idle);
         }
     }
 
@@ -1393,6 +1394,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::new(d.path().join("captures")));
         let settings = RecordingSettings::load(&d.path().join("recording.json"));
+        // Record starts the take at once; the countdown has its own test.
+        settings.update(|c| c.countdown = false).unwrap();
         let rec = Arc::new(FakeRecorder::default());
         let disk = Arc::new(FakeDisk(AtomicU64::new(100_000_000_000)));
         let clock = Arc::new(FakeClock::default());
@@ -2092,6 +2095,24 @@ mod tests {
             vec![dir.join("video.mp4")]
         );
         assert_eq!(r.latest.get(), Some(rec));
+    }
+
+    #[test]
+    fn the_countdown_runs_first_and_a_key_cancels_the_recording() {
+        let r = rig();
+        r.settings.update(|c| c.countdown = true).unwrap();
+        r.s.ready(src()).unwrap();
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Countdown);
+        // A key: nothing is recorded and nothing is left open, as Esc in the picker.
+        r.s.cancel_countdown();
+        assert_eq!((r.s.phase(), r.s.source()), (Phase::Idle, None));
+        assert!(r.s.can_start());
+        // The countdown's end starts the take.
+        r.s.ready(src()).unwrap();
+        r.s.record().unwrap();
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Recording);
     }
 
     #[test]

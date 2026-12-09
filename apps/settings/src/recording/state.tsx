@@ -34,6 +34,8 @@ export interface StatePayload {
   clicks?: boolean;
   /** `WebM` or `MP4` (absent: MP4). */
   video_label?: string;
+  /** The countdown is on (the picker's toolbar toggles it); `countdown_s` is its length. */
+  countdown: boolean;
   countdown_s: number;
   source: Source | null;
   frame: Rect | null;
@@ -135,6 +137,16 @@ export const I = {
         <>
           <path d="M10 10l9.5 3.8-4 1.6-1.6 4z" />
           <path d="M5.5 3.5l1.2 2M3 8l2.3.5M10 2.5l-.4 2.4" />
+        </>
+      }
+    />
+  ),
+  timer: (
+    <Icon
+      d={
+        <>
+          <circle cx="12" cy="13.5" r="7.5" />
+          <path d="M12 13.5V9.5M10 2.5h4" />
         </>
       }
     />
