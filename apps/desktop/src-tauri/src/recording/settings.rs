@@ -22,8 +22,8 @@ pub struct RecordingConfig {
     pub shortcut: String,
     pub goes_to: GoesTo,
     pub format: Format,
-    /// A countdown before the recording starts (the picker's toolbar toggles it).
-    pub countdown: bool,
+    /// When the recording starts after the pick (the picker's toolbar cycles it).
+    pub start: StartMode,
     /// The countdown's length, set in Settings: 3, 5 or 10; anything else loads as 3.
     #[serde(deserialize_with = "countdown")]
     pub countdown_s: u8,
@@ -40,18 +40,36 @@ fn countdown<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
     })
 }
 
+/// When a recording starts once its area is picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartMode {
+    /// At once.
+    Now,
+    /// After the countdown (`countdown_s`).
+    #[default]
+    Countdown,
+    /// When a key is pressed on the countdown screen.
+    Key,
+}
+
 /// The countdown lengths Settings offers.
 const COUNTDOWNS: [i64; 3] = [3, 5, 10];
 const DEFAULT_COUNTDOWN_S: u8 = 3;
 
 impl RecordingConfig {
-    /// The seconds to count down before recording: 0 with the countdown off.
+    /// The seconds to count down before recording: 0 unless the start is the countdown.
     pub fn countdown_secs(&self) -> u8 {
-        if self.countdown {
+        if self.start == StartMode::Countdown {
             self.countdown_s
         } else {
             0
         }
+    }
+
+    /// Whether the pick waits before recording (a countdown, or a key).
+    pub fn waits(&self) -> bool {
+        self.start != StartMode::Now
     }
 }
 
@@ -61,7 +79,7 @@ impl Default for RecordingConfig {
             shortcut: DEFAULT_SHORTCUT.to_string(),
             goes_to: GoesTo::Clipboard,
             format: Format::Mp4,
-            countdown: true,
+            start: StartMode::Countdown,
             countdown_s: DEFAULT_COUNTDOWN_S,
             mic_device: None,
             last_mic_device: None,
@@ -77,11 +95,22 @@ pub struct RecordingSettings {
     path: PathBuf,
 }
 
+/// A saved file. One from before `start` keeps its choice: its countdown switched off
+/// (`"countdown": false`) is Now.
+fn parse(v: serde_json::Value) -> RecordingConfig {
+    let mut cfg: RecordingConfig = serde_json::from_value(v.clone()).unwrap_or_default();
+    if v.get("start").is_none() && v.get("countdown") == Some(&serde_json::Value::Bool(false)) {
+        cfg.start = StartMode::Now;
+    }
+    cfg
+}
+
 impl RecordingSettings {
     pub fn load(path: &Path) -> Arc<RecordingSettings> {
-        let cfg: RecordingConfig = std::fs::read(path)
+        let cfg = std::fs::read(path)
             .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .map(parse)
             .unwrap_or_default();
         let (tx, _rx) = watch::channel(cfg.clone());
         Arc::new(RecordingSettings {
@@ -136,6 +165,38 @@ mod tests {
     use crate::screenshot::settings::ScreenshotSettings;
 
     #[test]
+    fn start_defaults_to_the_countdown() {
+        let c = RecordingConfig::default();
+        assert_eq!(c.start, StartMode::Countdown);
+        assert_eq!(c.countdown_secs(), 3);
+        assert!(c.waits());
+    }
+
+    #[test]
+    fn an_older_file_keeps_its_countdown_choice() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("recording.json");
+        let load = |json: &str| {
+            std::fs::write(&f, json).unwrap();
+            RecordingSettings::load(&f).get()
+        };
+        let c = load(r#"{"countdown":false}"#);
+        assert_eq!((c.start, c.countdown_secs(), c.waits()), (StartMode::Now, 0, false));
+        let c = load(r#"{"countdown":true,"countdown_s":5}"#);
+        assert_eq!((c.start, c.countdown_secs()), (StartMode::Countdown, 5));
+        // 0.4.1 had neither: the countdown, as it was on by default.
+        assert_eq!(load("{}").start, StartMode::Countdown);
+        let c = load(r#"{"start":"key","countdown":false}"#);
+        assert_eq!((c.start, c.countdown_secs(), c.waits()), (StartMode::Key, 0, true));
+        // Saved again, it says `start` and no longer `countdown`.
+        let s = RecordingSettings::load(&f);
+        s.update(|c| c.start = StartMode::Now).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+        assert_eq!(v["start"], "now");
+        assert!(v.get("countdown").is_none());
+    }
+
+    #[test]
     fn defaults_match_spec() {
         let d = tempfile::tempdir().unwrap();
         let c = RecordingSettings::load(&d.path().join("recording.json")).get();
@@ -146,7 +207,7 @@ mod tests {
         assert_eq!(c.shortcut, "Alt+Shift+1");
         assert_eq!(c.goes_to, GoesTo::Clipboard);
         assert_eq!(c.format, Format::Mp4);
-        assert!(c.countdown);
+        assert_eq!(c.start, StartMode::Countdown);
         assert_eq!(c.countdown_s, 3);
         assert_eq!(c.countdown_secs(), 3);
         assert_eq!((c.mic_device, c.last_mic_device), (None, None));
@@ -188,11 +249,11 @@ mod tests {
     fn the_countdown_switched_off_counts_no_seconds() {
         let d = tempfile::tempdir().unwrap();
         let s = RecordingSettings::load(&d.path().join("recording.json"));
-        let c = s.update(|c| c.countdown = false).unwrap();
+        let c = s.update(|c| c.start = StartMode::Now).unwrap();
         assert_eq!((c.countdown_s, c.countdown_secs()), (3, 0));
-        // A length Settings doesn't offer is refused, the switch untouched.
+        // A length Settings doesn't offer is refused, the start untouched.
         let c = s.update(|c| c.countdown_s = 7).unwrap();
-        assert_eq!((c.countdown, c.countdown_s), (false, 3));
+        assert_eq!((c.start, c.countdown_s), (StartMode::Now, 3));
     }
 
     #[test]

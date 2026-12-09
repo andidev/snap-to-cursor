@@ -439,7 +439,8 @@ impl RecSession {
     pub fn record(&self) -> anyhow::Result<()> {
         let mut st = self.lock();
         match st.phase {
-            Phase::Ready if self.settings.get().countdown_secs() > 0 => {
+            // A countdown, or the key: the countdown screen shows until its end or the key.
+            Phase::Ready if self.settings.get().waits() => {
                 self.set_phase(&mut st, Phase::Countdown);
                 return Ok(());
             }
@@ -1245,6 +1246,7 @@ fn clamp_trim(trim: Trim, duration_ms: u64) -> Trim {
 mod tests {
     use super::*;
     use crate::recording::recorder::{Permission, TakeInfo};
+    use crate::recording::settings::StartMode;
     use crate::recording::tap::test_support::frame;
     use crate::screenshot::Point;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -1447,7 +1449,7 @@ mod tests {
         let store = Arc::new(Store::new(d.path().join("captures")));
         let settings = RecordingSettings::load(&d.path().join("recording.json"));
         // Record starts the take at once; the countdown has its own test.
-        settings.update(|c| c.countdown = false).unwrap();
+        settings.update(|c| c.start = StartMode::Now).unwrap();
         let rec = Arc::new(FakeRecorder::default());
         let disk = Arc::new(FakeDisk(AtomicU64::new(100_000_000_000)));
         let clock = Arc::new(FakeClock::default());
@@ -2192,7 +2194,7 @@ mod tests {
     #[test]
     fn the_countdown_runs_first_and_a_key_cancels_the_recording() {
         let r = rig();
-        r.settings.update(|c| c.countdown = true).unwrap();
+        r.settings.update(|c| c.start = StartMode::Countdown).unwrap();
         r.s.ready(src()).unwrap();
         r.s.record().unwrap();
         assert_eq!(r.s.phase(), Phase::Countdown);
@@ -2203,6 +2205,24 @@ mod tests {
         // The countdown's end starts the take.
         r.s.ready(src()).unwrap();
         r.s.record().unwrap();
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Recording);
+    }
+
+    #[test]
+    fn start_on_key_waits_in_the_countdown_phase() {
+        let r = rig();
+        r.settings.update(|c| c.start = StartMode::Key).unwrap();
+        r.s.ready(src()).unwrap();
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Countdown);
+        // The key.
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Recording);
+        // Now: no wait.
+        let r = rig();
+        r.settings.update(|c| c.start = StartMode::Now).unwrap();
+        r.s.ready(src()).unwrap();
         r.s.record().unwrap();
         assert_eq!(r.s.phase(), Phase::Recording);
     }
