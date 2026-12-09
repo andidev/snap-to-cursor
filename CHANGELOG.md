@@ -6,6 +6,12 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- On a Mac, after a screenshot, SnapToCursor comes right after the app you switch to in ⌘Tab,
+  as any app you just used does, instead of last. The video editor now shows SnapToCursor in
+  the Dock and in ⌘Tab too, as the screenshot editor, Settings and Connect a Phone already did.
+
 ## [0.4.1] - 2026-12-07
 
 Check for updates whenever you like.
