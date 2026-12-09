@@ -857,7 +857,9 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
             key = Some(w);
         }
     }
-    // The overlay under the mouse takes the keyboard (Esc, Enter).
+    // The overlay under the mouse takes the keyboard (Esc, Enter), and keeps it through ⌘Tab.
+    #[cfg(target_os = "macos")]
+    crate::macos_prompts::PICKER.set(true);
     if let Some(w) = key {
         bring_to_front(&w);
     }
@@ -937,6 +939,8 @@ fn grab_and_publish(
 /// late one). With `release`, hands the keyboard back to the previous app as well.
 fn hide_overlays(app: &AppHandle, session: u64, release: bool) {
     SHOWN.lock().unwrap().close(session);
+    #[cfg(target_os = "macos")]
+    crate::macos_prompts::PICKER.set(false);
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         // Windows lets only the app in front hand the keyboard on: do it while we still are.

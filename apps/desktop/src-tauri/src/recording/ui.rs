@@ -1294,6 +1294,9 @@ fn apply(app: &AppHandle, rec: &Recording, layout: Layout) {
     if prev == layout.phase {
         return;
     }
+    // The ready control keeps the keyboard through ⌘Tab (Esc, Enter); any other phase lets go.
+    #[cfg(target_os = "macos")]
+    crate::macos_prompts::READY.set(matches!(layout.phase, Phase::Ready | Phase::Countdown));
     let window = |l: &str| app.get_webview_window(l);
     // macOS: shrunk to a point at once, hidden a moment later (see `hide_soon`).
     #[cfg(target_os = "macos")]

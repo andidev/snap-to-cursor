@@ -6,10 +6,19 @@
 //! that app and the first click only brought the picker forward; the same after the Microphone
 //! prompt over the recording's ready control. Whichever window of ours had the keyboard when
 //! the prompt came up gets it back.
+//!
+//! It also keeps the keyboard with the picker and the recording's ready control through ⌘Tab.
+//! SnapToCursor is menu-bar only (Accessory) then, so macOS lets ⌘Tab switch to another app
+//! behind the overlay, which covers the screen: nothing seemed to happen, but Esc and Enter went
+//! to that app. macOS's own capture (`screencapture -i`, ⌘⇧4) keeps Esc through ⌘Tab too.
+//! `NSApplicationPresentationDisableProcessSwitching` would stop ⌘Tab, but only for a Regular
+//! app (tried on macOS 27), so a switch made from the keyboard is undone instead. A click on
+//! another app (on a display the ready control doesn't cover) is left alone.
 
 use std::cell::RefCell;
 use std::ptr::NonNull;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use dispatch2::{DispatchQueue, DispatchTime};
@@ -21,7 +30,10 @@ use objc2_app_kit::{
     NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidDeactivateApplicationNotification,
 };
 use objc2_core_foundation::CFArray;
-use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption};
+use objc2_core_graphics::{
+    CGEventSource, CGEventSourceStateID, CGEventType, CGWindowListCopyWindowInfo,
+    CGWindowListOption,
+};
 use objc2_foundation::{
     NSArray, NSDictionary, NSNotification, NSNotificationName, NSNumber, NSString,
 };
@@ -33,6 +45,47 @@ const SYSTEM_PROMPTS: &str = "com.apple.UserNotificationCenter";
 /// gone within 50 ms (macOS 27); one left open for another app is still there. At the very
 /// moment it goes, a closing prompt's window can still be listed.
 const PROMPT_GONE_AFTER: Duration = Duration::from_millis(150);
+
+/// How long after a switch away it is undone: at once, the app switched to took activation
+/// back again and again (18 times in 0.4 s from ⌘Tab, macOS 27); once it settled, once.
+const SWITCH_SETTLED_AFTER: Duration = Duration::from_millis(200);
+
+/// How soon after a mouse press the app it clicked becomes active: within milliseconds.
+const CLICK_ACTIVATES_WITHIN: Duration = Duration::from_millis(500);
+
+/// A window of ours that should keep the keyboard while it is up: Esc and Enter are its only
+/// way out, and it covers the screen.
+pub struct Hold(AtomicBool);
+
+impl Hold {
+    const fn new() -> Self {
+        Self(AtomicBool::new(false))
+    }
+
+    /// Up (`true`) or gone. Set gone before handing the keyboard on, so the hand-over isn't
+    /// undone.
+    pub fn set(&self, up: bool) {
+        self.0.store(up, Ordering::Relaxed);
+    }
+
+    fn up(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// The screenshot picker's overlays.
+pub static PICKER: Hold = Hold::new();
+/// The recording's ready control (and its countdown).
+pub static READY: Hold = Hold::new();
+
+/// What the watch makes of a change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lost {
+    /// The system prompt that took the keyboard from us went to the background.
+    PromptGone,
+    /// Another app (not a system prompt) became active while we were.
+    Switched,
+}
 
 /// An app becoming active or going to the background (a bundle id; `None` without one).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,35 +102,52 @@ struct Watch {
     active: bool,
     /// A system prompt took the keyboard from us and hasn't closed yet.
     lost_to_prompt: bool,
+    /// An app switch took the keyboard from us and we aren't active again yet.
+    switched_away: bool,
 }
 
 impl Watch {
-    /// Takes in one change (`own`: our bundle id). True when the prompt that took the keyboard
-    /// from us goes to the background: closed, so we take the keyboard back, unless it is still
-    /// on screen ([`left_open`](Self::left_open)).
+    /// Takes in one change (`own`: our bundle id). [`Lost::PromptGone`] when the prompt that
+    /// took the keyboard from us goes to the background: closed, so we take the keyboard back,
+    /// unless it is still on screen ([`left_open`](Self::left_open)). [`Lost::Switched`] when
+    /// another app takes it from us, and again each time an app becomes active after that, until
+    /// we are active again ([`click`](Self::click) ends it sooner).
     #[must_use]
-    fn change(&mut self, own: &str, change: Change) -> bool {
+    fn change(&mut self, own: &str, change: Change) -> Option<Lost> {
         match change {
             Change::Activated(id) if id == Some(own) => {
                 self.active = true;
                 self.lost_to_prompt = false;
-                false
+                self.switched_away = false;
+                None
             }
             Change::Activated(id) => {
-                if self.active && id == Some(SYSTEM_PROMPTS) {
-                    self.lost_to_prompt = true;
+                let was_active = std::mem::replace(&mut self.active, false);
+                if id == Some(SYSTEM_PROMPTS) {
+                    // The prompt's own watch takes over.
+                    self.lost_to_prompt |= was_active;
+                    self.switched_away = false;
+                    None
+                } else if was_active || self.switched_away {
+                    self.switched_away = true;
+                    Some(Lost::Switched)
+                } else {
+                    None
                 }
-                self.active = false;
-                false
             }
             Change::Deactivated(id) if id == Some(own) => {
                 self.active = false;
-                false
+                None
             }
-            Change::Deactivated(id) => {
-                id == Some(SYSTEM_PROMPTS) && std::mem::take(&mut self.lost_to_prompt)
-            }
+            Change::Deactivated(id) => (id == Some(SYSTEM_PROMPTS)
+                && std::mem::take(&mut self.lost_to_prompt))
+            .then_some(Lost::PromptGone),
         }
+    }
+
+    /// The switch was a click on another app: the owner meant it, so it isn't undone.
+    fn click(&mut self) {
+        self.switched_away = false;
     }
 
     /// The prompt went to the background still on screen: the owner clicked another app, which
@@ -119,10 +189,29 @@ fn has_window_on_screen(pid: i32) -> bool {
     })
 }
 
+/// Whether a mouse button went down just now: a switch away was a click on another app, not
+/// ⌘Tab or ⌘Space. Key presses can't tell: the app switcher's ⌘Tab often isn't counted as one
+/// (seen with synthetic input, macOS 27), and a mouse press always is. Needs no permission.
+fn clicked_just_now() -> bool {
+    let since = |t| {
+        CGEventSource::seconds_since_last_event_type(CGEventSourceStateID::CombinedSessionState, t)
+    };
+    let click = [
+        CGEventType::LeftMouseDown,
+        CGEventType::RightMouseDown,
+        CGEventType::OtherMouseDown,
+    ]
+    .into_iter()
+    .map(since)
+    .fold(f64::INFINITY, f64::min);
+    click < CLICK_ACTIVATES_WITHIN.as_secs_f64()
+}
+
 /// Makes SnapToCursor the active app again; macOS gives the keyboard to the window that had it.
-fn take_keyboard_back() {
+/// `why` goes to the log.
+fn take_keyboard_back(why: &str) {
     if let Some(mtm) = MainThreadMarker::new() {
-        eprintln!("a system prompt over SnapToCursor closed; taking the keyboard back");
+        eprintln!("{why}; taking the keyboard back");
         #[allow(deprecated)]
         NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
     }
@@ -144,7 +233,8 @@ impl<T> MainOnly<T> {
 
 /// Watches for system prompts closing over SnapToCursor, for the app's lifetime, and makes it
 /// active again when one does while `has_window()` (a window of ours is on screen): macOS then
-/// gives the keyboard back to the window that had it. Main thread only.
+/// gives the keyboard back to the window that had it. Also undoes a switch to another app made
+/// from the keyboard while the [`PICKER`] or the [`READY`] control is up. Main thread only.
 pub fn watch(has_window: impl Fn() -> bool + 'static) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
@@ -158,10 +248,14 @@ pub fn watch(has_window: impl Fn() -> bool + 'static) {
     let watch = Rc::new(RefCell::new(Watch {
         active: NSApplication::sharedApplication(mtm).isActive(),
         lost_to_prompt: false,
+        switched_away: false,
     }));
     let has_window: Rc<dyn Fn() -> bool> = Rc::new(has_window);
+    // Bumped on every activation, so only the last activation of a burst is undone.
+    let switches = Rc::new(std::cell::Cell::new(0u64));
     let observe = |name: &NSNotificationName, activated: bool| {
         let (watch, has_window, own) = (watch.clone(), has_window.clone(), own.clone());
+        let switches = switches.clone();
         let block = block2::RcBlock::new(move |note: NonNull<NSNotification>| {
             let Some(app) = app_of(note) else {
                 return;
@@ -172,7 +266,29 @@ pub fn watch(has_window: impl Fn() -> bool + 'static) {
             } else {
                 Change::Deactivated(bundle.as_deref())
             };
-            if !watch.borrow_mut().change(&own, change) {
+            if activated {
+                switches.set(switches.get() + 1);
+            }
+            let lost = watch.borrow_mut().change(&own, change);
+            if lost == Some(Lost::Switched) {
+                if clicked_just_now() {
+                    watch.borrow_mut().click();
+                    return;
+                }
+                let (n, later) = (switches.get(), MainOnly(switches.clone()));
+                let when =
+                    DispatchTime::try_from(SWITCH_SETTLED_AFTER).unwrap_or(DispatchTime::NOW);
+                let _ = DispatchQueue::main().after(when, move || {
+                    let switches = later.into_inner();
+                    let still_away = MainThreadMarker::new()
+                        .is_some_and(|mtm| !NSApplication::sharedApplication(mtm).isActive());
+                    if switches.get() == n && still_away && (PICKER.up() || READY.up()) {
+                        take_keyboard_back("switched away from the picker");
+                    }
+                });
+                return;
+            }
+            if lost != Some(Lost::PromptGone) {
                 return;
             }
             // The prompt went to the background: closed, or left open for another app.
@@ -184,7 +300,7 @@ pub fn watch(has_window: impl Fn() -> bool + 'static) {
                 if has_window_on_screen(pid) {
                     watch.borrow_mut().left_open();
                 } else if has_window() {
-                    take_keyboard_back();
+                    take_keyboard_back("a system prompt over SnapToCursor closed");
                 }
             });
         });
@@ -212,8 +328,16 @@ mod tests {
     const OWN: &str = "dev.andidev.snaptocursor";
     const OTHER: &str = "com.anthropic.claudefordesktop";
 
+    /// Whether each change gives the keyboard back after a prompt.
     fn run(w: &mut Watch, changes: &[Change]) -> Vec<bool> {
-        changes.iter().map(|&c| w.change(OWN, c)).collect()
+        changes
+            .iter()
+            .map(|&c| w.change(OWN, c) == Some(Lost::PromptGone))
+            .collect()
+    }
+
+    fn prompt_gone(w: &mut Watch, c: Change) -> bool {
+        w.change(OWN, c) == Some(Lost::PromptGone)
     }
 
     #[test]
@@ -264,7 +388,10 @@ mod tests {
                 Change::Activated(Some(OWN)),
             ],
         );
-        assert!(!w.change(OWN, Change::Deactivated(Some(SYSTEM_PROMPTS))));
+        assert!(!prompt_gone(
+            &mut w,
+            Change::Deactivated(Some(SYSTEM_PROMPTS))
+        ));
         // The next time we leave for another app and a prompt shows over that, it isn't ours.
         let took_back = run(
             &mut w,
@@ -290,11 +417,20 @@ mod tests {
                 Change::Activated(Some(OTHER)),
             ],
         );
-        assert!(w.change(OWN, Change::Deactivated(Some(SYSTEM_PROMPTS))));
+        assert!(prompt_gone(
+            &mut w,
+            Change::Deactivated(Some(SYSTEM_PROMPTS))
+        ));
         w.left_open();
         // Later they answer it: it comes forward, closes, and the keyboard comes back to us.
-        assert!(!w.change(OWN, Change::Activated(Some(SYSTEM_PROMPTS))));
-        assert!(w.change(OWN, Change::Deactivated(Some(SYSTEM_PROMPTS))));
+        assert!(!prompt_gone(
+            &mut w,
+            Change::Activated(Some(SYSTEM_PROMPTS))
+        ));
+        assert!(prompt_gone(
+            &mut w,
+            Change::Deactivated(Some(SYSTEM_PROMPTS))
+        ));
     }
 
     #[test]
@@ -308,7 +444,81 @@ mod tests {
                 Change::Activated(Some(OTHER)),
             ],
         );
-        assert!(w.change(OWN, Change::Deactivated(Some(SYSTEM_PROMPTS))));
-        assert!(!w.change(OWN, Change::Deactivated(Some(SYSTEM_PROMPTS))));
+        assert!(prompt_gone(
+            &mut w,
+            Change::Deactivated(Some(SYSTEM_PROMPTS))
+        ));
+        assert!(!prompt_gone(
+            &mut w,
+            Change::Deactivated(Some(SYSTEM_PROMPTS))
+        ));
+    }
+
+    #[test]
+    fn another_app_taking_the_keyboard_from_us_is_a_switch() {
+        // ⌘Tab with the picker up, as logged on macOS 27: the app switched to is active before
+        // we hear we went to the background.
+        let mut w = Watch::default();
+        assert_eq!(w.change(OWN, Change::Activated(Some(OWN))), None);
+        assert_eq!(
+            w.change(OWN, Change::Activated(Some(OTHER))),
+            Some(Lost::Switched)
+        );
+        assert_eq!(w.change(OWN, Change::Deactivated(Some(OWN))), None);
+        // An app becoming active again before we take the keyboard back (the switch settling)
+        // is still the same switch: it is undone once things settle.
+        assert_eq!(
+            w.change(OWN, Change::Activated(Some(OTHER))),
+            Some(Lost::Switched)
+        );
+        // Taken back, a second ⌘Tab is a switch again.
+        assert_eq!(w.change(OWN, Change::Activated(Some(OWN))), None);
+        assert_eq!(
+            w.change(OWN, Change::Activated(Some(OTHER))),
+            Some(Lost::Switched)
+        );
+    }
+
+    #[test]
+    fn a_system_prompt_over_us_is_not_a_switch() {
+        let mut w = Watch::default();
+        let _ = w.change(OWN, Change::Activated(Some(OWN)));
+        assert_eq!(w.change(OWN, Change::Activated(Some(SYSTEM_PROMPTS))), None);
+        // Nor is the app macOS makes active when the prompt closes.
+        assert_eq!(w.change(OWN, Change::Activated(Some(OTHER))), None);
+    }
+
+    #[test]
+    fn a_click_on_another_app_ends_the_switch() {
+        let mut w = Watch::default();
+        let _ = w.change(OWN, Change::Activated(Some(OWN)));
+        assert_eq!(
+            w.change(OWN, Change::Activated(Some(OTHER))),
+            Some(Lost::Switched)
+        );
+        w.click();
+        assert_eq!(
+            w.change(OWN, Change::Activated(Some("com.apple.Safari"))),
+            None
+        );
+    }
+
+    #[test]
+    fn a_system_prompt_during_a_switch_ends_it() {
+        let mut w = Watch::default();
+        let _ = w.change(OWN, Change::Activated(Some(OWN)));
+        let _ = w.change(OWN, Change::Activated(Some(OTHER)));
+        assert_eq!(w.change(OWN, Change::Activated(Some(SYSTEM_PROMPTS))), None);
+        assert_eq!(w.change(OWN, Change::Activated(Some(OTHER))), None);
+    }
+
+    #[test]
+    fn apps_switching_while_we_are_in_the_background_are_not_ours() {
+        let mut w = Watch::default();
+        assert_eq!(w.change(OWN, Change::Activated(Some(OTHER))), None);
+        assert_eq!(
+            w.change(OWN, Change::Activated(Some("com.apple.Safari"))),
+            None
+        );
     }
 }
