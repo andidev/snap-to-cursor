@@ -316,8 +316,9 @@ export default function App() {
 
   useEffect(() => {
     refresh();
-    // The window is preloaded and only hidden on close: skip polls while it is hidden, refresh
-    // the moment it shows again, and don't leave a revealed key or open confirm behind.
+    // The window is hidden for a moment before it is destroyed on close: skip polls while it is
+    // hidden, refresh the moment it shows again, and don't leave a revealed key or open confirm
+    // behind.
     const id = setInterval(() => {
       if (!document.hidden) refresh();
     }, POLL_MS);

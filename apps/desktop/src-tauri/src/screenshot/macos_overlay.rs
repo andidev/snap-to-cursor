@@ -77,9 +77,41 @@ pub unsafe fn configure(ns_window: *mut c_void, frame: Rect) {
     );
     window.setHasShadow(false);
     window.setHidesOnDeactivate(false);
+    // Undoes a `shrink_hidden` whose late hide a new show cancelled.
+    window.setCanHide(true);
     let main_height = CGDisplayBounds(CGMainDisplayID()).size.height;
     // Set directly: AppKit would otherwise keep the window below the menu bar.
     window.setFrame_display(cocoa_frame(frame, main_height), false);
+}
+
+/// Shrinks a hidden window to one point, keeping its top-left corner. WebKit keeps a hidden
+/// page's layer backing stores at the window's size, 28 MB each for a 3360×2100 px display, and
+/// the picker and the recording controls kept 2–4 of them after use (docs/perf). The next show
+/// sets the full frame again. Main thread only.
+///
+/// # Safety
+/// `ns_window` must be the `NSWindow` of a live Tauri window.
+pub unsafe fn shrink_hidden(ns_window: *mut c_void) {
+    let Some(window) = (ns_window as *const NSWindow).as_ref() else {
+        return;
+    };
+    let f = window.frame();
+    let top_left = CGPoint::new(f.origin.x, f.origin.y + f.size.height - 1.);
+    window.setFrame_display(CGRect::new(top_left, CGSize::new(1., 1.)), false);
+    // Stays ordered in when the app hides to hand the keyboard back, so the page still draws at
+    // this size; the window is ordered out a moment later (see `ordered_out`).
+    window.setCanHide(false);
+}
+
+/// The window a [`shrink_hidden`] kept ordered in, now ordered out: it hides with the app again.
+/// Main thread only.
+///
+/// # Safety
+/// `ns_window` must be the `NSWindow` of a live Tauri window.
+pub unsafe fn ordered_out(ns_window: *mut c_void) {
+    if let Some(window) = (ns_window as *const NSWindow).as_ref() {
+        window.setCanHide(true);
+    }
 }
 
 /// Shows the crosshair as soon as the overlays are up. The page asks for it too, but the web

@@ -37,12 +37,17 @@ fn phone_status_label(connected: bool) -> &'static str {
     }
 }
 
-/// Build the settings window hidden, so its page is loaded before the owner first asks for it.
+/// Build the settings window, hidden until `show_window` shows it.
 fn build_settings(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     WebviewWindowBuilder::new(app, SETTINGS_LABEL, WebviewUrl::App("index.html".into()))
         .title(format!("{APP_NAME} Settings"))
         .inner_size(520.0, 760.0)
         .visible(false)
+        .on_page_load(|w, p| {
+            if p.event() == tauri::webview::PageLoadEvent::Finished {
+                crate::perf_pids::page_loaded(w.label());
+            }
+        })
         .build()
 }
 
@@ -128,10 +133,13 @@ fn show_window(
 ) {
     let window = match app.get_webview_window(label) {
         Some(w) => w,
-        None => match build(app) {
-            Ok(w) => w,
-            Err(_) => return,
-        },
+        None => {
+            crate::perf_pids::building(label);
+            match build(app) {
+                Ok(w) => w,
+                Err(_) => return,
+            }
+        }
     };
     let _ = window.unminimize();
     // GNOME Wayland (Mutter) ignores gtk_window_present on an already-mapped window that has
@@ -151,6 +159,25 @@ fn show_window(
     let _ = window.show();
     sync_dock(app);
     let _ = window.set_focus();
+}
+
+/// How long a closed Settings or Connect a Phone window stays hidden before it is destroyed.
+const RETIRE_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Destroys the window `label` after [`RETIRE_AFTER`], unless it was shown again meanwhile.
+fn destroy_if_still_hidden(app: &AppHandle, label: &str) {
+    let (app, label) = (app.clone(), label.to_owned());
+    std::thread::spawn(move || {
+        std::thread::sleep(RETIRE_AFTER);
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(w) = handle.get_webview_window(&label) {
+                if !w.is_visible().unwrap_or(true) {
+                    let _ = w.destroy();
+                }
+            }
+        });
+    });
 }
 
 fn show_settings(app: &AppHandle) {
@@ -421,6 +448,7 @@ pub fn run() {
             crate::recording::ui::recording_open_mic_settings,
         ])
         .setup(|app| {
+            crate::perf_pids::start(app.handle());
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let paths = Paths::default_root().expect("no per-user data folder");
@@ -784,22 +812,26 @@ pub fn run() {
                 tray = tray.icon(tray_icon);
             }
             tray.build(app)?;
-            // Preload both pages so the first open is instant, and so a window shown for a
-            // phone or an agent (from a server thread) is never created at that moment.
-            let _ = build_settings(app.handle());
-            let _ = build_pair(app.handle());
+            // Settings and Connect a Phone are built when first opened (about 130 ms to load
+            // on an M1), not at launch: hidden, they held ~50 MB for nothing (docs/perf). A
+            // window shown for a phone or an agent is built on the main thread
+            // (`show_pairing_hook`), as the editors are.
             // Without a tray icon the owner has no way in: open Settings.
             #[cfg(target_os = "linux")]
             watch_tray_host(app.handle().clone(), tray_state);
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing a window only hides it, so it stays loaded for the next open.
+            // Closing hides the window, then destroys it a moment later: a hidden page kept its
+            // last frame and its web process (~50 MB for Settings, docs/perf). The next open
+            // builds it again. Destroying a web view still on screen crashed WebKit (see the
+            // screenshot editor's `destroy_later`), hence the hide first.
             if window.label() == SETTINGS_LABEL || window.label() == PAIR_LABEL {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
                     sync_dock(window.app_handle());
+                    destroy_if_still_hidden(window.app_handle(), window.label());
                 }
             }
         })

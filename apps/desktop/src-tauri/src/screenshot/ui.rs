@@ -470,10 +470,35 @@ fn ensure_overlays(app: &AppHandle, displays: &[(u32, Rect)]) {
     }
     for &(id, frame) in displays {
         if app.get_webview_window(&label(id)).is_none() {
-            if let Err(e) = build_overlay(app, id, frame) {
-                eprintln!("screenshot: could not build the overlay for display {id}: {e}");
+            match build_overlay(app, id, frame) {
+                // Hidden until a show sets its frame: no full-display backing stores meanwhile.
+                #[cfg(target_os = "macos")]
+                Ok(w) => shrink_hidden(&w),
+                #[cfg(not(target_os = "macos"))]
+                Ok(_) => {}
+                Err(e) => {
+                    eprintln!("screenshot: could not build the overlay for display {id}: {e}")
+                }
             }
         }
+    }
+}
+
+/// macOS: a hidden window down to one point (see [`super::macos_overlay::shrink_hidden`]).
+#[cfg(target_os = "macos")]
+pub fn shrink_hidden(w: &tauri::WebviewWindow) {
+    if let Ok(ns) = w.ns_window() {
+        // SAFETY: the NSWindow of a live window, on the main thread.
+        unsafe { super::macos_overlay::shrink_hidden(ns) };
+    }
+}
+
+/// macOS: a window [`shrink_hidden`] kept ordered in, ordered out: it hides with the app again.
+#[cfg(target_os = "macos")]
+pub fn ordered_out(w: &tauri::WebviewWindow) {
+    if let Ok(ns) = w.ns_window() {
+        // SAFETY: the NSWindow of a live window, on the main thread.
+        unsafe { super::macos_overlay::ordered_out(ns) };
     }
 }
 
@@ -761,6 +786,8 @@ pub fn dock_insets(
 }
 
 fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, pressed: Instant) {
+    #[cfg(target_os = "macos")]
+    SHOW_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     ensure_overlays(app, displays);
     let mouse = super::mouse_location();
     let settings = session_state(app).map(|s| s.settings().get());
@@ -823,6 +850,8 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
                 shortcuts: shortcuts.clone(),
             },
         );
+        #[cfg(not(target_os = "macos"))]
+        crate::hidden::before_show(&w);
         let _ = w.show();
         if key.is_none() || toolbar == Some(id) {
             key = Some(w);
@@ -916,7 +945,13 @@ fn hide_overlays(app: &AppHandle, session: u64, release: bool) {
         }
         for (l, w) in handle.webview_windows() {
             if let Some(display) = display_of_label(&l) {
-                let _ = w.hide();
+                // macOS: shrunk to a point at once, but hidden only a moment later, so the page
+                // draws once without its image first. WebKit doesn't draw a hidden page: its
+                // last frame, frozen image and all, stayed in memory (docs/perf).
+                #[cfg(target_os = "macos")]
+                shrink_hidden(&w);
+                #[cfg(not(target_os = "macos"))]
+                crate::hidden::hide(&w);
                 let _ = handle.emit_to(
                     EventTarget::webview_window(label(display)),
                     HIDE_EVENT,
@@ -925,12 +960,45 @@ fn hide_overlays(app: &AppHandle, session: u64, release: bool) {
             }
         }
         #[cfg(target_os = "macos")]
-        super::macos_overlay::overlays_hidden();
-        if release && !cfg!(target_os = "windows") {
+        {
+            super::macos_overlay::overlays_hidden();
+            // The keyboard goes back now: the app hides, the shrunk overlays stay ordered in.
+            if release {
+                release_keyboard(&handle, None);
+            }
+            let shown = SHOW_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+            std::thread::spawn(move || {
+                std::thread::sleep(HIDE_AFTER_DRAW);
+                let app = handle.clone();
+                let _ = handle.run_on_main_thread(move || {
+                    // A new ⌘⇧2 meanwhile has shown them again.
+                    if SHOW_COUNT.load(std::sync::atomic::Ordering::Relaxed) != shown {
+                        return;
+                    }
+                    for (l, w) in app.webview_windows() {
+                        if display_of_label(&l).is_some() {
+                            let _ = w.hide();
+                            ordered_out(&w);
+                        }
+                    }
+                });
+            });
+        }
+        #[cfg(target_os = "linux")]
+        if release {
             release_keyboard(&handle, None);
         }
     });
 }
+
+/// macOS: how long a closing overlay, already shrunk to a point, stays ordered in so its page
+/// draws once without the image (see [`hide_overlays`]).
+#[cfg(target_os = "macos")]
+const HIDE_AFTER_DRAW: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// Counts the overlays' shows, so a late hide leaves a newer show alone.
+#[cfg(target_os = "macos")]
+static SHOW_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Hands the keyboard back to the app that was in front before ⌘⇧2, unless a SnapToCursor
 /// window (Settings, pairing, the editor) is on screen; `closing` is a window about to hide,
