@@ -6,6 +6,8 @@ pub mod config;
 pub mod debug_hooks;
 pub mod delivery;
 pub mod hostname;
+#[cfg(target_os = "macos")]
+pub mod macos_prompts;
 pub mod mcp_server;
 pub mod mdns;
 pub mod media;

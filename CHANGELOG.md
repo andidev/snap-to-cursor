@@ -6,6 +6,13 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- macOS: after you answer a system prompt that came up over SnapToCursor (screen capture's
+  Allow over the picker, Microphone over the recording's ready control), the window you were
+  in has the keyboard again, so Esc and Enter work. Before, the keyboard went to the app you
+  were in before, and the first click only brought SnapToCursor forward.
+
 ## [0.4.1] - 2026-12-07
 
 Check for updates whenever you like.
