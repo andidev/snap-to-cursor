@@ -21,7 +21,9 @@ const ARM = 34;
 const MIN_SIZE = 16;
 const SHADE = "rgba(8,9,12,0.8)";
 /** Keys that, pressed alone, don't start a recording that waits for a key. */
-const MODIFIERS = new Set(["Shift", "Meta", "Alt", "Control", "CapsLock", "Fn", "OS", "Hyper", "Super"]);
+const MODIFIERS = new Set([
+  "Shift", "Meta", "Alt", "AltGraph", "Control", "CapsLock", "Fn", "FnLock", "OS", "Hyper", "Super", "Symbol",
+]);
 
 interface MicResult {
   mic: boolean;
@@ -67,9 +69,20 @@ export default function Ready() {
   }, [phase]);
 
   // Record (the button, Enter, or the countdown's end); a refusal shows under the control.
+  // One start at a time: a second key or click while it is under way asks nothing more. A failed
+  // start can be tried again; a new phase ends it.
+  const starting = useRef(false);
+  useEffect(() => {
+    starting.current = false;
+  }, [phase]);
   const record = useCallback(() => {
+    if (starting.current) return;
+    starting.current = true;
     setError(null);
-    invoke("recording_record").catch((e: unknown) => setError(String(e)));
+    invoke("recording_record").catch((e: unknown) => {
+      starting.current = false;
+      setError(String(e));
+    });
   }, []);
 
   // The countdown runs here; at its end the page asks Rust to record. Started on a key, the same

@@ -120,22 +120,41 @@ describe("ready control", () => {
       });
       expect(calls("recording_record")).toHaveLength(0);
       // A modifier alone, or a repeat, does nothing.
-      for (const key of ["Shift", "Meta", "Alt", "Control"]) fireEvent.keyDown(window, { key });
+      for (const key of ["Shift", "Meta", "Alt", "Control", "AltGraph"]) fireEvent.keyDown(window, { key });
       fireEvent.keyDown(window, { key: "a", repeat: true });
       expect(calls("recording_record")).toHaveLength(0);
       expect(calls("recording_cancel_countdown")).toHaveLength(0);
-      // Any other key starts.
-      fireEvent.keyDown(window, { key: "a" });
-      expect(calls("recording_record")).toHaveLength(1);
-      // A click on the circle starts too.
+      // A click on the circle starts.
       fireEvent.click(screen.getByRole("button", { name: "Start recording" }));
-      expect(calls("recording_record")).toHaveLength(2);
+      expect(calls("recording_record")).toHaveLength(1);
+      // Another key or click while that start is under way asks no second time.
+      fireEvent.keyDown(window, { key: "a" });
+      fireEvent.keyDown(window, { key: "b" });
+      expect(calls("recording_record")).toHaveLength(1);
       // Esc cancels.
       fireEvent.keyDown(window, { key: "Escape" });
       expect(calls("recording_cancel_countdown")).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("any_key_starts_the_wait_and_a_failed_start_can_be_tried_again", async () => {
+    let fail = true;
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "recording_state") return current;
+      if (cmd === "recording_record" && fail) throw "busy";
+      return null;
+    });
+    await mount(<Ready />);
+    await push(state({ phase: "countdown", start: "key", countdown_s: 3 }));
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "a" });
+      await Promise.resolve();
+    });
+    fail = false;
+    fireEvent.keyDown(window, { key: "a" });
+    expect(calls("recording_record")).toHaveLength(2);
   });
 
   it("a_denied_mic_shows_at_once", async () => {
