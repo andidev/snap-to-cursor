@@ -572,6 +572,18 @@ pub fn run() {
                 )
                 .with_notifier(Arc::new(TauriNotifier(app.handle().clone()))),
             );
+            // A system prompt (screen capture's Allow, Microphone) closing over one of our
+            // windows gives the keyboard back to it, not to the app from before.
+            #[cfg(target_os = "macos")]
+            {
+                let handle = app.handle().clone();
+                crate::macos_prompts::watch(move || {
+                    handle
+                        .webview_windows()
+                        .values()
+                        .any(|w| w.is_visible().unwrap_or(false))
+                });
+            }
             // ⌘⇧1 (macOS 15+): record the screen. After screenshots, whose shortcut plugin it
             // shares; its controls exist before any recording starts.
             crate::recording::ui::setup(
