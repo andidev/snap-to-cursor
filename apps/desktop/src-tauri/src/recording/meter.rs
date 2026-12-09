@@ -1,10 +1,13 @@
-//! The mic's live input level for the picker's Mic button in Video mode.
+//! The mic's live input level, for the Mic buttons: the picker's in Video mode and the
+//! recording pill's.
 //!
 //! A meter thread opens the selected mic while a picker shows in Video mode with Mic on and
 //! allowed, and closes it as soon as any of that stops: the picker closing (a pick starts the
-//! recording, which opens the mic itself), the mode leaving Video, Mic turning off. It never
-//! opens the mic otherwise (macOS would show the menu bar's privacy dot). While it runs it sends
-//! [`LEVEL_EVENT`] to the picker windows about 20 times a second: 0–1, smoothed.
+//! recording, which opens the mic itself), the mode leaving Video, Mic turning off. While a take
+//! records the mic, unmuted and not paused, it meters the take's mic beside the recording (the
+//! system shares the device). It never opens the mic otherwise (macOS would show the menu bar's
+//! privacy dot). While it runs it sends [`LEVEL_EVENT`] to the picker windows and the pill about
+//! 20 times a second: 0–1, smoothed.
 
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
@@ -245,6 +248,7 @@ fn emit(app: &AppHandle, level: Option<f32>) {
     let _ = app.emit_filter(LEVEL_EVENT, level, |t| match t {
         EventTarget::WebviewWindow { label } => {
             crate::screenshot::ui::display_of_label(label).is_some()
+                || label == crate::recording::ui::PILL_LABEL
         }
         _ => false,
     });

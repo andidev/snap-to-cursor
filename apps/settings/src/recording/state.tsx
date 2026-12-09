@@ -27,6 +27,8 @@ export interface StatePayload {
   mic: boolean;
   /** The Mic setting is on, whatever the permission says. */
   mic_wanted: boolean;
+  /** While recording: the take's mic is muted (the pill's Mic button). Absent: no. */
+  mic_muted?: boolean;
   mic_permission: "not_asked" | "allowed" | "denied";
   computer_audio: boolean;
   show_clicks: boolean;

@@ -315,6 +315,16 @@ impl Recorder for WinRecorder {
             .map_err(|_| anyhow!("the recording writer ended"))
     }
 
+    fn set_mic_muted(&self, muted: bool) -> anyhow::Result<()> {
+        let guard = self.lock();
+        let a = guard
+            .as_ref()
+            .ok_or_else(|| anyhow!("Nothing is recording"))?;
+        a.video
+            .send(WriterMsg::MuteMic(muted))
+            .map_err(|_| anyhow!("the recording writer ended"))
+    }
+
     fn stop(&self) -> anyhow::Result<TakeInfo> {
         let mut a = self
             .lock()

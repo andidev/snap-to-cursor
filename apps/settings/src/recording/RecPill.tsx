@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { DARK, DARK_BTN, I, fmtTime, useRecordingState, type Ask } from "./state";
+import { DARK, DARK_BTN, I, MicLevel, fmtTime, useRecordingState, type Ask } from "./state";
 
 type Question = "discard" | "restart";
 
@@ -12,7 +12,7 @@ function questionOf(ask: Ask): Question | null {
 /**
  * The floating control while recording (its own 320×52 window, never in the recording, and
  * draggable; on Linux a window over the work area, with the pill where Rust puts it, outside the
- * recorded area): stop with the time, pause, restart, discard. Discard and Restart ask once, inline,
+ * recorded area): stop with the time, mute the mic, pause, restart, discard. Discard and Restart ask once, inline,
  * when Rust says the take is long enough to matter.
  */
 export default function RecPill() {
@@ -93,9 +93,17 @@ export default function RecPill() {
               </span>
             )}
             {s.mic && (
-              <span title="Recording the microphone" className="flex h-[26px] min-w-[26px] items-center justify-center text-white/60">
-                {I.mic}
-              </span>
+              // Mute while recording: the live level fills the icon until it is muted.
+              <button
+                type="button"
+                aria-label={s.mic_muted ? "Unmute microphone" : "Mute microphone"}
+                aria-pressed={!!s.mic_muted}
+                title={s.mic_muted ? "Microphone muted (click to unmute)" : "Recording the microphone (click to mute)"}
+                className={`${DARK_BTN} ${s.mic_muted ? "!text-[#ffb4ab]" : ""}`}
+                onClick={() => run("recording_toggle_mic_mute")}
+              >
+                {s.mic_muted ? I.micOff : <MicLevel />}
+              </button>
             )}
             {s.computer_audio && (
               <span title="Recording computer audio" className="flex h-[26px] min-w-[26px] items-center justify-center text-white/60">

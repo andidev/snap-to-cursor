@@ -76,6 +76,8 @@ pub struct StatePayload {
     pub mic: bool,
     /// The Mic setting is on, whatever the permission says.
     pub mic_wanted: bool,
+    /// The take's mic is muted (the pill's Mic button); false with no take recording.
+    pub mic_muted: bool,
     /// `not_asked`, `allowed` or `denied`.
     pub mic_permission: &'static str,
     pub computer_audio: bool,
@@ -245,6 +247,7 @@ impl Recording {
                 cfg.mic_device.is_some() && self.recorder.mic_permission() == Permission::Allowed,
             ),
             mic_wanted: cfg.mic_device.is_some(),
+            mic_muted: self.session.recording_mic_muted(),
             mic_permission: self.mic_permission_name(),
             computer_audio: cfg.computer_audio,
             show_clicks: cfg.show_clicks,
@@ -758,9 +761,12 @@ fn set_up_controls(app: &AppHandle, rec: Arc<Recording>) {
     tick(app.clone(), rec);
 }
 
-/// The mic the picker's level meter opens now (see [`crate::recording::meter::wanted`]): only
-/// while idle, so it never competes with a take for the mic.
+/// The mic the level meter opens now: the take's while it records the mic unmuted (for the
+/// pill), else the picker's (see [`crate::recording::meter::wanted`]) while idle.
 fn meter_wants(rec: &Recording) -> Option<String> {
+    if let Some(mic) = rec.session.metered_mic() {
+        return Some(mic);
+    }
     let video = crate::screenshot::ui::picking_video();
     if !video || rec.session.current_phase() != Phase::Idle {
         return None;
@@ -1189,6 +1195,8 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
                 if phase == prev {
                     continue;
                 }
+                // The meter follows the take: on while it records the mic, off when paused.
+                crate::recording::meter::kick();
                 // A new export or recording clears a failure, unless the session has moved
                 // on (to the Idle that the failure came with).
                 if phase != Phase::Idle && rec.session.current_phase() == phase {
@@ -1862,6 +1870,20 @@ pub async fn recording_toggle_mic(app: AppHandle) -> Result<MicState, String> {
         Ok(r.mic_state())
     })
     .await?
+}
+
+/// The pill's Mic button: mutes or unmutes the take's mic. The pages get the state at once
+/// (the tick would take up to 250 ms), and the level meter follows.
+#[tauri::command]
+pub async fn recording_toggle_mic_mute(app: AppHandle) -> Result<bool, String> {
+    let emit_to = app.clone();
+    let muted = blocking(&app, |r| r.session.toggle_mic_mute().map_err(|e| format!("{e:#}"))).await??;
+    crate::recording::meter::kick();
+    if let Some(r) = state(&emit_to) {
+        let st = r.state(&crate::screenshot::display_frames());
+        let _ = emit_to.emit(STATE_EVENT, &st);
+    }
+    Ok(muted)
 }
 
 /// The ready control's Show clicks; returns the new value.
@@ -2674,6 +2696,7 @@ mod tests {
             disk_warning: false,
             mic: true,
             mic_wanted: true,
+            mic_muted: false,
             mic_permission: "allowed",
             computer_audio: false,
             show_clicks: true,
@@ -2696,6 +2719,7 @@ mod tests {
             "disk_warning",
             "mic",
             "mic_wanted",
+            "mic_muted",
             "mic_permission",
             "computer_audio",
         ] {

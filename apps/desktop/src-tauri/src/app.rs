@@ -471,6 +471,7 @@ pub fn run() {
             crate::recording::ui::recording_esc,
             crate::recording::ui::recording_done,
             crate::recording::ui::recording_toggle_mic,
+            crate::recording::ui::recording_toggle_mic_mute,
             crate::recording::ui::recording_toggle_clicks,
             crate::recording::ui::recording_open_mic_settings,
         ])

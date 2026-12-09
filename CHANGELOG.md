@@ -11,6 +11,9 @@ All notable changes to SnapToCursor are listed here. The format follows
 - In video mode the picker's Mic button shows how loud the microphone is: the mic icon fills
   from the bottom as you speak, so you can check the mic works before you pick. It shows only
   while Mic is on and allowed; the mic is never opened for it otherwise.
+- While recording, the pill's Mic button shows the level too, and mutes the mic: click it to
+  mute, again to unmute. Muted stretches are silent in the video. On a Mac each mute and unmute
+  starts a new segment, as a pause does.
 
 ### Changed
 

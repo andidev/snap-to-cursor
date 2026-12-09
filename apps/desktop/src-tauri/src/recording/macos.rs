@@ -105,6 +105,8 @@ struct Active {
     /// The audio the take was started with: a mic lost later is still in the earlier
     /// segments.
     audio: Audio,
+    /// The mic while it is muted: later segments leave it out until it is unmuted.
+    muted_mic: Option<String>,
     next: u32,
     clicks: ClickMonitor,
 }
@@ -133,6 +135,41 @@ impl Active {
             self.done.push(path);
         }
         (std::mem::take(&mut self.done), error)
+    }
+}
+
+/// Ends the segment being written and starts the next one with the stream as `a.opts` and
+/// `a.capture.config` say now, as a pause then a resume would: the segment so far is kept (when
+/// it can be read). Paused, nothing: resume starts with the new settings. `why` is for the log.
+fn next_segment(a: &mut Active, why: &str) -> anyhow::Result<()> {
+    let Some(running) = a.running.take() else {
+        return Ok(());
+    };
+    a.clock().pause();
+    let (path, error) = autoreleasepool(|_| running.finish(&a.shared));
+    if let Some(e) = error {
+        eprintln!("recording: finishing the segment before {why}: {e:#}");
+    }
+    let ms = export::duration_ms(&path);
+    a.clock().set_segment_length(ms.map(|m| m as f64));
+    if ms.is_some() {
+        a.done.push(path);
+    } else {
+        let _ = std::fs::remove_file(&path);
+    }
+    a.shared.clear_lost();
+    let path = a.dir.join(segment_name(a.next));
+    a.next += 1;
+    a.clock().resume();
+    match autoreleasepool(|_| Running::start(a, &path)) {
+        Ok(r) => {
+            a.running = Some(r);
+            Ok(())
+        }
+        Err(e) => {
+            a.clock().pause();
+            Err(e)
+        }
     }
 }
 
@@ -191,6 +228,7 @@ fn start_take(
         running: None,
         done: Vec::new(),
         audio,
+        muted_mic: None,
         next: 2,
         clicks,
     };
@@ -277,37 +315,31 @@ impl Recorder for MacRecorder {
             .ok_or_else(|| anyhow!("Nothing is recording"))?;
         // Every later segment's stream leaves the mic out.
         a.opts.mic_device = None;
+        a.muted_mic = None;
         unsafe { a.capture.config.setCaptureMicrophone(false) };
-        let Some(running) = a.running.take() else {
-            return Ok(()); // paused: resume starts without it
-        };
-        // As a pause then a resume: the segment so far is kept (when it can be read).
-        a.clock().pause();
-        let (path, error) = autoreleasepool(|_| running.finish(&a.shared));
-        if let Some(e) = error {
-            eprintln!("recording: finishing the segment before the mic was lost: {e:#}");
-        }
-        let ms = export::duration_ms(&path);
-        a.clock().set_segment_length(ms.map(|m| m as f64));
-        if ms.is_some() {
-            a.done.push(path);
+        next_segment(a, "the mic was lost")
+    }
+
+    fn set_mic_muted(&self, muted: bool) -> anyhow::Result<()> {
+        let mut guard = self.lock();
+        let a = guard
+            .as_mut()
+            .ok_or_else(|| anyhow!("Nothing is recording"))?;
+        if muted {
+            let Some(mic) = a.opts.mic_device.take() else {
+                return Ok(());
+            };
+            a.muted_mic = Some(mic);
         } else {
-            let _ = std::fs::remove_file(&path);
+            let Some(mic) = a.muted_mic.take() else {
+                return Ok(());
+            };
+            a.opts.mic_device = Some(mic);
         }
-        a.shared.clear_lost();
-        let path = a.dir.join(segment_name(a.next));
-        a.next += 1;
-        a.clock().resume();
-        match autoreleasepool(|_| Running::start(a, &path)) {
-            Ok(r) => {
-                a.running = Some(r);
-                Ok(())
-            }
-            Err(e) => {
-                a.clock().pause();
-                Err(e)
-            }
-        }
+        // ScreenCaptureKit writes the file itself: the mic goes in or out with a new segment
+        // (the device chosen at the start stays set). The join leaves silence where it was out.
+        unsafe { a.capture.config.setCaptureMicrophone(!muted) };
+        next_segment(a, if muted { "the mic was muted" } else { "the mic was unmuted" })
     }
 
     fn stop(&self) -> anyhow::Result<TakeInfo> {

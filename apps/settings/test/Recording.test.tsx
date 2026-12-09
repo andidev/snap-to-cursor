@@ -326,6 +326,33 @@ describe("recording pill", () => {
     expect(calls("recording_stop")).toHaveLength(1);
   });
 
+  it("pill_mic_shows_the_live_level_and_mutes", async () => {
+    current = state({ phase: "recording", elapsed_ms: 5000, mic: true, mic_wanted: true });
+    await mount(<RecPill />);
+    const mute = screen.getByRole("button", { name: "Mute microphone" });
+    expect(mute.getAttribute("aria-pressed")).toBe("false");
+    // The level fills the icon from the bottom.
+    await act(async () => {
+      for (const h of handlers["recording://mic-level"] ?? []) h({ payload: 0.5 });
+    });
+    expect(Number(screen.getByTestId("mic-level").querySelector("rect")!.getAttribute("height"))).toBeCloseTo(6);
+    fireEvent.click(mute);
+    expect(calls("recording_toggle_mic_mute")).toHaveLength(1);
+    // Muted: the crossed-out mic, no level, and a click unmutes.
+    await push(state({ phase: "recording", elapsed_ms: 5000, mic: true, mic_wanted: true, mic_muted: true }));
+    const unmute = screen.getByRole("button", { name: "Unmute microphone" });
+    expect(unmute.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByTestId("mic-level")).toBeNull();
+    fireEvent.click(unmute);
+    expect(calls("recording_toggle_mic_mute")).toHaveLength(2);
+  });
+
+  it("pill_without_the_mic_has_no_mic_button", async () => {
+    current = state({ phase: "recording", elapsed_ms: 5000, mic: false, mic_wanted: true });
+    await mount(<RecPill />);
+    expect(screen.queryByRole("button", { name: /microphone/ })).toBeNull();
+  });
+
   it("pill_has_a_drag_region", async () => {
     current = state({ phase: "recording" });
     await mount(<RecPill />);

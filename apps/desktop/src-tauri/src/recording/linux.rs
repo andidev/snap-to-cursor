@@ -375,6 +375,8 @@ enum WriterMsg {
     /// Paused at take ms: the last frame is written again there.
     Pause(u64),
     DropMic,
+    /// The mic muted (`true`) or unmuted: muted stretches are silent.
+    MuteMic(bool),
     /// Ends the take at take ms and answers with what was written.
     Stop(u64, Sender<anyhow::Result<Written>>),
 }
@@ -515,6 +517,8 @@ trait MixSource {
     fn pull(&mut self, t_ms: u64, paused: bool) -> Vec<i16>;
     fn mic_lost(&self) -> bool;
     fn drop_mic(&mut self);
+    /// Mutes or unmutes the mic (a test's audio may ignore it).
+    fn set_mic_muted(&mut self, _muted: bool) {}
 }
 
 impl MixSource for AudioCapture {
@@ -528,6 +532,10 @@ impl MixSource for AudioCapture {
 
     fn drop_mic(&mut self) {
         AudioCapture::drop_mic(self)
+    }
+
+    fn set_mic_muted(&mut self, muted: bool) {
+        AudioCapture::set_mic_muted(self, muted)
     }
 }
 
@@ -768,6 +776,12 @@ impl<T: TakeSink, A: MixSource> Writer<T, A> {
         }
     }
 
+    fn set_mic_muted(&mut self, muted: bool) {
+        if let Some(a) = self.audio.as_mut() {
+            a.set_mic_muted(muted);
+        }
+    }
+
     fn finish(&mut self, end_ms: u64) -> anyhow::Result<Written> {
         if let Some(why) = &self.broken {
             bail!("{why}");
@@ -832,6 +846,7 @@ fn spawn_writer(
                     Recv::Msg(WriterMsg::Frame(t, bgra)) => w.frame(t, bgra),
                     Recv::Msg(WriterMsg::Pause(t)) => w.pause(t),
                     Recv::Msg(WriterMsg::DropMic) => w.drop_mic(),
+                    Recv::Msg(WriterMsg::MuteMic(muted)) => w.set_mic_muted(muted),
                     Recv::Msg(WriterMsg::Stop(end, reply)) => {
                         let _ = reply.send(w.finish(end));
                         return;
@@ -1090,6 +1105,15 @@ impl Recorder for LinuxRecorder {
             .ok_or_else(|| anyhow!("Nothing is recording"))?;
         // The mix goes on without the mic; the take keeps one writer, so nothing restarts.
         anyhow::ensure!(a.queue.push(WriterMsg::DropMic), "the recording writer ended");
+        Ok(())
+    }
+
+    fn set_mic_muted(&self, muted: bool) -> anyhow::Result<()> {
+        let guard = self.lock();
+        let a = guard
+            .as_ref()
+            .ok_or_else(|| anyhow!("Nothing is recording"))?;
+        anyhow::ensure!(a.queue.push(WriterMsg::MuteMic(muted)), "the recording writer ended");
         Ok(())
     }
 
