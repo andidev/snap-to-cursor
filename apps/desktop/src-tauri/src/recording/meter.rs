@@ -21,8 +21,9 @@ pub const LEVEL_EVENT: &str = "recording://mic-level";
 const TICK: Duration = Duration::from_millis(50);
 
 /// What reads as silence, and what fills the icon: quiet speech sits low, loud speech fills it.
+/// Loud speech close to a MacBook's built-in mic read about -25 dB RMS.
 const FLOOR_DB: f32 = -55.0;
-const FULL_DB: f32 = -12.0;
+const FULL_DB: f32 = -20.0;
 /// How much of the way to a louder reading one tick goes (fast), and to a quieter one (slow, so
 /// the bar falls like a VU meter's instead of flickering between words).
 const ATTACK: f32 = 0.6;
@@ -463,8 +464,9 @@ mod tests {
         assert!(level_of_db(-50.0) < 0.15);
         assert!((0.2..0.5).contains(&level_of_db(-40.0)));
         // Normal speech near the middle, loud speech full.
-        assert!((0.5..0.85).contains(&level_of_db(-25.0)));
-        assert_eq!(level_of_db(-12.0), 1.0);
+        assert!((0.5..0.75).contains(&level_of_db(-30.0)));
+        assert!(level_of_db(-25.0) > 0.8);
+        assert_eq!(level_of_db(-20.0), 1.0);
         assert_eq!(level_of_db(0.0), 1.0);
         assert_eq!(level_of_db(f32::NAN), 0.0);
     }
