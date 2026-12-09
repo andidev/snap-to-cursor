@@ -74,8 +74,9 @@ interface RecordingStatus {
     shortcut: string;
     goes_to: GoesTo;
     format: "mp4" | "gif";
-    /** A countdown before recording; `countdown_s` is its length (3, 5 or 10). */
-    countdown: boolean;
+    /** When the recording starts after the pick; `countdown_s` is the countdown's length (3, 5
+     * or 10). */
+    start: "now" | "countdown" | "key";
     countdown_s: number;
     /** `null` is off; "default" is the system's default microphone. */
     mic_device: string | null;
@@ -100,6 +101,12 @@ function recordingFormats(videoLabel?: string): ["mp4" | "gif", string][] {
     ["gif", "GIF"],
   ];
 }
+
+const STARTS: ["now" | "countdown" | "key", string][] = [
+  ["now", "Right away"],
+  ["countdown", "After a countdown"],
+  ["key", "When I press a key"],
+];
 
 const COUNTDOWNS: [string, string][] = [
   ["3", "3 s"],
@@ -399,7 +406,7 @@ export default function App() {
   const setRecordingGoesTo = (goesTo: GoesTo) => act(() => invoke("set_recording_goes_to", { goesTo }));
   const setRecordingFormat = (format: "mp4" | "gif") => act(() => invoke("set_recording_format", { format }));
   const setRecordingCountdown = (seconds: number) => act(() => invoke("set_recording_countdown", { seconds }));
-  const setRecordingCountdownOn = (on: boolean) => act(() => invoke("set_recording_countdown_on", { on }));
+  const setRecordingStart = (start: string) => act(() => invoke("set_recording_start", { start }));
   const setRecordingAudio = (enabled: boolean) => act(() => invoke("set_recording_computer_audio", { enabled }));
   const setRecordingClicks = (enabled: boolean) => act(() => invoke("set_recording_show_clicks", { enabled }));
   const setRecordingMic = (device: string | null) => act(() => invoke("set_recording_mic_device", { device }));
@@ -736,19 +743,18 @@ export default function App() {
               </Row>
               <Row>
                 <div>
-                  Countdown
-                  <div className="mt-0.5 text-xs text-muted">Before recording starts; T in the picker turns it on or off</div>
+                  Start recording
+                  <div className="mt-0.5 text-xs text-muted">Once the area is picked; T in the picker switches</div>
                 </div>
-                <input
-                  type="checkbox"
-                  role="switch"
-                  aria-label="Countdown"
-                  checked={rec.config.countdown}
-                  onChange={(e) => setRecordingCountdownOn(e.target.checked)}
-                  className={SWITCH}
+                <Segmented
+                  label="Start recording"
+                  name="recording-start"
+                  options={STARTS}
+                  value={rec.config.start}
+                  onChange={setRecordingStart}
                 />
               </Row>
-              {rec.config.countdown && (
+              {rec.config.start === "countdown" && (
                 <Row>
                   <span>Count down from</span>
                   <Segmented

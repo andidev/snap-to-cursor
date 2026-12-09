@@ -947,7 +947,7 @@ describe("settings App, screen recordings", () => {
       shortcut: "CmdOrCtrl+Shift+1",
       goes_to: "clipboard",
       format: "mp4",
-      countdown: true,
+      start: "countdown",
       countdown_s: 3,
       mic_device: null as string | null,
       last_mic_device: null as string | null,
@@ -974,7 +974,13 @@ describe("settings App, screen recordings", () => {
     expect((within(goesTo).getByRole("radio", { name: "Clipboard" }) as HTMLInputElement).checked).toBe(true);
     const format = screen.getByRole("radiogroup", { name: "Format" });
     expect((within(format).getByRole("radio", { name: "MP4" }) as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByRole("switch", { name: "Countdown" }) as HTMLInputElement).checked).toBe(true);
+    const start = screen.getByRole("radiogroup", { name: "Start recording" });
+    expect(within(start).getAllByRole("radio").map((r) => r.parentElement?.textContent)).toEqual([
+      "Right away",
+      "After a countdown",
+      "When I press a key",
+    ]);
+    expect((within(start).getByRole("radio", { name: "After a countdown" }) as HTMLInputElement).checked).toBe(true);
     const countdown = screen.getByRole("radiogroup", { name: "Count down from" });
     expect(within(countdown).getAllByRole("radio").map((r) => r.parentElement?.textContent)).toEqual([
       "3 s",
@@ -995,6 +1001,13 @@ describe("settings App, screen recordings", () => {
     expect(screen.getByText("Draws a ring where you click into the video. Agents always get the clicks as text.")).toBeTruthy();
   });
 
+  it("count_down_from_shows_only_for_the_countdown", async () => {
+    current = { ...withRec, recording: { ...rec, config: { ...rec.config, start: "key" } } };
+    await renderApp();
+    expect(screen.getByRole("radiogroup", { name: "Start recording" })).toBeTruthy();
+    expect(screen.queryByRole("radiogroup", { name: "Count down from" })).toBeNull();
+  });
+
   it("recordings_rows_save_each_change", async () => {
     await renderApp();
     const click = async (el: HTMLElement) => {
@@ -1006,8 +1019,8 @@ describe("settings App, screen recordings", () => {
     expect(invoke).toHaveBeenCalledWith("set_recording_format", { format: "gif" });
     await click(within(screen.getByRole("radiogroup", { name: "Count down from" })).getByRole("radio", { name: "5 s" }));
     expect(invoke).toHaveBeenCalledWith("set_recording_countdown", { seconds: 5 });
-    await click(screen.getByRole("switch", { name: "Countdown" }));
-    expect(invoke).toHaveBeenCalledWith("set_recording_countdown_on", { on: false });
+    await click(within(screen.getByRole("radiogroup", { name: "Start recording" })).getByRole("radio", { name: "When I press a key" }));
+    expect(invoke).toHaveBeenCalledWith("set_recording_start", { start: "key" });
     await click(within(screen.getByRole("radiogroup", { name: "Recordings go to" })).getByRole("radio", { name: "Downloads" }));
     expect(invoke).toHaveBeenCalledWith("set_recording_goes_to", { goesTo: "folder" });
     await click(screen.getByRole("switch", { name: "Record computer audio" }));

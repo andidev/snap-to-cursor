@@ -6,7 +6,9 @@ import {
   DARK,
   DARK_BTN,
   I,
+  Icon,
   isAreaSource,
+  KEYBOARD,
   isWindowSource,
   localFrame,
   useRecordingState,
@@ -18,6 +20,8 @@ const CORNERS: Corner[] = ["nw", "ne", "sw", "se"];
 const ARM = 34;
 const MIN_SIZE = 16;
 const SHADE = "rgba(8,9,12,0.8)";
+/** Keys that, pressed alone, don't start a recording that waits for a key. */
+const MODIFIERS = new Set(["Shift", "Meta", "Alt", "Control", "CapsLock", "Fn", "OS", "Hyper", "Super"]);
 
 interface MicResult {
   mic: boolean;
@@ -68,11 +72,14 @@ export default function Ready() {
     invoke("recording_record").catch((e: unknown) => setError(String(e)));
   }, []);
 
-  // The countdown runs here; at its end the page asks Rust to record.
+  // The countdown runs here; at its end the page asks Rust to record. Started on a key, the same
+  // phase waits for the key instead: no timer.
   const countdown = phase === "countdown";
+  const onKey = countdown && s?.start !== "countdown";
+  const timed = countdown && !onKey;
   const countdownS = s?.countdown_s ?? 0;
   useEffect(() => {
-    if (!countdown) {
+    if (!timed) {
       setCount(null);
       return;
     }
@@ -86,7 +93,7 @@ export default function Ready() {
       } else setCount(n);
     }, 1000);
     return () => clearInterval(t);
-  }, [countdown, countdownS, record]);
+  }, [timed, countdownS, record]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -95,8 +102,17 @@ export default function Ready() {
       // A focused button takes Enter and Space itself (its click).
       const onButton = e.target instanceof HTMLElement && e.target.closest("button") !== null;
       if (onButton && (e.key === "Enter" || e.key === " ")) return;
-      const p = live.current.s?.phase;
-      if (p === "countdown") {
+      const cur = live.current.s;
+      const p = cur?.phase;
+      if (p === "countdown" && cur?.start !== "countdown") {
+        // Waiting for the key: Esc cancels, a modifier alone waits on (it may start a shortcut),
+        // any other key starts. The page takes the key, so it isn't in the recording.
+        if (e.key === "Escape") void invoke("recording_cancel_countdown").catch(() => {});
+        else if (!MODIFIERS.has(e.key)) {
+          e.preventDefault();
+          record();
+        }
+      } else if (p === "countdown") {
         // Nothing is recorded: the countdown is all that shows of the ready step.
         void invoke("recording_cancel_countdown").catch(() => {});
       } else if (p === "ready") {
@@ -267,13 +283,28 @@ export default function Ready() {
           className="pointer-events-none absolute flex flex-col items-center justify-center gap-2.5"
           style={{ left: r.x, top: r.y, width: r.w, height: r.h }}
         >
-          <div
-            data-testid="count"
-            className="flex h-[120px] w-[120px] items-center justify-center rounded-full bg-ink/70 text-[64px] font-semibold tabular-nums text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
-          >
-            {count ?? countdownS}
+          {onKey ? (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="count"
+              aria-label="Start recording"
+              onClick={record}
+              className="pointer-events-auto flex h-[120px] w-[120px] cursor-pointer items-center justify-center rounded-full bg-ink/70 text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)] hover:bg-ink/80"
+            >
+              <Icon d={KEYBOARD} size={56} />
+            </button>
+          ) : (
+            <div
+              data-testid="count"
+              className="flex h-[120px] w-[120px] items-center justify-center rounded-full bg-ink/70 text-[64px] font-semibold tabular-nums text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
+            >
+              {count ?? countdownS}
+            </div>
+          )}
+          <div className="rounded-md bg-black/75 px-2 py-1 text-[11px] text-white/85">
+            {onKey ? "Any key starts · Esc cancels" : "Any key cancels"}
           </div>
-          <div className="rounded-md bg-black/75 px-2 py-1 text-[11px] text-white/85">Any key cancels</div>
         </div>
       )}
 

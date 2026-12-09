@@ -3,7 +3,7 @@ import { pickerMargin, pickerSize, setPickerMargin, toDisplay, type Margin } fro
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { PICKER_STYLES, PickerHighlight, type PickerStyle } from "./PickerHighlight";
-import { I, MicLevel, useRecordingState, type Source, type StatePayload } from "../recording/state";
+import { I, MicLevel, nextStart, useRecordingState, type Source, type StatePayload } from "../recording/state";
 import { shortcutSymbols } from "./shortcut";
 
 /** A rect in overlay-local points (this display's top-left is 0, 0). */
@@ -129,7 +129,7 @@ export default function Picker({ display }: { display: number }) {
   const hoverRaw = useRef<Hover | null>(null);
   /** A mode for a session whose show hasn't arrived yet (Rust's events can cross). */
   const early = useRef<PickerModeEvent | null>(null);
-  /** Video mode's Mic, Show clicks and countdown, as Rust last sent them. */
+  /** Video mode's Mic, Show clicks and start, as Rust last sent them. */
   const rec = useRecordingState();
   const recRef = useRef(rec);
   recRef.current = rec;
@@ -292,11 +292,11 @@ export default function Picker({ display }: { display: number }) {
         e.preventDefault();
         if (down.current) setMoving(true);
       } else if (plain && !e.repeat && pick.current.mode === "video") {
-        // Video mode's toggles: M the mic, C Show clicks, T the countdown.
+        // Video mode's toggles: M the mic, C Show clicks, T when the recording starts.
         const key = e.key.toLowerCase();
         if (key === "m") toggleMic();
         else if (key === "c" && recRef.current?.clicks !== false) toggleClicks();
-        else if (key === "t") toggleCountdown(recRef.current);
+        else if (key === "t") cycleStart(recRef.current);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -542,9 +542,22 @@ function toggleMic() {
 function toggleClicks() {
   invoke("recording_toggle_clicks").catch(() => {});
 }
-function toggleCountdown(s: StatePayload | null) {
-  if (s) invoke("set_recording_countdown_on", { on: !s.countdown }).catch(() => {});
+/** Now → the countdown → on a key → now. */
+function cycleStart(s: StatePayload | null) {
+  if (s) invoke("set_recording_start", { start: nextStart(s.start) }).catch(() => {});
 }
+
+/** The start button's label and tooltip, by the start and the countdown's length. */
+const START_LABEL: Record<StatePayload["start"], (n: number) => string> = {
+  now: () => "Now",
+  countdown: (n) => `${n} s`,
+  key: () => "On key",
+};
+const START_TITLE: Record<StatePayload["start"], (n: number) => string> = {
+  now: () => "Records as soon as you pick (click: count down first)",
+  countdown: (n) => `Counts down ${n} s before recording; any key cancels (the length is in Settings; click: start on a key)`,
+  key: () => "Waits after the pick: any key starts, Esc cancels (click: record right away)",
+};
 
 /** How far the toolbar sits above the display's bottom edge, or above the Dock. */
 const TOOLBAR_BOTTOM = 28;
@@ -565,8 +578,8 @@ function Cap({ k, on }: { k: string; on?: boolean }) {
 /**
  * Always there while picking, like the ⌘⇧5 toolbar: bottom centre of the display under the mouse,
  * above the Dock. Photo | Video (where recording is offered) with their global shortcuts, Full
- * screen and cancel with their keys, each a button. In Video mode also Mic, Show clicks and the
- * countdown, with their keys: the recording starts as soon as the area is picked.
+ * screen and cancel with their keys, each a button. In Video mode also Mic, Show clicks and when
+ * the recording starts (now, after the countdown, or on a key), with their keys.
  */
 function Toolbar({
   mode,
@@ -610,11 +623,13 @@ function Toolbar({
     title: string,
     onClick: () => void,
     warn = false,
+    name?: string,
   ) => (
     <button
       type="button"
       tabIndex={-1}
       aria-pressed={on}
+      aria-label={name}
       title={`${title} (${key})`}
       onClick={onClick}
       className={`flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] hover:bg-[#3b3f48] ${
@@ -655,13 +670,13 @@ function Toolbar({
           )}
         {toggle(
           "T",
-          s.countdown,
+          s.start !== "now",
           I.timer,
-          s.countdown ? `${s.countdown_s} s` : "No countdown",
-          s.countdown
-            ? `Counts down ${s.countdown_s} s before recording; any key cancels (the length is in Settings)`
-            : "Records as soon as you pick (click to count down first)",
-          () => toggleCountdown(s),
+          START_LABEL[s.start](s.countdown_s),
+          START_TITLE[s.start](s.countdown_s),
+          () => cycleStart(s),
+          false,
+          `Start: ${START_LABEL[s.start](s.countdown_s)}`,
         )}
         <span className="mx-1 h-4 w-px bg-white/20" />
       </>

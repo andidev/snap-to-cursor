@@ -16,6 +16,14 @@ export type Source =
   | { area: { display: number; rect: Rect } }
   | { window: { id: number; title: string } };
 
+/** When a recording starts once its area is picked: at once, after the countdown, or on a key. */
+export type Start = "now" | "countdown" | "key";
+
+/** The toolbar's cycle: now → countdown → key → now. */
+export function nextStart(s: Start): Start {
+  return s === "now" ? "countdown" : s === "countdown" ? "key" : "now";
+}
+
 export type Phase = "idle" | "ready" | "countdown" | "recording" | "paused" | "editing" | "exporting";
 
 /** `recording://state`, also what `recording_state` returns. */
@@ -36,8 +44,9 @@ export interface StatePayload {
   clicks?: boolean;
   /** `WebM` or `MP4` (absent: MP4). */
   video_label?: string;
-  /** The countdown is on (the picker's toolbar toggles it); `countdown_s` is its length. */
-  countdown: boolean;
+  /** When the recording starts after the pick (the picker's toolbar cycles it); `countdown_s`
+   * is the countdown's length. */
+  start: Start;
   countdown_s: number;
   source: Source | null;
   frame: Rect | null;
@@ -96,6 +105,14 @@ export function isAreaSource(s: Source | null): s is { area: { display: number; 
 }
 
 /** Icons from the mock (24-grid, stroked in the current colour). */
+/** A keyboard (the wait for a key on the countdown screen). */
+export const KEYBOARD = (
+  <>
+    <rect x="2.5" y="6" width="19" height="12" rx="2" />
+    <path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8" />
+  </>
+);
+
 export function Icon({ d, size = 14, fill = false }: { d: React.ReactNode; size?: number; fill?: boolean }) {
   return (
     <svg
