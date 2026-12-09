@@ -22,6 +22,10 @@ All notable changes to SnapToCursor are listed here. The format follows
   Allow over the picker, Microphone over the recording's ready control), the window you were
   in has the keyboard again, so Esc and Enter work. Before, the keyboard went to the app you
   were in before, and the first click only brought SnapToCursor forward.
+- macOS: ⌘Tab no longer takes the keyboard from the screenshot picker or the recording's ready
+  control. Esc still cancels and Enter still starts the recording, as with macOS's own ⌘⇧4.
+  Before, ⌘Tab switched to an app hidden behind the picker, which then got your keys until
+  you clicked the picker.
 
 ## [0.4.1] - 2026-12-07
 
