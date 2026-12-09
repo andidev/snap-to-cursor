@@ -3,7 +3,7 @@ import { pickerMargin, pickerSize, setPickerMargin, toDisplay, type Margin } fro
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { PICKER_STYLES, PickerHighlight, type PickerStyle } from "./PickerHighlight";
-import { I, type Source } from "../recording/state";
+import { I, useRecordingState, type Source, type StatePayload } from "../recording/state";
 import { shortcutSymbols } from "./shortcut";
 
 /** A rect in overlay-local points (this display's top-left is 0, 0). */
@@ -129,6 +129,10 @@ export default function Picker({ display }: { display: number }) {
   const hoverRaw = useRef<Hover | null>(null);
   /** A mode for a session whose show hasn't arrived yet (Rust's events can cross). */
   const early = useRef<PickerModeEvent | null>(null);
+  /** Video mode's Mic, Show clicks and countdown, as Rust last sent them. */
+  const rec = useRecordingState();
+  const recRef = useRef(rec);
+  recRef.current = rec;
 
   /** Shows `next` if this picker can: Video only where it is offered. */
   const applyMode = useCallback((next: Mode) => {
@@ -287,6 +291,12 @@ export default function Picker({ display }: { display: number }) {
       } else if (e.code === "Space" || e.key === " ") {
         e.preventDefault();
         if (down.current) setMoving(true);
+      } else if (plain && !e.repeat && pick.current.mode === "video") {
+        // Video mode's toggles: M the mic, C Show clicks, T the countdown.
+        const key = e.key.toLowerCase();
+        if (key === "m") toggleMic();
+        else if (key === "c" && recRef.current?.clicks !== false) toggleClicks();
+        else if (key === "t") toggleCountdown(recRef.current);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -445,7 +455,7 @@ export default function Picker({ display }: { display: number }) {
           </div>
         </>
       )}
-      {!area && at && !onBar && !done.current && <Hint at={at} window={hover !== null} />}
+      {!area && at && !onBar && !done.current && <Hint at={at} window={hover !== null} video={mode === "video"} />}
       {!area && here && !done.current && session.current > closed.current && (
         <Toolbar
           mode={mode}
@@ -453,6 +463,7 @@ export default function Picker({ display }: { display: number }) {
           dock={dock}
           shortcuts={shortcuts}
           onMode={chooseMode}
+          rec={rec}
           onWhole={wholeDisplay}
           onCancel={cancel}
           onOver={(over) => {
@@ -502,7 +513,7 @@ function toSource(
 }
 
 /** What a click and a drag take, next to the mouse. */
-function Hint({ at, window: overWindow }: { at: Pt; window: boolean }) {
+function Hint({ at, window: overWindow, video }: { at: Pt; window: boolean; video: boolean }) {
   const flipX = at.x + 16 + HINT_ROOM.w > pickerSize().w;
   const flipY = at.y + 20 + HINT_ROOM.h > pickerSize().h;
   const k = (key: string) => <b className="font-semibold text-white">{key}</b>;
@@ -517,8 +528,22 @@ function Hint({ at, window: overWindow }: { at: Pt; window: boolean }) {
       }}
     >
       {k("Click:")} {overWindow ? "this window" : "full screen"} · {k("Drag:")} an area
+      {video && " · then it records"}
     </div>
   );
+}
+
+/** Video mode's toggles. Each window's picker can call them: Rust keeps the one setting, and
+ *  every picker gets the new state from `recording://state`. */
+function toggleMic() {
+  // The first turn-on asks for the microphone; the prompt shows over the picker.
+  invoke("recording_toggle_mic").catch(() => {});
+}
+function toggleClicks() {
+  invoke("recording_toggle_clicks").catch(() => {});
+}
+function toggleCountdown(s: StatePayload | null) {
+  if (s) invoke("set_recording_countdown_on", { on: !s.countdown }).catch(() => {});
 }
 
 /** How far the toolbar sits above the display's bottom edge, or above the Dock. */
@@ -540,13 +565,15 @@ function Cap({ k, on }: { k: string; on?: boolean }) {
 /**
  * Always there while picking, like the ⌘⇧5 toolbar: bottom centre of the display under the mouse,
  * above the Dock. Photo | Video (where recording is offered) with their global shortcuts, Full
- * screen and cancel with their keys, each a button.
+ * screen and cancel with their keys, each a button. In Video mode also Mic, Show clicks and the
+ * countdown, with their keys: the recording starts as soon as the area is picked.
  */
 function Toolbar({
   mode,
   video,
   dock,
   shortcuts,
+  rec,
   onMode,
   onWhole,
   onCancel,
@@ -556,6 +583,7 @@ function Toolbar({
   video: boolean;
   dock: number;
   shortcuts: Shortcuts | null;
+  rec: StatePayload | null;
   onMode: (m: Mode) => void;
   onWhole: () => void;
   onCancel: () => void;
@@ -573,6 +601,71 @@ function Toolbar({
       {label}
     </button>
   );
+  /** A setting that is on or off: on has the hover's colour, off is dimmed and says so. */
+  const toggle = (
+    key: string,
+    on: boolean,
+    icon: React.ReactNode,
+    label: string,
+    title: string,
+    onClick: () => void,
+    warn = false,
+  ) => (
+    <button
+      type="button"
+      tabIndex={-1}
+      aria-pressed={on}
+      title={`${title} (${key})`}
+      onClick={onClick}
+      className={`flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] hover:bg-[#3b3f48] ${
+        warn ? "text-[#ffb4ab]" : on ? "bg-[#3b3f48] text-white" : "text-white/55"
+      }`}
+    >
+      {icon}
+      {label}
+      <Cap k={key} />
+    </button>
+  );
+  const recToggles = (s: StatePayload) => {
+    const micDenied = s.mic_wanted && s.mic_permission === "denied";
+    return (
+      <>
+        {toggle(
+          "M",
+          s.mic_wanted,
+          s.mic_wanted && !micDenied ? I.mic : I.micOff,
+          "Mic",
+          micDenied
+            ? "Microphone not allowed: allow SnapToCursor in System Settings, or turn Mic off"
+            : s.mic_wanted
+              ? "Microphone on (click for off)"
+              : "Microphone off (click to turn on)",
+          toggleMic,
+          micDenied,
+        )}
+        {s.clicks !== false &&
+          toggle(
+            "C",
+            s.show_clicks,
+            I.clicks,
+            "Show clicks",
+            "Show clicks: draws a ring where you click into the video. Agents always get the clicks as text.",
+            toggleClicks,
+          )}
+        {toggle(
+          "T",
+          s.countdown,
+          I.timer,
+          s.countdown ? `${s.countdown_s} s` : "No countdown",
+          s.countdown
+            ? `Counts down ${s.countdown_s} s before recording; any key cancels (the length is in Settings)`
+            : "Records as soon as you pick (click to count down first)",
+          () => toggleCountdown(s),
+        )}
+        <span className="mx-1 h-4 w-px bg-white/20" />
+      </>
+    );
+  };
   const seg = (name: Mode, label: string, accelerator: string | undefined, icon: React.ReactNode) => {
     const keys = accelerator ? shortcutSymbols(accelerator) : null;
     return (
@@ -611,6 +704,7 @@ function Toolbar({
             {seg("video", "Video", shortcuts?.video, I.video)}
           </span>
           <span className="mx-1 h-4 w-px bg-white/20" />
+          {mode === "video" && rec && recToggles(rec)}
         </>
       )}
       {action("F", "Full screen", "Take the full screen (F)", onWhole)}

@@ -84,6 +84,9 @@ pub struct StatePayload {
     pub clicks: bool,
     /// What the export container is called: `WebM` or `MP4`.
     pub video_label: &'static str,
+    /// The countdown is on (the picker's toolbar shows and toggles it).
+    pub countdown: bool,
+    /// Its length in seconds, also while it is off.
     pub countdown_s: u8,
     pub source: Option<Source>,
     /// Where the source is on screen (global points): the picked area or display, or the
@@ -247,6 +250,7 @@ impl Recording {
             show_clicks: cfg.show_clicks,
             clicks: self.recorder.sees_clicks(),
             video_label: video_label(self.recorder.as_ref()),
+            countdown: cfg.countdown,
             countdown_s: cfg.countdown_s,
             source,
             frame,
@@ -1122,11 +1126,12 @@ struct Layout {
     pill: Option<Rect>,
 }
 
-/// Whether a settings change touches what the pages show (the ready control's Mic, computer
-/// audio, Show clicks and countdown), so they need the state again.
+/// Whether a settings change touches what the pages show (the picker's and the ready control's
+/// Mic, computer audio, Show clicks and countdown), so they need the state again.
 fn shown_settings_changed(a: &RecordingConfig, b: &RecordingConfig) -> bool {
     a.show_clicks != b.show_clicks
         || a.computer_audio != b.computer_audio
+        || a.countdown != b.countdown
         || a.countdown_s != b.countdown_s
         || a.mic_device != b.mic_device
 }
@@ -1601,9 +1606,10 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| e.to_string())
 }
 
-/// The picker's finish in Video mode: picking ends and the ready state shows for `source`.
-/// `frame` is a picked window's frame (global points). Called again while ready, it changes
-/// the source (the area was resized).
+/// The picker's finish in Video mode: picking ends and the recording starts on `source`, after
+/// the countdown when it is on. `frame` is a picked window's frame (global points). Called again
+/// while ready or counting down, it changes the source (the area was resized). The ready
+/// control shows only when the start fails (its error and Record to try again).
 #[tauri::command]
 pub async fn recording_ready(
     app: AppHandle,
@@ -1616,7 +1622,8 @@ pub async fn recording_ready(
         *r.picked_frame.lock().unwrap() = frame;
         match r.session.phase() {
             Phase::Ready | Phase::Countdown => r.session.set_source(source),
-            _ => r.session.ready(source),
+            // One step: no frame of the ready control shows before the countdown or the take.
+            _ => r.session.ready(source).and_then(|()| r.session.record()),
         }
         .map_err(|e| format!("{e:#}"))
     })
@@ -1628,7 +1635,7 @@ pub async fn recording_ready(
 /// session stays Ready, so no phase change would show it).
 #[tauri::command]
 pub async fn recording_record(app: AppHandle) -> Result<(), String> {
-    let countdown_s = blocking(&app, |r| r.settings.get().countdown_s).await?;
+    let countdown_s = blocking(&app, |r| r.settings.get().countdown_secs()).await?;
     let phase = blocking(&app, |r| r.session.phase()).await?;
     let hide_first = PILL_OUTSIDE_ONLY && record_starts_now(phase, countdown_s);
     if hide_first {
@@ -1957,9 +1964,12 @@ mod tests {
     }
 
     fn session(dir: &Path, recorder: Arc<FakeRecorder>) -> Arc<RecSession> {
+        let settings = RecordingSettings::load(&dir.join(RECORDING_FILE));
+        // Record starts the take at once.
+        settings.update(|c| c.countdown = false).unwrap();
         RecSession::new(
             Arc::new(Store::new(dir.join("captures"))),
-            RecordingSettings::load(&dir.join(RECORDING_FILE)),
+            settings,
             recorder,
             Arc::new(Plenty),
             Arc::new(LatestCapture::default()),
@@ -2087,7 +2097,10 @@ mod tests {
         let recorder = Arc::new(FakeRecorder::default());
         let settings = RecordingSettings::load(&d.path().join(RECORDING_FILE));
         settings
-            .update(|c| c.mic_device = Some("default".into()))
+            .update(|c| {
+                c.mic_device = Some("default".into());
+                c.countdown = false;
+            })
             .unwrap();
         let s = RecSession::new(
             Arc::new(Store::new(d.path().join("captures"))),
@@ -2130,7 +2143,8 @@ mod tests {
         // Settings → Show clicks while the ready control is open: it shows at once.
         assert!(changed(|c| c.show_clicks = !c.show_clicks));
         assert!(changed(|c| c.computer_audio = true));
-        assert!(changed(|c| c.countdown_s = 3));
+        assert!(changed(|c| c.countdown_s = 5));
+        assert!(changed(|c| c.countdown = !c.countdown));
         assert!(changed(|c| c.mic_device = Some("default".into())));
         // What no control shows: no push.
         assert!(!changed(|_| {}));
@@ -2190,12 +2204,17 @@ mod tests {
         };
         let v = rec.view(mic);
         assert!(v.supported);
-        assert_eq!(v.config, RecordingConfig::default());
+        let shown = RecordingConfig {
+            countdown: false, // As `session` leaves it.
+            ..RecordingConfig::default()
+        };
+        assert_eq!(v.config, shown);
         assert_eq!(v.mic_permission, "allowed");
         assert_eq!(v.mic_devices, mic());
         assert_eq!(v.video_label, "MP4");
         let json = serde_json::to_value(&v).unwrap();
-        assert_eq!(json["config"]["countdown_s"], 0);
+        assert_eq!(json["config"]["countdown"], false);
+        assert_eq!(json["config"]["countdown_s"], 3);
         assert_eq!(json["mic_devices"][0]["name"], "MacBook Pro Microphone");
         assert_eq!(json["video_label"], "MP4");
         assert_eq!(json["unsupported_reason"], serde_json::Value::Null);
@@ -2643,7 +2662,8 @@ mod tests {
             show_clicks: true,
             clicks: true,
             video_label: "MP4",
-            countdown_s: 0,
+            countdown: false,
+            countdown_s: 3,
             source: Some(Source::Display { id: 1 }),
             frame: None,
             overlay: None,

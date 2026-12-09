@@ -6,6 +6,13 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Screen recording starts as soon as you pick the window, area or screen: the step with the
+  Record button is gone. In video mode the picker's toolbar has Mic (**M**), Show clicks
+  (**C**) and the countdown (**T**). The countdown is on by default, 3 s; any key during it
+  cancels the recording. Settings has the countdown switch and its length (3, 5 or 10 s).
+
 ### Fixed
 
 - On a Mac, after a screenshot, SnapToCursor comes right after the app you switch to in ⌘Tab,

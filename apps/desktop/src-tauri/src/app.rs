@@ -440,6 +440,7 @@ pub fn run() {
             commands::set_recording_goes_to,
             commands::set_recording_format,
             commands::set_recording_countdown,
+            commands::set_recording_countdown_on,
             commands::set_recording_computer_audio,
             commands::set_recording_show_clicks,
             commands::set_recording_mic_device,

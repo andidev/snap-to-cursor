@@ -713,10 +713,16 @@ pub fn set_recording_format(
     crate::recording::ui::update_settings(&app, |c| c.format = format).map(|_| ())
 }
 
-/// 0, 3 or 5 seconds; anything else is saved as 0.
+/// The countdown's length: 3, 5 or 10 seconds; anything else is saved as 3.
 #[tauri::command]
 pub fn set_recording_countdown(app: AppHandle, seconds: u8) -> Result<(), String> {
     crate::recording::ui::update_settings(&app, |c| c.countdown_s = seconds).map(|_| ())
+}
+
+/// The countdown on or off (Settings, and the picker's toolbar in Video mode).
+#[tauri::command]
+pub fn set_recording_countdown_on(app: AppHandle, on: bool) -> Result<(), String> {
+    crate::recording::ui::update_settings(&app, |c| c.countdown = on).map(|_| ())
 }
 
 #[tauri::command]
