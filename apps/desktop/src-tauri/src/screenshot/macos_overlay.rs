@@ -131,6 +131,63 @@ pub fn hide_app() {
     }
 }
 
+/// The process that shows the system's permission prompts, among them screen capture's
+/// "Allow" that the first grab can bring up over the picker.
+const SYSTEM_PROMPTS: &str = "com.apple.UserNotificationCenter";
+
+/// Whether the picker takes the keyboard back as the app `deactivated` (a bundle id) goes to
+/// the background: a system prompt closing while the picker is open (`picking`). macOS hands
+/// the keyboard to the app that was in front before ⌘⇧2 then, not to the picker, so Esc went
+/// there and the first click only brought the picker forward.
+fn takes_keyboard_back(deactivated: Option<&str>, picking: bool) -> bool {
+    picking && deactivated == Some(SYSTEM_PROMPTS)
+}
+
+/// Calls `take_back` (main thread) each time a system prompt closes while `picking()` is true
+/// (see [`takes_keyboard_back`]). For the app's lifetime. Main thread only.
+pub fn on_prompt_closed(picking: impl Fn() -> bool + 'static, take_back: impl Fn() + 'static) {
+    use objc2_app_kit::{
+        NSRunningApplication, NSWorkspace, NSWorkspaceApplicationKey,
+        NSWorkspaceDidDeactivateApplicationNotification,
+    };
+    use objc2_foundation::NSNotification;
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    let block = block2::RcBlock::new(move |note: std::ptr::NonNull<NSNotification>| {
+        // SAFETY: AppKit passes a live notification; workspace notifications carry the
+        // NSRunningApplication under NSWorkspaceApplicationKey.
+        let bundle = unsafe {
+            note.as_ref()
+                .userInfo()
+                .and_then(|info| info.objectForKey(NSWorkspaceApplicationKey))
+                .and_then(|app| app.downcast::<NSRunningApplication>().ok())
+                .and_then(|app| app.bundleIdentifier())
+                .map(|id| id.to_string())
+        };
+        if takes_keyboard_back(bundle.as_deref(), picking()) {
+            eprintln!(
+                "screenshot: a system prompt closed over the picker; taking the keyboard back"
+            );
+            take_back();
+        }
+    });
+    // SAFETY: on the main thread; with no queue the block runs where the notification is
+    // posted, the main thread for workspace notifications.
+    let observer = unsafe {
+        NSWorkspace::sharedWorkspace()
+            .notificationCenter()
+            .addObserverForName_object_queue_usingBlock(
+                Some(NSWorkspaceDidDeactivateApplicationNotification),
+                None,
+                None,
+                &block,
+            )
+    };
+    // Observed for as long as the app runs.
+    std::mem::forget(observer);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +229,26 @@ mod tests {
         // A second display above the main one (AppKit's y goes up).
         let upper = rect(0., 982., 1920., 1080.);
         assert_eq!(bottom_inset(upper, rect(0., 1052., 1920., 985.)), 70.);
+    }
+
+    #[test]
+    fn the_picker_takes_the_keyboard_back_when_a_system_prompt_over_it_closes() {
+        // The screen-capture "Allow" prompt, answered while the picker is open.
+        assert!(takes_keyboard_back(
+            Some("com.apple.UserNotificationCenter"),
+            true
+        ));
+        // The same prompt with no picker open: the keyboard goes where macOS puts it.
+        assert!(!takes_keyboard_back(
+            Some("com.apple.UserNotificationCenter"),
+            false
+        ));
+        // Another app going to the background isn't a prompt over the picker.
+        assert!(!takes_keyboard_back(
+            Some("com.anthropic.claudefordesktop"),
+            true
+        ));
+        assert!(!takes_keyboard_back(None, true));
     }
 
     #[test]

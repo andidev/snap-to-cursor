@@ -6,6 +6,12 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- macOS: after you allow screen capture in the prompt that a screenshot can bring up, the picker
+  has the keyboard again, so Esc closes it. Before, the keyboard went back to the app you were
+  in, and the first click only brought the picker forward.
+
 ## [0.4.1] - 2026-12-07
 
 Check for updates whenever you like.

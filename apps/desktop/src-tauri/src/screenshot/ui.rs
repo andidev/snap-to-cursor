@@ -251,6 +251,14 @@ pub fn setup(app: &AppHandle, session: Session) {
     }
     app.manage(Arc::new(session));
     ensure_overlays(app, &super::display_frames());
+    #[cfg(target_os = "macos")]
+    {
+        let (asked, taker) = (app.clone(), app.clone());
+        super::macos_overlay::on_prompt_closed(
+            move || session_state(&asked).is_some_and(|s| s.is_picking(s.last_id())),
+            move || take_keyboard_back(&taker),
+        );
+    }
     if let Some((path, beside)) = LAUNCH_OPEN.take() {
         open_image(app, path, beside);
     }
@@ -963,6 +971,21 @@ fn bring_to_front(w: &tauri::WebviewWindow) {
     #[cfg(target_os = "linux")]
     super::linux_overlay::present(w);
     let _ = w.set_focus();
+}
+
+/// Gives the keyboard back to the open picker's overlay under the mouse (the main display's
+/// when the mouse can't be read), after a system prompt over the picker took it. Main thread
+/// only.
+#[cfg(target_os = "macos")]
+fn take_keyboard_back(app: &AppHandle) {
+    let displays = super::display_frames();
+    let Some(w) = toolbar_display(&displays, super::mouse_location())
+        .and_then(|id| app.get_webview_window(&label(id)))
+    else {
+        return;
+    };
+    bring_to_front(&w);
+    super::macos_overlay::crosshair_again("system prompt closed");
 }
 
 /// A window's handle as this crate's `windows` version types it.
