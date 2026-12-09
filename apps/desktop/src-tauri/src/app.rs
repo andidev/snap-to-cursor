@@ -133,13 +133,13 @@ fn show_window(
 ) {
     let window = match app.get_webview_window(label) {
         Some(w) => w,
-        None => match {
+        None => {
             crate::perf_pids::building(label);
-            build(app)
-        } {
-            Ok(w) => w,
-            Err(_) => return,
-        },
+            match build(app) {
+                Ok(w) => w,
+                Err(_) => return,
+            }
+        }
     };
     let _ = window.unminimize();
     // GNOME Wayland (Mutter) ignores gtk_window_present on an already-mapped window that has
