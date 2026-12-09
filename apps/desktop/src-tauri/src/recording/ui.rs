@@ -753,7 +753,21 @@ fn set_up_controls(app: &AppHandle, rec: Arc<Recording>) {
     follow_phases(app.clone(), rec.clone());
     follow_settings(app.clone(), rec.clone());
     follow_exports(app.clone(), rec.clone());
+    let meter_rec = rec.clone();
+    crate::recording::meter::start(app.clone(), move |_| meter_wants(&meter_rec));
     tick(app.clone(), rec);
+}
+
+/// The mic the picker's level meter opens now (see [`crate::recording::meter::wanted`]): only
+/// while idle, so it never competes with a take for the mic.
+fn meter_wants(rec: &Recording) -> Option<String> {
+    let video = crate::screenshot::ui::picking_video();
+    if !video || rec.session.current_phase() != Phase::Idle {
+        return None;
+    }
+    let cfg = rec.settings.get();
+    let permission = rec.recorder.mic_permission();
+    crate::recording::meter::wanted(video, cfg.mic_device.as_deref(), permission)
 }
 
 fn register_shortcut(app: &AppHandle, rec: &Recording) {

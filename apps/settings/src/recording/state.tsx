@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -119,6 +119,58 @@ const MIC = (
     <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" />
   </>
 );
+/** The capsule inside the mic outline, which the level fills: y 3–15. */
+const CAPSULE = "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z";
+const CAPSULE_TOP = 3;
+const CAPSULE_H = 12;
+
+/** `recording://mic-level`: 0–1 while the picker's mic meter runs, null once it stops. */
+export const MIC_LEVEL_EVENT = "recording://mic-level";
+
+/**
+ * The mic icon filled from the bottom by the live input level, like a bar. It follows the
+ * level event itself, so only this icon redraws ~20 times a second. Nothing fills until Rust
+ * sends a level (it meters only in Video mode with Mic on and allowed).
+ */
+export function MicLevel() {
+  const [level, setLevel] = useState<number | null>(null);
+  const clip = useId();
+  useEffect(() => {
+    let live = true;
+    const un = listen<number | null>(MIC_LEVEL_EVENT, (e) => {
+      if (live) setLevel(e.payload);
+    });
+    return () => {
+      live = false;
+      void un.then((f) => f());
+    };
+  }, []);
+  const h = Math.min(1, Math.max(0, level ?? 0)) * CAPSULE_H;
+  return (
+    <span className="relative block" data-testid="mic-level" data-level={level ?? ""}>
+      <Icon
+        d={
+          <>
+            {MIC}
+            <clipPath id={clip}>
+              <path d={CAPSULE} />
+            </clipPath>
+            <rect
+              x={9}
+              y={CAPSULE_TOP + CAPSULE_H - h}
+              width={6}
+              height={h}
+              clipPath={`url(#${clip})`}
+              fill="currentColor"
+              stroke="none"
+            />
+          </>
+        }
+      />
+    </span>
+  );
+}
+
 export const I = {
   mic: <Icon d={MIC} />,
   micOff: (

@@ -561,6 +561,43 @@ describe("picker overlay", () => {
       expect(calls("recording_toggle_clicks")).toHaveLength(0);
     });
 
+    it("the_mic_icon_fills_with_the_live_input_level_while_mic_is_on_and_allowed", async () => {
+      await mount();
+      await showVideo(1, "video");
+      await send("recording://state", { ...REC, mic: true, mic_wanted: true });
+      await hoverHint(screen.getByTestId("picker"));
+      const meter = screen.getByTestId("mic-level");
+      const fill = () => Number(meter.querySelector("rect")!.getAttribute("height"));
+      // Nothing until Rust's meter sends a level.
+      expect(meter.dataset.level).toBe("");
+      expect(fill()).toBe(0);
+      await send("recording://mic-level", 0.25);
+      expect(fill()).toBeCloseTo(3);
+      await send("recording://mic-level", 1);
+      expect(fill()).toBeCloseTo(12);
+      // From the bottom of the capsule up.
+      expect(Number(meter.querySelector("rect")!.getAttribute("y"))).toBeCloseTo(3);
+      // The meter stopped: empty again.
+      await send("recording://mic-level", null);
+      expect(fill()).toBe(0);
+    });
+
+    it("no_level_when_mic_is_off_denied_or_not_asked", async () => {
+      await mount();
+      await showVideo(1, "video");
+      await hoverHint(screen.getByTestId("picker"));
+      for (const st of [
+        REC,
+        { ...REC, mic_wanted: true, mic_permission: "denied" },
+        { ...REC, mic_wanted: true, mic_permission: "not_asked" },
+      ]) {
+        await send("recording://state", st);
+        await send("recording://mic-level", 0.8);
+        expect(screen.getByRole("button", { name: /^Mic/ })).toBeTruthy();
+        expect(screen.queryByTestId("mic-level")).toBeNull();
+      }
+    });
+
     it("p_and_v_each_flip_the_mode", async () => {
       await mount();
       await showVideo(1, "photo");

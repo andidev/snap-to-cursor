@@ -212,6 +212,12 @@ fn toolbar_display(displays: &[(u32, Rect)], mouse: Option<super::Point>) -> Opt
 fn emit_mode(app: &AppHandle, session: u64, mode: PickerMode) {
     SHOWN.lock().unwrap().set_mode(session, mode);
     let _ = app.emit(MODE_EVENT, ModePayload { session, mode });
+    crate::recording::meter::kick();
+}
+
+/// Whether a picker shows in Video mode now (the Mic button's level meter follows it).
+pub fn picking_video() -> bool {
+    SHOWN.lock().unwrap().video()
 }
 
 /// An overlay's reach past its display on each side, in points.
@@ -504,6 +510,7 @@ pub fn ordered_out(w: &tauri::WebviewWindow) {
 
 fn emit_show(app: &AppHandle, payload: ShowPayload) {
     SHOWN.lock().unwrap().remember(&payload);
+    crate::recording::meter::kick();
     let target = EventTarget::webview_window(label(payload.display));
     let _ = app.emit_to(target, SHOW_EVENT, payload);
 }
@@ -568,6 +575,11 @@ impl Shown {
         self.closed = self.closed.max(session);
         let closed = self.closed;
         self.open.retain(|_, k| k.session > closed);
+    }
+
+    /// Some overlay of an open session shows Video mode.
+    fn video(&self) -> bool {
+        self.open.values().any(|k| k.session > self.closed && k.mode == PickerMode::Video)
     }
 
     fn current(&self, display: u32) -> Option<ShowPayload> {
@@ -939,6 +951,7 @@ fn grab_and_publish(
 /// late one). With `release`, hands the keyboard back to the previous app as well.
 fn hide_overlays(app: &AppHandle, session: u64, release: bool) {
     SHOWN.lock().unwrap().close(session);
+    crate::recording::meter::kick();
     #[cfg(target_os = "macos")]
     crate::macos_prompts::PICKER.set(false);
     let handle = app.clone();
@@ -1714,9 +1727,13 @@ mod tests {
         };
         let mut shown = Shown::default();
         assert_eq!(shown.current(2), None);
+        assert!(!shown.video());
         shown.remember(&show(5, None, Some(true)));
+        // The Mic button's meter follows Video mode.
+        assert!(shown.video());
         shown.remember(&show(5, Some("frozen://2?s=5"), None));
         shown.set_mode(5, PickerMode::Photo);
+        assert!(!shown.video());
         let now = shown.current(2).unwrap();
         assert_eq!(now.image.as_deref(), Some("frozen://2?s=5"));
         assert_eq!(now.mouse, Some(true));
@@ -1731,7 +1748,10 @@ mod tests {
         shown.remember(&show(4, Some("frozen://2?s=4"), None));
         assert_eq!(shown.current(2).unwrap().session, 5);
         // Over: nothing to show, and a late image for it isn't kept.
+        shown.set_mode(5, PickerMode::Video);
+        assert!(shown.video());
         shown.close(5);
+        assert!(!shown.video());
         assert_eq!(shown.current(2), None);
         shown.remember(&show(5, Some("frozen://2?s=5"), None));
         assert_eq!(shown.current(2), None);

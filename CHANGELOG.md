@@ -6,6 +6,12 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- In video mode the picker's Mic button shows how loud the microphone is: the mic icon fills
+  from the bottom as you speak, so you can check the mic works before you pick. It shows only
+  while Mic is on and allowed; the mic is never opened for it otherwise.
+
 ### Changed
 
 - Screen recording starts as soon as you pick the window, area or screen: the step with the

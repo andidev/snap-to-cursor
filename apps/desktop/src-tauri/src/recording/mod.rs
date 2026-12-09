@@ -32,6 +32,7 @@ mod macos_export;
 mod macos_rules;
 #[cfg(target_os = "macos")]
 mod macos_stream;
+pub mod meter;
 pub mod recorder;
 pub mod serve;
 pub mod session;

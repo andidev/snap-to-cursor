@@ -3,7 +3,7 @@ import { pickerMargin, pickerSize, setPickerMargin, toDisplay, type Margin } fro
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { PICKER_STYLES, PickerHighlight, type PickerStyle } from "./PickerHighlight";
-import { I, useRecordingState, type Source, type StatePayload } from "../recording/state";
+import { I, MicLevel, useRecordingState, type Source, type StatePayload } from "../recording/state";
 import { shortcutSymbols } from "./shortcut";
 
 /** A rect in overlay-local points (this display's top-left is 0, 0). */
@@ -633,7 +633,8 @@ function Toolbar({
         {toggle(
           "M",
           s.mic_wanted,
-          s.mic_wanted && !micDenied ? I.mic : I.micOff,
+          // On and allowed: the live input level fills the icon.
+          s.mic ? <MicLevel /> : s.mic_wanted && !micDenied ? I.mic : I.micOff,
           "Mic",
           micDenied
             ? "Microphone not allowed: allow SnapToCursor in System Settings, or turn Mic off"
