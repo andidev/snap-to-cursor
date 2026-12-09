@@ -1,0 +1,696 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling cfg-if v1.0.5
+    Checking windows-link v0.2.1
+   Compiling serde_core v1.0.229
+   Compiling getrandom v0.4.3
+   Compiling thiserror v2.0.21
+   Compiling icu_normalizer_data v2.4.0
+   Compiling icu_properties_data v2.4.0
+   Compiling zmij v1.0.23
+   Compiling siphasher v1.0.4
+   Compiling stable_deref_trait v1.2.1
+   Compiling fastrand v2.5.0
+   Compiling phf_shared v0.14.0
+    Checking windows-sys v0.61.2
+   Compiling memchr v2.8.3
+   Compiling smallvec v1.16.6
+   Compiling dunce v1.0.5
+   Compiling autocfg v1.5.1
+   Compiling parking_lot_core v0.9.12
+   Compiling phf_generator v0.14.0
+   Compiling serde v1.0.229
+   Compiling strsim v0.11.1
+   Compiling itoa v1.0.19
+   Compiling ident_case v1.0.1
+   Compiling time-core v0.1.9
+   Compiling num-conv v0.2.2
+   Compiling typeid v1.0.3
+   Compiling writeable v0.6.4
+   Compiling litemap v0.8.3
+   Compiling utf_types v1.0.0
+   Compiling serde_json v1.0.154
+   Compiling erased-serde v0.4.11
+   Compiling utf8_iter v1.1.0
+   Compiling syn v3.0.10
+   Compiling syn v2.0.119
+   Compiling new_debug_unreachable v1.0.6
+   Compiling scopeguard v1.2.0
+   Compiling string_cache_codegen v0.11.2
+   Compiling lock_api v0.4.14
+   Compiling phf_codegen v0.14.0
+   Compiling anyhow v1.0.105
+   Compiling precomputed-hash v0.1.1
+   Compiling parking_lot v0.12.5
+   Compiling winnow v1.0.5
+   Compiling log v0.4.35
+   Compiling web_atoms v0.3.0
+   Compiling string_cache v0.11.0
+   Compiling toml_parser v1.1.7+spec-1.1.0
+   Compiling bitflags v2.13.2
+   Compiling dtoa v1.0.11
+   Compiling percent-encoding v2.3.2
+   Compiling toml_writer v1.2.0+spec-1.1.0
+   Compiling form_urlencoded v1.2.3
+   Compiling dtoa-short v0.3.5
+   Compiling tendril v0.5.1
+   Compiling indexmap v1.9.3
+   Compiling aho-corasick v1.1.5
+   Compiling alloc-no-stdlib v3.0.0
+   Compiling camino v1.2.6
+   Compiling regex-syntax v0.8.12
+    Checking bytes v1.12.2
+   Compiling semver v1.0.28
+   Compiling serde_spanned v1.1.3
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+   Compiling uuid v1.29.3
+    Checking pin-project-lite v0.2.18
+   Compiling toml v1.2.3+spec-1.1.0
+   Compiling alloc-stdlib v0.3.0
+   Compiling servo_arc v0.5.0
+   Compiling fnv v1.0.7
+   Compiling equivalent v1.0.3
+   Compiling schemars v0.8.22
+   Compiling bit-vec v0.10.2
+   Compiling web-time v1.1.0
+   Compiling hashbrown v0.17.2
+   Compiling deranged v0.5.9
+   Compiling hashbrown v0.12.3
+   Compiling rustc-hash v2.1.3
+   Compiling powerfmt v0.2.1
+   Compiling regex-automata v0.4.19
+   Compiling winapi-util v0.1.11
+   Compiling serde_derive_internals v0.29.1
+   Compiling indexmap v2.14.2
+   Compiling same-file v1.0.6
+   Compiling bit-set v0.11.1
+   Compiling walkdir v2.5.1
+   Compiling synstructure v0.14.0
+   Compiling darling_core v0.24.1
+   Compiling time v0.3.55
+   Compiling cfb v0.14.0
+   Compiling brotli-decompressor v6.4.1
+   Compiling cargo-platform v0.3.3
+   Compiling quick-xml v0.42.0
+   Compiling dyn-clone v1.0.20
+   Compiling tauri-utils v2.11.0
+   Compiling base64 v0.23.1
+   Compiling foldhash v0.2.0
+   Compiling serde-untagged v0.1.9
+   Compiling regex v1.13.2
+   Compiling brotli v9.1.3
+   Compiling http v1.5.0
+   Compiling phf_macros v0.14.0
+   Compiling derive_more-impl v2.1.1
+   Compiling schemars_derive v0.8.22
+   Compiling infer v0.22.0
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling serde_derive v1.0.229
+   Compiling zerovec-derive v0.11.7
+   Compiling displaydoc v0.2.7
+   Compiling thiserror-impl v2.0.21
+   Compiling phf v0.14.0
+   Compiling cssparser-macros v0.7.1
+   Compiling derive_more v2.1.1
+   Compiling glob v0.3.4
+   Compiling cssparser v0.38.0
+   Compiling darling_macro v0.24.1
+   Compiling zerofrom v0.1.8
+   Compiling ctor v1.0.14
+    Checking windows-result v0.4.1
+    Checking windows-strings v0.5.1
+   Compiling yoke v0.8.4
+    Checking once_cell v1.21.4
+   Compiling darling v0.24.1
+   Compiling markup5ever v0.40.0
+   Compiling libc v0.2.191
+   Compiling zerovec v0.11.9
+   Compiling zerotrie v0.2.5
+   Compiling selectors v0.41.0
+   Compiling serde_with_macros v3.25.0
+   Compiling html5ever v0.40.1
+   Compiling tokio-macros v2.7.2
+   Compiling jobserver v0.1.35
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.16
+   Compiling tinystr v0.8.5
+   Compiling potential_utf v0.1.6
+   Compiling windows-interface v0.59.3
+   Compiling windows-implement v0.60.2
+   Compiling icu_locale_core v2.4.0
+   Compiling icu_collections v2.4.0
+   Compiling dom_query v0.30.0
+    Checking mio v1.2.5
+    Checking socket2 v0.6.5
+   Compiling cc v1.12.0
+   Compiling serde_with v3.25.0
+    Checking tokio v1.54.1
+    Checking windows-core v0.62.2
+    Checking tracing-core v0.1.36
+   Compiling icu_provider v2.4.0
+   Compiling tracing-attributes v0.1.31
+   Compiling icu_properties v2.4.0
+   Compiling icu_normalizer v2.4.0
+    Checking windows-link v0.101.0
+    Checking futures-core v0.3.34
+   Compiling jsonptr v0.8.2
+   Compiling plist v1.10.5
+   Compiling cargo_metadata v0.23.1
+   Compiling json-patch v5.0.0
+   Compiling crc32fast v1.5.6
+    Checking windows-threading v0.2.1
+    Checking rand_core v0.10.1
+    Checking windows-future v0.3.2
+   Compiling idna_adapter v1.2.2
+    Checking windows-collections v0.3.2
+    Checking windows-numerics v0.3.1
+    Checking tracing v0.1.44
+   Compiling idna v1.1.0
+   Compiling heck v0.5.0
+   Compiling version_check v0.9.5
+    Checking futures-sink v0.3.34
+   Compiling typenum v1.20.1
+   Compiling url v2.5.9
+   Compiling num-traits v0.2.19
+    Checking windows v0.62.2
+   Compiling crossbeam-utils v0.8.23
+    Checking slab v0.4.12
+   Compiling simd-adler32 v0.3.10
+    Checking futures-channel v0.3.34
+   Compiling time-macros v0.2.32
+   Compiling urlpattern v0.6.0
+   Compiling const-oid v0.10.3
+   Compiling hybrid-array v0.4.15
+   Compiling adler2 v2.0.1
+    Checking raw-window-handle v0.6.2
+    Checking dpi v0.1.2
+   Compiling webview2-com-sys v0.39.1
+   Compiling block-buffer v0.12.1
+   Compiling crypto-common v0.2.2
+   Compiling futures-macro v0.3.34
+    Checking windows-version v0.1.7
+    Checking mime v0.3.18
+   Compiling cpufeatures v0.3.1
+    Checking futures-io v0.3.34
+    Checking futures-task v0.3.34
+    Checking crossbeam-channel v0.5.17
+   Compiling miniz_oxide v0.9.1
+   Compiling cookie v0.18.3
+   Compiling cmake v0.1.58
+   Compiling digest v0.11.3
+    Checking futures-util v0.3.34
+   Compiling rustversion v1.0.23
+   Compiling fs_extra v1.3.0
+   Compiling sha2 v0.11.3
+   Compiling aws-lc-sys v0.47.0
+   Compiling flate2 v1.1.11
+   Compiling miniz_oxide v0.8.9
+   Compiling fdeflate v0.3.7
+   Compiling webview2-com-macros v0.8.1
+    Checking unicode-segmentation v1.13.3
+   Compiling png v0.18.1
+    Checking http-body v1.1.0
+   Compiling zeroize_derive v1.5.0
+   Compiling wry v0.58.2
+   Compiling tauri-runtime v2.13.0
+   Compiling muda v0.22.0
+    Checking pxfm v0.1.30
+   Compiling byteorder v1.5.1
+    Checking zune-core v0.5.4
+   Compiling ico v0.6.0
+    Checking zeroize v1.9.2
+    Checking zune-jpeg v0.5.15
+    Checking keyboard-types v0.8.3
+    Checking windows-sys v0.101.0
+   Compiling getrandom v0.3.4
+   Compiling httparse v1.10.1
+    Checking option-ext v0.2.0
+    Checking bytemuck v1.25.2
+    Checking byteorder-lite v0.1.0
+   Compiling aws-lc-rs v1.19.0
+   Compiling tauri-runtime-wry v2.13.0
+   Compiling tray-icon v0.27.0
+    Checking softbuffer v0.4.8
+   Compiling serialize-to-javascript-impl v0.1.2
+    Checking tower-service v0.3.3
+    Checking window-vibrancy v0.8.1
+    Checking tokio-util v0.7.20
+    Checking windows-registry v0.6.1
+   Compiling serde_repr v0.1.21
+    Checking serialize-to-javascript v0.1.2
+    Checking try-lock v0.2.5
+   Compiling unicase v2.10.0
+    Checking moxcms v0.8.1
+    Checking atomic-waker v1.1.2
+    Checking dirs-sys v0.5.0
+    Checking want v0.3.2
+    Checking h2 v0.4.21
+    Checking dirs v7.0.0
+   Compiling mime_guess v2.0.5
+    Checking rustls-pki-types v1.16.0
+   Compiling vswhom-sys v0.1.3
+    Checking windows-result v0.101.0
+    Checking windows-strings v0.101.0
+   Compiling windows-implement v0.101.0
+   Compiling windows-interface v0.101.0
+   Compiling rustls v0.23.46
+    Checking httpdate v1.0.3
+    Checking untrusted v0.9.0
+   Compiling encoding_rs v0.8.44
+    Checking http-body-util v0.1.5
+    Checking sync_wrapper v1.0.2
+    Checking subtle v2.6.1
+   Compiling tauri-plugin v2.8.0
+   Compiling tauri-codegen v2.8.0
+    Checking windows-core v0.101.0
+   Compiling native-tls v0.2.18
+    Checking tower-layer v0.3.3
+    Checking ipnet v2.12.3
+    Checking schannel v0.1.30
+   Compiling multiversion_no_op v1.0.0
+    Checking core_detect v1.0.0
+    Checking simdutf8 v0.1.5
+   Compiling windows_x86_64_msvc v0.52.6
+   Compiling vswhom v0.1.0
+    Checking tower v0.5.3
+   Compiling winreg v0.56.0
+    Checking image v0.25.10
+   Compiling rustc_version v0.4.1
+   Compiling embed-resource v3.0.12
+    Checking tokio-native-tls v0.3.1
+   Compiling constant_time_eq v0.6.2
+   Compiling ref-cast v1.0.27
+   Compiling tauri-winres v0.3.7
+    Checking windows-targets v0.52.6
+    Checking hyper v1.13.0
+    Checking tower-http v0.6.11
+    Checking windows-time v0.101.0
+    Checking chacha20 v0.10.2
+    Checking futures-executor v0.3.34
+   Compiling multer v3.1.0
+   Compiling cargo_toml v1.0.1
+    Checking windows-threading v0.101.0
+   Compiling ref-cast-impl v1.0.27
+   Compiling serde_derive_internals v0.30.0
+   Compiling rfd v0.18.0
+   Compiling static_vcruntime v3.0.0
+   Compiling unicode-general-category v1.1.0
+    Checking windows-future v0.101.0
+    Checking futures v0.3.34
+    Checking rand v0.10.4
+    Checking windows-reference v0.101.0
+    Checking hyper-util v0.1.21
+    Checking windows-sys v0.59.0
+    Checking windows-numerics v0.101.0
+    Checking windows-collections v0.101.0
+    Checking keyboard-types v0.7.0
+   Compiling rust-embed-utils v8.14.0
+    Checking chrono v0.4.45
+   Compiling schemars_derive v1.2.3
+    Checking os_info v3.15.0
+   Compiling tauri-build v2.8.0
+    Checking ryu v1.0.23
+   Compiling rmcp v3.12.1
+    Checking jiff-core v1.0.2
+    Checking spin v0.9.9
+    Checking typed-path v0.13.0
+    Checking tinyvec v1.13.3
+    Checking hyper-tls v0.6.0
+    Checking windows v0.101.0
+    Checking serde_urlencoded v0.7.1
+    Checking unicode-normalization v0.1.26
+    Checking jiff v1.0.3
+    Checking tempfile v3.27.0
+    Checking zip v9.9.0
+    Checking auto-launch v0.6.0
+    Checking global-hotkey v0.8.0
+   Compiling rust-embed-impl v8.14.0
+    Checking schemars v1.2.3
+    Checking axum-core v0.5.6
+    Checking sse-stream v0.2.6
+    Checking tokio-stream v0.1.19
+   Compiling rmcp-macros v3.12.1
+   Compiling async-trait v0.1.92
+    Checking serde_path_to_error v0.1.20
+    Checking color_quant v1.1.0
+   Compiling pastey v0.2.3
+    Checking minisign-verify v0.3.0
+    Checking weezl v0.1.12
+    Checking matchit v0.8.4
+    Checking gif v0.14.2
+    Checking rust-embed v8.14.0
+    Checking png-fast v0.1.0 (C:\src\wt-pr74\apps\desktop\src-tauri\crates\png-fast)
+    Checking color_quant v2.0.0
+    Checking axum v0.8.9
+   Compiling tauri v2.13.0
+   Compiling tauri-macros v2.8.0
+   Compiling tauri-plugin-fs v2.8.0
+   Compiling tauri-plugin-updater v2.14.1
+   Compiling tauri-plugin-dialog v2.9.0
+   Compiling tauri-plugin-notification v2.8.1
+   Compiling tauri-plugin-process v2.4.0
+   Compiling tauri-plugin-autostart v2.7.0
+   Compiling tauri-plugin-global-shortcut v2.4.1
+   Compiling snaptocursor v0.3.0 (C:\src\wt-pr74\apps\desktop\src-tauri)
+    Checking tao v0.38.0
+    Checking tauri-winrt-notification v0.8.1
+    Checking process-wrap v11.0.0
+    Checking webview2-com v0.39.1
+    Checking notify-rust v4.19.0
+    Checking rustls-webpki v0.103.17
+    Checking tokio-rustls v0.26.6
+    Checking rustls-platform-verifier v0.7.1
+    Checking hyper-rustls v0.27.10
+    Checking reqwest v0.13.5
+    Checking tauri-plugin-single-instance v2.5.5
+    Checking scap-direct3d v0.1.0 (C:\src\wt-pr74\apps\desktop\src-tauri\crates\scap-direct3d)
+warning: function `bring_back` is never used
+   --> src\app.rs:112:4
+    |
+112 | fn bring_back(app: &AppHandle) {
+    |    ^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: in a `match` scrutinee, avoid complex blocks or closures with blocks; instead, move the block or closure higher and bind it with a `let`
+   --> src\app.rs:136:17
+    |
+136 |           None => match {
+    |  _________________^
+137 | |             crate::perf_pids::building(label);
+138 | |             build(app)
+139 | |         } {
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#blocks_in_conditions
+    = note: `#[warn(clippy::blocks_in_conditions)]` on by default
+
+warning: using `chunks_exact` with a constant chunk size
+   --> src\delivery\win_rules.rs:141:23
+    |
+141 |         for px in src.chunks_exact(3) {
+    |                       ^^^^^^^^^^^^^^^ help: consider using `as_chunks` instead: `as_chunks::<3>().0`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#chunks_exact_to_as_chunks
+    = note: `#[warn(clippy::chunks_exact_to_as_chunks)]` on by default
+
+warning: redundant closure
+   --> src\mcp_server.rs:600:39
+    |
+600 |         let take = dir.as_deref().map(|d| crate::recording::take_path(d)).unwrap_or_default();
+    |                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: replace the closure with the function itself: `crate::recording::take_path`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#redundant_closure
+    = note: `#[warn(clippy::redundant_closure)]` on by default
+
+warning: using `chunks_exact` with a constant chunk size
+   --> src\media\windows.rs:335:24
+    |
+335 |         for px in line.chunks_exact(4) {
+    |                        ^^^^^^^^^^^^^^^ help: consider using `as_chunks` instead: `as_chunks::<4>().0`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#chunks_exact_to_as_chunks
+
+warning: this `let...else` may be rewritten with the `?` operator
+   --> src\platform\windows.rs:309:13
+    |
+309 | /             let Some(conn) = item[0].take() else {
+310 | |                 return None;
+311 | |             };
+    | |______________^ help: replace it with: `let conn = item[0].take()?;`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#question_mark
+    = note: `#[warn(clippy::question_mark)]` on by default
+
+warning: large size difference between variants
+  --> src\queue.rs:32:1
+   |
+32 | / pub enum Outcome {
+33 | |     Captured(CaptureRecord),
+   | |     ----------------------- the largest variant contains at least 320 bytes
+34 | |     Declined { reason: Option<String> },
+   | |     ----------------------------------- the second-largest variant contains at least 24 bytes
+35 | | }
+   | |_^ the entire enum is at least 320 bytes
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#large_enum_variant
+   = note: `#[warn(clippy::large_enum_variant)]` on by default
+help: consider boxing the large fields or introducing indirection in some other way to reduce the total size of the enum
+   |
+33 -     Captured(CaptureRecord),
+33 +     Captured(Box<CaptureRecord>),
+   |
+
+warning: large size difference between variants
+  --> src\queue.rs:38:1
+   |
+38 | / pub enum WaitResult {
+39 | |     Resolved(Outcome),
+   | |     ----------------- the largest variant contains at least 320 bytes
+40 | |     StillPending,
+   | |     ------------ the second-largest variant carries no data at all
+41 | | }
+   | |_^ the entire enum is at least 320 bytes
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#large_enum_variant
+help: consider boxing the large fields or introducing indirection in some other way to reduce the total size of the enum
+   |
+39 -     Resolved(Outcome),
+39 +     Resolved(Box<Outcome>),
+   |
+
+warning: using `chunks_exact` with a constant chunk size
+  --> src\recording\tap.rs:95:41
+   |
+95 |             for (px, o) in row[..w * 4].chunks_exact(4).zip(out.chunks_exact_mut(3)) {
+   |                                         ^^^^^^^^^^^^^^^ help: consider using `as_chunks` instead: `as_chunks::<4>().0.iter()`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#chunks_exact_to_as_chunks
+
+warning: using `chunks_exact_mut` with a constant chunk size
+  --> src\recording\tap.rs:95:65
+   |
+95 |             for (px, o) in row[..w * 4].chunks_exact(4).zip(out.chunks_exact_mut(3)) {
+   |                                                                 ^^^^^^^^^^^^^^^^^^^
+   |
+help: consider using `as_chunks_mut::<3>()` instead
+  --> src\recording\tap.rs:95:65
+   |
+95 |             for (px, o) in row[..w * 4].chunks_exact(4).zip(out.chunks_exact_mut(3)) {
+   |                                                                 ^^^^^^^^^^^^^^^^^^^
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#chunks_exact_to_as_chunks
+
+warning: using `chunks_exact_mut` with a constant chunk size
+   --> src\recording\capture_rules.rs:147:32
+    |
+147 |         for (px, x) in row_out.chunks_exact_mut(4).zip(&xs) {
+    |                                ^^^^^^^^^^^^^^^^^^^ help: consider using `as_chunks_mut` instead: `as_chunks_mut::<4>().0.iter_mut()`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#chunks_exact_to_as_chunks
+
+warning: unnecessary closure used with `bool::then`
+   --> src\recording\capture_rules.rs:180:5
+    |
+180 |     (x1 > x0 && y1 > y0).then(|| (x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32))
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#unnecessary_lazy_evaluations
+    = note: `#[warn(clippy::unnecessary_lazy_evaluations)]` on by default
+help: use `then_some` instead
+    |
+180 -     (x1 > x0 && y1 > y0).then(|| (x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32))
+180 +     (x1 > x0 && y1 > y0).then_some((x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32))
+    |
+
+warning: using `chunks_exact_mut` with a constant chunk size
+   --> src\recording\capture_rules.rs:237:19
+    |
+237 |     for px in out.chunks_exact_mut(4) {
+    |                   ^^^^^^^^^^^^^^^^^^^ help: consider using `as_chunks_mut` instead: `as_chunks_mut::<4>().0`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#chunks_exact_to_as_chunks
+
+warning: this function has too many arguments (8/7)
+   --> src\recording\capture_rules.rs:248:1
+    |
+248 | / pub fn draw_ring(
+249 | |     bgra: &mut [u8],
+250 | |     w: u32,
+251 | |     h: u32,
+...   |
+256 | |     age_ms: u64,
+257 | | ) {
+    | |_^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#too_many_arguments
+    = note: `#[warn(clippy::too_many_arguments)]` on by default
+
+warning: using `chunks_exact` with a constant chunk size
+   --> src\recording\gif.rs:108:14
+    |
+108 |             .chunks_exact(4)
+    |              ^^^^^^^^^^^^^^^ help: consider using `as_chunks` instead: `as_chunks::<4>().0.iter()`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#chunks_exact_to_as_chunks
+
+warning: redundant closure
+  --> src\recording\serve.rs:23:52
+   |
+23 |             Component::Normal(s) => s.to_str().map(|s| urlencoding(s)),
+   |                                                    ^^^^^^^^^^^^^^^^^^ help: replace the closure with the function itself: `urlencoding`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#redundant_closure
+
+warning: redundant closure
+  --> src\recording\serve.rs:54:14
+   |
+54 |         .map(|s| percent_decode(s))
+   |              ^^^^^^^^^^^^^^^^^^^^^ help: replace the closure with the function itself: `percent_decode`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#redundant_closure
+
+warning: very complex type used. Consider factoring parts into `type` definitions
+   --> src\recording\windows_capture.rs:327:11
+    |
+327 |     size: Mutex<Option<((u32, u32), Option<u32>)>>,
+    |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#type_complexity
+    = note: `#[warn(clippy::type_complexity)]` on by default
+
+warning: manual implementation of `.is_multiple_of()`
+   --> src\recording\windows_encode.rs:124:40
+    |
+124 |             width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0,
+    |                                        ^^^^^^^^^^^^^^ help: replace with: `width.is_multiple_of(2)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#manual_is_multiple_of
+    = note: `#[warn(clippy::manual_is_multiple_of)]` on by default
+
+warning: manual implementation of `.is_multiple_of()`
+   --> src\recording\windows_encode.rs:124:58
+    |
+124 |             width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0,
+    |                                                          ^^^^^^^^^^^^^^^ help: replace with: `height.is_multiple_of(2)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#manual_is_multiple_of
+
+warning: manual implementation of `.is_multiple_of()`
+   --> src\recording\windows_encode.rs:214:17
+    |
+214 |         ensure!(pcm.len() % 2 == 0, "stereo audio needs an even sample count");
+    |                 ^^^^^^^^^^^^^^^^^^ help: replace with: `pcm.len().is_multiple_of(2)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#manual_is_multiple_of
+
+warning: using `chunks_exact` with a constant chunk size
+   --> src\recording\windows_encode.rs:525:18
+    |
+525 |                 .chunks_exact(2)
+    |                  ^^^^^^^^^^^^^^^ help: consider using `as_chunks` instead: `as_chunks::<2>().0.iter()`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#chunks_exact_to_as_chunks
+
+warning: using `chunks_exact_mut` with a constant chunk size
+   --> src\recording\windows_writer.rs:324:19
+    |
+324 |             black.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+    |                   ^^^^^^^^^^^^^^^^^^^ help: consider using `as_chunks_mut` instead: `as_chunks_mut::<4>().0.iter_mut()`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#chunks_exact_to_as_chunks
+
+warning: large size difference between variants
+   --> src\screenshot\session.rs:205:1
+    |
+205 | / enum Phase {
+206 | |     Idle,
+207 | |     Picking(Picking),
+    | |     ---------------- the second-largest variant contains at least 72 bytes
+208 | |     Editing(Editing),
+    | |     ---------------- the largest variant contains at least 456 bytes
+209 | | }
+    | |_^ the entire enum is at least 456 bytes
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#large_enum_variant
+help: consider boxing the large fields or introducing indirection in some other way to reduce the total size of the enum
+    |
+208 -     Editing(Editing),
+208 +     Editing(Box<Editing>),
+    |
+
+warning: using `chunks_exact_mut` with a constant chunk size
+   --> src\screenshot\windows_rules.rs:225:19
+    |
+225 |     for px in buf.chunks_exact_mut(4) {
+    |                   ^^^^^^^^^^^^^^^^^^^ help: consider using `as_chunks_mut` instead: `as_chunks_mut::<4>().0`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#chunks_exact_to_as_chunks
+
+warning: `snaptocursor` (lib) generated 25 warnings (run `cargo clippy --fix --lib -p snaptocursor -- ` to apply 16 suggestions)
+warning: using `chunks_exact` with a constant chunk size
+   --> src\delivery\win_rules.rs:315:14
+    |
+315 |             .chunks_exact(2)
+    |              ^^^^^^^^^^^^^^^ help: consider using `as_chunks` instead: `as_chunks::<2>().0.iter()`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#chunks_exact_to_as_chunks
+
+warning: using `chunks_exact_mut` with a constant chunk size
+   --> src\recording\tap.rs:199:24
+    |
+199 |         for px in bgra.chunks_exact_mut(4) {
+    |                        ^^^^^^^^^^^^^^^^^^^ help: consider using `as_chunks_mut` instead: `as_chunks_mut::<4>().0`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#chunks_exact_to_as_chunks
+
+warning: manual `RangeInclusive::contains` implementation
+   --> src\recording\tap.rs:239:17
+    |
+239 |         assert!(kept <= 15 && kept >= 10, "kept {kept}");
+    |                 ^^^^^^^^^^^^^^^^^^^^^^^^ help: use: `(10..=15).contains(&kept)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#manual_range_contains
+    = note: `#[warn(clippy::manual_range_contains)]` on by default
+
+warning: unnecessary use of `clone` to create a slice from a reference
+   --> src\recording\capture_rules.rs:573:46
+    |
+573 |             windows_to_exclude(&listed, own, &[controls.clone()]),
+    |                                              ^^^^^^^^^^^^^^^^^^^ help: try: `std::slice::from_ref(&controls)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#cloned_ref_to_slice_refs
+    = note: `#[warn(clippy::cloned_ref_to_slice_refs)]` on by default
+
+warning: items after a test module
+   --> src\recording\windows_audio.rs:437:1
+    |
+437 | mod tests {
+    | ^^^^^^^^^
+...
+479 | pub(crate) fn first_loud(level: f32, until: Instant) -> Option<f64> {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#items_after_test_module
+    = note: `#[warn(clippy::items_after_test_module)]` on by default
+    = help: move the items to before the test module was defined
+
+warning: manual implementation of `.is_multiple_of()`
+   --> src\recording\windows_writer.rs:605:52
+    |
+605 |             let square = |i: usize, level: f32| if (i / 2 / 24) % 2 == 0 { level } else { -level };
+    |                                                    ^^^^^^^^^^^^^^^^^^^^^ help: replace with: `(i / 2 / 24).is_multiple_of(2)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#manual_is_multiple_of
+
+warning: using `chunks_exact` with a constant chunk size
+   --> src\screenshot\linux_rules.rs:436:10
+    |
+436 |         .chunks_exact(4)
+    |          ^^^^^^^^^^^^^^^ help: consider using `as_chunks` instead: `as_chunks::<4>().0.iter()`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#chunks_exact_to_as_chunks
+
+warning: `snaptocursor` (lib test) generated 32 warnings (25 duplicates) (run `cargo clippy --fix --lib -p snaptocursor --tests -- ` to apply 7 suggestions)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2m 13s

@@ -36,3 +36,4 @@ Each scenario runs 3 times. Tables give the median and the min–max spread.
 
 - [Mac baseline, 2026-12-06](baseline-2026-12-06-mac.md)
 - [What the hidden windows hold, Mac, 2026-12-06](hidden-windows-2026-12-06-mac.md)
+- [PR 74 and PR 75 on a second Windows PC (NVIDIA only), 2026-12-09](igpu-windows-2026-12-09.md)

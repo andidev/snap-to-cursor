@@ -1,0 +1,41 @@
+﻿pr75-display-still: recording
+
+label                tid name start_module        cpu_pct
+-----                --- ---- ------------        -------
+pr75-display-still 31112      snaptocursor.exe       20.9
+pr75-display-still 12348      snaptocursor.exe        1.5
+pr75-display-still  1920      nvwgf2umx.dll           0.6
+pr75-display-still 25232      GraphicsCapture.dll     0.5
+pr75-display-still 28408      ntdll.dll               0.5
+pr75-display-still  1396      snaptocursor.exe        0.4
+pr75-display-still 23760      ntdll.dll               0.4
+pr75-display-still 17660      ntdll.dll               0.4
+pr75-display-still 30984      ntdll.dll               0.3
+pr75-display-still 23000      ntdll.dll               0.3
+pr75-display-still 23404      ntdll.dll               0.3
+pr75-display-still 29908      snaptocursor.exe        0.2
+pr75-display-still 21460      nvwgf2umx.dll           0.2
+pr75-display-still 33264      nvwgf2umx.dll           0.2
+pr75-display-still 21988      snaptocursor.exe        0.2
+
+
+
+
+label                pid name           cpu_pct
+-----                --- ----           -------
+pr75-display-still 20308 snaptocursor      27.1
+pr75-display-still  6544 msedgewebview2     0.5
+pr75-display-still 31916 msedgewebview2     0.5
+pr75-display-still 32580 msedgewebview2     0.3
+pr75-display-still 24984 msedgewebview2     0.3
+pr75-display-still  6472 msedgewebview2     0.2
+pr75-display-still 17352 msedgewebview2     0.2
+pr75-display-still 23260 msedgewebview2     0.1
+pr75-display-still 18888 msedgewebview2       0
+pr75-display-still 13616 msedgewebview2       0
+pr75-display-still 30792 msedgewebview2       0
+pr75-display-still 31256 msedgewebview2       0
+
+
+
+pr75-display-still: stopping

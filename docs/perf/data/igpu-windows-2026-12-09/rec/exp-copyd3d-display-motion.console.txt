@@ -1,0 +1,55 @@
+﻿exp-copyd3d-display-motion: recording
+
+label                        tid name start_module               cpu_pct
+-----                        --- ---- ------------               -------
+exp-copyd3d-display-motion 30032      snaptocursor.exe              22.1
+exp-copyd3d-display-motion 14972      GraphicsCapture.dll            8.3
+exp-copyd3d-display-motion 20044      snaptocursor.exe               4.8
+exp-copyd3d-display-motion 14760      nvwgf2umx.dll                  2.4
+exp-copyd3d-display-motion 13660      ntdll.dll                      1.5
+exp-copyd3d-display-motion 24004      ntdll.dll                      1.1
+exp-copyd3d-display-motion 12672      nvwgf2umx.dll                  1.1
+exp-copyd3d-display-motion 28652      ntdll.dll                      0.9
+exp-copyd3d-display-motion  7300      ntdll.dll                      0.9
+exp-copyd3d-display-motion 12228      snaptocursor.exe               0.4
+exp-copyd3d-display-motion 16460      snaptocursor.exe               0.3
+exp-copyd3d-display-motion 14836      ntdll.dll                      0.2
+exp-copyd3d-display-motion 27412      ntdll.dll                      0.2
+exp-copyd3d-display-motion 23484      nvwgf2umx.dll                  0.2
+exp-copyd3d-display-motion 19444      EmbeddedBrowserWebView.dll     0.1
+
+
+
+
+label                        pid name           cpu_pct
+-----                        --- ----           -------
+exp-copyd3d-display-motion  6356 snaptocursor      44.8
+exp-copyd3d-display-motion 25068 msedgewebview2     0.9
+exp-copyd3d-display-motion  6852 msedgewebview2     0.9
+exp-copyd3d-display-motion 30376 msedgewebview2     0.6
+exp-copyd3d-display-motion 17164 msedgewebview2     0.6
+exp-copyd3d-display-motion 16296 msedgewebview2     0.5
+exp-copyd3d-display-motion 14368 msedgewebview2     0.1
+exp-copyd3d-display-motion 27632 msedgewebview2       0
+exp-copyd3d-display-motion 30284 msedgewebview2       0
+exp-copyd3d-display-motion 31148 msedgewebview2       0
+
+
+
+exp-copyd3d-display-motion: stopping
+perf-rec: transform 0 category 302EA3FC-AA5F-47F9-9F7A-C2188BB16302 name "?" clsid None hardware false
+perf-rec: transform 1 category F79EAC7D-E545-4387-BDEE-D647D7BDE42A name "NVIDIA H.264 Encoder MFT" clsid None 
+hardware true
+perf-rec: readback=1.27ms x3.2/s (4ms/s) fit=2.11ms x3.2/s (7ms/s) tap=2.88ms x3.2/s (9ms/s) callback=6.28ms x3.2/s 
+(20ms/s) mfbuffer=1.84ms x1.8/s (3ms/s) write_video=0.55ms x1.6/s (1ms/s) dropped=0.00ms x1.4/s (0ms/s)
+perf-rec: readback=0.87ms x19.8/s (17ms/s) fit=1.16ms x19.8/s (23ms/s) tap=1.68ms x19.8/s (33ms/s) callback=3.72ms 
+x19.8/s (74ms/s) mfbuffer=1.68ms x19.8/s (33ms/s) write_video=0.03ms x19.8/s (1ms/s)
+perf-rec: readback=0.88ms x25.0/s (22ms/s) fit=1.18ms x25.0/s (30ms/s) tap=1.29ms x25.0/s (32ms/s) callback=3.36ms 
+x25.0/s (84ms/s) mfbuffer=1.74ms x25.0/s (44ms/s) write_video=0.02ms x25.0/s (1ms/s)
+perf-rec: readback=0.87ms x25.6/s (22ms/s) fit=1.17ms x25.6/s (30ms/s) tap=1.72ms x25.6/s (44ms/s) callback=3.76ms 
+x25.6/s (96ms/s) mfbuffer=1.66ms x25.4/s (42ms/s) write_video=0.02ms x25.4/s (0ms/s)
+perf-rec: readback=0.88ms x24.8/s (22ms/s) fit=1.17ms x24.8/s (29ms/s) tap=1.55ms x24.8/s (38ms/s) callback=3.61ms 
+x24.8/s (89ms/s) mfbuffer=1.71ms x25.0/s (43ms/s) write_video=0.02ms x25.0/s (1ms/s)
+perf-rec: readback=0.92ms x5.2/s (5ms/s) fit=1.25ms x5.2/s (7ms/s) tap=1.24ms x5.2/s (6ms/s) callback=3.42ms x5.2/s 
+(18ms/s) mfbuffer=1.83ms x5.2/s (10ms/s) write_video=0.02ms x5.6/s (0ms/s)
+perf-rec:

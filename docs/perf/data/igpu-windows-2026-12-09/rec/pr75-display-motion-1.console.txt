@@ -1,0 +1,41 @@
+﻿pr75-display-motion-1: recording
+
+label                   tid name start_module               cpu_pct
+-----                   --- ---- ------------               -------
+pr75-display-motion-1 31508      snaptocursor.exe              22.6
+pr75-display-motion-1  8708      GraphicsCapture.dll            8.3
+pr75-display-motion-1 14076      snaptocursor.exe                 5
+pr75-display-motion-1 17872      nvwgf2umx.dll                  2.9
+pr75-display-motion-1 10956      ntdll.dll                      1.8
+pr75-display-motion-1 18164      ntdll.dll                      1.3
+pr75-display-motion-1  7676      nvwgf2umx.dll                  1.1
+pr75-display-motion-1  9920      ntdll.dll                        1
+pr75-display-motion-1 34648      ntdll.dll                        1
+pr75-display-motion-1 25632      snaptocursor.exe               0.5
+pr75-display-motion-1 12672      snaptocursor.exe               0.3
+pr75-display-motion-1 27336      snaptocursor.exe               0.2
+pr75-display-motion-1  3416      snaptocursor.exe               0.2
+pr75-display-motion-1 11424      EmbeddedBrowserWebView.dll     0.1
+pr75-display-motion-1 13096      snaptocursor.exe               0.1
+
+
+
+
+label                   pid name           cpu_pct
+-----                   --- ----           -------
+pr75-display-motion-1 12292 snaptocursor      46.5
+pr75-display-motion-1 12348 msedgewebview2     0.6
+pr75-display-motion-1 13572 msedgewebview2     0.5
+pr75-display-motion-1 28380 msedgewebview2     0.3
+pr75-display-motion-1 34240 msedgewebview2     0.3
+pr75-display-motion-1  7768 msedgewebview2     0.2
+pr75-display-motion-1 27828 msedgewebview2       0
+pr75-display-motion-1  2204 msedgewebview2       0
+pr75-display-motion-1 28116 msedgewebview2       0
+pr75-display-motion-1  2700 msedgewebview2       0
+pr75-display-motion-1 24100 msedgewebview2       0
+pr75-display-motion-1 26200 msedgewebview2       0
+
+
+
+pr75-display-motion-1: stopping

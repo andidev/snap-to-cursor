@@ -1,0 +1,41 @@
+﻿main-display-motion-2: recording
+
+label                   tid name start_module        cpu_pct
+-----                   --- ---- ------------        -------
+main-display-motion-2 21420      snaptocursor.exe       22.3
+main-display-motion-2  4556      GraphicsCapture.dll    12.5
+main-display-motion-2 31848      snaptocursor.exe        6.6
+main-display-motion-2 34228      ntdll.dll               3.9
+main-display-motion-2 15316      ntdll.dll               3.7
+main-display-motion-2 24944      ntdll.dll               3.7
+main-display-motion-2  9932      ntdll.dll               3.6
+main-display-motion-2 10100      ntdll.dll               3.5
+main-display-motion-2 20724      ntdll.dll               3.5
+main-display-motion-2 14924      ntdll.dll               3.5
+main-display-motion-2 11676      ntdll.dll               3.3
+main-display-motion-2  5880      ntdll.dll               3.2
+main-display-motion-2 32656      ntdll.dll               3.2
+main-display-motion-2 34612      ntdll.dll               3.1
+main-display-motion-2 31308      ntdll.dll               3.1
+
+
+
+
+label                   pid name           cpu_pct
+-----                   --- ----           -------
+main-display-motion-2 31020 snaptocursor      92.4
+main-display-motion-2 25720 msedgewebview2     0.6
+main-display-motion-2 26456 msedgewebview2     0.5
+main-display-motion-2 17664 msedgewebview2     0.5
+main-display-motion-2 28032 msedgewebview2     0.4
+main-display-motion-2 12012 msedgewebview2     0.3
+main-display-motion-2  7884 msedgewebview2     0.2
+main-display-motion-2 22396 msedgewebview2     0.1
+main-display-motion-2  3576 msedgewebview2     0.1
+main-display-motion-2 10752 msedgewebview2       0
+main-display-motion-2 22084 msedgewebview2       0
+main-display-motion-2 28888 msedgewebview2       0
+
+
+
+main-display-motion-2: stopping

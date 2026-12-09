@@ -1,0 +1,41 @@
+﻿pr75-area-motion: recording
+
+label              tid name start_module        cpu_pct
+-----              --- ---- ------------        -------
+pr75-area-motion 19356      snaptocursor.exe       23.1
+pr75-area-motion 22952      GraphicsCapture.dll     6.1
+pr75-area-motion  8488      snaptocursor.exe        1.9
+pr75-area-motion 22120      ntdll.dll               1.1
+pr75-area-motion 17772      nvwgf2umx.dll             1
+pr75-area-motion 32868      nvwgf2umx.dll           0.9
+pr75-area-motion 22208      snaptocursor.exe        0.6
+pr75-area-motion  4652      ntdll.dll               0.6
+pr75-area-motion 13852      snaptocursor.exe        0.5
+pr75-area-motion 24848      ntdll.dll               0.5
+pr75-area-motion 13412      ntdll.dll               0.5
+pr75-area-motion 13724      snaptocursor.exe        0.2
+pr75-area-motion 34256      snaptocursor.exe        0.1
+pr75-area-motion 29576      ntdll.dll               0.1
+pr75-area-motion 31996      snaptocursor.exe        0.1
+
+
+
+
+label              pid name           cpu_pct
+-----              --- ----           -------
+pr75-area-motion 30616 snaptocursor      37.5
+pr75-area-motion 19216 msedgewebview2     0.6
+pr75-area-motion  7844 msedgewebview2     0.4
+pr75-area-motion 26816 msedgewebview2     0.3
+pr75-area-motion 13564 msedgewebview2     0.2
+pr75-area-motion   940 msedgewebview2     0.1
+pr75-area-motion  7484 msedgewebview2       0
+pr75-area-motion 19860 msedgewebview2       0
+pr75-area-motion 31940 msedgewebview2       0
+pr75-area-motion  7372 msedgewebview2       0
+pr75-area-motion 22676 msedgewebview2       0
+pr75-area-motion  6212 msedgewebview2       0
+
+
+
+pr75-area-motion: stopping

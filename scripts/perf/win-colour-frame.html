@@ -1,0 +1,24 @@
+<!doctype html>
+<!-- Used by win-colour-check.ps1 under headless Edge: decodes one frame of ?v=<mp4> at ?t=<s> and
+     writes 30×30 averages at the centres of a 6×3 grid into <pre id="out"> as JSON. -->
+<html><body><pre id="out"></pre><script>
+const q = new URLSearchParams(location.search), out = document.getElementById('out');
+const v = document.createElement('video'); v.muted = true; v.preload = 'auto'; v.src = q.get('v');
+const fail = (e) => { out.textContent = JSON.stringify({ error: String(e) }); };
+v.onerror = () => fail('video error ' + (v.error && v.error.code));
+v.onloadeddata = () => { v.currentTime = Math.min(Number(q.get('t') || 4), v.duration - 0.2); };
+v.onseeked = () => {
+  try {
+    const w = v.videoWidth, h = v.videoHeight, c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(v, 0, 0);
+    const patches = [];
+    for (let i = 0; i < 18; i++) {
+      const cx = Math.trunc(w * ((i % 6) + 0.5) / 6), cy = Math.trunc(h * (Math.floor(i / 6) + 0.5) / 3);
+      const d = g.getImageData(cx - 15, cy - 15, 30, 30).data; let r = 0, gg = 0, b = 0;
+      for (let k = 0; k < d.length; k += 4) { r += d[k]; gg += d[k + 1]; b += d[k + 2]; }
+      patches.push([r / 900, gg / 900, b / 900].map((x) => Math.round(x * 10) / 10));
+    }
+    out.textContent = JSON.stringify({ w, h, t: v.currentTime, patches });
+  } catch (e) { fail(e); }
+};
+</script></body></html>

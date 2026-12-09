@@ -1,0 +1,15 @@
+recording: 1 interrupted recording(s) marked failed
+grab: 1 displays in 36 ms (window list 4 ms, 6 windows; screenshots 32 ms)
+screenshot: shortcut→frozen ready 45 ms
+screenshot: encode display 1 (1920x1080) 9 ms
+screenshot: shortcut→images sent 66 ms
+screenshot: shortcut→overlay visible 89 ms
+perf-rec: transform 0 category 302EA3FC-AA5F-47F9-9F7A-C2188BB16302 name "?" clsid None hardware false
+perf-rec: transform 1 category F79EAC7D-E545-4387-BDEE-D647D7BDE42A name "NVIDIA H.264 Encoder MFT" clsid None hardware true
+perf-rec: readback=1.27ms x3.2/s (4ms/s) fit=2.11ms x3.2/s (7ms/s) tap=2.88ms x3.2/s (9ms/s) callback=6.28ms x3.2/s (20ms/s) mfbuffer=1.84ms x1.8/s (3ms/s) write_video=0.55ms x1.6/s (1ms/s) dropped=0.00ms x1.4/s (0ms/s)
+perf-rec: readback=0.87ms x19.8/s (17ms/s) fit=1.16ms x19.8/s (23ms/s) tap=1.68ms x19.8/s (33ms/s) callback=3.72ms x19.8/s (74ms/s) mfbuffer=1.68ms x19.8/s (33ms/s) write_video=0.03ms x19.8/s (1ms/s)
+perf-rec: readback=0.88ms x25.0/s (22ms/s) fit=1.18ms x25.0/s (30ms/s) tap=1.29ms x25.0/s (32ms/s) callback=3.36ms x25.0/s (84ms/s) mfbuffer=1.74ms x25.0/s (44ms/s) write_video=0.02ms x25.0/s (1ms/s)
+perf-rec: readback=0.87ms x25.6/s (22ms/s) fit=1.17ms x25.6/s (30ms/s) tap=1.72ms x25.6/s (44ms/s) callback=3.76ms x25.6/s (96ms/s) mfbuffer=1.66ms x25.4/s (42ms/s) write_video=0.02ms x25.4/s (0ms/s)
+perf-rec: readback=0.88ms x24.8/s (22ms/s) fit=1.17ms x24.8/s (29ms/s) tap=1.55ms x24.8/s (38ms/s) callback=3.61ms x24.8/s (89ms/s) mfbuffer=1.71ms x25.0/s (43ms/s) write_video=0.02ms x25.0/s (1ms/s)
+perf-rec: readback=0.92ms x5.2/s (5ms/s) fit=1.25ms x5.2/s (7ms/s) tap=1.24ms x5.2/s (6ms/s) callback=3.42ms x5.2/s (18ms/s) mfbuffer=1.83ms x5.2/s (10ms/s) write_video=0.02ms x5.6/s (0ms/s)
+perf-rec:

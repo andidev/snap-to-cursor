@@ -1,0 +1,31 @@
+﻿pr75-colour: after Alt+Shift+1: front pid 13420 (app 13420, chart 22352)
+pr75-colour: after F: front pid 13420
+pr75-colour: recording (new take folders: 1)
+pr75-colour: stopping
+pr75-colour: take 
+C:\Users\Peter\AppData\Local\dev.andidev.snaptocursor\captures\rec_2026-12-09_10-04-35_vf2m5j\take.mp4
+
+label       patch   screenshot  decoded     max_abs_d screenshot_vs_expected
+-----       -----   ----------  -------     --------- ----------------------
+pr75-colour #ff0000 255,0,0     255,1,0             1                      0
+pr75-colour #00ff00 0,255,0     0,255,1             1                      0
+pr75-colour #0000ff 0,0,255     1,0,255             1                      0
+pr75-colour #00ffff 0,255,255   0,254,255           1                      0
+pr75-colour #ff00ff 255,0,255   255,1,255           1                      0
+pr75-colour #ffff00 255,255,0   254,255,0           1                      0
+pr75-colour #c0392b 192,57,43   193,57,43           1                      0
+pr75-colour #27ae60 39,174,96   39,174,95           1                      0
+pr75-colour #2980b9 41,128,185  42,128,186          1                      0
+pr75-colour #8e44ad 142,68,173  142,69,174          1                      0
+pr75-colour #f39c12 243,156,18  243,155,18          1                      0
+pr75-colour #e0ac69 224,172,105 223,172,104         1                      0
+pr75-colour #000000 0,0,0       0,0,0               0                      0
+pr75-colour #404040 64,64,64    64,64,64            0                      0
+pr75-colour #808080 128,128,128 128,128,128         0                      0
+pr75-colour #c0c0c0 192,192,192 192,192,192         0                      0
+pr75-colour #ffffff 255,255,255 255,255,255         0                      0
+pr75-colour #1abc9c 26,188,156  26,188,156          0                      0
+
+
+
+pr75-colour: frame 1920x1080 at 4s; max |d| 1, mean of per-patch max 0.67

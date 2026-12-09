@@ -1,0 +1,201 @@
+﻿run 1: launching C:\perf\bin\snaptocursor.exe
+run 1: S1_idle 
+time                scenario run group       procs private_mb ws_mb cpu_pct
+----                -------- --- -----       ----- ---------- ----- -------
+2026-12-09T10:24:26 S1_idle    1 wv-renderer     4         93 226.1    3.11
+2026-12-09T10:24:26 S1_idle    1 wv-gpu          1      145.7  64.1       0
+2026-12-09T10:24:26 S1_idle    1 wv-utility      2       18.8  54.9       0
+2026-12-09T10:24:26 S1_idle    1 main            1       16.2  43.9       0
+2026-12-09T10:24:26 S1_idle    1 wv-browser      1       38.4   117    0.62
+2026-12-09T10:24:26 S1_idle    1 wv-crashpad     1        3.3  17.8       0
+2026-12-09T10:24:26 S1_idle    1 all            10      315.4 523.9    3.74
+
+
+
+run 1: S1_idle webview processes: 9
+run 1: S1_idle visible windows: dev.andidev.snaptocursor.wintest-sic 'dev.andidev.snaptocursor.wintest-siw'; Tao 
+Thread Event Target ''
+run 1: S2: settings
+run 1: S2_settings 
+time                scenario    run group       procs private_mb ws_mb cpu_pct
+----                --------    --- -----       ----- ---------- ----- -------
+2026-12-09T10:24:46 S2_settings   1 wv-renderer     5        124 302.3       0
+2026-12-09T10:24:46 S2_settings   1 wv-gpu          1      145.4  77.5       0
+2026-12-09T10:24:46 S2_settings   1 wv-utility      2       18.6  56.3    0.16
+2026-12-09T10:24:46 S2_settings   1 main            1       17.4  46.6    0.16
+2026-12-09T10:24:46 S2_settings   1 wv-browser      1       38.4 119.7    0.93
+2026-12-09T10:24:46 S2_settings   1 wv-crashpad     1        3.1  12.2       0
+2026-12-09T10:24:46 S2_settings   1 all            11      346.8 614.7    1.24
+
+
+
+run 1: S2_settings webview processes: 10
+run 1: S2_settings visible windows: Tauri Window 'SnapToCursor Settings'; dev.andidev.snaptocursor.wintest-sic 
+'dev.andidev.snaptocursor.wintest-siw'; Tao Thread Event Target ''
+run 1: S3: picker
+run 1: S3_picker 
+time                scenario  run group       procs private_mb ws_mb cpu_pct
+----                --------  --- -----       ----- ---------- ----- -------
+2026-12-09T10:25:17 S3_picker   1 wv-renderer     4         97 244.8       0
+2026-12-09T10:25:17 S3_picker   1 wv-gpu          1      237.8  86.5       0
+2026-12-09T10:25:17 S3_picker   1 wv-utility      2       18.4  58.2       0
+2026-12-09T10:25:17 S3_picker   1 main            1         27  64.5       0
+2026-12-09T10:25:17 S3_picker   1 wv-browser      1       37.9 121.9    0.16
+2026-12-09T10:25:17 S3_picker   1 wv-crashpad     1          3  12.2       0
+2026-12-09T10:25:17 S3_picker   1 all            10      421.1 588.2    0.16
+
+
+
+run 1: S3_picker webview processes: 9
+run 1: S3_picker visible windows: Tauri Window 'SnapToCursor Picker'; dev.andidev.snaptocursor.wintest-sic 
+'dev.andidev.snaptocursor.wintest-siw'; Tao Thread Event Target ''
+run 1: S4: editor with 10 marks
+run 1: S4_editor 
+time                scenario  run group       procs private_mb ws_mb cpu_pct
+----                --------  --- -----       ----- ---------- ----- -------
+2026-12-09T10:25:41 S4_editor   1 wv-renderer     5      129.4 326.9       0
+2026-12-09T10:25:41 S4_editor   1 wv-gpu          1      196.6  96.4       0
+2026-12-09T10:25:41 S4_editor   1 wv-utility      2       18.4  58.2       0
+2026-12-09T10:25:41 S4_editor   1 main            1       15.9  54.3       0
+2026-12-09T10:25:41 S4_editor   1 wv-browser      1       38.3 123.2    0.16
+2026-12-09T10:25:41 S4_editor   1 wv-crashpad     1          3  12.2       0
+2026-12-09T10:25:41 S4_editor   1 all            11      401.6 671.1    0.16
+
+
+
+run 1: S4_editor webview processes: 10
+run 1: S4_editor visible windows: Tauri Window 'SnapToCursor Screenshot'; dev.andidev.snaptocursor.wintest-sic 
+'dev.andidev.snaptocursor.wintest-siw'; Tao Thread Event Target ''
+run 1: S5: recording the main display for 15 s+
+run 1: S5_recording 
+time                scenario     run group       procs private_mb ws_mb cpu_pct
+----                --------     --- -----       ----- ---------- ----- -------
+2026-12-09T10:26:15 S5_recording   1 wv-renderer     4      103.2 258.7    1.09
+2026-12-09T10:26:15 S5_recording   1 wv-gpu          1        167  81.8    0.16
+2026-12-09T10:26:15 S5_recording   1 wv-utility      2       18.4  58.3       0
+2026-12-09T10:26:15 S5_recording   1 main            1      185.5 174.2   69.64
+2026-12-09T10:26:15 S5_recording   1 wv-browser      1       38.1 123.2    0.16
+2026-12-09T10:26:15 S5_recording   1 wv-crashpad     1          3  12.1       0
+2026-12-09T10:26:15 S5_recording   1 all            10        515 708.2   71.04
+
+
+
+run 1: S5_recording webview processes: 9
+run 1: S5_recording visible windows: Tauri Window 'SnapToCursor Recording Controls'; Tauri Window 'SnapToCursor 
+Recording Controls'; dev.andidev.snaptocursor.wintest-sic 'dev.andidev.snaptocursor.wintest-siw'; Tao Thread Event 
+Target ''
+run 1: S6: video editor
+run 1: S6_video_editor 
+time                scenario        run group       procs private_mb ws_mb cpu_pct
+----                --------        --- -----       ----- ---------- ----- -------
+2026-12-09T10:26:37 S6_video_editor   1 wv-renderer     5      138.2 337.3       0
+2026-12-09T10:26:37 S6_video_editor   1 wv-gpu          1        335   190       0
+2026-12-09T10:26:37 S6_video_editor   1 wv-utility      2       18.4  58.3       0
+2026-12-09T10:26:37 S6_video_editor   1 main            1       22.7  76.7    0.16
+2026-12-09T10:26:37 S6_video_editor   1 wv-browser      1       38.5 124.2       0
+2026-12-09T10:26:37 S6_video_editor   1 wv-crashpad     1        2.9  12.1       0
+2026-12-09T10:26:37 S6_video_editor   1 all            11      555.7 798.7    0.16
+
+
+
+run 1: S6_video_editor webview processes: 10
+run 1: S6_video_editor visible windows: Tauri Window 'SnapToCursor Recording'; dev.andidev.snaptocursor.wintest-sic 
+'dev.andidev.snaptocursor.wintest-siw'; Tao Thread Event Target ''
+run 1: S7: back to idle
+run 1: S7_idle_after 
+time                scenario      run group       procs private_mb ws_mb cpu_pct
+----                --------      --- -----       ----- ---------- ----- -------
+2026-12-09T10:27:49 S7_idle_after   1 wv-renderer     4      103.4 258.9       0
+2026-12-09T10:27:49 S7_idle_after   1 wv-gpu          1      343.6   186       0
+2026-12-09T10:27:49 S7_idle_after   1 wv-utility      2       18.3  58.3       0
+2026-12-09T10:27:49 S7_idle_after   1 main            1         23  68.8       0
+2026-12-09T10:27:49 S7_idle_after   1 wv-browser      1         38 123.6       0
+2026-12-09T10:27:49 S7_idle_after   1 wv-crashpad     1        2.9  12.1       0
+2026-12-09T10:27:49 S7_idle_after   1 all            10      529.2 707.6       0
+
+
+
+run 1: S7_idle_after webview processes: 9
+run 1: S7_idle_after visible windows: dev.andidev.snaptocursor.wintest-sic 'dev.andidev.snaptocursor.wintest-siw'; Tao 
+Thread Event Target ''
+run 1: S8: cycle 1
+run 1: S3: picker
+run 1: S4: editor with 10 marks
+run 1: S5: recording the main display for 15 s+
+run 1: S6: video editor
+run 1: S8_after_cycle_1 
+time                scenario         run group       procs private_mb ws_mb cpu_pct
+----                --------         --- -----       ----- ---------- ----- -------
+2026-12-09T10:30:42 S8_after_cycle_1   1 wv-renderer     4      108.3 266.1       0
+2026-12-09T10:30:42 S8_after_cycle_1   1 wv-gpu          1      340.5   191       0
+2026-12-09T10:30:42 S8_after_cycle_1   1 wv-utility      2       18.4  58.6       0
+2026-12-09T10:30:42 S8_after_cycle_1   1 main            1         22  68.5       0
+2026-12-09T10:30:42 S8_after_cycle_1   1 wv-browser      1       38.2 124.2       0
+2026-12-09T10:30:42 S8_after_cycle_1   1 wv-crashpad     1        2.9  12.2       0
+2026-12-09T10:30:42 S8_after_cycle_1   1 all            10      530.3 720.7       0
+
+
+
+run 1: S8_after_cycle_1 webview processes: 9
+run 1: S8_after_cycle_1 visible windows: dev.andidev.snaptocursor.wintest-sic 'dev.andidev.snaptocursor.wintest-siw'; 
+Tao Thread Event Target ''
+run 1: S8: cycle 2
+run 1: S3: picker
+run 1: S4: editor with 10 marks
+run 1: S5: recording the main display for 15 s+
+run 1: S6: video editor
+run 1: S8_after_cycle_2 
+time                scenario         run group       procs private_mb ws_mb cpu_pct
+----                --------         --- -----       ----- ---------- ----- -------
+2026-12-09T10:33:34 S8_after_cycle_2   1 wv-renderer     4      111.2 269.3       0
+2026-12-09T10:33:34 S8_after_cycle_2   1 wv-gpu          1      347.1 195.8       0
+2026-12-09T10:33:34 S8_after_cycle_2   1 wv-utility      2       18.4  58.8       0
+2026-12-09T10:33:34 S8_after_cycle_2   1 main            1       22.7    69       0
+2026-12-09T10:33:34 S8_after_cycle_2   1 wv-browser      1       38.4 124.7       0
+2026-12-09T10:33:34 S8_after_cycle_2   1 wv-crashpad     1        2.9  12.2       0
+2026-12-09T10:33:34 S8_after_cycle_2   1 all            10      540.7 729.7       0
+
+
+
+run 1: S8_after_cycle_2 webview processes: 9
+run 1: S8_after_cycle_2 visible windows: dev.andidev.snaptocursor.wintest-sic 'dev.andidev.snaptocursor.wintest-siw'; 
+Tao Thread Event Target ''
+run 1: S8: cycle 3
+run 1: S3: picker
+run 1: S4: editor with 10 marks
+run 1: S5: recording the main display for 15 s+
+run 1: S6: video editor
+run 1: S8_after_cycle_3 
+time                scenario         run group       procs private_mb ws_mb cpu_pct
+----                --------         --- -----       ----- ---------- ----- -------
+2026-12-09T10:36:26 S8_after_cycle_3   1 wv-renderer     4        114 272.1       0
+2026-12-09T10:36:26 S8_after_cycle_3   1 wv-gpu          1        348 194.7       0
+2026-12-09T10:36:26 S8_after_cycle_3   1 wv-utility      2       18.3  58.7       0
+2026-12-09T10:36:26 S8_after_cycle_3   1 main            1       24.5  70.1       0
+2026-12-09T10:36:26 S8_after_cycle_3   1 wv-browser      1       38.4 124.8       0
+2026-12-09T10:36:26 S8_after_cycle_3   1 wv-crashpad     1        2.9  12.3       0
+2026-12-09T10:36:26 S8_after_cycle_3   1 all            10      546.1 732.7       0
+
+
+
+run 1: S8_after_cycle_3 webview processes: 9
+run 1: S8_after_cycle_3 visible windows: dev.andidev.snaptocursor.wintest-sic 'dev.andidev.snaptocursor.wintest-siw'; 
+Tao Thread Event Target ''
+run 1: S9: 5 minutes later
+run 1: S9_late_idle 
+time                scenario     run group       procs private_mb ws_mb cpu_pct
+----                --------     --- -----       ----- ---------- ----- -------
+2026-12-09T10:41:37 S9_late_idle   1 wv-renderer     4      114.7 263.7       0
+2026-12-09T10:41:37 S9_late_idle   1 wv-gpu          1      347.9   192       0
+2026-12-09T10:41:37 S9_late_idle   1 wv-utility      2       18.2  58.5       0
+2026-12-09T10:41:37 S9_late_idle   1 main            1       24.8  61.5       0
+2026-12-09T10:41:37 S9_late_idle   1 wv-browser      1       38.2   124       0
+2026-12-09T10:41:37 S9_late_idle   1 wv-crashpad     1        2.9  12.2       0
+2026-12-09T10:41:37 S9_late_idle   1 all            10      546.7 711.8       0
+
+
+
+run 1: S9_late_idle webview processes: 9
+run 1: S9_late_idle visible windows: dev.andidev.snaptocursor.wintest-sic 'dev.andidev.snaptocursor.wintest-siw'; Tao 
+Thread Event Target ''
+run 1: quitting

@@ -1,0 +1,41 @@
+﻿main-display-still: recording
+
+label                tid name start_module     cpu_pct
+-----                --- ---- ------------     -------
+main-display-still 29576      snaptocursor.exe    23.1
+main-display-still  1612      ntdll.dll            4.4
+main-display-still 19896      ntdll.dll            4.4
+main-display-still 27380      ntdll.dll            4.1
+main-display-still 29108      ntdll.dll              4
+main-display-still 32868      ntdll.dll            3.8
+main-display-still 22544      ntdll.dll            3.8
+main-display-still  5316      ntdll.dll            3.7
+main-display-still 22952      ntdll.dll            3.6
+main-display-still 33692      ntdll.dll            3.5
+main-display-still 31044      ntdll.dll            3.3
+main-display-still 32024      ntdll.dll            3.2
+main-display-still 19480      ntdll.dll            3.2
+main-display-still 19356      ntdll.dll            3.1
+main-display-still 34256      ntdll.dll            3.1
+
+
+
+
+label                pid name           cpu_pct
+-----                --- ----           -------
+main-display-still 10228 snaptocursor      83.1
+main-display-still 17924 msedgewebview2     0.8
+main-display-still 25096 msedgewebview2     0.4
+main-display-still  6408 msedgewebview2     0.2
+main-display-still 18880 msedgewebview2     0.1
+main-display-still 20664 msedgewebview2     0.1
+main-display-still   984 msedgewebview2       0
+main-display-still 10952 msedgewebview2       0
+main-display-still  1988 msedgewebview2       0
+main-display-still 14224 msedgewebview2       0
+main-display-still 10872 msedgewebview2       0
+main-display-still 29460 msedgewebview2       0
+
+
+
+main-display-still: stopping

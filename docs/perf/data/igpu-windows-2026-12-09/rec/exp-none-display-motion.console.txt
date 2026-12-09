@@ -1,0 +1,55 @@
+﻿exp-none-display-motion: recording
+
+label                     tid name start_module        cpu_pct
+-----                     --- ---- ------------        -------
+exp-none-display-motion 24912      snaptocursor.exe       22.7
+exp-none-display-motion 16180      GraphicsCapture.dll    12.1
+exp-none-display-motion 17048      snaptocursor.exe        5.7
+exp-none-display-motion 27652      ntdll.dll               4.7
+exp-none-display-motion 24156      ntdll.dll               4.5
+exp-none-display-motion 32320      ntdll.dll               4.3
+exp-none-display-motion 29856      ntdll.dll               4.3
+exp-none-display-motion 11724      ntdll.dll               4.3
+exp-none-display-motion  4784      ntdll.dll               4.3
+exp-none-display-motion  1408      ntdll.dll               4.2
+exp-none-display-motion 24968      ntdll.dll               4.1
+exp-none-display-motion 13628      ntdll.dll                 4
+exp-none-display-motion  3800      ntdll.dll                 4
+exp-none-display-motion 18524      ntdll.dll                 4
+exp-none-display-motion 13708      ntdll.dll               3.9
+
+
+
+
+label                     pid name           cpu_pct
+-----                     --- ----           -------
+exp-none-display-motion 19372 snaptocursor     102.7
+exp-none-display-motion 17468 msedgewebview2     0.9
+exp-none-display-motion 17364 msedgewebview2     0.5
+exp-none-display-motion 24740 msedgewebview2     0.4
+exp-none-display-motion 22432 msedgewebview2     0.3
+exp-none-display-motion 25976 msedgewebview2     0.1
+exp-none-display-motion 21416 msedgewebview2       0
+exp-none-display-motion  8992 msedgewebview2       0
+exp-none-display-motion 17176 msedgewebview2       0
+exp-none-display-motion 13144 msedgewebview2       0
+
+
+
+exp-none-display-motion: stopping
+perf-rec: transform 0 category 302EA3FC-AA5F-47F9-9F7A-C2188BB16302 name "?" clsid None hardware false
+perf-rec: transform 1 category F79EAC7D-E545-4387-BDEE-D647D7BDE42A name "NVIDIA H.264 Encoder MFT" clsid None 
+hardware true
+perf-rec: readback=1.28ms x3.6/s (5ms/s) fit=3.63ms x3.6/s (13ms/s) tap=2.91ms x3.6/s (10ms/s) callback=7.84ms x3.6/s 
+(28ms/s) mfbuffer=1.98ms x2.4/s (5ms/s) write_video=0.02ms x2.2/s (0ms/s) dropped=0.00ms x1.2/s (0ms/s)
+perf-rec: readback=0.88ms x20.0/s (18ms/s) fit=3.08ms x20.0/s (62ms/s) tap=1.35ms x20.0/s (27ms/s) callback=5.32ms 
+x20.0/s (106ms/s) mfbuffer=1.55ms x20.0/s (31ms/s) write_video=0.02ms x20.0/s (0ms/s)
+perf-rec: readback=0.87ms x25.2/s (22ms/s) fit=3.13ms x25.2/s (79ms/s) tap=1.39ms x25.2/s (35ms/s) callback=5.40ms 
+x25.2/s (136ms/s) mfbuffer=1.58ms x25.2/s (40ms/s) write_video=0.02ms x25.2/s (0ms/s)
+perf-rec: readback=0.88ms x24.8/s (22ms/s) fit=3.29ms x24.8/s (81ms/s) tap=1.16ms x24.8/s (29ms/s) callback=5.33ms 
+x24.8/s (132ms/s) mfbuffer=1.62ms x24.8/s (40ms/s) write_video=0.02ms x24.8/s (0ms/s)
+perf-rec: readback=0.88ms x25.2/s (22ms/s) fit=3.17ms x25.2/s (80ms/s) tap=1.41ms x25.2/s (36ms/s) callback=5.47ms 
+x25.2/s (138ms/s) mfbuffer=1.58ms x25.2/s (40ms/s) write_video=0.02ms x25.2/s (0ms/s)
+perf-rec: readback=0.87ms x5.6/s (5ms/s) fit=2.95ms x5.6/s (16ms/s) tap=1.41ms x5.6/s (8ms/s) callback=5.23ms x5.6/s 
+(29ms/s) mfbuffer=1.56ms x5.6/s (9ms/s) write_video=0.02ms x6.0/s (0ms/s)
+perf-rec:
