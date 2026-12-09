@@ -130,6 +130,32 @@ pub fn quarantine(path: &Path) -> io::Result<()> {
 }
 
 /// The quarantine flag on `path`, for tests.
+/// Whether SnapToCursor is the active app. Main thread only (false elsewhere).
+pub fn app_is_active() -> bool {
+    objc2_foundation::MainThreadMarker::new()
+        .is_some_and(|mtm| objc2_app_kit::NSApplication::sharedApplication(mtm).isActive())
+}
+
+/// Puts SnapToCursor right after the frontmost app in ⌘Tab, as for any app just used, once it
+/// has become a regular app while already active (see `app::must_rejoin_app_switcher`). Only a
+/// fresh activation does that, so it hands the activation to the Dock, which has no windows to
+/// raise, and takes it straight back: nothing on screen changes. Main thread only.
+pub fn rejoin_app_switcher() {
+    use objc2_app_kit::{NSApplication, NSApplicationActivationOptions, NSRunningApplication};
+    let Some(mtm) = objc2_foundation::MainThreadMarker::new() else {
+        return;
+    };
+    let dock = NSRunningApplication::runningApplicationsWithBundleIdentifier(
+        objc2_foundation::ns_string!("com.apple.dock"),
+    );
+    let Some(dock) = dock.firstObject() else {
+        return;
+    };
+    dock.activateWithOptions(NSApplicationActivationOptions::empty());
+    #[allow(deprecated)] // `activate` would wait for the Dock to yield, which it never does.
+    NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+}
+
 #[cfg(test)]
 pub(crate) fn quarantine_mark(path: &Path) -> Option<String> {
     use std::os::unix::ffi::OsStrExt;

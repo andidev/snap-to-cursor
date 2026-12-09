@@ -1545,6 +1545,7 @@ fn open_editor(app: &AppHandle, layout: &Layout) {
                     esc_from_window(&handle);
                 }
             });
+            crate::app::set_video_editor_open(app, true);
             let _ = w.show();
             let _ = w.set_focus();
         }
@@ -1571,6 +1572,7 @@ fn esc_from_window(app: &AppHandle) {
 /// Hides every video editor, destroying it a moment later (see the screenshot editor). Main
 /// thread only.
 fn close_editors(app: &AppHandle) {
+    crate::app::set_video_editor_open(app, false);
     for (label, w) in app.webview_windows() {
         if !is_editor(&label) {
             continue;

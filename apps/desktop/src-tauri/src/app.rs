@@ -65,11 +65,25 @@ fn build_pair(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
 
 /// Whether a screenshot editor is open, for `sync_dock`.
 static EDITOR_OPEN: AtomicBool = AtomicBool::new(false);
+/// Whether a video editor is open, for `sync_dock`.
+static VIDEO_EDITOR_OPEN: AtomicBool = AtomicBool::new(false);
+/// Whether `sync_dock` last made the app a regular one (Dock icon, ⌘Tab).
+#[cfg(target_os = "macos")]
+static IN_DOCK: AtomicBool = AtomicBool::new(false);
 
 /// macOS: SnapToCursor shows in the Dock and ⌘Tab while any of its windows is open (Settings,
-/// Connect a Phone, a screenshot editor), and is a menu-bar-only app otherwise.
-pub fn wants_dock(settings: bool, pair: bool, editor: bool) -> bool {
-    settings || pair || editor
+/// Connect a Phone, a screenshot or video editor), and is a menu-bar-only app otherwise.
+pub fn wants_dock(settings: bool, pair: bool, editor: bool, video_editor: bool) -> bool {
+    settings || pair || editor || video_editor
+}
+
+/// Whether the app must take its place in ⌘Tab again after becoming a regular one. macOS
+/// orders ⌘Tab by when each app was last made active, and an activation while the app was
+/// menu-bar-only doesn't count: an app already active when it turns regular (the picker or
+/// the recording controls had the keyboard) goes to the end of ⌘Tab, not right after the
+/// app the owner switches to.
+pub fn must_rejoin_app_switcher(was_in_dock: bool, in_dock: bool, active: bool) -> bool {
+    !was_in_dock && in_dock && active
 }
 
 /// Sets the activation policy from the windows open now. Without a Dock icon and a place in
@@ -87,6 +101,7 @@ pub fn sync_dock(app: &AppHandle) {
             visible(SETTINGS_LABEL),
             visible(PAIR_LABEL),
             EDITOR_OPEN.load(Ordering::SeqCst),
+            VIDEO_EDITOR_OPEN.load(Ordering::SeqCst),
         );
         let policy = if dock {
             tauri::ActivationPolicy::Regular
@@ -95,6 +110,11 @@ pub fn sync_dock(app: &AppHandle) {
         };
         if let Err(e) = app.set_activation_policy(policy) {
             eprintln!("could not set the activation policy: {e}");
+            return;
+        }
+        let was_in_dock = IN_DOCK.swap(dock, Ordering::SeqCst);
+        if must_rejoin_app_switcher(was_in_dock, dock, crate::platform::app_is_active()) {
+            crate::platform::rejoin_app_switcher();
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -104,6 +124,12 @@ pub fn sync_dock(app: &AppHandle) {
 /// A screenshot editor opened or closed. Main thread only.
 pub fn set_editor_open(app: &AppHandle, open: bool) {
     EDITOR_OPEN.store(open, Ordering::SeqCst);
+    sync_dock(app);
+}
+
+/// A video editor opened or closed. Main thread only.
+pub fn set_video_editor_open(app: &AppHandle, open: bool) {
+    VIDEO_EDITOR_OPEN.store(open, Ordering::SeqCst);
     sync_dock(app);
 }
 
@@ -984,12 +1010,24 @@ mod tests {
 
     #[test]
     fn in_the_dock_while_any_window_is_open() {
-        assert!(!wants_dock(false, false, false));
-        assert!(wants_dock(true, false, false));
-        assert!(wants_dock(false, true, false));
-        assert!(wants_dock(false, false, true));
+        assert!(!wants_dock(false, false, false, false));
+        assert!(wants_dock(true, false, false, false));
+        assert!(wants_dock(false, true, false, false));
+        assert!(wants_dock(false, false, true, false));
+        assert!(wants_dock(false, false, false, true));
         // Closing the editor keeps the Dock icon while Settings is still open.
-        assert!(wants_dock(true, false, false));
+        assert!(wants_dock(true, false, false, false));
+    }
+
+    #[test]
+    fn rejoins_app_switcher_only_when_turning_regular_while_active() {
+        // The picker had the keyboard when the editor opened: ⌘Tab would put us last.
+        assert!(must_rejoin_app_switcher(false, true, true));
+        // Not active yet: the window's own activation comes next and counts.
+        assert!(!must_rejoin_app_switcher(false, true, false));
+        // Already regular, or going back to the menu bar.
+        assert!(!must_rejoin_app_switcher(true, true, true));
+        assert!(!must_rejoin_app_switcher(true, false, true));
     }
 
     use super::*;
