@@ -236,6 +236,9 @@ importers:
 
   apps/settings:
     dependencies:
+      '@snaptocursor/i18n':
+        specifier: workspace:*
+        version: link:../../packages/i18n
       '@tauri-apps/api':
         specifier: ^2.13.0
         version: 2.13.0

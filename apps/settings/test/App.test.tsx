@@ -794,6 +794,23 @@ describe("settings App, screenshots", () => {
     expect(vi.mocked(invoke).mock.calls).toContainEqual(["set_appearance", { appearance: "system" }]);
   });
 
+  it("Language row lists System first and saves the choice", async () => {
+    const base = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
+      cmd === "get_language"
+        ? { setting: "system", resolved: "en", available: [{ tag: "en", name: "English" }] }
+        : base(cmd, args as never),
+    );
+    await renderApp();
+    const select = screen.getByRole("combobox", { name: "Language" }) as HTMLSelectElement;
+    expect([...select.options].map((o) => o.textContent)).toEqual(["System (English)", "English"]);
+    expect(select.value).toBe("system");
+    await act(async () => {
+      fireEvent.change(select, { target: { value: "en" } });
+    });
+    expect(vi.mocked(invoke).mock.calls).toContainEqual(["set_language", { language: "en" }]);
+  });
+
   it("unsupported_mac_shows_the_one_line", async () => {
     current = { ...withShots, screenshots: { ...shots, supported: false, permission: "unsupported" } };
     await renderApp();

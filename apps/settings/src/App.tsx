@@ -15,6 +15,7 @@ import {
 } from "./ui";
 import type { GoesTo } from "./screenshot/GoesToToggle";
 import { ShortcutRecorder } from "./screenshot/ShortcutRecorder";
+import { useT, type LanguageInfo } from "./i18n";
 
 interface Status {
   pairing_urls: string[];
@@ -292,6 +293,7 @@ const APPEARANCES: [Appearance, string][] = [
 ];
 
 export default function App() {
+  const t = useT();
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
   /** A shortcut just recorded that couldn't be used; cleared by the next try. */
   const [shortcutError, setShortcutError] = useState<string | null>(null);
@@ -311,6 +313,18 @@ export default function App() {
   const setAppearance = (a: Appearance) => {
     setAppearanceState(a);
     invoke("set_appearance", { appearance: a }).catch((e: unknown) => setActionError(String(e)));
+  };
+  const [language, setLanguageState] = useState<LanguageInfo | null>(null);
+  useEffect(() => {
+    invoke<LanguageInfo>("get_language")
+      .then((l) => l && setLanguageState(l))
+      .catch(() => {});
+  }, []);
+  const setLanguage = (setting: string) => {
+    setLanguageState((l) => l && { ...l, setting });
+    invoke<LanguageInfo>("set_language", { language: setting })
+      .then((info) => info && setLanguageState(info))
+      .catch((e: unknown) => setActionError(String(e)));
   };
 
   // `force` (after an action) always fetches; a timer tick skips while a poll is outstanding.
@@ -940,6 +954,32 @@ export default function App() {
           </div>
           <Segmented label="Appearance" name="appearance" options={APPEARANCES} value={appearance} onChange={setAppearance} />
         </Row>
+        {language && (
+          <Row>
+            <label htmlFor="language" className="flex-1">
+              {t("settings-language")}
+            </label>
+            <select
+              id="language"
+              value={language.setting}
+              onChange={(e) => setLanguage(e.target.value)}
+              className="h-[26px] max-w-[220px] cursor-pointer truncate rounded-[6px] bg-field px-2 text-[12.5px] focus-visible:outline-2 focus-visible:outline-cursor"
+            >
+              <option value="system">
+                {t("settings-language-system", {
+                  name: language.available.find((l) => l.tag === language.resolved)?.name ?? language.resolved,
+                })}
+              </option>
+              {[...language.available]
+                .sort((a, b) => a.name.localeCompare(b.name))
+                .map((l) => (
+                  <option key={l.tag} value={l.tag}>
+                    {l.name}
+                  </option>
+                ))}
+            </select>
+          </Row>
+        )}
         <Row>
           <label htmlFor="login" className="flex-1 cursor-pointer">
             Open at login
