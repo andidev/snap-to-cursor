@@ -6,7 +6,8 @@
 # GitHub has few macOS runners to share, and a job that waits too long for one is cancelled
 # before it starts ("not acquired"). So a pull request's dry run builds the Mac app only when
 # the pull request changes the release setup (see `plan`); the Test workflow still builds and
-# tests the Mac code on every pull request. A tag and a dry run started by hand build all three.
+# tests the Mac code on every pull request. A tag, the weekly dry run and a dry run started by
+# hand build all three.
 name: Release
 
 on:
@@ -25,6 +26,10 @@ on:
       - scripts/changelog-section.sh
       - scripts/andidev.pem
   workflow_dispatch: # a dry run from main
+  # A full dry run from main every Monday, Mac included: pull requests only build the Mac app
+  # when they change the release setup, so this finds a Mac packaging break within a week.
+  schedule:
+    - cron: "53 7 * * 1"
 
 permissions:
   contents: read
@@ -36,9 +41,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Which platforms this run builds: all three for a tag or a run started by hand; for a pull
-  # request, the Mac app only when it changes the release setup or what goes into the Mac
-  # bundle. The list is the build job's matrix, in build order.
+  # Which platforms this run builds: all three for a tag, the weekly run or a run started by
+  # hand; for a pull request, the Mac app only when it changes the release setup or what goes
+  # into the Mac bundle. The list is the build job's matrix, in build order.
   plan:
     if: github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork
     runs-on: ubuntu-latest

@@ -141,10 +141,12 @@ locally; only testing the macOS app in the draft needs a Mac.
    `apps/desktop/src-tauri/Cargo.toml` (`[package]`) and `apps/desktop/package.json`. Run
    `cargo check` once in `apps/desktop/src-tauri` so `Cargo.lock` follows.
 2. In `CHANGELOG.md`, move the `Unreleased` entries under `## [X.Y.Z] - YYYY-MM-DD`.
-3. Commit and merge it to `main`. Then run a full dry run there first: Actions → **Release** →
-   **Run workflow** on `main`. Pull requests only build the Mac app when they change the
-   release setup (see below), so this is the first build of the signed universal Mac app since
-   the last release. When it's green, tag and push the tag:
+3. Commit and merge it to `main`, then tag and push the tag. Optionally, first run a full dry
+   run on `main` (Actions → **Release** → **Run workflow**): pull requests only build the Mac
+   app when they change the release setup (see below), so a Mac packaging break from the last
+   few days would show here rather than in the tag's build. Skipping it is safe: the tag's
+   build checks the same things and deletes the draft if the Mac app fails, and a tag whose
+   draft was deleted can be deleted and pushed again.
 
    ```sh
    git tag vX.Y.Z && git push origin vX.Y.Z
@@ -173,8 +175,9 @@ built and signature-checked, nothing released. To spare GitHub's scarce macOS ru
 that waits too long for one is cancelled before it starts), a pull request's dry run builds the
 Mac app only when the pull request changes the release setup: `release.yml`, the release
 scripts, the signing certificate, `tauri.conf.json`, `Info.plist`, `Entitlements.plist` or
-`build.rs`. The Test workflow still builds and tests the Mac code on every pull request. A dry
-run started by hand from the Actions tab builds all three platforms.
+`build.rs`. The Test workflow still builds and tests the Mac code on every pull request. A full
+dry run of all three platforms runs from `main` every Monday, and one can be started by hand
+from the Actions tab.
 
 If a macOS job is cancelled with "The job was not acquired by Runner of type hosted", GitHub
 had no Mac free: re-run the failed jobs.
