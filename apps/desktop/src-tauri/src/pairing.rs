@@ -48,7 +48,19 @@ impl Pairing {
             .ok()
             .map(|s| s.trim().to_string());
         let token = match existing {
-            Some(t) if !t.is_empty() => t,
+            Some(t) if !t.is_empty() => {
+                // `persist` writes 0600, but a file restored from a backup or left by an older
+                // build may be readable by other users: tighten it on every load.
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let owner_only = std::fs::Permissions::from_mode(0o600);
+                    if let Err(e) = std::fs::set_permissions(token_file, owner_only) {
+                        eprintln!("could not make {} owner-only: {e}", token_file.display());
+                    }
+                }
+                t
+            }
             _ => {
                 let t = generate();
                 persist(token_file, &t)?;
@@ -120,6 +132,20 @@ mod tests {
         let b = Pairing::load_or_create(&f).unwrap().token();
         assert_eq!(a, b);
         assert_eq!(URL_SAFE_NO_PAD.decode(&a).unwrap().len(), 32);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_token_file_is_made_owner_only() {
+        // A file restored from a backup or written by an older build may be world-readable.
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("pairing-token");
+        std::fs::write(&f, "abc").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let p = Pairing::load_or_create(&f).unwrap();
+        assert_eq!(p.token(), "abc");
+        let mode = std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{mode:o}");
     }
 
     #[test]

@@ -82,10 +82,18 @@ mod platform {
     use snaptocursor::media::MediaBackend;
     use snaptocursor::media::PlatformMedia as MacMedia;
 
+    /// The size `decode` returns for a 4032x3024 photo: macOS decodes straight to the agent
+    /// image's long edge (a sender can't make it hold a huge bitmap); the others decode in full.
+    const PHOTO_DECODED: (u32, u32) = if cfg!(target_os = "macos") {
+        (1568, 1176)
+    } else {
+        (4032, 3024)
+    };
+
     #[test]
     fn jpeg_downscaled_to_1568_long_edge() {
         let img = MacMedia.decode(&fixture("sample.jpg")).unwrap();
-        assert_eq!(img.dimensions(), (4032, 3024));
+        assert_eq!(img.dimensions(), PHOTO_DECODED);
         let out = decode_jpeg(&to_agent_jpeg(&img));
         assert_eq!(out.dimensions(), (1568, 1176));
     }
@@ -102,7 +110,7 @@ mod platform {
             }
             Err(e) => panic!("{e:#}"),
         };
-        assert_eq!(img.dimensions(), (4032, 3024));
+        assert_eq!(img.dimensions(), PHOTO_DECODED);
         // Top-left quadrant of the fixture is blue-ish (0.2, 0.3, 0.9); the generator
         // draws with CoreGraphics' bottom-left origin, so its third quadrant lands on top.
         let corner = img.crop_imm(0, 0, 100, 100);

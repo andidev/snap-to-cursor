@@ -42,7 +42,9 @@ impl std::error::Error for MissingCodec {}
 
 /// Platform media decoding (macOS and Windows).
 pub trait MediaBackend: Send + Sync {
-    /// Decodes a still image (JPEG, HEIC, PNG, ...), applying its EXIF orientation.
+    /// Decodes a still image (JPEG, HEIC, PNG, ...), applying its EXIF orientation. A backend
+    /// may return it already shrunk to `IMAGE_LONG_EDGE` (macOS does); never larger than the
+    /// image itself.
     fn decode(&self, path: &Path) -> anyhow::Result<DynamicImage>;
     /// `n` stills spread evenly over the whole video, at `(i + 0.5) * duration / n`.
     fn video_frames(&self, path: &Path, n: u32) -> anyhow::Result<Vec<DynamicImage>>;
