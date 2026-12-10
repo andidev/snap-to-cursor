@@ -427,6 +427,8 @@ pub fn run() {
             commands::set_launch_at_login,
             commands::get_appearance,
             commands::set_appearance,
+            commands::get_language,
+            commands::set_language,
             commands::open_save_folder,
             commands::set_cleanup_days,
             commands::set_saved_days,
@@ -490,6 +492,12 @@ pub fn run() {
             // Before anything writes there: no data folder means a new install.
             let new_install = !paths.data_dir.exists();
             enable_autostart_on_first_run(app.handle(), &paths);
+            // The owner's language, before the menu or any window has text.
+            let language = Arc::new(crate::i18n::setting::LanguageSetting::load(
+                &paths.data_dir.join("language.json"),
+            ));
+            crate::i18n::set_current(&crate::i18n::resolve_now(&language.get()));
+            app.manage(language);
 
             let phone_status = MenuItemBuilder::with_id("phone-status", phone_status_label(false))
                 .enabled(false)
@@ -927,6 +935,11 @@ pub fn run() {
 const SHOW_EDITOR_ID: &str = "show-screenshot-editor";
 
 /// The menu's "Show Screenshot Editor", which is in the menu only while an editor is open.
+/// Sets every menu item's text again, in the language now in use.
+pub fn relabel_tray(_app: &AppHandle) {
+    // Filled in when the menu's text moves to desktop.ftl.
+}
+
 struct EditorMenuItem {
     menu: Menu<tauri::Wry>,
     item: MenuItem<tauri::Wry>,

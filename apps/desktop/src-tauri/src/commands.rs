@@ -561,6 +561,45 @@ pub fn set_appearance(
     Ok(())
 }
 
+/// The Language setting, the language in use, and the choices.
+#[derive(serde::Serialize)]
+pub struct LanguageInfo {
+    setting: String,
+    resolved: String,
+    available: Vec<crate::i18n::LanguageName>,
+}
+
+fn language_info(setting: String) -> LanguageInfo {
+    LanguageInfo {
+        resolved: crate::i18n::resolve_now(&setting),
+        available: crate::i18n::available(cfg!(debug_assertions)),
+        setting,
+    }
+}
+
+#[tauri::command]
+pub fn get_language(state: State<'_, Arc<crate::i18n::setting::LanguageSetting>>) -> LanguageInfo {
+    language_info(state.get())
+}
+
+/// `"system"` or a language tag: saved, and the menu and every window follow at once.
+#[tauri::command]
+pub fn set_language(
+    app: AppHandle,
+    state: State<'_, Arc<crate::i18n::setting::LanguageSetting>>,
+    language: String,
+) -> Result<LanguageInfo, String> {
+    if !crate::i18n::is_choice(&language, cfg!(debug_assertions)) {
+        return Err(crate::i18n::t("error-unknown-language", &[("language", language.into())]));
+    }
+    state.set(&language).map_err(|e| e.to_string())?;
+    let info = language_info(language);
+    crate::i18n::set_current(&info.resolved);
+    let _ = tauri::Emitter::emit(&app, "language-changed", &info.resolved);
+    crate::app::relabel_tray(&app);
+    Ok(info)
+}
+
 #[tauri::command]
 pub fn set_launch_at_login(app: AppHandle, enabled: bool) -> Result<(), String> {
     let launch = app.autolaunch();

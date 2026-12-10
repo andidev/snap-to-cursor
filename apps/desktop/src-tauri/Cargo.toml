@@ -20,7 +20,7 @@ futures-util = "0.3"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 rand = "0.10"
-rust-embed = "8"
+rust-embed = { version = "8", features = ["include-exclude"] }
 mime_guess = "2"
 base64 = "0.23"
 subtle = "2"
@@ -44,6 +44,10 @@ socket2 = { version = "0.6", features = ["all"] }
 # The screenshot shortcut (macOS 14+, Windows and Linux on X11; GNOME on Wayland gets a custom
 # keyboard shortcut instead).
 tauri-plugin-global-shortcut = "2"
+fluent-bundle = "0.16.0"
+fluent-langneg = "0.13"
+unic-langid = { version = "0.9.6", features = ["likelysubtags"] }
+sys-locale = "0.3.2"
 
 # The screenshot picker encodes and crops full-display images: unoptimised, a 5K PNG takes
 # seconds in a debug build. Optimise the image crates even in dev builds (`png-fast` holds the
