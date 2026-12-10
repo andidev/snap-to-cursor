@@ -116,11 +116,14 @@ describe("video editor", () => {
   it("space_and_click_toggle_play", async () => {
     await mount();
     const video = screen.getByTestId("video") as HTMLVideoElement;
+    // Loaded, the video stands at the kept range's start.
+    await act(async () => {
+      fireEvent.loadedMetadata(video);
+    });
     expect(screen.getByTestId("play-big")).toBeTruthy();
     await key(" ");
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("play-big")).toBeNull();
-    // Playing starts at the kept range's start.
     expect(video.currentTime).toBeCloseTo(3.1);
     await act(async () => {
       fireEvent.click(screen.getByTestId("video-box"));
@@ -340,6 +343,47 @@ describe("video editor", () => {
       expect(screen.getByTestId("playhead-time").textContent).toBe("0:10.7");
       // No trim changed.
       expect(calls("recording_set_trim")).toHaveLength(0);
+    });
+
+    it("a_click_while_playing_goes_on_playing_from_there", async () => {
+      await mount();
+      await key(" ");
+      expect(video().paused).toBe(false);
+      await act(async () => {
+        fireEvent.pointerDown(screen.getByTestId("track"), { clientX: 320, button: 0 });
+        fireEvent.pointerUp(window, { clientX: 320 });
+      });
+      expect(video().paused).toBe(false);
+      expect(video().currentTime).toBeCloseTo(10.7, 1);
+    });
+
+    it("play_starts_at_the_play_head_even_outside_the_kept_range", async () => {
+      await mount();
+      // Before the kept range (0:01.0): from there.
+      await act(async () => {
+        fireEvent.pointerDown(screen.getByTestId("track"), { clientX: (1_000 / 21_400) * 640, button: 0 });
+        fireEvent.pointerUp(window, { clientX: (1_000 / 21_400) * 640 });
+      });
+      await key(" ");
+      expect(video().paused).toBe(false);
+      expect(video().currentTime).toBeCloseTo(1, 2);
+      await key(" ");
+      // Past it (0:20.0): from there too, on to the take's end.
+      await act(async () => {
+        fireEvent.pointerDown(screen.getByTestId("track"), { clientX: 598, button: 0 });
+        fireEvent.pointerUp(window, { clientX: 598 });
+      });
+      await key(" ");
+      expect(video().paused).toBe(false);
+      expect(video().currentTime).toBeCloseTo(19.98, 1);
+      await key(" ");
+      // Stopped at the kept range's end: over again from its start.
+      await act(async () => {
+        fireEvent.pointerDown(screen.getByTestId("track"), { clientX: (18_600 / 21_400) * 640, button: 0 });
+        fireEvent.pointerUp(window, { clientX: (18_600 / 21_400) * 640 });
+      });
+      await key(" ");
+      expect(video().currentTime).toBeCloseTo(3.1, 2);
     });
 
     it("press_and_drag_on_the_strip_picks_the_kept_range_as_one_undo", async () => {

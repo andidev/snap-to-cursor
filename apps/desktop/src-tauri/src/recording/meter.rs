@@ -23,10 +23,11 @@ pub const LEVEL_EVENT: &str = "recording://mic-level";
 /// How often the level goes out (and the rules are checked) while metering: 20 Hz.
 const TICK: Duration = Duration::from_millis(50);
 
-/// What reads as silence, and what fills the icon: quiet speech sits low, loud speech fills it.
-/// Loud speech close to a MacBook's built-in mic read about -25 dB RMS.
+/// What reads as silence, and what fills the icon: speech sits around the middle, only very
+/// loud speech fills it. Normal speech at a MacBook's built-in mic read about -31 to -22 dB
+/// RMS, which filled the icon with a -20 dB top (and still felt full at -10 dB).
 const FLOOR_DB: f32 = -55.0;
-const FULL_DB: f32 = -20.0;
+const FULL_DB: f32 = -5.0;
 /// How much of the way to a louder reading one tick goes (fast), and to a quieter one (slow, so
 /// the bar falls like a VU meter's instead of flickering between words).
 const ATTACK: f32 = 0.6;
@@ -480,17 +481,19 @@ mod tests {
     }
 
     #[test]
-    fn quiet_speech_sits_low_and_loud_speech_fills() {
+    fn speech_sits_mid_and_only_very_loud_speech_fills() {
         assert_eq!(level_of_db(f32::NEG_INFINITY), 0.0);
         assert_eq!(level_of_db(-90.0), 0.0);
         assert_eq!(level_of_db(FLOOR_DB), 0.0);
         // Room noise and quiet speech.
         assert!(level_of_db(-50.0) < 0.15);
         assert!((0.2..0.5).contains(&level_of_db(-40.0)));
-        // Normal speech near the middle, loud speech full.
-        assert!((0.5..0.75).contains(&level_of_db(-30.0)));
-        assert!(level_of_db(-25.0) > 0.8);
-        assert_eq!(level_of_db(-20.0), 1.0);
+        // Normal speech around the middle, never full; very loud speech full.
+        assert!((0.45..0.65).contains(&level_of_db(-30.0)));
+        assert!((0.6..0.8).contains(&level_of_db(-22.0)));
+        assert!(level_of_db(-15.0) < 1.0);
+        assert!(level_of_db(-10.0) < 1.0);
+        assert_eq!(level_of_db(-5.0), 1.0);
         assert_eq!(level_of_db(0.0), 1.0);
         assert_eq!(level_of_db(f32::NAN), 0.0);
     }

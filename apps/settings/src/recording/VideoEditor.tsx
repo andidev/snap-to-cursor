@@ -135,6 +135,15 @@ export default function VideoEditor() {
 
   // ---- Playing ------------------------------------------------------------------------------
 
+  /**
+   * Where playing stops: the kept range's end, or, started past it, the take's end. Set on
+   * every play and every jump while playing.
+   */
+  const stopAtEnd = useRef(true);
+  const playFrom = (ms: number) => {
+    stopAtEnd.current = ms < trim.end - 50;
+  };
+
   const togglePlay = useCallback(() => {
     const v = video.current;
     if (!v) return;
@@ -142,14 +151,21 @@ export default function VideoEditor() {
       v.pause();
       return;
     }
-    // Plays the kept range: from its start when outside it or at its end.
-    const at = v.currentTime * 1000;
-    if (at < trim.start || at >= trim.end - 50) v.currentTime = trim.start / 1000;
-    setPlayhead(v.currentTime * 1000);
+    // Plays from the play head, wherever it is; stopped at the kept range's end (or the
+    // take's), it starts over from the kept range's start.
+    let at = v.currentTime * 1000;
+    const atStop = Math.abs(at - trim.end) < 50 || at >= total - 50;
+    if (atStop) {
+      at = trim.start;
+      v.currentTime = at / 1000;
+    }
+    playFrom(at);
+    setPlayhead(at);
     void v.play()?.catch(() => {});
-  }, [trim]);
+  }, [trim, total]);
 
-  // While playing: the playhead follows, and the kept range's end stops it.
+  // While playing: the playhead follows, and the kept range's end stops it (when it started
+  // before it).
   useEffect(() => {
     if (!playing) return;
     let frame = 0;
@@ -157,7 +173,7 @@ export default function VideoEditor() {
       const v = video.current;
       if (!v) return;
       const at = v.currentTime * 1000;
-      if (at >= trim.end) {
+      if (stopAtEnd.current && at >= trim.end) {
         v.pause();
         v.currentTime = trim.end / 1000;
         setPlayhead(trim.end);
@@ -413,7 +429,15 @@ export default function VideoEditor() {
         levels={wave ? levels : null}
         // How to trim, while the whole take is still kept (any drag or trim changes that).
         hint={trim.start <= 0 && trim.end >= total}
-        onScrub={(ms) => seek(ms)}
+        onScrub={(ms) => {
+          // A click while playing goes on playing from there.
+          const v = video.current;
+          if (v && !v.paused) {
+            playFrom(ms);
+            v.currentTime = ms / 1000;
+            setPlayhead(ms);
+          } else seek(ms);
+        }}
         onSkim={skim}
         onSelect={(a, b, final) => {
           trimSeq.current += 1;
