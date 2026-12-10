@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { GoesToToggle, type GoesTo } from "../screenshot/GoesToToggle";
 import { DARK_PILL, DoneButton, FrostedBar, TOOL_GROUP, toolButton } from "../screenshot/FrostedBar";
 import { modPrefix } from "../screenshot/platform";
+import { useSeparateSound } from "./sound";
 import { clampTrim, estimateBytes, fmtTenths, formatEstimate, formatRange, MAX_GIF_MS, MIN_KEPT_MS, type Format } from "./trim";
 
 /** `recording_editor_init`: the session's take, and what the page needs beside it. */
@@ -63,8 +64,6 @@ const BIG_STEP_MS = 1000;
 const FRAME_MS = 1000 / 30;
 /** The play head's time shows unless it sits this near a handle, whose own time shows. */
 const AT_HANDLE_MS = 50;
-/** Seen once: "Drag the blue ends to trim" is not shown again. */
-const TRIM_HINT_KEY = "snaptocursor.trimHintSeen";
 
 /**
  * The editor in video mode, after a recording stops: the take plays on the stage (click it or
@@ -88,13 +87,7 @@ export default function VideoEditor() {
   const redoStack = useRef<Trim[]>([]);
   /** The trim a handle drag started from, for its undo. */
   const dragFrom = useRef<Trim | null>(null);
-  const [hint, setHint] = useState(() => {
-    try {
-      return localStorage.getItem(TRIM_HINT_KEY) !== "1";
-    } catch {
-      return true;
-    }
-  });
+
   const [escArmed, setEscArmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -102,6 +95,8 @@ export default function VideoEditor() {
   const [gone, setGone] = useState(false);
   const [view, setView] = useState({ w: window.innerWidth, h: window.innerHeight });
   const video = useRef<HTMLVideoElement>(null);
+  // The take's sound beside the muted video, so its picture doesn't stop as the sound starts.
+  useSeparateSound(video, !!init?.mic && !!init?.video_url, init?.id);
   /** The trims sent to the app, in order; Done waits for the last. */
   const saving = useRef<Promise<unknown>>(Promise.resolve());
   const trimSeq = useRef(0);
@@ -215,19 +210,13 @@ export default function VideoEditor() {
     [total],
   );
 
-  /** A trim the person made: undoable, and the hint has done its job. */
+  /** A trim the person made: undoable. */
   const commitTrim = useCallback(
     (from: Trim, next: Trim) => {
       if (from.start === next.start && from.end === next.end) return;
       undoStack.current.push(from);
       redoStack.current = [];
       saveTrim(next);
-      setHint(false);
-      try {
-        localStorage.setItem(TRIM_HINT_KEY, "1");
-      } catch {
-        /* private mode: the hint shows again next time */
-      }
     },
     [saveTrim],
   );
@@ -422,7 +411,8 @@ export default function VideoEditor() {
         trim={trim}
         playhead={playhead}
         levels={wave ? levels : null}
-        hint={hint}
+        // How to trim, while the whole take is still kept (any drag or trim changes that).
+        hint={trim.start <= 0 && trim.end >= total}
         onScrub={(ms) => seek(ms)}
         onSkim={skim}
         onSelect={(a, b, final) => {
@@ -702,7 +692,7 @@ function Filmstrip(p: {
           </span>
         )}
         {p.hint && (
-          <span className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap font-normal text-muted">Drag the blue ends to trim</span>
+          <span className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap font-normal text-muted">Drag the ends or select a range to trim</span>
         )}
       </div>
     </div>

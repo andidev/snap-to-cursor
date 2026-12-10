@@ -31,7 +31,6 @@ let escAnswer = "esc_again";
 let doneError: string | null = null;
 
 beforeEach(() => {
-  localStorage.clear();
   handlers = {};
   init = { ...INIT };
   escAnswer = "esc_again";
@@ -452,14 +451,24 @@ describe("video editor", () => {
       expect(screen.getByTestId("end-time").textContent).toBe("0:18.6");
     });
 
-    it("the_trim_hint_shows_until_the_first_trim_ever", async () => {
+    it("the_trim_hint_shows_while_the_whole_take_is_kept", async () => {
+      init = { ...INIT, trim: { start_ms: 0, end_ms: 21_400 } };
       await mount();
-      expect(screen.getByText("Drag the blue ends to trim")).toBeTruthy();
+      const hint = () => screen.queryByText("Drag the ends or select a range to trim");
+      expect(hint()).toBeTruthy();
       await key("ArrowRight", screen.getByRole("slider", { name: "Trim start" }));
-      expect(screen.queryByText("Drag the blue ends to trim")).toBeNull();
+      expect(hint()).toBeNull();
+      // Back to the whole take: it shows again, and on every take.
+      await key("z", window, { metaKey: true });
+      expect(hint()).toBeTruthy();
       cleanup();
       await mount();
-      expect(screen.queryByText("Drag the blue ends to trim")).toBeNull();
+      expect(hint()).toBeTruthy();
+      // A trimmed take has no hint.
+      cleanup();
+      init = { ...INIT };
+      await mount();
+      expect(hint()).toBeNull();
     });
 
     it("the_mic_waveform_shows_under_the_frames_only_with_levels", async () => {

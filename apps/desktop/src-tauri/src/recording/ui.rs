@@ -1997,6 +1997,33 @@ pub async fn recording_editor_init(app: AppHandle) -> Result<Option<EditorView>,
     .await
 }
 
+/// The take's sound alone, beside it.
+pub const AUDIO_FILE: &str = "audio.m4a";
+
+/// The editor's take's sound alone ([`AUDIO_FILE`], made on the first ask), as the URL the
+/// editor plays it from beside the muted video; `None` without the mic, or where the recorder
+/// can't make it (the editor then plays the video's own sound).
+#[tauri::command]
+pub async fn recording_editor_audio(app: AppHandle) -> Result<Option<String>, String> {
+    blocking(&app, move |r| editor_audio(r.session.editor_init(), r.recorder.as_ref())).await
+}
+
+pub fn editor_audio(init: Option<EditorInit>, recorder: &dyn Recorder) -> Option<String> {
+    let init = init?;
+    if !init.mic {
+        return None;
+    }
+    let dir = init.take.parent()?;
+    let out = dir.join(AUDIO_FILE);
+    if !out.is_file() {
+        if let Err(e) = recorder.audio_only(&init.take, &out) {
+            eprintln!("recording: the take's sound alone: {e}");
+            return None;
+        }
+    }
+    crate::recording::serve::file_url(dir.parent()?, &out)
+}
+
 #[tauri::command]
 pub async fn recording_set_trim(
     app: AppHandle,
@@ -2258,6 +2285,8 @@ mod tests {
         stops: AtomicUsize,
         fail_export: AtomicBool,
         mic_denied: AtomicBool,
+        /// Sound-alone files made ([`Recorder::audio_only`]); `None`: unsupported.
+        audio_made: Mutex<Option<usize>>,
         /// Why recording is off here (empty: no more to say than the usual line); `None` records.
         refused: Mutex<Option<&'static str>>,
     }
@@ -2314,6 +2343,46 @@ mod tests {
             std::fs::write(out, b"mp4")?;
             Ok(())
         }
+        fn audio_only(&self, _: &Path, out: &Path) -> anyhow::Result<()> {
+            let mut made = self.audio_made.lock().unwrap();
+            let Some(n) = made.as_mut() else {
+                anyhow::bail!("unsupported");
+            };
+            *n += 1;
+            std::fs::write(out, b"m4a")?;
+            Ok(())
+        }
+    }
+
+    /// The editor's sound beside the muted video: made once per take, only with the mic,
+    /// and none where the recorder can't make it.
+    #[test]
+    fn the_editor_gets_the_takes_sound_alone_once() {
+        let d = tempfile::tempdir().unwrap();
+        let take = d.path().join("rec_abc/take.mov");
+        std::fs::create_dir_all(take.parent().unwrap()).unwrap();
+        std::fs::write(&take, b"mov").unwrap();
+        let init = |mic| EditorInit {
+            id: "abc".into(),
+            take: take.clone(),
+            duration_ms: 1_000,
+            trim: Trim { start_ms: 0, end_ms: 1_000 },
+            reopened: false,
+            mic,
+        };
+        let rec = FakeRecorder::default();
+        // Unsupported here: the video's own sound.
+        assert_eq!(editor_audio(Some(init(true)), &rec), None);
+        *rec.audio_made.lock().unwrap() = Some(0);
+        assert_eq!(editor_audio(Some(init(false)), &rec), None);
+        assert_eq!(editor_audio(None, &rec), None);
+        let url = editor_audio(Some(init(true)), &rec).unwrap();
+        assert_eq!(
+            crate::recording::serve::rec_path(&url).as_deref(),
+            Some("rec_abc/audio.m4a")
+        );
+        assert_eq!(editor_audio(Some(init(true)), &rec), Some(url));
+        assert_eq!(*rec.audio_made.lock().unwrap(), Some(1));
     }
 
     struct Plenty;
