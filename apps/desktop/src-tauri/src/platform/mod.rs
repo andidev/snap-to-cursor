@@ -2,7 +2,8 @@
 //! lives in `windows.rs`, Linux in `linux.rs` (its pure rules in `linux_rules.rs`). Each backend provides:
 //!
 //! - `data_base()`: the per-user folder the app's data folder sits in.
-//! - `downloads_dir()`: where "Save to folder" saves until a custom folder is chosen.
+//! - `downloads_dir()`: where captures are saved when no save folder is set (older installs).
+//! - `pictures_dir()`: holds a new install's save folder, `SnapToCursor`.
 //! - `reveal(dir)`: show a folder in Finder or File Explorer.
 //! - `open_url(url)`: open a web page in the default browser.
 //! - `launch_app()`: start the app from the stdio shim.

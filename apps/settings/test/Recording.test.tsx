@@ -63,12 +63,218 @@ async function push(payload: object) {
 const calls = (cmd: string) => vi.mocked(invoke).mock.calls.filter(([c]) => c === cmd);
 
 describe("ready control", () => {
-  it("ready_window_pick_has_no_handles", async () => {
+  it("a_window_pick_has_the_corners_and_the_whole_screen_none", async () => {
     await mount(<Ready />);
     expect(screen.getAllByTestId("handle")).toHaveLength(4);
-    await push(state({ source: { window: { id: 7, title: "Acme Projects" } } }));
-    expect(screen.queryAllByTestId("handle")).toHaveLength(0);
+    await push(state({ source: { window: { id: 7, title: "Acme Projects" } }, display: 1 }));
+    expect(screen.getAllByTestId("handle")).toHaveLength(4);
     expect(screen.getByText(/Acme Projects/)).toBeTruthy();
+    await push(state({ source: { display: { id: 1 } } }));
+    expect(screen.queryAllByTestId("handle")).toHaveLength(0);
+  });
+
+  it("a_resized_area_becomes_the_recorded_area", async () => {
+    await mount(<Ready />);
+    await push(state({ phase: "countdown", start: "key" }));
+    // The south-east corner: the frame ends at (800, 516) in this window's points.
+    fireEvent.mouseDown(screen.getAllByTestId("handle")[3]);
+    fireEvent.mouseMove(window, { clientX: 900, clientY: 600 });
+    fireEvent.mouseUp(window);
+    expect(calls("recording_ready")).toEqual([
+      ["recording_ready", { source: { area: { display: 1, rect: { x: 340, y: 196, w: 660, h: 504 } } } }],
+    ]);
+    expect(screen.getByTestId("ready-frame").style.width).toBe("660px");
+  });
+
+  it("the_next_pick_shows_its_own_frame_not_the_last_resize", async () => {
+    await mount(<Ready />);
+    await push(state({ phase: "countdown", start: "key" }));
+    fireEvent.mouseDown(screen.getAllByTestId("handle")[3]);
+    fireEvent.mouseMove(window, { clientX: 900, clientY: 600 });
+    fireEvent.mouseUp(window);
+    // The key starts the take: Rust passes through Ready too fast for the page to see it.
+    await push(state({ phase: "recording" }));
+    await push(state({ phase: "idle", source: null, frame: null }));
+    await push(
+      state({
+        phase: "countdown",
+        start: "key",
+        source: { window: { id: 7, title: "Acme" } },
+        frame: { x: 100, y: 130, w: 1280, h: 770 },
+        display: 1,
+      }),
+    );
+    const frame = screen.getByTestId("ready-frame");
+    expect([frame.style.left, frame.style.top, frame.style.width, frame.style.height]).toEqual([
+      "0px",
+      "30px",
+      "1280px",
+      "770px",
+    ]);
+  });
+
+  it("the_countdown_sits_in_the_area_or_next_to_a_small_one", async () => {
+    const box = () => {
+      const c = screen.getByTestId("countdown");
+      return [c.dataset.inside, c.style.left, c.style.top];
+    };
+    await mount(<Ready />);
+    // 560 × 420 at (240, 96) in the window: in its middle.
+    await push(state({ phase: "countdown" }));
+    expect(box()).toEqual(["true", `${240 + 280 - 120}px`, `${96 + 210 - 85}px`]);
+    // 100 × 60 at (500, 400): above it, centred on it.
+    await push(state({ phase: "countdown", frame: { x: 600, y: 500, w: 100, h: 60 } }));
+    expect(box()).toEqual(["false", `${550 - 120}px`, `${400 - 14 - 170}px`]);
+    // At the top of the display: below it.
+    await push(state({ phase: "countdown", frame: { x: 600, y: 110, w: 100, h: 60 } }));
+    expect(box()).toEqual(["false", `${550 - 120}px`, `${10 + 60 + 14}px`]);
+    // As tall as the display and narrow: to its right.
+    await push(state({ phase: "countdown", frame: { x: 600, y: 100, w: 100, h: 800 } }));
+    expect(box()).toEqual(["false", `${500 + 100 + 14}px`, `${400 - 85}px`]);
+  });
+
+  it("the_wait_shows_the_size_and_that_corners_resize", async () => {
+    await mount(<Ready />);
+    await push(state({ phase: "countdown", start: "key" }));
+    expect(screen.getByTestId("ready-label").textContent).toBe("560 × 420 · drag to move, a corner to resize");
+    // A small area has the countdown above it: the label goes under it.
+    await push(state({ phase: "countdown", start: "key", frame: { x: 600, y: 500, w: 100, h: 60 } }));
+    expect(screen.getByTestId("ready-label").style.top).toBe(`${400 + 60 + 14}px`);
+    // A window says a corner makes it an area; the whole screen has no label while it waits.
+    await push(state({ phase: "countdown", start: "key", source: { window: { id: 7, title: "Acme" } }, display: 1 }));
+    expect(screen.getByTestId("ready-label").textContent).toBe("Acme · follows the window · drag it or a corner for an area");
+    await push(state({ phase: "countdown", start: "key", source: { display: { id: 1 } } }));
+    expect(screen.queryByTestId("ready-label")).toBeNull();
+  });
+
+  it("a_timed_countdown_waits_while_a_corner_is_held_and_starts_again_on_release", async () => {
+    vi.useFakeTimers();
+    try {
+      await mount(<Ready />);
+      await push(state({ phase: "countdown", start: "countdown", countdown_s: 3 }));
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(screen.getByTestId("count").textContent).toBe("1");
+      fireEvent.mouseDown(screen.getAllByTestId("handle")[3]);
+      fireEvent.mouseMove(window, { clientX: 900, clientY: 600 });
+      await act(async () => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(calls("recording_record")).toHaveLength(0);
+      fireEvent.mouseUp(window);
+      expect(screen.getByTestId("count").textContent).toBe("3");
+      await act(async () => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(calls("recording_record")).toHaveLength(0);
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(calls("recording_record")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a_key_right_after_a_resize_records_once_rust_has_the_new_area", async () => {
+    let settle = () => {};
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "recording_state") return current;
+      if (cmd === "recording_ready") await new Promise<void>((r) => (settle = r));
+      return null;
+    });
+    await mount(<Ready />);
+    await push(state({ phase: "countdown", start: "key" }));
+    fireEvent.mouseDown(screen.getAllByTestId("handle")[3]);
+    fireEvent.mouseMove(window, { clientX: 900, clientY: 600 });
+    // A key while the corner is held does nothing: the area isn't settled.
+    fireEvent.keyDown(window, { key: "a" });
+    fireEvent.mouseUp(window);
+    fireEvent.keyDown(window, { key: "b" });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(calls("recording_record")).toHaveLength(0);
+    await act(async () => {
+      settle();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(calls("recording_record")).toHaveLength(1);
+  });
+
+  it("the_area_moves_when_held_inside_and_stays_on_the_display", async () => {
+    await mount(<Ready />);
+    await push(state({ phase: "countdown", start: "key" }));
+    // 560 × 420 at (240, 96) in a 1280 × 800 window.
+    fireEvent.mouseDown(screen.getByTestId("move"), { clientX: 400, clientY: 300, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 450, clientY: 280 });
+    expect(screen.getByTestId("ready-frame").style.left).toBe("290px");
+    // Past the display's right edge: it stops there.
+    fireEvent.mouseMove(window, { clientX: 1400, clientY: 280 });
+    fireEvent.mouseUp(window);
+    expect(calls("recording_ready")).toEqual([
+      ["recording_ready", { source: { area: { display: 1, rect: { x: 100 + 1280 - 560, y: 176, w: 560, h: 420 } } } }],
+    ]);
+  });
+
+  it("the_countdown_button_moves_the_area_when_dragged_and_starts_when_clicked", async () => {
+    await mount(<Ready />);
+    await push(state({ phase: "countdown", start: "key" }));
+    const button = screen.getByRole("button", { name: "Start recording" });
+    fireEvent.mouseDown(button, { clientX: 520, clientY: 306, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 540, clientY: 306 });
+    fireEvent.mouseUp(window);
+    fireEvent.click(button);
+    expect(calls("recording_ready")).toHaveLength(1);
+    expect(calls("recording_record")).toHaveLength(0);
+    fireEvent.mouseDown(button, { clientX: 540, clientY: 306, button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.click(button);
+    // It waits for Rust to have the moved area.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(calls("recording_record")).toHaveLength(1);
+  });
+
+  it("a_press_inside_without_a_move_changes_nothing", async () => {
+    await mount(<Ready />);
+    await push(state({ phase: "countdown", start: "key", source: { window: { id: 7, title: "Acme" } }, display: 1 }));
+    fireEvent.mouseDown(screen.getByTestId("move"), { clientX: 400, clientY: 300, button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.mouseDown(screen.getAllByTestId("handle")[0]);
+    fireEvent.mouseUp(window);
+    expect(calls("recording_ready")).toHaveLength(0);
+    expect(screen.getByTestId("ready-frame").style.borderRadius).toBe("12px");
+  });
+
+  it("a_moved_window_becomes_that_area", async () => {
+    await mount(<Ready />);
+    await push(state({ phase: "countdown", start: "key", source: { window: { id: 7, title: "Acme" } }, display: 2 }));
+    fireEvent.mouseDown(screen.getByTestId("move"), { clientX: 400, clientY: 300, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 350, clientY: 310 });
+    fireEvent.mouseUp(window);
+    expect(calls("recording_ready")).toEqual([
+      ["recording_ready", { source: { area: { display: 2, rect: { x: 290, y: 206, w: 560, h: 420 } } } }],
+    ]);
+  });
+
+  it("a_resized_window_becomes_that_area_on_its_display", async () => {
+    await mount(<Ready />);
+    await push(state({ phase: "countdown", start: "key", source: { window: { id: 7, title: "Acme" } }, display: 2 }));
+    expect(screen.getByTestId("ready-frame").style.borderRadius).toBe("12px");
+    // The north-west corner moves in; the south-east one stays.
+    fireEvent.mouseDown(screen.getAllByTestId("handle")[0]);
+    fireEvent.mouseMove(window, { clientX: 300, clientY: 150 });
+    expect(screen.getByTestId("ready-frame").style.borderRadius).toBe("0px");
+    fireEvent.mouseUp(window);
+    expect(calls("recording_ready")).toEqual([
+      ["recording_ready", { source: { area: { display: 2, rect: { x: 400, y: 250, w: 500, h: 366 } } } }],
+    ]);
   });
 
   it("draws_the_frame_at_frame_minus_overlay", async () => {
@@ -373,6 +579,179 @@ describe("recording pill", () => {
     expect(calls("recording_confirm")).toHaveLength(1);
   });
 
+  it("pill_says_esc_goes_back_only_in_the_first_seconds", async () => {
+    current = state({ phase: "recording", elapsed_ms: 1_200, pill_tip: "below" });
+    await mount(<RecPill />);
+    // In the tip's place, Esc as a key cap; not in the pill.
+    const note = screen.getByTestId("esc-note");
+    expect(note.getAttribute("role")).toBe("tooltip");
+    expect(note.querySelector("kbd")?.textContent).toBe("Esc");
+    expect(note.textContent).toBe("Escgoes back");
+    // A button's tip takes its place while the pointer is on it.
+    fireEvent.mouseOver(screen.getByRole("button", { name: "Pause" }));
+    expect(screen.queryByTestId("esc-note")).toBeNull();
+    expect(screen.getByRole("tooltip").firstChild?.textContent).toBe("Pause");
+    fireEvent.mouseLeave(screen.getByTestId("recpill"));
+    expect(screen.getByTestId("esc-note")).toBeTruthy();
+    await push(state({ phase: "recording", elapsed_ms: 3_000, pill_tip: "below" }));
+    expect(screen.queryByTestId("esc-note")).toBeNull();
+    // Paused in the first seconds: Esc is still held, but the note is about recording.
+    await push(state({ phase: "paused", elapsed_ms: 1_000 }));
+    expect(screen.queryByTestId("esc-note")).toBeNull();
+  });
+
+  it("pill_asks_before_going_back_when_a_key_asks", async () => {
+    current = state({ phase: "recording", elapsed_ms: 42_000 });
+    await mount(<RecPill />);
+    await act(async () => {
+      for (const h of handlers["recording://ask"] ?? []) h({ payload: "confirm_back" });
+    });
+    expect(screen.getByText("Throw away 0:42?")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Go back" }));
+    expect(calls("recording_confirm")).toHaveLength(1);
+  });
+
+  it("pill_buttons_show_their_keys", async () => {
+    current = state({ phase: "recording", elapsed_ms: 42_000, mic: true, shortcut: "CmdOrCtrl+Shift+2" });
+    await mount(<RecPill />);
+    const tip = (name: string) => {
+      const b = screen.getByRole("button", { name });
+      return [b.getAttribute("data-tip"), b.getAttribute("data-keys")];
+    };
+    expect(tip("Stop")[1]).toMatch(/^(⌘⇧2|Ctrl\+Shift\+1)$/);
+    expect(tip("Pause")).toEqual(["Pause", expect.stringMatching(/^(⌃⌘P|Ctrl\+Alt\+Shift\+P)$/)]);
+    expect(tip("Restart")[1]).toMatch(/^(⌃⌘R|Ctrl\+Alt\+Shift\+R)$/);
+    expect(tip("Discard")[1]).toMatch(/^(⌃⌘⌫|Ctrl\+Alt\+Shift\+Backspace)$/);
+    expect(tip("Mute microphone")).toEqual(["Mute microphone", expect.stringMatching(/^(⌃⌘M|Ctrl\+Alt\+Shift\+M)$/)]);
+  });
+
+  it("pill_tip_is_the_name_with_its_key_cap_and_stays_across_gaps", async () => {
+    current = state({ phase: "recording", elapsed_ms: 42_000, pill_tip: "below" });
+    await mount(<RecPill />);
+    act(() => {
+      fireEvent.mouseOver(screen.getByRole("button", { name: "Pause" }));
+    });
+    const tip = screen.getByRole("tooltip");
+    expect(tip.firstChild?.textContent).toBe("Pause");
+    expect(tip.querySelector("kbd")?.textContent).toMatch(/^(⌃⌘P|Ctrl\+Alt\+Shift\+P)$/);
+    // The gap or divider between buttons keeps it.
+    act(() => {
+      fireEvent.mouseOver(screen.getByRole("button", { name: "Pause" }).parentElement!);
+    });
+    expect(screen.getByRole("tooltip").firstChild?.textContent).toBe("Pause");
+    act(() => {
+      fireEvent.mouseLeave(screen.getByTestId("recpill"));
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("pill_tip_follows_the_pointer_rust_reports", async () => {
+    vi.useFakeTimers();
+    try {
+      current = state({ phase: "recording", elapsed_ms: 42_000, pill_tip: "below" });
+      await mount(<RecPill />);
+      const restart = screen.getByRole("button", { name: "Restart" });
+      const was = document.elementFromPoint;
+      document.elementFromPoint = () => restart;
+      try {
+        await act(async () => {
+          for (const h of handlers["recording://pill-pointer"] ?? []) h({ payload: [200, 20] });
+          vi.advanceTimersByTime(500);
+        });
+        expect(screen.getByRole("tooltip").firstChild?.textContent).toBe("Restart");
+        await act(async () => {
+          for (const h of handlers["recording://pill-pointer"] ?? []) h({ payload: null });
+        });
+        expect(screen.queryByRole("tooltip")).toBeNull();
+      } finally {
+        document.elementFromPoint = was;
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pill_draws_its_tip_in_the_room_kept_without_resizing", async () => {
+    vi.useFakeTimers();
+    try {
+      current = state({ phase: "recording", elapsed_ms: 42_000, pill_tip: "below" });
+      await mount(<RecPill />);
+      // The room is there before any hover: nothing moves when a tip shows.
+      const pill = screen.getByTestId("recpill");
+      expect(pill.style.paddingBottom).toBe("34px");
+      // At once, no wait.
+      act(() => {
+        fireEvent.mouseOver(screen.getByRole("button", { name: "Pause" }));
+      });
+      const tip = screen.getByRole("tooltip");
+      expect(tip.firstChild?.textContent).toBe("Pause");
+      expect(tip.className).toContain("top-[calc(100%+6px)]");
+      expect(pill.style.paddingBottom).toBe("34px");
+      // The next button switches at once.
+      act(() => {
+        fireEvent.mouseOver(screen.getByRole("button", { name: "Restart" }));
+      });
+      expect(screen.getByRole("tooltip").firstChild?.textContent).toBe("Restart");
+      act(() => {
+        fireEvent.mouseLeave(pill);
+      });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      expect(calls("recording_pill_tip")).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pill_tip_goes_above_when_rust_kept_the_room_there", async () => {
+    vi.useFakeTimers();
+    try {
+      current = state({ phase: "recording", elapsed_ms: 42_000, pill_tip: "above" });
+      await mount(<RecPill />);
+      expect(screen.getByTestId("recpill").style.paddingTop).toBe("34px");
+      fireEvent.mouseOver(screen.getByRole("button", { name: "Pause" }));
+      await act(async () => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(screen.getByRole("tooltip").className).toContain("bottom-[calc(100%+6px)]");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pill_drags_from_a_button_without_clicking_it", async () => {
+    current = state({ phase: "recording", elapsed_ms: 42_000, pill_tip: "below" });
+    await mount(<RecPill />);
+    const pause = screen.getByRole("button", { name: "Pause" });
+    fireEvent.mouseDown(pause, { button: 0, screenX: 100, screenY: 100 });
+    // Under the slop: nothing moves yet.
+    fireEvent.mouseMove(window, { screenX: 102, screenY: 101 });
+    expect(calls("recording_pill_drag")).toHaveLength(0);
+    fireEvent.mouseMove(window, { screenX: 160, screenY: 40 });
+    fireEvent.mouseUp(window, { screenX: 170, screenY: 30 });
+    fireEvent.click(pause);
+    expect(calls("recording_pill_drag").map((c) => c[1])).toEqual([
+      { step: "start", dx: 60, dy: -60 },
+      { step: "move", dx: 60, dy: -60 },
+      { step: "end", dx: 70, dy: -70 },
+    ]);
+    expect(calls("recording_pause")).toHaveLength(0);
+    // The next press without a move is a click again.
+    fireEvent.mouseDown(pause, { button: 0, screenX: 100, screenY: 100 });
+    fireEvent.mouseUp(window, { screenX: 100, screenY: 100 });
+    fireEvent.click(pause);
+    expect(calls("recording_pause")).toHaveLength(1);
+    expect(calls("recording_pill_drag")).toHaveLength(3);
+  });
+
+  it("pill_does_not_drag_on_linux_where_rust_places_it", async () => {
+    current = state({ phase: "recording", elapsed_ms: 42_000, pill: { x: 10, y: 10, w: 320, h: 52 } });
+    await mount(<RecPill />);
+    fireEvent.mouseDown(screen.getByRole("button", { name: "Pause" }), { button: 0, screenX: 0, screenY: 0 });
+    fireEvent.mouseMove(window, { screenX: 80, screenY: 80 });
+    fireEvent.mouseUp(window, { screenX: 80, screenY: 80 });
+    expect(calls("recording_pill_drag")).toHaveLength(0);
+  });
+
   it("pill_asks_when_the_tray_asks", async () => {
     current = state({ phase: "recording", elapsed_ms: 12_000 });
     await mount(<RecPill />);
@@ -397,7 +776,8 @@ describe("recording pill", () => {
   it("pill_drags_in_its_own_window", async () => {
     current = state({ phase: "recording", elapsed_ms: 5000 });
     await mount(<RecPill />);
-    expect(document.querySelector("[data-tauri-drag-region]")).not.toBeNull();
+    // Its own window, moved by the page's drag (`recording_pill_drag`), not the OS's.
+    expect(document.querySelector("[data-tauri-drag-region]")).toBeNull();
     expect(screen.getByTestId("recpill").style.left).toBe("");
   });
 
@@ -446,11 +826,6 @@ describe("recording pill", () => {
     expect(screen.queryByRole("button", { name: /microphone/ })).toBeNull();
   });
 
-  it("pill_has_a_drag_region", async () => {
-    current = state({ phase: "recording" });
-    await mount(<RecPill />);
-    expect(document.querySelector("[data-tauri-drag-region]")).not.toBeNull();
-  });
 });
 
 describe("outline", () => {

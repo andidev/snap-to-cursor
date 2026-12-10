@@ -1,8 +1,8 @@
-//! Tauri glue for screenshots: the ⌘⇧2 shortcut, one picker overlay per display, the editor
+//! Tauri glue for screenshots: the ⌘⇧1 shortcut, one picker overlay per display, the editor
 //! window, the `frozen://` image scheme, and the commands of both windows. The rules live in
 //! [`Session`]; this file only moves windows and events.
 //!
-//! On ⌘⇧2 the overlays show at once (transparent, capturing the mouse) while the grab runs on a
+//! On ⌘⇧1 the overlays show at once (transparent, capturing the mouse) while the grab runs on a
 //! background thread; ScreenCaptureKit leaves our own windows out of the image. When the frozen
 //! state is ready each overlay gets `picker:show` with its display's image. A hover or a pick
 //! that arrives before then waits for it. A pick opens the editor on the capture's display.
@@ -21,7 +21,7 @@ use tauri::{
 use super::picker::GestureDto;
 pub use super::session::PickerMode;
 use super::session::{EditorInit, FinishOutcome, OpenOutcome, Pending, Session, StartOutcome};
-use super::settings::{GoesTo, PickerStyle, ScreenshotConfig};
+use super::settings::{GoesTo, ScreenshotConfig};
 use super::Rect;
 use crate::commands::ShortcutRegistrar;
 #[cfg(not(target_os = "linux"))]
@@ -39,7 +39,7 @@ pub const MODE_EVENT: &str = "picker:mode";
 /// window takes them from the page (see `linux_overlay::handle_keys`); everywhere, another
 /// overlay that had the keyboard hands them over (`picker_key_elsewhere`).
 pub const KEY_EVENT: &str = "picker:key";
-/// Rust → editor: ⌘⇧2 while editing; finish as if Done were pressed.
+/// Rust → editor: ⌘⇧1 while editing; finish as if Done were pressed.
 pub const FINISH_REQUEST_EVENT: &str = "screenshot:finish-request";
 /// The custom scheme serving the frozen display images (`frozen://<display id>?s=<session>`) and
 /// the editor's capture (`frozen://capture`).
@@ -162,13 +162,11 @@ pub struct ShowPayload {
     pub frame: Rect,
     /// `None` while the grab runs: the overlay stays transparent.
     pub image: Option<String>,
-    /// The highlight style chosen in Settings.
-    pub style: PickerStyle,
     /// How far the overlay reaches past the display on each side; sent when the overlay
     /// shows, not with its image.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub margin: Option<Margin>,
-    /// Photo (⌘⇧2) or Video (the record shortcut, Record Screen).
+    /// Photo (⌘⇧1) or Video (the record shortcut, Record Screen).
     pub mode: PickerMode,
     /// Whether the picker offers Video at all (macOS 15+).
     pub video: bool,
@@ -186,7 +184,7 @@ pub struct ShowPayload {
     pub shortcuts: Option<PickerShortcuts>,
 }
 
-/// The screenshot and record shortcuts (accelerators, e.g. `CmdOrCtrl+Shift+2`).
+/// The screenshot and record shortcuts (accelerators, e.g. `CmdOrCtrl+Shift+1`).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PickerShortcuts {
     pub photo: String,
@@ -426,7 +424,7 @@ fn build_overlay(
     .position(window.x, window.y)
     .inner_size(window.w, window.h)
     // A page that finishes loading resets the cursor: if the overlay is already up (the
-    // first ⌘⇧2 after launch builds it), show the crosshair again.
+    // first ⌘⇧1 after launch builds it), show the crosshair again.
     .on_page_load(|w, payload| {
         if payload.event() == tauri::webview::PageLoadEvent::Finished
             && w.is_visible().unwrap_or(false)
@@ -538,7 +536,6 @@ impl Shown {
         match self.open.get_mut(&p.display) {
             Some(kept) if kept.session == p.session => {
                 kept.frame = p.frame;
-                kept.style = p.style;
                 kept.video = p.video;
                 if p.image.is_some() {
                     kept.image.clone_from(&p.image);
@@ -609,9 +606,13 @@ pub async fn picker_current(app: AppHandle, display: u32) -> Option<ShowPayload>
     Some(p)
 }
 
-/// ⌘⇧2 or the menu's Take Screenshot. The session may wait on a pick being saved or ask for
+/// ⌘⇧1 or the menu's Take Screenshot. The session may wait on a pick being saved or ask for
 /// permission, so it runs on a background thread.
 pub fn take_screenshot(app: &AppHandle) {
+    // Waiting to record is the Video picker's last step: switch from it, as in the picker.
+    if crate::recording::ui::cancel_waiting(app) {
+        eprintln!("screenshot: the shortcut cancelled the recording that was waiting");
+    }
     open_picker(app, PickerMode::Photo);
 }
 
@@ -745,7 +746,7 @@ fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant, mode: Picker
             }
         }
         StartOutcome::CancelledPick(id) => {
-            eprintln!("screenshot: ⌘⇧2 again cancelled session {id}");
+            eprintln!("screenshot: ⌘⇧1 again cancelled session {id}");
             hide_overlays(app, id, true);
         }
         StartOutcome::NeedsPermission => {
@@ -803,9 +804,6 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
     ensure_overlays(app, displays);
     let mouse = super::mouse_location();
     let settings = session_state(app).map(|s| s.settings().get());
-    let style = settings
-        .as_ref()
-        .map_or_else(PickerStyle::default, |s| s.picker_style);
     // Read on every show, so a shortcut changed in Settings shows in the next picker.
     let shortcuts = settings.map(|s| PickerShortcuts {
         photo: s.shortcut,
@@ -853,7 +851,6 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
                 session,
                 frame,
                 image: None,
-                style,
                 margin: Some(margin),
                 mode,
                 video: crate::recording::ui::video_offered(app),
@@ -905,7 +902,6 @@ fn grab_and_publish(
     if let Some(show) = show {
         show();
     }
-    let style = session.settings().get().picker_style;
     // Encode the displays side by side; each overlay gets its image as soon as it is ready.
     std::thread::scope(|scope| {
         for d in &frozen.displays {
@@ -928,7 +924,6 @@ fn grab_and_publish(
                                     session: id,
                                     frame: d.frame,
                                     image: Some(image_url(d.id, id)),
-                                    style,
                                     margin: None,
                                     mode: session.picking_mode(id).unwrap_or(PickerMode::Photo),
                                     video: crate::recording::ui::video_offered(app),
@@ -988,7 +983,7 @@ fn hide_overlays(app: &AppHandle, session: u64, release: bool) {
                 std::thread::sleep(HIDE_AFTER_DRAW);
                 let app = handle.clone();
                 let _ = handle.run_on_main_thread(move || {
-                    // A new ⌘⇧2 meanwhile has shown them again.
+                    // A new ⌘⇧1 meanwhile has shown them again.
                     if SHOW_COUNT.load(std::sync::atomic::Ordering::Relaxed) != shown {
                         return;
                     }
@@ -1017,7 +1012,7 @@ const HIDE_AFTER_DRAW: std::time::Duration = std::time::Duration::from_millis(15
 #[cfg(target_os = "macos")]
 static SHOW_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Hands the keyboard back to the app that was in front before ⌘⇧2, unless a SnapToCursor
+/// Hands the keyboard back to the app that was in front before ⌘⇧1, unless a SnapToCursor
 /// window (Settings, pairing, the editor) is on screen; `closing` is a window about to hide,
 /// which doesn't count. Main thread only.
 fn release_keyboard(app: &AppHandle, closing: Option<&str>) {
@@ -1064,9 +1059,23 @@ fn release_keyboard_soon(app: &AppHandle) {
     let _ = app.run_on_main_thread(move || release_keyboard(&handle, None));
 }
 
+/// The editors' look on the Mac: see-through, the page shading what's behind (no blur), light
+/// or dark with the system, the title bar part of it (the traffic lights over the page, which
+/// keeps clear of them and drags the window by its top). Elsewhere: the usual window.
+pub fn editor_chrome<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
+    b: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    #[cfg(target_os = "macos")]
+    let b = b
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .transparent(true);
+    b
+}
+
 fn build_editor(app: &AppHandle, frame: Rect) -> tauri::Result<tauri::WebviewWindow> {
     let label = next_editor_label();
-    let w = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html#editor".into()))
+    let w = editor_chrome(WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html#editor".into())))
         .title("SnapToCursor Screenshot")
         .minimizable(false)
         .visible(false)
@@ -1182,7 +1191,7 @@ const RETIRE_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Destroys a window that was just hidden, a moment later. WebKit crashed (in its scrolling
 /// tree, from a display refresh) when the editor's web view was torn down while still on
-/// screen, as ⌘⇧2 showed the pickers. A new editor destroys a hidden one at once.
+/// screen, as ⌘⇧1 showed the pickers. A new editor destroys a hidden one at once.
 fn destroy_later(w: tauri::WebviewWindow) {
     std::thread::spawn(move || {
         std::thread::sleep(RETIRE_AFTER);
@@ -1417,7 +1426,20 @@ pub async fn screenshot_current(app: AppHandle) -> Option<EditorInit> {
 }
 
 /// The editor's Done, with the annotated PNG as the raw request body. Copied or saved closes the
-/// editor (and starts the picker when ⌘⇧2 asked for the finish); a failure keeps it open.
+/// editor (and starts the picker when ⌘⇧1 asked for the finish); a failure keeps it open.
+/// The editor's marked-up screenshot as it is now, to keep the clipboard's copy current.
+#[tauri::command]
+pub async fn screenshot_copy_live(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let session = session_state(&app).ok_or("screenshots are not available")?;
+    let tauri::ipc::InvokeBody::Raw(png) = request.body() else {
+        return Ok(());
+    };
+    let png = png.clone();
+    tauri::async_runtime::spawn_blocking(move || session.copy_live(&png))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn screenshot_done(
     app: AppHandle,
@@ -1717,7 +1739,6 @@ mod tests {
             session,
             frame: r(-671., -1440., 3440., 1440.),
             image: image.map(str::to_string),
-            style: PickerStyle::Glow,
             margin: None,
             mode: PickerMode::Video,
             video: true,
@@ -1767,7 +1788,6 @@ mod tests {
             session: 3,
             frame: r(0., 0., 1., 1.),
             image: None,
-            style: PickerStyle::Frosted,
             margin: Some(Margin {
                 left: 8.,
                 top: 8.,
@@ -1779,8 +1799,8 @@ mod tests {
             mouse: Some(true),
             dock: Some(70.),
             shortcuts: Some(PickerShortcuts {
-                photo: "CmdOrCtrl+Shift+2".into(),
-                video: "CmdOrCtrl+Shift+1".into(),
+                photo: "CmdOrCtrl+Shift+1".into(),
+                video: "CmdOrCtrl+Shift+2".into(),
             }),
         };
         let v = serde_json::to_value(&show).unwrap();
@@ -1788,8 +1808,6 @@ mod tests {
             (v["display"].as_u64(), v["session"].as_u64()),
             (Some(1), Some(3))
         );
-        // The overlay draws in the style chosen in Settings.
-        assert_eq!(v["style"], "frosted");
         // The record shortcut opens it in Video mode.
         assert_eq!(
             (v["mode"].as_str(), v["video"].as_bool()),
@@ -1802,7 +1820,7 @@ mod tests {
         // Each mode's segment shows its global shortcut, as Settings has it.
         assert_eq!(
             v["shortcuts"],
-            serde_json::json!({ "photo": "CmdOrCtrl+Shift+2", "video": "CmdOrCtrl+Shift+1" })
+            serde_json::json!({ "photo": "CmdOrCtrl+Shift+1", "video": "CmdOrCtrl+Shift+2" })
         );
         assert_eq!(
             v["margin"],
@@ -1824,14 +1842,14 @@ mod tests {
             .unwrap();
         assert_eq!(
             s,
-            // ⌘⇧2 on the Mac, Alt+Shift+2 on Windows and Linux.
+            // ⌘⇧1 on the Mac, Alt+Shift+1 on Windows and Linux.
             Shortcut::new(
                 Some(if cfg!(target_os = "macos") {
                     Modifiers::SUPER | Modifiers::SHIFT
                 } else {
                     Modifiers::ALT | Modifiers::SHIFT
                 }),
-                Code::Digit2
+                Code::Digit1
             )
         );
     }

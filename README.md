@@ -60,7 +60,7 @@ Coding agents increasingly need to see the real world: *is the LED green now? wh
   <img src="site/media/demo-screenshot.gif" width="960" alt="On a Mac, ⌘⇧2 picks an area of a web page with a misaligned Send invite button; in the editor an arrow points at the button, a note says Button overflows and the email address is blurred; the marked-up screenshot is then pasted into an agent's chat box with Can you fix this?">
 </p>
 
-Press **⌘⇧2** on the Mac or **Alt+Shift+2** on Windows and Linux (changeable in Settings) and pick what to capture on any display:
+Press **⌘⇧1** on the Mac or **Alt+Shift+1** on Windows and Linux (changeable in Settings) and pick what to capture on any display:
 
 - hover a window and click it (not on Linux with Wayland, which doesn't tell apps where windows are: there a click takes the whole screen),
 - drag an area (hold Space while dragging to move it),
@@ -82,14 +82,14 @@ A small editor opens to mark it up (going to the clipboard, the screenshot is al
 
 ### Screen recording (Mac, Windows and Linux)
 
-Press **⌘⇧1** (**Alt+Shift+1** on Windows and Linux), or choose **Record Screen** in the menu bar or tray, and pick a window, an area or a whole screen, the way you do for a screenshot. Press **V** in the picker to switch between photo and video. In video mode the picker's toolbar turns the microphone (**M**), **Show clicks** (**C**) and the countdown (**T**) on or off, and recording starts as soon as you pick: after a 3 s countdown, which any key cancels. Settings sets the countdown's length (3, 5 or 10 s) and computer audio.
+Press **⌘⇧2** (**Alt+Shift+2** on Windows and Linux), or choose **Record Screen** in the menu bar or tray, and pick a window, an area or a whole screen, the way you do for a screenshot. Press **V** in the picker to switch between photo and video. In video mode the picker's toolbar turns the microphone (**M**), **Show clicks** (**C**) and the countdown (**T**) on or off, and recording starts as soon as you pick: after a 3 s countdown, which any key cancels. Settings sets the countdown's length (3, 5 or 10 s) and computer audio.
 
-- While it records, a small pill under the area holds stop (with the timer), pause, restart and discard; the menu bar icon (on Windows, the tray icon's tooltip and red dot; on Linux, the icon's title and red dot in GNOME's top bar, the red dot alone in KDE Plasma's panel) shows the time and has the same actions. The pill, the outline and the countdown are never in the video. Pressing ⌘⇧1 again stops it. Restart and discard ask first once the recording is past 10 s.
+- While it records, a small pill under the area holds stop (with the timer), pause, restart and discard; the menu bar icon (on Windows, the tray icon's tooltip and red dot; on Linux, the icon's title and red dot in GNOME's top bar, the red dot alone in KDE Plasma's panel) shows the time and has the same actions. The pill, the outline and the countdown are never in the video. Pressing ⌘⇧2 again stops it. Restart and discard ask first once the recording is past 10 s.
 - The editor plays the clip and has a filmstrip with two trim handles. Pick **MP4** (**WebM** on Linux without an H.264 encoder) or **GIF** (GIF up to 30 s, and without sound), and **Clipboard** or a folder as in the screenshot editor. **Done** closes the editor and exports in the background; the menu bar shows the progress. If the export fails, the menu bar menu offers **Try again** and **Open in editor**.
 - The clipboard gets the file, so ⌘V (Ctrl+V) pastes it into Slack, Finder, Explorer or Files, or a mail; a terminal agent gets its path. **Edit Last Capture** reopens the last recording, untrimmed, to change the trim.
 - Agents can't watch video, so they get a cheap overview from `get_latest_capture`: one contact sheet of up to 8 time-stamped frames from where the screen changed, plus the clicks (`0:02.4 click at (954, 342)`) and where the screen moved, as text. The tool `get_recording_frames` returns the frames of a time range, cropped if needed (up to 20 images a call), so an agent can check an animation frame by frame.
 
-Needs macOS 15 Sequoia or later and Screen Recording permission, and Microphone permission if you turn the mic on. On older macOS, **Record Screen** is greyed out and the rest of SnapToCursor works as before. On Windows it needs Windows 10 version 2004 or later and no permission; for the mic, **Settings → Privacy & security → Microphone → Let desktop apps access your microphone** must be on (if it isn't, the picker's Mic says so). Computer audio on Windows is the whole system's sound. On Linux it needs the ScreenCast portal (GNOME on Wayland and Xorg, and KDE Plasma in a Wayland session: Plasma on X11 can't share the screen; GNOME asks once to **Share** the screen, Plasma asks which screen and remembers it) and GStreamer's PipeWire and VP8 plugins (Ubuntu has them); it records an area or a whole screen, not a window, as WebM (MP4 with gstreamer1.0-plugins-bad and openh264 or a hardware H.264 encoder) or GIF. An MP4 has AAC sound when GStreamer has an AAC encoder, else Opus, which QuickTime, older Safari and some chat apps play without sound: if that matters, add a GStreamer AAC encoder (voaacenc or fdkaacenc). Wayland gives apps no way to keep their windows out of a recording, so on Linux the outline sits just outside the area, the pill beside it (it can't be dragged), and a whole screen has neither: stop it with **Alt+Shift+1** or the tray, or GNOME's own **Stop sharing**. Clicks are shown only on X11.
+Needs macOS 15 Sequoia or later and Screen Recording permission, and Microphone permission if you turn the mic on. On older macOS, **Record Screen** is greyed out and the rest of SnapToCursor works as before. On Windows it needs Windows 10 version 2004 or later and no permission; for the mic, **Settings → Privacy & security → Microphone → Let desktop apps access your microphone** must be on (if it isn't, the picker's Mic says so). Computer audio on Windows is the whole system's sound. On Linux it needs the ScreenCast portal (GNOME on Wayland and Xorg, and KDE Plasma in a Wayland session: Plasma on X11 can't share the screen; GNOME asks once to **Share** the screen, Plasma asks which screen and remembers it) and GStreamer's PipeWire and VP8 plugins (Ubuntu has them); it records an area or a whole screen, not a window, as WebM (MP4 with gstreamer1.0-plugins-bad and openh264 or a hardware H.264 encoder) or GIF. An MP4 has AAC sound when GStreamer has an AAC encoder, else Opus, which QuickTime, older Safari and some chat apps play without sound: if that matters, add a GStreamer AAC encoder (voaacenc or fdkaacenc). Wayland gives apps no way to keep their windows out of a recording, so on Linux the outline sits just outside the area, the pill beside it (it can't be dragged), and a whole screen has neither: stop it with **Alt+Shift+2** or the tray, or GNOME's own **Stop sharing**. Clicks are shown only on X11.
 
 ### Pair once
 
@@ -111,7 +111,7 @@ iPhone (Safari or Chrome) and Android (Chrome). Nothing to install from an app s
 2. Drag **SnapToCursor** into **Applications** and open it from there. macOS stops it the first time (see below).
 3. Once it's running, SnapToCursor lives in the **menu bar**.
 4. Allow **Accessibility** when asked. It's needed to paste into other apps. Without it, captures are only copied to the clipboard.
-5. The first time you press **⌘⇧2**, allow **Screen Recording**. It's needed for screenshots and screen recordings.
+5. The first time you press **⌘⇧1**, allow **Screen Recording**. It's needed for screenshots and screen recordings.
 
 ### "Apple could not verify SnapToCursor is free of malware"
 
@@ -160,7 +160,7 @@ You can check what you're running: every release is built from this repository's
 2. SnapToCursor lives in the **system tray**. Stock GNOME (not Ubuntu) shows no tray icons: install the *AppIndicator and KStatusNotifierItem Support* extension. Ubuntu has it built in. Settings shows a note when it can't find a tray.
 3. Optional, for video thumbnails and HEIC photos: `sudo apt install ffmpeg libheif-examples`. The `.deb` recommends them.
 4. On Wayland, allow **keyboard access** the first time a capture should paste (see below). On X11 there's nothing to allow.
-5. The first time you press **Alt+Shift+2**, GNOME asks to allow applications to take screenshots: click **Allow** (KDE Plasma doesn't ask). On GNOME, on Wayland and Xorg alike, the shortcut is a custom keyboard shortcut that SnapToCursor adds for you (**Settings → Keyboard → Custom Shortcuts**, "SnapToCursor: Take Screenshot"); change it in SnapToCursor's Settings, not there.
+5. The first time you press **Alt+Shift+1**, GNOME asks to allow applications to take screenshots: click **Allow** (KDE Plasma doesn't ask). On GNOME, on Wayland and Xorg alike, the shortcut is a custom keyboard shortcut that SnapToCursor adds for you (**Settings → Keyboard → Custom Shortcuts**, "SnapToCursor: Take Screenshot"); change it in SnapToCursor's Settings, not there.
 
 SnapToCursor never needs root.
 
@@ -235,9 +235,9 @@ Claude Code in a Windows terminal reads an image from the clipboard on **Alt+V**
 
 Windows needs Microsoft's **HEIF Image Extensions** and **HEVC Video Extensions** from the Microsoft Store to read HEIC photos and HEVC videos. Without them, SnapToCursor still pastes or saves the file, but can't show it as an image, and an agent gets only the file's path.
 
-### ⌘⇧2 doesn't take a screenshot.
+### ⌘⇧1 doesn't take a screenshot.
 
-On Windows, another app may hold Alt+Shift+2: Settings → Screenshots then says so; pick a different shortcut there.
+On Windows, another app may hold Alt+Shift+1: Settings → Screenshots then says so; pick a different shortcut there.
 
 On Linux with Wayland, apps can't grab keys. On GNOME, on Wayland and Xorg alike, SnapToCursor adds its shortcut to GNOME's custom keyboard shortcuts; it also starts SnapToCursor when it isn't running. On other X11 desktops (KDE Plasma on X11) SnapToCursor grabs the keys itself, so the shortcut works while it runs. Pick keys no other GNOME shortcut uses: GNOME takes those keys before SnapToCursor's Settings sees them, so recording them does nothing, and if another custom shortcut takes SnapToCursor's keys later, Settings → Screenshots says they're in use. Other Wayland desktops, KDE Plasma on Wayland among them, get no shortcut (Settings says so): use **Take Screenshot** in the tray menu, or add a shortcut in your desktop's keyboard settings that runs `snaptocursor --screenshot`. If you clicked **Deny** when GNOME asked about screenshots, SnapToCursor says so and asks again the next time you press the shortcut.
 
@@ -247,7 +247,7 @@ GNOME keeps the screenshot answer per app, and knows an app by the systemd unit 
 gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot SnapToCursor "['yes']"
 ```
 
-Screenshots need **Screen Recording** permission: turn SnapToCursor on in **System Settings → Privacy & Security → Screen & System Audio Recording** (on macOS 14: **Screen Recording**). Settings shows a warning with an **Open Settings** button when it's off. If the screenshot shows the desktop without your windows, the permission is missing too. If another app uses ⌘⇧2, pick a different shortcut in **Settings → Screenshots**. Screenshots need macOS 14 Sonoma or later.
+Screenshots need **Screen Recording** permission: turn SnapToCursor on in **System Settings → Privacy & Security → Screen & System Audio Recording** (on macOS 14: **Screen Recording**). Settings shows a warning with an **Open Settings** button when it's off. If the screenshot shows the desktop without your windows, the permission is missing too. If another app uses ⌘⇧1, pick a different shortcut in **Settings → Screenshots**. Screenshots need macOS 14 Sonoma or later.
 
 After an update, macOS can forget the permission even though the switch still looks on: select SnapToCursor in that list, remove it with **−**, then press the shortcut again and allow it.
 

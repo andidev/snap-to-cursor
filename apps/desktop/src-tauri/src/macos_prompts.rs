@@ -342,8 +342,8 @@ mod tests {
 
     #[test]
     fn a_prompt_over_us_gives_the_keyboard_back_when_it_closes() {
-        // As logged on macOS 27 for screen capture's Allow over the picker: ⌘⇧2, the prompt,
-        // then Allow, after which macOS made the app from before ⌘⇧2 active.
+        // As logged on macOS 27 for screen capture's Allow over the picker: ⌘⇧1, the prompt,
+        // then Allow, after which macOS made the app from before ⌘⇧1 active.
         let mut w = Watch::default();
         let took_back = run(
             &mut w,

@@ -1,6 +1,6 @@
-import { useId, useState, type ReactNode } from "react";
+import { useState } from "react";
 import { getDelivery, putDelivery } from "./api";
-import { CursorIcon, FolderIcon } from "./icons";
+import { CursorIcon } from "./icons";
 import type { DeliveryMode, DeliverySettings } from "./errors";
 import { computer } from "./platform";
 
@@ -9,7 +9,8 @@ function messageOf(err: unknown): string {
 }
 
 /**
- * "Goes to": Paste or the Mac's save folder, switched with one tap. While an agent's request
+ * "Paste at cursor": on, a capture is also pasted where the computer's cursor is; off, it is
+ * only saved and copied (it is always both). While an agent's request
  * is open, every button answers the agent, so a plain line says so instead.
  */
 export function DestinationPicker({
@@ -28,7 +29,6 @@ export function DestinationPicker({
   const [pickedMode, setPickedMode] = useState<DeliveryMode | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const group = useId();
 
   const mode = pickedMode ?? delivery?.mode ?? "paste";
   // No custom folder means the Mac saves to Downloads.
@@ -62,24 +62,7 @@ export function DestinationPicker({
     );
   }
 
-  const option = (value: DeliveryMode, icon: ReactNode, label: string) => (
-    <label
-      className={`flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full px-3 text-sm text-muted transition-colors has-[:checked]:bg-white has-[:checked]:font-semibold has-[:checked]:text-ink has-[:checked]:shadow-[0_0_0_0.5px_var(--color-line),0_1px_2px_rgba(0,0,0,.06)] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-cursor ${off ? "cursor-default" : ""}`}
-    >
-      <input
-        type="radio"
-        name={group}
-        value={value}
-        checked={mode === value}
-        disabled={off}
-        onChange={() => change(value)}
-        className="sr-only"
-      />
-      <span className="shrink-0">{icon}</span>
-      <span className="truncate">{label}</span>
-    </label>
-  );
-
+  const pasteOn = mode === "paste";
   return (
     <div className="flex w-full flex-col items-center gap-1.5">
       {error && (
@@ -87,18 +70,32 @@ export function DestinationPicker({
           {error}
         </p>
       )}
-      <div
-        role="radiogroup"
-        aria-label="Goes to"
-        className={`flex h-[38px] w-full max-w-[300px] rounded-full bg-haze p-[3px] ${off ? "opacity-40" : ""}`}
+      <button
+        type="button"
+        role="switch"
+        aria-checked={pasteOn}
+        aria-label="Paste at cursor"
+        disabled={off}
+        onClick={() => change(pasteOn ? "folder" : "paste")}
+        className={`flex h-[38px] max-w-[300px] items-center gap-2.5 rounded-full bg-haze pr-1.5 pl-4 text-sm focus-visible:outline-2 focus-visible:outline-cursor ${off ? "opacity-40" : ""}`}
       >
-        {option("paste", <CursorIcon />, "Paste")}
-        {option("folder", <FolderIcon />, folder)}
-      </div>
+        <span className="shrink-0 text-muted">
+          <CursorIcon />
+        </span>
+        <span className="font-medium">Paste at cursor</span>
+        <span
+          aria-hidden="true"
+          className={`relative h-[26px] w-[44px] shrink-0 rounded-full transition-colors ${pasteOn ? "bg-[#34c759]" : "bg-switch-off"}`}
+        >
+          <span
+            className={`absolute top-[2px] size-[22px] rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,.2)] transition-[left] ${pasteOn ? "left-[20px]" : "left-[2px]"}`}
+          />
+        </span>
+      </button>
       <p className="text-center text-xs text-muted">
-        {mode === "paste"
-          ? `Into the app your ${computer()}'s cursor is in`
-          : `Saved to ${folder} on your ${computer()}`}
+        {pasteOn
+          ? `Pasted where your ${computer()}'s cursor is, and saved to ${folder}`
+          : `Saved to ${folder} on your ${computer()} and copied, ready to paste`}
       </p>
     </div>
   );

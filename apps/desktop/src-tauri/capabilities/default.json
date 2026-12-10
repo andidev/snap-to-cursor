@@ -12,5 +12,5 @@
     "recording-outline",
     "recording-editor-*"
   ],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "core:window:allow-start-dragging"]
 }

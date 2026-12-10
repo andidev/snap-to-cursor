@@ -22,6 +22,11 @@ pub fn downloads_dir() -> Option<PathBuf> {
     dirs::download_dir().filter(|d| d.is_dir())
 }
 
+/// The owner's Pictures folder (the XDG user dir), if the desktop has one.
+pub fn pictures_dir() -> Option<PathBuf> {
+    dirs::picture_dir()
+}
+
 /// Show `dir` in the default file manager.
 pub fn reveal(dir: &Path) {
     xdg_open(dir.as_os_str());

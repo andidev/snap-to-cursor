@@ -1,6 +1,6 @@
 import { isLinux, isPc } from "./platform";
 
-/** The screenshot shortcut, as the app stores it (`CmdOrCtrl+Shift+2`) and as the Mac writes it (`⌘⇧2`). */
+/** The screenshot shortcut, as the app stores it (`CmdOrCtrl+Shift+1`) and as the Mac writes it (`⌘⇧1`). */
 
 const MODIFIER_SYMBOLS: Record<string, string> = {
   CMDORCTRL: "⌘",
@@ -53,7 +53,7 @@ const MODIFIER_WORDS: Record<string, string> = {
 };
 
 /**
- * `CmdOrCtrl+Shift+2` → `⌘⇧2` on the Mac, `Ctrl+Shift+2` on a PC, in the accelerator's own
+ * `CmdOrCtrl+Shift+1` → `⌘⇧1` on the Mac, `Ctrl+Shift+1` on a PC, in the accelerator's own
  * order (the app's menu line matches). Linux calls the Windows key Super.
  */
 export function shortcutSymbols(accelerator: string, windows = isPc(), linux = isLinux()): string {
@@ -75,7 +75,7 @@ const MODIFIER_KEYS = new Set(["Meta", "Control", "Alt", "Shift", "CapsLock", "F
 /**
  * The accelerator a key press records, or null while it isn't one yet: a modifier alone, or a
  * key without ⌘, ⌃ or ⌥ (that would take the key from every app). The key is the physical one
- * (`code`), so ⇧2 records `2`, not `@`.
+ * (`code`), so ⇧1 records `2`, not `@`.
  */
 export function shortcutFromKey(e: {
   key: string;

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { shortcutFromKey, shortcutSymbols } from "./shortcut";
 
 /**
- * The screenshot shortcut, shown as `⌘⇧2`. Click it, then press the new shortcut; Escape or
+ * The screenshot shortcut, shown as `⌘⇧1`. Click it, then press the new shortcut; Escape or
  * clicking away keeps the old one. With `retry` (the shortcut couldn't be registered), pressing the
  * same shortcut again records it, so the app tries it once more.
  */

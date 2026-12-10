@@ -424,8 +424,11 @@ pub fn run() {
             commands::revoke_pairing,
             commands::answer_pair_request,
             commands::set_launch_at_login,
+            commands::get_appearance,
+            commands::set_appearance,
             commands::open_save_folder,
             commands::set_cleanup_days,
+            commands::set_saved_days,
             commands::set_phone_name,
             commands::set_delivery_mode,
             commands::choose_delivery_folder,
@@ -435,7 +438,6 @@ pub fn run() {
             commands::check_for_updates,
             commands::report_issue,
             commands::set_screenshot_shortcut,
-            commands::set_screenshot_picker_style,
             commands::set_recording_shortcut,
             commands::set_recording_goes_to,
             commands::set_recording_format,
@@ -453,6 +455,7 @@ pub fn run() {
             crate::screenshot::ui::picker_set_mode,
             crate::screenshot::ui::screenshot_current,
             crate::screenshot::ui::screenshot_done,
+            crate::screenshot::ui::screenshot_copy_live,
             crate::screenshot::ui::screenshot_discard,
             crate::screenshot::ui::set_screenshot_goes_to,
             crate::screenshot::ui::set_screenshot_mark_style,
@@ -467,11 +470,13 @@ pub fn run() {
             crate::recording::ui::recording_confirm,
             crate::recording::ui::recording_state,
             crate::recording::ui::recording_editor_init,
+            crate::recording::ui::recording_editor_audio,
             crate::recording::ui::recording_set_trim,
             crate::recording::ui::recording_esc,
             crate::recording::ui::recording_done,
             crate::recording::ui::recording_toggle_mic,
             crate::recording::ui::recording_toggle_mic_mute,
+            crate::recording::ui::recording_pill_drag,
             crate::recording::ui::recording_toggle_clicks,
             crate::recording::ui::recording_open_mic_settings,
         ])
@@ -480,6 +485,8 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let paths = Paths::default_root().expect("no per-user data folder");
+            // Before anything writes there: no data folder means a new install.
+            let new_install = !paths.data_dir.exists();
             enable_autostart_on_first_run(app.handle(), &paths);
 
             let phone_status = MenuItemBuilder::with_id("phone-status", phone_status_label(false))
@@ -498,6 +505,8 @@ pub fn run() {
                 MenuItemBuilder::with_id("report-issue", "Report an issue…").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
             let ports = Ports::load(&paths.settings_file);
+            // The screenshot and record shortcuts' defaults swapped: move old ones, once.
+            crate::recording::settings::swap_old_default_shortcuts(&paths.data_dir);
             // One screenshot settings for the session, the menu and Settings.
             let screenshot_settings =
                 crate::screenshot::settings::ScreenshotSettings::load(&paths.screenshot_file);
@@ -536,9 +545,20 @@ pub fn run() {
                 }
             });
             // The same `DeliverySettings` serves the phone, the MCP side and the Settings window.
+            crate::delivery::saved_list::init(paths.data_dir.join("saved-files.tsv"));
+            // Light, dark, or the system's, before any window shows.
+            let appearance = Arc::new(crate::appearance::AppearanceSetting::load(
+                &paths.data_dir.join("appearance.json"),
+            ));
+            crate::appearance::apply(app.handle(), appearance.get());
+            app.manage(appearance);
             let delivery = DeliverySettings::load(&paths.delivery_file);
+            if new_install && !cfg!(debug_assertions) {
+                delivery.first_run_folder(crate::platform::pictures_dir());
+            }
             tauri::async_runtime::spawn(crate::cleanup::run(
                 paths.captures_dir.clone(),
+                crate::platform::downloads_dir(),
                 delivery.clone(),
             ));
             // WebKitGTK's `<video>` can't play `rec://`: the editor plays over loopback HTTP.
@@ -605,7 +625,7 @@ pub fn run() {
             let notifier = Arc::new(TauriNotifier(app.handle().clone()));
             // One latest-capture slot: the phone server sets it, the MCP tool reads it.
             let latest = Arc::new(LatestCapture::default());
-            // ⌘⇧2 (macOS 14+ and Windows): pick, mark up, then copy or save. Screenshots become the
+            // ⌘⇧1 (macOS 14+ and Windows): pick, mark up, then copy or save. Screenshots become the
             // latest capture; they save to the phone's save folder but never change its setting.
             let grabber = crate::screenshot::platform_grabber();
             // Launched by Windows' Open With: the image opens once screenshots are set up.
@@ -640,7 +660,7 @@ pub fn run() {
                         .any(|w| w.is_visible().unwrap_or(false))
                 });
             }
-            // ⌘⇧1 (macOS 15+): record the screen. After screenshots, whose shortcut plugin it
+            // ⌘⇧2 (macOS 15+): record the screen. After screenshots, whose shortcut plugin it
             // shares; its controls exist before any recording starts.
             crate::recording::ui::setup(
                 app.handle(),

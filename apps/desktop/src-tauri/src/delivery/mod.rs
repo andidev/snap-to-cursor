@@ -13,6 +13,7 @@ pub mod linux_x11;
 pub mod macos;
 pub mod linux_rules;
 pub mod paste_keys;
+pub mod saved_list;
 pub mod win_rules;
 #[cfg(target_os = "windows")]
 pub mod windows;
@@ -37,14 +38,19 @@ use tokio::sync::watch;
 pub const NO_DOWNLOADS_MESSAGE: &str =
     "No Downloads folder found. Choose a folder in SnapToCursor's Settings.";
 
+/// Every capture is saved to the save folder and copied. `Paste` ("Paste at cursor" on) also
+/// pastes it where the cursor is; `Folder` (off) leaves the pasting to the owner. Named for the
+/// old choice between the two, so old settings and phones keep working.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DeliveryMode {
     #[default]
     Paste,
-    /// Save a copy into `DeliveryConfig::folder`, or `~/Downloads` when none is set.
     Folder,
 }
+
+/// A new install's save folder, inside the owner's Pictures.
+pub const DEFAULT_FOLDER_NAME: &str = "SnapToCursor";
 
 /// Captures older than this are deleted from the app's working store, by default.
 pub const DEFAULT_CLEANUP_DAYS: u32 = 7;
@@ -58,8 +64,10 @@ pub struct DeliveryConfig {
     /// The custom folder; `None` means `~/Downloads`.
     pub folder: Option<PathBuf>,
     /// Delete captures from the app's working store after this many days; `None` keeps them.
-    /// Never touches the save folder.
     pub cleanup_days: Option<u32>,
+    /// "Delete old captures": the files SnapToCursor saved into the save folder go after this
+    /// many days too (and its own copies, if sooner). `None`, the default, keeps them.
+    pub saved_days: Option<u32>,
 }
 
 impl Default for DeliveryConfig {
@@ -68,6 +76,7 @@ impl Default for DeliveryConfig {
             mode: DeliveryMode::default(),
             folder: None,
             cleanup_days: Some(DEFAULT_CLEANUP_DAYS),
+            saved_days: None,
         }
     }
 }
@@ -103,6 +112,24 @@ impl DeliverySettings {
         })
     }
 
+    /// A new install saves into `<Pictures>/SnapToCursor`, made now. Only when nothing was
+    /// saved before: an older install keeps Downloads or the folder it chose.
+    pub fn first_run_folder(&self, pictures: Option<PathBuf>) {
+        if self.path.exists() || self.get().folder.is_some() {
+            return;
+        }
+        let Some(dir) = pictures.map(|p| p.join(DEFAULT_FOLDER_NAME)) else {
+            return;
+        };
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            eprintln!("could not make {}: {e}", dir.display());
+            return;
+        }
+        if let Err(e) = self.set_folder(Some(dir)) {
+            eprintln!("could not save the save folder: {e}");
+        }
+    }
+
     pub fn get(&self) -> DeliveryConfig {
         self.cfg.lock().unwrap().clone()
     }
@@ -128,6 +155,17 @@ impl DeliverySettings {
             ));
         }
         self.update(|c| c.cleanup_days = days)
+    }
+
+    /// `None` keeps saved captures; otherwise 1 to `MAX_CLEANUP_DAYS` days.
+    pub fn set_saved_days(&self, days: Option<u32>) -> io::Result<DeliveryConfig> {
+        if days.is_some_and(|d| !(1..=MAX_CLEANUP_DAYS).contains(&d)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Days must be between 1 and {MAX_CLEANUP_DAYS}"),
+            ));
+        }
+        self.update(|c| c.saved_days = days)
     }
 
     fn update(&self, f: impl FnOnce(&mut DeliveryConfig)) -> io::Result<DeliveryConfig> {
@@ -271,18 +309,39 @@ pub(crate) fn io_failure(mode: DeliveryMode, dir: &Path, e: &io::Error) -> Deliv
     }
 }
 
-pub fn timestamped_name(at: DateTime<Local>, ext: &str) -> String {
-    format!("SnapToCursor {}.{ext}", at.format("%Y-%m-%d at %H.%M.%S"))
+/// What a saved capture's name says it is, as macOS names its own (`Screenshot …`,
+/// `Screen Recording …`); the phone's say where they came from.
+pub fn kind_word(kind: CaptureKind) -> &'static str {
+    match kind {
+        CaptureKind::Screenshot => "Screenshot",
+        CaptureKind::Recording => "Screen Recording",
+        CaptureKind::Photo => "Phone Photo",
+        CaptureKind::Video => "Phone Video",
+        CaptureKind::File => "Phone File",
+    }
 }
 
-/// Copy `src` into `dir` as `SnapToCursor <timestamp>.<ext>`. Never overwrites:
-/// a clash gets ` (2)`, ` (3)`, and so on. `dir` must already exist.
-pub fn copy_to_folder(src: &Path, dir: &Path, at: DateTime<Local>) -> io::Result<PathBuf> {
+/// `Screenshot 2026-12-10 at 15.23.24.png`: what it is, then when.
+pub fn capture_name(kind: CaptureKind, at: DateTime<Local>, ext: &str) -> String {
+    format!("{} {}.{ext}", kind_word(kind), at.format("%Y-%m-%d at %H.%M.%S"))
+}
+
+/// Copy `src` into `dir` as [`capture_name`], and note it in the saved list (what "Delete old
+/// captures" may delete). Never overwrites: a clash gets ` (2)`, ` (3)`, and so on. `dir` must
+/// already exist.
+pub fn copy_to_folder(
+    src: &Path,
+    dir: &Path,
+    kind: CaptureKind,
+    at: DateTime<Local>,
+) -> io::Result<PathBuf> {
     let ext = src
         .extension()
         .map(|e| e.to_string_lossy().into_owned())
         .unwrap_or_default();
-    copy_unique(src, dir, &timestamped_name(at, &ext))
+    let dest = copy_unique(src, dir, &capture_name(kind, at, &ext))?;
+    saved_list::note(&dest);
+    Ok(dest)
 }
 
 /// Copy `src` into `dir` under `name`, keeping it. A clash gets ` (2)`, ` (3)` before the
@@ -336,7 +395,10 @@ pub struct PasteInput {
 }
 
 pub trait Delivery: Send + Sync {
+    /// Copies, then pastes where the cursor is (or says why it only copied).
     fn paste(&self, cap: &PasteInput) -> DeliveryResult;
+    /// Only copies: ready for the owner to paste.
+    fn copy(&self, cap: &PasteInput) -> Result<(), String>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -416,9 +478,9 @@ fn fallback_message(dir: &Path, e: &io::Error) -> String {
     }
 }
 
-/// Paste, or save a copy: into the custom folder, or Downloads when none is set. When the
-/// custom folder fails, Downloads takes the capture instead, so it always lands somewhere
-/// the owner can see; only when that fails too is the delivery a failure.
+/// Save a copy (into the save folder, or Downloads when none is set) and copy it, pasting it at
+/// the cursor too when that is on. Fails only when it could neither be saved nor copied; a
+/// failed half is said in the message.
 pub fn deliver(
     cfg: &DeliveryConfig,
     input: &PasteInput,
@@ -426,11 +488,64 @@ pub fn deliver(
     downloads_dir: Option<&Path>,
     now: DateTime<Local>,
 ) -> DeliveryResult {
+    let saved = save(cfg, input, downloads_dir, now);
+    let clip = match cfg.mode {
+        DeliveryMode::Paste => backend.paste(input),
+        DeliveryMode::Folder => match backend.copy(input) {
+            Ok(()) => DeliveryResult {
+                mode: DeliveryMode::Folder,
+                result: DeliveryOutcome::Copied,
+                app: None,
+                folder: None,
+                message: None,
+                reason: None,
+                kind: None,
+            },
+            Err(e) => DeliveryResult::failed_os(DeliveryMode::Folder, e),
+        },
+    };
+    let clip = DeliveryResult { mode: cfg.mode, ..clip };
+    match (clip.result, saved.result) {
+        (DeliveryOutcome::Failed, DeliveryOutcome::Failed) => DeliveryResult { mode: cfg.mode, ..saved },
+        // Saved, though not copied: say why it isn't on the clipboard.
+        (DeliveryOutcome::Failed, _) => DeliveryResult {
+            mode: cfg.mode,
+            message: Some(match (&saved.message, &clip.message) {
+                (Some(s), Some(c)) => format!("{s} Couldn't copy it: {c}"),
+                (None, Some(c)) => format!("Couldn't copy it: {c}"),
+                (s, None) => s.clone().unwrap_or_default(),
+            }),
+            ..saved
+        },
+        // Pasted or copied, though not saved.
+        (_, DeliveryOutcome::Failed) => DeliveryResult {
+            message: Some(match (&clip.message, &saved.message) {
+                (Some(c), Some(s)) => format!("{c} Not saved: {s}"),
+                (None, Some(s)) => format!("Not saved: {s}"),
+                (c, None) => c.clone().unwrap_or_default(),
+            }),
+            ..clip
+        },
+        (_, _) => DeliveryResult {
+            folder: saved.folder,
+            message: clip.message.or(saved.message),
+            ..clip
+        },
+    }
+}
+
+/// Save a copy into the save folder, or Downloads when none is set. When the save folder
+/// fails, Downloads takes the capture instead, so it always lands somewhere the owner can see.
+pub fn save(
+    cfg: &DeliveryConfig,
+    input: &PasteInput,
+    downloads_dir: Option<&Path>,
+    now: DateTime<Local>) -> DeliveryResult {
     let mode = DeliveryMode::Folder;
     let copy = |dir: &Path| {
         let dest = match input.file_name.as_deref() {
             Some(name) => copy_to_folder_as(&input.original, dir, name),
-            None => copy_to_folder(&input.original, dir, now),
+            None => copy_to_folder(&input.original, dir, input.kind, now),
         }?;
         if input.kind == CaptureKind::File {
             if let Err(e) = crate::store::quarantine(&dest) {
@@ -439,14 +554,13 @@ pub fn deliver(
         }
         Ok::<PathBuf, io::Error>(dest)
     };
-    match (cfg.mode, cfg.folder.as_deref(), downloads_dir) {
-        (DeliveryMode::Paste, _, _) => backend.paste(input),
-        (_, None, None) => DeliveryResult::failed_config(mode, NO_DOWNLOADS_MESSAGE.to_string()),
-        (_, None, Some(dl)) => match copy(dl) {
+    match (cfg.folder.as_deref(), downloads_dir) {
+        (None, None) => DeliveryResult::failed_config(mode, NO_DOWNLOADS_MESSAGE.to_string()),
+        (None, Some(dl)) => match copy(dl) {
             Ok(_) => saved(dl, None),
             Err(e) => io_failure(mode, dl, &e),
         },
-        (_, Some(dir), dl) => match copy(dir) {
+        (Some(dir), dl) => match copy(dir) {
             Ok(_) => saved(dir, None),
             Err(e) => match dl.map(|dl| (dl, copy(dl))) {
                 Some((dl, Ok(_))) => saved(dl, Some(fallback_message(dir, &e))),
@@ -492,6 +606,10 @@ mod tests {
                 reason: None,
                 kind: None,
             }
+        }
+        fn copy(&self, _cap: &PasteInput) -> Result<(), String> {
+            *self.0.lock().unwrap() += 100;
+            Ok(())
         }
     }
 
@@ -561,11 +679,13 @@ mod tests {
     }
 
     #[test]
-    fn timestamped_name_format() {
-        assert_eq!(
-            timestamped_name(at(), "jpg"),
-            "SnapToCursor 2026-12-01 at 23.20.03.jpg"
-        );
+    fn names_say_what_it_is_then_when() {
+        let name = |k| capture_name(k, at(), "x");
+        assert_eq!(name(CaptureKind::Screenshot), "Screenshot 2026-12-01 at 23.20.03.x");
+        assert_eq!(name(CaptureKind::Recording), "Screen Recording 2026-12-01 at 23.20.03.x");
+        assert_eq!(name(CaptureKind::Photo), "Phone Photo 2026-12-01 at 23.20.03.x");
+        assert_eq!(name(CaptureKind::Video), "Phone Video 2026-12-01 at 23.20.03.x");
+        assert_eq!(name(CaptureKind::File), "Phone File 2026-12-01 at 23.20.03.x");
     }
 
     #[test]
@@ -583,15 +703,15 @@ mod tests {
         std::fs::write(&src, b"bytes").unwrap();
         let out = d.path().join("out");
         std::fs::create_dir(&out).unwrap();
-        let p1 = copy_to_folder(&src, &out, at()).unwrap();
-        let p2 = copy_to_folder(&src, &out, at()).unwrap();
+        let p1 = copy_to_folder(&src, &out, CaptureKind::Photo, at()).unwrap();
+        let p2 = copy_to_folder(&src, &out, CaptureKind::Photo, at()).unwrap();
         assert_eq!(
             p1.file_name().unwrap(),
-            "SnapToCursor 2026-12-01 at 23.20.03.jpg"
+            "Phone Photo 2026-12-01 at 23.20.03.jpg"
         );
         assert_eq!(
             p2.file_name().unwrap(),
-            "SnapToCursor 2026-12-01 at 23.20.03 (2).jpg"
+            "Phone Photo 2026-12-01 at 23.20.03 (2).jpg"
         );
         assert_eq!(std::fs::read(&p1).unwrap(), std::fs::read(&p2).unwrap());
     }
@@ -606,8 +726,7 @@ mod tests {
             folder: Some(d.path().join("gone")),
             ..Default::default()
         };
-        let fake = Fake(Mutex::new(0));
-        let r = deliver(&cfg, &input(src.clone()), &fake, None, at());
+        let r = save(&cfg, &input(src.clone()), None, at());
         assert_eq!(r.result, DeliveryOutcome::Failed);
         assert!(!r.message.unwrap().is_empty());
         assert!(src.exists());
@@ -623,7 +742,7 @@ mod tests {
             folder: Some(d.path().join("Receipts")),
             ..Default::default()
         };
-        let r = deliver(&cfg, &input(src), &Fake(Mutex::new(0)), None, at());
+        let r = save(&cfg, &input(src), None, at());
         assert_eq!(r.result, DeliveryOutcome::Failed);
         assert_eq!(
             r.message.as_deref(),
@@ -647,7 +766,7 @@ mod tests {
             folder: Some(locked.clone()),
             ..Default::default()
         };
-        let r = deliver(&cfg, &input(src), &Fake(Mutex::new(0)), None, at());
+        let r = save(&cfg, &input(src), None, at());
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(r.result, DeliveryOutcome::Failed);
         assert_eq!(
@@ -669,7 +788,7 @@ mod tests {
             folder: Some(d.path().join("Receipts")),
             ..Default::default()
         };
-        let r = deliver(&cfg, &input(src), &Fake(Mutex::new(0)), Some(&dl), at());
+        let r = save(&cfg, &input(src), Some(&dl), at());
         assert_eq!(r.result, DeliveryOutcome::Saved);
         assert_eq!(r.folder.as_deref(), Some("Downloads"));
         assert_eq!(
@@ -696,7 +815,7 @@ mod tests {
             folder: Some(locked.clone()),
             ..Default::default()
         };
-        let r = deliver(&cfg, &input(src), &Fake(Mutex::new(0)), Some(&dl), at());
+        let r = save(&cfg, &input(src), Some(&dl), at());
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(r.result, DeliveryOutcome::Saved);
         assert_eq!(
@@ -716,13 +835,7 @@ mod tests {
             ..Default::default()
         };
         let missing_dl = d.path().join("NoDownloads");
-        let r = deliver(
-            &cfg,
-            &input(src),
-            &Fake(Mutex::new(0)),
-            Some(&missing_dl),
-            at(),
-        );
+        let r = save(&cfg, &input(src), Some(&missing_dl), at());
         assert_eq!(r.result, DeliveryOutcome::Failed);
         assert_eq!(
             r.message.as_deref(),
@@ -739,7 +852,7 @@ mod tests {
             mode: DeliveryMode::Folder,
             ..Default::default()
         };
-        let r = deliver(&cfg, &input(src), &Fake(Mutex::new(0)), None, at());
+        let r = save(&cfg, &input(src), None, at());
         assert_eq!(r.message.as_deref(), Some(NO_DOWNLOADS_MESSAGE));
         assert_eq!(r.kind, Some(FailKind::Config));
     }
@@ -777,7 +890,7 @@ mod tests {
             folder: None,
             ..Default::default()
         };
-        let r = deliver(&cfg, &input(src), &Fake(Mutex::new(0)), Some(&dl), at());
+        let r = save(&cfg, &input(src), Some(&dl), at());
         assert_eq!(r.result, DeliveryOutcome::Saved);
         assert_eq!(r.folder.as_deref(), Some("Downloads"));
         assert_eq!(std::fs::read_dir(&dl).unwrap().count(), 1);
@@ -797,7 +910,7 @@ mod tests {
             folder: Some(shots.clone()),
             ..Default::default()
         };
-        let r = deliver(&cfg, &input(src), &Fake(Mutex::new(0)), Some(&dl), at());
+        let r = save(&cfg, &input(src), Some(&dl), at());
         assert_eq!(r.folder.as_deref(), Some("Shots"));
         assert_eq!(std::fs::read_dir(&shots).unwrap().count(), 1);
         assert_eq!(std::fs::read_dir(&dl).unwrap().count(), 0);
@@ -861,7 +974,7 @@ mod tests {
         let mut inp = input(src);
         inp.kind = CaptureKind::File;
         inp.file_name = Some("a.zip".into());
-        deliver(&cfg, &inp, &Fake(Mutex::new(0)), None, at());
+        save(&cfg, &inp, None, at());
         let attr = crate::store::tests::quarantine_attr(&out.join("a.zip"));
         if cfg!(target_os = "linux") {
             assert_eq!(attr, None, "Linux files carry no downloaded-file mark");
@@ -903,9 +1016,46 @@ mod tests {
         let mut inp = input(src);
         inp.kind = CaptureKind::File;
         inp.file_name = Some("report.pdf".into());
-        let r = deliver(&cfg, &inp, &Fake(Mutex::new(0)), None, at());
+        let r = save(&cfg, &inp, None, at());
         assert_eq!(r.result, DeliveryOutcome::Saved);
         assert_eq!(std::fs::read(out.join("report.pdf")).unwrap(), b"bytes");
+    }
+
+    #[test]
+    fn every_capture_is_saved_and_copied_and_pasted_only_when_asked() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("a.jpg");
+        std::fs::write(&src, b"x").unwrap();
+        let dl = d.path().join("Downloads");
+        std::fs::create_dir(&dl).unwrap();
+        for (mode, calls, outcome) in [
+            (DeliveryMode::Paste, 1, DeliveryOutcome::Pasted),
+            (DeliveryMode::Folder, 100, DeliveryOutcome::Copied),
+        ] {
+            let cfg = DeliveryConfig {
+                mode,
+                ..Default::default()
+            };
+            let fake = Fake(Mutex::new(0));
+            let r = deliver(&cfg, &input(src.clone()), &fake, Some(&dl), at());
+            assert_eq!(*fake.0.lock().unwrap(), calls, "{mode:?}");
+            assert_eq!(r.result, outcome);
+            assert_eq!(r.mode, mode);
+            assert_eq!(r.folder.as_deref(), Some("Downloads"));
+        }
+        assert_eq!(std::fs::read_dir(&dl).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn copied_but_not_saved_says_why() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = DeliveryConfig {
+            mode: DeliveryMode::Folder,
+            ..Default::default()
+        };
+        let r = deliver(&cfg, &input(d.path().join("a.jpg")), &Fake(Mutex::new(0)), None, at());
+        assert_eq!(r.result, DeliveryOutcome::Copied);
+        assert_eq!(r.message.as_deref(), Some(format!("Not saved: {NO_DOWNLOADS_MESSAGE}").as_str()));
     }
 
     #[test]

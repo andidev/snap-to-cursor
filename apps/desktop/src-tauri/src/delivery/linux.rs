@@ -215,6 +215,12 @@ fn copied(reason: CopyReason) -> DeliveryResult {
 }
 
 impl Delivery for LinuxDelivery {
+    fn copy(&self, cap: &PasteInput) -> Result<(), String> {
+        let _one_at_a_time = PASTE.lock().unwrap_or_else(|e| e.into_inner());
+        self.write_clipboard(current_session(), cap)
+            .map_err(|e| format!("{e:#}"))
+    }
+
     fn paste(&self, cap: &PasteInput) -> DeliveryResult {
         let _one_at_a_time = PASTE.lock().unwrap_or_else(|e| e.into_inner());
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;

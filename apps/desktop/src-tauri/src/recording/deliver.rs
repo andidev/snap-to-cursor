@@ -1,5 +1,6 @@
 //! Delivery of a finished recording file: onto the clipboard as a file, or into the save folder.
 
+use crate::store::CaptureKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -54,7 +55,7 @@ impl Deliver for PlatformDeliver {
     fn to_folder(&self, path: &Path) -> anyhow::Result<PathBuf> {
         let now = chrono::Local::now();
         let downloads = self.downloads.clone();
-        let copy = |dir: &Path| copy_to_folder(path, dir, now);
+        let copy = |dir: &Path| copy_to_folder(path, dir, CaptureKind::Recording, now);
         let mode = DeliveryMode::Folder;
         let fail = |dir: &Path, e: &std::io::Error| {
             anyhow::anyhow!(io_failure(mode, dir, e)
@@ -88,12 +89,12 @@ mod tests {
         let out = d.path().join("out");
         std::fs::create_dir(&out).unwrap();
         let at = Local.with_ymd_and_hms(2026, 12, 5, 9, 4, 7).unwrap();
-        let p = crate::delivery::copy_to_folder(&src, &out, at).unwrap();
+        let p = crate::delivery::copy_to_folder(&src, &out, CaptureKind::Recording, at).unwrap();
         assert_eq!(
             p.file_name().unwrap().to_str().unwrap(),
-            "SnapToCursor 2026-12-05 at 09.04.07.gif"
+            "Screen Recording 2026-12-05 at 09.04.07.gif"
         );
-        let p2 = crate::delivery::copy_to_folder(&src, &out, at).unwrap();
+        let p2 = crate::delivery::copy_to_folder(&src, &out, CaptureKind::Recording, at).unwrap();
         assert_ne!(p, p2);
     }
 
@@ -113,7 +114,7 @@ mod tests {
             .unwrap()
             .to_str()
             .unwrap()
-            .starts_with("SnapToCursor "));
+            .starts_with("Screen Recording "));
         assert_eq!(p.extension().unwrap(), "mp4");
         assert!(src.exists());
     }

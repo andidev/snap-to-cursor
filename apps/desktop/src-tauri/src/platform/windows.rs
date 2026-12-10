@@ -23,7 +23,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::SystemInformation::{ComputerNameDnsHostname, GetComputerNameExW};
 use windows::Win32::UI::Shell::{
-    FOLDERID_Downloads, FOLDERID_LocalAppData, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG,
+    FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_Pictures, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG,
 };
 
 /// `CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS`: the app outlives the shim and gets no console.
@@ -78,6 +78,12 @@ pub fn data_base() -> Option<PathBuf> {
 pub fn downloads_dir() -> Option<PathBuf> {
     known_folder(&FOLDERID_Downloads)
         .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Downloads")))
+}
+
+/// The owner's Pictures folder, wherever they moved it.
+pub fn pictures_dir() -> Option<PathBuf> {
+    known_folder(&FOLDERID_Pictures)
+        .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Pictures")))
 }
 
 /// Show `dir` in File Explorer.

@@ -392,6 +392,10 @@ impl Recorder for MacRecorder {
     ) -> anyhow::Result<()> {
         autoreleasepool(|_| export::export_mp4(take, trim, out, progress))
     }
+
+    fn audio_only(&self, take: &Path, out: &Path) -> anyhow::Result<()> {
+        autoreleasepool(|_| export::audio_m4a(take, out))
+    }
 }
 
 /// Run by hand on a Mac with Screen Recording permission:

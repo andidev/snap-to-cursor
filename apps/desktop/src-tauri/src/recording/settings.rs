@@ -12,9 +12,9 @@ use crate::recording::model::Format;
 use crate::screenshot::settings::GoesTo;
 
 #[cfg(target_os = "macos")]
-pub const DEFAULT_SHORTCUT: &str = "CmdOrCtrl+Shift+1";
+pub const DEFAULT_SHORTCUT: &str = "CmdOrCtrl+Shift+2";
 #[cfg(not(target_os = "macos"))]
-pub const DEFAULT_SHORTCUT: &str = "Alt+Shift+1";
+pub const DEFAULT_SHORTCUT: &str = "Alt+Shift+2";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -31,6 +31,9 @@ pub struct RecordingConfig {
     pub last_mic_device: Option<String>,
     pub computer_audio: bool,
     pub show_clicks: bool,
+    /// Where the pill was dragged to, per display (its id): the pill's top-left from the
+    /// display's, in points. Takes on that display put it there unless it would cover the area.
+    pub pill_at: std::collections::BTreeMap<u32, (i32, i32)>,
 }
 
 fn countdown<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
@@ -85,6 +88,7 @@ impl Default for RecordingConfig {
             last_mic_device: None,
             computer_audio: false,
             show_clicks: true,
+            pill_at: Default::default(),
         }
     }
 }
@@ -159,8 +163,105 @@ impl RecordingSettings {
     }
 }
 
+/// Marks that [`swap_old_default_shortcuts`] ran, so it runs once.
+const SWAPPED_MARK: &str = ".shortcuts-swapped";
+
+/// The screenshot and record shortcuts once their defaults swapped (screenshot on 1, video on
+/// 2, from 0.6.0): a shortcut still on its old default moves to its new one, unless that
+/// would put both on the same keys (the other one was set to it); then it stays.
+fn swapped(shot: &str, rec: &str) -> (String, String) {
+    use crate::screenshot::settings::DEFAULT_SHORTCUT as NEW_SHOT;
+    // The old defaults are the other's new ones.
+    let (old_shot, old_rec) = (DEFAULT_SHORTCUT, NEW_SHOT);
+    let s = if shot == old_shot { NEW_SHOT } else { shot };
+    let r = if rec == old_rec { DEFAULT_SHORTCUT } else { rec };
+    if s == r {
+        // Only one of them moved (both moving can't meet): that one stays.
+        return if s != shot { (shot.into(), r.into()) } else { (s.into(), rec.into()) };
+    }
+    (s.into(), r.into())
+}
+
+/// Once, before either settings file loads: moves shortcuts still on the old defaults
+/// (screenshot ⌘⇧2, video ⌘⇧1; Alt+Shift on Windows and Linux) to the new ones (see
+/// [`swapped`]). A file without a shortcut already gets the new default.
+pub fn swap_old_default_shortcuts(dir: &Path) {
+    let mark = dir.join(SWAPPED_MARK);
+    if mark.exists() {
+        return;
+    }
+    let read = |name: &str| -> serde_json::Value {
+        std::fs::read(dir.join(name))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .filter(serde_json::Value::is_object)
+            .unwrap_or_else(|| serde_json::json!({}))
+    };
+    let shortcut = |v: &serde_json::Value, default: &str| {
+        v.get("shortcut").and_then(|s| s.as_str()).unwrap_or(default).to_string()
+    };
+    let (shot_file, rec_file) = ("screenshot.json", "recording.json");
+    let (mut shot_v, mut rec_v) = (read(shot_file), read(rec_file));
+    let shot = shortcut(&shot_v, crate::screenshot::settings::DEFAULT_SHORTCUT);
+    let rec = shortcut(&rec_v, DEFAULT_SHORTCUT);
+    let (new_shot, new_rec) = swapped(&shot, &rec);
+    let mut ok = true;
+    for (name, v, old, new) in [(shot_file, &mut shot_v, &shot, &new_shot), (rec_file, &mut rec_v, &rec, &new_rec)] {
+        if old == new {
+            continue;
+        }
+        v["shortcut"] = serde_json::Value::String(new.clone());
+        let bytes = serde_json::to_vec_pretty(v).unwrap_or_default();
+        if let Err(e) = write_atomic(&dir.join(name), &bytes) {
+            eprintln!("settings: could not move {name}'s shortcut to {new}: {e}");
+            ok = false;
+        } else {
+            eprintln!("settings: {name}'s shortcut {old} is now {new} (the defaults swapped)");
+        }
+    }
+    if ok {
+        let _ = std::fs::write(mark, b"");
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn old_default_shortcuts_swap_once_and_custom_ones_stay() {
+        use crate::screenshot::settings::DEFAULT_SHORTCUT as SHOT;
+        let rec = DEFAULT_SHORTCUT;
+        // Both on the old defaults: swapped.
+        assert_eq!(swapped(rec, SHOT), (SHOT.to_string(), rec.to_string()));
+        // Already the new ones: unchanged.
+        assert_eq!(swapped(SHOT, rec), (SHOT.to_string(), rec.to_string()));
+        // A custom screenshot shortcut stays; video still moves.
+        assert_eq!(swapped("CmdOrCtrl+Shift+3", SHOT), ("CmdOrCtrl+Shift+3".to_string(), rec.to_string()));
+        // Video was set to the new screenshot keys: the screenshot can't move there, and stays.
+        assert_eq!(swapped(rec, "Alt+Shift+9"), (SHOT.to_string(), "Alt+Shift+9".to_string()));
+        let clash = swapped(rec, rec);
+        assert_ne!(clash.0, clash.1);
+
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("screenshot.json"), format!(r#"{{"shortcut":"{rec}","goes_to":"folder"}}"#)).unwrap();
+        std::fs::write(d.path().join("recording.json"), format!(r#"{{"shortcut":"{SHOT}","countdown_s":5}}"#)).unwrap();
+        swap_old_default_shortcuts(d.path());
+        let shots = crate::screenshot::settings::ScreenshotSettings::load(&d.path().join("screenshot.json")).get();
+        let recs = RecordingSettings::load(&d.path().join("recording.json")).get();
+        assert_eq!((shots.shortcut.as_str(), recs.shortcut.as_str()), (SHOT, rec));
+        // The rest of each file is kept.
+        assert_eq!((shots.goes_to, recs.countdown_s), (GoesTo::Folder, 5));
+        // Once: set back to the old layout on purpose, it stays.
+        std::fs::write(d.path().join("screenshot.json"), format!(r#"{{"shortcut":"{rec}"}}"#)).unwrap();
+        swap_old_default_shortcuts(d.path());
+        let again = crate::screenshot::settings::ScreenshotSettings::load(&d.path().join("screenshot.json")).get();
+        assert_eq!(again.shortcut, rec);
+        // A fresh install: no files, nothing written but the mark.
+        let fresh = tempfile::tempdir().unwrap();
+        swap_old_default_shortcuts(fresh.path());
+        assert!(!fresh.path().join("screenshot.json").exists());
+        assert!(fresh.path().join(SWAPPED_MARK).exists());
+    }
+
     use super::*;
     use crate::screenshot::settings::ScreenshotSettings;
 
@@ -202,9 +303,9 @@ mod tests {
         let c = RecordingSettings::load(&d.path().join("recording.json")).get();
         assert_eq!(c.shortcut, DEFAULT_SHORTCUT);
         #[cfg(target_os = "macos")]
-        assert_eq!(c.shortcut, "CmdOrCtrl+Shift+1");
+        assert_eq!(c.shortcut, "CmdOrCtrl+Shift+2");
         #[cfg(not(target_os = "macos"))]
-        assert_eq!(c.shortcut, "Alt+Shift+1");
+        assert_eq!(c.shortcut, "Alt+Shift+2");
         assert_eq!(c.goes_to, GoesTo::Clipboard);
         assert_eq!(c.format, Format::Mp4);
         assert_eq!(c.start, StartMode::Countdown);

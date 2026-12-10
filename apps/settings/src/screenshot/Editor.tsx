@@ -35,8 +35,9 @@ import {
   type Size,
 } from "./marks";
 
-import { GoesToToggle, type GoesTo } from "./GoesToToggle";
-import { DoneButton, FrostedBar, TOOL_GROUP, toolButton } from "./FrostedBar";
+import type { GoesTo } from "./GoesToToggle";
+import { HIDE_LOOKS, type HideLook } from "./hide";
+import { BarDivider, DoneButton, EDITOR_BACKDROP, EditorChrome, FrostedBar, keyCap, TOOL_GROUP, toolButton } from "./FrostedBar";
 import VideoEditor from "../recording/VideoEditor";
 
 /** `screenshot_current`: what the editor starts from. */
@@ -52,7 +53,7 @@ interface EditorInit {
   mark_color?: string | null;
   mark_size?: string | null;
   folder_name: string;
-  /** ⌘⇧2 already asked to finish before this window could hear it: run Done at once. */
+  /** ⌘⇧1 already asked to finish before this window could hear it: run Done at once. */
   finish_requested: boolean;
 }
 
@@ -119,7 +120,7 @@ function SizeIcon({ size, look }: { size: Size; look: SizeLook }) {
         A
       </span>
     );
-  return <span aria-hidden="true" className="block w-3.5 rounded-full bg-white" style={{ height: SIZE_LINE[size] }} />;
+  return <span aria-hidden="true" className="block w-3.5 rounded-full bg-current" style={{ height: SIZE_LINE[size] }} />;
 }
 
 /** ⌘⇧> (bigger) or ⌘⇧< (smaller), as in Figma: 1, -1, or 0 for any other key. */
@@ -135,6 +136,24 @@ function rememberedStyle(i: EditorInit): { lastColor: Color; lastSize: Size } {
   const color = i.mark_color && Object.hasOwn(COLORS, i.mark_color) ? (i.mark_color as Color) : "red";
   const size = SIZES.find((s) => s === i.mark_size) ?? "m";
   return { lastColor: color, lastSize: size };
+}
+
+/** Hide's last look, kept in this machine's web storage; blur until one is picked. */
+const HIDE_KEY = "snaptocursor.editor.hide-look";
+function rememberedHide(): HideLook {
+  try {
+    const v = localStorage.getItem(HIDE_KEY);
+    return HIDE_LOOKS.some((h) => h.look === v) ? (v as HideLook) : "blur";
+  } catch {
+    return "blur";
+  }
+}
+function rememberHide(look: HideLook) {
+  try {
+    localStorage.setItem(HIDE_KEY, look);
+  } catch {
+    // Only the next screenshot's default.
+  }
 }
 
 let lastId = 0;
@@ -174,7 +193,7 @@ function ScreenshotEditor() {
   const [init, setInit] = useState<EditorInit | null>(null);
   const [bitmap, setBitmap] = useState<ImageBitmap | null>(null);
   const [ready] = useState(() => deferred<ImageBitmap>());
-  const history = useRef(new History({ marks: [], selected: [], lastColor: "red", lastSize: "m" }));
+  const history = useRef(new History({ marks: [], selected: [], lastColor: "red", lastSize: "m", lastHide: rememberedHide() }));
   const [doc, setDoc] = useState<Doc>(history.current.doc);
   const [tool, setTool] = useState<Tool>("arrow");
   /** `select`: the unselected mark a draw started on, selected instead if the press stays a click. */
@@ -185,7 +204,6 @@ function ScreenshotEditor() {
   const [live, setLive] = useState<Mark[]>([]);
   const [edit, setEditState] = useState<TextEdit | null>(null);
   const editRef = useRef<TextEdit | null>(null);
-  const [goesTo, setGoesTo] = useState<GoesTo>("clipboard");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   /** Done is running, or the editor is going away: input is ignored. */
@@ -193,6 +211,14 @@ function ScreenshotEditor() {
   const [cursor, setCursor] = useState("crosshair");
   /** Esc was pressed once with marks drawn: a second Esc, while this shows, discards. */
   const [escArmed, setEscArmed] = useState(false);
+  // How to draw, for the first seconds of each screenshot: gone sooner at the first mark.
+  const [startHint, setStartHint] = useState(false);
+  useEffect(() => {
+    if (!init) return;
+    setStartHint(true);
+    const t = setTimeout(() => setStartHint(false), START_HINT_MS);
+    return () => clearTimeout(t);
+  }, [init]);
   const escTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
     () => () => {
@@ -245,6 +271,11 @@ function ScreenshotEditor() {
     },
     [apply],
   );
+
+  // Hide's look, for the next screenshot too.
+  useEffect(() => {
+    if (doc.lastHide) rememberHide(doc.lastHide);
+  }, [doc.lastHide]);
 
   /** The colour and size the app has on file; a change is saved for the next screenshot. */
   const savedStyle = useRef<{ lastColor: Color; lastSize: Size } | null>(null);
@@ -343,6 +374,32 @@ function ScreenshotEditor() {
   const doneRef = useRef(done);
   doneRef.current = done;
 
+  // The clipboard's copy follows the marks: a moment after each change, the screenshot as it
+  // is now replaces it (only while the clipboard still holds ours; the app checks).
+  const copiedMarks = useRef<Mark[] | null>(null);
+  useEffect(() => {
+    if (!init) return;
+    if (copiedMarks.current === null) {
+      // The pick's own copy is already there.
+      copiedMarks.current = doc.marks;
+      return;
+    }
+    if (copiedMarks.current === doc.marks) return;
+    const marks = doc.marks;
+    const t = setTimeout(() => {
+      if (finishing.current) return;
+      ready.promise
+        .then((img) => flatten(img, marks, densityRef.current))
+        .then((png) => {
+          if (finishing.current) return;
+          copiedMarks.current = marks;
+          return invoke("screenshot_copy_live", png);
+        })
+        .catch(() => {});
+    }, LIVE_COPY_MS);
+    return () => clearTimeout(t);
+  }, [doc.marks, init, ready]);
+
   const discard = () => {
     finishing.current = true;
     invoke("screenshot_discard").catch((err: unknown) => {
@@ -359,11 +416,12 @@ function ScreenshotEditor() {
         if (!live || !i) return;
         // Marks start in the colour and size the last screenshot's had.
         const remembered = rememberedStyle(i);
-        history.current = new History({ marks: [], selected: [], ...remembered });
+        history.current = new History({ marks: [], selected: [], ...remembered, lastHide: rememberedHide() });
         setDoc(history.current.doc);
         savedStyle.current = remembered;
+        // A new screenshot: its pick's copy is the clipboard's.
+        copiedMarks.current = null;
         setInit(i);
-        setGoesTo(i.goes_to);
         densityRef.current = i.scale;
         loadBitmap(i.image).then(
           (b) => {
@@ -387,20 +445,6 @@ function ScreenshotEditor() {
     };
   }, [ready]);
 
-  const changeGoesTo = (next: GoesTo) => {
-    if (next === goesTo) return;
-    const prev = goesTo;
-    setGoesTo(next);
-    setError(null);
-    invoke<{ goes_to: GoesTo }>("set_screenshot_goes_to", { goesTo: next }).then(
-      (cfg) => setGoesTo(cfg.goes_to),
-      (err: unknown) => {
-        setGoesTo(prev);
-        setError(messageOf(err));
-      },
-    );
-  };
-
   // ---- Pointer ------------------------------------------------------------------------------
 
   /** A window point in image pixels. Marks may go past the image, up to the window's edges. */
@@ -423,12 +467,15 @@ function ScreenshotEditor() {
     return bendSpots(arrowPoints(m)).findIndex((q) => Math.hypot(q.x - p.x, q.y - p.y) <= r);
   };
 
+  /** A press on the strip that drags the window (the Mac's title bar) is for the window. */
+  const onTitleBar = (e: ReactMouseEvent) => !!(e.target as Element).closest?.("[data-tauri-drag-region]");
+
   const onMouseDown = (e: ReactMouseEvent) => {
-    if (e.button !== 0 || !init || finishing.current) return;
+    if (e.button !== 0 || !init || finishing.current || onTitleBar(e)) return;
     // Keeps the focus (and the text field's) where it is, and stops text selection.
     e.preventDefault();
     if (editRef.current) {
-      // The press ends the typing and, with Arrow, Rectangle or Blur, goes on as any press:
+      // The press ends the typing and, with Arrow, Rectangle or Hide, goes on as any press:
       // a drag from empty space draws without a click elsewhere first.
       endEdit();
       if (tool === "text") return;
@@ -486,11 +533,12 @@ function ScreenshotEditor() {
       color: d.lastColor,
       size: d.lastSize,
       select: hit ?? undefined,
+      look: tool === "blur" ? d.lastHide : undefined,
     };
   };
 
   const onDoubleClick = (e: ReactMouseEvent) => {
-    if (!init || finishing.current) return;
+    if (!init || finishing.current || onTitleBar(e)) return;
     const p = toImage(e);
     // Double-clicking a bend point of the selected arrow removes that bend.
     const d = history.current.doc;
@@ -700,11 +748,12 @@ function ScreenshotEditor() {
     // image grows to fit them (transparent outside the capture).
     <div
       data-testid="editor-stage"
-      className="fixed inset-0 flex select-none items-center justify-center overflow-hidden bg-[#dfe3ea]"
+      className={`fixed inset-0 flex select-none items-center justify-center overflow-hidden ${EDITOR_BACKDROP}`}
       style={{ cursor }}
       onMouseDown={onMouseDown}
       onDoubleClick={onDoubleClick}
     >
+      <EditorChrome />
       {init && (
         <canvas
           ref={canvas}
@@ -761,10 +810,18 @@ function ScreenshotEditor() {
           )}
         </div>
       )}
+      {startHint && !escArmed && !edit && !doc.marks.length && !live.length && (
+        <div
+          data-testid="start-hint"
+          className="pointer-events-none fixed inset-x-0 bottom-[72px] mx-auto w-fit rounded-full bg-hud/90 px-3 py-1.5 text-[12px] text-hud-dim shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
+        >
+          <b className="font-semibold text-hud-fg">Drag:</b> an arrow · <b className="font-semibold text-hud-fg">Double-click:</b> text
+        </div>
+      )}
       {escArmed && (
         <div
           role="status"
-          className="pointer-events-none fixed inset-x-0 bottom-[72px] mx-auto w-fit rounded-full bg-[#15171c]/90 px-3 py-1.5 text-[12px] text-white shadow-[0_6px_18px_rgba(0,0,0,.25)]"
+          className="pointer-events-none fixed inset-x-0 bottom-[72px] mx-auto w-fit rounded-full bg-hud/90 px-3 py-1.5 text-[12px] text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
         >
           Press <b>Esc</b> again to discard this screenshot and your marks
         </div>
@@ -772,9 +829,7 @@ function ScreenshotEditor() {
       <EditorBar
         tool={tool}
         onTool={setTool}
-        goesTo={goesTo}
         folderName={init?.folder_name ?? "Downloads"}
-        onGoesTo={changeGoesTo}
         error={error}
         busy={busy}
         onDone={() => void done()}
@@ -782,6 +837,12 @@ function ScreenshotEditor() {
     </div>
   );
 }
+
+/** How long after the last change the clipboard gets the screenshot as it is now. */
+const LIVE_COPY_MS = 400;
+
+/** How long the editor says how to draw, when it opens. */
+const START_HINT_MS = 3000;
 
 /** Above the mark, or below it when there is no room; kept inside the image sideways. */
 function menuPlace(b: Box, scale: number, stageW: number): { left: number; top: number } {
@@ -956,7 +1017,7 @@ function shared<T>(xs: T[]): T | undefined {
 
 /**
  * The small dark menu of the selected marks: what any of them has. Colours and sizes for all but
- * blur, ⇄ and the heads for the arrows among them, and delete. A choice applies to every mark
+ * Hide, Hide's look (Blur, Erase, Box), ⇄ and the heads for the arrows among them, and delete. A choice applies to every mark
  * that has it (one undo step); it shows as chosen only when they all share it.
  */
 function MarkMenu({
@@ -973,6 +1034,8 @@ function MarkMenu({
   const color = shared(styled.map((m) => m.color));
   const size = shared(styled.map((m) => sizeOf(m)));
   const heads = shared(arrows.map((m) => m.heads));
+  const hides = marks.filter((m): m is Extract<Mark, { kind: "blur" }> => m.kind === "blur");
+  const hideLook = shared(hides.map((m) => m.look ?? "blur"));
   // Sizes as lines for lines, letters for text; S, M and L when both are selected.
   const look: SizeLook = styled.every((m) => m.kind === "text") ? "letter" : styled.some((m) => m.kind === "text") ? "label" : "line";
   const item = (label: string, glyph: ReactNode, as: Action[]) => (
@@ -981,7 +1044,7 @@ function MarkMenu({
       aria-label={label}
       title={label}
       onClick={() => onActions(as)}
-      className="flex h-[26px] min-w-[26px] items-center justify-center rounded-md px-1.5 text-[13px] hover:bg-[#3b3f48]"
+      className="flex h-[26px] min-w-[26px] items-center justify-center rounded-md px-1.5 text-[13px] hover:bg-hud-hover"
     >
       {glyph}
     </button>
@@ -990,7 +1053,7 @@ function MarkMenu({
     <div
       role="toolbar"
       aria-label={marks.length > 1 ? `${marks.length} marks` : "Mark"}
-      className="absolute flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-[#15171c] p-1 text-white shadow-[0_6px_18px_rgba(0,0,0,.25)]"
+      className="absolute flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-hud p-1 text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
       style={{ left: place.left, top: place.top, cursor: "default" }}
       onMouseDown={(e) => {
         e.stopPropagation();
@@ -1024,7 +1087,7 @@ function MarkMenu({
         ))}
       {styled.length > 0 && (
         <>
-          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-white/20" />
+          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-hud-sep" />
           {SIZES.map((sz) => (
             <button
               key={sz}
@@ -1034,13 +1097,33 @@ function MarkMenu({
               title={`${SIZE_NAMES[sz]} (${modPrefix()}${shiftPrefix()}> bigger, ${modPrefix()}${shiftPrefix()}< smaller)`}
               onClick={() => onActions(styled.map((m): Action => ({ type: "size", id: m.id, size: sz })))}
               className={`flex h-[26px] w-[24px] items-center justify-center rounded-md ${
-                size === sz ? "bg-[#3b3f48]" : "hover:bg-[#3b3f48]"
+                size === sz ? "bg-hud-lit" : "hover:bg-hud-hover"
               }`}
             >
               <SizeIcon size={sz} look={look} />
             </button>
           ))}
-          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-white/20" />
+          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-hud-sep" />
+        </>
+      )}
+      {hides.length > 0 && (
+        <>
+          {HIDE_LOOKS.map((h) => (
+            <button
+              key={h.look}
+              type="button"
+              aria-label={h.label}
+              aria-pressed={hideLook === h.look}
+              title={h.title}
+              onClick={() => onActions(hides.map((m): Action => ({ type: "look", id: m.id, look: h.look })))}
+              className={`flex h-[26px] items-center justify-center rounded-md px-2 text-[12px] ${
+                hideLook === h.look ? "bg-hud-on font-semibold text-hud-on-fg" : "hover:bg-hud-hover"
+              }`}
+            >
+              {h.label}
+            </button>
+          ))}
+          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-hud-sep" />
         </>
       )}
       {arrows.length > 0 && (
@@ -1059,7 +1142,7 @@ function MarkMenu({
               title={h.label}
               onClick={() => onActions(arrows.map((m): Action => ({ type: "heads", id: m.id, heads: h.heads })))}
               className={`flex h-[26px] min-w-[26px] items-center justify-center rounded-md px-1.5 text-[13px] ${
-                heads === h.heads ? "bg-[#3b3f48]" : "hover:bg-[#3b3f48]"
+                heads === h.heads ? "bg-hud-lit" : "hover:bg-hud-hover"
               }`}
             >
               {h.glyph}
@@ -1086,30 +1169,32 @@ function TrashIcon() {
 
 /** The bar's tools, each with the letter key that picks it. */
 /** The tools, each with its key; Arrow also answers to Figma's L (line) and ⇧L (arrow). */
-const TOOLS: { tool: Tool; glyph: string; label: string; key: string; alias?: string }[] = [
+const TOOLS: { tool: Tool; glyph: string; label: string; key: string; alias?: string; title?: string }[] = [
   { tool: "arrow", glyph: "↗", label: "Arrow", key: "A", alias: "L" },
   { tool: "box", glyph: "▢", label: "Rectangle", key: "R" },
   { tool: "text", glyph: "T", label: "Text", key: "T" },
   { tool: "pencil", glyph: "✎", label: "Pencil", key: "P" },
-  { tool: "blur", glyph: "▦", label: "Blur", key: "B" },
+  {
+    tool: "blur",
+    glyph: "▦",
+    label: "Hide",
+    key: "H",
+    title: "Hide (H): covers it for good. Nothing under it is kept, so it can't be unblurred",
+  },
 ];
 
-/** The floating bar: tools, Clipboard | folder with its line, and Done. Drag it by its background. */
+/** The floating bar: tools and Done. Drag it by its background. */
 function EditorBar({
   tool,
   onTool,
-  goesTo,
   folderName,
-  onGoesTo,
   error,
   busy,
   onDone,
 }: {
   tool: Tool;
   onTool: (t: Tool) => void;
-  goesTo: GoesTo;
   folderName: string;
-  onGoesTo: (g: GoesTo) => void;
   error: string | null;
   busy: boolean;
   onDone: () => void;
@@ -1124,33 +1209,20 @@ function EditorBar({
             aria-pressed={tool === t.tool}
             aria-label={t.label}
             aria-keyshortcuts={t.alias ? `${t.key} ${t.alias}` : t.key}
-            title={`${t.label} (${t.key})`}
+            title={t.title ?? `${t.label} (${t.key})`}
             onClick={() => onTool(t.tool)}
             className={toolButton(tool === t.tool)}
           >
             <span aria-hidden="true">{t.glyph}</span>
             {/* In a narrow window only the icon and key stay; the name is in the tooltip. */}
             <span className="max-[720px]:hidden">{t.label}</span>
-            <kbd
-              aria-hidden="true"
-              className="ml-0.5 rounded-[4px] bg-black/[.06] px-1 font-sans text-[10px] font-medium leading-[15px] text-muted"
-            >
+            <kbd aria-hidden="true" className={keyCap(tool === t.tool)}>
               {t.key}
             </kbd>
           </button>
         ))}
       </div>
-      <GoesToToggle
-        variant="bar"
-        goesTo={goesTo}
-        folderName={folderName}
-        onChange={onGoesTo}
-        hints={{
-          clipboard: `Copies it to the clipboard: press ${modPrefix()}V where you want it`,
-          folder: `Saves it to ${folderName}`,
-        }}
-      />
-      <DoneButton busy={busy} onDone={onDone} />
+      <DoneButton busy={busy} onDone={onDone} folder={folderName} />
     </FrostedBar>
   );
 }

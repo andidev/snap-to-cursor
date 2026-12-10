@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { isPc } from "../screenshot/platform";
 import {
   controlTop,
+  countdownBox,
   DARK,
   DARK_BTN,
   I,
@@ -11,6 +12,7 @@ import {
   KEYBOARD,
   isWindowSource,
   localFrame,
+  MIN_RECORD_PT,
   useRecordingState,
   type Rect,
 } from "./state";
@@ -18,7 +20,6 @@ import {
 type Corner = "nw" | "ne" | "sw" | "se";
 const CORNERS: Corner[] = ["nw", "ne", "sw", "se"];
 const ARM = 34;
-const MIN_SIZE = 16;
 const SHADE = "rgba(8,9,12,0.8)";
 /** Keys that, pressed alone, don't start a recording that waits for a key. */
 const MODIFIERS = new Set([
@@ -39,8 +40,9 @@ const norm = (a: { x: number; y: number }, b: { x: number; y: number }): Rect =>
 });
 
 /**
- * The ready state, full display: the source stays clear and the rest is shaded. An area has the
- * viewfinder corners as resize handles; a window or the whole screen gets a plain outline.
+ * The ready state, full display: the source stays clear and the rest is shaded. An area or a
+ * window has the viewfinder corners as resize handles (a window resized becomes that area); the
+ * whole screen gets a plain outline.
  * A pick starts the recording itself, so this mostly shows the countdown, where any key cancels
  * the recording. Below it the small dark control (Mic, Show clicks, Record, Cancel) shows only
  * when the start failed, to try again.
@@ -54,7 +56,20 @@ export default function Ready() {
   const [popDismissed, setPopDismissed] = useState(false);
   const [count, setCount] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const drag = useRef<{ anchor: { x: number; y: number }; box: Rect } | null>(null);
+  // A corner held (the opposite corner stays at `anchor`), or the area held to move it (`from`,
+  // where the mouse went down). `box` is the area then, `prev` the resize shown before.
+  const drag = useRef<
+    | { kind: "resize"; anchor: { x: number; y: number }; box: Rect; prev: Rect | null }
+    | { kind: "move"; from: { x: number; y: number }; box: Rect; prev: Rect | null }
+    | null
+  >(null);
+  // A corner is held: a timed countdown waits, and starts again from the top on release.
+  const [dragging, setDragging] = useState(false);
+  // The last hold moved the area: the click that ends it on the countdown's button isn't a start.
+  const moved = useRef(false);
+  // The last resize on its way to Rust: Record waits for it, so a key pressed right after the
+  // release records the new area, not the old one.
+  const resized = useRef<Promise<unknown> | null>(null);
   const live = useRef({ s, draft });
   live.current = { s, draft };
 
@@ -63,9 +78,15 @@ export default function Ready() {
   // Every new state from Rust wins over the toggle's answer, even with the same value as before
   // (Settings may have changed it meanwhile).
   useEffect(() => setClicks(null), [s]);
+  // A resize lasts as long as its countdown. Every other phase drops it: a take started on a key
+  // passes through Ready too fast for this page to see, and the next pick showed the old resize.
   useEffect(() => {
-    if (phase === "ready") setDraft(null);
-    else if (phase !== "countdown") setError(null);
+    if (phase !== "countdown") {
+      drag.current = null;
+      setDragging(false);
+      setDraft(null);
+    }
+    if (phase !== "ready" && phase !== "countdown") setError(null);
   }, [phase]);
 
   // Record (the button, Enter, or the countdown's end); a refusal shows under the control.
@@ -76,10 +97,12 @@ export default function Ready() {
     starting.current = false;
   }, [phase]);
   const record = useCallback(() => {
-    if (starting.current) return;
+    // Mid-resize, the area isn't settled yet: the release decides it first.
+    if (starting.current || drag.current) return;
     starting.current = true;
     setError(null);
-    invoke("recording_record").catch((e: unknown) => {
+    const pending = resized.current;
+    (pending ? pending.then(() => invoke("recording_record")) : invoke("recording_record")).catch((e: unknown) => {
       starting.current = false;
       setError(String(e));
     });
@@ -115,6 +138,7 @@ export default function Ready() {
       setCount(null);
       return;
     }
+    if (dragging) return;
     let n = countdownS;
     setCount(n);
     const t = setInterval(() => {
@@ -125,7 +149,7 @@ export default function Ready() {
       } else setCount(n);
     }, 1000);
     return () => clearInterval(t);
-  }, [timed, countdownS, record]);
+  }, [timed, countdownS, record, dragging]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -161,20 +185,44 @@ export default function Ready() {
     if (!d) return;
     const o = live.current.s?.overlay;
     const clamp = (v: number, max: number) => Math.min(Math.max(v, 0), max);
+    if (d.kind === "move") {
+      // The whole area follows the mouse, kept on this display.
+      const b = d.box;
+      const x = clamp(b.x + e.clientX - d.from.x, (o?.w ?? Infinity) - b.w);
+      const y = clamp(b.y + e.clientY - d.from.y, (o?.h ?? Infinity) - b.h);
+      setDraft({ x, y, w: b.w, h: b.h });
+      moved.current = true;
+      return;
+    }
     const p = { x: clamp(e.clientX, o?.w ?? Infinity), y: clamp(e.clientY, o?.h ?? Infinity) };
     const r = norm(d.anchor, p);
     // Never smaller than the minimum: the dragged corner stops there.
-    if (r.w < MIN_SIZE) p.x = d.anchor.x + (p.x < d.anchor.x ? -MIN_SIZE : MIN_SIZE);
-    if (r.h < MIN_SIZE) p.y = d.anchor.y + (p.y < d.anchor.y ? -MIN_SIZE : MIN_SIZE);
+    if (r.w < MIN_RECORD_PT) p.x = d.anchor.x + (p.x < d.anchor.x ? -MIN_RECORD_PT : MIN_RECORD_PT);
+    if (r.h < MIN_RECORD_PT) p.y = d.anchor.y + (p.y < d.anchor.y ? -MIN_RECORD_PT : MIN_RECORD_PT);
     setDraft(norm(d.anchor, p));
   }, []);
   const up = useCallback(() => {
     const d = drag.current;
     drag.current = null;
+    if (!d) return;
+    setDragging(false);
     const { s: cur, draft: r } = live.current;
-    if (!d || !r || !cur?.overlay || !isAreaSource(cur.source)) return;
+    // Pressed and let go without a move: nothing changed, and a window stays a window.
+    if (!r || (r.x === d.box.x && r.y === d.box.y && r.w === d.box.w && r.h === d.box.h)) {
+      setDraft(d.prev);
+      return;
+    }
+    if (!cur?.overlay) return;
+    // A window resized or moved is recorded as the area it now shows, on the window's display.
+    const display = isAreaSource(cur.source) ? cur.source.area.display : isWindowSource(cur.source) ? cur.display : null;
+    if (display == null) return;
     const rect = { x: r.x + cur.overlay.x, y: r.y + cur.overlay.y, w: r.w, h: r.h };
-    void invoke("recording_ready", { source: { area: { display: cur.source.area.display, rect } } }).catch(() => {});
+    const sent: Promise<unknown> = invoke("recording_ready", { source: { area: { display, rect } } })
+      .catch(() => {})
+      .finally(() => {
+        if (resized.current === sent) resized.current = null;
+      });
+    resized.current = sent;
   }, []);
   useEffect(() => {
     window.addEventListener("mousemove", move);
@@ -190,7 +238,10 @@ export default function Ready() {
   const r = draft ?? base;
   const area = isAreaSource(s.source);
   const win = isWindowSource(s.source);
-  const radius = win ? 12 : 0;
+  // Resized, a window is the area being dragged: square, and sized like one.
+  const resizing = draft !== null;
+  const radius = win && !resizing ? 12 : 0;
+  const handles = area || (win && s.display != null);
   const W = s.overlay.w;
   const H = s.overlay.h;
 
@@ -200,8 +251,16 @@ export default function Ready() {
       x: c === "nw" || c === "sw" ? r.x + r.w : r.x,
       y: c === "nw" || c === "ne" ? r.y + r.h : r.y,
     };
-    drag.current = { anchor, box: r };
+    drag.current = { kind: "resize", anchor, box: r, prev: draft };
+    setDragging(true);
     setDraft(r);
+  };
+  const startMove = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    moved.current = false;
+    drag.current = { kind: "move", from: { x: e.clientX, y: e.clientY }, box: r, prev: draft };
+    setDragging(true);
   };
 
   const micOn = mic?.mic ?? s.mic_wanted;
@@ -229,6 +288,8 @@ export default function Ready() {
   // What the Dock leaves of this display: the control and its notes stay above it.
   const bottom = H - Math.max(0, s.dock ?? 0);
   const barTop = controlTop(r, bottom);
+  // In the middle of the area, or next to it when the area is too small to hold it.
+  const cd = countdownBox(r, W, bottom);
 
   // The corners' box: a little outside the area, kept inside this window.
   const gap = 8;
@@ -254,17 +315,20 @@ export default function Ready() {
     };
   };
 
-  const label = area ? (
+  const label = area || resizing ? (
     <>
-      {`${Math.round(r.w)} × ${Math.round(r.h)}`} <span className="font-sans text-white/70">· drag a corner to resize</span>
+      {`${Math.round(r.w)} × ${Math.round(r.h)}`} <span className="font-sans text-white/70">· drag to move, a corner to resize</span>
     </>
   ) : (
     <span className="font-sans">
       {isWindowSource(s.source) ? s.source.window.title || "Window" : "Whole screen"}
-      {win && <span className="text-white/70"> · follows the window</span>}
+      {win && <span className="text-white/70"> · follows the window{handles && " · drag it or a corner for an area"}</span>}
     </span>
   );
-  const labelTop = area ? Math.max(30, r.y - 38) : r.y - 30 >= 30 ? r.y - 30 : r.y + 6;
+  // The countdown just above a small area takes the label's place: the label goes under it.
+  const under = countdown && !cd.inside && cd.y < r.y;
+  const above = under || handles || r.y - 30 >= 30;
+  const labelTop = under ? r.y + r.h + 14 : handles ? Math.max(30, r.y - 38) : above ? r.y - 30 : r.y + 6;
 
   return (
     <div data-testid="ready" className="fixed inset-0 select-none overflow-hidden">
@@ -281,7 +345,16 @@ export default function Ready() {
           background: countdown ? "rgba(8,9,12,0.18)" : undefined,
         }}
       />
-      {area ? (
+      {handles && (
+        // Held anywhere inside, the area moves. The corners and the countdown's button sit above.
+        <div
+          data-testid="move"
+          className="absolute"
+          style={{ left: r.x, top: r.y, width: r.w, height: r.h, cursor: "move" }}
+          onMouseDown={startMove}
+        />
+      )}
+      {handles ? (
         <div className="pointer-events-none absolute" style={{ left: box.x, top: box.y, width: box.w, height: box.h }}>
           {CORNERS.map((c) => (
             <i key={c} data-testid="handle" style={arm(c)} onMouseDown={startResize(c)} />
@@ -300,10 +373,11 @@ export default function Ready() {
           }}
         />
       )}
-      {!countdown && (
+      {(!countdown || handles) && (
         <div
+          data-testid="ready-label"
           className="pointer-events-none absolute whitespace-nowrap rounded bg-black/75 px-1.5 py-0.5 font-mono text-[11px] text-white"
-          style={{ left: area || r.y - 30 >= 30 ? r.x : r.x + r.w / 2, top: labelTop, transform: !area && r.y - 30 < 30 ? "translateX(-50%)" : undefined }}
+          style={{ left: above ? r.x : r.x + r.w / 2, top: labelTop, transform: above ? undefined : "translateX(-50%)" }}
         >
           {label}
         </div>
@@ -311,8 +385,10 @@ export default function Ready() {
 
       {countdown && (
         <div
+          data-testid="countdown"
+          data-inside={cd.inside}
           className="pointer-events-none absolute flex flex-col items-center justify-center gap-2.5"
-          style={{ left: r.x, top: r.y, width: r.w, height: r.h }}
+          style={{ left: cd.x, top: cd.y, width: cd.w, height: cd.h }}
         >
           {onKey ? (
             <button
@@ -320,20 +396,25 @@ export default function Ready() {
               tabIndex={-1}
               data-testid="count"
               aria-label="Start recording"
-              onClick={record}
-              className="pointer-events-auto flex h-[120px] w-[120px] cursor-pointer items-center justify-center rounded-full bg-ink/70 text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)] hover:bg-ink/80"
+              // Held and dragged, it moves the area like the rest of it; clicked, it starts.
+              onMouseDown={handles ? startMove : undefined}
+              onClick={() => {
+                if (moved.current) moved.current = false;
+                else record();
+              }}
+              className="pointer-events-auto flex h-[120px] w-[120px] cursor-pointer items-center justify-center rounded-full bg-hud/70 text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)] hover:bg-hud/80"
             >
               <Icon d={KEYBOARD} size={56} />
             </button>
           ) : (
             <div
               data-testid="count"
-              className="flex h-[120px] w-[120px] items-center justify-center rounded-full bg-ink/70 text-[64px] font-semibold tabular-nums text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
+              className="flex h-[120px] w-[120px] items-center justify-center rounded-full bg-hud/70 text-[64px] font-semibold tabular-nums text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
             >
               {count ?? countdownS}
             </div>
           )}
-          <div className="rounded-md bg-black/75 px-2 py-1 text-[11px] text-white/85">
+          <div className="whitespace-nowrap rounded-md bg-black/75 px-2 py-1 text-[11px] text-white/85">
             {!onKey ? "Any key cancels" : focused ? "Any key starts · Esc cancels" : "Keys go to another app · click here"}
           </div>
         </div>
@@ -342,7 +423,7 @@ export default function Ready() {
       {!countdown && (
         <div className={`${DARK} absolute -translate-x-1/2`} style={{ left: cx, top: barTop }}>
           {denied ? (
-            <button type="button" className={`${DARK_BTN} bg-[#3b3f48] text-[#ffb4ab]`} title="Microphone" onClick={toggleMic}>
+            <button type="button" className={`${DARK_BTN} bg-hud-lit text-hud-warn`} title="Microphone" onClick={toggleMic}>
               {I.micOff}Mic
             </button>
           ) : (
@@ -350,7 +431,7 @@ export default function Ready() {
               type="button"
               aria-pressed={micOn}
               title={micOn ? "Microphone on (click for Off)" : "Microphone off (click to turn on)"}
-              className={`${DARK_BTN} ${micOn ? "bg-[#3b3f48]" : ""}`}
+              className={`${DARK_BTN} ${micOn ? "bg-hud-lit" : ""}`}
               onClick={toggleMic}
             >
               {micOn ? I.mic : I.micOff}Mic
@@ -362,7 +443,7 @@ export default function Ready() {
               role="img"
               aria-label="Records computer audio"
               title="Records computer audio (change in Settings)"
-              className="flex h-[26px] min-w-[26px] items-center justify-center text-white/60"
+              className="flex h-[26px] min-w-[26px] items-center justify-center text-hud-dim"
             >
               {I.speaker}
             </span>
@@ -372,7 +453,7 @@ export default function Ready() {
               type="button"
               aria-pressed={showClicks}
               title="Show clicks: draws a ring where you click into the video. Agents always get the clicks as text."
-              className={`${DARK_BTN} ${showClicks ? "bg-[#3b3f48]" : ""}`}
+              className={`${DARK_BTN} ${showClicks ? "bg-hud-lit" : ""}`}
               onClick={toggleClicks}
             >
               {/* On has the hover's colour: under the mouse, only "off" shows that it changed. */}
@@ -380,7 +461,7 @@ export default function Ready() {
               <OffTag off={!showClicks} />
             </button>
           )}
-          <span className="mx-0.5 h-4 w-px bg-white/20" />
+          <span className="mx-0.5 h-4 w-px bg-hud-sep" />
           <button
             type="button"
             title="Record (Enter)"
@@ -404,7 +485,7 @@ export default function Ready() {
       {!countdown && error && (
         <div
           role="alert"
-          className="absolute max-w-[420px] -translate-x-1/2 rounded-[10px] bg-ink px-3 py-2 text-[12px] leading-[1.45] text-[#ffb4ab] shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
+          className="absolute max-w-[420px] -translate-x-1/2 rounded-[10px] bg-hud px-3 py-2 text-[12px] leading-[1.45] text-hud-warn shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,0.25)]"
           style={{ left: cx, top: barTop + 44 > bottom - 40 ? Math.max(8, barTop - 44) : barTop + 44 }}
         >
           Couldn't start the recording: {error}
@@ -412,7 +493,7 @@ export default function Ready() {
       )}
       {!countdown && denied && (
         <div
-          className="absolute w-[270px] rounded-[10px] bg-ink px-3 py-2.5 text-[12px] leading-[1.45] text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
+          className="absolute w-[270px] rounded-[10px] bg-hud px-3 py-2.5 text-[12px] leading-[1.45] text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,0.25)]"
           style={{ left: Math.min(cx + 200, W - 280), top: Math.max(8, barTop - 30) }}
         >
           <b className="font-semibold">Microphone is off for SnapToCursor.</b> Turn it on in {isPc() ? "Settings" : "System Settings"} to
@@ -420,14 +501,14 @@ export default function Ready() {
           <div className="mt-2 flex gap-1.5">
             <button
               type="button"
-              className="h-6 cursor-pointer rounded-md bg-white px-2.5 text-[12px] font-semibold text-ink"
+              className="h-6 cursor-pointer rounded-md bg-hud-on px-2.5 text-[12px] font-semibold text-hud-on-fg"
               onClick={() => void invoke("recording_open_mic_settings").catch(() => {})}
             >
               {isPc() ? "Open Settings" : "Open System Settings"}
             </button>
             <button
               type="button"
-              className="h-6 cursor-pointer rounded-md bg-transparent px-2.5 text-[12px] text-white shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.35)]"
+              className="h-6 cursor-pointer rounded-md bg-transparent px-2.5 text-[12px] text-hud-fg shadow-[inset_0_0_0_0.5px_var(--color-hud-sep)]"
               onClick={() => setPopDismissed(true)}
             >
               Not now
@@ -446,7 +527,7 @@ export default function Ready() {
  */
 function OffTag({ off }: { off: boolean }) {
   return off ? (
-    <span data-testid="off-tag" className="text-white/60">
+    <span data-testid="off-tag" className="text-hud-dim">
       {" off"}
     </span>
   ) : (

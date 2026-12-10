@@ -329,6 +329,7 @@ describe("captures you send", () => {
     [{ result: "copied", reason: "no_target" }, "Copied on your Mac. Press ⌘V to paste."],
     [{ result: "copied", reason: "locked" }, "Copied on your Mac. Unlock it and press ⌘V to paste."],
     [{ mode: "folder", result: "saved", folder: "Downloads" }, "Saved to Downloads"],
+    [{ mode: "folder", result: "copied", folder: "Downloads" }, "Saved to Downloads and copied"],
   ] as [Partial<DeliveryResult>, string][])("shows what the Mac did: %o", async (delivery, copy) => {
     respond(delivery);
     setup();
@@ -500,69 +501,59 @@ describe("the File button", () => {
   });
 });
 
-describe("Goes to", () => {
-  const option = (name: RegExp) => screen.getByRole("radio", { name }) as HTMLInputElement;
-  const paste = () => option(/^Paste$/);
-  const folder = () => option(/Downloads|Shots/);
+describe("Paste at cursor", () => {
+  const sw = () => screen.getByRole("switch", { name: "Paste at cursor" }) as HTMLButtonElement;
 
-  it("is a two-way toggle: Paste, or the Mac's folder (Downloads by default)", () => {
+  it("is a switch, on by default, saying it also saves to Downloads", () => {
     setup();
-    expect(screen.getByRole("radiogroup", { name: "Goes to" })).toBeTruthy();
-    expect(screen.getAllByRole("radio")).toHaveLength(2);
-    expect(paste().checked).toBe(true);
-    expect(option(/^Downloads$/).checked).toBe(false);
+    expect(sw().getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.getByText("Pasted where your Mac's cursor is, and saved to Downloads")).toBeTruthy();
   });
 
-  it("switches with one tap", async () => {
+  it("switches off with one tap: saved and copied", async () => {
     vi.mocked(putDelivery).mockResolvedValue({ mode: "folder", folder_name: null });
     setup();
-    fireEvent.click(folder());
+    fireEvent.click(sw());
     await waitFor(() => expect(putDelivery).toHaveBeenCalledWith("folder"));
-    await waitFor(() => expect(folder().checked).toBe(true));
-    expect(screen.getByText("Saved to Downloads on your Mac")).toBeTruthy();
-  });
-
-  it("tapping the chosen side sends nothing", () => {
-    setup();
-    fireEvent.click(paste());
-    expect(putDelivery).not.toHaveBeenCalled();
+    await waitFor(() => expect(sw().getAttribute("aria-checked")).toBe("false"));
+    expect(screen.getByText("Saved to Downloads on your Mac and copied, ready to paste")).toBeTruthy();
   });
 
   it("reverts and shows the error when the PUT fails", async () => {
     vi.mocked(putDelivery).mockRejectedValue(new ApiError({ network: true }));
     vi.mocked(getDelivery).mockResolvedValue({ mode: "paste", folder_name: null });
     setup();
-    fireEvent.click(folder());
+    fireEvent.click(sw());
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Can't reach your Mac"));
-    expect(paste().checked).toBe(true);
+    expect(sw().getAttribute("aria-checked")).toBe("true");
   });
 
   it("follows the Mac's delivery events, folder name included", () => {
     setup();
     act(() => setDelivery({ mode: "folder", folder_name: "Shots" }));
-    expect(option(/^Shots$/).checked).toBe(true);
-    expect(screen.getByText("Saved to Shots on your Mac")).toBeTruthy();
-    expect(screen.queryByRole("radio", { name: /Downloads/ })).toBeNull();
+    expect(sw().getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText("Saved to Shots on your Mac and copied, ready to paste")).toBeTruthy();
   });
 
   it("while a request is open, says everything sends to the agent, and comes back once it is gone", () => {
     setup([videoReq]);
-    expect(screen.queryByRole("radiogroup", { name: "Goes to" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Paste at cursor" })).toBeNull();
     expect(screen.getByText("Sends to the agent")).toBeTruthy();
     act(() => push([]));
-    expect(screen.getByRole("radiogroup", { name: "Goes to" })).toBeTruthy();
+    expect(sw()).toBeTruthy();
   });
 
   it("is off while the PUT is pending and while offline", async () => {
     let finish: (d: DeliverySettings) => void = () => {};
     vi.mocked(putDelivery).mockImplementation(() => new Promise((r) => (finish = r)));
     setup();
-    fireEvent.click(folder());
-    expect(paste().disabled).toBe(true);
+    fireEvent.click(sw());
+    expect(sw().disabled).toBe(true);
     await act(async () => finish({ mode: "folder", folder_name: null }));
-    expect(paste().disabled).toBe(false);
+    expect(sw().disabled).toBe(false);
     act(() => setConn("reconnecting"));
-    expect(paste().disabled).toBe(true);
+    expect(sw().disabled).toBe(true);
   });
 });
 

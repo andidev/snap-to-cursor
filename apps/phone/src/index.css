@@ -10,6 +10,9 @@
   --color-ok: #1f9d55;
   --color-amber: #c27c00;
   --color-danger: #d92d20;
+  /* The page and what sits on ink; both flip with the phone's dark mode (below). */
+  --color-paper: #ffffff;
+  --color-switch-off: #d1d1d6;
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   --animate-sheet-up: sheet-up 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
   --animate-fade-in: fade-in 220ms ease-out;
@@ -29,10 +32,21 @@
 
 html,
 body {
-  background: #fff;
+  background: var(--color-paper);
   color: var(--color-ink);
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-ink: #f2f2f4;
+    --color-paper: #111113;
+    --color-haze: #222327;
+    --color-line: #333439;
+    --color-muted: #9a9ea6;
+    --color-switch-off: #39393d;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

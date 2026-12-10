@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouse
 import { pickerMargin, pickerSize, setPickerMargin, toDisplay, type Margin } from "./edge";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { PICKER_STYLES, PickerHighlight, type PickerStyle } from "./PickerHighlight";
-import { I, MicLevel, nextStart, useRecordingState, type Source, type StatePayload } from "../recording/state";
+import { PickerHighlight } from "./PickerHighlight";
+import { I, MIN_RECORD_PT, MicLevel, nextStart, useRecordingState, type Source, type StatePayload } from "../recording/state";
 import { shortcutSymbols } from "./shortcut";
 
 /** A rect in overlay-local points (this display's top-left is 0, 0). */
@@ -16,13 +16,11 @@ export interface Rect {
 
 interface PickerShow {
   display: number;
-  /** Increases with every ⌘⇧2; events of an older or closed session are ignored. */
+  /** Increases with every ⌘⇧1; events of an older or closed session are ignored. */
   session: number;
   frame: Rect;
   /** `frozen://<display>?s=<session>`, or null while the grab is still running. */
   image: string | null;
-  /** The highlight style chosen in Settings. */
-  style: PickerStyle;
   /** How far the overlay reaches past the display; sent when it shows, not with the image. */
   margin?: Margin;
   /** `video` when the record shortcut opened it; Photo otherwise. */
@@ -75,11 +73,6 @@ interface Pt {
 /** Same as Rust's `DRAG_THRESHOLD_PT`: movement of at least this much on either axis is a drag. */
 const DRAG_THRESHOLD_PT = 4;
 
-/** The style Settings chose; Glow for anything else. */
-function styleOf(p: PickerShow): PickerStyle {
-  return PICKER_STYLES.includes(p.style) ? p.style : "glow";
-}
-
 function isDrag(a: Pt, b: Pt) {
   return Math.abs(b.x - a.x) >= DRAG_THRESHOLD_PT || Math.abs(b.y - a.y) >= DRAG_THRESHOLD_PT;
 }
@@ -109,7 +102,6 @@ export default function Picker({ display }: { display: number }) {
   /** Each mode's global shortcut, shown in its segment. */
   const [shortcuts, setShortcuts] = useState<Shortcuts | null>(null);
   const [drag, setDrag] = useState<{ start: Pt; end: Pt } | null>(null);
-  const [style, setStyle] = useState<PickerStyle>("glow");
   /** Where the hint goes: the mouse, once it has moved over this overlay. */
   const [at, setAt] = useState<Pt | null>(null);
   /** Space held while dragging: the whole area follows the mouse. */
@@ -174,7 +166,6 @@ export default function Picker({ display }: { display: number }) {
         // A new session: start clean, with or without its image yet.
         session.current = p.session;
         done.current = false;
-        setStyle(styleOf(p));
         const video = p.video === true;
         const wanted = early.current?.session === p.session ? early.current.mode : p.mode;
         early.current = null;
@@ -399,7 +390,7 @@ export default function Picker({ display }: { display: number }) {
 
   const area = drag ? dragRect(drag.start, drag.end) : null;
   const spot = area ?? hover;
-  useFrameLog(image !== null, style);
+  useFrameLog(image !== null);
 
   return (
     <div
@@ -437,7 +428,7 @@ export default function Picker({ display }: { display: number }) {
       )}
       {/* What would be taken stays in its own colours; the rest is shaded or blurred. With nothing
           under the mouse the whole display would be taken, so nothing is. */}
-      <PickerHighlight style={style} image={image} spot={spot} dragging={area !== null} />
+      <PickerHighlight spot={spot} dragging={area !== null} />
       {area && (
         <>
           <div
@@ -498,6 +489,8 @@ function toSource(
 ): { source: Source; frame?: Rect } {
   if (g.kind === "drag") {
     const r = dragRect({ x: g.x, y: g.y }, { x: g.x2, y: g.y2 });
+    // Too small to record: a slip of the hand while clicking, so it is the click.
+    if (r.w < MIN_RECORD_PT || r.h < MIN_RECORD_PT) return toSource({ kind: "click", x: g.x, y: g.y }, display, frame, hovered);
     return { source: { area: { display, rect: { ...r, x: r.x + frame.x, y: r.y + frame.y } } } };
   }
   if (g.kind === "click" && hovered) {
@@ -561,13 +554,16 @@ const START_TITLE: Record<StatePayload["start"], (n: number) => string> = {
 
 /** How far the toolbar sits above the display's bottom edge, or above the Dock. */
 const TOOLBAR_BOTTOM = 28;
+/** Where recording is offered, the room under the toolbar for Video mode's options row (its
+ *  34 pt and a 6 pt gap), kept in both modes so the toolbar stays put when the mode changes. */
+const OPTIONS_ROOM = 40;
 
 /** A key, as on the keyboard. */
 function Cap({ k, on }: { k: string; on?: boolean }) {
   return (
     <kbd
       className={`inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-[4px] px-1 font-sans text-[10px] font-semibold leading-none ${
-        on ? "bg-ink/10 text-ink/70" : "bg-white/15 text-white/80"
+        on ? "bg-hud-on-key text-hud-on-key-fg" : "bg-hud-key text-hud-key-fg"
       }`}
     >
       {k}
@@ -578,8 +574,9 @@ function Cap({ k, on }: { k: string; on?: boolean }) {
 /**
  * Always there while picking, like the ⌘⇧5 toolbar: bottom centre of the display under the mouse,
  * above the Dock. Photo | Video (where recording is offered) with their global shortcuts, Full
- * screen and cancel with their keys, each a button. In Video mode also Mic, Show clicks and when
- * the recording starts (now, after the countdown, or on a key), with their keys.
+ * screen and cancel with their keys, each a button. In Video mode a row under it has Mic, Show
+ * clicks and when the recording starts (now, after the countdown, or on a key), with their keys:
+ * the toolbar itself is the same in both modes, so nothing in it moves when the mode changes.
  */
 function Toolbar({
   mode,
@@ -608,7 +605,7 @@ function Toolbar({
       tabIndex={-1}
       title={title}
       onClick={onClick}
-      className="flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] text-white/75 hover:bg-[#3b3f48] hover:text-white"
+      className="flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] text-hud-dim hover:bg-hud-hover hover:text-hud-fg"
     >
       <Cap k={key} />
       {label}
@@ -632,8 +629,8 @@ function Toolbar({
       aria-label={name}
       title={`${title} (${key})`}
       onClick={onClick}
-      className={`flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] hover:bg-[#3b3f48] ${
-        warn ? "text-[#ffb4ab]" : on ? "bg-[#3b3f48] text-white" : "text-white/55"
+      className={`flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] hover:bg-hud-hover ${
+        warn ? "text-hud-warn" : on ? "bg-hud-lit text-hud-fg" : "text-hud-dim"
       }`}
     >
       {icon}
@@ -678,7 +675,6 @@ function Toolbar({
           false,
           `Start: ${START_LABEL[s.start](s.countdown_s)}`,
         )}
-        <span className="mx-1 h-4 w-px bg-white/20" />
       </>
     );
   };
@@ -694,7 +690,7 @@ function Toolbar({
         title={keys ? `${label} (${keys}; P or V switches)` : `${label} (P or V switches)`}
         onClick={() => onMode(name)}
         className={`flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] ${
-          mode === name ? "bg-white font-semibold text-ink" : "text-white hover:bg-[#3b3f48]"
+          mode === name ? "bg-hud-on font-semibold text-hud-on-fg" : "text-hud-fg hover:bg-hud-hover"
         }`}
       >
         {icon}
@@ -703,29 +699,40 @@ function Toolbar({
       </button>
     );
   };
-  return (
+  const bar = (testId: string, bottom: number, children: React.ReactNode) => (
     <div
-      data-testid="toolbar"
-      className="pointer-events-auto absolute flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-[#15171c] p-1 text-[12px] text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
-      style={{ left: "50%", bottom: TOOLBAR_BOTTOM + dock, cursor: "default" }}
+      data-testid={testId}
+      className="pointer-events-auto absolute flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-hud p-1 text-[12px] text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,0.25)]"
+      style={{ left: "50%", bottom, cursor: "default" }}
       // A press here is on the toolbar, not a pick.
       onMouseDown={(e) => e.stopPropagation()}
       onMouseEnter={() => onOver(true)}
       onMouseLeave={() => onOver(false)}
     >
-      {video && (
-        <>
-          <span role="radiogroup" aria-label="Take" className="flex items-center gap-0.5">
-            {seg("photo", "Photo", shortcuts?.photo, I.camera)}
-            {seg("video", "Video", shortcuts?.video, I.video)}
-          </span>
-          <span className="mx-1 h-4 w-px bg-white/20" />
-          {mode === "video" && rec && recToggles(rec)}
-        </>
-      )}
-      {action("F", "Full screen", "Take the full screen (F)", onWhole)}
-      {action("Esc", "cancel", "Cancel (Esc)", onCancel)}
+      {children}
     </div>
+  );
+  return (
+    <>
+      {bar(
+        "toolbar",
+        TOOLBAR_BOTTOM + dock + (video ? OPTIONS_ROOM : 0),
+        <>
+          {video && (
+            <>
+              <span role="radiogroup" aria-label="Take" className="flex items-center gap-0.5">
+                {seg("photo", "Photo", shortcuts?.photo, I.camera)}
+                {seg("video", "Video", shortcuts?.video, I.video)}
+              </span>
+              <span className="mx-1 h-4 w-px bg-hud-sep" />
+            </>
+          )}
+          {action("F", "Full screen", "Take the full screen (F)", onWhole)}
+          {action("Esc", "cancel", "Cancel (Esc)", onCancel)}
+        </>,
+      )}
+      {video && mode === "video" && rec && bar("toolbar-options", TOOLBAR_BOTTOM + dock, recToggles(rec))}
+    </>
   );
 }
 
@@ -734,7 +741,7 @@ function Toolbar({
  * prints the result in the terminal (`screenshot: overlay …`), to compare the styles' cost. Dev
  * builds only.
  */
-function useFrameLog(open: boolean, style: PickerStyle) {
+function useFrameLog(open: boolean) {
   useEffect(() => {
     if (!open || !import.meta.env.DEV) return;
     const times: number[] = [];
@@ -755,8 +762,8 @@ function useFrameLog(open: boolean, style: PickerStyle) {
       const worst = Math.max(...frames);
       const slow = frames.filter((t) => t > 25).length;
       void invoke("picker_log", {
-        line: `${style}: first frame ${first.toFixed(0)} ms, ${frames.length} frames, avg ${avg.toFixed(1)} ms, worst ${worst.toFixed(0)} ms, ${slow} over 25 ms`,
+        line: `glow: first frame ${first.toFixed(0)} ms, ${frames.length} frames, avg ${avg.toFixed(1)} ms, worst ${worst.toFixed(0)} ms, ${slow} over 25 ms`,
       }).catch(() => {});
     };
-  }, [open, style]);
+  }, [open]);
 }

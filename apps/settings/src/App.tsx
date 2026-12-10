@@ -13,7 +13,7 @@ import {
   type AgentRequest,
   type PairRequest,
 } from "./ui";
-import { GoesToToggle, type GoesTo } from "./screenshot/GoesToToggle";
+import type { GoesTo } from "./screenshot/GoesToToggle";
 import { ShortcutRecorder } from "./screenshot/ShortcutRecorder";
 
 interface Status {
@@ -24,6 +24,8 @@ interface Status {
   launch_at_login: boolean;
   /** "Delete old captures after N days"; null is off. */
   cleanup_days: number | null;
+  /** "Delete old captures" from the save folder; null keeps them. */
+  saved_days?: number | null;
   problems: string[];
   delivery: { mode: DeliveryMode; folder_name: string | null };
   permissions: {
@@ -61,7 +63,7 @@ interface Status {
   tray_missing?: boolean;
   /** Linux: which display server. Null elsewhere. */
   session?: "x11" | "wayland" | null;
-  /** The ⌘⇧2 screenshot (macOS 14+). Absent from an app before screenshots. */
+  /** The ⌘⇧1 screenshot (macOS 14+). Absent from an app before screenshots. */
   screenshots?: Screenshots;
   /** Screen recording (macOS 15+, Windows 10 2004+, Linux). Absent from an app before recording. */
   recording?: RecordingStatus | null;
@@ -104,8 +106,8 @@ function recordingFormats(videoLabel?: string): ["mp4" | "gif", string][] {
 
 const STARTS: ["now" | "countdown" | "key", string][] = [
   ["now", "Right away"],
-  ["countdown", "After a countdown"],
-  ["key", "When I press a key"],
+  ["countdown", "After countdown"],
+  ["key", "On a key"],
 ];
 
 const COUNTDOWNS: [string, string][] = [
@@ -118,20 +120,13 @@ interface Screenshots {
   /** macOS 14 or later. */
   supported: boolean;
   permission: "granted" | "denied" | "unsupported";
-  /** The accelerator, e.g. `CmdOrCtrl+Shift+2`. */
+  /** The accelerator, e.g. `CmdOrCtrl+Shift+1`. */
   shortcut: string;
   goes_to: GoesTo;
-  picker_style: PickerStyle;
   /** The saved shortcut couldn't be registered (another app holds it). */
   shortcut_error: string | null;
 }
 
-type PickerStyle = "glow" | "frosted";
-
-const PICKER_STYLES: [PickerStyle, string][] = [
-  ["glow", "Glow"],
-  ["frosted", "Frosted"],
-];
 
 
 type DeliveryMode = "paste" | "folder";
@@ -141,17 +136,14 @@ type KeyboardStatus = "granted" | "not_asked" | "refused";
 const MASK = "••••••";
 const maskToken = (url: string) => url.replace(/([?&]t=)[^&#\s]*/, `$1${MASK}`);
 
-const MODES: [DeliveryMode, string][] = [
-  ["paste", "Paste at cursor"],
-  ["folder", "Save to folder"],
-];
 
 const POLL_MS = 2000;
-const DEFAULT_CLEANUP_DAYS = 7;
+/** "Delete old captures" starts at this many days when switched on. */
+const DEFAULT_CLEANUP_DAYS = 30;
 const MAX_CLEANUP_DAYS = 365;
 
 const SWITCH =
-  "relative h-[22px] w-[38px] shrink-0 cursor-pointer appearance-none rounded-full bg-[#d9d9de] transition-colors checked:bg-ok after:absolute after:top-[2px] after:left-[2px] after:h-[18px] after:w-[18px] after:rounded-full after:bg-white after:shadow-[0_1px_2px_rgba(0,0,0,.25)] after:transition-transform checked:after:translate-x-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cursor";
+  "relative h-[22px] w-[38px] shrink-0 cursor-pointer appearance-none rounded-full bg-switch-off transition-colors checked:bg-ok after:absolute after:top-[2px] after:left-[2px] after:h-[18px] after:w-[18px] after:rounded-full after:bg-white after:shadow-[0_1px_2px_rgba(0,0,0,.25)] after:transition-transform checked:after:translate-x-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cursor";
 
 /** "after [N] days": a typed number is saved on Enter or when the field loses focus. */
 function DaysField({ days, onSave }: { days: number; onSave: (d: number) => void }) {
@@ -178,7 +170,7 @@ function DaysField({ days, onSave }: { days: number; onSave: (d: number) => void
         onChange={(e) => setDraft(e.target.value)}
         onBlur={commit}
         onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
-        className="h-6 w-12 rounded-md bg-white px-1.5 text-center text-ink shadow-[0_0_0_0.5px_rgba(0,0,0,.2)] focus-visible:outline-2 focus-visible:outline-cursor"
+        className="h-6 w-12 rounded-md bg-card px-1.5 text-center text-ink shadow-[0_0_0_0.5px_var(--color-edge-strong)] focus-visible:outline-2 focus-visible:outline-cursor"
       />
       days
     </label>
@@ -221,7 +213,7 @@ function NameField({
           (e.target as HTMLInputElement).blur();
         }
       }}
-      className="h-6 w-40 rounded-md bg-white px-2 text-ink shadow-[0_0_0_0.5px_rgba(0,0,0,.2)] placeholder:text-[#9a9ea6] focus-visible:outline-2 focus-visible:outline-cursor"
+      className="h-6 w-40 rounded-md bg-card px-2 text-ink shadow-[0_0_0_0.5px_var(--color-edge-strong)] placeholder:text-faint focus-visible:outline-2 focus-visible:outline-cursor"
     />
   );
 }
@@ -278,11 +270,11 @@ function Segmented<T extends string>({
   onChange: (v: T) => void;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex rounded-[7px] bg-[#e8e8ed] p-0.5">
+    <div role="radiogroup" aria-label={label} className="inline-flex shrink-0 rounded-[7px] bg-field p-0.5">
       {options.map(([v, text]) => (
         <label
           key={v}
-          className="h-[22px] cursor-pointer rounded-[5px] px-[11px] text-[12.5px] leading-[22px] has-[:checked]:bg-white has-[:checked]:font-medium has-[:checked]:shadow-[0_1px_2px_rgba(0,0,0,.15)] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-cursor"
+          className="h-[22px] cursor-pointer whitespace-nowrap rounded-[5px] px-[11px] text-[12.5px] leading-[22px] has-[:checked]:bg-card has-[:checked]:font-medium has-[:checked]:shadow-[0_1px_2px_rgba(0,0,0,.15)] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-cursor"
         >
           <input type="radio" name={name} className="sr-only" checked={value === v} onChange={() => onChange(v)} />
           {text}
@@ -291,6 +283,13 @@ function Segmented<T extends string>({
     </div>
   );
 }
+
+type Appearance = "system" | "light" | "dark";
+const APPEARANCES: [Appearance, string][] = [
+  ["system", "System"],
+  ["light", "Light"],
+  ["dark", "Dark"],
+];
 
 export default function App() {
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
@@ -303,6 +302,16 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const [appearance, setAppearanceState] = useState<Appearance>("system");
+  useEffect(() => {
+    invoke<Appearance>("get_appearance")
+      .then((a) => a && setAppearanceState(a))
+      .catch(() => {});
+  }, []);
+  const setAppearance = (a: Appearance) => {
+    setAppearanceState(a);
+    invoke("set_appearance", { appearance: a }).catch((e: unknown) => setActionError(String(e)));
+  };
 
   // `force` (after an action) always fetches; a timer tick skips while a poll is outstanding.
   // Only the newest request may update the state, so a slow older poll can't overwrite it.
@@ -370,11 +379,11 @@ export default function App() {
   const mode = status.delivery.mode;
   const folderName = status.delivery.folder_name;
   const openSettings = (which: PermissionPane) => act(() => invoke("open_permission_settings", { which }));
-  // Choosing a folder also switches to "Save to folder"; with none chosen it saves to Downloads.
+  // With no folder chosen (older installs), captures are saved to Downloads.
   const chooseFolder = () => act(() => invoke("choose_delivery_folder"));
-  const useDownloads = () => act(() => invoke("reset_delivery_folder"));
   const showFolder = () => act(() => invoke("open_save_folder"));
-  const setCleanup = (days: number | null) => act(() => invoke("set_cleanup_days", { days }));
+  const savedDays = status.saved_days ?? null;
+  const setSavedDays = (days: number | null) => act(() => invoke("set_saved_days", { days }));
   const installUpdate = () => act(() => invoke("install_update"));
   const checkForUpdates = () => act(() => invoke("check_for_updates"));
   const reportIssue = () => act(() => invoke("report_issue"));
@@ -391,8 +400,6 @@ export default function App() {
     }
     await refresh(true);
   };
-  const setScreenshotGoesTo = (goesTo: GoesTo) => act(() => invoke("set_screenshot_goes_to", { goesTo }));
-  const setPickerStyle = (style: PickerStyle) => act(() => invoke("set_screenshot_picker_style", { style }));
   const rec = status.recording;
   const recordRecordingShortcut = async (shortcut: string) => {
     setRecShortcutError(null);
@@ -403,7 +410,6 @@ export default function App() {
     }
     await refresh(true);
   };
-  const setRecordingGoesTo = (goesTo: GoesTo) => act(() => invoke("set_recording_goes_to", { goesTo }));
   const setRecordingFormat = (format: "mp4" | "gif") => act(() => invoke("set_recording_format", { format }));
   const setRecordingCountdown = (seconds: number) => act(() => invoke("set_recording_countdown", { seconds }));
   const setRecordingStart = (start: string) => act(() => invoke("set_recording_start", { start }));
@@ -481,7 +487,7 @@ export default function App() {
           </svg>
         </h1>
         <span className="flex items-center gap-1.5 text-muted">
-          <Dot color={status.phone_connected ? "bg-ok" : "bg-[#b0b3ba]"} />
+          <Dot color={status.phone_connected ? "bg-ok" : "bg-dot-off"} />
           {status.phone_connected ? "Phone connected" : "No phone connected"}
         </span>
       </header>
@@ -612,46 +618,58 @@ export default function App() {
             onSave={setPhoneName}
           />
         </Row>
+        <Row>
+          <div className="flex-1">
+            <label htmlFor="paste-at-cursor" className="cursor-pointer">
+              Paste at cursor
+            </label>
+            <div className="mt-0.5 text-xs text-muted">
+              Also pastes what you send from the phone where your cursor is.
+              {windows && mode === "paste" && " Apps running as administrator don't take it: press Ctrl+V there yourself."}
+            </div>
+          </div>
+          <input
+            id="paste-at-cursor"
+            type="checkbox"
+            role="switch"
+            checked={mode === "paste"}
+            onChange={(e) => setMode(e.target.checked ? "paste" : "folder")}
+            className={SWITCH}
+          />
+        </Row>
       </Group>
 
-      <Group title="Captures you send">
+      <Group title="Saving">
         <Row>
-          <span>Goes to</span>
-          <Segmented label="Goes to" name="delivery-mode" options={MODES} value={mode} onChange={setMode} />
+          <div className="flex-1">
+            Save folder
+            <div className="mt-0.5 text-xs text-muted">
+              Screenshots, recordings and what you send from the phone. Each is also copied, ready to paste.
+            </div>
+          </div>
+          <span className="flex shrink-0 items-center gap-2.5">
+            <span className="text-muted">{folderName ?? "Downloads"}</span>
+            <MacButton onClick={showFolder}>{mac ? "Show in Finder" : windows ? "Show in File Explorer" : "Show in your file manager"}</MacButton>
+            <MacButton onClick={chooseFolder}>Change…</MacButton>
+          </span>
         </Row>
-        {windows && mode === "paste" && (
-          <p className="px-3.5 pb-2.5 text-xs text-muted">
-            Apps running as administrator don't take pasted captures. Press Ctrl+V there yourself.
-          </p>
-        )}
-        {mode === "folder" && (
-          <Row>
-            <span>Folder</span>
-            <span className="flex items-center gap-2.5">
-              <span className="text-muted">{folderName ?? "Downloads"}</span>
-              {folderName && <MacButton onClick={useDownloads}>Use Downloads</MacButton>}
-              <MacButton onClick={showFolder}>{mac ? "Show in Finder" : windows ? "Show in File Explorer" : "Show in your file manager"}</MacButton>
-              <MacButton onClick={chooseFolder}>Change…</MacButton>
-            </span>
-          </Row>
-        )}
         <Row>
           <div className="flex-1">
             <label htmlFor="cleanup" className="cursor-pointer">
               Delete old captures
             </label>
             <div className="mt-0.5 text-xs text-muted">
-              Only SnapToCursor's own copies, kept for agents. Your save folder is never touched.
+              Only the ones SnapToCursor saved; nothing else in the folder is touched.
             </div>
           </div>
           <span className="flex items-center gap-3">
-            {status.cleanup_days !== null && <DaysField days={status.cleanup_days} onSave={(d) => setCleanup(d)} />}
+            {savedDays !== null && <DaysField days={savedDays} onSave={(d) => setSavedDays(d)} />}
             <input
               id="cleanup"
               type="checkbox"
               role="switch"
-              checked={status.cleanup_days !== null}
-              onChange={(e) => setCleanup(e.target.checked ? DEFAULT_CLEANUP_DAYS : null)}
+              checked={savedDays !== null}
+              onChange={(e) => setSavedDays(e.target.checked ? DEFAULT_CLEANUP_DAYS : null)}
               className={SWITCH}
             />
           </span>
@@ -673,25 +691,6 @@ export default function App() {
                   shortcut={shots.shortcut}
                   onRecord={recordShortcut}
                   retry={Boolean(shortcutError ?? shots.shortcut_error)}
-                />
-              </Row>
-              <Row>
-                <span>Goes to</span>
-                <GoesToToggle
-                  label="Screenshots go to"
-                  goesTo={shots.goes_to}
-                  folderName={folderName ?? "Downloads"}
-                  onChange={setScreenshotGoesTo}
-                />
-              </Row>
-              <Row>
-                <span>Picker style</span>
-                <Segmented
-                  label="Picker style"
-                  name="picker-style"
-                  options={PICKER_STYLES}
-                  value={shots.picker_style}
-                  onChange={setPickerStyle}
                 />
               </Row>
             </>
@@ -720,15 +719,6 @@ export default function App() {
                   shortcut={rec.config.shortcut}
                   onRecord={recordRecordingShortcut}
                   retry={Boolean(recShortcutError ?? rec.shortcut_error)}
-                />
-              </Row>
-              <Row>
-                <span>Goes to</span>
-                <GoesToToggle
-                  label="Recordings go to"
-                  goesTo={rec.config.goes_to}
-                  folderName={folderName ?? "Downloads"}
-                  onChange={setRecordingGoesTo}
                 />
               </Row>
               <Row>
@@ -793,7 +783,7 @@ export default function App() {
                   aria-label="Microphone"
                   value={rec.config.mic_device ?? ""}
                   onChange={(e) => setRecordingMic(e.target.value === "" ? null : e.target.value)}
-                  className="h-[26px] max-w-[220px] cursor-pointer truncate rounded-[6px] bg-[#e8e8ed] px-2 text-[12.5px] focus-visible:outline-2 focus-visible:outline-cursor"
+                  className="h-[26px] max-w-[220px] cursor-pointer truncate rounded-[6px] bg-field px-2 text-[12.5px] focus-visible:outline-2 focus-visible:outline-cursor"
                 >
                   <option value="">Off</option>
                   {rec.config.mic_device !== null && !rec.mic_devices.some((d) => d.id === rec.config.mic_device) && (
@@ -852,7 +842,7 @@ export default function App() {
         <details className="group">
           <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between px-3.5 py-2 [&::-webkit-details-marker]:hidden">
             <span>Cursor and other apps</span>
-            <span className="text-[#9a9ea6]">
+            <span className="text-faint">
               <span className="group-open:hidden">Show config ›</span>
               <span className="hidden group-open:inline">Hide config</span>
             </span>
@@ -925,7 +915,7 @@ export default function App() {
                         ? "bg-ok"
                         : rec.mic_permission === "denied"
                           ? "bg-danger"
-                          : "bg-[#b0b3ba]"
+                          : "bg-dot-off"
                     }
                   />
                   <span>
@@ -942,6 +932,13 @@ export default function App() {
       )}
 
       <Group title="General">
+        <Row>
+          <div>
+            Appearance
+            <div className="mt-0.5 text-xs text-muted">Settings and the editors; toolbars stay black</div>
+          </div>
+          <Segmented label="Appearance" name="appearance" options={APPEARANCES} value={appearance} onChange={setAppearance} />
+        </Row>
         <Row>
           <label htmlFor="login" className="flex-1 cursor-pointer">
             Open at login

@@ -69,9 +69,10 @@ export function estimateBytes(format: Format, e: EstimateInput): number {
   return frames * w * h * GIF_BYTES_PER_PX;
 }
 
-/** "≈ 4.2 MB". */
+/** "≈ 4.2 MB"; under 1 MB in KB ("≈ 170 KB"), as a still screen's take is often tiny. */
 export function formatEstimate(bytes: number): string {
   const mb = bytes / 1_000_000;
+  if (mb < 0.95) return `≈ ${Math.max(1, Math.round(bytes / 1000))} KB`;
   return `≈ ${mb >= 100 ? Math.round(mb) : mb.toFixed(1)} MB`;
 }
 

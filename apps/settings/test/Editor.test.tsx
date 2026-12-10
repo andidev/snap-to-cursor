@@ -75,7 +75,7 @@ async function renderEditor(init: Partial<typeof INIT> = {}) {
     if (cmd === "screenshot_current") return { ...INIT, ...init };
     if (cmd === "screenshot_done") return doneResult;
     if (cmd === "set_screenshot_goes_to") {
-      return { goes_to: (args as { goesTo: string }).goesTo, shortcut: "CmdOrCtrl+Shift+2" };
+      return { goes_to: (args as { goesTo: string }).goesTo, shortcut: "CmdOrCtrl+Shift+1" };
     }
     return null;
   });
@@ -565,7 +565,7 @@ describe("screenshot editor", () => {
     for (const [k, name] of [
       ["r", "Rectangle"],
       ["t", "Text"],
-      ["b", "Blur"],
+      ["h", "Hide"],
       ["a", "Arrow"],
       ["R", "Rectangle"],
     ] as const) {
@@ -577,7 +577,7 @@ describe("screenshot editor", () => {
       expect(button.textContent).toContain(name[0]);
     }
     // With ⌘ (or another modifier) a letter is not a tool.
-    key("b", { metaKey: true });
+    key("h", { metaKey: true });
     expect(pressed()).toEqual(["Rectangle"]);
   });
 
@@ -675,12 +675,56 @@ describe("screenshot editor", () => {
     expect(stage).toBeTruthy();
   });
 
-  it("blur_tool_drag_adds_a_blur", async () => {
+  it("hide_tool_drag_adds_a_hide_mark", async () => {
+    localStorage.removeItem("snaptocursor.editor.hide-look");
     const stage = await renderEditor();
-    fireEvent.click(screen.getByRole("button", { name: "Blur" }));
-    expect(screen.getByRole("button", { name: "Blur" }).getAttribute("aria-pressed")).toBe("true");
+    const tool = screen.getByRole("button", { name: "Hide" });
+    fireEvent.click(tool);
+    expect(tool.getAttribute("aria-pressed")).toBe("true");
+    // Its tooltip says it is safe.
+    expect(tool.getAttribute("title")).toContain("can't be unblurred");
     drag(stage, [10, 20], [110, 70]);
     expect(painted()).toEqual([{ id: expect.any(String), kind: "blur", rect: { x: 10, y: 20, w: 100, h: 50 } }]);
+  });
+
+  it("a_new_screenshot_starts_hide_in_the_last_look_picked", async () => {
+    // Picked in an earlier screenshot (the editor window is reused for the next one).
+    localStorage.setItem("snaptocursor.editor.hide-look", "box");
+    const stage = await renderEditor();
+    key("h");
+    drag(stage, [10, 20], [110, 70]);
+    expect(painted()[0]).toMatchObject({ kind: "blur", look: "box" });
+    expect(screen.getByRole("button", { name: "Box" }).getAttribute("aria-pressed")).toBe("true");
+    localStorage.removeItem("snaptocursor.editor.hide-look");
+  });
+
+  it("hide_marks_pick_blur_erase_or_box_and_the_next_one_and_screenshot_keep_it", async () => {
+    localStorage.removeItem("snaptocursor.editor.hide-look");
+    const stage = await renderEditor();
+    key("h");
+    drag(stage, [10, 20], [110, 70]);
+    // The menu over it: the looks, Blur chosen, each saying what it does; no colours or sizes.
+    const blur = screen.getByRole("button", { name: "Blur" });
+    expect(blur.getAttribute("aria-pressed")).toBe("true");
+    expect(blur.getAttribute("title")).toContain("made from nothing under it");
+    expect(screen.queryByRole("button", { name: "Red" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Erase" }));
+    expect(painted()[0]).toMatchObject({ kind: "blur", look: "erase" });
+    expect(screen.getByRole("button", { name: "Erase" }).getAttribute("aria-pressed")).toBe("true");
+    // One undo step.
+    key("z", { metaKey: true });
+    expect(painted()[0]).not.toHaveProperty("look");
+    key("z", { metaKey: true, shiftKey: true });
+    // The next Hide mark is an Erase too, and so is the next screenshot's.
+    drag(stage, [200, 200], [300, 260]);
+    expect(painted()[1]).toMatchObject({ kind: "blur", look: "erase" });
+    expect(localStorage.getItem("snaptocursor.editor.hide-look")).toBe("erase");
+    fireEvent.click(screen.getByRole("button", { name: "Box" }));
+    expect(painted()[1]).toMatchObject({ look: "box" });
+    // Back to Blur: the default leaves no look on the mark.
+    fireEvent.click(screen.getByRole("button", { name: "Blur" }));
+    expect(painted()[1]).not.toHaveProperty("look");
+    localStorage.removeItem("snaptocursor.editor.hide-look");
   });
 
   it("backspace_deletes_the_selected_mark", async () => {
@@ -815,6 +859,43 @@ describe("screenshot editor", () => {
     }
   });
 
+  it("says_how_to_draw_for_the_first_seconds_or_until_the_first_mark", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const stage = await renderEditor();
+      const hint = screen.getByTestId("start-hint");
+      expect(hint.textContent).toBe("Drag: an arrow · Double-click: text");
+      act(() => vi.advanceTimersByTime(3100));
+      expect(screen.queryByTestId("start-hint")).toBeNull();
+      expect(stage).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+    // Drawing hides it sooner.
+    cleanup();
+    const stage = await renderEditor();
+    expect(screen.getByTestId("start-hint")).toBeTruthy();
+    drag(stage, [100, 100], [300, 200]);
+    expect(screen.queryByTestId("start-hint")).toBeNull();
+  });
+
+  it("a_press_on_the_title_strip_drags_the_window_and_draws_nothing", async () => {
+    const stage = await renderEditor();
+    // The Mac's see-through window: the strip over the title bar drags it.
+    const strip = document.querySelector("[data-tauri-drag-region]")!;
+    expect(strip).not.toBeNull();
+    fireEvent.mouseDown(strip, { button: 0, clientX: 100, clientY: 10 });
+    fireEvent.mouseMove(window, { clientX: 300, clientY: 12 });
+    fireEvent.mouseUp(window, { clientX: 300, clientY: 12 });
+    fireEvent.doubleClick(strip, { clientX: 100, clientY: 10 });
+    // No arrow (it would be selected, with its menu) and no text box.
+    expect(menu()).toBeNull();
+    expect(document.querySelectorAll("textarea").length).toBe(0);
+    // The same drag on the stage draws one.
+    drag(stage, [100, 100], [300, 200]);
+    expect(menu()).not.toBeNull();
+  });
+
   it("cmd_w_discards", async () => {
     await renderEditor();
     key("w", { metaKey: true });
@@ -864,7 +945,7 @@ describe("screenshot editor", () => {
     const stage = await renderEditor();
     key("r");
     drag(stage, [100, 100], [300, 200]);
-    fireEvent.click(screen.getByRole("button", { name: "Blur" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hide" }));
     drag(stage, [400, 300], [600, 400]);
     fireEvent.click(screen.getByRole("button", { name: "Arrow" }));
     click(stage, 750, 550); // deselect
@@ -935,20 +1016,10 @@ describe("screenshot editor", () => {
     expect(calls("screenshot_done")).toHaveLength(1);
   });
 
-  it("toggle_calls_set_screenshot_goes_to_and_says_what_each_choice_does_on_hover", async () => {
-    await renderEditor({ folder_name: "Shots" });
-    const option = (name: string) => screen.getByRole("radio", { name }).closest("label")!;
-    // What each choice does is its tooltip, not a line under the bar.
-    expect(option("Clipboard").title).toBe("Copies it to the clipboard: press ⌘V where you want it");
-    expect(option("Shots").title).toBe("Saves it to Shots");
-    expect(screen.queryByText("Copied. Press ⌘V where you want it.")).toBeNull();
-    fireEvent.click(screen.getByRole("radio", { name: "Shots" }));
-    await flush();
-    expect(calls("set_screenshot_goes_to")).toEqual([["set_screenshot_goes_to", { goesTo: "folder" }]]);
-    expect((screen.getByRole("radio", { name: "Shots" }) as HTMLInputElement).checked).toBe(true);
-    fireEvent.click(screen.getByRole("radio", { name: "Clipboard" }));
-    await flush();
-    expect(calls("set_screenshot_goes_to")[1]).toEqual(["set_screenshot_goes_to", { goesTo: "clipboard" }]);
+  it("has_no_goes_to_and_done_says_it_copies_and_saves", async () => {
+    await renderEditor();
+    expect(screen.queryByRole("radio", { name: /Downloads|Clipboard/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Done/ }).title).toMatch(/^Done \(Enter\): copies it and saves it to /);
   });
 
   it("finish_request_event_runs_done", async () => {

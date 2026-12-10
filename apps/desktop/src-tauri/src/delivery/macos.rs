@@ -93,6 +93,11 @@ fn copied(reason: CopyReason) -> DeliveryResult {
 }
 
 impl Delivery for MacDelivery {
+    fn copy(&self, cap: &PasteInput) -> Result<(), String> {
+        let _one_at_a_time = PASTE.lock().unwrap_or_else(|e| e.into_inner());
+        write_clipboard(cap).map_err(|e| format!("{e:#}"))
+    }
+
     fn paste(&self, cap: &PasteInput) -> DeliveryResult {
         let _one_at_a_time = PASTE.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = write_clipboard(cap) {
