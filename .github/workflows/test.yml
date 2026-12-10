@@ -17,6 +17,13 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request makes its older run useless, so cancel it: it would only hold one
+# of the few macOS runners GitHub has to share (see the note in release.yml). Runs on main each
+# get their own group, so none is ever cancelled or held back for another.
+concurrency:
+  group: test-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     strategy:
