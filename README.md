@@ -37,6 +37,7 @@
 * [Privacy](#privacy)
 * [FAQ](#faq)
 * [Build from source](#build-from-source)
+* [Ideas and contributing](#ideas-and-contributing)
 * [Support the project](#support-the-project)
 * [License](#license)
 
@@ -286,6 +287,10 @@ pnpm build      # builds the phone page, settings and the app (.app on macOS, se
 pnpm test
 pnpm dev        # runs the app in development
 ```
+
+## Ideas and contributing
+
+SnapToCursor grows from what its users need, while keeping a minimal interface and quick flows. [Ask for a feature](https://github.com/andidev/snap-to-cursor/issues/new?template=feature_request.yml) or [report a bug](https://github.com/andidev/snap-to-cursor/issues/new?template=bug_report.yml): those decide what gets built next. See [CONTRIBUTING.md](CONTRIBUTING.md) for how pull requests work.
 
 ## Support the project
 
