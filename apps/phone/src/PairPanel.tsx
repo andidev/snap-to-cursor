@@ -3,7 +3,7 @@ import { askToPair, awaitPairAnswer, type PairTicket } from "./api";
 import { ApiError, describePairFailure } from "./errors";
 import { useT } from "./i18n";
 import { computerKind } from "./platform";
-import { rich } from "./rich";
+import { rich } from "@snaptocursor/i18n";
 
 type Step =
   | { kind: "idle" }

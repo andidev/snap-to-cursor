@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, type ReactElement, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, type ReactElement, type ReactNode } from "react";
 import type { Args, TFn, Translator } from "./translator";
 
 /** React bindings for one app; with no Provider above them they use `english`. */
@@ -16,9 +16,11 @@ export function createI18n(english: Translator) {
     return useContext(Context);
   }
 
+  /** `t` for the current language: the same function until the language changes, so it is
+   * safe in effect and callback dependencies. */
   function useT(): TFn {
     const translator = useTranslator();
-    return (id, args) => translator.t(id, args);
+    return useMemo<TFn>(() => (id, args) => translator.t(id, args), [translator]);
   }
 
   function T({ id, args }: { id: string; args?: Args }): string {

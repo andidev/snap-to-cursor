@@ -11,11 +11,13 @@ import {
   Row,
   scanHint,
   type AgentRequest,
+  type Computer,
   type PairRequest,
 } from "./ui";
 import type { GoesTo } from "./screenshot/GoesToToggle";
 import { ShortcutRecorder } from "./screenshot/ShortcutRecorder";
 import { useT, type LanguageInfo } from "./i18n";
+import { rich, type TFn } from "@snaptocursor/i18n";
 
 interface Status {
   pairing_urls: string[];
@@ -105,17 +107,14 @@ function recordingFormats(videoLabel?: string): ["mp4" | "gif", string][] {
   ];
 }
 
-const STARTS: ["now" | "countdown" | "key", string][] = [
-  ["now", "Right away"],
-  ["countdown", "After countdown"],
-  ["key", "On a key"],
+const starts = (t: TFn): ["now" | "countdown" | "key", string][] => [
+  ["now", t("settings-start-now")],
+  ["countdown", t("settings-start-countdown")],
+  ["key", t("settings-start-key")],
 ];
 
-const COUNTDOWNS: [string, string][] = [
-  ["3", "3 s"],
-  ["5", "5 s"],
-  ["10", "10 s"],
-];
+const countdowns = (t: TFn): [string, string][] =>
+  ["3", "5", "10"].map((n) => [n, t("settings-countdown-seconds", { seconds: n })]);
 
 interface Screenshots {
   /** macOS 14 or later. */
@@ -148,6 +147,7 @@ const SWITCH =
 
 /** "after [N] days": a typed number is saved on Enter or when the field loses focus. */
 function DaysField({ days, onSave }: { days: number; onSave: (d: number) => void }) {
+  const t = useT();
   const [draft, setDraft] = useState(String(days));
   useEffect(() => setDraft(String(days)), [days]);
   const commit = () => {
@@ -160,20 +160,22 @@ function DaysField({ days, onSave }: { days: number; onSave: (d: number) => void
   };
   return (
     <label className="flex items-center gap-1.5 text-muted">
-      after
+      {rich(t("settings-cleanup-after", { count: Number(draft) || days }), {
+        field: () => (
       <input
         type="number"
         inputMode="numeric"
         min={1}
         max={MAX_CLEANUP_DAYS}
-        aria-label="Days to keep captures"
+        aria-label={t("settings-cleanup-days-label")}
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
         onBlur={commit}
         onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
         className="h-6 w-12 rounded-md bg-card px-1.5 text-center text-ink shadow-[0_0_0_0.5px_var(--color-edge-strong)] focus-visible:outline-2 focus-visible:outline-cursor"
       />
-      days
+        ),
+      })}
     </label>
   );
 }
@@ -226,10 +228,11 @@ const MCP_NAME = "snaptocursor";
 
 
 function CopyButton({ label, text }: { label: string; text: string }) {
+  const t = useT();
   const [copied, setCopied] = useState(false);
   return (
     <span className="flex items-center gap-2">
-      {copied && <span className="text-xs text-ok">Copied</span>}
+      {copied && <span className="text-xs text-ok">{t("settings-copied")}</span>}
       <MacButton
         onClick={async () => {
           await navigator.clipboard.writeText(text);
@@ -243,12 +246,12 @@ function CopyButton({ label, text }: { label: string; text: string }) {
   );
 }
 
-function ConfigBlock({ label, text }: { label: string; text: string }) {
+function ConfigBlock({ title, button, text }: { title: string; button: string; text: string }) {
   return (
     <div className="px-3.5 py-2.5">
       <div className="flex items-center justify-between gap-3">
-        <span>{label.replace("Copy ", "")}</span>
-        <CopyButton label={label} text={text} />
+        <span>{title}</span>
+        <CopyButton label={button} text={text} />
       </div>
       <code className="mt-2 block rounded-md bg-haze px-2.5 py-2 font-mono text-[11.5px] break-all text-muted">{text}</code>
     </div>
@@ -286,10 +289,10 @@ function Segmented<T extends string>({
 }
 
 type Appearance = "system" | "light" | "dark";
-const APPEARANCES: [Appearance, string][] = [
-  ["system", "System"],
-  ["light", "Light"],
-  ["dark", "Dark"],
+const appearances = (t: TFn): [Appearance, string][] => [
+  ["system", t("settings-appearance-system")],
+  ["light", t("settings-appearance-light")],
+  ["dark", t("settings-appearance-dark")],
 ];
 
 export default function App() {
@@ -340,11 +343,11 @@ export default function App() {
         setError(null);
       }
     } catch (e) {
-      if (mine === seq.current) setError(`Could not read status: ${e}`);
+      if (mine === seq.current) setError(t("settings-error-read-status", { error: String(e) }));
     } finally {
       if (mine === seq.current) inFlight.current = false;
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     refresh();
@@ -380,7 +383,7 @@ export default function App() {
   };
 
   if (!status) {
-    return <main className="min-h-screen p-6 text-[13px]">{error ?? "Loading…"}</main>;
+    return <main className="min-h-screen p-6 text-[13px]">{error ?? t("settings-loading")}</main>;
   }
 
   const urlsKey = status.pairing_urls.join("\n");
@@ -388,7 +391,7 @@ export default function App() {
   const { accessibility, notifications } = status.permissions;
   const windows = status.platform === "windows";
   const mac = !status.platform || status.platform === "mac";
-  const pc = mac ? "Mac" : "PC";
+  const pc: Computer = mac ? "mac" : "pc";
   const notificationsOk = notifications === "granted";
   const mode = status.delivery.mode;
   const folderName = status.delivery.folder_name;
@@ -437,33 +440,33 @@ export default function App() {
   // Wayland only: the desktop has to allow SnapToCursor to press Ctrl+V. The row's button asks
   // through the same command as the macOS Accessibility one.
   const keyboard = status.session === "wayland" ? (status.permissions.keyboard ?? null) : null;
-  const keyboardButton = keyboard === "refused" ? "Ask again" : "Allow";
+  const keyboardButton = keyboard === "refused" ? t("settings-ask-again") : t("settings-allow");
   const warnings: { which: PermissionPane; text: string; button?: string }[] = [];
   if (windows && status.network_public) {
     warnings.push({
       which: "network",
-      text: "This Wi-Fi is set to Public, so Windows Firewall keeps phones out. Set it to Private.",
+      text: t("settings-warn-network-public"),
     });
   }
   if (keyboard && keyboard !== "granted" && mode === "paste") {
     warnings.push({
       which: "accessibility",
-      text: "Keyboard access is off, so SnapToCursor can't paste into your apps.",
+      text: t("settings-warn-keyboard-off"),
       button: keyboardButton,
     });
   }
   if (mac && !accessibility && mode === "paste") {
-    warnings.push({ which: "accessibility", text: "Accessibility is off, so SnapToCursor can't paste into your apps." });
+    warnings.push({ which: "accessibility", text: t("settings-warn-accessibility-off") });
   }
   if (mac && shots?.supported && !screenRecordingOk) {
-    warnings.push({ which: "screen_recording", text: "Screen Recording is off, so SnapToCursor can't take screenshots." });
+    warnings.push({ which: "screen_recording", text: t("settings-warn-screen-recording-off") });
   }
   // Only an explicit Denied warns: the notification plugin never asks for authorization,
   // so NotDetermined can last forever while notifications still show.
   if (notifications === "denied") {
     warnings.push({
       which: "notifications",
-      text: "Notifications are off, so you won't be told when an agent asks for a capture.",
+      text: t("settings-warn-notifications-off"),
     });
   }
   const problems = [...status.problems, ...(error ? [error] : []), ...(actionError ? [actionError] : [])];
@@ -485,7 +488,7 @@ export default function App() {
           <Dot color={ok ? "bg-ok" : "bg-danger"} />
           {text}
         </span>
-        {!ok && <MacButton onClick={() => openSettings(which)}>Open Settings</MacButton>}
+        {!ok && <MacButton onClick={() => openSettings(which)}>{t("settings-open-settings")}</MacButton>}
       </span>
     </Row>
   );
@@ -503,7 +506,7 @@ export default function App() {
         </h1>
         <span className="flex items-center gap-1.5 text-muted">
           <Dot color={status.phone_connected ? "bg-ok" : "bg-dot-off"} />
-          {status.phone_connected ? "Phone connected" : "No phone connected"}
+          {status.phone_connected ? t("settings-phone-connected") : t("settings-no-phone-connected")}
         </span>
       </header>
 
@@ -519,38 +522,42 @@ export default function App() {
         </div>
       )}
 
-      <Group title="Update">
+      <Group title={t("settings-group-update")}>
         <Row>
           {!status.update.available ? (
             <>
               <div className="flex-1">
-                Version {status.update.current}
+                {t("settings-version", { version: status.update.current })}
                 <div className="mt-0.5 text-xs text-muted">
                   {status.update.checking ? (
-                    "Checking…"
+                    t("settings-checking")
                   ) : status.update.check_failed ? (
-                    <span className="text-danger">Couldn't reach GitHub. Try again.</span>
+                    <span className="text-danger">{t("settings-check-failed")}</span>
                   ) : (
-                    `${checkedAgo(status.update.checked_at ?? null, Date.now() / 1000)} · checks every 6 hours`
+                    t("settings-update-schedule", {
+                      checked: checkedAgo(status.update.checked_at ?? null, Date.now() / 1000, t),
+                    })
                   )}
                 </div>
               </div>
-              <MacButton onClick={checkForUpdates}>Check now</MacButton>
+              <MacButton onClick={checkForUpdates}>{t("settings-check-now")}</MacButton>
             </>
           ) : status.update.downloading ? (
-            <span className="text-muted">Downloading update…</span>
+            <span className="text-muted">{t("settings-downloading-update")}</span>
           ) : (
             <>
               <div className="flex-1">
-                SnapToCursor {status.update.available} is available
+                {t("settings-update-available", { version: status.update.available })}
                 <div className="mt-0.5 text-xs text-muted">
                   {status.update.self_update === false
-                    ? "Opens the download page."
-                    : "Installing restarts SnapToCursor."}
+                    ? t("settings-update-opens-download-page")
+                    : t("settings-update-restarts")}
                 </div>
               </div>
               <MacButton primary onClick={installUpdate}>
-                {status.update.self_update === false ? "Get" : "Update to"} {status.update.available}
+                {status.update.self_update === false
+                  ? t("settings-update-get", { version: status.update.available })
+                  : t("settings-update-to", { version: status.update.available })}
               </MacButton>
             </>
           )}
@@ -574,7 +581,7 @@ export default function App() {
               <Row key={w.which}>
                 <span>{w.text}</span>
                 <MacButton primary onClick={() => openSettings(w.which)}>
-                  {w.button ?? "Open Settings"}
+                  {w.button ?? t("settings-open-settings")}
                 </MacButton>
               </Row>
             ))}
@@ -584,20 +591,19 @@ export default function App() {
 
       {status.tray_missing && (
         <p className="mb-5 text-xs text-muted">
-          Your desktop can't show SnapToCursor's icon in the top bar. On GNOME, turn on the AppIndicator
-          extension. Everything in the menu is also here.
+          {t("settings-tray-missing")}
         </p>
       )}
 
-      <Group title="Phone">
+      <Group title={t("settings-group-phone")}>
         {status.pairing_urls.length > 0 ? (
           <div className="flex items-center gap-[18px] p-4">
             <PairingQr url={status.pairing_urls[0]} />
             <div className="min-w-0">
               <p className="leading-[1.45]">
-                <b className="font-semibold">{scanHint(status.phone_seen).title}</b>
+                <b className="font-semibold">{scanHint(status.phone_seen, t).title}</b>
                 <br />
-                <span className="text-muted">{scanHint(status.phone_seen).detail}</span>
+                <span className="text-muted">{scanHint(status.phone_seen, t).detail}</span>
               </p>
               <div className="mt-2 mb-2.5 space-y-0.5">
                 {status.pairing_urls.map((u) => (
@@ -607,23 +613,23 @@ export default function App() {
                 ))}
               </div>
               <div className="flex gap-2">
-                <MacButton onClick={() => act(() => navigator.clipboard.writeText(status.pairing_urls[0]))}>Copy link</MacButton>
-                <MacButton onClick={() => setRevealedKey(revealed ? null : urlsKey)}>{revealed ? "Hide" : "Show"}</MacButton>
+                <MacButton onClick={() => act(() => navigator.clipboard.writeText(status.pairing_urls[0]))}>{t("settings-copy-link")}</MacButton>
+                <MacButton onClick={() => setRevealedKey(revealed ? null : urlsKey)}>{revealed ? t("settings-hide") : t("settings-show")}</MacButton>
               </div>
             </div>
           </div>
         ) : (
           <Row>
-            <span>No network address found. Connect this {pc} to Wi-Fi.</span>
+            <span>{t("settings-no-network", { computer: pc })}</span>
           </Row>
         )}
         <Row>
           <div className="flex-1">
             <label htmlFor="phone-name" className="cursor-pointer">
-              Name on phone
+              {t("settings-name-on-phone")}
             </label>
             <div className="mt-0.5 text-xs text-muted">
-              Tells this {pc} apart on your Home Screen. Short names fit best; re-add the icon to rename it.
+              {t("settings-name-on-phone-detail", { computer: pc })}
             </div>
           </div>
           <NameField
@@ -636,11 +642,10 @@ export default function App() {
         <Row>
           <div className="flex-1">
             <label htmlFor="paste-at-cursor" className="cursor-pointer">
-              Paste at cursor
+              {t("settings-paste-at-cursor")}
             </label>
             <div className="mt-0.5 text-xs text-muted">
-              Also pastes what you send from the phone where your cursor is.
-              {windows && mode === "paste" && " Apps running as administrator don't take it: press Ctrl+V there yourself."}
+              {windows && mode === "paste" ? t("settings-paste-at-cursor-detail-windows") : t("settings-paste-at-cursor-detail")}
             </div>
           </div>
           <input
@@ -654,27 +659,27 @@ export default function App() {
         </Row>
       </Group>
 
-      <Group title="Saving">
+      <Group title={t("settings-group-saving")}>
         <Row>
           <div className="flex-1">
-            Save folder
+            {t("settings-save-folder")}
             <div className="mt-0.5 text-xs text-muted">
-              Screenshots, recordings and what you send from the phone. Each is also copied, ready to paste.
+              {t("settings-save-folder-detail")}
             </div>
           </div>
           <span className="flex shrink-0 items-center gap-2.5">
-            <span className="text-muted">{folderName ?? "Downloads"}</span>
-            <MacButton onClick={showFolder}>{mac ? "Show in Finder" : windows ? "Show in File Explorer" : "Show in your file manager"}</MacButton>
-            <MacButton onClick={chooseFolder}>Change…</MacButton>
+            <span className="text-muted">{folderName ?? t("settings-downloads")}</span>
+            <MacButton onClick={showFolder}>{mac ? t("settings-show-in-finder") : windows ? t("settings-show-in-explorer") : t("settings-show-in-file-manager")}</MacButton>
+            <MacButton onClick={chooseFolder}>{t("settings-change-folder")}</MacButton>
           </span>
         </Row>
         <Row>
           <div className="flex-1">
             <label htmlFor="cleanup" className="cursor-pointer">
-              Delete old captures
+              {t("settings-cleanup")}
             </label>
             <div className="mt-0.5 text-xs text-muted">
-              Only the ones SnapToCursor saved; nothing else in the folder is touched.
+              {t("settings-cleanup-detail")}
             </div>
           </div>
           <span className="flex items-center gap-3">
@@ -692,12 +697,12 @@ export default function App() {
       </Group>
 
       {shots && (
-        <Group title="Screenshots">
+        <Group title={t("settings-group-screenshots")}>
           {shots.supported ? (
             <>
               <Row>
                 <div className="flex-1">
-                  Shortcut
+                  {t("settings-shortcut")}
                   {(shortcutError ?? shots.shortcut_error) && (
                     <div className="mt-0.5 text-xs text-danger">{shortcutError ?? shots.shortcut_error}</div>
                   )}
@@ -712,7 +717,7 @@ export default function App() {
           ) : (
             <Row>
               <span className="text-muted">
-                {mac ? "Screenshots need macOS 14 Sonoma or later." : "Screenshots need a desktop session."}
+                {mac ? t("settings-screenshots-need-macos-14") : t("settings-screenshots-need-desktop")}
               </span>
             </Row>
           )}
@@ -720,12 +725,12 @@ export default function App() {
       )}
 
       {rec && (
-        <Group title="Screen recordings">
+        <Group title={t("settings-group-recordings")}>
           {rec.supported ? (
             <>
               <Row>
                 <div className="flex-1">
-                  Shortcut
+                  {t("settings-shortcut")}
                   {(recShortcutError ?? rec.shortcut_error) && (
                     <div className="mt-0.5 text-xs text-danger">{recShortcutError ?? rec.shortcut_error}</div>
                   )}
@@ -737,9 +742,9 @@ export default function App() {
                 />
               </Row>
               <Row>
-                <span>Format</span>
+                <span>{t("settings-format")}</span>
                 <Segmented
-                  label="Format"
+                  label={t("settings-format")}
                   name="recording-format"
                   options={recordingFormats(rec.video_label)}
                   value={rec.config.format}
@@ -748,24 +753,24 @@ export default function App() {
               </Row>
               <Row>
                 <div>
-                  Start recording
-                  <div className="mt-0.5 text-xs text-muted">Once the area is picked; T in the picker switches</div>
+                  {t("settings-start-recording")}
+                  <div className="mt-0.5 text-xs text-muted">{t("settings-start-recording-detail")}</div>
                 </div>
                 <Segmented
-                  label="Start recording"
+                  label={t("settings-start-recording")}
                   name="recording-start"
-                  options={STARTS}
+                  options={starts(t)}
                   value={rec.config.start}
                   onChange={setRecordingStart}
                 />
               </Row>
               {rec.config.start === "countdown" && (
                 <Row>
-                  <span>Count down from</span>
+                  <span>{t("settings-count-down-from")}</span>
                   <Segmented
-                    label="Count down from"
+                    label={t("settings-count-down-from")}
                     name="recording-countdown"
-                    options={COUNTDOWNS}
+                    options={countdowns(t)}
                     value={String(rec.config.countdown_s)}
                     onChange={(v) => setRecordingCountdown(Number(v))}
                   />
@@ -773,13 +778,13 @@ export default function App() {
               )}
               <Row>
                 <div>
-                  Record computer audio
-                  <div className="mt-0.5 text-xs text-muted">Sound from apps, not the microphone</div>
+                  {t("settings-computer-audio")}
+                  <div className="mt-0.5 text-xs text-muted">{t("settings-computer-audio-detail")}</div>
                 </div>
                 <input
                   type="checkbox"
                   role="switch"
-                  aria-label="Record computer audio"
+                  aria-label={t("settings-computer-audio")}
                   checked={rec.config.computer_audio}
                   onChange={(e) => setRecordingAudio(e.target.checked)}
                   className={SWITCH}
@@ -787,23 +792,23 @@ export default function App() {
               </Row>
               <Row>
                 <div>
-                  Microphone
+                  {t("settings-microphone")}
                   {rec.mic_permission === "denied" && rec.config.mic_device !== null && (
                     <div className="mt-0.5 text-xs text-danger">
-                      Microphone access is off; recordings have no voice.
+                      {t("settings-microphone-denied")}
                     </div>
                   )}
                 </div>
                 <select
-                  aria-label="Microphone"
+                  aria-label={t("settings-microphone")}
                   value={rec.config.mic_device ?? ""}
                   onChange={(e) => setRecordingMic(e.target.value === "" ? null : e.target.value)}
                   className="h-[26px] max-w-[220px] cursor-pointer truncate rounded-[6px] bg-field px-2 text-[12.5px] focus-visible:outline-2 focus-visible:outline-cursor"
                 >
-                  <option value="">Off</option>
+                  <option value="">{t("settings-off")}</option>
                   {rec.config.mic_device !== null && !rec.mic_devices.some((d) => d.id === rec.config.mic_device) && (
                     <option value={rec.config.mic_device}>
-                      {rec.config.mic_device === "default" ? "Default microphone" : rec.config.mic_device}
+                      {rec.config.mic_device === "default" ? t("settings-default-microphone") : rec.config.mic_device}
                     </option>
                   )}
                   {rec.mic_devices.map((d) => (
@@ -815,15 +820,15 @@ export default function App() {
               </Row>
               <Row>
                 <div>
-                  Show clicks
+                  {t("settings-show-clicks")}
                   <div className="mt-0.5 text-xs text-muted">
-                    Draws a ring where you click into the video. Agents always get the clicks as text.
+                    {t("settings-show-clicks-detail")}
                   </div>
                 </div>
                 <input
                   type="checkbox"
                   role="switch"
-                  aria-label="Show clicks"
+                  aria-label={t("settings-show-clicks")}
                   checked={rec.config.show_clicks}
                   onChange={(e) => setRecordingClicks(e.target.checked)}
                   className={SWITCH}
@@ -836,37 +841,37 @@ export default function App() {
                 {rec.unsupported_reason
                   ? rec.unsupported_reason
                   : windows
-                    ? "Screen recordings need Windows 10 version 2004 or later."
+                    ? t("settings-recordings-need-windows")
                     : mac
-                      ? "Screen recordings need macOS 15 Sequoia or later."
-                      : "Screen recordings need the ScreenCast portal and GStreamer's PipeWire and VP8 plugins (gstreamer1.0-pipewire, gstreamer1.0-plugins-good)."}
+                      ? t("settings-recordings-need-macos-15")
+                      : t("settings-recordings-need-linux")}
               </span>
             </Row>
           )}
         </Group>
       )}
 
-      <Group title="Agents">
+      <Group title={t("settings-group-agents")}>
         <Row>
           <div>
-            Claude Code
-            <div className="mt-0.5 text-xs text-muted">Adds SnapToCursor with one Terminal command</div>
+            {t("settings-claude-code")}
+            <div className="mt-0.5 text-xs text-muted">{t("settings-claude-code-detail")}</div>
           </div>
-          <CopyButton label="Copy command" text={addCommand} />
+          <CopyButton label={t("settings-copy-command")} text={addCommand} />
         </Row>
         <details className="group">
           <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between px-3.5 py-2 [&::-webkit-details-marker]:hidden">
-            <span>Cursor and other apps</span>
+            <span>{t("settings-other-apps")}</span>
             <span className="text-faint">
-              <span className="group-open:hidden">Show config ›</span>
-              <span className="hidden group-open:inline">Hide config</span>
+              <span className="group-open:hidden">{t("settings-show-config")}</span>
+              <span className="hidden group-open:inline">{t("settings-hide-config")}</span>
             </span>
           </summary>
           <div className="border-t-[0.5px] border-line">
-            <ConfigBlock label="Copy HTTP config" text={httpConfig} />
-            <ConfigBlock label="Copy stdio config" text={stdioConfig} />
+            <ConfigBlock title={t("settings-http-config")} button={t("settings-copy-http-config")} text={httpConfig} />
+            <ConfigBlock title={t("settings-stdio-config")} button={t("settings-copy-stdio-config")} text={stdioConfig} />
             <p className="px-3.5 pb-3 text-xs text-muted">
-              Tools that only start a command use the stdio form; they launch SnapToCursor if it isn't running.
+              {t("settings-stdio-detail")}
             </p>
           </div>
         </details>
@@ -875,20 +880,20 @@ export default function App() {
       {/* Windows has no Accessibility permission, and toasts need no permission up front. Linux X11
           needs none either; Wayland asks for Keyboard access. */}
       {keyboard && (
-        <Group title="Permissions">
+        <Group title={t("settings-group-permissions")}>
           <Row>
             <div>
-              Keyboard access
+              {t("settings-keyboard-access")}
               {keyboard === "refused" && (
                 <div className="mt-0.5 text-xs text-muted">
-                  Your desktop didn't allow it. Ask again, or press Ctrl+V yourself after each capture.
+                  {t("settings-keyboard-refused")}
                 </div>
               )}
             </div>
             <span className="flex items-center gap-3">
               <span className="flex items-center gap-1.5">
                 <Dot color={keyboard === "granted" ? "bg-ok" : "bg-danger"} />
-                {keyboard === "granted" ? "Allowed" : "Not allowed"}
+                {keyboard === "granted" ? t("settings-allowed") : t("settings-not-allowed")}
               </span>
               {keyboard !== "granted" && (
                 <MacButton onClick={() => openSettings("accessibility")}>{keyboardButton}</MacButton>
@@ -898,28 +903,33 @@ export default function App() {
         </Group>
       )}
       {mac && (
-        <Group title="Permissions">
+        <Group title={t("settings-group-permissions")}>
           {permission(
-            "Accessibility",
+            t("settings-accessibility"),
             accessibility,
-            accessibility ? "Allowed" : "Off",
+            accessibility ? t("settings-allowed") : t("settings-off"),
             "accessibility",
-            accessibility ? undefined : "After updating SnapToCursor you may need to allow it again.",
+            accessibility ? undefined : t("settings-accessibility-after-update"),
           )}
           {permission(
-            "Notifications",
+            t("settings-notifications"),
             notificationsOk,
-            notificationsOk ? "Allowed" : notifications === "denied" ? "Off" : "Not asked yet",
+            notificationsOk ? t("settings-allowed") : notifications === "denied" ? t("settings-off") : t("settings-not-asked"),
             "notifications",
           )}
           {shots?.supported &&
-            permission("Screen Recording", screenRecordingOk, screenRecordingOk ? "Allowed" : "Off", "screen_recording")}
+            permission(
+              t("settings-screen-recording"),
+              screenRecordingOk,
+              screenRecordingOk ? t("settings-allowed") : t("settings-off"),
+              "screen_recording",
+            )}
           {rec?.supported && (
             <Row>
               <div>
-                Microphone
+                {t("settings-microphone")}
                 {rec.mic_permission === "not_asked" && (
-                  <div className="mt-0.5 text-xs text-muted">Asked the first time you turn on Mic</div>
+                  <div className="mt-0.5 text-xs text-muted">{t("settings-microphone-not-asked")}</div>
                 )}
               </div>
               <span className="flex items-center gap-3">
@@ -934,11 +944,15 @@ export default function App() {
                     }
                   />
                   <span>
-                    {rec.mic_permission === "allowed" ? "Allowed" : rec.mic_permission === "denied" ? "Off" : "Not asked yet"}
+                    {rec.mic_permission === "allowed"
+                      ? t("settings-allowed")
+                      : rec.mic_permission === "denied"
+                        ? t("settings-off")
+                        : t("settings-not-asked")}
                   </span>
                 </span>
                 {rec.mic_permission === "denied" && (
-                  <MacButton onClick={() => act(() => invoke("recording_open_mic_settings"))}>Open Settings</MacButton>
+                  <MacButton onClick={() => act(() => invoke("recording_open_mic_settings"))}>{t("settings-open-settings")}</MacButton>
                 )}
               </span>
             </Row>
@@ -946,13 +960,19 @@ export default function App() {
         </Group>
       )}
 
-      <Group title="General">
+      <Group title={t("settings-group-general")}>
         <Row>
           <div>
-            Appearance
-            <div className="mt-0.5 text-xs text-muted">Settings and the editors; toolbars stay black</div>
+            {t("settings-appearance")}
+            <div className="mt-0.5 text-xs text-muted">{t("settings-appearance-detail")}</div>
           </div>
-          <Segmented label="Appearance" name="appearance" options={APPEARANCES} value={appearance} onChange={setAppearance} />
+          <Segmented
+            label={t("settings-appearance")}
+            name="appearance"
+            options={appearances(t)}
+            value={appearance}
+            onChange={setAppearance}
+          />
         </Row>
         {language && (
           <Row>
@@ -982,7 +1002,7 @@ export default function App() {
         )}
         <Row>
           <label htmlFor="login" className="flex-1 cursor-pointer">
-            Open at login
+            {t("settings-open-at-login")}
           </label>
           <input
             id="login"
@@ -998,7 +1018,7 @@ export default function App() {
       <Group>
         {confirming ? (
           <div className="space-y-2.5 px-3.5 py-3">
-            <p>Unpair phone? This makes a new code; the paired phone stops working.</p>
+            <p>{t("settings-unpair-confirm")}</p>
             <div className="flex gap-2">
               <button
                 type="button"
@@ -1010,29 +1030,29 @@ export default function App() {
                   })
                 }
               >
-                Confirm
+                {t("settings-confirm")}
               </button>
-              <MacButton onClick={() => setConfirming(false)}>Cancel</MacButton>
+              <MacButton onClick={() => setConfirming(false)}>{t("settings-cancel")}</MacButton>
             </div>
           </div>
         ) : (
           <Row>
             <button type="button" className="text-danger" onClick={() => setConfirming(true)}>
-              Unpair phone…
+              {t("settings-unpair")}
             </button>
           </Row>
         )}
       </Group>
 
       <footer className="mt-2 text-center text-xs text-muted">
-        <span>SnapToCursor {status.update.current}</span>
+        <span>{t("settings-footer-version", { version: status.update.current })}</span>
         {" · "}
         <button type="button" className="underline underline-offset-2 hover:text-ink" onClick={reportIssue}>
-          Report an issue
+          {t("settings-report-issue")}
         </button>
         {" · "}
         <button type="button" className="underline underline-offset-2 hover:text-ink" onClick={requestFeature}>
-          Request a feature
+          {t("settings-request-feature")}
         </button>
       </footer>
     </main>

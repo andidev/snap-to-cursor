@@ -7,6 +7,9 @@ vi.mock("qrcode", () => ({
 }));
 import { invoke } from "@tauri-apps/api/core";
 import App from "../src/App";
+import { Provider } from "../src/i18n";
+import { Translator } from "@snaptocursor/i18n";
+import enSettings from "../../../locales/en/settings.ftl?raw";
 import { shortcutFromKey, shortcutSymbols } from "../src/screenshot/shortcut";
 
 const TOKEN = "s3cretTok3n";
@@ -76,6 +79,19 @@ async function renderApp() {
 }
 
 describe("settings App", () => {
+  it("Settings renders in en-XA", async () => {
+    render(
+      <Provider translator={new Translator("en-XA", enSettings)}>
+        <App />
+      </Provider>,
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.queryByText("Phone")).toBeNull();
+    expect(screen.getAllByText(/^⟦.*⟧$/).length).toBeGreaterThan(20);
+  });
+
   it("renders the QR for the first URL and the URLs as text", async () => {
     await renderApp();
     expect(screen.getByText("Phone")).toBeTruthy();

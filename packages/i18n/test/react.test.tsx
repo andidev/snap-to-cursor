@@ -25,3 +25,26 @@ describe("createI18n", () => {
     expect(container.textContent?.startsWith("⟦Ĥéļļö")).toBe(true);
   });
 });
+
+describe("useT", () => {
+  it("is the same function until the language changes", () => {
+    const { Provider, useT } = createI18n(new Translator("en", "a = A"));
+    const seen: unknown[] = [];
+    function Probe() {
+      seen.push(useT());
+      return null;
+    }
+    const xa = new Translator("en-XA", "a = A");
+    const { rerender } = render(
+      <Provider translator={xa}>
+        <Probe />
+      </Provider>,
+    );
+    rerender(
+      <Provider translator={xa}>
+        <Probe />
+      </Provider>,
+    );
+    expect(seen[0]).toBe(seen[1]);
+  });
+});

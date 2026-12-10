@@ -8,8 +8,10 @@ import {
   PairRequestBox,
   scanHint,
   type AgentRequest,
+  type Computer,
   type PairRequest,
 } from "./ui";
+import { useT } from "./i18n";
 
 /** The part of `get_status` this window reads. */
 interface PairStatus {
@@ -35,6 +37,7 @@ const QR_SIZE_WITH_BANNER = 160;
  * waiting with no phone connected. Settings keeps the rest (the link as text, the name, unpairing).
  */
 export default function PairWindow() {
+  const t = useT();
   const [status, setStatus] = useState<PairStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -44,9 +47,9 @@ export default function PairWindow() {
       setStatus(await invoke<PairStatus>("get_status"));
       setError(null);
     } catch (e) {
-      setError(`Could not read status: ${e}`);
+      setError(t("settings-error-read-status", { error: String(e) }));
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     let live = true;
@@ -72,7 +75,7 @@ export default function PairWindow() {
   }, [refresh]);
 
   if (!status) {
-    return <main className="min-h-screen p-6 text-[13px]">{error ?? "Loading…"}</main>;
+    return <main className="min-h-screen p-6 text-[13px]">{error ?? t("settings-loading")}</main>;
   }
 
   const answer = async (allow: boolean) => {
@@ -86,11 +89,11 @@ export default function PairWindow() {
   };
 
   const url = status.pairing_urls[0];
-  const pc = status.platform === "mac" || !status.platform ? "Mac" : "PC";
+  const pc: Computer = status.platform === "mac" || !status.platform ? "mac" : "pc";
   const agent = status.agent_request && !status.phone_connected ? status.agent_request : null;
-  const hint = scanHint(status.phone_seen);
+  const hint = scanHint(status.phone_seen, t);
   // macOS only, and only when captures are pasted: without Accessibility a capture is just copied.
-  const askPaste = pc === "Mac" && status.delivery.mode === "paste";
+  const askPaste = pc === "mac" && status.delivery.mode === "paste";
   const allowPaste = async () => {
     try {
       await invoke("open_permission_settings", { which: "accessibility" });
@@ -120,7 +123,7 @@ export default function PairWindow() {
             <span className="text-muted">{hint.detail}</span>
           </p>
           <div className="mt-3 flex items-center gap-2">
-            {copied && <span className="text-xs text-ok">Copied</span>}
+            {copied && <span className="text-xs text-ok">{t("settings-copied")}</span>}
             <MacButton
               onClick={async () => {
                 await navigator.clipboard.writeText(url);
@@ -128,18 +131,18 @@ export default function PairWindow() {
                 setTimeout(() => setCopied(false), 1500);
               }}
             >
-              Copy link
+              {t("settings-copy-link")}
             </MacButton>
           </div>
           {askPaste && <PastePermission allowed={status.permissions.accessibility} onAllow={allowPaste} />}
         </>
       ) : (
-        <p className="mt-10">No network address found. Connect this {pc} to Wi-Fi.</p>
+        <p className="mt-10">{t("settings-no-network", { computer: pc })}</p>
       )}
       {error && <p className="mt-3 text-xs text-danger">{error}</p>}
       <p className="mt-auto flex items-center gap-1.5 pt-4 text-muted" role="status">
         <Dot color={status.phone_connected ? "bg-ok" : "bg-dot-off"} />
-        {status.phone_connected ? "Phone connected" : "No phone connected"}
+        {status.phone_connected ? t("settings-phone-connected") : t("settings-no-phone-connected")}
       </p>
     </main>
   );
@@ -150,24 +153,25 @@ export default function PairWindow() {
  * so that photo is pasted rather than only copied.
  */
 function PastePermission({ allowed, onAllow }: { allowed: boolean; onAllow: () => void }) {
+  const t = useT();
   if (allowed) {
     return (
       <p className="mt-4 flex items-center gap-1.5 text-muted">
         <Dot color="bg-ok" />
-        Pasting allowed
+        {t("settings-pasting-allowed")}
       </p>
     );
   }
   return (
     <div className="mt-4 flex w-full items-center gap-3 rounded-[10px] bg-card px-3 py-2.5 text-left shadow-[0_0_0_0.5px_var(--color-edge)]">
       <div className="min-w-0 flex-1 leading-[1.35]">
-        <b className="font-semibold">Allow pasting</b>
+        <b className="font-semibold">{t("settings-allow-pasting")}</b>
         <div className="text-xs text-muted">
-          Turn on SnapToCursor under Accessibility, so photos paste where your cursor is.
+          {t("settings-allow-pasting-detail")}
         </div>
       </div>
       <MacButton primary onClick={onAllow}>
-        Allow…
+        {t("settings-allow-ellipsis")}
       </MacButton>
     </div>
   );

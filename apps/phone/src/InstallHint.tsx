@@ -2,7 +2,7 @@ import { useEffect, useId, useState, type ReactNode } from "react";
 import type { TFn } from "@snaptocursor/i18n";
 import { useT } from "./i18n";
 import { AddToPhoneIcon, PlusSquareIcon, ShareIcon, SmallCloseIcon } from "./icons";
-import { rich } from "./rich";
+import { rich } from "@snaptocursor/i18n";
 
 const DISMISSED_KEY = "stc.installHint";
 
