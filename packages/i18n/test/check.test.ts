@@ -34,3 +34,16 @@ describe("lintLiterals", () => {
     expect(lintLiterals({ "a.tsx": "<b>3 s</b>" })).toHaveLength(1);
   });
 });
+
+describe("checkIdsUsed in Rust", () => {
+  it("counts an ID written as a full literal anywhere in a .rs file", () => {
+    const en = { "en/desktop.ftl": "tray-quit = Quit\n" };
+    expect(checkIdsUsed(en, { "app.rs": 'let quit = tray_item(app, "quit", "tray-quit")?;' })).toEqual([]);
+  });
+  it("still needs t( in TypeScript", () => {
+    const en = { "en/phone.ftl": "phone-ok = OK\n" };
+    expect(checkIdsUsed(en, { "App.tsx": 'const id = "phone-ok";' })).toEqual([
+      { file: "en/phone.ftl", message: "phone-ok is never used" },
+    ]);
+  });
+});

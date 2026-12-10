@@ -406,3 +406,18 @@ What changes:
   - **VP8 threads on bare metal.** The encoder runs one thread under a hypervisor (libvpx's multithreaded VP8 hung a VirtualBox guest) and up to 4 on real hardware (`SNAPTOCURSOR_VP8_THREADS` overrides it). A VM can't test the multithreaded path: on a real PC, record a whole screen for a minute and check the clip has no frozen stretches and the app stays responsive.
 
 - [ ] start  - [ ] area, screen  - [ ] portal dialog, Cancel, Share, no dialog later  - [ ] GNOME's Stop sharing  - [ ] mic on, off, no capture device  - [ ] mic device list  - [ ] computer audio  - [ ] show clicks (Xorg), none on Wayland  - [ ] countdown  - [ ] pause  - [ ] restart and discard under 10 s  - [ ] restart and discard over 10 s, pill and dialog  - [ ] tray menu, title and red dot (GNOME, Plasma)  - [ ] editor plays `take.webm` and trims  - [ ] filmstrip  - [ ] WebM and GIF; MP4 with plugins-bad  - [ ] GIF with mic  - [ ] clipboard in Slack, Files, Claude Code  - [ ] folder  - [ ] Esc rules  - [ ] Edit Last Capture  - [ ] agent results  - [ ] click times (Xorg)  - [ ] failed export  - [ ] our UI off the recorded area  - [ ] Alt+Shift+1 during a recording  - [ ] pill placement in the work area  - [ ] two displays  - [ ] Settings shortcut  - [ ] unsupported  - [ ] AppImage  - [ ] no AppIndicator  - [ ] cold start
+
+## 18. Pseudo-locale pass
+
+Every string should come from `locales/`, so a fake language shows any text that doesn't. Pseudo (en-XA) accents each letter, makes the text about a third longer, and wraps each message in `⟦…⟧`. Use a debug build (Pseudo is offered only there) run from a terminal. Results go in `checklist-results-<date>-translations.md`.
+
+Steps:
+1. **Switch.** Settings → General → Language: Pseudo (en-XA). Settings changes at once, with no restart, and keeps the scroll position.
+2. **Every window.** Open, in turn: Settings (scroll to the end, open "Cursor and other apps"), Connect a phone…, the screenshot picker (⌘⇧1; move over a window, press V, hover each toolbar button), the screenshot editor (draw each tool, select a mark, select two, hover every menu button), the recording ready control (Mic, Show clicks, countdown and on a key), the pill (hover each button, press Discard, Restart), and the recording editor (hover the trim handles, choose GIF on a long clip). Every visible text and tooltip shows `⟦…⟧`. Look for plain English, and for text that is cut off, overlaps, or pushes a button out of its bar.
+3. **Tray and notifications.** Open the tray menu, during a recording too, and send a test request: the menu items and the notification are pseudo-localized. Check for updates from the tray: the dialog is too.
+4. **The agent stays English.** From Claude Code, call `request_photo` and answer it from the phone, then `get_latest_capture`. The tool results, and the error when you decline, are plain English.
+5. **The phone.** Open the phone page with `?lang=en-XA` added to the address: it is pseudo-localized. Without it, an English phone shows English.
+6. **Back to System.** Set Language back to System (English): every open window and the tray menu go back to English without a restart.
+7. **`SNAPTOCURSOR_LANG`.** Quit, start the app with `SNAPTOCURSOR_LANG=en-XA`: it starts in Pseudo whatever Settings says.
+
+- [ ] switch  - [ ] Settings  - [ ] Connect a phone  - [ ] picker  - [ ] screenshot editor  - [ ] ready control  - [ ] pill  - [ ] recording editor  - [ ] tray  - [ ] notifications and dialogs  - [ ] agent English  - [ ] phone `?lang=en-XA`  - [ ] back to System  - [ ] `SNAPTOCURSOR_LANG`

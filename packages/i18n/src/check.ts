@@ -87,6 +87,11 @@ export function checkIdsUsed(
       used.add(id);
       if (!defined.has(id)) problems.push({ file, message: `${id} is used but not in English` });
     }
+    // Rust often picks a message by its full literal ID and formats it later
+    // (`tray_item(app, "quit", "tray-quit")`): such a literal counts as a use.
+    if (file.endsWith(".rs")) {
+      for (const m of text.matchAll(/"([a-z][a-z0-9-]*)"/g)) if (defined.has(m[1])) used.add(m[1]);
+    }
   }
   for (const [id, file] of defined) {
     if (!used.has(id)) problems.push({ file, message: `${id} is never used` });

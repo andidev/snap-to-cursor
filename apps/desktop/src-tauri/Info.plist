@@ -5,6 +5,13 @@
 	<!-- Menu-bar only: no Dock icon, no app menu. Tauri merges this into the bundle's Info.plist. -->
 	<key>LSUIElement</key>
 	<true/>
+	<!-- English is the source; each language's own text is in locales/macos/<lang>.lproj. -->
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+	</array>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>SnapToCursor records your voice with a screen recording when you turn on Mic.</string>
 </dict>

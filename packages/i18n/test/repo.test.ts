@@ -32,7 +32,7 @@ const code = {
 
 // Turned on by Task 9 of docs/superpowers/plans/2026-12-11-translations-infrastructure.md, once
 // every string has moved to locales/.
-describe.skip("the repo", () => {
+describe("the repo", () => {
   it("has valid .ftl files that agree with English", () => {
     expect(checkFtl(ftl)).toEqual([]);
   });
