@@ -36,6 +36,7 @@ import {
 } from "./marks";
 
 import { GoesToToggle, type GoesTo } from "./GoesToToggle";
+import { HIDE_LOOKS, type HideLook } from "./hide";
 import { BarDivider, DoneButton, EDITOR_BACKDROP, EditorChrome, FrostedBar, keyCap, TOOL_GROUP, toolButton } from "./FrostedBar";
 import VideoEditor from "../recording/VideoEditor";
 
@@ -137,6 +138,24 @@ function rememberedStyle(i: EditorInit): { lastColor: Color; lastSize: Size } {
   return { lastColor: color, lastSize: size };
 }
 
+/** Hide's last look, kept in this machine's web storage; blur until one is picked. */
+const HIDE_KEY = "snaptocursor.editor.hide-look";
+function rememberedHide(): HideLook {
+  try {
+    const v = localStorage.getItem(HIDE_KEY);
+    return HIDE_LOOKS.some((h) => h.look === v) ? (v as HideLook) : "blur";
+  } catch {
+    return "blur";
+  }
+}
+function rememberHide(look: HideLook) {
+  try {
+    localStorage.setItem(HIDE_KEY, look);
+  } catch {
+    // Only the next screenshot's default.
+  }
+}
+
 let lastId = 0;
 const newId = () => `mark-${++lastId}`;
 
@@ -174,7 +193,7 @@ function ScreenshotEditor() {
   const [init, setInit] = useState<EditorInit | null>(null);
   const [bitmap, setBitmap] = useState<ImageBitmap | null>(null);
   const [ready] = useState(() => deferred<ImageBitmap>());
-  const history = useRef(new History({ marks: [], selected: [], lastColor: "red", lastSize: "m" }));
+  const history = useRef(new History({ marks: [], selected: [], lastColor: "red", lastSize: "m", lastHide: rememberedHide() }));
   const [doc, setDoc] = useState<Doc>(history.current.doc);
   const [tool, setTool] = useState<Tool>("arrow");
   /** `select`: the unselected mark a draw started on, selected instead if the press stays a click. */
@@ -253,6 +272,11 @@ function ScreenshotEditor() {
     },
     [apply],
   );
+
+  // Hide's look, for the next screenshot too.
+  useEffect(() => {
+    if (doc.lastHide) rememberHide(doc.lastHide);
+  }, [doc.lastHide]);
 
   /** The colour and size the app has on file; a change is saved for the next screenshot. */
   const savedStyle = useRef<{ lastColor: Color; lastSize: Size } | null>(null);
@@ -367,7 +391,7 @@ function ScreenshotEditor() {
         if (!live || !i) return;
         // Marks start in the colour and size the last screenshot's had.
         const remembered = rememberedStyle(i);
-        history.current = new History({ marks: [], selected: [], ...remembered });
+        history.current = new History({ marks: [], selected: [], ...remembered, lastHide: rememberedHide() });
         setDoc(history.current.doc);
         savedStyle.current = remembered;
         setInit(i);
@@ -439,7 +463,7 @@ function ScreenshotEditor() {
     // Keeps the focus (and the text field's) where it is, and stops text selection.
     e.preventDefault();
     if (editRef.current) {
-      // The press ends the typing and, with Arrow, Rectangle or Blur, goes on as any press:
+      // The press ends the typing and, with Arrow, Rectangle or Hide, goes on as any press:
       // a drag from empty space draws without a click elsewhere first.
       endEdit();
       if (tool === "text") return;
@@ -497,6 +521,7 @@ function ScreenshotEditor() {
       color: d.lastColor,
       size: d.lastSize,
       select: hit ?? undefined,
+      look: tool === "blur" ? d.lastHide : undefined,
     };
   };
 
@@ -979,7 +1004,7 @@ function shared<T>(xs: T[]): T | undefined {
 
 /**
  * The small dark menu of the selected marks: what any of them has. Colours and sizes for all but
- * blur, ⇄ and the heads for the arrows among them, and delete. A choice applies to every mark
+ * Hide, Hide's look (Blur, Erase, Box), ⇄ and the heads for the arrows among them, and delete. A choice applies to every mark
  * that has it (one undo step); it shows as chosen only when they all share it.
  */
 function MarkMenu({
@@ -996,6 +1021,8 @@ function MarkMenu({
   const color = shared(styled.map((m) => m.color));
   const size = shared(styled.map((m) => sizeOf(m)));
   const heads = shared(arrows.map((m) => m.heads));
+  const hides = marks.filter((m): m is Extract<Mark, { kind: "blur" }> => m.kind === "blur");
+  const hideLook = shared(hides.map((m) => m.look ?? "blur"));
   // Sizes as lines for lines, letters for text; S, M and L when both are selected.
   const look: SizeLook = styled.every((m) => m.kind === "text") ? "letter" : styled.some((m) => m.kind === "text") ? "label" : "line";
   const item = (label: string, glyph: ReactNode, as: Action[]) => (
@@ -1066,6 +1093,26 @@ function MarkMenu({
           <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-white/20" />
         </>
       )}
+      {hides.length > 0 && (
+        <>
+          {HIDE_LOOKS.map((h) => (
+            <button
+              key={h.look}
+              type="button"
+              aria-label={h.label}
+              aria-pressed={hideLook === h.look}
+              title={h.title}
+              onClick={() => onActions(hides.map((m): Action => ({ type: "look", id: m.id, look: h.look })))}
+              className={`flex h-[26px] items-center justify-center rounded-md px-2 text-[12px] ${
+                hideLook === h.look ? "bg-white font-semibold text-ink" : "hover:bg-[#3b3f48]"
+              }`}
+            >
+              {h.label}
+            </button>
+          ))}
+          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-white/20" />
+        </>
+      )}
       {arrows.length > 0 && (
         <>
           {item(
@@ -1109,12 +1156,18 @@ function TrashIcon() {
 
 /** The bar's tools, each with the letter key that picks it. */
 /** The tools, each with its key; Arrow also answers to Figma's L (line) and ⇧L (arrow). */
-const TOOLS: { tool: Tool; glyph: string; label: string; key: string; alias?: string }[] = [
+const TOOLS: { tool: Tool; glyph: string; label: string; key: string; alias?: string; title?: string }[] = [
   { tool: "arrow", glyph: "↗", label: "Arrow", key: "A", alias: "L" },
   { tool: "box", glyph: "▢", label: "Rectangle", key: "R" },
   { tool: "text", glyph: "T", label: "Text", key: "T" },
   { tool: "pencil", glyph: "✎", label: "Pencil", key: "P" },
-  { tool: "blur", glyph: "▦", label: "Blur", key: "B" },
+  {
+    tool: "blur",
+    glyph: "▦",
+    label: "Hide",
+    key: "H",
+    title: "Hide (H): covers it for good. Nothing under it is kept, so it can't be unblurred",
+  },
 ];
 
 /** The floating bar: tools, Clipboard | folder with its line, and Done. Drag it by its background. */
@@ -1147,7 +1200,7 @@ function EditorBar({
             aria-pressed={tool === t.tool}
             aria-label={t.label}
             aria-keyshortcuts={t.alias ? `${t.key} ${t.alias}` : t.key}
-            title={`${t.label} (${t.key})`}
+            title={t.title ?? `${t.label} (${t.key})`}
             onClick={() => onTool(t.tool)}
             className={toolButton(tool === t.tool)}
           >

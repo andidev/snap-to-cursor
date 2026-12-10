@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { arrowGeometry, clampToCanvas, drawDoc, exportRect, fontSize, strokeWidth, textFont } from "../src/screenshot/draw";
+import { HIDE_BOX } from "../src/screenshot/hide";
 import type { Mark } from "../src/screenshot/marks";
 
 /**
@@ -75,12 +76,12 @@ describe("drawDoc", () => {
     const { ctx, log } = fakeCtx();
     drawDoc(ctx, img, marks);
     const at = (s: string) => log.indexOf(s);
-    const order = [at("image"), log.findIndex((e) => e.startsWith("filter:blur")), at("strokeRect"), at("stroke"), at("strokeText")];
+    const order = [at("image"), at("fillRect"), at("strokeRect"), at("stroke"), at("strokeText")];
     expect(order.every((i) => i >= 0)).toBe(true);
     expect(order).toEqual([...order].sort((x, y) => x - y));
     expect(new Set(order).size).toBe(5);
-    expect(log.filter((e) => e === "image")).toHaveLength(2); // base + the blurred image once
-    expect(log.find((e) => e.startsWith("filter:"))).toBe("filter:blur(12px)"); // max(12, w/40) for a 100px-wide region
+    // The image only as the base: Hide paints over it from nothing.
+    expect(log.filter((e) => e === "image")).toHaveLength(1);
   });
 
   it("text_draws_each_line_in_the_middle_of_its_line_height", () => {
@@ -138,51 +139,32 @@ describe("drawDoc", () => {
     expect(textFont(2, "s")).toContain("bold 30px");
   });
 
-  it("blur uses max(12, w/40) px and scales with the region", () => {
-    const { ctx, log } = fakeCtx();
-    drawDoc(ctx, img, [{ id: "u", kind: "blur", rect: { x: 800, y: 0, w: -800, h: 50 } }]); // dragged right to left
-    expect(log).toContain("filter:blur(20px)");
+  it("hide_never_reads_the_hidden_pixels_whatever_its_look", () => {
+    for (const look of [undefined, "erase", "box"] as const) {
+      const { ctx, calls } = fakeCtx(3000, "ignored");
+      drawDoc(ctx, img, [{ id: "u", kind: "blur", rect: { x: 10, y: 20, w: 400, h: 200 }, ...(look ? { look } : {}) }]);
+      // The image is drawn once, as the base: nothing is drawn from it, or from the canvas, after.
+      const draws = calls.filter((c) => c.k === "drawImage");
+      expect(draws.filter((c) => c.args[0] === img)).toHaveLength(1);
+      expect(draws.filter((c) => c.args[0] === (ctx as unknown as { canvas: unknown }).canvas)).toHaveLength(0);
+    }
   });
 
-  it("falls back to a soft scaled blur when the canvas has no filter", () => {
-    const { ctx, log, calls } = fakeCtx(3000, "ignored");
-    drawDoc(ctx, img, [{ id: "u", kind: "blur", rect: { x: 10, y: 20, w: 400, h: 200 } }]);
-    expect(log.some((e) => e.startsWith("filter:"))).toBe(false);
-    const draws = calls.filter((c) => c.k === "drawImage");
-    expect(draws).toHaveLength(3); // base, downscale, upscale
-    expect(draws[1].args.slice(5)).toEqual([10, 20, 400 / 12, 200 / 12]);
-    expect(draws[2].args.slice(5)).toEqual([10, 20, 400, 200]);
-  });
-
-  it("webkit_keeps_an_unsupported_filter_value_but_the_region_is_still_blurred", () => {
-    // WebKit has no canvas filter, yet reading back what was assigned matches: that must not
-    // count as support, or the region is drawn sharp.
-    const { ctx, calls } = fakeCtx(3000, "sticky");
-    drawDoc(ctx, img, [{ id: "u", kind: "blur", rect: { x: 10, y: 20, w: 400, h: 200 } }]);
-    const draws = calls.filter((c) => c.k === "drawImage");
-    expect(draws).toHaveLength(3); // base, downscale, upscale
-    expect(draws[1].args.slice(5)).toEqual([10, 20, 400 / 12, 200 / 12]);
-  });
-
-  it("the fallback scales smoothly, so it reads as a blur rather than a mosaic", () => {
-    const { ctx } = fakeCtx(3000, "sticky");
-    const t = ctx as unknown as Record<string, unknown>;
-    drawDoc(ctx, img, [{ id: "u", kind: "blur", rect: { x: 10, y: 20, w: 400, h: 200 } }]);
-    expect(t.imageSmoothingEnabled).toBe(true);
-    expect(t.imageSmoothingQuality).toBe("high");
-  });
-
-  it("the fallback reads only inside the image", () => {
-    // A 3000×2000 canvas; the region reaches past the right and bottom edges.
+  it("hide_covers_only_its_part_on_the_image", () => {
     const { ctx, calls } = fakeCtx(3000, "ignored");
-    drawDoc(ctx, img, [{ id: "u", kind: "blur", rect: { x: 2800, y: 1900, w: 400, h: 200 } }]);
-    const draws = calls.filter((c) => c.k === "drawImage");
-    expect(draws).toHaveLength(3);
-    // The amount still comes from the region's width (max(12, 400/40)); the source is clamped.
-    expect(draws[1].args.slice(1)).toEqual([2800, 1900, 200, 100, 2800, 1900, 200 / 12, 100 / 12]);
-    expect(draws[2].args.slice(1)).toEqual([2800, 1900, 200 / 12, 100 / 12, 2800, 1900, 200, 100]);
+    drawDoc(ctx, img, [{ id: "u", kind: "blur", rect: { x: 2800, y: 1900, w: 400, h: 200 }, look: "erase" }]);
+    expect(calls.find((c) => c.k === "fillRect")?.args).toEqual([2800, 1900, 200, 100]);
     expect(clampToCanvas({ x: -10, y: -5, w: 30, h: 20 }, 100, 100)).toEqual({ x: 0, y: 0, w: 20, h: 15 });
     expect(clampToCanvas({ x: 120, y: 0, w: 30, h: 20 }, 100, 100)).toBeNull();
+  });
+
+  it("hide_box_is_a_solid_rounded_box_in_the_ink", () => {
+    const { ctx, calls } = fakeCtx();
+    const t = ctx as unknown as Record<string, unknown>;
+    drawDoc(ctx, img, [{ id: "u", kind: "blur", rect: { x: 10, y: 20, w: 400, h: 200 }, look: "box" }]);
+    expect(calls.some((c) => c.k === "roundRect" || c.k === "rect")).toBe(true);
+    expect(calls.some((c) => c.k === "fill")).toBe(true);
+    expect(t.fillStyle).toBe(HIDE_BOX);
   });
 
   it("white_marks_get_a_dark_outline", () => {

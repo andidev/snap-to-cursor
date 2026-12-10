@@ -1,5 +1,6 @@
 // Annotation marks: the model, its reducer, undo history and hit-testing.
 // Pure TypeScript shared by every OS; coordinates are image pixels.
+import type { HideLook } from "./hide";
 import { sampleCurve } from "./curve";
 
 export type Color = "red" | "yellow" | "blue" | "green" | "black" | "white";
@@ -39,13 +40,14 @@ export type Mark =
   | PencilMark
   | { id: string; kind: "box"; rect: Box; color: Color; size?: Size }
   | TextMark
-  | { id: string; kind: "blur"; rect: Box };
+  /** Hide (the tool once called Blur, hence its kind): `look` is how, blur when left out. */
+  | { id: string; kind: "blur"; rect: Box; look?: HideLook };
 
 /**
  * `selected`: the selected marks' ids (several with ⇧-click or ⌘A). `lastColor` and `lastSize`:
  * what the next mark gets (the last one picked).
  */
-export type Doc = { marks: Mark[]; selected: string[]; lastColor: Color; lastSize?: Size };
+export type Doc = { marks: Mark[]; selected: string[]; lastColor: Color; lastSize?: Size; lastHide?: HideLook };
 
 export type Action =
   | { type: "add"; mark: Mark }
@@ -56,6 +58,8 @@ export type Action =
   | { type: "heads"; id: string; heads: Heads }
   | { type: "color"; id: string; color: Color }
   | { type: "size"; id: string; size: Size }
+  /** A Hide mark's look; the next Hide mark gets it too. */
+  | { type: "look"; id: string; look: HideLook }
   /** Several actions as one undo step: an edit to every selected mark. */
   | { type: "all"; actions: Action[] };
 
@@ -124,6 +128,10 @@ export function reduce(doc: Doc, a: Action): Doc {
     case "size": {
       const next = mapMark(doc, a.id, (m) => withSize(m, a.size));
       return { ...next, lastSize: a.size };
+    }
+    case "look": {
+      const next = mapMark(doc, a.id, (m) => (m.kind !== "blur" ? m : a.look === "blur" ? { id: m.id, kind: m.kind, rect: m.rect } : { ...m, look: a.look }));
+      return { ...next, lastHide: a.look };
     }
     case "all":
       return a.actions.reduce(reduce, doc);

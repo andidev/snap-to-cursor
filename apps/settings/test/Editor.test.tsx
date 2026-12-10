@@ -565,7 +565,7 @@ describe("screenshot editor", () => {
     for (const [k, name] of [
       ["r", "Rectangle"],
       ["t", "Text"],
-      ["b", "Blur"],
+      ["h", "Hide"],
       ["a", "Arrow"],
       ["R", "Rectangle"],
     ] as const) {
@@ -577,7 +577,7 @@ describe("screenshot editor", () => {
       expect(button.textContent).toContain(name[0]);
     }
     // With ⌘ (or another modifier) a letter is not a tool.
-    key("b", { metaKey: true });
+    key("h", { metaKey: true });
     expect(pressed()).toEqual(["Rectangle"]);
   });
 
@@ -675,12 +675,56 @@ describe("screenshot editor", () => {
     expect(stage).toBeTruthy();
   });
 
-  it("blur_tool_drag_adds_a_blur", async () => {
+  it("hide_tool_drag_adds_a_hide_mark", async () => {
+    localStorage.removeItem("snaptocursor.editor.hide-look");
     const stage = await renderEditor();
-    fireEvent.click(screen.getByRole("button", { name: "Blur" }));
-    expect(screen.getByRole("button", { name: "Blur" }).getAttribute("aria-pressed")).toBe("true");
+    const tool = screen.getByRole("button", { name: "Hide" });
+    fireEvent.click(tool);
+    expect(tool.getAttribute("aria-pressed")).toBe("true");
+    // Its tooltip says it is safe.
+    expect(tool.getAttribute("title")).toContain("can't be unblurred");
     drag(stage, [10, 20], [110, 70]);
     expect(painted()).toEqual([{ id: expect.any(String), kind: "blur", rect: { x: 10, y: 20, w: 100, h: 50 } }]);
+  });
+
+  it("a_new_screenshot_starts_hide_in_the_last_look_picked", async () => {
+    // Picked in an earlier screenshot (the editor window is reused for the next one).
+    localStorage.setItem("snaptocursor.editor.hide-look", "box");
+    const stage = await renderEditor();
+    key("h");
+    drag(stage, [10, 20], [110, 70]);
+    expect(painted()[0]).toMatchObject({ kind: "blur", look: "box" });
+    expect(screen.getByRole("button", { name: "Box" }).getAttribute("aria-pressed")).toBe("true");
+    localStorage.removeItem("snaptocursor.editor.hide-look");
+  });
+
+  it("hide_marks_pick_blur_erase_or_box_and_the_next_one_and_screenshot_keep_it", async () => {
+    localStorage.removeItem("snaptocursor.editor.hide-look");
+    const stage = await renderEditor();
+    key("h");
+    drag(stage, [10, 20], [110, 70]);
+    // The menu over it: the looks, Blur chosen, each saying what it does; no colours or sizes.
+    const blur = screen.getByRole("button", { name: "Blur" });
+    expect(blur.getAttribute("aria-pressed")).toBe("true");
+    expect(blur.getAttribute("title")).toContain("made from nothing under it");
+    expect(screen.queryByRole("button", { name: "Red" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Erase" }));
+    expect(painted()[0]).toMatchObject({ kind: "blur", look: "erase" });
+    expect(screen.getByRole("button", { name: "Erase" }).getAttribute("aria-pressed")).toBe("true");
+    // One undo step.
+    key("z", { metaKey: true });
+    expect(painted()[0]).not.toHaveProperty("look");
+    key("z", { metaKey: true, shiftKey: true });
+    // The next Hide mark is an Erase too, and so is the next screenshot's.
+    drag(stage, [200, 200], [300, 260]);
+    expect(painted()[1]).toMatchObject({ kind: "blur", look: "erase" });
+    expect(localStorage.getItem("snaptocursor.editor.hide-look")).toBe("erase");
+    fireEvent.click(screen.getByRole("button", { name: "Box" }));
+    expect(painted()[1]).toMatchObject({ look: "box" });
+    // Back to Blur: the default leaves no look on the mark.
+    fireEvent.click(screen.getByRole("button", { name: "Blur" }));
+    expect(painted()[1]).not.toHaveProperty("look");
+    localStorage.removeItem("snaptocursor.editor.hide-look");
   });
 
   it("backspace_deletes_the_selected_mark", async () => {
@@ -901,7 +945,7 @@ describe("screenshot editor", () => {
     const stage = await renderEditor();
     key("r");
     drag(stage, [100, 100], [300, 200]);
-    fireEvent.click(screen.getByRole("button", { name: "Blur" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hide" }));
     drag(stage, [400, 300], [600, 400]);
     fireEvent.click(screen.getByRole("button", { name: "Arrow" }));
     click(stage, 750, 550); // deselect

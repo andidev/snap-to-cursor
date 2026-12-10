@@ -1,5 +1,6 @@
 // Painting marks onto a canvas, in image pixels. Shared by the editor's live
 // canvas and the final flatten.
+import { paintHide } from "./hide";
 import { curveSegments, headFrom } from "./curve";
 import { markBounds } from "./gesture";
 import { arrowPoints, COLORS, normalizeBox, SIZE_SCALE, type ArrowMark, type Box, type Color, type Mark, type Pt, type Size } from "./marks";
@@ -87,15 +88,6 @@ export function clampToCanvas(
   return w > 0 && h > 0 ? { x, y, w, h } : null;
 }
 
-/**
- * Whether the context really has a canvas `filter`. Assigning one and reading it back is no test:
- * WebKit has none, keeps the assigned string as a plain property, and draws unfiltered.
- */
-function hasCanvasFilter(ctx: CanvasRenderingContext2D): boolean {
-  const proto = Object.getPrototypeOf(ctx);
-  return proto != null && "filter" in proto;
-}
-
 /** Where the image sits on the canvas, in canvas pixels: marks may reach past it. */
 export type Frame = { x: number; y: number; w: number; h: number };
 
@@ -123,34 +115,10 @@ export function drawDoc(
 
   for (const m of marks) {
     if (m.kind !== "blur") continue;
-    // Only the image is blurred: the part of a blur outside it stays as it is.
+    // Only the image is hidden: the part of a mark outside it stays as it is. Drawn from nothing
+    // under it (see hide.ts), never from the hidden pixels.
     const r = clampToCanvas(normalizeBox(m.rect), frame.w, frame.h);
-    if (!r) continue;
-    const amount = Math.max(12, normalizeBox(m.rect).w / 40);
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(r.x, r.y, r.w, r.h);
-    ctx.clip();
-    if (hasCanvasFilter(ctx)) {
-      ctx.filter = `blur(${amount}px)`;
-      // Once: drawing the same blurred image again over itself changes nothing.
-      ctx.drawImage(img, 0, 0);
-    } else {
-      // No canvas filter (WebKit, so every Mac): shrink the region by `amount` and stretch it back
-      // smoothly. The detail is gone either way, so redaction never silently fails. The source
-      // rect is kept within the image (the region may reach past its edge).
-      const c = r;
-      const sw = Math.max(1, c.w / amount);
-      const sh = Math.max(1, c.h / amount);
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(img, c.x, c.y, c.w, c.h, c.x, c.y, sw, sh);
-      // Reading the canvas back ignores the translation: its source rect is in canvas pixels.
-      const ox = grown ? frame.x : 0;
-      const oy = grown ? frame.y : 0;
-      ctx.drawImage(ctx.canvas, c.x + ox, c.y + oy, sw, sh, c.x, c.y, c.w, c.h);
-    }
-    ctx.restore();
+    if (r) paintHide(ctx, img, m.id, m.look ?? "blur", r, frame.w, frame.h, density);
   }
 
   ctx.lineJoin = "round";
