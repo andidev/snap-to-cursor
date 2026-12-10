@@ -437,6 +437,7 @@ pub fn run() {
             commands::install_update,
             commands::check_for_updates,
             commands::report_issue,
+            commands::request_feature,
             commands::set_screenshot_shortcut,
             commands::set_recording_shortcut,
             commands::set_recording_goes_to,
@@ -503,6 +504,8 @@ pub fn run() {
                 MenuItemBuilder::with_id("test-request", "Send test request").build(app)?;
             let report_issue =
                 MenuItemBuilder::with_id("report-issue", "Report an issue…").build(app)?;
+            let request_feature =
+                MenuItemBuilder::with_id("request-feature", "Request a feature…").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
             let ports = Ports::load(&paths.settings_file);
             // The screenshot and record shortcuts' defaults swapped: move old ones, once.
@@ -522,7 +525,14 @@ pub fn run() {
             };
             let mut menu = menu
                 .separator()
-                .items(&[&settings, &check_updates, &save_folder, &test_request, &report_issue]);
+                .items(&[
+                    &settings,
+                    &check_updates,
+                    &save_folder,
+                    &test_request,
+                    &report_issue,
+                    &request_feature,
+                ]);
             let pairing = Arc::new(Pairing::load_or_create(&paths.token_file)?);
             // One queue and presence for the whole app, shared by the phone and MCP servers.
             let queue = Queue::new();
@@ -833,6 +843,7 @@ pub fn run() {
                         check_updates.clone(),
                     ),
                     "report-issue" => crate::report_issue::open(),
+                    "request-feature" => crate::report_issue::open_feature_request(),
                     "quit" => app.exit(0),
                     _ => {}
                 });

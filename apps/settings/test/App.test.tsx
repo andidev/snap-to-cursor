@@ -540,6 +540,14 @@ describe("updates", () => {
     expect(invoke).toHaveBeenCalledWith("report_issue");
   });
 
+  it("requests a feature from the footer", async () => {
+    await renderApp();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Request a feature" }));
+    });
+    expect(invoke).toHaveBeenCalledWith("request_feature");
+  });
+
   it("offers an available update", async () => {
     current = { ...status, update: { current: "0.1.0", available: "0.2.0", downloading: false } };
     await renderApp();

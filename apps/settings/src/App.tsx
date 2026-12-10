@@ -387,6 +387,7 @@ export default function App() {
   const installUpdate = () => act(() => invoke("install_update"));
   const checkForUpdates = () => act(() => invoke("check_for_updates"));
   const reportIssue = () => act(() => invoke("report_issue"));
+  const requestFeature = () => act(() => invoke("request_feature"));
   const setMode = (next: DeliveryMode) => act(() => invoke("set_delivery_mode", { mode: next }));
   const setPhoneName = (name: string) => act(() => invoke("set_phone_name", { name }));
   const shots = status.screenshots;
@@ -988,6 +989,10 @@ export default function App() {
         {" · "}
         <button type="button" className="underline underline-offset-2 hover:text-ink" onClick={reportIssue}>
           Report an issue
+        </button>
+        {" · "}
+        <button type="button" className="underline underline-offset-2 hover:text-ink" onClick={requestFeature}>
+          Request a feature
         </button>
       </footer>
     </main>

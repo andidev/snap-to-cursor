@@ -6,6 +6,11 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Request a feature…** in the SnapToCursor menu, and **Request a feature** at the bottom of
+  Settings, open a feature request on GitHub. Ideas decide what gets built next.
+
 ### Fixed
 
 - A file sent from the phone with a name like `. .zshrc` kept a leading dot in its saved name;
