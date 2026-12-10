@@ -1,0 +1,131 @@
+/**
+ * Repo checks for translations: the .ftl files are valid and agree with English, every message
+ * id is used and every id used exists, and no JSX shows a hard-coded string.
+ */
+import { parse as parseFtl, Junk, Message } from "@fluent/syntax";
+import { parse as parseTsx } from "@babel/parser";
+
+export interface Problem {
+  file: string;
+  message: string;
+}
+
+/** Product names that are never translated. */
+const ALLOWED = new Set(["SnapToCursor", "MCP", "PNG", "JPEG", "GIF", "MP4"]);
+const LABELLED = new Set(["aria-label", "title", "placeholder", "alt"]);
+const LETTER = /\p{L}/u;
+
+/** Every object nested anywhere in `node` (an AST), depth first. */
+function* walk(node: unknown): Generator<Record<string, unknown>> {
+  if (Array.isArray(node)) {
+    for (const n of node) yield* walk(n);
+  } else if (node && typeof node === "object") {
+    const obj = node as Record<string, unknown>;
+    yield obj;
+    for (const [key, value] of Object.entries(obj)) {
+      if (key !== "loc" && key !== "span") yield* walk(value);
+    }
+  }
+}
+
+/** Message ids in `source`, each with the variables it uses. */
+function messages(source: string): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const entry of parseFtl(source, {}).body) {
+    if (!(entry instanceof Message)) continue;
+    const vars = new Set<string>();
+    for (const n of walk(entry)) {
+      if (n.type === "VariableReference") vars.add((n.id as { name: string }).name);
+    }
+    out.set(entry.id.name, vars);
+  }
+  return out;
+}
+
+/** `files` maps `<tag>/<name>.ftl` to its source. */
+export function checkFtl(files: Record<string, string>): Problem[] {
+  const problems: Problem[] = [];
+  for (const [file, source] of Object.entries(files)) {
+    for (const entry of parseFtl(source, {}).body) {
+      if (entry instanceof Junk) {
+        problems.push({ file, message: `does not parse: ${entry.content.trim()}` });
+      }
+    }
+    const [tag, name] = file.split("/");
+    if (tag === "en") continue;
+    const english = messages(files[`en/${name}`] ?? "");
+    for (const [id, vars] of messages(source)) {
+      const en = english.get(id);
+      if (!en) {
+        problems.push({ file, message: `${id} is not in en/${name}` });
+        continue;
+      }
+      for (const v of vars) {
+        if (!en.has(v)) problems.push({ file, message: `${id} uses $${v}, which English does not` });
+      }
+    }
+  }
+  return problems;
+}
+
+const USE = /\b(?:t|en)\(\s*"([a-z][a-z0-9-]*)"|<T\s+id="([a-z][a-z0-9-]*)"/g;
+
+/** `enFiles` are the English .ftl files; `code` maps source paths to their text. */
+export function checkIdsUsed(
+  enFiles: Record<string, string>,
+  code: Record<string, string>,
+): Problem[] {
+  const defined = new Map<string, string>();
+  for (const [file, source] of Object.entries(enFiles)) {
+    for (const id of messages(source).keys()) defined.set(id, file);
+  }
+  const used = new Set<string>();
+  const problems: Problem[] = [];
+  for (const [file, text] of Object.entries(code)) {
+    for (const m of text.matchAll(USE)) {
+      const id = m[1] ?? m[2];
+      used.add(id);
+      if (!defined.has(id)) problems.push({ file, message: `${id} is used but not in English` });
+    }
+  }
+  for (const [id, file] of defined) {
+    if (!used.has(id)) problems.push({ file, message: `${id} is never used` });
+  }
+  return problems;
+}
+
+function flagged(text: string): boolean {
+  const trimmed = text.trim();
+  return LETTER.test(trimmed) && !ALLOWED.has(trimmed);
+}
+
+/** `files` maps .tsx paths to their source. */
+export function lintLiterals(files: Record<string, string>): Problem[] {
+  const problems: Problem[] = [];
+  for (const [file, source] of Object.entries(files)) {
+    const ast = parseTsx(source, {
+      sourceType: "module",
+      plugins: ["jsx", "typescript"],
+      errorRecovery: true,
+    });
+    for (const n of walk(ast.program)) {
+      const line = (n.loc as { start: { line: number } } | undefined)?.start.line;
+      const at = `${file}:${line}`;
+      if (n.type === "JSXText" && flagged(n.value as string)) {
+        problems.push({ file, message: `${at} text "${(n.value as string).trim()}"` });
+      } else if (n.type === "JSXExpressionContainer") {
+        const e = n.expression as Record<string, unknown>;
+        if (e.type === "StringLiteral" && flagged(e.value as string)) {
+          problems.push({ file, message: `${at} text "${e.value as string}"` });
+        }
+      } else if (n.type === "JSXAttribute") {
+        const name = (n.name as { name: string }).name;
+        const value = n.value as Record<string, unknown> | null;
+        if (LABELLED.has(name) && value?.type === "StringLiteral" && flagged(value.value as string)) {
+          problems.push({ file, message: `${at} ${name}="${value.value as string}"` });
+        }
+      }
+    }
+  }
+  return problems;
+}
