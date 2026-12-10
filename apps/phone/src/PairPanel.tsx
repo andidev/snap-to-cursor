@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { askToPair, awaitPairAnswer, type PairTicket } from "./api";
 import { ApiError, describePairFailure } from "./errors";
-import { computer } from "./platform";
+import { useT } from "./i18n";
+import { computerKind } from "./platform";
+import { rich } from "./rich";
 
 type Step =
   | { kind: "idle" }
@@ -20,6 +22,8 @@ const quiet = "text-[15px] text-muted underline underline-offset-2";
  * Settings, and `onPaired` runs with the new token saved.
  */
 export function PairPanel({ revoked, onPaired }: { revoked: boolean; onPaired: () => void }) {
+  const t = useT();
+  const computer = computerKind();
   const [step, setStep] = useState<Step>({ kind: "idle" });
   const abort = useRef<AbortController | null>(null);
   useEffect(() => () => abort.current?.abort(), []);
@@ -43,7 +47,7 @@ export function PairPanel({ revoked, onPaired }: { revoked: boolean; onPaired: (
       }
     } catch (e) {
       if (controller.signal.aborted) return;
-      setStep({ kind: "failed", message: e instanceof ApiError ? describePairFailure(e.failure) : "Something went wrong. Try again." });
+      setStep({ kind: "failed", message: e instanceof ApiError ? describePairFailure(e.failure, t) : t("phone-something-went-wrong") });
     }
   };
   const cancel = () => {
@@ -55,13 +59,13 @@ export function PairPanel({ revoked, onPaired }: { revoked: boolean; onPaired: (
     return (
       <div role="status" className="mx-auto flex max-w-[18rem] flex-col items-center gap-3 text-center">
         <p className="text-[15px] leading-[1.45]">
-          On your {computer()}, click <b className="font-semibold">Allow</b> if SnapToCursor shows this code:
+          {rich(t("phone-pair-confirm", { computer }), { b: (c) => <b className="font-semibold">{c}</b> })}
         </p>
-        <p aria-label="Pairing code" className="font-mono text-[34px] font-semibold tracking-[0.3em]">
+        <p aria-label={t("phone-pairing-code")} className="font-mono text-[34px] font-semibold tracking-[0.3em]">
           {step.ticket.code}
         </p>
         <button type="button" className={quiet} onClick={cancel}>
-          Cancel
+          {t("phone-cancel")}
         </button>
       </div>
     );
@@ -69,16 +73,16 @@ export function PairPanel({ revoked, onPaired }: { revoked: boolean; onPaired: (
   if (step.kind === "paired") {
     return (
       <p role="status" className="text-center text-[15px] font-semibold text-ok">
-        Paired
+        {t("phone-paired")}
       </p>
     );
   }
 
   const lead = {
-    idle: revoked ? "This phone isn't paired anymore." : "This phone isn't paired yet.",
-    asking: revoked ? "This phone isn't paired anymore." : "This phone isn't paired yet.",
-    denied: `Your ${computer()} didn't allow this phone.`,
-    expired: `Nobody answered on your ${computer()} in time.`,
+    idle: revoked ? t("phone-unpaired-anymore") : t("phone-unpaired-yet"),
+    asking: revoked ? t("phone-unpaired-anymore") : t("phone-unpaired-yet"),
+    denied: t("phone-pair-denied", { computer }),
+    expired: t("phone-pair-expired", { computer }),
     failed: step.kind === "failed" ? step.message : "",
   }[step.kind];
   const again = step.kind === "denied" || step.kind === "expired" || step.kind === "failed";
@@ -89,10 +93,10 @@ export function PairPanel({ revoked, onPaired }: { revoked: boolean; onPaired: (
         {lead}
       </p>
       <button type="button" className={button} disabled={step.kind === "asking"} onClick={() => void ask()}>
-        {again ? "Ask again" : `Ask your ${computer()} to pair`}
+        {again ? t("phone-ask-again") : t("phone-ask-to-pair", { computer })}
       </button>
       <p className="text-[13px] leading-[1.4] text-muted">
-        Or scan the QR code in SnapToCursor's Settings on your {computer()}.
+        {t("phone-or-scan", { computer })}
       </p>
     </div>
   );

@@ -1,4 +1,6 @@
-import { computer, pasteKeys } from "./platform";
+import type { TFn } from "@snaptocursor/i18n";
+import { tNow } from "./i18n";
+import { computerKind, pasteKeys } from "./platform";
 
 export interface Failure {
   status?: number;
@@ -6,37 +8,37 @@ export interface Failure {
 }
 
 /** On-screen wording for every way talking to the computer can fail. */
-export function describeFailure(f: Failure): string {
-  if (f.network) return `Can't reach your ${computer()}. Check that it's on the same Wi-Fi and SnapToCursor is running.`;
+export function describeFailure(f: Failure, t: TFn = tNow): string {
+  const computer = computerKind();
+  if (f.network) return t("phone-error-unreachable", { computer });
   switch (f.status) {
     case 401:
-      return `This phone isn't paired. Scan the QR code in SnapToCursor's settings on your ${computer()}.`;
+      return t("phone-error-unpaired", { computer });
     case 404:
-      return "This request is gone — the agent may have stopped waiting.";
+      return t("phone-error-request-gone");
     case 409:
-      return "This request was already answered.";
+      return t("phone-error-already-answered");
     case 413:
-      return "That file is too big (limit 1 GB).";
+      return t("phone-error-too-big");
     case 415:
-      return "That's the wrong kind of file for this request.";
+      return t("phone-error-wrong-kind");
     default:
-      return `Upload failed (error ${f.status}). Try again.`;
+      return t("phone-error-upload-failed", { status: String(f.status) });
   }
 }
 
 /** Wording for a failed upload from the "Send to your Mac" section. */
-export function describeFreeFailure(f: Failure): string {
-  return f.status === 415 ? "That's not a photo or video." : describeFailure(f);
+export function describeFreeFailure(f: Failure, t: TFn = tNow): string {
+  return f.status === 415 ? t("phone-error-not-photo-or-video") : describeFailure(f, t);
 }
 
 /** Wording for a failed "Ask your Mac to pair". */
-export function describePairFailure(f: Failure): string {
-  if (f.network) return describeFailure(f);
+export function describePairFailure(f: Failure, t: TFn = tNow): string {
+  if (f.network) return describeFailure(f, t);
+  const computer = computerKind();
   // A Mac app from before this flow has no /pair route.
-  if (f.status === 404 || f.status === 405) {
-    return `Your ${computer()}'s SnapToCursor is too old to pair this way. Update it, or scan the QR code in its Settings.`;
-  }
-  return `Your ${computer()} couldn't take the request (error ${f.status}). Try again.`;
+  if (f.status === 404 || f.status === 405) return t("phone-error-pair-too-old", { computer });
+  return t("phone-error-pair-failed", { computer, status: String(f.status) });
 }
 
 /** Every capture is saved to the save folder and copied; "paste" ("Paste at cursor" on) also
@@ -83,36 +85,40 @@ export function canPasteAgain(r: DeliveryResult): boolean {
 
 /** On-screen wording for what happened to a capture on the computer. A note on a paste (a
  * photo that went as a file, say) follows the main sentence. */
-export function describeDelivery(r: DeliveryResult): string {
-  const pc = computer();
+export function describeDelivery(r: DeliveryResult, t: TFn = tNow): string {
+  const computer = computerKind();
   const keys = pasteKeys();
   const withNote = (text: string) => (r.message ? `${text.endsWith(".") ? text : `${text}.`} ${r.message}` : text);
   switch (r.result) {
     case "pasted":
-      return withNote(`Pasted into ${r.app ?? "the front app"}`);
+      return withNote(r.app ? t("phone-delivery-pasted-into", { app: r.app }) : t("phone-delivery-pasted"));
     case "copied":
       if (r.mode === "folder" && !r.reason) {
-        return withNote(r.folder ? `Saved to ${r.folder} and copied` : `Copied on your ${pc}`);
-      }
-      if (r.reason === "not_trusted") {
         return withNote(
-          `Copied on your ${pc}. Press ${keys} to paste it, or allow Accessibility on your ${pc}, click where it goes, and tap Paste again.`,
+          r.folder
+            ? t("phone-delivery-saved-and-copied", { folder: r.folder })
+            : t("phone-delivery-copied", { computer }),
         );
       }
-      if (r.reason === "locked") return withNote(`Copied on your ${pc}. Unlock it and press ${keys} to paste.`);
+      if (r.reason === "not_trusted") return withNote(t("phone-delivery-copied-not-trusted", { computer, keys }));
+      if (r.reason === "locked") return withNote(t("phone-delivery-copied-locked", { computer, keys }));
       if (r.reason === "elevated") {
-        const app = r.app ?? "The app in front";
-        return withNote(`Copied on your ${pc}. ${app} runs as administrator, so press ${keys} there yourself.`);
+        return withNote(
+          r.app
+            ? t("phone-delivery-copied-elevated-app", { computer, keys, app: r.app })
+            : t("phone-delivery-copied-elevated", { computer, keys }),
+        );
       }
-      if (r.reason === "no_keyboard") {
-        return withNote(`Copied on your ${pc}. Allow keyboard access in SnapToCursor's Settings to paste for you.`);
-      }
-      return withNote(`Copied on your ${pc}. Press ${keys} to paste.`);
+      if (r.reason === "no_keyboard") return withNote(t("phone-delivery-copied-no-keyboard", { computer }));
+      return withNote(t("phone-delivery-copied-press-keys", { computer, keys }));
     case "saved":
       // A message on a save says the custom folder failed and Downloads took it instead.
-      return r.message ?? `Saved to ${r.folder ?? "your folder"}`;
+      return (
+        r.message ??
+        (r.folder ? t("phone-delivery-saved-to", { folder: r.folder }) : t("phone-delivery-saved-to-your-folder"))
+      );
     case "failed":
-      return r.message ?? `Your ${pc} couldn't deliver it.`
+      return r.message ?? t("phone-delivery-failed", { computer });
   }
 }
 
