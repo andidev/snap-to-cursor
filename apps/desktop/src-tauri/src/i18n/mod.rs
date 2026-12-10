@@ -88,7 +88,9 @@ impl Catalog {
             return if self.pseudo { format!("⟦{out}⟧") } else { out };
         }
         one(&self.en).unwrap_or_else(|| {
-            debug_assert!(cfg!(test), "missing message: {id}");
+            if cfg!(debug_assertions) {
+                eprintln!("missing message: {id}");
+            }
             id.to_string()
         })
     }
@@ -303,6 +305,19 @@ mod tests {
             format_in("en", "error-unknown-language", &[("language", "xx".into())]),
             "SnapToCursor doesn't offer the language \"xx\"."
         );
+    }
+
+    /// What an agent reads stays English, whatever the owner's language.
+    #[test]
+    fn mcp_server_never_translates() {
+        assert!(!include_str!("../mcp_server.rs").contains("i18n::"));
+    }
+
+    #[test]
+    fn relabel_uses_current_language() {
+        assert_eq!(format_in("en", "tray-quit", &[]), "Quit");
+        let pseudo = format_in(PSEUDO, "tray-quit", &[]);
+        assert!(pseudo.starts_with('⟦') && pseudo.contains("Ǫûîţ"), "{pseudo}");
     }
 
     #[test]

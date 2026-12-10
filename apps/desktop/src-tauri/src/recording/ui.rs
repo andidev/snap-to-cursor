@@ -1173,6 +1173,15 @@ pub fn install_menu(app: &AppHandle, menu: &Menu<Wry>) {
     }
 }
 
+/// Sets the recording lines' text again, in the language now in use. Any thread but the main.
+pub fn relabel(app: &AppHandle) {
+    let Some(rec) = state(app) else {
+        return;
+    };
+    let s = &rec.session;
+    rec.refresh_tray(app, s.current_phase(), s.elapsed_ms(), s.export_progress());
+}
+
 /// Whether a tray menu id is one of the recording lines.
 pub fn is_menu_id(id: &str) -> bool {
     matches!(

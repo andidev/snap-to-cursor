@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use futures_util::future::BoxFuture;
+use crate::i18n::t;
 use serde::Serialize;
 use tauri::AppHandle;
 use tokio::sync::watch;
@@ -22,7 +23,10 @@ pub const DEFAULT_ENDPOINT: &str =
 /// Replaces the endpoint, to prove an update against drafts before publishing. Safe in
 /// release builds: every update is still verified against the public key in tauri.conf.json.
 pub const OVERRIDE_ENV: &str = "SNAPTOCURSOR_UPDATE_URL";
-pub const CONFIRM_TEXT: &str = "An agent is waiting for a capture. Update and restart anyway?";
+/// The question before restarting while an agent waits for a capture.
+pub fn confirm_text() -> String {
+    t("update-confirm-text", &[])
+}
 
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(10);
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
@@ -82,13 +86,13 @@ struct Schedule {
     check_failed: bool,
 }
 
-/// Runs `fut`, giving up after `limit` with "<what> timed out."
+/// Runs `fut`, giving up after `limit` with the error `timed_out`.
 pub async fn with_timeout<T>(
     limit: Duration,
-    what: &str,
+    timed_out: String,
     fut: impl Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
-    tokio::time::timeout(limit, fut).await.unwrap_or_else(|_| Err(format!("{what} timed out.")))
+    tokio::time::timeout(limit, fut).await.unwrap_or_else(|_| Err(timed_out))
 }
 
 /// The update endpoint: the override when it is an http(s) URL, else the default.
@@ -124,9 +128,12 @@ pub enum Phase {
 }
 
 /// Where the app's menu lives, as the update notification names it.
-#[cfg(target_os = "linux")]
+/// Which menu the announcement points to: SnapToCursor's own on Linux, the menu bar's elsewhere.
+const MENU: &str = if cfg!(target_os = "linux") { "linux" } else { "menubar" };
+/// The English the announcement uses for [`MENU`], for tests.
+#[cfg(all(test, target_os = "linux"))]
 const MENU_NAME: &str = "SnapToCursor\u{2019}s menu";
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(test, not(target_os = "linux")))]
 const MENU_NAME: &str = "the menu bar menu";
 
 /// Whether this install can replace itself. A Linux package install can't (the package
@@ -145,23 +152,24 @@ pub fn menu_label(phase: &Phase, self_update: bool) -> Option<(String, bool)> {
     match phase {
         Phase::Idle => None,
         Phase::Available { version } if self_update => {
-            Some((format!("Update to {version}\u{2026} (restarts SnapToCursor)"), true))
+            Some((t("update-menu-install", &[("version", version.as_str().into())]), true))
         }
         Phase::Available { version } => {
-            Some((format!("Get {version}\u{2026} (opens the download page)"), true))
+            Some((t("update-menu-get", &[("version", version.as_str().into())]), true))
         }
-        Phase::Downloading { .. } => Some(("Downloading update\u{2026}".into(), false)),
+        Phase::Downloading { .. } => Some((t("update-menu-downloading", &[]), false)),
     }
 }
 
 /// The notification for a newly found version: its title and text.
 pub fn announcement(version: &str, self_update: bool) -> (String, String) {
+    let args = [("version", version.into()), ("menu", MENU.into())];
     let text = if self_update {
-        format!("Choose \u{201c}Update to {version}\u{2026}\u{201d} in {MENU_NAME} to install it.")
+        t("update-announce-install", &args)
     } else {
-        format!("Choose \u{201c}Get {version}\u{2026}\u{201d} in {MENU_NAME} to download it.")
+        t("update-announce-get", &args)
     };
-    (format!("SnapToCursor {version} is available"), text)
+    (t("update-available-title", &args), text)
 }
 
 /// What Settings shows.
@@ -377,15 +385,15 @@ impl Updates {
     /// The offered release was taken back while installing.
     pub fn withdrawn(&self) {
         self.stop_downloading();
-        self.notifier.notify("SnapToCursor couldn't update", "The update is no longer available.");
+        self.notifier.notify(&t("update-failed-title", &[]), &t("update-gone", &[]));
     }
 
     /// Downloaded, but the owner chose not to restart now.
     pub fn installed_for_next_launch(&self, version: &str) {
         self.stop_downloading();
         self.notifier.notify(
-            &format!("SnapToCursor {version} is installed"),
-            "It starts the next time SnapToCursor opens.",
+            &t("update-installed-title", &[("version", version.into())]),
+            &t("update-installed-text", &[]),
         );
     }
 
@@ -394,7 +402,7 @@ impl Updates {
         if let Phase::Downloading { version } = self.phase() {
             self.phase.send_replace(Phase::Available { version });
         }
-        self.notifier.notify("SnapToCursor couldn't update", err);
+        self.notifier.notify(&t("update-failed-title", &[]), err);
     }
 }
 
@@ -410,7 +418,7 @@ async fn check_once(app: &AppHandle) -> Result<Option<tauri_plugin_updater::Upda
         .map_err(|e| e.to_string())?
         .build()
         .map_err(|e| e.to_string())?;
-    with_timeout(CHECK_TIMEOUT, "The update check", async {
+    with_timeout(CHECK_TIMEOUT, t("update-check-timed-out", &[]), async {
         updater.check().await.map_err(|e| e.to_string())
     })
     .await
@@ -442,7 +450,7 @@ pub async fn run(app: AppHandle, updates: Arc<Updates>) {
 pub trait InstallHost: Send + Sync {
     /// The ids of the requests agents are waiting on.
     fn waiting_requests(&self) -> Vec<String>;
-    /// Asks CONFIRM_TEXT; true to go ahead.
+    /// Asks [`confirm_text`]; true to go ahead.
     fn confirm(&self) -> BoxFuture<'_, bool>;
     /// The newest version, kept for `download`.
     fn check(&self) -> BoxFuture<'_, Result<Option<String>, String>>;
@@ -505,12 +513,12 @@ impl InstallHost for TauriInstallHost {
             tauri::async_runtime::spawn_blocking(move || {
                 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
                 app.dialog()
-                    .message(CONFIRM_TEXT)
-                    .title("Update SnapToCursor")
+                    .message(confirm_text())
+                    .title(t("update-confirm-title", &[]))
                     .kind(MessageDialogKind::Warning)
                     .buttons(MessageDialogButtons::OkCancelCustom(
-                        "Update and Restart".into(),
-                        "Cancel".into(),
+                        t("update-and-restart", &[]),
+                        t("dialog-cancel", &[]),
                     ))
                     .blocking_show()
             })
@@ -530,8 +538,8 @@ impl InstallHost for TauriInstallHost {
 
     fn download(&self) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            let update = self.update.lock().unwrap().take().ok_or("No update was checked.")?;
-            with_timeout(DOWNLOAD_TIMEOUT, "The download", async {
+            let update = self.update.lock().unwrap().take().ok_or_else(|| t("update-not-checked", &[]))?;
+            with_timeout(DOWNLOAD_TIMEOUT, t("update-download-timed-out", &[]), async {
                 update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())
             })
             .await
@@ -546,8 +554,12 @@ impl InstallHost for TauriInstallHost {
 }
 
 /// The menu's "Check for Updates…" item, and its text while a check runs.
-pub const CHECK_MENU_TEXT: &str = "Check for Updates\u{2026}";
-pub const CHECKING_MENU_TEXT: &str = "Checking for Updates\u{2026}";
+pub fn check_menu_text() -> String {
+    t("tray-check-updates", &[])
+}
+pub fn checking_menu_text() -> String {
+    t("tray-checking-updates", &[])
+}
 
 /// The dialog a check from the menu ends with: its title, its text, and the label of the
 /// button that installs (none when there is nothing to install).
@@ -560,23 +572,24 @@ pub fn result_dialog(
         CheckOutcome::Found(version) => {
             let (text, action) = if self_update {
                 (
-                    format!("You have {current}. Updating restarts SnapToCursor."),
-                    "Update and Restart".to_string(),
+                    t("update-found-install", &[("current", current.into())]),
+                    t("update-and-restart", &[]),
                 )
             } else {
                 (
-                    format!("You have {current}. This opens the download page."),
-                    format!("Get {version}"),
+                    t("update-found-get", &[("current", current.into())]),
+                    t("update-get-version", &[("version", version.as_str().into())]),
                 )
             };
-            (format!("SnapToCursor {version} is available"), text, Some(action))
+            let title = t("update-available-title", &[("version", version.as_str().into())]);
+            (title, text, Some(action))
         }
         CheckOutcome::UpToDate => (
-            "You\u{2019}re up to date".into(),
-            format!("SnapToCursor {current} is the latest version."),
+            t("update-up-to-date-title", &[]),
+            t("update-up-to-date-text", &[("current", current.into())]),
             None,
         ),
-        CheckOutcome::Failed(e) => ("Couldn\u{2019}t check for updates".into(), e.clone(), None),
+        CheckOutcome::Failed(e) => (t("update-check-failed-title", &[]), e.clone(), None),
     }
 }
 
@@ -589,14 +602,14 @@ pub fn check_from_menu(
     item: tauri::menu::MenuItem<tauri::Wry>,
 ) {
     tauri::async_runtime::spawn(async move {
-        let _ = item.set_text(CHECKING_MENU_TEXT);
+        let _ = item.set_text(checking_menu_text());
         let _ = item.set_enabled(false);
         let outcome = if should_check(cfg!(debug_assertions)) {
             check_now(&app, &updates, Announce::Quiet).await
         } else {
-            CheckOutcome::Failed("Update checks are off in development builds.".into())
+            CheckOutcome::Failed(t("update-checks-off-dev", &[]))
         };
-        let _ = item.set_text(CHECK_MENU_TEXT);
+        let _ = item.set_text(check_menu_text());
         let _ = item.set_enabled(true);
         let (title, text, action) = result_dialog(&outcome, updates.current(), updates.self_update());
         let dialog_app = app.clone();
@@ -606,7 +619,7 @@ pub fn check_from_menu(
             match action {
                 Some(action) => dialog
                     .kind(MessageDialogKind::Info)
-                    .buttons(MessageDialogButtons::OkCancelCustom(action, "Later".into()))
+                    .buttons(MessageDialogButtons::OkCancelCustom(action, t("dialog-later", &[])))
                     .blocking_show(),
                 None => {
                     let kind = if matches!(outcome, CheckOutcome::Failed(_)) {
@@ -757,7 +770,7 @@ mod tests {
         assert!(needs_confirm(1));
         assert!(!needs_confirm(0));
         assert_eq!(
-            CONFIRM_TEXT,
+            confirm_text(),
             "An agent is waiting for a capture. Update and restart anyway?"
         );
     }
@@ -826,7 +839,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_stalled_request_times_out() {
         let stalled = std::future::pending::<Result<(), String>>();
-        let result = with_timeout(Duration::from_secs(60), "The update check", stalled).await;
+        let result = with_timeout(Duration::from_secs(60), "The update check timed out.".into(), stalled).await;
         assert_eq!(result, Err("The update check timed out.".to_string()));
     }
 
