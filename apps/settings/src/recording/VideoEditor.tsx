@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKe
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { GoesToToggle, type GoesTo } from "../screenshot/GoesToToggle";
-import { DARK_PILL, DoneButton, FrostedBar, TOOL_GROUP, toolButton } from "../screenshot/FrostedBar";
+import { BarDivider, DARK_PILL, DoneButton, EDITOR_BACKDROP, EditorChrome, FrostedBar, TITLE_PT, TOOL_GROUP, toolButton } from "../screenshot/FrostedBar";
 import { modPrefix } from "../screenshot/platform";
 import { useSeparateSound } from "./sound";
 import { clampTrim, estimateBytes, fmtTenths, formatEstimate, formatRange, MAX_GIF_MS, MIN_KEPT_MS, type Format } from "./trim";
@@ -43,7 +43,7 @@ interface Trim {
 const GIF_HINT = "GIFs are kept under 30 s; trim to enable";
 const ESC_AGAIN_EVENT = "recording://esc-again";
 /** Room above the video, under it before the filmstrip, and kept clear for the bar, in points. */
-const TOP_PT = 22;
+const TOP_PT = 22 + TITLE_PT;
 /** Room for the play head's time and the kept length's tag above the frames. */
 const FILM_GAP_PT = 40;
 const BAR_ROOM_PT = 64;
@@ -363,7 +363,7 @@ export default function VideoEditor() {
 
   // ---- Render -------------------------------------------------------------------------------
 
-  if (gone || !init) return <div className="fixed inset-0 bg-[#dfe3ea]" />;
+  if (gone || !init) return <div className={`fixed inset-0 ${EDITOR_BACKDROP}`} />;
 
   // The take fits above the filmstrip and the bar, never larger than its own points.
   const pxW = init.width || video.current?.videoWidth || 16;
@@ -384,10 +384,11 @@ export default function VideoEditor() {
   const bytes = estimateBytes(fmt, { keptMs: kept, totalMs: total, takeBytes: init.take_bytes, width: pxW, height: pxH });
 
   return (
-    <div data-testid="video-editor" className="fixed inset-0 select-none overflow-hidden bg-[#dfe3ea]">
+    <div data-testid="video-editor" className={`fixed inset-0 select-none overflow-hidden ${EDITOR_BACKDROP}`}>
+      <EditorChrome />
       <div
         data-testid="video-box"
-        className="absolute cursor-pointer overflow-hidden bg-white shadow-[0_0_0_.5px_rgba(0,0,0,.12),0_2px_10px_rgba(0,0,0,.08)]"
+        className="absolute cursor-pointer overflow-hidden bg-black shadow-[0_0_0_.5px_rgba(255,255,255,.12),0_6px_24px_rgba(0,0,0,.35)]"
         style={{ left: (view.w - vw) / 2, top: TOP_PT, width: vw, height: vh }}
         onClick={togglePlay}
       >
@@ -503,10 +504,11 @@ export default function VideoEditor() {
             </button>
           ))}
         </div>
-        <span className="flex items-center gap-1.5 px-0.5 text-[12px] text-muted tabular-nums">
+        <span className="flex items-center gap-1.5 px-1.5 text-[12px] text-white/60 tabular-nums">
           <span>{formatEstimate(bytes)}</span>
           {fmt === "gif" && init.mic && <span>GIF has no sound</span>}
         </span>
+        <BarDivider />
         <GoesToToggle
           variant="bar"
           goesTo={goesTo}
@@ -685,7 +687,7 @@ function Filmstrip(p: {
             className="pointer-events-none absolute -ml-px w-0.5 rounded-[1px] bg-white/60"
             style={{ left: px(hover), top: -2, height: trackH + 4 }}
           />
-          <span data-testid="hover-time" className={`${bubble} bg-[rgba(21,23,28,.45)]`} style={{ left: clampX(px(hover), 22), top: -36 }}>
+          <span data-testid="hover-time" className={`${bubble} bg-white/25`} style={{ left: clampX(px(hover), 22), top: -36 }}>
             {fmtTenths(hover)}
           </span>
         </>
@@ -696,11 +698,11 @@ function Filmstrip(p: {
         style={{ left: px(p.playhead), top: -6, height: trackH + 12 }}
       />
       {!atHandle && (
-        <span data-testid="playhead-time" className={`${bubble} bg-ink`} style={{ left: clampX(px(p.playhead), 22), top: -36 }}>
+        <span data-testid="playhead-time" className={`${bubble} !text-ink bg-white`} style={{ left: clampX(px(p.playhead), 22), top: -36 }}>
           {fmtTenths(p.playhead)}
         </span>
       )}
-      <div className="pointer-events-none absolute inset-x-0 text-[12px] font-semibold text-ink tabular-nums" style={{ top: trackH + 10 }}>
+      <div className="pointer-events-none absolute inset-x-0 text-[12px] font-semibold text-white tabular-nums" style={{ top: trackH + 10 }}>
         {apart ? (
           <>
             <span data-testid="start-time" className="absolute -translate-x-1/2" style={{ left: clampX(a - 6, 24) }}>
@@ -716,7 +718,7 @@ function Filmstrip(p: {
           </span>
         )}
         {p.hint && (
-          <span className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap font-normal text-muted">Drag the ends or select a range to trim</span>
+          <span className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap font-normal text-white/55">Drag the ends or select a range to trim</span>
         )}
       </div>
     </div>
@@ -743,7 +745,7 @@ function Wave({ levels, width, total, trim }: { levels: number[]; width: number;
     <svg
       data-testid="wave"
       aria-hidden="true"
-      className="absolute left-0 rounded-[5px] bg-white/70"
+      className="absolute left-0 rounded-[5px] bg-white/10"
       width={width}
       height={WAVE_H}
       style={{ top: THUMB_H + WAVE_GAP }}
@@ -804,7 +806,7 @@ function Thumbs({ url, width, aspect, total }: { url: string | null; width: numb
 
   const dpr = window.devicePixelRatio || 1;
   return (
-    <div className="absolute left-0 top-0 flex overflow-hidden rounded-[6px] bg-[#c9ced8]" style={{ width, height: THUMB_H }}>
+    <div className="absolute left-0 top-0 flex overflow-hidden rounded-[6px] bg-white/10" style={{ width, height: THUMB_H }}>
       {Array.from({ length: n }, (_, i) => (
         <canvas
           key={i}

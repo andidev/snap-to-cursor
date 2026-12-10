@@ -36,7 +36,7 @@ import {
 } from "./marks";
 
 import { GoesToToggle, type GoesTo } from "./GoesToToggle";
-import { DoneButton, FrostedBar, TOOL_GROUP, toolButton } from "./FrostedBar";
+import { BarDivider, DoneButton, EDITOR_BACKDROP, EditorChrome, FrostedBar, keyCap, TOOL_GROUP, toolButton } from "./FrostedBar";
 import VideoEditor from "../recording/VideoEditor";
 
 /** `screenshot_current`: what the editor starts from. */
@@ -700,11 +700,12 @@ function ScreenshotEditor() {
     // image grows to fit them (transparent outside the capture).
     <div
       data-testid="editor-stage"
-      className="fixed inset-0 flex select-none items-center justify-center overflow-hidden bg-[#dfe3ea]"
+      className={`fixed inset-0 flex select-none items-center justify-center overflow-hidden ${EDITOR_BACKDROP}`}
       style={{ cursor }}
       onMouseDown={onMouseDown}
       onDoubleClick={onDoubleClick}
     >
+      <EditorChrome />
       {init && (
         <canvas
           ref={canvas}
@@ -1131,15 +1132,13 @@ function EditorBar({
             <span aria-hidden="true">{t.glyph}</span>
             {/* In a narrow window only the icon and key stay; the name is in the tooltip. */}
             <span className="max-[720px]:hidden">{t.label}</span>
-            <kbd
-              aria-hidden="true"
-              className="ml-0.5 rounded-[4px] bg-black/[.06] px-1 font-sans text-[10px] font-medium leading-[15px] text-muted"
-            >
+            <kbd aria-hidden="true" className={keyCap(tool === t.tool)}>
               {t.key}
             </kbd>
           </button>
         ))}
       </div>
+      <BarDivider />
       <GoesToToggle
         variant="bar"
         goesTo={goesTo}

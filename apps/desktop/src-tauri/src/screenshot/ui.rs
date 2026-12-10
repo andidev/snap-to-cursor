@@ -1064,9 +1064,24 @@ fn release_keyboard_soon(app: &AppHandle) {
     let _ = app.run_on_main_thread(move || release_keyboard(&handle, None));
 }
 
+/// The editors' look on the Mac: see-through, the page dimming what's behind like the picker
+/// dims the screen (no blur), the title bar part of it (the traffic lights over the page, which
+/// keeps clear of them and drags the window by its top). Elsewhere: the usual window.
+pub fn dark_editor<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
+    b: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    #[cfg(target_os = "macos")]
+    let b = b
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .transparent(true)
+        .theme(Some(tauri::Theme::Dark));
+    b
+}
+
 fn build_editor(app: &AppHandle, frame: Rect) -> tauri::Result<tauri::WebviewWindow> {
     let label = next_editor_label();
-    let w = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html#editor".into()))
+    let w = dark_editor(WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html#editor".into())))
         .title("SnapToCursor Screenshot")
         .minimizable(false)
         .visible(false)

@@ -1711,11 +1711,11 @@ fn open_editor(app: &AppHandle, layout: &Layout) {
     let scale = crate::screenshot::display_scale(id).max(1.);
     let extra = (FILMSTRIP_PT * scale) as u32;
     let frame = crate::screenshot::session::fit_editor(display, scale, w, h + extra);
-    let built = WebviewWindowBuilder::new(
+    let built = crate::screenshot::ui::dark_editor(WebviewWindowBuilder::new(
         app,
         next_editor_label(),
         WebviewUrl::App("index.html#editor?kind=video".into()),
-    )
+    ))
     .title("SnapToCursor Recording")
     .minimizable(false)
     .visible(false)

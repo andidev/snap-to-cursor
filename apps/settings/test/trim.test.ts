@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampTrim, estimateBytes, formatRange, fmtTenths, gifSize, MAX_GIF_MS } from "../src/recording/trim";
+import { clampTrim, estimateBytes, formatEstimate, formatRange, fmtTenths, gifSize, MAX_GIF_MS } from "../src/recording/trim";
 
 describe("clampTrim (the same rule as Rust's RecSession::set_trim)", () => {
   // Task 9's trim_keeps_one_second_and_order, on a 21 s take.
@@ -86,5 +86,17 @@ describe("estimateBytes", () => {
 
   it("caps GIFs at 30 s", () => {
     expect(MAX_GIF_MS).toBe(30_000);
+  });
+});
+
+describe("formatEstimate", () => {
+  it("shows_small_sizes_in_kb_and_never_zero", () => {
+    expect(formatEstimate(2_928)).toBe("≈ 3 KB");
+    expect(formatEstimate(170_576)).toBe("≈ 171 KB");
+    expect(formatEstimate(120)).toBe("≈ 1 KB");
+    expect(formatEstimate(949_000)).toBe("≈ 949 KB");
+    expect(formatEstimate(960_000)).toBe("≈ 1.0 MB");
+    expect(formatEstimate(4_200_000)).toBe("≈ 4.2 MB");
+    expect(formatEstimate(123_400_000)).toBe("≈ 123 MB");
   });
 });
