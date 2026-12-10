@@ -1,0 +1,43 @@
+# Fuzzes the rules that name files sent from the phone (apps/desktop/src-tauri/crates/file-names):
+# random names and MIME types, checked against the promises in the rules' doc comments. Runs
+# when those rules or their fuzz targets change, and every Monday. A failure's log shows the
+# input that broke a promise ("Base64:" line); reproduce it locally with
+#   cargo +nightly fuzz run <target> <file holding that input>
+# from apps/desktop/src-tauri/crates/file-names.
+name: Fuzz
+
+on:
+  pull_request:
+    paths:
+      - apps/desktop/src-tauri/crates/file-names/**
+      - .github/workflows/fuzz.yml
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [sanitize_file_name, extension]
+    defaults:
+      run:
+        working-directory: apps/desktop/src-tauri/crates/file-names
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # cargo-fuzz needs nightly for the sanitizer flags.
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: nightly
+      - run: cargo install cargo-fuzz --locked --version 0.13.2
+      - name: Fuzz ${{ matrix.target }} for 2 minutes
+        run: cargo +nightly fuzz run "$TARGET" -- -max_total_time=120
+        env:
+          TARGET: ${{ matrix.target }}

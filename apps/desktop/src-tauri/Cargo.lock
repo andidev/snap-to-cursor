@@ -1151,6 +1151,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "file-names"
+version = "0.1.0"
+
+[[package]]
 name = "filetime"
 version = "0.2.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4648,6 +4652,7 @@ dependencies = [
  "color_quant 2.0.0",
  "dirs 7.0.0",
  "dispatch2",
+ "file-names",
  "futures-util",
  "gdkx11",
  "gif",

@@ -1,0 +1,9 @@
+[package]
+name = "file-names"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "The rules that turn a phone's file name and MIME type into a name SnapToCursor saves under. Kept apart so `fuzz/` can test them without building the app."
+
+[dependencies]
