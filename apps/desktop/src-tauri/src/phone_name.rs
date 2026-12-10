@@ -77,7 +77,7 @@ impl PhoneName {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("Keep the name to {MAX_NAME_CHARS} characters or fewer"),
+                crate::i18n::t("error-name-too-long", &[("max", MAX_NAME_CHARS.to_string().into())]),
             ));
         }
         let mut guard = self.custom.lock().unwrap();

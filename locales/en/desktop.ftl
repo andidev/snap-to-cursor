@@ -68,3 +68,85 @@ update-checks-off-dev = Update checks are off in development builds.
 
 dialog-cancel = Cancel
 dialog-later = Later
+
+## Tray menu: recording
+
+rec-menu-record-screen = Record Screen
+rec-menu-edit-last = Edit Last Capture
+# After Record Screen, below macOS 15.
+rec-menu-needs-macos-15 = Needs macOS 15
+# Disabled header while recording. $elapsed is like 1:05.
+rec-menu-recording = Recording · { $elapsed }
+rec-menu-stop = Stop Recording
+rec-menu-pause = Pause
+rec-menu-resume = Resume
+rec-menu-mute = Mute Microphone
+rec-menu-unmute = Unmute Microphone
+rec-menu-restart = Restart
+rec-menu-discard = Discard
+rec-menu-back = Back to Area
+# $percent is a whole number.
+rec-menu-exporting = Exporting recording… { $percent }%
+rec-menu-save-failed = Couldn't save the recording
+rec-menu-try-again = Try again
+rec-menu-open-in-editor = Open in editor
+
+## Settings: errors and problems. $error is the system's own error text (English).
+
+error-shortcut-in-use = That shortcut is in use by another app.
+# $platform is "mac" or "other" (Windows, Linux).
+error-shortcut-invalid = That shortcut can't be used. { $platform ->
+        [mac] Hold ⌘, ⌃ or ⌥ and press a key.
+       *[other] Hold Ctrl or Alt and press a key.
+    }
+# In the menu and Settings when another app held the shortcut at launch. $shortcut is like ⌘⇧2.
+problem-shortcut-in-use = Screenshot shortcut { $shortcut } is in use by another app
+error-screenshots-need-macos-14 = Screenshots need macOS 14 Sonoma or later.
+error-screenshots-unavailable = Screenshots are not available here.
+error-save-shortcut = Could not save the shortcut: { $error }
+error-pair-request-closed = That pairing request is no longer open. Ask again from the phone.
+error-save-name = Could not save the name: { $error }
+error-read-status = Could not read status: { $error }
+error-new-pairing-code = Could not create a new pairing code: { $error }
+error-save-appearance = Could not save the appearance: { $error }
+error-launch-at-login = Could not change launch at login: { $error }
+error-save-cleanup = Could not save the cleanup setting: { $error }
+error-save-delivery-mode = Could not save the delivery mode: { $error }
+error-save-folder = Could not save the folder: { $error }
+error-use-folder = Could not use that folder: { $error }
+error-choose-folder = Could not choose a folder: { $error }
+# Settings > phone name. $max is a number.
+error-name-too-long = Keep the name to { $max } characters or fewer
+
+## Pairing requests: what asks to pair (a browser name may follow)
+
+pair-device-android = Android phone
+pair-device-phone = Phone
+
+## Screenshots. $error is the system's own error text (English).
+
+shot-permission-title = Screen Recording permission needed
+shot-permission-text = SnapToCursor needs Screen Recording permission to take screenshots.
+shot-denied-title = Screenshots are turned off
+shot-denied-text = Screenshots were denied for SnapToCursor. Take a screenshot again and choose Allow.
+shot-open-failed-title = Couldn't open the image
+shot-nothing-to-edit-title = No screenshot to edit
+shot-nothing-to-edit-text = Take a screenshot first.
+shot-markup-missing = The marked-up screenshot didn't arrive.
+shot-editor-did-not-open = the editor didn't open: { $error }
+shot-failed-title = Couldn't take the screenshot
+shot-not-editing = No screenshot is being edited.
+shot-markup-not-png = The marked-up screenshot is not a PNG.
+shot-save-failed-because = Couldn't save the screenshot: { $error }.
+shot-save-failed = Couldn't save the screenshot.
+shot-copy-and-save-failed = Couldn't copy the screenshot ({ $copy_error }) or save it: { $save_error }
+shot-copied-not-saved = Screenshot copied, not saved
+shot-saved-not-copied = Screenshot saved, not copied
+shot-copy-failed-because = Couldn't copy it: { $error }
+shot-copied-and-saved = Screenshot copied and saved
+shot-image-saved = Image saved
+# $file is a file name, $folder a folder name.
+shot-file-in-folder = { $file } is in { $folder }.
+shot-saved-elsewhere = Couldn't save next to { $name }; saved to { $folder } instead.
+shot-copy-image-failed = Couldn't copy the image: { $error }
+error-something-went-wrong = Something went wrong.

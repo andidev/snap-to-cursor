@@ -10,6 +10,7 @@
 //! Linux's portal can't leave windows out of its image, so there the overlays show only once
 //! the grab is done (about 250 ms).
 
+use crate::i18n::t;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -89,20 +90,15 @@ impl LaunchOpen {
     }
 }
 const LABEL_PREFIX: &str = "picker-";
-#[cfg(not(target_os = "linux"))]
-const PERMISSION_TITLE: &str = "Screen Recording permission needed";
-#[cfg(not(target_os = "linux"))]
-const PERMISSION_MESSAGE: &str =
-    "SnapToCursor needs Screen Recording permission to take screenshots.";
-// The grabber forgets the "Deny" when this shows, so the next shortcut asks again.
-#[cfg(target_os = "linux")]
-const PERMISSION_TITLE: &str = "Screenshots are turned off";
-#[cfg(target_os = "linux")]
-const PERMISSION_MESSAGE: &str =
-    "Screenshots were denied for SnapToCursor. Take a screenshot again and choose Allow.";
-const OPEN_FAILED_TITLE: &str = "Couldn't open the image";
-const NOTHING_TO_EDIT_TITLE: &str = "No screenshot to edit";
-const NOTHING_TO_EDIT_MESSAGE: &str = "Take a screenshot first.";
+/// The notification when screenshots aren't allowed: its title and text. On Linux the grabber
+/// forgets the "Deny" when this shows, so the next shortcut asks again.
+fn permission_note() -> (String, String) {
+    if cfg!(target_os = "linux") {
+        (t("shot-denied-title", &[]), t("shot-denied-text", &[]))
+    } else {
+        (t("shot-permission-title", &[]), t("shot-permission-text", &[]))
+    }
+}
 
 /// The overlay window's label for a display.
 pub fn label(display: u32) -> String {
@@ -700,7 +696,7 @@ pub fn open_image(app: &AppHandle, path: std::path::PathBuf, beside: bool) {
             }
             OpenOutcome::Busy => eprintln!("screenshot: picking; ignored {}", path.display()),
             OpenOutcome::Failed(reason) => {
-                TauriNotifier(app.clone()).notify(OPEN_FAILED_TITLE, &reason)
+                TauriNotifier(app.clone()).notify(&t("shot-open-failed-title", &[]), &reason)
             }
         }
     });
@@ -713,7 +709,7 @@ pub fn edit_last_screenshot(app: &AppHandle) {
     };
     match session.latest_screenshot() {
         Some(path) => open_image(app, path, false),
-        None => TauriNotifier(app.clone()).notify(NOTHING_TO_EDIT_TITLE, NOTHING_TO_EDIT_MESSAGE),
+        None => TauriNotifier(app.clone()).notify(&t("shot-nothing-to-edit-title", &[]), &t("shot-nothing-to-edit-text", &[])),
     }
 }
 
@@ -754,7 +750,8 @@ fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant, mode: Picker
             // Linux's permissions need the keyboard grant, and Linux never asks for this one.
             #[cfg(not(target_os = "linux"))]
             PlatformPermissions.open_settings(PermissionPane::ScreenRecording);
-            TauriNotifier(app.clone()).notify(PERMISSION_TITLE, PERMISSION_MESSAGE);
+            let (title, text) = permission_note();
+            TauriNotifier(app.clone()).notify(&title, &text);
         }
         StartOutcome::Unsupported => eprintln!("screenshot: not supported here"),
         StartOutcome::FinishingEditor => {
@@ -1137,7 +1134,7 @@ fn open_editor(app: &AppHandle, session: &Arc<Session>) {
                 eprintln!("screenshot: could not open the editor: {e}");
                 std::thread::spawn(move || {
                     session.discard();
-                    session.notify_failure(&format!("the editor didn't open: {e}"));
+                    session.notify_failure(&t("shot-editor-did-not-open", &[("error", e.to_string().into())]));
                 });
                 release_keyboard(&handle, None);
             }
@@ -1349,7 +1346,7 @@ pub async fn picker_finish(
     gesture: GestureDto,
 ) -> Result<(), String> {
     let up = Instant::now();
-    let session = session_state(&app).ok_or("screenshots are not available")?;
+    let session = session_state(&app).ok_or_else(|| t("error-screenshots-unavailable", &[]))?;
     // The keyboard stays with us: the editor opens next.
     hide_overlays(&app, session.last_id(), false);
     let mouse = super::mouse_location();
@@ -1430,7 +1427,7 @@ pub async fn screenshot_current(app: AppHandle) -> Option<EditorInit> {
 /// The editor's marked-up screenshot as it is now, to keep the clipboard's copy current.
 #[tauri::command]
 pub async fn screenshot_copy_live(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<(), String> {
-    let session = session_state(&app).ok_or("screenshots are not available")?;
+    let session = session_state(&app).ok_or_else(|| t("error-screenshots-unavailable", &[]))?;
     let tauri::ipc::InvokeBody::Raw(png) = request.body() else {
         return Ok(());
     };
@@ -1445,10 +1442,10 @@ pub async fn screenshot_done(
     app: AppHandle,
     request: tauri::ipc::Request<'_>,
 ) -> Result<FinishOutcome, String> {
-    let session = session_state(&app).ok_or("screenshots are not available")?;
+    let session = session_state(&app).ok_or_else(|| t("error-screenshots-unavailable", &[]))?;
     let tauri::ipc::InvokeBody::Raw(png) = request.body() else {
         return Ok(FinishOutcome::Failed(
-            "The marked-up screenshot didn't arrive.".into(),
+            t("shot-markup-missing", &[]),
         ));
     };
     let (png, s) = (png.clone(), session.clone());
@@ -1482,7 +1479,7 @@ pub async fn set_screenshot_goes_to(
     app: AppHandle,
     goes_to: GoesTo,
 ) -> Result<ScreenshotConfig, String> {
-    let session = session_state(&app).ok_or("screenshots are not available")?;
+    let session = session_state(&app).ok_or_else(|| t("error-screenshots-unavailable", &[]))?;
     session
         .settings()
         .set_goes_to(goes_to)
@@ -1496,7 +1493,7 @@ pub async fn set_screenshot_mark_style(
     color: String,
     size: String,
 ) -> Result<(), String> {
-    let session = session_state(&app).ok_or("screenshots are not available")?;
+    let session = session_state(&app).ok_or_else(|| t("error-screenshots-unavailable", &[]))?;
     session
         .settings()
         .set_mark_style(color, size)

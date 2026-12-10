@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use tauri::{AppHandle, State};
+
+use crate::i18n::t;
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::config::{Paths, Ports};
@@ -87,13 +89,15 @@ impl SettingsState {
 }
 
 /// What Settings says when another app holds the shortcut.
-pub const SHORTCUT_IN_USE: &str = "That shortcut is in use by another app.";
+pub fn shortcut_in_use() -> String {
+    t("error-shortcut-in-use", &[])
+}
+
 /// What Settings says about a shortcut that can't be a global shortcut.
-#[cfg(target_os = "macos")]
-pub const INVALID_SHORTCUT: &str = "That shortcut can't be used. Hold ⌘, ⌃ or ⌥ and press a key.";
-#[cfg(not(target_os = "macos"))]
-pub const INVALID_SHORTCUT: &str = "That shortcut can't be used. Hold Ctrl or Alt and press a key.";
-const SHORTCUT_PROBLEM_PREFIX: &str = "Screenshot shortcut ";
+pub fn invalid_shortcut() -> String {
+    let platform = if cfg!(target_os = "macos") { "mac" } else { "other" };
+    t("error-shortcut-invalid", &[("platform", platform.into())])
+}
 
 /// An accelerator as the Mac writes it, in the accelerator's own order: `CmdOrCtrl+Shift+1` is
 /// `⌘⇧1`.
@@ -154,10 +158,7 @@ pub fn shortcut_text(accelerator: &str) -> String {
 
 /// The menu and Settings line for a shortcut another app held at launch.
 pub fn shortcut_problem(accelerator: &str) -> String {
-    format!(
-        "{SHORTCUT_PROBLEM_PREFIX}{} is in use by another app",
-        shortcut_text(accelerator)
-    )
+    t("problem-shortcut-in-use", &[("shortcut", shortcut_text(accelerator).into())])
 }
 
 /// Whether `accelerator` can be the screenshot shortcut: the global-shortcut plugin parses it,
@@ -166,14 +167,14 @@ pub fn validate_shortcut(accelerator: &str) -> Result<(), String> {
     use tauri_plugin_global_shortcut::{Modifiers, Shortcut};
     let parsed: Shortcut = accelerator
         .parse()
-        .map_err(|_| INVALID_SHORTCUT.to_string())?;
+        .map_err(|_| invalid_shortcut())?;
     if parsed
         .mods
         .intersects(Modifiers::SUPER | Modifiers::CONTROL | Modifiers::ALT)
     {
         Ok(())
     } else {
-        Err(INVALID_SHORTCUT.into())
+        Err(invalid_shortcut())
     }
 }
 
@@ -239,7 +240,7 @@ impl Screenshots {
     /// another app holds keeps the old one registered.
     pub fn change_shortcut(&self, shortcut: &str) -> Result<ScreenshotConfig, String> {
         if !self.supported {
-            return Err("Screenshots need macOS 14 Sonoma or later.".into());
+            return Err(t("error-screenshots-need-macos-14", &[]));
         }
         validate_shortcut(shortcut)?;
         let mut registered = self.registered.lock().unwrap();
@@ -259,7 +260,7 @@ impl Screenshots {
         };
         if self.registrar.register(shortcut).is_err() {
             put_back(&mut registered);
-            return Err(SHORTCUT_IN_USE.into());
+            return Err(shortcut_in_use());
         }
         match self.settings.set_shortcut(shortcut.to_string()) {
             Ok(cfg) => {
@@ -269,7 +270,7 @@ impl Screenshots {
             Err(e) => {
                 self.registrar.unregister(shortcut);
                 put_back(&mut registered);
-                Err(format!("Could not save the shortcut: {e}"))
+                Err(t("error-save-shortcut", &[("error", e.to_string().into())]))
             }
         }
     }
@@ -279,7 +280,7 @@ impl Screenshots {
         let shortcut_error = (self.supported && !self.is_registered()).then(|| {
             self.registrar
                 .unavailable()
-                .unwrap_or_else(|| SHORTCUT_IN_USE.into())
+                .unwrap_or_else(shortcut_in_use)
         });
         ScreenshotsView {
             supported: self.supported,
@@ -509,7 +510,7 @@ pub async fn get_status(
         status
     })
     .await
-    .map_err(|e| format!("Could not read status: {e}"))
+    .map_err(|e| t("error-read-status", &[("error", e.to_string().into())]))
 }
 
 /// Unpair: what the settings window's `revoke_pairing` does (debug builds also reach it from `debug_hooks`).
@@ -517,7 +518,7 @@ pub(crate) fn revoke_with_lan_urls(s: &SettingsState) -> Result<Vec<String>, Str
     let host = hostname::local_host_name();
     let ip = hostname::lan_ipv4().map(IpAddr::V4);
     revoke_urls(s, host.as_deref(), ip)
-        .map_err(|e| format!("Could not create a new pairing code: {e}"))
+        .map_err(|e| t("error-new-pairing-code", &[("error", e.to_string().into())]))
 }
 
 /// Allow or deny the phone asking to pair. `code` is the one Settings showed, so a request
@@ -531,7 +532,7 @@ pub fn answer_pair_request(
     if state.pair_requests.answer(&code, allow) {
         Ok(())
     } else {
-        Err("That pairing request is no longer open. Ask again from the phone.".into())
+        Err(t("error-pair-request-closed", &[]))
     }
 }
 
@@ -556,7 +557,7 @@ pub fn set_appearance(
 ) -> Result<(), String> {
     state
         .set(appearance)
-        .map_err(|e| format!("Could not save the appearance: {e}"))?;
+        .map_err(|e| t("error-save-appearance", &[("error", e.to_string().into())]))?;
     crate::appearance::apply(&app, appearance);
     Ok(())
 }
@@ -608,7 +609,7 @@ pub fn set_launch_at_login(app: AppHandle, enabled: bool) -> Result<(), String> 
     } else {
         launch.disable()
     };
-    result.map_err(|e| format!("Could not change launch at login: {e}"))
+    result.map_err(|e| t("error-launch-at-login", &[("error", e.to_string().into())]))
 }
 
 #[tauri::command]
@@ -628,7 +629,7 @@ pub fn set_phone_name(
 pub(crate) fn apply_phone_name(s: &SettingsState, name: &str) -> Result<PhoneNameView, String> {
     s.phone_name.set(name).map_err(|e| match e.kind() {
         std::io::ErrorKind::InvalidInput => e.to_string(),
-        _ => format!("Could not save the name: {e}"),
+        _ => t("error-save-name", &[("error", e.to_string().into())]),
     })?;
     Ok(PhoneNameView::from(s.phone_name.as_ref()))
 }
@@ -643,7 +644,7 @@ pub fn set_cleanup_days(
         .delivery
         .set_cleanup_days(days)
         .map(|c| c.cleanup_days)
-        .map_err(|e| format!("Could not save the cleanup setting: {e}"))
+        .map_err(|e| t("error-save-cleanup", &[("error", e.to_string().into())]))
 }
 
 /// "Delete old captures" from the save folder: `None` turns it off, otherwise 1 to 365 days.
@@ -656,7 +657,7 @@ pub fn set_saved_days(
         .delivery
         .set_saved_days(days)
         .map(|c| c.saved_days)
-        .map_err(|e| format!("Could not save the cleanup setting: {e}"))
+        .map_err(|e| t("error-save-cleanup", &[("error", e.to_string().into())]))
 }
 
 #[tauri::command]
@@ -668,7 +669,7 @@ pub fn set_delivery_mode(
         .delivery
         .set_mode(mode)
         .map(|c| DeliveryView::from(&c))
-        .map_err(|e| format!("Could not save the delivery mode: {e}"))
+        .map_err(|e| t("error-save-delivery-mode", &[("error", e.to_string().into())]))
 }
 
 /// A picked folder becomes the save folder for every capture. Paste at cursor is kept.
@@ -688,7 +689,7 @@ pub fn reset_delivery_folder(state: State<'_, Arc<SettingsState>>) -> Result<Del
         .delivery
         .set_folder(None)
         .map(|c| DeliveryView::from(&c))
-        .map_err(|e| format!("Could not save the folder: {e}"))
+        .map_err(|e| t("error-save-folder", &[("error", e.to_string().into())]))
 }
 
 /// Pick a folder with the native dialog and make it the custom folder. Returns its display
@@ -706,13 +707,13 @@ pub async fn choose_delivery_folder(
         };
         let path = picked
             .into_path()
-            .map_err(|e| format!("Could not use that folder: {e}"))?;
+            .map_err(|e| t("error-use-folder", &[("error", e.to_string().into())]))?;
         apply_chosen_folder(&state.delivery, path)
             .map(|v| v.folder_name)
-            .map_err(|e| format!("Could not save the folder: {e}"))
+            .map_err(|e| t("error-save-folder", &[("error", e.to_string().into())]))
     })
     .await
-    .map_err(|e| format!("Could not choose a folder: {e}"))?
+    .map_err(|e| t("error-choose-folder", &[("error", e.to_string().into())]))?
 }
 
 /// A recorded shortcut becomes the screenshot shortcut at once; the launch's "in use" problem
@@ -724,12 +725,11 @@ pub(crate) fn apply_screenshot_shortcut(
     let shots = s
         .screenshots
         .as_ref()
-        .ok_or("Screenshots are not available here.")?;
+        .ok_or_else(|| t("error-screenshots-unavailable", &[]))?;
+    // The launch's "in use" line names the shortcut saved then.
+    let launch_problem = shortcut_problem(&shots.settings.get().shortcut);
     let cfg = shots.change_shortcut(shortcut)?;
-    s.problems
-        .lock()
-        .unwrap()
-        .retain(|p| !p.starts_with(SHORTCUT_PROBLEM_PREFIX));
+    s.problems.lock().unwrap().retain(|p| *p != launch_problem);
     Ok(cfg)
 }
 
@@ -1330,7 +1330,7 @@ mod tests {
             "Shift+1",
         ] {
             let err = apply_screenshot_shortcut(&s, bad).unwrap_err();
-            assert_eq!(err, INVALID_SHORTCUT, "{bad:?}");
+            assert_eq!(err, invalid_shortcut(), "{bad:?}");
         }
         assert!(reg.calls.lock().unwrap().is_empty());
         assert_eq!(*reg.registered.lock().unwrap(), vec![DEFAULT_SHORTCUT]);

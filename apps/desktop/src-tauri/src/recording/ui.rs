@@ -927,7 +927,7 @@ pub fn change_shortcut(app: &AppHandle, accelerator: &str) -> Result<RecordingCo
     }
     let parsed: Shortcut = accelerator
         .parse()
-        .map_err(|_| crate::commands::INVALID_SHORTCUT.to_string())?;
+        .map_err(|_| crate::commands::invalid_shortcut())?;
     // The tray shows the new shortcut from this worker thread, under the menu lock like
     // `refresh_tray`: the item setters marshal to the main thread and wait, so the main thread
     // must never take that lock.
@@ -968,7 +968,7 @@ fn swap_shortcut(
     };
     if plugin.register(parsed).is_err() {
         put_back();
-        return Err(crate::commands::SHORTCUT_IN_USE.into());
+        return Err(crate::commands::shortcut_in_use());
     }
     match rec
         .settings
@@ -2855,7 +2855,7 @@ mod tests {
         let err = swap_shortcut(&rec, &probe, busy, "CmdOrCtrl+Shift+6", &saved).unwrap_err();
         // The tray was told once, for the change that happened, with `changing` held.
         assert_eq!(*shown.lock().unwrap(), ["CmdOrCtrl+Shift+5"]);
-        assert_eq!(err, crate::commands::SHORTCUT_IN_USE);
+        assert_eq!(err, crate::commands::shortcut_in_use());
         assert_eq!(*rec.shortcut.lock().unwrap(), Some(new));
         assert_eq!(rec.settings.get().shortcut, "CmdOrCtrl+Shift+5");
     }
