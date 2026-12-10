@@ -34,7 +34,9 @@ that lets contributors add more without the owner.
 - Right-to-left languages (Arabic, Hebrew). Not supported in this version, and existing CSS is not
   converted to logical properties. New CSS should prefer logical properties (`margin-inline-start`)
   when it costs nothing.
-- Translating the website (`site/`), README, docs, CHANGELOG or release notes.
+- Translating the website (`site/`), README, docs, CHANGELOG or release notes. They stay
+  English, but the README and the website do *list* the languages the app speaks (see
+  Documentation).
 - Translating anything an agent sends. For example, the request text the phone shows is written by
   the agent in whatever language it chose, and is shown as-is.
 - A language override on the phone page.
@@ -219,6 +221,14 @@ locales/
   - How to test with `en-XA`.
 - **README:** a "Languages" section listing the shipped languages, with a Weblate status badge and
   a link to `docs/translating.md`.
+- **Website (`site/index.html`):** added at the owner's request on 2026-12-11.
+  - A FAQ entry, "Which languages does SnapToCursor speak?". It lists the shipped languages by
+    their own names (Español, Deutsch, 日本語), says the app follows the computer's and the phone's
+    language, and links to `docs/translating.md` for anyone who wants to help translate.
+  - The page itself stays English.
+- **Kept in step by a test:** the README section and the website FAQ list exactly the shipped
+  languages from `locales/languages.json`. The test fails when a language ships or is hidden and
+  either list wasn't updated.
 - **`docs/manual-checklist.md`:** the `en-XA` and `de` passes.
 
 ## Order of work
@@ -230,7 +240,8 @@ locales/
 2. **Checks.** Add `en-XA`, the CI check script, the JSX literal lint, and
    `SNAPTOCURSOR_LANG` in e2e.
 3. **Platform and docs.** Set up Weblate (the owner's manual step), `docs/translating.md`,
-   `languages.json` and the README section.
+   `languages.json`, the README section, the website FAQ entry, and the test that keeps both
+   lists in step with `languages.json`.
 4. **First languages.** Each ships when it meets the bar. Machine-drafted languages wait for a
    reviewer.
 
