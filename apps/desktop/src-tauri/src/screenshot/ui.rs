@@ -21,7 +21,7 @@ use tauri::{
 use super::picker::GestureDto;
 pub use super::session::PickerMode;
 use super::session::{EditorInit, FinishOutcome, OpenOutcome, Pending, Session, StartOutcome};
-use super::settings::{GoesTo, PickerStyle, ScreenshotConfig};
+use super::settings::{GoesTo, ScreenshotConfig};
 use super::Rect;
 use crate::commands::ShortcutRegistrar;
 #[cfg(not(target_os = "linux"))]
@@ -162,8 +162,6 @@ pub struct ShowPayload {
     pub frame: Rect,
     /// `None` while the grab runs: the overlay stays transparent.
     pub image: Option<String>,
-    /// The highlight style chosen in Settings.
-    pub style: PickerStyle,
     /// How far the overlay reaches past the display on each side; sent when the overlay
     /// shows, not with its image.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -538,7 +536,6 @@ impl Shown {
         match self.open.get_mut(&p.display) {
             Some(kept) if kept.session == p.session => {
                 kept.frame = p.frame;
-                kept.style = p.style;
                 kept.video = p.video;
                 if p.image.is_some() {
                     kept.image.clone_from(&p.image);
@@ -803,9 +800,6 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
     ensure_overlays(app, displays);
     let mouse = super::mouse_location();
     let settings = session_state(app).map(|s| s.settings().get());
-    let style = settings
-        .as_ref()
-        .map_or_else(PickerStyle::default, |s| s.picker_style);
     // Read on every show, so a shortcut changed in Settings shows in the next picker.
     let shortcuts = settings.map(|s| PickerShortcuts {
         photo: s.shortcut,
@@ -853,7 +847,6 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
                 session,
                 frame,
                 image: None,
-                style,
                 margin: Some(margin),
                 mode,
                 video: crate::recording::ui::video_offered(app),
@@ -905,7 +898,6 @@ fn grab_and_publish(
     if let Some(show) = show {
         show();
     }
-    let style = session.settings().get().picker_style;
     // Encode the displays side by side; each overlay gets its image as soon as it is ready.
     std::thread::scope(|scope| {
         for d in &frozen.displays {
@@ -928,7 +920,6 @@ fn grab_and_publish(
                                     session: id,
                                     frame: d.frame,
                                     image: Some(image_url(d.id, id)),
-                                    style,
                                     margin: None,
                                     mode: session.picking_mode(id).unwrap_or(PickerMode::Photo),
                                     video: crate::recording::ui::video_offered(app),
@@ -1745,7 +1736,6 @@ mod tests {
             session,
             frame: r(-671., -1440., 3440., 1440.),
             image: image.map(str::to_string),
-            style: PickerStyle::Glow,
             margin: None,
             mode: PickerMode::Video,
             video: true,
@@ -1795,7 +1785,6 @@ mod tests {
             session: 3,
             frame: r(0., 0., 1., 1.),
             image: None,
-            style: PickerStyle::Frosted,
             margin: Some(Margin {
                 left: 8.,
                 top: 8.,
@@ -1816,8 +1805,6 @@ mod tests {
             (v["display"].as_u64(), v["session"].as_u64()),
             (Some(1), Some(3))
         );
-        // The overlay draws in the style chosen in Settings.
-        assert_eq!(v["style"], "frosted");
         // The record shortcut opens it in Video mode.
         assert_eq!(
             (v["mode"].as_str(), v["video"].as_bool()),

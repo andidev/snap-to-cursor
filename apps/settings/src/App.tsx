@@ -123,17 +123,10 @@ interface Screenshots {
   /** The accelerator, e.g. `CmdOrCtrl+Shift+1`. */
   shortcut: string;
   goes_to: GoesTo;
-  picker_style: PickerStyle;
   /** The saved shortcut couldn't be registered (another app holds it). */
   shortcut_error: string | null;
 }
 
-type PickerStyle = "glow" | "frosted";
-
-const PICKER_STYLES: [PickerStyle, string][] = [
-  ["glow", "Glow"],
-  ["frosted", "Frosted"],
-];
 
 
 type DeliveryMode = "paste" | "folder";
@@ -390,7 +383,6 @@ export default function App() {
     }
     await refresh(true);
   };
-  const setPickerStyle = (style: PickerStyle) => act(() => invoke("set_screenshot_picker_style", { style }));
   const rec = status.recording;
   const recordRecordingShortcut = async (shortcut: string) => {
     setRecShortcutError(null);
@@ -682,16 +674,6 @@ export default function App() {
                   shortcut={shots.shortcut}
                   onRecord={recordShortcut}
                   retry={Boolean(shortcutError ?? shots.shortcut_error)}
-                />
-              </Row>
-              <Row>
-                <span>Picker style</span>
-                <Segmented
-                  label="Picker style"
-                  name="picker-style"
-                  options={PICKER_STYLES}
-                  value={shots.picker_style}
-                  onChange={setPickerStyle}
                 />
               </Row>
             </>

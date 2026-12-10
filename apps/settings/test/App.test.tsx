@@ -751,7 +751,6 @@ describe("settings App, screenshots", () => {
     permission: "granted",
     shortcut: "CmdOrCtrl+Shift+1",
     goes_to: "clipboard",
-    picker_style: "glow",
     shortcut_error: null as string | null,
   };
   const withShots = { ...status, screenshots: shots };
@@ -766,14 +765,9 @@ describe("settings App, screenshots", () => {
     expect(screen.queryByRole("radiogroup", { name: "Screenshots go to" })).toBeNull();
   });
 
-  it("picker style row switches between Glow and Frosted", async () => {
+  it("has_no_picker_style_row", async () => {
     await renderApp();
-    const style = screen.getByRole("radiogroup", { name: "Picker style" });
-    expect((within(style).getByRole("radio", { name: "Glow" }) as HTMLInputElement).checked).toBe(true);
-    await act(async () => {
-      fireEvent.click(within(style).getByRole("radio", { name: "Frosted" }));
-    });
-    expect(invoke).toHaveBeenCalledWith("set_screenshot_picker_style", { style: "frosted" });
+    expect(screen.queryByRole("radiogroup", { name: "Picker style" })).toBeNull();
   });
 
   it("unsupported_mac_shows_the_one_line", async () => {

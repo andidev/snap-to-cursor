@@ -19,7 +19,7 @@ use crate::pairing::{pairing_urls, Pairing};
 use crate::phone_name::{PhoneName, FALLBACK_NAME, MAX_NAME_CHARS};
 use crate::phone_server::Presence;
 use crate::queue::Queue;
-use crate::screenshot::settings::{GoesTo, PickerStyle, ScreenshotConfig, ScreenshotSettings};
+use crate::screenshot::settings::{GoesTo, ScreenshotConfig, ScreenshotSettings};
 use crate::screenshot::{CapturePermission, ScreenGrabber};
 use crate::store::CaptureKind;
 use crate::updates::{UpdateView, Updates};
@@ -290,7 +290,6 @@ impl Screenshots {
             },
             shortcut: cfg.shortcut,
             goes_to: cfg.goes_to,
-            picker_style: cfg.picker_style,
             shortcut_error,
         }
     }
@@ -304,7 +303,6 @@ pub struct ScreenshotsView {
     /// The accelerator, e.g. `CmdOrCtrl+Shift+1`.
     pub shortcut: String,
     pub goes_to: GoesTo,
-    pub picker_style: PickerStyle,
     /// The saved shortcut is not registered (another app holds it).
     pub shortcut_error: Option<String>,
 }
@@ -317,7 +315,6 @@ impl ScreenshotsView {
             permission: CapturePermission::Unsupported,
             shortcut: cfg.shortcut,
             goes_to: cfg.goes_to,
-            picker_style: cfg.picker_style,
             shortcut_error: None,
         }
     }
@@ -682,29 +679,6 @@ pub async fn set_screenshot_shortcut(
         .map_err(|e| e.to_string())?
 }
 
-pub(crate) fn apply_picker_style(
-    s: &SettingsState,
-    style: PickerStyle,
-) -> Result<ScreenshotConfig, String> {
-    let shots = s
-        .screenshots
-        .as_ref()
-        .ok_or("Screenshots are not available here.")?;
-    shots
-        .settings
-        .set_picker_style(style)
-        .map_err(|e| format!("Could not save the picker style: {e}"))
-}
-
-/// Settings' Picker style: Glow or Frosted, used from the next ⌘⇧1.
-#[tauri::command]
-pub fn set_screenshot_picker_style(
-    state: State<'_, Arc<SettingsState>>,
-    style: PickerStyle,
-) -> Result<ScreenshotConfig, String> {
-    apply_picker_style(&state, style)
-}
-
 /// Settings' Screen recordings shortcut. Async: registering waits on the main thread.
 #[tauri::command]
 pub async fn set_recording_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
@@ -796,7 +770,7 @@ mod tests {
     use crate::config::Paths;
     use crate::delivery::DeliverySettings;
     use crate::phone_server::Presence;
-    use crate::screenshot::settings::{GoesTo, PickerStyle, DEFAULT_SHORTCUT};
+    use crate::screenshot::settings::{GoesTo, DEFAULT_SHORTCUT};
     use crate::screenshot::CapturePermission;
     use std::sync::Arc;
 
@@ -1128,12 +1102,10 @@ mod tests {
         assert_eq!(v.permission, CapturePermission::Denied);
         assert_eq!(v.shortcut, DEFAULT_SHORTCUT);
         assert_eq!(v.goes_to, GoesTo::Folder);
-        assert_eq!(v.picker_style, PickerStyle::Glow);
         assert_eq!(v.shortcut_error, None);
         let json = serde_json::to_value(&v).unwrap();
         assert_eq!(json["permission"], "denied");
         assert_eq!(json["goes_to"], "folder");
-        assert_eq!(json["picker_style"], "glow");
     }
 
     /// Logs what a permission button does, in order.
@@ -1243,20 +1215,6 @@ mod tests {
         assert_eq!(
             pane_log_trusted(true, Granted, Notifications, false),
             ["open Notifications"]
-        );
-    }
-
-    #[test]
-    fn picker_style_is_saved() {
-        let dir = tempfile::tempdir().unwrap();
-        let (s, _, _) = with_screenshots(dir.path(), &[]);
-        let c = apply_picker_style(&s, PickerStyle::Frosted).unwrap();
-        assert_eq!(c.picker_style, PickerStyle::Frosted);
-        assert_eq!(
-            build_status(&s, None, None, false, "x")
-                .screenshots
-                .picker_style,
-            PickerStyle::Frosted
         );
     }
 

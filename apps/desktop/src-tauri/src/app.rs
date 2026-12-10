@@ -436,7 +436,6 @@ pub fn run() {
             commands::check_for_updates,
             commands::report_issue,
             commands::set_screenshot_shortcut,
-            commands::set_screenshot_picker_style,
             commands::set_recording_shortcut,
             commands::set_recording_goes_to,
             commands::set_recording_format,

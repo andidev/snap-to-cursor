@@ -323,7 +323,7 @@ describe("picker overlay", () => {
     expect(vf.style.top).toBe("6px");
   });
 
-  it("draws_in_the_style_from_settings", async () => {
+  it("always_draws_glow_even_when_an_old_app_sends_frosted", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd: string) =>
       cmd === "picker_hover" ? { x: 100, y: 50, w: 400, h: 300 } : null,
     );
@@ -338,23 +338,8 @@ describe("picker overlay", () => {
       await new Promise((r) => requestAnimationFrame(() => r(null)));
       await Promise.resolve();
     });
-    expect(screen.getByTestId("hover").dataset.style).toBe("frosted");
-    const blurred = screen.getByTestId("frosted");
-    expect(blurred.style.filter).toContain("blur");
-    expect(blurred.style.opacity).toBe("1");
-    // Tab no longer switches, and there is no style chip.
-    fireEvent.keyDown(window, { key: "Tab" });
-    expect(screen.getByTestId("hover").dataset.style).toBe("frosted");
-    expect(screen.queryByText(/Tab to switch/)).toBeNull();
-    // The next session uses the style it is sent.
-    await send("picker:hide", { display: 1, session: 1 });
-    await show(2, "frozen://1?s=2", 1, "glow");
-    fireEvent.mouseMove(el, { clientX: 210, clientY: 100 });
-    await act(async () => {
-      await new Promise((r) => requestAnimationFrame(() => r(null)));
-      await Promise.resolve();
-    });
     expect(screen.getByTestId("hover").dataset.style).toBe("glow");
+    expect(screen.queryByTestId("frosted")).toBeNull();
   });
 
   it("drag_keeps_the_area_clear_and_shades_the_rest", async () => {

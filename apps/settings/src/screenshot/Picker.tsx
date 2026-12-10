@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouse
 import { pickerMargin, pickerSize, setPickerMargin, toDisplay, type Margin } from "./edge";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { PICKER_STYLES, PickerHighlight, type PickerStyle } from "./PickerHighlight";
+import { PickerHighlight } from "./PickerHighlight";
 import { I, MIN_RECORD_PT, MicLevel, nextStart, useRecordingState, type Source, type StatePayload } from "../recording/state";
 import { shortcutSymbols } from "./shortcut";
 
@@ -21,8 +21,6 @@ interface PickerShow {
   frame: Rect;
   /** `frozen://<display>?s=<session>`, or null while the grab is still running. */
   image: string | null;
-  /** The highlight style chosen in Settings. */
-  style: PickerStyle;
   /** How far the overlay reaches past the display; sent when it shows, not with the image. */
   margin?: Margin;
   /** `video` when the record shortcut opened it; Photo otherwise. */
@@ -75,11 +73,6 @@ interface Pt {
 /** Same as Rust's `DRAG_THRESHOLD_PT`: movement of at least this much on either axis is a drag. */
 const DRAG_THRESHOLD_PT = 4;
 
-/** The style Settings chose; Glow for anything else. */
-function styleOf(p: PickerShow): PickerStyle {
-  return PICKER_STYLES.includes(p.style) ? p.style : "glow";
-}
-
 function isDrag(a: Pt, b: Pt) {
   return Math.abs(b.x - a.x) >= DRAG_THRESHOLD_PT || Math.abs(b.y - a.y) >= DRAG_THRESHOLD_PT;
 }
@@ -109,7 +102,6 @@ export default function Picker({ display }: { display: number }) {
   /** Each mode's global shortcut, shown in its segment. */
   const [shortcuts, setShortcuts] = useState<Shortcuts | null>(null);
   const [drag, setDrag] = useState<{ start: Pt; end: Pt } | null>(null);
-  const [style, setStyle] = useState<PickerStyle>("glow");
   /** Where the hint goes: the mouse, once it has moved over this overlay. */
   const [at, setAt] = useState<Pt | null>(null);
   /** Space held while dragging: the whole area follows the mouse. */
@@ -174,7 +166,6 @@ export default function Picker({ display }: { display: number }) {
         // A new session: start clean, with or without its image yet.
         session.current = p.session;
         done.current = false;
-        setStyle(styleOf(p));
         const video = p.video === true;
         const wanted = early.current?.session === p.session ? early.current.mode : p.mode;
         early.current = null;
@@ -399,7 +390,7 @@ export default function Picker({ display }: { display: number }) {
 
   const area = drag ? dragRect(drag.start, drag.end) : null;
   const spot = area ?? hover;
-  useFrameLog(image !== null, style);
+  useFrameLog(image !== null);
 
   return (
     <div
@@ -437,7 +428,7 @@ export default function Picker({ display }: { display: number }) {
       )}
       {/* What would be taken stays in its own colours; the rest is shaded or blurred. With nothing
           under the mouse the whole display would be taken, so nothing is. */}
-      <PickerHighlight style={style} image={image} spot={spot} dragging={area !== null} />
+      <PickerHighlight spot={spot} dragging={area !== null} />
       {area && (
         <>
           <div
@@ -750,7 +741,7 @@ function Toolbar({
  * prints the result in the terminal (`screenshot: overlay …`), to compare the styles' cost. Dev
  * builds only.
  */
-function useFrameLog(open: boolean, style: PickerStyle) {
+function useFrameLog(open: boolean) {
   useEffect(() => {
     if (!open || !import.meta.env.DEV) return;
     const times: number[] = [];
@@ -771,8 +762,8 @@ function useFrameLog(open: boolean, style: PickerStyle) {
       const worst = Math.max(...frames);
       const slow = frames.filter((t) => t > 25).length;
       void invoke("picker_log", {
-        line: `${style}: first frame ${first.toFixed(0)} ms, ${frames.length} frames, avg ${avg.toFixed(1)} ms, worst ${worst.toFixed(0)} ms, ${slow} over 25 ms`,
+        line: `glow: first frame ${first.toFixed(0)} ms, ${frames.length} frames, avg ${avg.toFixed(1)} ms, worst ${worst.toFixed(0)} ms, ${slow} over 25 ms`,
       }).catch(() => {});
     };
-  }, [open, style]);
+  }, [open]);
 }
