@@ -602,13 +602,110 @@ describe("recording pill", () => {
   });
 
   it("pill_buttons_show_their_keys", async () => {
-    current = state({ phase: "recording", elapsed_ms: 42_000, mic: true });
+    current = state({ phase: "recording", elapsed_ms: 42_000, mic: true, shortcut: "CmdOrCtrl+Shift+1" });
     await mount(<RecPill />);
-    const title = (name: string) => screen.getByRole("button", { name }).title;
-    expect(title("Pause")).toMatch(/^Pause \((⌃⌘P|Ctrl\+Alt\+Shift\+P)\)$/);
-    expect(title("Restart")).toMatch(/\((⌃⌘R|Ctrl\+Alt\+Shift\+R)\)$/);
-    expect(title("Discard")).toMatch(/\((⌃⌘⌫|Ctrl\+Alt\+Shift\+Backspace)\)$/);
-    expect(title("Mute microphone")).toMatch(/\((⌃⌘M|Ctrl\+Alt\+Shift\+M)\)$/);
+    const tip = (name: string) => {
+      const b = screen.getByRole("button", { name });
+      return [b.getAttribute("data-tip"), b.getAttribute("data-keys")];
+    };
+    expect(tip("Stop")[1]).toMatch(/^(⌘⇧1|Ctrl\+Shift\+1)$/);
+    expect(tip("Pause")).toEqual(["Pause", expect.stringMatching(/^(⌃⌘P|Ctrl\+Alt\+Shift\+P)$/)]);
+    expect(tip("Restart")[1]).toMatch(/^(⌃⌘R|Ctrl\+Alt\+Shift\+R)$/);
+    expect(tip("Discard")[1]).toMatch(/^(⌃⌘⌫|Ctrl\+Alt\+Shift\+Backspace)$/);
+    expect(tip("Mute microphone")).toEqual(["Mute microphone", expect.stringMatching(/^(⌃⌘M|Ctrl\+Alt\+Shift\+M)$/)]);
+  });
+
+  it("pill_tip_is_the_name_with_its_key_cap_and_stays_across_gaps", async () => {
+    current = state({ phase: "recording", elapsed_ms: 42_000, pill_tip: "below" });
+    await mount(<RecPill />);
+    act(() => {
+      fireEvent.mouseOver(screen.getByRole("button", { name: "Pause" }));
+    });
+    const tip = screen.getByRole("tooltip");
+    expect(tip.firstChild?.textContent).toBe("Pause");
+    expect(tip.querySelector("kbd")?.textContent).toMatch(/^(⌃⌘P|Ctrl\+Alt\+Shift\+P)$/);
+    // The gap or divider between buttons keeps it.
+    act(() => {
+      fireEvent.mouseOver(screen.getByRole("button", { name: "Pause" }).parentElement!);
+    });
+    expect(screen.getByRole("tooltip").firstChild?.textContent).toBe("Pause");
+    act(() => {
+      fireEvent.mouseLeave(screen.getByTestId("recpill"));
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("pill_tip_follows_the_pointer_rust_reports", async () => {
+    vi.useFakeTimers();
+    try {
+      current = state({ phase: "recording", elapsed_ms: 42_000, pill_tip: "below" });
+      await mount(<RecPill />);
+      const restart = screen.getByRole("button", { name: "Restart" });
+      const was = document.elementFromPoint;
+      document.elementFromPoint = () => restart;
+      try {
+        await act(async () => {
+          for (const h of handlers["recording://pill-pointer"] ?? []) h({ payload: [200, 20] });
+          vi.advanceTimersByTime(500);
+        });
+        expect(screen.getByRole("tooltip").firstChild?.textContent).toBe("Restart");
+        await act(async () => {
+          for (const h of handlers["recording://pill-pointer"] ?? []) h({ payload: null });
+        });
+        expect(screen.queryByRole("tooltip")).toBeNull();
+      } finally {
+        document.elementFromPoint = was;
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pill_draws_its_tip_in_the_room_kept_without_resizing", async () => {
+    vi.useFakeTimers();
+    try {
+      current = state({ phase: "recording", elapsed_ms: 42_000, pill_tip: "below" });
+      await mount(<RecPill />);
+      // The room is there before any hover: nothing moves when a tip shows.
+      const pill = screen.getByTestId("recpill");
+      expect(pill.style.paddingBottom).toBe("34px");
+      // At once, no wait.
+      act(() => {
+        fireEvent.mouseOver(screen.getByRole("button", { name: "Pause" }));
+      });
+      const tip = screen.getByRole("tooltip");
+      expect(tip.firstChild?.textContent).toBe("Pause");
+      expect(tip.className).toContain("top-[calc(100%+6px)]");
+      expect(pill.style.paddingBottom).toBe("34px");
+      // The next button switches at once.
+      act(() => {
+        fireEvent.mouseOver(screen.getByRole("button", { name: "Restart" }));
+      });
+      expect(screen.getByRole("tooltip").firstChild?.textContent).toBe("Restart");
+      act(() => {
+        fireEvent.mouseLeave(pill);
+      });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      expect(calls("recording_pill_tip")).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pill_tip_goes_above_when_rust_kept_the_room_there", async () => {
+    vi.useFakeTimers();
+    try {
+      current = state({ phase: "recording", elapsed_ms: 42_000, pill_tip: "above" });
+      await mount(<RecPill />);
+      expect(screen.getByTestId("recpill").style.paddingTop).toBe("34px");
+      fireEvent.mouseOver(screen.getByRole("button", { name: "Pause" }));
+      await act(async () => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(screen.getByRole("tooltip").className).toContain("bottom-[calc(100%+6px)]");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("pill_asks_when_the_tray_asks", async () => {

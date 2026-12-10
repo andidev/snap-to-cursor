@@ -91,6 +91,8 @@ pub struct StatePayload {
     pub start: StartMode,
     /// Its length in seconds, also while it is off.
     pub countdown_s: u8,
+    /// The record shortcut (an accelerator): it also stops a recording, so the pill's Stop says it.
+    pub shortcut: String,
     pub source: Option<Source>,
     /// Where the source is on screen (global points): the picked area or display, or the
     /// followed window (its latest bounds while recording).
@@ -109,6 +111,8 @@ pub struct StatePayload {
     /// the window's points; `None` when there's no room for it outside the area. Elsewhere
     /// always `None`: the pill's own window is placed instead.
     pub pill: Option<Rect>,
+    /// Elsewhere, while recording: the side of the pill's window kept for its tooltip.
+    pub pill_tip: Option<TipSide>,
 }
 
 /// `{ "pct": 62 }`, `{ "done": true }` or `{ "failed": "<reason>" }`.
@@ -196,6 +200,8 @@ pub struct Recording {
     keys: Mutex<Vec<Key>>,
     /// Until when Esc alone goes back: a take's first seconds.
     esc_until: Mutex<Option<Instant>>,
+    /// The side of the pill's window kept for its tooltip, while it is placed.
+    pill_tip: Mutex<Option<TipSide>>,
 }
 
 impl Recording {
@@ -223,6 +229,7 @@ impl Recording {
             pill_shown: AtomicBool::new(false),
             keys: Mutex::new(Vec::new()),
             esc_until: Mutex::new(None),
+            pill_tip: Mutex::new(None),
         }
     }
 
@@ -249,6 +256,13 @@ impl Recording {
             }
             _ => None,
         };
+        let live = matches!(phase, Phase::Recording | Phase::Paused);
+        let pill_tip = match (frame, overlay) {
+            (Some(f), Some((_, d))) if live && !PILL_OUTSIDE_ONLY => {
+                pill_frame(f, d, dock, false).map(|p| pill_window(p, d, dock).1)
+            }
+            _ => None,
+        };
         StatePayload {
             phase,
             elapsed_ms: self.session.elapsed_ms(),
@@ -270,12 +284,14 @@ impl Recording {
                 cfg.start
             },
             countdown_s: cfg.countdown_s,
+            shortcut: cfg.shortcut.clone(),
             source,
             frame,
             overlay: window,
             display: overlay.map(|(id, _)| id),
             dock,
             pill,
+            pill_tip,
         }
     }
 
@@ -777,6 +793,8 @@ fn set_up_controls(app: &AppHandle, rec: Arc<Recording>) {
     follow_phases(app.clone(), rec.clone());
     follow_settings(app.clone(), rec.clone());
     follow_exports(app.clone(), rec.clone());
+    #[cfg(not(target_os = "linux"))]
+    follow_pill_pointer(app.clone(), rec.clone());
     let meter_rec = rec.clone();
     crate::recording::meter::start(app.clone(), move |_| meter_wants(&meter_rec));
     tick(app.clone(), rec);
@@ -1011,6 +1029,7 @@ fn on_key(app: &AppHandle, rec: &Recording, key: Key) {
         Key::Pause => s.pause(),
         Key::Mic => {
             if s.toggle_mic_mute().is_ok() {
+                crate::recording::meter::kick();
                 // The pill and the menu show it now, not at the next tick.
                 let st = rec.state(&crate::screenshot::display_frames());
                 let _ = app.emit(STATE_EVENT, &st);
@@ -1294,6 +1313,7 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
         .name("rec-ui".into())
         .spawn(move || {
             let mut prev = *rx.borrow_and_update();
+            let mut prev_take = rec.session.takes();
             while tauri::async_runtime::block_on(rx.changed()).is_ok() {
                 rx.borrow_and_update();
                 let displays = crate::screenshot::display_frames();
@@ -1302,6 +1322,15 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
                 // Waits out a recorder start or stop, then reads the phase it left.
                 let st = rec.state(&displays);
                 let phase = st.phase;
+                // A new take (a restart's can follow the last with no other phase seen
+                // between): Esc goes back for its first seconds, and the pill says so.
+                let take = rec.session.takes();
+                let new_take = take != prev_take && phase == Phase::Recording;
+                if new_take {
+                    prev_take = take;
+                    open_esc_window(&app, &rec);
+                    sync_keys(&app, &rec, phase);
+                }
                 if phase == prev {
                     continue;
                 }
@@ -1314,10 +1343,6 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
                 }
                 let _ = app.emit(STATE_EVENT, &st);
                 rec.refresh_tray(&app, phase, st.elapsed_ms, rec.session.export_progress());
-                let recording = |p: Phase| matches!(p, Phase::Recording | Phase::Paused);
-                if phase == Phase::Recording && !recording(prev) {
-                    open_esc_window(&app, &rec);
-                }
                 sync_keys(&app, &rec, phase);
                 let take_px = (phase == Phase::Editing)
                     .then(|| rec.session.editor_init())
@@ -1477,7 +1502,11 @@ fn apply(app: &AppHandle, rec: &Recording, layout: Layout) {
                         layout.pill.map(|p| (w, layout.overlay.unwrap_or(d), Some(p)))
                     }
                     (Some(w), Some(f), Some((_, d))) => {
-                        pill_frame(f, d, layout.dock, false).map(|p| (w, p, None))
+                        pill_frame(f, d, layout.dock, false).map(|p| {
+                            let (frame, side) = pill_window(p, d, layout.dock);
+                            *rec.pill_tip.lock().unwrap() = Some(side);
+                            (w, frame, None)
+                        })
                     }
                     _ => None,
                 };
@@ -2006,6 +2035,83 @@ pub async fn recording_toggle_mic_mute(app: AppHandle) -> Result<bool, String> {
         let _ = emit_to.emit(STATE_EVENT, &st);
     }
     Ok(muted)
+}
+
+/// The pointer over the pill, in the pill window's points, or `None` once it left.
+pub const PILL_POINTER_EVENT: &str = "recording://pill-pointer";
+
+/// Follows the pointer over the pill's window while a take runs, every 50 ms:
+/// - tells the page where it is: on macOS the pill's panel is never the key window, and the
+///   web view follows the mouse only in the key window, so the page sees no hover of its own
+///   (clicks still come);
+/// - lets clicks through the room kept for the tooltip ([`pill_window`]), which is otherwise
+///   an invisible strip over the app below.
+#[cfg(not(target_os = "linux"))]
+fn follow_pill_pointer(app: AppHandle, rec: Arc<Recording>) {
+    std::thread::spawn(move || {
+        let mut last: Option<(i32, i32)> = None;
+        let mut through = false;
+        loop {
+            std::thread::sleep(Duration::from_millis(50));
+            let live = matches!(rec.session.current_phase(), Phase::Recording | Phase::Paused);
+            let Some(w) = app.get_webview_window(PILL_LABEL) else { continue };
+            let now = live.then(|| pointer_over(&w)).flatten();
+            if now != last {
+                let _ = app.emit_to(EventTarget::webview_window(PILL_LABEL), PILL_POINTER_EVENT, now);
+                last = now;
+            }
+            let side = *rec.pill_tip.lock().unwrap();
+            let height = w.inner_size().ok().zip(w.scale_factor().ok()).map(|(s, k)| f64::from(s.height) / k);
+            let in_room = match (now, side, height) {
+                (Some((_, y)), Some(TipSide::Below), Some(h)) => f64::from(y) >= h - PILL_TIP_ROOM,
+                (Some((_, y)), Some(TipSide::Above), _) => f64::from(y) < PILL_TIP_ROOM,
+                _ => false,
+            };
+            if in_room != through {
+                let _ = w.set_ignore_cursor_events(in_room);
+                through = in_room;
+            }
+        }
+    });
+}
+
+/// The pointer in the pill window's points, when it is over the window.
+#[cfg(not(target_os = "linux"))]
+fn pointer_over(w: &tauri::WebviewWindow) -> Option<(i32, i32)> {
+    if !w.is_visible().ok()? {
+        return None;
+    }
+    let at = w.cursor_position().ok()?;
+    let pos = w.inner_position().ok()?;
+    let size = w.inner_size().ok()?;
+    let scale = w.scale_factor().ok()?;
+    let (x, y) = (at.x - f64::from(pos.x), at.y - f64::from(pos.y));
+    let inside = x >= 0. && y >= 0. && x < f64::from(size.width) && y < f64::from(size.height);
+    inside.then(|| ((x / scale).round() as i32, (y / scale).round() as i32))
+}
+
+/// Room the pill's window takes for its tooltip, in points.
+pub const PILL_TIP_ROOM: f64 = 34.;
+
+/// Where the pill's tooltip goes: under the pill, so it never covers what is recorded, else
+/// above it when the display ends first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TipSide {
+    Above,
+    Below,
+}
+
+/// The pill's window: the pill (`pill`, from [`pill_frame`]) with room for its tooltip on one
+/// side, so a tip shows without the window changing size (which flickered). The room lets
+/// clicks through (see `follow_pill_pointer`).
+pub fn pill_window(pill: Rect, display: Rect, dock: f64) -> (Rect, TipSide) {
+    let room = PILL_TIP_ROOM;
+    if pill.y + pill.h + room <= display.y + display.h - dock.max(0.) {
+        (Rect { h: pill.h + room, ..pill }, TipSide::Below)
+    } else {
+        (Rect { y: pill.y - room, h: pill.h + room, ..pill }, TipSide::Above)
+    }
 }
 
 /// The ready control's Show clicks; returns the new value.
@@ -2747,6 +2853,16 @@ mod tests {
     }
 
     #[test]
+    fn the_pill_window_has_room_for_its_tip_below_unless_the_display_ends() {
+        let display = r(0., 0., 1680., 1050.);
+        let pill = r(600., 640., 320., 52.);
+        assert_eq!(pill_window(pill, display, 0.), (r(600., 640., 320., 86.), TipSide::Below));
+        // At the bottom, over the dock: above.
+        let low = r(600., 1050. - 70. - 52. - 12., 320., 52.);
+        assert_eq!(pill_window(low, display, 70.), (r(600., low.y - 34., 320., 86.), TipSide::Above));
+    }
+
+    #[test]
     fn sources_are_found_on_screen() {
         let displays = [(1, r(0., 0., 1512., 982.)), (2, r(1512., 0., 1920., 1080.))];
         let area = Source::Area {
@@ -2828,12 +2944,14 @@ mod tests {
             video_label: "MP4",
             start: StartMode::Countdown,
             countdown_s: 3,
+            shortcut: "CmdOrCtrl+Shift+1".into(),
             source: Some(Source::Display { id: 1 }),
             frame: None,
             overlay: None,
             display: None,
             dock: 70.,
             pill: None,
+            pill_tip: None,
         };
         let v = serde_json::to_value(st).unwrap();
         assert_eq!(v["dock"], 70.);

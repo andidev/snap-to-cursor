@@ -182,6 +182,8 @@ struct State {
     goes_to: Option<GoesTo>,
     /// Back from a take started at once: this waiting screen waits for a key (Countdown only).
     key_wait: bool,
+    /// Takes started so far: a restart is a new take even where no other phase shows between.
+    takes: u64,
 }
 
 /// How the latest export ended. `gen` counts the ends, so a follower that looks late still
@@ -269,6 +271,7 @@ impl RecSession {
                 exports: Vec::new(),
                 goes_to: None,
                 key_wait: false,
+                takes: 0,
             }),
             starting: Mutex::new(Starting::default()),
             phase_tx: watch::channel(Phase::Idle).0,
@@ -472,6 +475,7 @@ impl RecSession {
     /// goes and the session is Ready again.
     fn start_take(&self, st: &mut State, source: Source) -> anyhow::Result<()> {
         st.source = Some(source.clone());
+        st.takes += 1;
         self.set_phase(st, Phase::Ready);
         let cfg = self.settings.get();
         let (id, dir) = self.store.new_recording_dir()?;
@@ -724,6 +728,11 @@ impl RecSession {
     }
 
     /// The waiting screen waits for a key whatever Start says (back from a take started at once).
+    /// Takes started so far (see [`State::takes`]).
+    pub fn takes(&self) -> u64 {
+        self.lock().takes
+    }
+
     pub fn key_wait(&self) -> bool {
         self.lock().key_wait
     }
@@ -2240,6 +2249,8 @@ mod tests {
         assert_eq!(r.s.phase(), Phase::Recording);
         assert!(!dir.exists());
         assert!(!r.s.confirm_ask(Ask::ConfirmRestart));
+        // A restart is a new take: Esc goes back again for its first seconds.
+        assert!(r.s.takes() >= 2);
     }
 
     /// Export output in the folder: `video*` and `contact*` names.

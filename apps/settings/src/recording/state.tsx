@@ -52,6 +52,8 @@ export interface StatePayload {
    * is the countdown's length. */
   start: Start;
   countdown_s: number;
+  /** The record shortcut (an accelerator), which also stops a recording. Absent in older builds. */
+  shortcut?: string;
   source: Source | null;
   frame: Rect | null;
   /** The full-display window's frame: draw `frame` at `frame - overlay`. */
@@ -65,6 +67,8 @@ export interface StatePayload {
    * only part of that window that takes clicks. Absent elsewhere: the pill has its own small window.
    */
   pill?: Rect | null;
+  /** While recording (not Linux): the side of the pill's window kept for its tooltip. */
+  pill_tip?: "above" | "below" | null;
 }
 
 export type Ask = "none" | "confirm_discard" | "confirm_restart" | "confirm_back" | "esc_again";
