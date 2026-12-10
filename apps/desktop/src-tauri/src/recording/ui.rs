@@ -10,6 +10,7 @@
 //! one ticks every 250 ms while recording or exporting. Both may wait on the session's lock
 //! (held while the recorder starts or stops); the main thread never does.
 
+use crate::i18n::t;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -66,7 +67,10 @@ pub const PILL_SIZE: (f64, f64) = (320., 52.);
 const PILL_GAP: f64 = 12.;
 /// Extra height under the clip for the filmstrip and its label, in points.
 const FILMSTRIP_PT: f64 = 120.;
-const REOPEN_FAILED_TITLE: &str = "Couldn't open the recording";
+/// The title of the notification when a recording can't be opened again.
+fn reopen_failed_title() -> String {
+    t("rec-reopen-failed-title", &[])
+}
 /// How long a closed editor stays hidden before it is destroyed (see the screenshot editor).
 const RETIRE_AFTER: Duration = Duration::from_millis(500);
 
@@ -138,7 +142,7 @@ pub struct MicState {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RecordingView {
     /// Recording works here: macOS 15 or later, Windows 10 2004 or later, or Linux with the
-    /// ScreenCast portal and GStreamer's plugins (see [`crate::recording::session::UNSUPPORTED`]).
+    /// ScreenCast portal and GStreamer's plugins (see [`crate::recording::session::unsupported`]).
     pub supported: bool,
     pub config: RecordingConfig,
     /// `not_asked`, `allowed` or `denied`.
@@ -463,7 +467,7 @@ impl Recording {
                 }
                 c.mic_device = device;
             })
-            .map_err(|e| format!("Could not save the microphone: {e}"))?;
+            .map_err(|e| t("error-save-microphone", &[("error", e.to_string().into())]))?;
         if cfg.mic_device.is_some() && self.recorder.mic_permission() == Permission::NotAsked {
             self.recorder.request_mic();
         }
@@ -715,8 +719,8 @@ fn can_take_pick(supported: bool, phase: Phase) -> Result<(), String> {
     match phase {
         Phase::Ready | Phase::Countdown => Ok(()),
         Phase::Idle if supported => Ok(()),
-        Phase::Idle => Err(crate::recording::session::UNSUPPORTED.into()),
-        _ => Err("A recording is already open".into()),
+        Phase::Idle => Err(crate::recording::session::unsupported()),
+        _ => Err(t("error-recording-open", &[])),
     }
 }
 
@@ -917,9 +921,9 @@ fn record_shortcut_unavailable() -> Option<String> {
 /// Makes `accelerator` the record shortcut at once. One that is invalid, or that another app
 /// holds, changes nothing (the old one stays registered).
 pub fn change_shortcut(app: &AppHandle, accelerator: &str) -> Result<RecordingConfig, String> {
-    let rec = state(app).ok_or("Screen recording isn't available")?;
+    let rec = state(app).ok_or_else(|| t("error-recording-unavailable", &[]))?;
     if !rec.supported() {
-        return Err(crate::recording::session::UNSUPPORTED.into());
+        return Err(crate::recording::session::unsupported());
     }
     crate::commands::validate_shortcut(accelerator)?;
     if let Some(why) = record_shortcut_unavailable() {
@@ -982,7 +986,7 @@ fn swap_shortcut(
         Err(e) => {
             plugin.unregister(parsed);
             put_back();
-            Err(format!("Could not save the shortcut: {e}"))
+            Err(t("error-save-shortcut", &[("error", e.to_string().into())]))
         }
     }
 }
@@ -1003,16 +1007,16 @@ pub fn update_settings(
     app: &AppHandle,
     f: impl FnOnce(&mut RecordingConfig),
 ) -> Result<RecordingConfig, String> {
-    let rec = state(app).ok_or("Screen recording isn't available")?;
+    let rec = state(app).ok_or_else(|| t("error-recording-unavailable", &[]))?;
     rec.settings
         .update(f)
-        .map_err(|e| format!("Could not save the setting: {e}"))
+        .map_err(|e| t("error-save-setting", &[("error", e.to_string().into())]))
 }
 
 /// Settings' Microphone.
 pub fn set_mic_device(app: &AppHandle, device: Option<String>) -> Result<RecordingConfig, String> {
     state(app)
-        .ok_or("Screen recording isn't available")?
+        .ok_or_else(|| t("error-recording-unavailable", &[]))?
         .set_mic_device(device)
 }
 
@@ -1110,14 +1114,15 @@ fn open_esc_window(app: &AppHandle, rec: &Arc<Recording>) {
         });
 }
 
-const NO_RECORDING_TITLE: &str = "Can't record the screen";
-
 /// The notification for the record shortcut where recording is off: the recorder's reason,
 /// else the platform's line. None where recording works.
-fn unsupported_notice(rec: &Recording) -> Option<(&'static str, &'static str)> {
+fn unsupported_notice(rec: &Recording) -> Option<(String, String)> {
     (!rec.supported()).then(|| {
         let why = rec.recorder.unsupported_reason();
-        (NO_RECORDING_TITLE, why.unwrap_or(crate::recording::session::UNSUPPORTED))
+        (
+            t("rec-cannot-record-title", &[]),
+            why.map(str::to_string).unwrap_or_else(crate::recording::session::unsupported),
+        )
     })
 }
 
@@ -1134,7 +1139,7 @@ pub fn record_shortcut_pressed(app: &AppHandle) {
         #[cfg(target_os = "linux")]
         let _ = crate::recording::linux::wait_supported(Duration::from_secs(10));
         if let Some((title, body)) = unsupported_notice(&rec) {
-            TauriNotifier(app.clone()).notify(title, body);
+            TauriNotifier(app.clone()).notify(&title, &body);
             return;
         }
         match on_record_shortcut(&rec.session) {
@@ -1229,7 +1234,7 @@ pub fn on_menu(app: &AppHandle, id: &str) {
             tray::CANCEL_EXPORT => s.cancel_export(),
             tray::RETRY_EXPORT | tray::OPEN_FAILED => {
                 if let Err(e) = rec.after_failure(id == tray::RETRY_EXPORT) {
-                    TauriNotifier(app.clone()).notify(REOPEN_FAILED_TITLE, &format!("{e:#}"));
+                    TauriNotifier(app.clone()).notify(&reopen_failed_title(), &format!("{e:#}"));
                     rec.refresh_tray(&app, s.current_phase(), 0, 0);
                 }
             }
@@ -1249,10 +1254,10 @@ fn ask_from_tray(app: &AppHandle, rec: &Recording, ask: Ask) {
     if rec.pill_shown.load(Ordering::Relaxed) {
         return emit_ask(app, ask);
     }
-    let verb = match ask {
-        Ask::ConfirmDiscard => "Discard",
-        Ask::ConfirmRestart => "Restart",
-        Ask::ConfirmBack => "Go back",
+    let (verb, question) = match ask {
+        Ask::ConfirmDiscard => ("rec-menu-discard", "rec-ask-discard"),
+        Ask::ConfirmRestart => ("rec-menu-restart", "rec-ask-restart"),
+        Ask::ConfirmBack => ("rec-ask-go-back", "rec-ask-back"),
         _ => return,
     };
     if TRAY_DIALOG.swap(true, Ordering::SeqCst) {
@@ -1262,17 +1267,10 @@ fn ask_from_tray(app: &AppHandle, rec: &Recording, ask: Ask) {
     let time = tray::fmt_elapsed(rec.session.elapsed_ms());
     let yes = app
         .dialog()
-        .message(if ask == Ask::ConfirmBack {
-            format!("Throw away {time} and go back to the area?")
-        } else {
-            format!("{verb} {time}?")
-        })
+        .message(t(question, &[("time", time.into())]))
         .title("SnapToCursor")
         .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            verb.into(),
-            "Cancel".into(),
-        ))
+        .buttons(MessageDialogButtons::OkCancelCustom(t(verb, &[]), t("dialog-cancel", &[])))
         .blocking_show();
     TRAY_DIALOG.store(false, Ordering::SeqCst);
     if yes {
@@ -1297,7 +1295,7 @@ fn edit_last_capture(app: &AppHandle, rec: &Recording) {
     rec.failed.store(false, Ordering::Relaxed);
     // The editor opens on the phase change.
     if let Err(e) = rec.session.reopen_last() {
-        TauriNotifier(app.clone()).notify(REOPEN_FAILED_TITLE, &format!("{e:#}"));
+        TauriNotifier(app.clone()).notify(&reopen_failed_title(), &format!("{e:#}"));
     }
 }
 
@@ -1750,7 +1748,7 @@ fn open_editor(app: &AppHandle, layout: &Layout) {
         next_editor_label(),
         WebviewUrl::App("index.html#editor?kind=video".into()),
     ))
-    .title("SnapToCursor Recording")
+    .title(t("window-recording-editor", &[]))
     .minimizable(false)
     .visible(false)
     .position(frame.x, frame.y)
@@ -1816,7 +1814,7 @@ async fn blocking<T: Send + 'static>(
     app: &AppHandle,
     f: impl FnOnce(&Recording) -> T + Send + 'static,
 ) -> Result<T, String> {
-    let rec = state(app).ok_or("Screen recording isn't available")?;
+    let rec = state(app).ok_or_else(|| t("error-recording-unavailable", &[]))?;
     tauri::async_runtime::spawn_blocking(move || f(&rec))
         .await
         .map_err(|e| e.to_string())
@@ -2689,13 +2687,13 @@ mod tests {
         assert!(can_take_pick(true, Phase::Idle).is_ok());
         assert!(can_take_pick(true, Phase::Ready).is_ok());
         assert!(can_take_pick(true, Phase::Countdown).is_ok());
-        assert_eq!(can_take_pick(false, Phase::Idle), Err(crate::recording::session::UNSUPPORTED.into()));
+        assert_eq!(can_take_pick(false, Phase::Idle), Err(crate::recording::session::unsupported()));
         #[cfg(target_os = "linux")]
-        assert!(crate::recording::session::UNSUPPORTED.contains("ScreenCast portal"));
+        assert!(crate::recording::session::unsupported().contains("ScreenCast portal"));
         #[cfg(target_os = "windows")]
-        assert!(crate::recording::session::UNSUPPORTED.contains("Windows 10 version 2004"));
+        assert!(crate::recording::session::unsupported().contains("Windows 10 version 2004"));
         #[cfg(target_os = "macos")]
-        assert!(crate::recording::session::UNSUPPORTED.contains("macOS 15"));
+        assert!(crate::recording::session::unsupported().contains("macOS 15"));
         for p in [Phase::Recording, Phase::Paused, Phase::Editing, Phase::Exporting] {
             assert!(can_take_pick(true, p).is_err(), "{p:?}");
         }
@@ -2755,13 +2753,13 @@ mod tests {
         let off = Recording::new(s, settings, recorder.clone(), Arc::new(LatestCapture::default()));
         assert_eq!(
             unsupported_notice(&off),
-            Some((NO_RECORDING_TITLE, "log in to Plasma (Wayland)"))
+            Some(("Can't record the screen".to_string(), "log in to Plasma (Wayland)".to_string()))
         );
         // With nothing more to say: the platform's line.
         *recorder.refused.lock().unwrap() = Some("");
         assert_eq!(
             unsupported_notice(&off),
-            Some((NO_RECORDING_TITLE, crate::recording::session::UNSUPPORTED))
+            Some(("Can't record the screen".to_string(), crate::recording::session::unsupported()))
         );
     }
 

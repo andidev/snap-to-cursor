@@ -7,6 +7,8 @@ error-unknown-language = SnapToCursor doesn't offer the language "{ $language }"
 
 window-settings = SnapToCursor Settings
 window-connect-phone = Connect a Phone
+window-screenshot-editor = SnapToCursor Screenshot
+window-recording-editor = SnapToCursor Recording
 
 ## Tray menu
 
@@ -150,3 +152,29 @@ shot-file-in-folder = { $file } is in { $folder }.
 shot-saved-elsewhere = Couldn't save next to { $name }; saved to { $folder } instead.
 shot-copy-image-failed = Couldn't copy the image: { $error }
 error-something-went-wrong = Something went wrong.
+
+## Screen recording. $error and $reason are the system's own error text (English).
+
+rec-save-failed-title = Couldn't save the recording
+rec-save-failed-because = Couldn't save the recording: { $reason }.
+rec-unsupported-macos = Screen recordings need macOS 15 Sequoia or later.
+rec-unsupported-windows = Screen recordings need Windows 10 version 2004 or later.
+rec-unsupported-linux = Screen recordings need the ScreenCast portal and GStreamer's PipeWire and VP8 plugins (gstreamer1.0-pipewire, gstreamer1.0-plugins-good).
+rec-copied-and-saved = Recording copied and saved
+# $folder is a folder name, $file a file name.
+rec-copied-and-saved-text = Ready to paste, and saved to { $folder }: { $file }
+rec-copied-not-saved = Recording copied, not saved
+rec-save-it-failed = Couldn't save it: { $error }
+rec-saved-not-copied = Recording saved, not copied
+rec-saved-not-copied-text = Saved to { $folder }. Couldn't copy it: { $error }
+rec-reopen-failed-title = Couldn't open the recording
+rec-cannot-record-title = Can't record the screen
+error-save-microphone = Could not save the microphone: { $error }
+error-recording-open = A recording is already open
+error-recording-unavailable = Screen recording isn't available
+error-save-setting = Could not save the setting: { $error }
+# Dialogs from the tray menu while recording. $time is like 0:42.
+rec-ask-discard = Discard { $time }?
+rec-ask-restart = Restart { $time }?
+rec-ask-back = Throw away { $time } and go back to the area?
+rec-ask-go-back = Go back

@@ -1073,7 +1073,7 @@ pub fn editor_chrome<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
 fn build_editor(app: &AppHandle, frame: Rect) -> tauri::Result<tauri::WebviewWindow> {
     let label = next_editor_label();
     let w = editor_chrome(WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html#editor".into())))
-        .title("SnapToCursor Screenshot")
+        .title(t("window-screenshot-editor", &[]))
         .minimizable(false)
         .visible(false)
         .position(frame.x, frame.y)
