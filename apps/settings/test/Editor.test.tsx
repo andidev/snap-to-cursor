@@ -815,6 +815,43 @@ describe("screenshot editor", () => {
     }
   });
 
+  it("says_how_to_draw_for_the_first_seconds_or_until_the_first_mark", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const stage = await renderEditor();
+      const hint = screen.getByTestId("start-hint");
+      expect(hint.textContent).toBe("Drag: an arrow · Double-click: text");
+      act(() => vi.advanceTimersByTime(3100));
+      expect(screen.queryByTestId("start-hint")).toBeNull();
+      expect(stage).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+    // Drawing hides it sooner.
+    cleanup();
+    const stage = await renderEditor();
+    expect(screen.getByTestId("start-hint")).toBeTruthy();
+    drag(stage, [100, 100], [300, 200]);
+    expect(screen.queryByTestId("start-hint")).toBeNull();
+  });
+
+  it("a_press_on_the_title_strip_drags_the_window_and_draws_nothing", async () => {
+    const stage = await renderEditor();
+    // The Mac's see-through window: the strip over the title bar drags it.
+    const strip = document.querySelector("[data-tauri-drag-region]")!;
+    expect(strip).not.toBeNull();
+    fireEvent.mouseDown(strip, { button: 0, clientX: 100, clientY: 10 });
+    fireEvent.mouseMove(window, { clientX: 300, clientY: 12 });
+    fireEvent.mouseUp(window, { clientX: 300, clientY: 12 });
+    fireEvent.doubleClick(strip, { clientX: 100, clientY: 10 });
+    // No arrow (it would be selected, with its menu) and no text box.
+    expect(menu()).toBeNull();
+    expect(document.querySelectorAll("textarea").length).toBe(0);
+    // The same drag on the stage draws one.
+    drag(stage, [100, 100], [300, 200]);
+    expect(menu()).not.toBeNull();
+  });
+
   it("cmd_w_discards", async () => {
     await renderEditor();
     key("w", { metaKey: true });

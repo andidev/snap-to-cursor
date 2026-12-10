@@ -146,8 +146,9 @@ export default function RecPill() {
   const run = (cmd: string) => void invoke(cmd).catch(() => {});
   const pc = isPc();
   const tip = (name: string, k: Parameters<typeof takeKey>[0]) => ({ "data-tip": name, "data-keys": takeKey(k, pc) });
-  // A take's first seconds: Esc alone goes back to the area (Rust holds Esc that long).
-  const escGoesBack = phase === "recording" && s.elapsed_ms < ESC_WINDOW_MS;
+  // A take's first seconds: Esc alone goes back to the area (Rust holds Esc that long). It says
+  // so in the tip's place, unless the pointer is on a button: that button's tip wins.
+  const escGoesBack = phase === "recording" && s.elapsed_ms < ESC_WINDOW_MS && !asking && !tips.tip;
   // Linux: the window covers the work area and Rust says where the pill goes (outside the
   // recorded area); it doesn't drag there. Elsewhere the window is the pill's own, and drags.
   const at = s.pill ?? null;
@@ -171,18 +172,24 @@ export default function RecPill() {
       onMouseLeave={() => tips.hover(null)}
     >
       <div data-pill className={`relative ${DARK}`}>
-        {tips.tip && side && (
+        {side && (tips.tip || escGoesBack) && (
           <span
             role="tooltip"
+            data-testid={tips.tip ? undefined : "esc-note"}
             className={`pointer-events-none absolute left-1/2 flex -translate-x-1/2 items-center whitespace-nowrap rounded-md bg-ink px-2 py-1 text-[11.5px] text-white shadow-[0_4px_12px_rgba(0,0,0,0.25)] ${
               side === "above" ? "bottom-[calc(100%+6px)]" : "top-[calc(100%+6px)]"
             }`}
           >
-            {tips.tip.text}
-            {tips.tip.keys && (
-              <kbd className="ml-1.5 inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-[4px] bg-white/15 px-1 font-sans text-[10px] font-semibold leading-none text-white/80">
-                {tips.tip.keys}
-              </kbd>
+            {tips.tip ? (
+              <>
+                {tips.tip.text}
+                {tips.tip.keys && <kbd className="ml-1.5 inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-[4px] bg-white/15 px-1 font-sans text-[10px] font-semibold leading-none text-white/80">{tips.tip.keys}</kbd>}
+              </>
+            ) : (
+              <>
+                <kbd className="mr-1.5 inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-[4px] bg-white/15 px-1 font-sans text-[10px] font-semibold leading-none text-white/80">Esc</kbd>
+                goes back
+              </>
             )}
           </span>
         )}
@@ -218,11 +225,6 @@ export default function RecPill() {
                 {time}
               </span>
             </button>
-            {escGoesBack && (
-              <span data-testid="esc-note" className="pointer-events-none flex h-[26px] items-center whitespace-nowrap px-[5px] text-white/70">
-                Esc goes back
-              </span>
-            )}
             {s.disk_warning && (
               <span
                 data-tip="Low disk space: stops on its own below 500 MB"

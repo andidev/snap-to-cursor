@@ -514,6 +514,10 @@ describe("picker overlay", () => {
       // The pick starts the recording: the hint says so.
       expect((await hoverHint(screen.getByTestId("picker"))).textContent).toContain("then it records");
       const bar = screen.getByTestId("toolbar");
+      const options = screen.getByTestId("toolbar-options");
+      // In their own row under the toolbar, which keeps only the mode, Full screen and cancel.
+      expect(options.textContent).toContain("Mic");
+      expect(bar.textContent).not.toContain("Mic");
       expect(screen.getByRole("button", { name: /^Mic/ }).textContent).toBe("MicM");
       expect(pressed("Mic")).toBe("false");
       expect(screen.getByRole("button", { name: /^Show clicks/ }).textContent).toBe("Show clicksC");
@@ -521,8 +525,21 @@ describe("picker overlay", () => {
       expect(screen.getByRole("button", { name: /^Start/ }).textContent).toBe("3 sT");
       // Photo mode has none of them.
       fireEvent.keyDown(window, { key: "p" });
-      expect(bar.textContent).not.toContain("Mic");
-      expect(bar.textContent).not.toContain("3 s");
+      expect(screen.queryByTestId("toolbar-options")).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Mic/ })).toBeNull();
+    });
+
+    it("the_toolbar_stays_put_when_the_mode_changes", async () => {
+      await mount();
+      await showVideo(1, "photo");
+      await send("recording://state", REC);
+      await hoverHint(screen.getByTestId("picker"));
+      const bottom = screen.getByTestId("toolbar").style.bottom;
+      fireEvent.keyDown(window, { key: "v" });
+      await send("picker:mode", { session: 1, mode: "video" });
+      expect(screen.getByTestId("toolbar").style.bottom).toBe(bottom);
+      // The options row sits under it, where the toolbar would be without recording.
+      expect(screen.getByTestId("toolbar-options").style.bottom).toBe("28px");
     });
 
     it("m_c_and_t_toggle_in_video_mode_only", async () => {
@@ -793,12 +810,13 @@ describe("picker overlay", () => {
       await send("picker:show", {
         display: 1, session: 1, frame: FRAME, image: null, style: "glow", mode: "photo", video: true, mouse: true, dock: 70,
       });
-      expect(screen.getByTestId("toolbar").style.bottom).toBe("98px");
+      // With recording offered, Video mode's options row goes under it: 40 pt more.
+      expect(screen.getByTestId("toolbar").style.bottom).toBe("138px");
       // Without a Dock at the bottom: the same gap from the display's edge.
       await send("picker:show", {
         display: 1, session: 2, frame: FRAME, image: null, style: "glow", mode: "photo", video: true, mouse: true,
       });
-      expect(screen.getByTestId("toolbar").style.bottom).toBe("28px");
+      expect(screen.getByTestId("toolbar").style.bottom).toBe("68px");
     });
 
     it("keys_after_the_pick_closed_or_with_modifiers_send_nothing", async () => {

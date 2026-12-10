@@ -580,10 +580,20 @@ describe("recording pill", () => {
   });
 
   it("pill_says_esc_goes_back_only_in_the_first_seconds", async () => {
-    current = state({ phase: "recording", elapsed_ms: 1_200 });
+    current = state({ phase: "recording", elapsed_ms: 1_200, pill_tip: "below" });
     await mount(<RecPill />);
-    expect(screen.getByTestId("esc-note").textContent).toBe("Esc goes back");
-    await push(state({ phase: "recording", elapsed_ms: 3_000 }));
+    // In the tip's place, Esc as a key cap; not in the pill.
+    const note = screen.getByTestId("esc-note");
+    expect(note.getAttribute("role")).toBe("tooltip");
+    expect(note.querySelector("kbd")?.textContent).toBe("Esc");
+    expect(note.textContent).toBe("Escgoes back");
+    // A button's tip takes its place while the pointer is on it.
+    fireEvent.mouseOver(screen.getByRole("button", { name: "Pause" }));
+    expect(screen.queryByTestId("esc-note")).toBeNull();
+    expect(screen.getByRole("tooltip").firstChild?.textContent).toBe("Pause");
+    fireEvent.mouseLeave(screen.getByTestId("recpill"));
+    expect(screen.getByTestId("esc-note")).toBeTruthy();
+    await push(state({ phase: "recording", elapsed_ms: 3_000, pill_tip: "below" }));
     expect(screen.queryByTestId("esc-note")).toBeNull();
     // Paused in the first seconds: Esc is still held, but the note is about recording.
     await push(state({ phase: "paused", elapsed_ms: 1_000 }));

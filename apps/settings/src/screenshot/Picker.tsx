@@ -563,6 +563,9 @@ const START_TITLE: Record<StatePayload["start"], (n: number) => string> = {
 
 /** How far the toolbar sits above the display's bottom edge, or above the Dock. */
 const TOOLBAR_BOTTOM = 28;
+/** Where recording is offered, the room under the toolbar for Video mode's options row (its
+ *  34 pt and a 6 pt gap), kept in both modes so the toolbar stays put when the mode changes. */
+const OPTIONS_ROOM = 40;
 
 /** A key, as on the keyboard. */
 function Cap({ k, on }: { k: string; on?: boolean }) {
@@ -580,8 +583,9 @@ function Cap({ k, on }: { k: string; on?: boolean }) {
 /**
  * Always there while picking, like the ⌘⇧5 toolbar: bottom centre of the display under the mouse,
  * above the Dock. Photo | Video (where recording is offered) with their global shortcuts, Full
- * screen and cancel with their keys, each a button. In Video mode also Mic, Show clicks and when
- * the recording starts (now, after the countdown, or on a key), with their keys.
+ * screen and cancel with their keys, each a button. In Video mode a row under it has Mic, Show
+ * clicks and when the recording starts (now, after the countdown, or on a key), with their keys:
+ * the toolbar itself is the same in both modes, so nothing in it moves when the mode changes.
  */
 function Toolbar({
   mode,
@@ -680,7 +684,6 @@ function Toolbar({
           false,
           `Start: ${START_LABEL[s.start](s.countdown_s)}`,
         )}
-        <span className="mx-1 h-4 w-px bg-white/20" />
       </>
     );
   };
@@ -705,29 +708,40 @@ function Toolbar({
       </button>
     );
   };
-  return (
+  const bar = (testId: string, bottom: number, children: React.ReactNode) => (
     <div
-      data-testid="toolbar"
+      data-testid={testId}
       className="pointer-events-auto absolute flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-[#15171c] p-1 text-[12px] text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
-      style={{ left: "50%", bottom: TOOLBAR_BOTTOM + dock, cursor: "default" }}
+      style={{ left: "50%", bottom, cursor: "default" }}
       // A press here is on the toolbar, not a pick.
       onMouseDown={(e) => e.stopPropagation()}
       onMouseEnter={() => onOver(true)}
       onMouseLeave={() => onOver(false)}
     >
-      {video && (
-        <>
-          <span role="radiogroup" aria-label="Take" className="flex items-center gap-0.5">
-            {seg("photo", "Photo", shortcuts?.photo, I.camera)}
-            {seg("video", "Video", shortcuts?.video, I.video)}
-          </span>
-          <span className="mx-1 h-4 w-px bg-white/20" />
-          {mode === "video" && rec && recToggles(rec)}
-        </>
-      )}
-      {action("F", "Full screen", "Take the full screen (F)", onWhole)}
-      {action("Esc", "cancel", "Cancel (Esc)", onCancel)}
+      {children}
     </div>
+  );
+  return (
+    <>
+      {bar(
+        "toolbar",
+        TOOLBAR_BOTTOM + dock + (video ? OPTIONS_ROOM : 0),
+        <>
+          {video && (
+            <>
+              <span role="radiogroup" aria-label="Take" className="flex items-center gap-0.5">
+                {seg("photo", "Photo", shortcuts?.photo, I.camera)}
+                {seg("video", "Video", shortcuts?.video, I.video)}
+              </span>
+              <span className="mx-1 h-4 w-px bg-white/20" />
+            </>
+          )}
+          {action("F", "Full screen", "Take the full screen (F)", onWhole)}
+          {action("Esc", "cancel", "Cancel (Esc)", onCancel)}
+        </>,
+      )}
+      {video && mode === "video" && rec && bar("toolbar-options", TOOLBAR_BOTTOM + dock, recToggles(rec))}
+    </>
   );
 }
 

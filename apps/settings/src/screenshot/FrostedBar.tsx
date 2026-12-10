@@ -20,7 +20,7 @@ export function EditorChrome() {
     document.body.style.background = "transparent";
   }, []);
   if (!SEE_THROUGH) return null;
-  return <div data-tauri-drag-region className="fixed inset-x-0 top-0 z-10" style={{ height: TITLE_PT }} />;
+  return <div data-tauri-drag-region className="fixed inset-x-0 top-0 z-10 cursor-default" style={{ height: TITLE_PT }} />;
 }
 
 /**

@@ -193,6 +193,14 @@ function ScreenshotEditor() {
   const [cursor, setCursor] = useState("crosshair");
   /** Esc was pressed once with marks drawn: a second Esc, while this shows, discards. */
   const [escArmed, setEscArmed] = useState(false);
+  // How to draw, for the first seconds of each screenshot: gone sooner at the first mark.
+  const [startHint, setStartHint] = useState(false);
+  useEffect(() => {
+    if (!init) return;
+    setStartHint(true);
+    const t = setTimeout(() => setStartHint(false), START_HINT_MS);
+    return () => clearTimeout(t);
+  }, [init]);
   const escTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
     () => () => {
@@ -423,8 +431,11 @@ function ScreenshotEditor() {
     return bendSpots(arrowPoints(m)).findIndex((q) => Math.hypot(q.x - p.x, q.y - p.y) <= r);
   };
 
+  /** A press on the strip that drags the window (the Mac's title bar) is for the window. */
+  const onTitleBar = (e: ReactMouseEvent) => !!(e.target as Element).closest?.("[data-tauri-drag-region]");
+
   const onMouseDown = (e: ReactMouseEvent) => {
-    if (e.button !== 0 || !init || finishing.current) return;
+    if (e.button !== 0 || !init || finishing.current || onTitleBar(e)) return;
     // Keeps the focus (and the text field's) where it is, and stops text selection.
     e.preventDefault();
     if (editRef.current) {
@@ -490,7 +501,7 @@ function ScreenshotEditor() {
   };
 
   const onDoubleClick = (e: ReactMouseEvent) => {
-    if (!init || finishing.current) return;
+    if (!init || finishing.current || onTitleBar(e)) return;
     const p = toImage(e);
     // Double-clicking a bend point of the selected arrow removes that bend.
     const d = history.current.doc;
@@ -762,6 +773,14 @@ function ScreenshotEditor() {
           )}
         </div>
       )}
+      {startHint && !escArmed && !edit && !doc.marks.length && !live.length && (
+        <div
+          data-testid="start-hint"
+          className="pointer-events-none fixed inset-x-0 bottom-[72px] mx-auto w-fit rounded-full bg-[#15171c]/90 px-3 py-1.5 text-[12px] text-white/80 shadow-[0_6px_18px_rgba(0,0,0,.25)]"
+        >
+          <b className="font-semibold text-white">Drag:</b> an arrow · <b className="font-semibold text-white">Double-click:</b> text
+        </div>
+      )}
       {escArmed && (
         <div
           role="status"
@@ -783,6 +802,9 @@ function ScreenshotEditor() {
     </div>
   );
 }
+
+/** How long the editor says how to draw, when it opens. */
+const START_HINT_MS = 3000;
 
 /** Above the mark, or below it when there is no room; kept inside the image sideways. */
 function menuPlace(b: Box, scale: number, stageW: number): { left: number; top: number } {
