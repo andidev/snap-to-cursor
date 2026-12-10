@@ -188,3 +188,172 @@ settings-cancel = Cancel
 settings-unpair = Unpair phone…
 settings-report-issue = Report an issue
 settings-request-feature = Request a feature
+
+## Screenshot editor and picker. Key names (⌘, ⇧, Esc, Enter, Space, Tab) stay as they are.
+
+# $keys is the shortcut, like ⌘⇧1.
+editor-shortcut-label = Shortcut { $keys }
+editor-type-shortcut = Type a shortcut…
+editor-goes-to = Goes to
+editor-clipboard = Clipboard
+editor-done = Done
+editor-done-hint = Done (Enter)
+editor-done-saves-to = Done (Enter): copies it and saves it to { $folder }
+# $status is an HTTP status number.
+editor-load-failed = The screenshot didn't load ({ $status }).
+# Keep <b> and </b> around the gestures: they show in bold.
+editor-start-hint = <b>Drag:</b> an arrow · <b>Double-click:</b> text
+editor-esc-again = Press <b>Esc</b> again to discard this screenshot and your marks
+editor-drag-to-bend = Drag to bend
+editor-color-red = Red
+editor-color-yellow = Yellow
+editor-color-blue = Blue
+editor-color-green = Green
+editor-color-black = Black
+editor-color-white = White
+editor-size-small = Small
+editor-size-medium = Medium
+editor-size-large = Large
+# $size is a size's name; $keys is the modifier keys, like ⌘⇧. > and < are keys too.
+editor-size-hint = { $size } ({ $keys }> bigger, { $keys }< smaller)
+editor-hide-blur = Blur
+editor-hide-blur-hint = Blur: fake blurred text, made from nothing under it, so it can't be unblurred
+editor-hide-erase = Erase
+editor-hide-erase-hint = Erase: filled with the colour around it, as if nothing was there
+editor-hide-box = Box
+editor-hide-box-hint = Box: a solid box, hidden on purpose
+editor-heads-end = Arrowhead at the end
+editor-heads-both = Arrowheads on both ends
+editor-heads-none = No arrowheads (a line)
+editor-flip = Flip direction
+editor-mark = Mark
+# $count is how many marks are selected (always 2 or more).
+editor-marks = { $count } marks
+editor-delete = Delete
+editor-delete-all = Delete all
+editor-tool-arrow = Arrow
+editor-tool-rectangle = Rectangle
+editor-tool-text = Text
+editor-tool-pencil = Pencil
+editor-tool-hide = Hide
+# (H) is the tool's key: keep it.
+editor-tool-hide-hint = Hide (H): covers it for good. Nothing under it is kept, so it can't be unblurred
+# $tool is a tool's name, $key its key, like A.
+editor-tool-hint = { $tool } ({ $key })
+
+## Area picker (screenshots and recordings)
+
+# Next to the mouse. Keep <b> and </b> around the gestures. $target: "window" when over a window, else "screen".
+# $then: "records" when the pick starts a recording, else "nothing".
+picker-hint = <b>Click:</b> { $target ->
+        [window] this window
+       *[screen] full screen
+    } · <b>Drag:</b> an area{ $then ->
+        [records] {" "}· then it records
+       *[nothing] {""}
+    }
+picker-start-now = Now
+# $seconds is a whole number.
+picker-start-countdown = { $seconds } s
+picker-start-key = On key
+picker-start-now-hint = Records as soon as you pick (click: count down first)
+picker-start-countdown-hint = Counts down { $seconds } s before recording; any key cancels (the length is in Settings; click: start on a key)
+picker-start-key-hint = Waits after the pick: any key starts, Esc cancels (click: record right away)
+# $start is one of the picker-start-* labels.
+picker-start-label = Start: { $start }
+# A tooltip with its key. $text is the tooltip, $key the key, like M.
+picker-with-key = { $text } ({ $key })
+picker-mic = Mic
+picker-mic-denied = Microphone not allowed: allow SnapToCursor in System Settings, or turn Mic off
+picker-mic-on = Microphone on (click for off)
+picker-mic-off = Microphone off (click to turn on)
+picker-show-clicks = Show clicks
+picker-show-clicks-hint = Show clicks: draws a ring where you click into the video. Agents always get the clicks as text.
+# $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
+picker-mode-hint-keys = { $mode } ({ $keys }; P or V switches)
+picker-mode-hint = { $mode } (P or V switches)
+picker-take = Take
+picker-photo = Photo
+picker-video = Video
+picker-full-screen = Full screen
+picker-full-screen-hint = Take the full screen (F)
+picker-cancel = cancel
+picker-cancel-hint = Cancel (Esc)
+
+## Recording: the area before it starts, the pill while it records, and the video editor
+
+rec-area-hint = · drag to move, a corner to resize
+# A window with no title.
+rec-window = Window
+rec-whole-screen = Whole screen
+rec-follows-window = · follows the window
+rec-follows-window-area = · follows the window · drag it or a corner for an area
+rec-start-recording = Start recording
+rec-any-key-cancels = Any key cancels
+rec-any-key-starts = Any key starts · Esc cancels
+rec-keys-elsewhere = Keys go to another app · click here
+rec-microphone = Microphone
+# Short for microphone, on a small button.
+rec-mic = Mic
+rec-mic-on = Microphone on (click for Off)
+rec-mic-off = Microphone off (click to turn on)
+# After a button's name when the setting is off, like "Mic off".
+rec-off = off
+rec-computer-audio = Records computer audio
+rec-computer-audio-hint = Records computer audio (change in Settings)
+rec-record = Record
+rec-record-hint = Record (Enter)
+# $error is the system's own error text, in English.
+rec-start-failed = Couldn't start the recording: { $error }
+# Keep <b> and </b>. $platform is "mac" (System Settings) or "pc" (Settings).
+rec-mic-denied = <b>Microphone is off for SnapToCursor.</b> Turn it on in { $platform ->
+        [mac] System Settings
+       *[pc] Settings
+    } to record your voice. The recording still works without it.
+rec-open-system-settings = Open System Settings
+rec-not-now = Not now
+# $time is the recording's length, like 0:42.
+rec-ask-discard = Discard { $time }?
+rec-ask-restart = Restart { $time }?
+rec-ask-back = Throw away { $time }?
+rec-discard = Discard
+rec-restart = Restart
+rec-go-back = Go back
+rec-keep-recording = Keep recording
+# Keep <key> and </key> around the key's name.
+rec-esc-goes-back = <key>Esc</key> goes back
+rec-stop = Stop
+rec-low-disk = Low disk
+rec-low-disk-hint = Low disk space: stops on its own below 500 MB
+rec-mute = Mute microphone
+rec-unmute = Unmute microphone
+rec-recording-computer-audio = Recording computer audio
+rec-pause = Pause
+rec-resume = Resume
+# $error is the system's own error text, in English.
+rec-save-failed = Couldn't save the recording: { $error }.
+rec-esc-again = Press <b>Esc</b> again to discard this recording
+rec-gif-limit = GIFs are kept under 30 s; trim to enable
+rec-gif-hint = GIF: plays everywhere, no sound
+# $format is MP4 or WebM.
+rec-video-hint = { $format }: small, with sound
+# The file size estimate. $kb and $mb are numbers.
+rec-estimate-kb = ≈ { NUMBER($kb, useGrouping: "false") } KB
+rec-estimate-mb = ≈ { NUMBER($mb, minimumFractionDigits: 1, maximumFractionDigits: 1) } MB
+rec-estimate-mb-whole = ≈ { NUMBER($mb, useGrouping: "false") } MB
+# The kept length. $seconds has one decimal.
+rec-kept-seconds = { NUMBER($seconds, minimumFractionDigits: 1, maximumFractionDigits: 1) } s
+# $total is the whole recording's length, like 0:21.4.
+rec-of-total = of { $total }
+rec-trim-start = Trim start
+rec-trim-end = Trim end
+# I, S, O and E are keys.
+rec-trim-start-hint = Drag to trim the start (I or S: at the play head)
+rec-trim-end-hint = Drag to trim the end (O or E: at the play head)
+rec-trim-hint = Drag the ends or select a range to trim
+# Short forms of Small, Medium and Large, on small buttons: one or two letters.
+editor-size-s = S
+editor-size-m = M
+editor-size-l = L
+# A sample letter drawn at each text size: one capital letter of your script.
+editor-size-sample = A

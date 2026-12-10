@@ -1,3 +1,7 @@
+import type { TFn } from "@snaptocursor/i18n";
+import { english } from "../i18n";
+
+const englishT: TFn = (id, args) => english.t(id, args);
 /** The video editor's trim arithmetic: the same rules as Rust's session, for the page to show. */
 
 export type Format = "mp4" | "gif";
@@ -70,10 +74,10 @@ export function estimateBytes(format: Format, e: EstimateInput): number {
 }
 
 /** "≈ 4.2 MB"; under 1 MB in KB ("≈ 170 KB"), as a still screen's take is often tiny. */
-export function formatEstimate(bytes: number): string {
+export function formatEstimate(bytes: number, t: TFn = englishT): string {
   const mb = bytes / 1_000_000;
-  if (mb < 0.95) return `≈ ${Math.max(1, Math.round(bytes / 1000))} KB`;
-  return `≈ ${mb >= 100 ? Math.round(mb) : mb.toFixed(1)} MB`;
+  if (mb < 0.95) return t("rec-estimate-kb", { kb: Math.max(1, Math.round(bytes / 1000)) });
+  return mb >= 100 ? t("rec-estimate-mb-whole", { mb: Math.round(mb) }) : t("rec-estimate-mb", { mb: Math.round(mb * 10) / 10 });
 }
 
 /** Whole tenths of a second in `ms`, cut like Rust's `fmt_time`. */
@@ -93,10 +97,11 @@ export function fmtTenths(ms: number): string {
  * The filmstrip's label: `"0:03.1 – 0:18.6 · 15.5 s"` and `"of 0:21.4"`. The length is the
  * difference of the two times as shown, so the three always agree.
  */
-export function formatRange(start: number, end: number, total: number): { range: string; of: string } {
+export function formatRange(start: number, end: number, total: number, t: TFn = englishT): { range: string; of: string } {
   const kept = Math.max(0, tenthsOf(end) - tenthsOf(start));
+  // The times are clock times, the same in every language; " · " splits them from the length.
   return {
-    range: `${fmtTenths(start)} – ${fmtTenths(end)} · ${(kept / 10).toFixed(1)} s`,
-    of: `of ${fmtTenths(total)}`,
+    range: `${fmtTenths(start)} – ${fmtTenths(end)} · ${t("rec-kept-seconds", { seconds: kept / 10 })}`,
+    of: t("rec-of-total", { total: fmtTenths(total) }),
   };
 }

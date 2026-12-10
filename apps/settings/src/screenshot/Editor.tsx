@@ -39,6 +39,8 @@ import type { GoesTo } from "./GoesToToggle";
 import { HIDE_LOOKS, type HideLook } from "./hide";
 import { BarDivider, DoneButton, EDITOR_BACKDROP, EditorChrome, FrostedBar, keyCap, TOOL_GROUP, toolButton } from "./FrostedBar";
 import VideoEditor from "../recording/VideoEditor";
+import { rich, type TFn } from "@snaptocursor/i18n";
+import { useT } from "../i18n";
 
 /** `screenshot_current`: what the editor starts from. */
 interface EditorInit {
@@ -93,8 +95,24 @@ const ESC_AGAIN_MS = 3000;
 
 const FINISH_REQUEST_EVENT = "screenshot:finish-request";
 const SWATCHES: Color[] = ["red", "yellow", "blue", "green", "black", "white"];
-const COLOR_NAMES: Record<Color, string> = { red: "Red", yellow: "Yellow", blue: "Blue", green: "Green", black: "Black", white: "White" };
-const SIZE_NAMES: Record<Size, string> = { s: "Small", m: "Medium", l: "Large" };
+const colorNames = (t: TFn): Record<Color, string> => ({
+  red: t("editor-color-red"),
+  yellow: t("editor-color-yellow"),
+  blue: t("editor-color-blue"),
+  green: t("editor-color-green"),
+  black: t("editor-color-black"),
+  white: t("editor-color-white"),
+});
+const sizeNames = (t: TFn): Record<Size, string> => ({
+  s: t("editor-size-small"),
+  m: t("editor-size-medium"),
+  l: t("editor-size-large"),
+});
+const hideNames = (t: TFn): Record<HideLook, { label: string; title: string }> => ({
+  blur: { label: t("editor-hide-blur"), title: t("editor-hide-blur-hint") },
+  erase: { label: t("editor-hide-erase"), title: t("editor-hide-erase-hint") },
+  box: { label: t("editor-hide-box"), title: t("editor-hide-box-hint") },
+});
 /**
  * How the menu shows each size, in points: a line that thick for arrows, rectangles and pencil
  * lines, a letter that big for text (not dots, which read as more colour swatches).
@@ -104,20 +122,25 @@ const SIZE_LETTER: Record<Size, number> = { s: 10, m: 13, l: 17 };
 
 /** How the size buttons look: lines (shapes), A's (text) or S, M and L (both selected). */
 type SizeLook = "line" | "letter" | "label";
-const SIZE_LABELS: Record<Size, string> = { s: "S", m: "M", l: "L" };
+const sizeLabels = (t: TFn): Record<Size, string> => ({
+  s: t("editor-size-s"),
+  m: t("editor-size-m"),
+  l: t("editor-size-l"),
+});
 
 /** A size button's picture: a line of that thickness, a letter of that size, or S, M or L. */
 function SizeIcon({ size, look }: { size: Size; look: SizeLook }) {
+  const t = useT();
   if (look === "label")
     return (
       <span aria-hidden="true" className="text-[12px] font-semibold leading-none">
-        {SIZE_LABELS[size]}
+        {sizeLabels(t)[size]}
       </span>
     );
   if (look === "letter")
     return (
       <span aria-hidden="true" className="font-bold leading-none" style={{ fontSize: SIZE_LETTER[size] }}>
-        A
+        {t("editor-size-sample")}
       </span>
     );
   return <span aria-hidden="true" className="block w-3.5 rounded-full bg-current" style={{ height: SIZE_LINE[size] }} />;
@@ -143,7 +166,7 @@ const HIDE_KEY = "snaptocursor.editor.hide-look";
 function rememberedHide(): HideLook {
   try {
     const v = localStorage.getItem(HIDE_KEY);
-    return HIDE_LOOKS.some((h) => h.look === v) ? (v as HideLook) : "blur";
+    return HIDE_LOOKS.includes(v as HideLook) ? (v as HideLook) : "blur";
   } catch {
     return "blur";
   }
@@ -174,9 +197,9 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-async function loadBitmap(url: string): Promise<ImageBitmap> {
+async function loadBitmap(url: string, t: TFn): Promise<ImageBitmap> {
   const res = await fetch(url);
-  if (!res.ok) throw new Error(`The screenshot didn't load (${res.status}).`);
+  if (!res.ok) throw new Error(t("editor-load-failed", { status: String(res.status) }));
   return createImageBitmap(await res.blob());
 }
 
@@ -190,6 +213,7 @@ export default function Editor() {
 }
 
 function ScreenshotEditor() {
+  const t = useT();
   const [init, setInit] = useState<EditorInit | null>(null);
   const [bitmap, setBitmap] = useState<ImageBitmap | null>(null);
   const [ready] = useState(() => deferred<ImageBitmap>());
@@ -423,7 +447,7 @@ function ScreenshotEditor() {
         copiedMarks.current = null;
         setInit(i);
         densityRef.current = i.scale;
-        loadBitmap(i.image).then(
+        loadBitmap(i.image, t).then(
           (b) => {
             ready.resolve(b);
             if (live) setBitmap(b);
@@ -711,10 +735,10 @@ function ScreenshotEditor() {
       e.preventDefault();
       applyAll(sel.map((m): Action => ({ type: "delete", id: m.id })));
     } else if (!mod && !e.altKey) {
-      const t = TOOLS.find((t) => t.key === e.key.toUpperCase() || t.alias === e.key.toUpperCase());
-      if (t) {
+      const picked = tools(t).find((b) => b.key === e.key.toUpperCase() || b.alias === e.key.toUpperCase());
+      if (picked) {
         e.preventDefault();
-        setTool(t.tool);
+        setTool(picked.tool);
       }
     }
   };
@@ -815,7 +839,7 @@ function ScreenshotEditor() {
           data-testid="start-hint"
           className="pointer-events-none fixed inset-x-0 bottom-[72px] mx-auto w-fit rounded-full bg-hud/90 px-3 py-1.5 text-[12px] text-hud-dim shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
         >
-          <b className="font-semibold text-hud-fg">Drag:</b> an arrow · <b className="font-semibold text-hud-fg">Double-click:</b> text
+          {rich(t("editor-start-hint"), { b: (c) => <b className="font-semibold text-hud-fg">{c}</b> })}
         </div>
       )}
       {escArmed && (
@@ -823,13 +847,13 @@ function ScreenshotEditor() {
           role="status"
           className="pointer-events-none fixed inset-x-0 bottom-[72px] mx-auto w-fit rounded-full bg-hud/90 px-3 py-1.5 text-[12px] text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
         >
-          Press <b>Esc</b> again to discard this screenshot and your marks
+          {rich(t("editor-esc-again"), { b: (c) => <b>{c}</b> })}
         </div>
       )}
       <EditorBar
         tool={tool}
         onTool={setTool}
-        folderName={init?.folder_name ?? "Downloads"}
+        folderName={init?.folder_name ?? t("settings-downloads")}
         error={error}
         busy={busy}
         onDone={() => void done()}
@@ -864,6 +888,7 @@ function DashedOutline({ box, scale }: { box: Box; scale: number }) {
 
 /** The selected mark's handles (or, for text, a dashed outline). Drawn over, never in, the image. */
 function Selection({ mark, scale, bounds, measure }: { mark: Mark; scale: number; bounds: Box; measure: (m: TextMark) => Box }) {
+  const t = useT();
   if (mark.kind === "pencil") return <DashedOutline box={bounds} scale={scale} />;
   if (mark.kind === "text") {
     // A dashed outline, with a handle on each side for its width.
@@ -888,7 +913,7 @@ function Selection({ mark, scale, bounds, measure }: { mark: Mark; scale: number
           <div
             key={`bend${i}`}
             data-testid="bend-spot"
-            title="Drag to bend"
+            title={t("editor-drag-to-bend")}
             className="pointer-events-none absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white bg-cursor shadow-[0_1px_2px_rgba(0,0,0,.3)]"
             style={{ left: q.x * scale, top: q.y * scale }}
           />
@@ -935,6 +960,7 @@ function TextField({
   /** ⌘W: closing the window counts as Esc for the whole editor, even mid-typing. */
   onDiscard: () => void;
 }) {
+  const t = useT();
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const el = ref.current;
@@ -948,7 +974,7 @@ function TextField({
   return (
     <textarea
       ref={ref}
-      aria-label="Text"
+      aria-label={t("editor-tool-text")}
       value={edit.mark.text}
       rows={1}
       spellCheck={false}
@@ -995,10 +1021,10 @@ function TextField({
 }
 
 /** An arrow's head choices in its menu: the last one makes it a plain line. */
-const HEADS: { heads: Heads; glyph: string; label: string }[] = [
-  { heads: "end", glyph: "→", label: "Arrowhead at the end" },
-  { heads: "both", glyph: "↔", label: "Arrowheads on both ends" },
-  { heads: "none", glyph: "—", label: "No arrowheads (a line)" },
+const heads = (t: TFn): { heads: Heads; glyph: string; label: string }[] => [
+  { heads: "end", glyph: "→", label: t("editor-heads-end") },
+  { heads: "both", glyph: "↔", label: t("editor-heads-both") },
+  { heads: "none", glyph: "—", label: t("editor-heads-none") },
 ];
 
 /** The box around several boxes. */
@@ -1029,11 +1055,12 @@ function MarkMenu({
   place: { left: number; top: number };
   onActions: (as: Action[]) => void;
 }) {
+  const t = useT();
   const styled = marks.filter((m): m is Exclude<Mark, { kind: "blur" }> => m.kind !== "blur");
   const arrows = marks.filter((m): m is ArrowMark => m.kind === "arrow");
   const color = shared(styled.map((m) => m.color));
   const size = shared(styled.map((m) => sizeOf(m)));
-  const heads = shared(arrows.map((m) => m.heads));
+  const arrowHeads = shared(arrows.map((m) => m.heads));
   const hides = marks.filter((m): m is Extract<Mark, { kind: "blur" }> => m.kind === "blur");
   const hideLook = shared(hides.map((m) => m.look ?? "blur"));
   // Sizes as lines for lines, letters for text; S, M and L when both are selected.
@@ -1052,7 +1079,7 @@ function MarkMenu({
   return (
     <div
       role="toolbar"
-      aria-label={marks.length > 1 ? `${marks.length} marks` : "Mark"}
+      aria-label={marks.length > 1 ? t("editor-marks", { count: marks.length }) : t("editor-mark")}
       className="absolute flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-hud p-1 text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
       style={{ left: place.left, top: place.top, cursor: "default" }}
       onMouseDown={(e) => {
@@ -1067,9 +1094,9 @@ function MarkMenu({
           <button
             key={c}
             type="button"
-            aria-label={COLOR_NAMES[c]}
+            aria-label={colorNames(t)[c]}
             aria-pressed={color === c}
-            title={COLOR_NAMES[c]}
+            title={colorNames(t)[c]}
             onClick={() => onActions(styled.map((m): Action => ({ type: "color", id: m.id, color: c })))}
             className="flex h-[26px] w-[22px] items-center justify-center"
           >
@@ -1092,9 +1119,9 @@ function MarkMenu({
             <button
               key={sz}
               type="button"
-              aria-label={SIZE_NAMES[sz]}
+              aria-label={sizeNames(t)[sz]}
               aria-pressed={size === sz}
-              title={`${SIZE_NAMES[sz]} (${modPrefix()}${shiftPrefix()}> bigger, ${modPrefix()}${shiftPrefix()}< smaller)`}
+              title={t("editor-size-hint", { size: sizeNames(t)[sz], keys: `${modPrefix()}${shiftPrefix()}` })}
               onClick={() => onActions(styled.map((m): Action => ({ type: "size", id: m.id, size: sz })))}
               className={`flex h-[26px] w-[24px] items-center justify-center rounded-md ${
                 size === sz ? "bg-hud-lit" : "hover:bg-hud-hover"
@@ -1108,19 +1135,19 @@ function MarkMenu({
       )}
       {hides.length > 0 && (
         <>
-          {HIDE_LOOKS.map((h) => (
+          {HIDE_LOOKS.map((look) => (
             <button
-              key={h.look}
+              key={look}
               type="button"
-              aria-label={h.label}
-              aria-pressed={hideLook === h.look}
-              title={h.title}
-              onClick={() => onActions(hides.map((m): Action => ({ type: "look", id: m.id, look: h.look })))}
+              aria-label={hideNames(t)[look].label}
+              aria-pressed={hideLook === look}
+              title={hideNames(t)[look].title}
+              onClick={() => onActions(hides.map((m): Action => ({ type: "look", id: m.id, look })))}
               className={`flex h-[26px] items-center justify-center rounded-md px-2 text-[12px] ${
-                hideLook === h.look ? "bg-hud-on font-semibold text-hud-on-fg" : "hover:bg-hud-hover"
+                hideLook === look ? "bg-hud-on font-semibold text-hud-on-fg" : "hover:bg-hud-hover"
               }`}
             >
-              {h.label}
+              {hideNames(t)[look].label}
             </button>
           ))}
           <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-hud-sep" />
@@ -1129,20 +1156,20 @@ function MarkMenu({
       {arrows.length > 0 && (
         <>
           {item(
-            "Flip direction",
+            t("editor-flip"),
             "⇄",
             arrows.map((m): Action => ({ type: "flip", id: m.id })),
           )}
-          {HEADS.map((h) => (
+          {heads(t).map((h) => (
             <button
               key={h.heads}
               type="button"
               aria-label={h.label}
-              aria-pressed={heads === h.heads}
+              aria-pressed={arrowHeads === h.heads}
               title={h.label}
               onClick={() => onActions(arrows.map((m): Action => ({ type: "heads", id: m.id, heads: h.heads })))}
               className={`flex h-[26px] min-w-[26px] items-center justify-center rounded-md px-1.5 text-[13px] ${
-                heads === h.heads ? "bg-hud-lit" : "hover:bg-hud-hover"
+                arrowHeads === h.heads ? "bg-hud-lit" : "hover:bg-hud-hover"
               }`}
             >
               {h.glyph}
@@ -1151,7 +1178,7 @@ function MarkMenu({
         </>
       )}
       {item(
-        marks.length > 1 ? "Delete all" : "Delete",
+        marks.length > 1 ? t("editor-delete-all") : t("editor-delete"),
         <TrashIcon />,
         marks.map((m): Action => ({ type: "delete", id: m.id })),
       )}
@@ -1169,18 +1196,12 @@ function TrashIcon() {
 
 /** The bar's tools, each with the letter key that picks it. */
 /** The tools, each with its key; Arrow also answers to Figma's L (line) and ⇧L (arrow). */
-const TOOLS: { tool: Tool; glyph: string; label: string; key: string; alias?: string; title?: string }[] = [
-  { tool: "arrow", glyph: "↗", label: "Arrow", key: "A", alias: "L" },
-  { tool: "box", glyph: "▢", label: "Rectangle", key: "R" },
-  { tool: "text", glyph: "T", label: "Text", key: "T" },
-  { tool: "pencil", glyph: "✎", label: "Pencil", key: "P" },
-  {
-    tool: "blur",
-    glyph: "▦",
-    label: "Hide",
-    key: "H",
-    title: "Hide (H): covers it for good. Nothing under it is kept, so it can't be unblurred",
-  },
+const tools = (t: TFn): { tool: Tool; glyph: string; label: string; key: string; alias?: string; title?: string }[] => [
+  { tool: "arrow", glyph: "↗", label: t("editor-tool-arrow"), key: "A", alias: "L" },
+  { tool: "box", glyph: "▢", label: t("editor-tool-rectangle"), key: "R" },
+  { tool: "text", glyph: "T", label: t("editor-tool-text"), key: "T" },
+  { tool: "pencil", glyph: "✎", label: t("editor-tool-pencil"), key: "P" },
+  { tool: "blur", glyph: "▦", label: t("editor-tool-hide"), key: "H", title: t("editor-tool-hide-hint") },
 ];
 
 /** The floating bar: tools and Done. Drag it by its background. */
@@ -1199,25 +1220,26 @@ function EditorBar({
   busy: boolean;
   onDone: () => void;
 }) {
+  const t = useT();
   return (
     <FrostedBar error={error}>
       <div className={TOOL_GROUP}>
-        {TOOLS.map((t) => (
+        {tools(t).map((b) => (
           <button
-            key={t.tool}
+            key={b.tool}
             type="button"
-            aria-pressed={tool === t.tool}
-            aria-label={t.label}
-            aria-keyshortcuts={t.alias ? `${t.key} ${t.alias}` : t.key}
-            title={t.title ?? `${t.label} (${t.key})`}
-            onClick={() => onTool(t.tool)}
-            className={toolButton(tool === t.tool)}
+            aria-pressed={tool === b.tool}
+            aria-label={b.label}
+            aria-keyshortcuts={b.alias ? `${b.key} ${b.alias}` : b.key}
+            title={b.title ?? t("editor-tool-hint", { tool: b.label, key: b.key })}
+            onClick={() => onTool(b.tool)}
+            className={toolButton(tool === b.tool)}
           >
-            <span aria-hidden="true">{t.glyph}</span>
+            <span aria-hidden="true">{b.glyph}</span>
             {/* In a narrow window only the icon and key stay; the name is in the tooltip. */}
-            <span className="max-[720px]:hidden">{t.label}</span>
-            <kbd aria-hidden="true" className={keyCap(tool === t.tool)}>
-              {t.key}
+            <span className="max-[720px]:hidden">{b.label}</span>
+            <kbd aria-hidden="true" className={keyCap(tool === b.tool)}>
+              {b.key}
             </kbd>
           </button>
         ))}

@@ -6,6 +6,8 @@ import { BarDivider, DARK_PILL, DoneButton, EDITOR_BACKDROP, EditorChrome, Frost
 import { modPrefix } from "../screenshot/platform";
 import { useSeparateSound } from "./sound";
 import { clampTrim, estimateBytes, fmtTenths, formatEstimate, formatRange, MAX_GIF_MS, MIN_KEPT_MS, type Format } from "./trim";
+import { rich } from "@snaptocursor/i18n";
+import { useT } from "../i18n";
 
 /** `recording_editor_init`: the session's take, and what the page needs beside it. */
 export interface EditorView {
@@ -40,7 +42,6 @@ interface Trim {
   end: number;
 }
 
-const GIF_HINT = "GIFs are kept under 30 s; trim to enable";
 const ESC_AGAIN_EVENT = "recording://esc-again";
 const FINISH_REQUEST_EVENT = "recording://finish-request";
 /** Room above the video, under it before the filmstrip, and kept clear for the bar, in points. */
@@ -73,6 +74,7 @@ const AT_HANDLE_MS = 50;
  * Esc (or the close button) asks the app, which may want a second Esc first.
  */
 export default function VideoEditor() {
+  const t = useT();
   const [init, setInit] = useState<EditorView | null>(null);
   const [trim, setTrimState] = useState<Trim>({ start: 0, end: 0 });
   const trimRef = useRef(trim);
@@ -110,7 +112,7 @@ export default function VideoEditor() {
         setTrimState({ start: i.trim.start_ms, end: i.trim.end_ms });
         setPlayhead(i.trim.start_ms);
         setFormat(i.format);
-        if (i.failed) setError(`Couldn't save the recording: ${i.failed}.`);
+        if (i.failed) setError(t("rec-save-failed", { error: i.failed }));
       })
       .catch((e) => setError(String(e)));
     const un = listen(ESC_AGAIN_EVENT, () => setEscArmed(true));
@@ -386,7 +388,7 @@ export default function VideoEditor() {
   const vw = pxW * k;
   const vh = pxH * k;
   const stripW = Math.min(STRIP_MAX_W, view.w - 2 * SIDE_PT);
-  const label = formatRange(trim.start, trim.end, total);
+  const label = formatRange(trim.start, trim.end, total, t);
   const [times, keptText] = label.range.split(" · ");
   void label.of;
   const fmt: Format = gifOff ? "mp4" : format;
@@ -491,21 +493,27 @@ export default function VideoEditor() {
         above={
           escArmed ? (
             <div role="status" className={`${DARK_PILL} left-1/2 -translate-x-1/2 whitespace-nowrap`}>
-              Press <b>Esc</b> again to discard this recording
+              {rich(t("rec-esc-again"), { b: (c) => <b>{c}</b> })}
             </div>
           ) : gifOff ? (
-            <div className={`${DARK_PILL} left-2 whitespace-nowrap`}>{GIF_HINT}</div>
+            <div className={`${DARK_PILL} left-2 whitespace-nowrap`}>{t("rec-gif-limit")}</div>
           ) : null
         }
       >
-        <div role="group" aria-label="Format" className={TOOL_GROUP}>
+        <div role="group" aria-label={t("settings-format")} className={TOOL_GROUP}>
           {(["mp4", "gif"] as const).map((f) => (
             <button
               key={f}
               type="button"
               aria-pressed={fmt === f}
               disabled={f === "gif" && gifOff}
-              title={f === "gif" ? (gifOff ? GIF_HINT : "GIF: plays everywhere, no sound") : `${videoLabel}: small, with sound`}
+              title={
+                f === "gif"
+                  ? gifOff
+                    ? t("rec-gif-limit")
+                    : t("rec-gif-hint")
+                  : t("rec-video-hint", { format: videoLabel })
+              }
               onClick={() => setFormat(f)}
               className={toolButton(fmt === f)}
             >
@@ -514,7 +522,7 @@ export default function VideoEditor() {
           ))}
         </div>
         <span className="flex items-center gap-1.5 px-1.5 text-[12px] text-hud-dim tabular-nums">
-          <span>{formatEstimate(bytes)}</span>
+          <span>{formatEstimate(bytes, t)}</span>
         </span>
         <DoneButton busy={busy} onDone={() => void done()} folder={init.folder_name} />
       </FrostedBar>
@@ -549,6 +557,7 @@ function Filmstrip(p: {
   times: string;
   kept: string;
 }) {
+  const t = useT();
   const [hover, setHover] = useState<number | null>(null);
   const [scrubbing, setScrubbing] = useState(false);
   const trackH = THUMB_H + (p.levels ? WAVE_GAP + WAVE_H : 0);
@@ -575,12 +584,12 @@ function Filmstrip(p: {
     <div
       role="slider"
       tabIndex={0}
-      aria-label={which === "start" ? "Trim start" : "Trim end"}
+      aria-label={which === "start" ? t("rec-trim-start") : t("rec-trim-end")}
       aria-valuemin={0}
       aria-valuemax={p.total}
       aria-valuenow={which === "start" ? p.trim.start : p.trim.end}
       aria-valuetext={which === "start" ? startText : endText}
-      title={which === "start" ? "Drag to trim the start (I or S: at the play head)" : "Drag to trim the end (O or E: at the play head)"}
+      title={which === "start" ? t("rec-trim-start-hint") : t("rec-trim-end-hint")}
       className={`group absolute flex w-3 cursor-ew-resize touch-none items-center justify-center bg-cursor outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-cursor/40 ${
         which === "start" ? "rounded-l-[6px]" : "rounded-r-[6px]"
       }`}
@@ -715,7 +724,7 @@ function Filmstrip(p: {
           </span>
         )}
         {p.hint && (
-          <span className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap font-normal text-page-dim">Drag the ends or select a range to trim</span>
+          <span className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap font-normal text-page-dim">{t("rec-trim-hint")}</span>
         )}
       </div>
     </div>
