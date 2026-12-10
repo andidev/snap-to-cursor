@@ -161,6 +161,9 @@ locally; only testing the macOS app in the draft needs a Mac.
    check that the draft has all three platforms before publishing. The Linux job can fail on its own without deleting the draft; if it does, re-run it or publish without Linux.
 5. Test the draft (below), then publish it on GitHub. Only published releases reach the
    updater: the app reads `releases/latest/download/latest.json`.
+   The repository has immutable releases on (since 2026-12-10): once published, a release's
+   files and tag can't be changed or deleted, and GitHub attaches an attestation to it. Check
+   the draft before publishing; a broken published release is fixed with a new version.
 
 Pull requests that change the app or the release setup run the same workflow as a dry run:
 built and signature-checked, nothing released. It can also be started by hand from the
