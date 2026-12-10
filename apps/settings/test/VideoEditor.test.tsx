@@ -211,14 +211,15 @@ describe("video editor", () => {
     expect(screen.queryByRole("button", { name: /Done/ })).toBeNull();
   });
 
-  it("done_sends_format_and_goes_to_then_closes", async () => {
+  it("done_sends_the_format_then_closes_and_there_is_no_goes_to", async () => {
     await mount();
+    expect(screen.queryByRole("radio", { name: /Downloads|Clipboard/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Done/ }).title).toBe("Done (Enter): copies it and saves it to Downloads");
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "GIF" }));
-      fireEvent.click(screen.getByRole("radio", { name: /Downloads/ }));
     });
     await key("Enter");
-    expect(calls("recording_done")).toEqual([["recording_done", { format: "gif", goesTo: "folder" }]]);
+    expect(calls("recording_done")).toEqual([["recording_done", { format: "gif", goesTo: "clipboard" }]]);
     // Rust closes the window; the page goes quiet at once.
     expect(screen.queryByRole("button", { name: /Done/ })).toBeNull();
     await key("Enter");

@@ -124,39 +124,51 @@ describe("settings App", () => {
     expect(invoke).toHaveBeenCalledWith("set_launch_at_login", { enabled: false });
   });
 
-  it("has no second captures folder, and Show in Finder opens the save folder", async () => {
+  it("one save folder for every capture: Show in Finder opens it, Change… picks another", async () => {
     await renderApp();
+    expect(screen.getByText("Saving")).toBeTruthy();
     expect(screen.queryByText(/also kept on this Mac/)).toBeNull();
-    // Paste mode: there is no folder to show.
-    expect(screen.queryByText("Show in Finder")).toBeNull();
-    current = { ...status, delivery: { mode: "folder", folder_name: null } };
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2000);
-    });
+    expect(screen.getByText("Downloads")).toBeTruthy();
+    expect(screen.queryByText("Use Downloads")).toBeNull();
     await act(async () => {
       fireEvent.click(screen.getByText("Show in Finder"));
     });
     expect(invoke).toHaveBeenCalledWith("open_save_folder");
+    await act(async () => {
+      fireEvent.click(screen.getByText("Change…"));
+    });
+    expect(invoke).toHaveBeenCalledWith("choose_delivery_folder");
   });
 
-  it("delete old captures: on at 7 days, can be turned off, and takes another number", async () => {
+  it("delete old captures: off by default, turning it on uses 30 days", async () => {
     await renderApp();
     const toggle = screen.getByLabelText("Delete old captures") as HTMLInputElement;
-    expect(toggle.checked).toBe(true);
+    expect(toggle.checked).toBe(false);
+    expect(screen.queryByLabelText("Days to keep captures")).toBeNull();
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+    expect(invoke).toHaveBeenCalledWith("set_saved_days", { days: 30 });
+  });
+
+  it("delete old captures: on, takes another number, can be turned off", async () => {
+    current = { ...status, saved_days: 7 };
+    await renderApp();
     const days = screen.getByLabelText("Days to keep captures") as HTMLInputElement;
     expect(days.value).toBe("7");
     fireEvent.change(days, { target: { value: "30" } });
     await act(async () => {
       fireEvent.blur(days);
     });
-    expect(invoke).toHaveBeenCalledWith("set_cleanup_days", { days: 30 });
+    expect(invoke).toHaveBeenCalledWith("set_saved_days", { days: 30 });
     await act(async () => {
-      fireEvent.click(toggle);
+      fireEvent.click(screen.getByLabelText("Delete old captures"));
     });
-    expect(invoke).toHaveBeenCalledWith("set_cleanup_days", { days: null });
+    expect(invoke).toHaveBeenCalledWith("set_saved_days", { days: null });
   });
 
   it("delete old captures: an out-of-range number is not saved", async () => {
+    current = { ...status, saved_days: 7 };
     await renderApp();
     const days = screen.getByLabelText("Days to keep captures") as HTMLInputElement;
     for (const bad of ["0", "366", "2.5", ""]) {
@@ -166,17 +178,7 @@ describe("settings App", () => {
       });
       expect(days.value).toBe("7");
     }
-    expect(invoke).not.toHaveBeenCalledWith("set_cleanup_days", expect.anything());
-  });
-
-  it("delete old captures: off hides the number, turning it on uses 7 days", async () => {
-    current = { ...status, cleanup_days: null };
-    await renderApp();
-    expect(screen.queryByLabelText("Days to keep captures")).toBeNull();
-    await act(async () => {
-      fireEvent.click(screen.getByLabelText("Delete old captures"));
-    });
-    expect(invoke).toHaveBeenCalledWith("set_cleanup_days", { days: 7 });
+    expect(invoke).not.toHaveBeenCalledWith("set_saved_days", expect.anything());
   });
 
   it("Unpair asks for confirmation, then revokes and refreshes the QR", async () => {
@@ -315,15 +317,14 @@ describe("settings App", () => {
     expect(writeText).toHaveBeenLastCalledWith(URL1);
   });
 
-  it("delivery_radio_calls_set_delivery_mode", async () => {
+  it("paste_at_cursor_is_a_switch_on_the_phone", async () => {
     await renderApp();
-    expect(screen.getByText("Captures you send")).toBeTruthy();
-    expect((screen.getByLabelText("Paste at cursor") as HTMLInputElement).checked).toBe(true);
-    expect(screen.queryByLabelText("Downloads")).toBeNull();
+    const paste = screen.getByRole("switch", { name: "Paste at cursor" }) as HTMLInputElement;
+    expect(paste.checked).toBe(true);
+    expect(screen.queryByLabelText("Save to folder")).toBeNull();
     await act(async () => {
-      fireEvent.click(screen.getByLabelText("Save to folder"));
+      fireEvent.click(paste);
     });
-    // No folder chosen is fine: it saves to Downloads, so no folder dialog opens.
     expect(invoke).toHaveBeenCalledWith("set_delivery_mode", { mode: "folder" });
     expect(invoke).not.toHaveBeenCalledWith("choose_delivery_folder");
   });
@@ -334,15 +335,6 @@ describe("settings App", () => {
     expect(screen.getByText("Downloads")).toBeTruthy();
     expect(screen.getByText("Change…")).toBeTruthy();
     expect(screen.queryByText("Use Downloads")).toBeNull();
-  });
-
-  it("use_downloads_clears_the_custom_folder", async () => {
-    current = { ...status, delivery: { mode: "folder", folder_name: "Shots" } };
-    await renderApp();
-    await act(async () => {
-      fireEvent.click(screen.getByText("Use Downloads"));
-    });
-    expect(invoke).toHaveBeenCalledWith("reset_delivery_folder");
   });
 
   it("choose_folder_shows_name", async () => {
@@ -463,22 +455,14 @@ describe("settings App, pair requests", () => {
 });
 
 describe("settings App, folder mode", () => {
-  it("with a folder set, picking Save to folder switches mode and Change… picks another", async () => {
-    current = { ...status, delivery: { mode: "paste", folder_name: "Shots" } };
-    await renderApp();
-    await act(async () => {
-      fireEvent.click(screen.getByLabelText("Save to folder"));
-    });
-    expect(invoke).toHaveBeenCalledWith("set_delivery_mode", { mode: "folder" });
+  it("with Paste at cursor off, the switch turns it back on and the folder stays", async () => {
     current = { ...status, delivery: { mode: "folder", folder_name: "Shots" } };
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2000);
-    });
+    await renderApp();
     expect(screen.getByText("Shots")).toBeTruthy();
     await act(async () => {
-      fireEvent.click(screen.getByText("Change…"));
+      fireEvent.click(screen.getByRole("switch", { name: "Paste at cursor" }));
     });
-    expect(invoke).toHaveBeenCalledWith("choose_delivery_folder");
+    expect(invoke).toHaveBeenCalledWith("set_delivery_mode", { mode: "paste" });
   });
 
   it("permission rows offer Open Settings only when off", async () => {
@@ -738,7 +722,7 @@ describe("settings App on Windows", () => {
   it("explains administrator apps in paste mode, with no Accessibility warning", async () => {
     current = { ...win, permissions: { accessibility: false, notifications: "notdetermined" } };
     await renderApp();
-    expect(screen.getByText(/Apps running as administrator don't take pasted captures/)).toBeTruthy();
+    expect(screen.getByText(/Apps running as administrator don't take it/)).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -775,28 +759,11 @@ describe("settings App, screenshots", () => {
     current = withShots;
   });
 
-  it("screenshots_group_shows_shortcut_and_goes_to", async () => {
-    current = { ...withShots, delivery: { mode: "paste", folder_name: "Shots" } };
+  it("screenshots_group_shows_the_shortcut_and_no_goes_to", async () => {
     await renderApp();
     expect(screen.getByText("Screenshots")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Shortcut ⌘⇧1" }).textContent).toBe("⌘⇧1");
-    const goesTo = screen.getByRole("radiogroup", { name: "Screenshots go to" });
-    const clipboard = within(goesTo).getByRole("radio", { name: "Clipboard" }) as HTMLInputElement;
-    expect(clipboard.checked).toBe(true);
-    // The folder is the phone's save folder, as in the editor.
-    await act(async () => {
-      fireEvent.click(within(goesTo).getByRole("radio", { name: "Shots" }));
-    });
-    expect(invoke).toHaveBeenCalledWith("set_screenshot_goes_to", { goesTo: "folder" });
-    // The phone's own Goes to is untouched.
-    expect(invoke).not.toHaveBeenCalledWith("set_delivery_mode", expect.anything());
-  });
-
-  it("goes to shows Downloads when no folder is set", async () => {
-    current = { ...withShots, screenshots: { ...shots, goes_to: "folder" } };
-    await renderApp();
-    const goesTo = screen.getByRole("radiogroup", { name: "Screenshots go to" });
-    expect((within(goesTo).getByRole("radio", { name: "Downloads" }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByRole("radiogroup", { name: "Screenshots go to" })).toBeNull();
   });
 
   it("picker style row switches between Glow and Frosted", async () => {
@@ -918,7 +885,6 @@ describe("settings App, screenshots", () => {
     current = { ...withShots, platform: "linux" };
     await renderApp();
     expect(screen.getByText("Screenshots")).toBeTruthy();
-    expect(screen.getByRole("radiogroup", { name: "Screenshots go to" })).toBeTruthy();
     expect(screen.queryByText("Screen Recording")).toBeNull();
     expect(screen.queryByText(/macOS 14/)).toBeNull();
   });
@@ -934,7 +900,6 @@ describe("settings App, screenshots", () => {
     current = { ...withShots, platform: "windows" };
     await renderApp();
     expect(screen.getByText("Screenshots")).toBeTruthy();
-    expect(screen.getByRole("radiogroup", { name: "Screenshots go to" })).toBeTruthy();
     expect(screen.queryByText("Screen Recording")).toBeNull();
     expect(screen.queryByText(/macOS 14/)).toBeNull();
   });
@@ -970,17 +935,16 @@ describe("settings App, screen recordings", () => {
     await renderApp();
     expect(screen.getByText("Screen recordings")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Shortcut ⌘⇧2" })).toBeTruthy();
-    const goesTo = screen.getByRole("radiogroup", { name: "Recordings go to" });
-    expect((within(goesTo).getByRole("radio", { name: "Clipboard" }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByRole("radiogroup", { name: "Recordings go to" })).toBeNull();
     const format = screen.getByRole("radiogroup", { name: "Format" });
     expect((within(format).getByRole("radio", { name: "MP4" }) as HTMLInputElement).checked).toBe(true);
     const start = screen.getByRole("radiogroup", { name: "Start recording" });
     expect(within(start).getAllByRole("radio").map((r) => r.parentElement?.textContent)).toEqual([
       "Right away",
-      "After a countdown",
-      "When I press a key",
+      "After countdown",
+      "On a key",
     ]);
-    expect((within(start).getByRole("radio", { name: "After a countdown" }) as HTMLInputElement).checked).toBe(true);
+    expect((within(start).getByRole("radio", { name: "After countdown" }) as HTMLInputElement).checked).toBe(true);
     const countdown = screen.getByRole("radiogroup", { name: "Count down from" });
     expect(within(countdown).getAllByRole("radio").map((r) => r.parentElement?.textContent)).toEqual([
       "3 s",
@@ -1019,10 +983,8 @@ describe("settings App, screen recordings", () => {
     expect(invoke).toHaveBeenCalledWith("set_recording_format", { format: "gif" });
     await click(within(screen.getByRole("radiogroup", { name: "Count down from" })).getByRole("radio", { name: "5 s" }));
     expect(invoke).toHaveBeenCalledWith("set_recording_countdown", { seconds: 5 });
-    await click(within(screen.getByRole("radiogroup", { name: "Start recording" })).getByRole("radio", { name: "When I press a key" }));
+    await click(within(screen.getByRole("radiogroup", { name: "Start recording" })).getByRole("radio", { name: "On a key" }));
     expect(invoke).toHaveBeenCalledWith("set_recording_start", { start: "key" });
-    await click(within(screen.getByRole("radiogroup", { name: "Recordings go to" })).getByRole("radio", { name: "Downloads" }));
-    expect(invoke).toHaveBeenCalledWith("set_recording_goes_to", { goesTo: "folder" });
     await click(screen.getByRole("switch", { name: "Record computer audio" }));
     expect(invoke).toHaveBeenCalledWith("set_recording_computer_audio", { enabled: true });
     await click(screen.getByRole("switch", { name: "Show clicks" }));
@@ -1114,7 +1076,6 @@ describe("settings App, screen recordings", () => {
     expect(screen.getByText("Screen recordings")).toBeTruthy();
     // The keys read as the test browser shows them (it is no Linux browser).
     expect(screen.getByRole("button", { name: /^Shortcut .*2$/ })).toBeTruthy();
-    expect(screen.getByRole("radiogroup", { name: "Recordings go to" })).toBeTruthy();
     expect(screen.getByRole("radiogroup", { name: "Format" })).toBeTruthy();
     expect(screen.getByRole("switch", { name: "Record computer audio" })).toBeTruthy();
     const mic = screen.getByRole("combobox", { name: "Microphone" }) as HTMLSelectElement;

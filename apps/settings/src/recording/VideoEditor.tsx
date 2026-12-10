@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { GoesToToggle, type GoesTo } from "../screenshot/GoesToToggle";
+import type { GoesTo } from "../screenshot/GoesToToggle";
 import { BarDivider, DARK_PILL, DoneButton, EDITOR_BACKDROP, EditorChrome, FrostedBar, TITLE_PT, TOOL_GROUP, toolButton } from "../screenshot/FrostedBar";
 import { modPrefix } from "../screenshot/platform";
 import { useSeparateSound } from "./sound";
@@ -77,7 +77,6 @@ export default function VideoEditor() {
   const trimRef = useRef(trim);
   trimRef.current = trim;
   const [format, setFormat] = useState<Format>("mp4");
-  const [goesTo, setGoesTo] = useState<GoesTo>("clipboard");
   const [playing, setPlaying] = useState(false);
   const [playhead, setPlayhead] = useState(0);
   const playheadRef = useRef(0);
@@ -110,7 +109,6 @@ export default function VideoEditor() {
         setTrimState({ start: i.trim.start_ms, end: i.trim.end_ms });
         setPlayhead(i.trim.start_ms);
         setFormat(i.format);
-        setGoesTo(i.goes_to);
         if (i.failed) setError(`Couldn't save the recording: ${i.failed}.`);
       })
       .catch((e) => setError(String(e)));
@@ -279,7 +277,7 @@ export default function VideoEditor() {
     video.current?.pause();
     try {
       await saving.current.catch(() => {});
-      await invoke("recording_done", { format: gifOff ? "mp4" : format, goesTo });
+      await invoke("recording_done", { format: gifOff ? "mp4" : format, goesTo: "clipboard" });
       // The app closes the window.
       setGone(true);
     } catch (e) {
@@ -287,7 +285,7 @@ export default function VideoEditor() {
     } finally {
       setBusy(false);
     }
-  }, [busy, gone, init, format, gifOff, goesTo]);
+  }, [busy, gone, init, format, gifOff]);
 
   const esc = useCallback(async () => {
     if (busy || gone || !init) return;
@@ -508,18 +506,7 @@ export default function VideoEditor() {
           <span>{formatEstimate(bytes)}</span>
           {fmt === "gif" && init.mic && <span>GIF has no sound</span>}
         </span>
-        <BarDivider />
-        <GoesToToggle
-          variant="bar"
-          goesTo={goesTo}
-          folderName={init.folder_name}
-          onChange={setGoesTo}
-          hints={{
-            clipboard: `Copies it to the clipboard: press ${modPrefix()}V where you want it`,
-            folder: `Saves it to ${init.folder_name}`,
-          }}
-        />
-        <DoneButton busy={busy} onDone={() => void done()} />
+        <DoneButton busy={busy} onDone={() => void done()} folder={init.folder_name} />
       </FrostedBar>
     </div>
   );

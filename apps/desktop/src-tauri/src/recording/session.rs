@@ -46,11 +46,6 @@ pub const MAX_GIF_MS: u64 = 30_000;
 const FPS: u32 = 30;
 pub const FAILURE_TITLE: &str = "Couldn't save the recording";
 
-/// The notification after a recording goes to the clipboard, with this platform's paste keys.
-#[cfg(target_os = "macos")]
-const COPIED_NOTE: &str = "Copied. Press ⌘V where you want it.";
-#[cfg(not(target_os = "macos"))]
-const COPIED_NOTE: &str = "Copied. Press Ctrl+V where you want it.";
 /// Why recording isn't available here, in Settings and from the record shortcut.
 #[cfg(target_os = "macos")]
 pub const UNSUPPORTED: &str = "Screen recordings need macOS 15 Sequoia or later.";
@@ -699,6 +694,10 @@ impl RecSession {
                 eprintln!("writing {LEVELS_FILE} failed: {e}");
             }
         }
+        // Ready to paste at once, as the take is; Done copies the trimmed export over it.
+        if let Err(e) = self.deliver.clipboard_file(&info.path) {
+            eprintln!("copying the take failed: {e:#}");
+        }
         let init = take.init();
         st.take = Some(take);
         st.disk_warning = false;
@@ -1158,20 +1157,23 @@ impl RecSession {
                 std::fs::rename(&part_contact, dir.join("contact.jpg"))?;
             }
         }
-        let note = match goes_to {
-            GoesTo::Clipboard => {
-                self.deliver.clipboard_file(&out)?;
-                (
-                    "Recording copied",
-                    COPIED_NOTE.into(),
-                )
-            }
-            GoesTo::Folder => {
-                let saved = self.deliver.to_folder(&out)?;
+        // Both: copied as a file, ready to paste, and saved, ready to use. A failed half is said
+        // in the note; only both failing fails the export.
+        let _ = goes_to;
+        let copied = self.deliver.clipboard_file(&out);
+        let saved = self.deliver.to_folder(&out);
+        let note = match (copied, saved) {
+            (Ok(()), Ok(saved)) => {
                 let folder = folder_display_name(saved.parent().unwrap_or(Path::new("")));
                 let file = saved.file_name().unwrap_or_default().to_string_lossy();
-                ("Recording saved", format!("Saved to {folder}: {file}"))
+                ("Recording copied and saved", format!("Ready to paste, and saved to {folder}: {file}"))
             }
+            (Ok(()), Err(e)) => ("Recording copied, not saved", format!("Couldn't save it: {e:#}")),
+            (Err(e), Ok(saved)) => {
+                let folder = folder_display_name(saved.parent().unwrap_or(Path::new("")));
+                ("Recording saved, not copied", format!("Saved to {folder}. Couldn't copy it: {e:#}"))
+            }
+            (Err(c), Err(_)) => return Err(c),
         };
         rec.bytes = std::fs::metadata(&out).map_or(0, |m| m.len());
         rec.path = out;
@@ -2046,20 +2048,16 @@ mod tests {
         assert!(!media.motion.is_empty());
         assert_eq!(ev.motion, media.motion);
         assert_eq!(r.latest.get(), Some(rec));
+        // The take was copied at the stop, ready to paste; Done copies and saves the export.
         assert_eq!(
             *r.deliver.clipboard.lock().unwrap(),
-            vec![dir.join("video.mp4")]
+            vec![dir.join("take.mov"), dir.join("video.mp4")]
         );
-        assert!(r.deliver.folder.lock().unwrap().is_empty());
+        assert_eq!(*r.deliver.folder.lock().unwrap(), vec![dir.join("video.mp4")]);
         let notes = r.notifier.0.lock().unwrap().clone();
-        let paste = if cfg!(target_os = "macos") { "⌘V" } else { "Ctrl+V" };
-        assert_eq!(
-            notes,
-            vec![(
-                "Recording copied".to_string(),
-                format!("Copied. Press {paste} where you want it.")
-            )]
-        );
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].0, "Recording copied and saved");
+        assert!(notes[0].1.starts_with("Ready to paste, and saved to "), "{notes:?}");
     }
 
     /// The recorder's first frame came 300 ms after `record()` and clicks reach the session
@@ -2359,7 +2357,8 @@ mod tests {
         r.s.wait_export();
         assert_eq!(record(&dir).media.unwrap().export, cancelled());
         assert_eq!(r.latest.get().unwrap().media.unwrap().export, cancelled());
-        assert!(r.deliver.clipboard.lock().unwrap().is_empty());
+        // Only the stop's copy of the take: no export reached the clipboard.
+        assert_eq!(*r.deliver.clipboard.lock().unwrap(), vec![dir.join("take.mov")]);
         assert!(outputs(&dir).is_empty(), "{:?}", outputs(&dir));
         assert!(r.notifier.0.lock().unwrap().is_empty());
         assert!(dir.join("take.mov").exists());

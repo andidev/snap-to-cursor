@@ -1016,20 +1016,10 @@ describe("screenshot editor", () => {
     expect(calls("screenshot_done")).toHaveLength(1);
   });
 
-  it("toggle_calls_set_screenshot_goes_to_and_says_what_each_choice_does_on_hover", async () => {
-    await renderEditor({ folder_name: "Shots" });
-    const option = (name: string) => screen.getByRole("radio", { name }).closest("label")!;
-    // What each choice does is its tooltip, not a line under the bar.
-    expect(option("Clipboard").title).toBe("Copies it to the clipboard: press ⌘V where you want it");
-    expect(option("Shots").title).toBe("Saves it to Shots");
-    expect(screen.queryByText("Copied. Press ⌘V where you want it.")).toBeNull();
-    fireEvent.click(screen.getByRole("radio", { name: "Shots" }));
-    await flush();
-    expect(calls("set_screenshot_goes_to")).toEqual([["set_screenshot_goes_to", { goesTo: "folder" }]]);
-    expect((screen.getByRole("radio", { name: "Shots" }) as HTMLInputElement).checked).toBe(true);
-    fireEvent.click(screen.getByRole("radio", { name: "Clipboard" }));
-    await flush();
-    expect(calls("set_screenshot_goes_to")[1]).toEqual(["set_screenshot_goes_to", { goesTo: "clipboard" }]);
+  it("has_no_goes_to_and_done_says_it_copies_and_saves", async () => {
+    await renderEditor();
+    expect(screen.queryByRole("radio", { name: /Downloads|Clipboard/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Done/ }).title).toMatch(/^Done \(Enter\): copies it and saves it to /);
   });
 
   it("finish_request_event_runs_done", async () => {

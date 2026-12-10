@@ -35,7 +35,7 @@ import {
   type Size,
 } from "./marks";
 
-import { GoesToToggle, type GoesTo } from "./GoesToToggle";
+import type { GoesTo } from "./GoesToToggle";
 import { HIDE_LOOKS, type HideLook } from "./hide";
 import { BarDivider, DoneButton, EDITOR_BACKDROP, EditorChrome, FrostedBar, keyCap, TOOL_GROUP, toolButton } from "./FrostedBar";
 import VideoEditor from "../recording/VideoEditor";
@@ -204,7 +204,6 @@ function ScreenshotEditor() {
   const [live, setLive] = useState<Mark[]>([]);
   const [edit, setEditState] = useState<TextEdit | null>(null);
   const editRef = useRef<TextEdit | null>(null);
-  const [goesTo, setGoesTo] = useState<GoesTo>("clipboard");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   /** Done is running, or the editor is going away: input is ignored. */
@@ -375,6 +374,32 @@ function ScreenshotEditor() {
   const doneRef = useRef(done);
   doneRef.current = done;
 
+  // The clipboard's copy follows the marks: a moment after each change, the screenshot as it
+  // is now replaces it (only while the clipboard still holds ours; the app checks).
+  const copiedMarks = useRef<Mark[] | null>(null);
+  useEffect(() => {
+    if (!init) return;
+    if (copiedMarks.current === null) {
+      // The pick's own copy is already there.
+      copiedMarks.current = doc.marks;
+      return;
+    }
+    if (copiedMarks.current === doc.marks) return;
+    const marks = doc.marks;
+    const t = setTimeout(() => {
+      if (finishing.current) return;
+      ready.promise
+        .then((img) => flatten(img, marks, densityRef.current))
+        .then((png) => {
+          if (finishing.current) return;
+          copiedMarks.current = marks;
+          return invoke("screenshot_copy_live", png);
+        })
+        .catch(() => {});
+    }, LIVE_COPY_MS);
+    return () => clearTimeout(t);
+  }, [doc.marks, init, ready]);
+
   const discard = () => {
     finishing.current = true;
     invoke("screenshot_discard").catch((err: unknown) => {
@@ -394,8 +419,9 @@ function ScreenshotEditor() {
         history.current = new History({ marks: [], selected: [], ...remembered, lastHide: rememberedHide() });
         setDoc(history.current.doc);
         savedStyle.current = remembered;
+        // A new screenshot: its pick's copy is the clipboard's.
+        copiedMarks.current = null;
         setInit(i);
-        setGoesTo(i.goes_to);
         densityRef.current = i.scale;
         loadBitmap(i.image).then(
           (b) => {
@@ -418,20 +444,6 @@ function ScreenshotEditor() {
       window.removeEventListener("resize", onResize);
     };
   }, [ready]);
-
-  const changeGoesTo = (next: GoesTo) => {
-    if (next === goesTo) return;
-    const prev = goesTo;
-    setGoesTo(next);
-    setError(null);
-    invoke<{ goes_to: GoesTo }>("set_screenshot_goes_to", { goesTo: next }).then(
-      (cfg) => setGoesTo(cfg.goes_to),
-      (err: unknown) => {
-        setGoesTo(prev);
-        setError(messageOf(err));
-      },
-    );
-  };
 
   // ---- Pointer ------------------------------------------------------------------------------
 
@@ -817,9 +829,7 @@ function ScreenshotEditor() {
       <EditorBar
         tool={tool}
         onTool={setTool}
-        goesTo={goesTo}
         folderName={init?.folder_name ?? "Downloads"}
-        onGoesTo={changeGoesTo}
         error={error}
         busy={busy}
         onDone={() => void done()}
@@ -827,6 +837,9 @@ function ScreenshotEditor() {
     </div>
   );
 }
+
+/** How long after the last change the clipboard gets the screenshot as it is now. */
+const LIVE_COPY_MS = 400;
 
 /** How long the editor says how to draw, when it opens. */
 const START_HINT_MS = 3000;
@@ -1170,22 +1183,18 @@ const TOOLS: { tool: Tool; glyph: string; label: string; key: string; alias?: st
   },
 ];
 
-/** The floating bar: tools, Clipboard | folder with its line, and Done. Drag it by its background. */
+/** The floating bar: tools and Done. Drag it by its background. */
 function EditorBar({
   tool,
   onTool,
-  goesTo,
   folderName,
-  onGoesTo,
   error,
   busy,
   onDone,
 }: {
   tool: Tool;
   onTool: (t: Tool) => void;
-  goesTo: GoesTo;
   folderName: string;
-  onGoesTo: (g: GoesTo) => void;
   error: string | null;
   busy: boolean;
   onDone: () => void;
@@ -1213,18 +1222,7 @@ function EditorBar({
           </button>
         ))}
       </div>
-      <BarDivider />
-      <GoesToToggle
-        variant="bar"
-        goesTo={goesTo}
-        folderName={folderName}
-        onChange={onGoesTo}
-        hints={{
-          clipboard: `Copies it to the clipboard: press ${modPrefix()}V where you want it`,
-          folder: `Saves it to ${folderName}`,
-        }}
-      />
-      <DoneButton busy={busy} onDone={onDone} />
+      <DoneButton busy={busy} onDone={onDone} folder={folderName} />
     </FrostedBar>
   );
 }

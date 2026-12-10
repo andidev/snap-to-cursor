@@ -426,6 +426,7 @@ pub fn run() {
             commands::set_launch_at_login,
             commands::open_save_folder,
             commands::set_cleanup_days,
+            commands::set_saved_days,
             commands::set_phone_name,
             commands::set_delivery_mode,
             commands::choose_delivery_folder,
@@ -453,6 +454,7 @@ pub fn run() {
             crate::screenshot::ui::picker_set_mode,
             crate::screenshot::ui::screenshot_current,
             crate::screenshot::ui::screenshot_done,
+            crate::screenshot::ui::screenshot_copy_live,
             crate::screenshot::ui::screenshot_discard,
             crate::screenshot::ui::set_screenshot_goes_to,
             crate::screenshot::ui::set_screenshot_mark_style,
@@ -482,6 +484,8 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let paths = Paths::default_root().expect("no per-user data folder");
+            // Before anything writes there: no data folder means a new install.
+            let new_install = !paths.data_dir.exists();
             enable_autostart_on_first_run(app.handle(), &paths);
 
             let phone_status = MenuItemBuilder::with_id("phone-status", phone_status_label(false))
@@ -541,8 +545,12 @@ pub fn run() {
             });
             // The same `DeliverySettings` serves the phone, the MCP side and the Settings window.
             let delivery = DeliverySettings::load(&paths.delivery_file);
+            if new_install && !cfg!(debug_assertions) {
+                delivery.first_run_folder(crate::platform::pictures_dir());
+            }
             tauri::async_runtime::spawn(crate::cleanup::run(
                 paths.captures_dir.clone(),
+                crate::platform::downloads_dir(),
                 delivery.clone(),
             ));
             // WebKitGTK's `<video>` can't play `rec://`: the editor plays over loopback HTTP.

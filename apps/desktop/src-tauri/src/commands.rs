@@ -338,8 +338,10 @@ pub struct Status {
     pub mcp_url: String,
     pub stdio_command: String,
     pub launch_at_login: bool,
-    /// "Delete old captures after N days"; `None` is off.
+    /// The app's own copies, for agents, go after N days; `None` keeps them.
     pub cleanup_days: Option<u32>,
+    /// "Delete old captures after N days" in the save folder; `None` is off.
+    pub saved_days: Option<u32>,
     pub problems: Vec<String>,
     pub delivery: DeliveryView,
     pub permissions: PermissionsView,
@@ -409,6 +411,7 @@ pub(crate) fn build_status(
         stdio_command: stdio_command.to_string(),
         launch_at_login,
         cleanup_days: s.delivery.get().cleanup_days,
+        saved_days: s.delivery.get().saved_days,
         problems: s.problems.lock().unwrap().clone(),
         delivery: DeliveryView::from(&s.delivery.get()),
         permissions: PermissionsView {
@@ -580,6 +583,19 @@ pub fn set_cleanup_days(
         .map_err(|e| format!("Could not save the cleanup setting: {e}"))
 }
 
+/// "Delete old captures" from the save folder: `None` turns it off, otherwise 1 to 365 days.
+#[tauri::command]
+pub fn set_saved_days(
+    state: State<'_, Arc<SettingsState>>,
+    days: Option<u32>,
+) -> Result<Option<u32>, String> {
+    state
+        .delivery
+        .set_saved_days(days)
+        .map(|c| c.saved_days)
+        .map_err(|e| format!("Could not save the cleanup setting: {e}"))
+}
+
 #[tauri::command]
 pub fn set_delivery_mode(
     state: State<'_, Arc<SettingsState>>,
@@ -592,14 +608,13 @@ pub fn set_delivery_mode(
         .map_err(|e| format!("Could not save the delivery mode: {e}"))
 }
 
-/// A picked folder becomes the custom folder, and the mode switches to it.
+/// A picked folder becomes the save folder for every capture. Paste at cursor is kept.
 pub(crate) fn apply_chosen_folder(
     delivery: &DeliverySettings,
     path: std::path::PathBuf,
 ) -> std::io::Result<DeliveryView> {
-    delivery.set_folder(Some(path))?;
     delivery
-        .set_mode(DeliveryMode::Folder)
+        .set_folder(Some(path))
         .map(|c| DeliveryView::from(&c))
 }
 
@@ -850,24 +865,32 @@ mod tests {
     }
 
     #[test]
-    fn choosing_a_folder_switches_to_folder_mode() {
+    fn choosing_a_folder_keeps_paste_at_cursor() {
         let dir = tempfile::tempdir().unwrap();
         let s = state(dir.path());
         assert_eq!(s.delivery.get().mode, DeliveryMode::Paste);
         let v = apply_chosen_folder(&s.delivery, dir.path().join("Receipts")).unwrap();
-        assert_eq!(v.mode, DeliveryMode::Folder);
+        assert_eq!(v.mode, DeliveryMode::Paste);
         assert_eq!(v.folder_name.as_deref(), Some("Receipts"));
-        assert_eq!(s.delivery.get().mode, DeliveryMode::Folder);
+        let v = DeliveryView::from(&s.delivery.set_folder(None).unwrap());
+        assert_eq!((v.mode, v.folder_name), (DeliveryMode::Paste, None));
     }
 
     #[test]
-    fn clearing_the_folder_keeps_save_to_folder_mode() {
+    fn a_new_install_saves_into_pictures_and_an_old_one_keeps_its_folder() {
         let dir = tempfile::tempdir().unwrap();
-        let s = state(dir.path());
-        apply_chosen_folder(&s.delivery, dir.path().join("Receipts")).unwrap();
-        let v = DeliveryView::from(&s.delivery.set_folder(None).unwrap());
-        assert_eq!(v.mode, DeliveryMode::Folder);
-        assert_eq!(v.folder_name, None);
+        let pictures = dir.path().join("Pictures");
+        let new = crate::delivery::DeliverySettings::load(&dir.path().join("new/delivery.json"));
+        new.first_run_folder(Some(pictures.clone()));
+        assert_eq!(new.get().folder, Some(pictures.join("SnapToCursor")));
+        assert!(pictures.join("SnapToCursor").is_dir());
+        // Saved settings (Downloads, no folder): left as they are.
+        let old_file = dir.path().join("old/delivery.json");
+        std::fs::create_dir_all(old_file.parent().unwrap()).unwrap();
+        std::fs::write(&old_file, br#"{"mode":"folder"}"#).unwrap();
+        let old = crate::delivery::DeliverySettings::load(&old_file);
+        old.first_run_folder(Some(pictures.clone()));
+        assert_eq!(old.get().folder, None);
     }
 
     #[test]

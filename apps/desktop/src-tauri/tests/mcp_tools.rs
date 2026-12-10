@@ -1131,7 +1131,9 @@ async fn free_capture_through_phone_server_is_the_latest() {
         .unwrap();
     assert!(res.status().is_success(), "{}", res.status());
     let body: serde_json::Value = res.json().await.unwrap();
-    assert_eq!(body["delivery"]["result"], "saved", "{body}");
+    // Paste at cursor off: saved and copied.
+    assert_eq!(body["delivery"]["result"], "copied", "{body}");
+    assert_eq!(body["delivery"]["folder"], "Downloads", "{body}");
 
     let r = call_latest(&e, serde_json::json!({})).await;
     assert!(!is_error(&r), "{r:?}");

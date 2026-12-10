@@ -13,7 +13,7 @@ import {
   type AgentRequest,
   type PairRequest,
 } from "./ui";
-import { GoesToToggle, type GoesTo } from "./screenshot/GoesToToggle";
+import type { GoesTo } from "./screenshot/GoesToToggle";
 import { ShortcutRecorder } from "./screenshot/ShortcutRecorder";
 
 interface Status {
@@ -24,6 +24,8 @@ interface Status {
   launch_at_login: boolean;
   /** "Delete old captures after N days"; null is off. */
   cleanup_days: number | null;
+  /** "Delete old captures" from the save folder; null keeps them. */
+  saved_days?: number | null;
   problems: string[];
   delivery: { mode: DeliveryMode; folder_name: string | null };
   permissions: {
@@ -104,8 +106,8 @@ function recordingFormats(videoLabel?: string): ["mp4" | "gif", string][] {
 
 const STARTS: ["now" | "countdown" | "key", string][] = [
   ["now", "Right away"],
-  ["countdown", "After a countdown"],
-  ["key", "When I press a key"],
+  ["countdown", "After countdown"],
+  ["key", "On a key"],
 ];
 
 const COUNTDOWNS: [string, string][] = [
@@ -141,13 +143,10 @@ type KeyboardStatus = "granted" | "not_asked" | "refused";
 const MASK = "••••••";
 const maskToken = (url: string) => url.replace(/([?&]t=)[^&#\s]*/, `$1${MASK}`);
 
-const MODES: [DeliveryMode, string][] = [
-  ["paste", "Paste at cursor"],
-  ["folder", "Save to folder"],
-];
 
 const POLL_MS = 2000;
-const DEFAULT_CLEANUP_DAYS = 7;
+/** "Delete old captures" starts at this many days when switched on. */
+const DEFAULT_CLEANUP_DAYS = 30;
 const MAX_CLEANUP_DAYS = 365;
 
 const SWITCH =
@@ -278,11 +277,11 @@ function Segmented<T extends string>({
   onChange: (v: T) => void;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex rounded-[7px] bg-[#e8e8ed] p-0.5">
+    <div role="radiogroup" aria-label={label} className="inline-flex shrink-0 rounded-[7px] bg-[#e8e8ed] p-0.5">
       {options.map(([v, text]) => (
         <label
           key={v}
-          className="h-[22px] cursor-pointer rounded-[5px] px-[11px] text-[12.5px] leading-[22px] has-[:checked]:bg-white has-[:checked]:font-medium has-[:checked]:shadow-[0_1px_2px_rgba(0,0,0,.15)] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-cursor"
+          className="h-[22px] cursor-pointer whitespace-nowrap rounded-[5px] px-[11px] text-[12.5px] leading-[22px] has-[:checked]:bg-white has-[:checked]:font-medium has-[:checked]:shadow-[0_1px_2px_rgba(0,0,0,.15)] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-cursor"
         >
           <input type="radio" name={name} className="sr-only" checked={value === v} onChange={() => onChange(v)} />
           {text}
@@ -370,11 +369,11 @@ export default function App() {
   const mode = status.delivery.mode;
   const folderName = status.delivery.folder_name;
   const openSettings = (which: PermissionPane) => act(() => invoke("open_permission_settings", { which }));
-  // Choosing a folder also switches to "Save to folder"; with none chosen it saves to Downloads.
+  // With no folder chosen (older installs), captures are saved to Downloads.
   const chooseFolder = () => act(() => invoke("choose_delivery_folder"));
-  const useDownloads = () => act(() => invoke("reset_delivery_folder"));
   const showFolder = () => act(() => invoke("open_save_folder"));
-  const setCleanup = (days: number | null) => act(() => invoke("set_cleanup_days", { days }));
+  const savedDays = status.saved_days ?? null;
+  const setSavedDays = (days: number | null) => act(() => invoke("set_saved_days", { days }));
   const installUpdate = () => act(() => invoke("install_update"));
   const checkForUpdates = () => act(() => invoke("check_for_updates"));
   const reportIssue = () => act(() => invoke("report_issue"));
@@ -391,7 +390,6 @@ export default function App() {
     }
     await refresh(true);
   };
-  const setScreenshotGoesTo = (goesTo: GoesTo) => act(() => invoke("set_screenshot_goes_to", { goesTo }));
   const setPickerStyle = (style: PickerStyle) => act(() => invoke("set_screenshot_picker_style", { style }));
   const rec = status.recording;
   const recordRecordingShortcut = async (shortcut: string) => {
@@ -403,7 +401,6 @@ export default function App() {
     }
     await refresh(true);
   };
-  const setRecordingGoesTo = (goesTo: GoesTo) => act(() => invoke("set_recording_goes_to", { goesTo }));
   const setRecordingFormat = (format: "mp4" | "gif") => act(() => invoke("set_recording_format", { format }));
   const setRecordingCountdown = (seconds: number) => act(() => invoke("set_recording_countdown", { seconds }));
   const setRecordingStart = (start: string) => act(() => invoke("set_recording_start", { start }));
@@ -612,46 +609,58 @@ export default function App() {
             onSave={setPhoneName}
           />
         </Row>
+        <Row>
+          <div className="flex-1">
+            <label htmlFor="paste-at-cursor" className="cursor-pointer">
+              Paste at cursor
+            </label>
+            <div className="mt-0.5 text-xs text-muted">
+              Also pastes what you send from the phone where your cursor is.
+              {windows && mode === "paste" && " Apps running as administrator don't take it: press Ctrl+V there yourself."}
+            </div>
+          </div>
+          <input
+            id="paste-at-cursor"
+            type="checkbox"
+            role="switch"
+            checked={mode === "paste"}
+            onChange={(e) => setMode(e.target.checked ? "paste" : "folder")}
+            className={SWITCH}
+          />
+        </Row>
       </Group>
 
-      <Group title="Captures you send">
+      <Group title="Saving">
         <Row>
-          <span>Goes to</span>
-          <Segmented label="Goes to" name="delivery-mode" options={MODES} value={mode} onChange={setMode} />
+          <div className="flex-1">
+            Save folder
+            <div className="mt-0.5 text-xs text-muted">
+              Screenshots, recordings and what you send from the phone. Each is also copied, ready to paste.
+            </div>
+          </div>
+          <span className="flex shrink-0 items-center gap-2.5">
+            <span className="text-muted">{folderName ?? "Downloads"}</span>
+            <MacButton onClick={showFolder}>{mac ? "Show in Finder" : windows ? "Show in File Explorer" : "Show in your file manager"}</MacButton>
+            <MacButton onClick={chooseFolder}>Change…</MacButton>
+          </span>
         </Row>
-        {windows && mode === "paste" && (
-          <p className="px-3.5 pb-2.5 text-xs text-muted">
-            Apps running as administrator don't take pasted captures. Press Ctrl+V there yourself.
-          </p>
-        )}
-        {mode === "folder" && (
-          <Row>
-            <span>Folder</span>
-            <span className="flex items-center gap-2.5">
-              <span className="text-muted">{folderName ?? "Downloads"}</span>
-              {folderName && <MacButton onClick={useDownloads}>Use Downloads</MacButton>}
-              <MacButton onClick={showFolder}>{mac ? "Show in Finder" : windows ? "Show in File Explorer" : "Show in your file manager"}</MacButton>
-              <MacButton onClick={chooseFolder}>Change…</MacButton>
-            </span>
-          </Row>
-        )}
         <Row>
           <div className="flex-1">
             <label htmlFor="cleanup" className="cursor-pointer">
               Delete old captures
             </label>
             <div className="mt-0.5 text-xs text-muted">
-              Only SnapToCursor's own copies, kept for agents. Your save folder is never touched.
+              Only the ones SnapToCursor saved; nothing else in the folder is touched.
             </div>
           </div>
           <span className="flex items-center gap-3">
-            {status.cleanup_days !== null && <DaysField days={status.cleanup_days} onSave={(d) => setCleanup(d)} />}
+            {savedDays !== null && <DaysField days={savedDays} onSave={(d) => setSavedDays(d)} />}
             <input
               id="cleanup"
               type="checkbox"
               role="switch"
-              checked={status.cleanup_days !== null}
-              onChange={(e) => setCleanup(e.target.checked ? DEFAULT_CLEANUP_DAYS : null)}
+              checked={savedDays !== null}
+              onChange={(e) => setSavedDays(e.target.checked ? DEFAULT_CLEANUP_DAYS : null)}
               className={SWITCH}
             />
           </span>
@@ -673,15 +682,6 @@ export default function App() {
                   shortcut={shots.shortcut}
                   onRecord={recordShortcut}
                   retry={Boolean(shortcutError ?? shots.shortcut_error)}
-                />
-              </Row>
-              <Row>
-                <span>Goes to</span>
-                <GoesToToggle
-                  label="Screenshots go to"
-                  goesTo={shots.goes_to}
-                  folderName={folderName ?? "Downloads"}
-                  onChange={setScreenshotGoesTo}
                 />
               </Row>
               <Row>
@@ -720,15 +720,6 @@ export default function App() {
                   shortcut={rec.config.shortcut}
                   onRecord={recordRecordingShortcut}
                   retry={Boolean(recShortcutError ?? rec.shortcut_error)}
-                />
-              </Row>
-              <Row>
-                <span>Goes to</span>
-                <GoesToToggle
-                  label="Recordings go to"
-                  goesTo={rec.config.goes_to}
-                  folderName={folderName ?? "Downloads"}
-                  onChange={setRecordingGoesTo}
                 />
               </Row>
               <Row>

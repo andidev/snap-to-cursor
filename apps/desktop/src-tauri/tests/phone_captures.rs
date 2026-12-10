@@ -46,6 +46,7 @@ struct Pasted {
 #[derive(Default)]
 struct FakeDelivery {
     calls: Mutex<Vec<Pasted>>,
+    copies: Mutex<Vec<std::path::PathBuf>>,
 }
 
 impl Delivery for FakeDelivery {
@@ -64,6 +65,11 @@ impl Delivery for FakeDelivery {
             reason: Some(CopyReason::NoTarget),
             kind: None,
         }
+    }
+
+    fn copy(&self, cap: &PasteInput) -> Result<(), String> {
+        self.copies.lock().unwrap().push(cap.original.clone());
+        Ok(())
     }
 }
 
@@ -405,12 +411,12 @@ fn is_timestamped(name: &str, ext: &str) -> bool {
 }
 
 #[tokio::test]
-async fn free_photo_save_to_folder_defaults_to_downloads() {
+async fn free_photo_without_paste_is_saved_to_downloads_and_copied() {
     let e = serve().await;
     e.delivery.set_mode(DeliveryMode::Folder).unwrap();
     let body = json(send(&e, "image/jpeg", "IMG_0001.JPG").await).await;
     assert_eq!(body["delivery"]["mode"], "folder");
-    assert_eq!(body["delivery"]["result"], "saved");
+    assert_eq!(body["delivery"]["result"], "copied");
     assert_eq!(body["delivery"]["folder"], "Downloads");
     let copies = names(&e.downloads);
     assert_eq!(copies.len(), 1, "{copies:?}");
@@ -419,13 +425,9 @@ async fn free_photo_save_to_folder_defaults_to_downloads() {
         std::fs::read(e.downloads.join(&copies[0])).unwrap(),
         b"photo bytes"
     );
+    // Copied, not pasted.
     assert!(e.deliverer.calls.lock().unwrap().is_empty());
-    // Only paste needs the agent JPEG; saving to a folder must not leave one behind.
-    assert!(
-        !names(&e.captures).iter().any(|n| n.ends_with(".agent.jpg")),
-        "{:?}",
-        names(&e.captures)
-    );
+    assert_eq!(e.deliverer.copies.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -468,17 +470,16 @@ async fn paste_without_the_codec_pastes_the_photo_as_a_file() {
 }
 
 #[tokio::test]
-async fn save_to_folder_without_a_downloads_folder_fails() {
+async fn without_a_downloads_folder_it_is_still_copied_and_says_why_it_was_not_saved() {
     let e = serve_with(Arc::new(FakeMedia), false).await;
     e.delivery.set_mode(DeliveryMode::Folder).unwrap();
     let body = json(send(&e, "image/jpeg", "IMG_0001.JPG").await).await;
-    assert_eq!(body["delivery"]["result"], "failed", "{body}");
+    assert_eq!(body["delivery"]["result"], "copied", "{body}");
     assert_eq!(
         body["delivery"]["message"],
-        "No Downloads folder found. Choose a folder in SnapToCursor's Settings.",
+        "Not saved: No Downloads folder found. Choose a folder in SnapToCursor's Settings.",
         "{body}"
     );
-    assert_eq!(body["delivery"]["kind"], "config", "{body}");
 }
 
 #[tokio::test]
@@ -591,7 +592,7 @@ async fn delivery_uses_mode_at_save_time() {
     assert_eq!(res.status(), 200);
     let body = json(res).await;
     assert_eq!(body["delivery"]["mode"], "folder", "{body}");
-    assert_eq!(body["delivery"]["result"], "saved", "{body}");
+    assert_eq!(body["delivery"]["result"], "copied", "{body}");
     assert!(e.deliverer.calls.lock().unwrap().is_empty());
     let copies = names(&e.downloads);
     assert_eq!(copies.len(), 1, "{copies:?}");

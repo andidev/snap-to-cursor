@@ -22,8 +22,8 @@ use super::{
     CapturePermission, ClipboardSnapshot, Frozen, Point, Rect, ScreenGrabber, ScreenshotClipboard,
 };
 use crate::delivery::{
-    self, folder_display_name, Delivery, DeliveryConfig, DeliveryMode, DeliveryOutcome,
-    DeliveryResult, DeliverySettings, LatestCapture, PasteInput,
+    self, folder_display_name, DeliveryConfig, DeliveryMode, DeliveryOutcome,
+    DeliverySettings, LatestCapture, PasteInput,
 };
 use crate::notify::{NoNotifier, Notifier};
 use crate::store::{CaptureKind, CaptureRecord, Origin, SaveMeta, Store};
@@ -214,15 +214,6 @@ struct State {
     phase: Phase,
     /// Done finished an editor that ⌘⇧1 asked to finish: the glue starts picking.
     pending: Option<Pending>,
-}
-
-/// `deliver()` needs a paste backend; a screenshot is only ever saved to a folder.
-struct NoPaste;
-
-impl Delivery for NoPaste {
-    fn paste(&self, _cap: &PasteInput) -> DeliveryResult {
-        DeliveryResult::failed_config(DeliveryMode::Paste, "Screenshots are never pasted.".into())
-    }
 }
 
 pub struct Session {
@@ -582,16 +573,13 @@ impl Session {
                 &png,
             )
             .map_err(|e| anyhow::anyhow!("saving the screenshot: {e:?}"))?;
-        let clip = match self.settings.get().goes_to {
-            GoesTo::Folder => None,
-            GoesTo::Clipboard => match self.copy(&png, self.clipboard.snapshot()) {
-                Ok(clip) => Some(clip),
-                Err(e) => {
-                    // The editor still opens; Done copies again.
-                    eprintln!("screenshot: copying the pick failed: {e}");
-                    None
-                }
-            },
+        // Ready to paste at once; the editor keeps the copy current, and Done copies again.
+        let clip = match self.copy(&png, self.clipboard.snapshot()) {
+            Ok(clip) => Some(clip),
+            Err(e) => {
+                eprintln!("screenshot: copying the pick failed: {e}");
+                None
+            }
         };
         st.phase = Phase::Editing(Editing {
             record: record.clone(),
@@ -629,6 +617,25 @@ impl Session {
         }
     }
 
+    /// While editing: the screenshot as it is now, marks and all, replaces our copy on the
+    /// clipboard, so a paste mid-edit gets the latest. Only while the clipboard still holds our
+    /// copy: something copied since is the owner's, and stays.
+    pub fn copy_live(&self, png: &[u8]) -> Result<(), String> {
+        let mut st = self.lock();
+        let Phase::Editing(ed) = &mut st.phase else {
+            return Ok(());
+        };
+        let Source::Capture { clip: Some(clip) } = &mut ed.source else {
+            return Ok(());
+        };
+        if !png.starts_with(PNG_SIGNATURE) || self.clipboard.change_count() != clip.ours {
+            return Ok(());
+        }
+        let ours = self.clipboard.write_png(png).map_err(|e| format!("{e:#}"))?;
+        clip.ours = ours;
+        Ok(())
+    }
+
     /// Esc on the overlays: nothing is captured and the clipboard is untouched.
     pub fn cancel_pick(&self) {
         let mut st = self.lock();
@@ -654,42 +661,41 @@ impl Session {
             return FinishOutcome::Failed(format!("Couldn't save the screenshot: {e}."));
         }
         ed.record.bytes = annotated_png.len() as u64;
-        let outcome = match self.settings.get().goes_to {
-            GoesTo::Clipboard => {
-                // What to put back if the write fails: what the clipboard held before ⌘⇧1 while
-                // it still holds our raw copy, otherwise what it holds now.
-                let clip = match &mut ed.source {
-                    Source::Capture { clip } => clip.take(),
-                    Source::File { .. } => None,
-                };
-                let before = match clip {
-                    Some(c) if self.clipboard.change_count() == c.ours => c.before,
-                    _ => self.clipboard.snapshot(),
-                };
-                match self.copy(annotated_png, before) {
-                    Ok(_) => FinishOutcome::Copied,
-                    Err(e) => FinishOutcome::Failed(format!("Couldn't copy the screenshot: {e}")),
-                }
-            }
-            GoesTo::Folder => {
-                let outcome = match &ed.source {
-                    Source::File {
-                        original,
-                        beside: true,
-                    } => self.save_beside(&ed.record.path, original),
-                    _ => self.save_to_folder(&ed.record.path),
-                };
-                if let (FinishOutcome::Saved { .. }, Source::Capture { clip: Some(clip) }) =
-                    (&outcome, &ed.source)
-                {
-                    self.put_back(clip);
-                }
-                outcome
-            }
+        // Both: copied, ready to paste, and saved, ready to use as a file. What to put back if
+        // the copy fails: what the clipboard held before ⌘⇧1 while it still holds our copy,
+        // otherwise what it holds now.
+        let clip = match &mut ed.source {
+            Source::Capture { clip } => clip.take(),
+            Source::File { .. } => None,
         };
-        if matches!(outcome, FinishOutcome::Failed(_)) {
-            return outcome;
-        }
+        let before = match clip {
+            Some(c) if self.clipboard.change_count() == c.ours => c.before,
+            _ => self.clipboard.snapshot(),
+        };
+        let copied = self.copy(annotated_png, before);
+        let saved = match &ed.source {
+            Source::File {
+                original,
+                beside: true,
+            } => self.save_beside(&ed.record.path, original),
+            _ => self.save_to_folder(&ed.record.path),
+        };
+        let outcome = match (copied, saved) {
+            (Err(c), FinishOutcome::Failed(s)) => {
+                return FinishOutcome::Failed(format!("Couldn't copy the screenshot ({c}) or save it: {s}"));
+            }
+            // Copied: ready to paste, though not saved; the notification says why.
+            (Ok(_), FinishOutcome::Failed(s)) => {
+                self.notifier.notify("Screenshot copied, not saved", &s);
+                FinishOutcome::Copied
+            }
+            (Err(c), saved) => {
+                self.notifier
+                    .notify("Screenshot saved, not copied", &format!("Couldn't copy it: {c}"));
+                saved
+            }
+            (Ok(_), saved) => saved,
+        };
         let Phase::Editing(mut ed) = std::mem::replace(&mut st.phase, Phase::Idle) else {
             unreachable!()
         };
@@ -708,6 +714,7 @@ impl Session {
             mode: DeliveryMode::Folder,
             folder: self.delivery.get().folder,
             cleanup_days: None,
+            saved_days: None,
         };
         let input = PasteInput {
             kind: CaptureKind::Screenshot,
@@ -715,7 +722,7 @@ impl Session {
             agent_jpeg: None,
             file_name: None,
         };
-        let r = delivery::deliver(&cfg, &input, &NoPaste, self.downloads_dir.as_deref(), now);
+        let r = delivery::save(&cfg, &input, self.downloads_dir.as_deref(), now);
         match (r.result, r.folder) {
             (DeliveryOutcome::Saved, Some(folder)) => {
                 // `deliver` doesn't say which name it took; a clash within the same second gets
@@ -725,7 +732,7 @@ impl Session {
                     Some(m) => format!("{file} is in {folder}. {m}"),
                     None => format!("{file} is in {folder}."),
                 };
-                self.notifier.notify("Screenshot saved", &body);
+                self.notifier.notify("Screenshot copied and saved", &body);
                 FinishOutcome::Saved {
                     folder,
                     message: r.message,
@@ -1255,23 +1262,20 @@ mod tests {
     }
 
     #[test]
-    fn pick_in_folder_mode_leaves_the_clipboard_alone() {
+    fn a_pick_copies_whatever_the_old_goes_to_setting() {
         let f = fixture();
         f.settings.set_goes_to(GoesTo::Folder).unwrap();
         let rec = pick(&f);
         assert!(rec.path.exists());
-        assert!(f.clipboard.pngs().is_empty());
-        assert_eq!(f.clipboard.text().as_deref(), Some("before"));
-        assert_eq!(f.clipboard.change_count(), 10);
-        assert_eq!(f.session.current().unwrap().goes_to, GoesTo::Folder);
+        assert_eq!(f.clipboard.pngs().len(), 1);
     }
 
     #[test]
-    fn done_in_clipboard_mode_copies_the_annotated_png_and_sets_latest() {
+    fn done_copies_and_saves_the_annotated_png_and_sets_latest() {
         let f = fixture();
         let rec = pick(&f);
         let png = annotated();
-        assert_eq!(f.session.done(&png), FinishOutcome::Copied);
+        assert_eq!(f.session.done(&png), FinishOutcome::Saved { folder: "Downloads".into(), message: None });
         assert_eq!(f.clipboard.pngs().last(), Some(&png));
         // The record points at the annotated image.
         assert_eq!(std::fs::read(&rec.path).unwrap(), png);
@@ -1281,20 +1285,20 @@ mod tests {
         assert_eq!(f.session.current(), None);
         // Nothing to restore: the annotated image stays on the clipboard.
         assert_eq!(f.clipboard.restores.load(Ordering::SeqCst), 0);
+        let saved = f.downloads.join("SnapToCursor 2026-12-01 at 23.20.03.png");
+        assert_eq!(std::fs::read(&saved).unwrap(), png);
         // Nothing else happens after Done.
         assert_eq!(f.session.take_pending(), None);
     }
 
     #[test]
-    fn done_in_folder_mode_saves_with_timestamped_name_and_falls_back_to_downloads() {
+    fn done_saves_with_timestamped_name_and_falls_back_to_downloads() {
         let f = fixture();
         f.delivery
             .set_folder(Some(f.dir.path().join("Receipts")))
             .unwrap();
         let rec = pick(&f);
         assert_eq!(f.session.current().unwrap().folder_name, "Receipts");
-        // Toggled in the editor after the pick copied the raw image.
-        f.settings.set_goes_to(GoesTo::Folder).unwrap();
         let png = annotated();
         assert_eq!(
             f.session.done(&png),
@@ -1308,8 +1312,8 @@ mod tests {
         );
         let saved = f.downloads.join("SnapToCursor 2026-12-01 at 23.20.03.png");
         assert_eq!(std::fs::read(&saved).unwrap(), png);
-        // The clipboard goes back to what it held before ⌘⇧1.
-        assert_eq!(f.clipboard.text().as_deref(), Some("before"));
+        // Copied too.
+        assert_eq!(f.clipboard.pngs().last(), Some(&png));
         assert_eq!(latest_path(&f), Some(rec.path));
         let shown = f.notifier.0.lock().unwrap().clone();
         assert_eq!(shown.len(), 1);
@@ -1363,7 +1367,7 @@ mod tests {
         // Still editing: nothing was grabbed or picked again.
         assert!(f.session.current().is_some());
         assert_eq!(f.grabber.grabs.load(Ordering::SeqCst), 1);
-        assert_eq!(f.session.done(&annotated()), FinishOutcome::Copied);
+        assert_eq!(f.session.done(&annotated()), FinishOutcome::Saved { folder: "Downloads".into(), message: None });
         // Done tells the glue to start picking, once.
         assert_eq!(
             f.session.take_pending(),
@@ -1382,7 +1386,7 @@ mod tests {
         assert!(!f.session.current().unwrap().finish_requested);
         assert_eq!(f.session.start(), StartOutcome::FinishingEditor);
         assert!(f.session.current().unwrap().finish_requested);
-        assert_eq!(f.session.done(&annotated()), FinishOutcome::Copied);
+        assert_eq!(f.session.done(&annotated()), FinishOutcome::Saved { folder: "Downloads".into(), message: None });
         assert_eq!(
             f.session.take_pending(),
             Some(Pending::Pick(PickerMode::Photo))
@@ -1416,15 +1420,23 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_clipboard_write_at_done_restores_the_clipboard_and_keeps_editing() {
+    fn a_failed_clipboard_write_at_done_still_saves_and_says_so() {
         let f = fixture();
         pick(&f);
         f.clipboard.fail_writes.store(true, Ordering::SeqCst);
-        match f.session.done(&annotated()) {
-            FinishOutcome::Failed(m) => assert!(m.contains("TIFF failed"), "{m}"),
-            other => panic!("unexpected {other:?}"),
-        }
+        assert!(matches!(f.session.done(&annotated()), FinishOutcome::Saved { .. }));
         assert_eq!(f.clipboard.text().as_deref(), Some("before"));
+        let shown = f.notifier.0.lock().unwrap().clone();
+        assert!(shown.iter().any(|(t, b)| t == "Screenshot saved, not copied" && b.contains("TIFF failed")), "{shown:?}");
+    }
+
+    #[test]
+    fn a_failed_save_and_copy_at_done_keeps_editing() {
+        let f = fixture();
+        pick(&f);
+        f.clipboard.fail_writes.store(true, Ordering::SeqCst);
+        std::fs::remove_dir(&f.downloads).unwrap();
+        assert!(matches!(f.session.done(&annotated()), FinishOutcome::Failed(_)));
         assert!(f.session.current().is_some());
         assert_eq!(latest_path(&f), None);
     }
@@ -1440,16 +1452,20 @@ mod tests {
     }
 
     #[test]
-    fn done_in_folder_mode_leaves_a_newer_clipboard_alone() {
+    fn editing_keeps_the_clipboards_copy_current_until_something_else_is_copied() {
         let f = fixture();
         pick(&f);
+        let one = annotated();
+        f.session.copy_live(&one).unwrap();
+        assert_eq!(f.clipboard.pngs().last(), Some(&one));
         f.clipboard.copy_elsewhere("mine");
-        f.settings.set_goes_to(GoesTo::Folder).unwrap();
-        assert!(matches!(
-            f.session.done(&annotated()),
-            FinishOutcome::Saved { .. }
-        ));
+        let mut two = annotated();
+        two.push(0);
+        f.session.copy_live(&two).unwrap();
         assert_eq!(f.clipboard.text().as_deref(), Some("mine"));
+        // Done is asked for: it copies.
+        assert!(matches!(f.session.done(&two), FinishOutcome::Saved { .. }));
+        assert_eq!(f.clipboard.pngs().last(), Some(&two));
     }
 
     #[test]
@@ -1693,7 +1709,7 @@ mod tests {
             press(&f, PickerMode::Video, true),
             StartOutcome::FinishingEditor
         );
-        assert_eq!(f.session.done(&annotated()), FinishOutcome::Copied);
+        assert_eq!(f.session.done(&annotated()), FinishOutcome::Saved { folder: "Downloads".into(), message: None });
         assert_eq!(
             f.session.take_pending(),
             Some(Pending::Pick(PickerMode::Video))
@@ -1828,7 +1844,7 @@ mod tests {
         if let Phase::Editing(ed) = &mut f.session.lock().phase {
             ed.record.captured_at = chrono::Utc::now() - chrono::Duration::minutes(20);
         }
-        assert_eq!(f.session.done(&annotated()), FinishOutcome::Copied);
+        assert_eq!(f.session.done(&annotated()), FinishOutcome::Saved { folder: "Downloads".into(), message: None });
         let rec = f.latest.get_since(chrono::Duration::minutes(15)).unwrap();
         assert!(chrono::Utc::now() - rec.captured_at < chrono::Duration::minutes(1));
     }
@@ -1973,7 +1989,7 @@ mod tests {
             OpenOutcome::FinishingEditor
         );
         assert!(f.session.current().unwrap().finish_requested);
-        assert_eq!(f.session.done(&annotated()), FinishOutcome::Copied);
+        assert_eq!(f.session.done(&annotated()), FinishOutcome::Saved { folder: "Downloads".into(), message: None });
         assert_eq!(
             f.session.take_pending(),
             Some(Pending::Open {
@@ -2054,7 +2070,7 @@ mod tests {
         let before = std::fs::read(&original).unwrap();
         f.session.open_image(&original, true, screen(), 2.);
         let png = marked(10, 10);
-        assert_eq!(f.session.done(&png), FinishOutcome::Copied);
+        assert!(matches!(f.session.done(&png), FinishOutcome::Saved { .. }));
         assert_eq!(f.clipboard.pngs(), vec![png.clone()]);
         let latest = latest_path(&f).unwrap();
         assert_eq!(std::fs::read(&latest).unwrap(), png);
@@ -2080,7 +2096,7 @@ mod tests {
         );
         assert_eq!(std::fs::read(dir.join("Shot edited.png")).unwrap(), png);
         assert_eq!(std::fs::read(&original).unwrap(), before);
-        assert!(f.clipboard.pngs().is_empty());
+        assert_eq!(f.clipboard.pngs(), vec![png.clone()]);
         let shown = f.notifier.0.lock().unwrap().clone();
         assert_eq!(
             shown,

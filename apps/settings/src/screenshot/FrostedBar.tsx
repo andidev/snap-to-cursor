@@ -81,13 +81,14 @@ export function FrostedBar({ error, above, children }: { error: string | null; a
 }
 
 /** The bar's blue Done ↵. */
-export function DoneButton({ busy, onDone }: { busy: boolean; onDone: () => void }) {
+/** Done: copies it, ready to paste, and saves it to `folder`. */
+export function DoneButton({ busy, onDone, folder }: { busy: boolean; onDone: () => void; folder?: string }) {
   return (
     <button
       type="button"
       disabled={busy}
       onClick={onDone}
-      title="Done (Enter)"
+      title={folder ? `Done (Enter): copies it and saves it to ${folder}` : "Done (Enter)"}
       className="ml-1 flex h-[26px] cursor-default items-center gap-1 rounded-md bg-cursor px-3 text-[12px] font-semibold text-white hover:brightness-110 disabled:opacity-60"
     >
       Done

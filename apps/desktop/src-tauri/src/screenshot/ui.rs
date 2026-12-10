@@ -1433,6 +1433,19 @@ pub async fn screenshot_current(app: AppHandle) -> Option<EditorInit> {
 
 /// The editor's Done, with the annotated PNG as the raw request body. Copied or saved closes the
 /// editor (and starts the picker when ⌘⇧1 asked for the finish); a failure keeps it open.
+/// The editor's marked-up screenshot as it is now, to keep the clipboard's copy current.
+#[tauri::command]
+pub async fn screenshot_copy_live(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let session = session_state(&app).ok_or("screenshots are not available")?;
+    let tauri::ipc::InvokeBody::Raw(png) = request.body() else {
+        return Ok(());
+    };
+    let png = png.clone();
+    tauri::async_runtime::spawn_blocking(move || session.copy_live(&png))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn screenshot_done(
     app: AppHandle,

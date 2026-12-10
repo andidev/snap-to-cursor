@@ -39,7 +39,8 @@ export function describePairFailure(f: Failure): string {
   return `Your ${computer()} couldn't take the request (error ${f.status}). Try again.`;
 }
 
-/** "folder" saves to the Mac's custom folder, or Downloads when none is chosen. */
+/** Every capture is saved to the save folder and copied; "paste" ("Paste at cursor" on) also
+ *  pastes it where the computer's cursor is. "folder" is the switch off. */
 export type DeliveryMode = "paste" | "folder";
 
 /** What the Mac reports about where it put a capture. */
@@ -67,6 +68,8 @@ export interface DeliverySettings {
  * so it stays on screen until they tap OK or send again. Plain successes fade on their own.
  */
 export function needsAction(r: DeliveryResult): boolean {
+  // With Paste at cursor off, copied is what was asked for: a plain success.
+  if (r.mode === "folder" && r.result === "copied" && !r.reason) return Boolean(r.message);
   return r.result === "copied" || Boolean(r.message);
 }
 
@@ -88,6 +91,9 @@ export function describeDelivery(r: DeliveryResult): string {
     case "pasted":
       return withNote(`Pasted into ${r.app ?? "the front app"}`);
     case "copied":
+      if (r.mode === "folder" && !r.reason) {
+        return withNote(r.folder ? `Saved to ${r.folder} and copied` : `Copied on your ${pc}`);
+      }
       if (r.reason === "not_trusted") {
         return withNote(
           `Copied on your ${pc}. Press ${keys} to paste it, or allow Accessibility on your ${pc}, click where it goes, and tap Paste again.`,
