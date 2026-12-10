@@ -13,6 +13,7 @@ pub mod linux_x11;
 pub mod macos;
 pub mod linux_rules;
 pub mod paste_keys;
+pub mod saved_list;
 pub mod win_rules;
 #[cfg(target_os = "windows")]
 pub mod windows;
@@ -308,18 +309,39 @@ pub(crate) fn io_failure(mode: DeliveryMode, dir: &Path, e: &io::Error) -> Deliv
     }
 }
 
-pub fn timestamped_name(at: DateTime<Local>, ext: &str) -> String {
-    format!("SnapToCursor {}.{ext}", at.format("%Y-%m-%d at %H.%M.%S"))
+/// What a saved capture's name says it is, as macOS names its own (`Screenshot …`,
+/// `Screen Recording …`); the phone's say where they came from.
+pub fn kind_word(kind: CaptureKind) -> &'static str {
+    match kind {
+        CaptureKind::Screenshot => "Screenshot",
+        CaptureKind::Recording => "Screen Recording",
+        CaptureKind::Photo => "Phone Photo",
+        CaptureKind::Video => "Phone Video",
+        CaptureKind::File => "Phone File",
+    }
 }
 
-/// Copy `src` into `dir` as `SnapToCursor <timestamp>.<ext>`. Never overwrites:
-/// a clash gets ` (2)`, ` (3)`, and so on. `dir` must already exist.
-pub fn copy_to_folder(src: &Path, dir: &Path, at: DateTime<Local>) -> io::Result<PathBuf> {
+/// `Screenshot 2026-12-10 at 15.23.24.png`: what it is, then when.
+pub fn capture_name(kind: CaptureKind, at: DateTime<Local>, ext: &str) -> String {
+    format!("{} {}.{ext}", kind_word(kind), at.format("%Y-%m-%d at %H.%M.%S"))
+}
+
+/// Copy `src` into `dir` as [`capture_name`], and note it in the saved list (what "Delete old
+/// captures" may delete). Never overwrites: a clash gets ` (2)`, ` (3)`, and so on. `dir` must
+/// already exist.
+pub fn copy_to_folder(
+    src: &Path,
+    dir: &Path,
+    kind: CaptureKind,
+    at: DateTime<Local>,
+) -> io::Result<PathBuf> {
     let ext = src
         .extension()
         .map(|e| e.to_string_lossy().into_owned())
         .unwrap_or_default();
-    copy_unique(src, dir, &timestamped_name(at, &ext))
+    let dest = copy_unique(src, dir, &capture_name(kind, at, &ext))?;
+    saved_list::note(&dest);
+    Ok(dest)
 }
 
 /// Copy `src` into `dir` under `name`, keeping it. A clash gets ` (2)`, ` (3)` before the
@@ -523,7 +545,7 @@ pub fn save(
     let copy = |dir: &Path| {
         let dest = match input.file_name.as_deref() {
             Some(name) => copy_to_folder_as(&input.original, dir, name),
-            None => copy_to_folder(&input.original, dir, now),
+            None => copy_to_folder(&input.original, dir, input.kind, now),
         }?;
         if input.kind == CaptureKind::File {
             if let Err(e) = crate::store::quarantine(&dest) {
@@ -657,11 +679,13 @@ mod tests {
     }
 
     #[test]
-    fn timestamped_name_format() {
-        assert_eq!(
-            timestamped_name(at(), "jpg"),
-            "SnapToCursor 2026-12-01 at 23.20.03.jpg"
-        );
+    fn names_say_what_it_is_then_when() {
+        let name = |k| capture_name(k, at(), "x");
+        assert_eq!(name(CaptureKind::Screenshot), "Screenshot 2026-12-01 at 23.20.03.x");
+        assert_eq!(name(CaptureKind::Recording), "Screen Recording 2026-12-01 at 23.20.03.x");
+        assert_eq!(name(CaptureKind::Photo), "Phone Photo 2026-12-01 at 23.20.03.x");
+        assert_eq!(name(CaptureKind::Video), "Phone Video 2026-12-01 at 23.20.03.x");
+        assert_eq!(name(CaptureKind::File), "Phone File 2026-12-01 at 23.20.03.x");
     }
 
     #[test]
@@ -679,15 +703,15 @@ mod tests {
         std::fs::write(&src, b"bytes").unwrap();
         let out = d.path().join("out");
         std::fs::create_dir(&out).unwrap();
-        let p1 = copy_to_folder(&src, &out, at()).unwrap();
-        let p2 = copy_to_folder(&src, &out, at()).unwrap();
+        let p1 = copy_to_folder(&src, &out, CaptureKind::Photo, at()).unwrap();
+        let p2 = copy_to_folder(&src, &out, CaptureKind::Photo, at()).unwrap();
         assert_eq!(
             p1.file_name().unwrap(),
-            "SnapToCursor 2026-12-01 at 23.20.03.jpg"
+            "Phone Photo 2026-12-01 at 23.20.03.jpg"
         );
         assert_eq!(
             p2.file_name().unwrap(),
-            "SnapToCursor 2026-12-01 at 23.20.03 (2).jpg"
+            "Phone Photo 2026-12-01 at 23.20.03 (2).jpg"
         );
         assert_eq!(std::fs::read(&p1).unwrap(), std::fs::read(&p2).unwrap());
     }

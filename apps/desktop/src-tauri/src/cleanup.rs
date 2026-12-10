@@ -1,6 +1,7 @@
 //! Prunes the app's working capture store, which agents are handed paths into, so it would
 //! otherwise grow forever. With "Delete old captures" on, also the files SnapToCursor saved
-//! into the save folder: only those named as it names them, never anything else there.
+//! into the save folder: those in its saved list (see `delivery::saved_list`), and those with
+//! the names it gave before that list (`SnapToCursor <timestamp>…`). Nothing else there.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -39,8 +40,8 @@ pub fn prune(dir: &Path, days: u32, now: SystemTime) -> usize {
         .count()
 }
 
-/// Delete the files directly in the save folder `dir` that SnapToCursor saved there (named
-/// `SnapToCursor <timestamp>…`) and last modified more than `days` days before `now`. Nothing
+/// Delete the files directly in the save folder `dir` that SnapToCursor saved there under its
+/// old names (`SnapToCursor <timestamp>…`, before the saved list) and last modified more than `days` days before `now`. Nothing
 /// else in the folder, and no subfolder, is touched. Returns how many were deleted.
 pub fn prune_saved(dir: &Path, days: u32, now: SystemTime) -> usize {
     let Some(cutoff) = now.checked_sub(DAY * days) else {
@@ -89,6 +90,9 @@ pub async fn run(dir: PathBuf, downloads: Option<PathBuf>, settings: Arc<Deliver
             }
             if let Some((days, folder)) = saved {
                 prune_saved(&folder, days, SystemTime::now());
+                if let Some(cutoff) = SystemTime::now().checked_sub(DAY * days) {
+                    crate::delivery::saved_list::prune(cutoff);
+                }
             }
         })
         .await;

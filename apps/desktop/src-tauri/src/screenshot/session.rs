@@ -727,7 +727,7 @@ impl Session {
             (DeliveryOutcome::Saved, Some(folder)) => {
                 // `deliver` doesn't say which name it took; a clash within the same second gets
                 // " (2)", which this line leaves out.
-                let file = delivery::timestamped_name(now, "png");
+                let file = delivery::capture_name(CaptureKind::Screenshot, now, "png");
                 let body = match &r.message {
                     Some(m) => format!("{file} is in {folder}. {m}"),
                     None => format!("{file} is in {folder}."),
@@ -1285,7 +1285,7 @@ mod tests {
         assert_eq!(f.session.current(), None);
         // Nothing to restore: the annotated image stays on the clipboard.
         assert_eq!(f.clipboard.restores.load(Ordering::SeqCst), 0);
-        let saved = f.downloads.join("SnapToCursor 2026-12-01 at 23.20.03.png");
+        let saved = f.downloads.join("Screenshot 2026-12-01 at 23.20.03.png");
         assert_eq!(std::fs::read(&saved).unwrap(), png);
         // Nothing else happens after Done.
         assert_eq!(f.session.take_pending(), None);
@@ -1310,7 +1310,7 @@ mod tests {
                 ),
             }
         );
-        let saved = f.downloads.join("SnapToCursor 2026-12-01 at 23.20.03.png");
+        let saved = f.downloads.join("Screenshot 2026-12-01 at 23.20.03.png");
         assert_eq!(std::fs::read(&saved).unwrap(), png);
         // Copied too.
         assert_eq!(f.clipboard.pngs().last(), Some(&png));
@@ -1319,7 +1319,7 @@ mod tests {
         assert_eq!(shown.len(), 1);
         assert!(shown[0]
             .1
-            .contains("SnapToCursor 2026-12-01 at 23.20.03.png"));
+            .contains("Screenshot 2026-12-01 at 23.20.03.png"));
         assert!(shown[0].1.contains("Downloads"));
         // The phone's delivery settings are untouched.
         assert_eq!(f.delivery.get().mode, DeliveryMode::Paste);
@@ -2136,7 +2136,7 @@ mod tests {
         }
         assert!(f
             .downloads
-            .join("SnapToCursor 2026-12-01 at 23.20.03.png")
+            .join("Screenshot 2026-12-01 at 23.20.03.png")
             .is_file());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     }
@@ -2161,7 +2161,7 @@ mod tests {
         );
         assert!(f
             .downloads
-            .join("SnapToCursor 2026-12-01 at 23.20.03.png")
+            .join("Screenshot 2026-12-01 at 23.20.03.png")
             .is_file());
     }
 }

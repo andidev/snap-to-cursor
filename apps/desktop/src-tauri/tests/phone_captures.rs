@@ -401,8 +401,9 @@ async fn free_capture_requires_token() {
 }
 
 fn is_timestamped(name: &str, ext: &str) -> bool {
-    // SnapToCursor 2026-12-01 at 23.20.03.jpg
-    let pat = format!("SnapToCursor dddd-dd-dd at dd.dd.dd.{ext}");
+    // Phone Photo 2026-12-01 at 23.20.03.jpg, Phone Video … .mp4
+    let kind = if ext == "jpg" || ext == "png" { "Phone Photo" } else { "Phone Video" };
+    let pat = format!("{kind} dddd-dd-dd at dd.dd.dd.{ext}");
     name.len() == pat.len()
         && pat.bytes().zip(name.bytes()).all(|(p, c)| match p {
             b'd' => c.is_ascii_digit(),

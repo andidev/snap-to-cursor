@@ -543,6 +543,7 @@ pub fn run() {
                 }
             });
             // The same `DeliverySettings` serves the phone, the MCP side and the Settings window.
+            crate::delivery::saved_list::init(paths.data_dir.join("saved-files.tsv"));
             let delivery = DeliverySettings::load(&paths.delivery_file);
             if new_install && !cfg!(debug_assertions) {
                 delivery.first_run_folder(crate::platform::pictures_dir());
