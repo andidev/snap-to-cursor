@@ -10,6 +10,9 @@ use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 
+use file_names::extension;
+pub use file_names::{owner_extension, sanitize_file_name};
+
 use crate::recording::model::{Audio, Export, Format, Media, Source, Trim};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,24 +124,6 @@ pub struct Store {
     captures_dir: PathBuf,
 }
 
-/// The saved extension for a photo or video the owner sends, from its MIME type alone.
-/// `None` means the type is not accepted.
-pub fn owner_extension(mime: &str) -> Option<&'static str> {
-    Some(match mime {
-        "image/jpeg" => "jpg",
-        "image/heic" => "heic",
-        "image/heif" => "heif",
-        "image/png" => "png",
-        "image/gif" => "gif",
-        "image/webp" => "webp",
-        "image/tiff" => "tiff",
-        "video/quicktime" => "mov",
-        "video/mp4" => "mp4",
-        "video/x-m4v" => "m4v",
-        _ => return None,
-    })
-}
-
 /// Owner captures never use the client's filename; agent captures keep phase 1's rule.
 fn saved_extension(meta: &SaveMeta) -> String {
     match meta.origin {
@@ -147,77 +132,11 @@ fn saved_extension(meta: &SaveMeta) -> String {
     }
 }
 
-/// Zero-width, bidi-control and byte-order-mark characters. They render as nothing (or reorder
-/// the text around them), so they can disguise a file's real extension.
-fn is_invisible_format(c: char) -> bool {
-    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
-}
-
 /// Mark a file as downloaded, so the OS checks it the first time it is opened: macOS's
 /// quarantine flag, or Windows' Mark of the Web. The app writes owner-sent files itself, so they
 /// would otherwise carry no such mark.
 pub fn quarantine(path: &Path) -> std::io::Result<()> {
     crate::platform::quarantine(path)
-}
-
-/// A file name that is safe to save under: no directories, control characters, `:` or leading
-/// dots, at most 100 characters and 150 bytes (the stem is cut, a 1-10 character extension is kept).
-pub fn sanitize_file_name(name: &str) -> String {
-    const MAX_CHARS: usize = 100;
-    // macOS limits a file name to 255 bytes, and the `.part` name must fit too.
-    const MAX_BYTES: usize = 150;
-    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
-    let cleaned: String = base
-        .chars()
-        .filter(|c| !c.is_control() && !is_invisible_format(*c))
-        .map(|c| if c == ':' { '-' } else { c })
-        .collect();
-    let cleaned = cleaned.trim().trim_start_matches('.').trim();
-    if cleaned.is_empty() {
-        return "file.bin".to_string();
-    }
-    if cleaned.chars().count() <= MAX_CHARS && cleaned.len() <= MAX_BYTES {
-        return cleaned.to_string();
-    }
-    // Cut the stem so the whole name fits both caps, keeping a 1-10 character extension.
-    let (stem, ext) = match cleaned.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() && (1..=10).contains(&ext.chars().count()) => {
-            (stem, format!(".{ext}"))
-        }
-        _ => (cleaned, String::new()),
-    };
-    let max_chars = MAX_CHARS - ext.chars().count();
-    let max_bytes = MAX_BYTES - ext.len();
-    let mut bytes = 0;
-    let cut: String = stem
-        .chars()
-        .take(max_chars)
-        .take_while(|c| {
-            bytes += c.len_utf8();
-            bytes <= max_bytes
-        })
-        .collect();
-    format!("{cut}{ext}")
-}
-
-fn extension(mime: &str, original_name: &str) -> String {
-    match mime {
-        "image/jpeg" => "jpg",
-        "image/heic" => "heic",
-        "image/png" => "png",
-        "video/quicktime" => "mov",
-        "video/mp4" => "mp4",
-        _ => {
-            let ext = original_name
-                .rsplit_once('.')
-                .map(|(_, e)| e.to_ascii_lowercase())
-                .filter(|e| {
-                    !e.is_empty() && e.len() <= 5 && e.chars().all(|c| c.is_ascii_alphanumeric())
-                });
-            return ext.unwrap_or_else(|| "bin".to_string());
-        }
-    }
-    .to_string()
 }
 
 fn random_suffix() -> String {
@@ -522,6 +441,9 @@ pub(crate) mod tests {
         assert_eq!(sanitize_file_name("a\u{200B}b.txt"), "ab.txt");
         assert_eq!(sanitize_file_name(""), "file.bin");
         assert_eq!(sanitize_file_name("..."), "file.bin");
+        // Found by the fuzzer (crates/file-names/fuzz).
+        assert_eq!(sanitize_file_name(". .zshrc"), "zshrc");
+        assert_eq!(sanitize_file_name(" . . .%"), "%");
     }
 
     #[test]

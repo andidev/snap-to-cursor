@@ -6,6 +6,11 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A file sent from the phone with a name like `. .zshrc` kept a leading dot in its saved name;
+  leading dots and spaces are now all removed.
+
 ## [0.5.0] - 2026-12-10
 
 ### Added

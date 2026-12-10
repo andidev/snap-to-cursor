@@ -1,0 +1,32 @@
+# Fuzz tests for the file-name rules: `cargo +nightly fuzz run <target>` from crates/file-names.
+# The Fuzz workflow runs each target for a minute on a change and every week.
+[package]
+name = "file-names-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+file-names = { path = ".." }
+
+# Its own workspace, so the app's build never picks it up.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "sanitize_file_name"
+path = "fuzz_targets/sanitize_file_name.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "extension"
+path = "fuzz_targets/extension.rs"
+test = false
+doc = false
+bench = false
