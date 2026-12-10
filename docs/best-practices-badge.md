@@ -2,7 +2,7 @@
 
 Answers for the **passing** level of the [OpenSSF Best Practices badge](https://www.bestpractices.dev/),
 ready to paste into the form. Drafted 2026-12-10 from the repository as it was then; check the
-two marked **Before submitting** first. Sign in at bestpractices.dev with GitHub, add
+one still open under **Before submitting** first. Sign in at bestpractices.dev with GitHub, add
 `https://github.com/andidev/snap-to-cursor`, and copy each answer and justification.
 
 Once the badge is earned, add it to the README beside the Scorecard badge; Scorecard's
@@ -12,10 +12,10 @@ Repository: `https://github.com/andidev/snap-to-cursor` (shortened to `REPO` bel
 
 ## Before submitting
 
-1. **CodeQL alerts.** `static_analysis_fixed` requires that medium and higher findings are
-   fixed promptly. On 2026-12-10, five CodeQL alerts were open (one critical, four high) in
-   the [Security tab](https://github.com/andidev/snap-to-cursor/security/code-scanning). Each
-   needs fixing, or dismissing with a reason if it's a false positive, before answering Met.
+1. ~~**CodeQL alerts.**~~ Done 2026-12-10: the five open alerts (one critical, four high)
+   were triaged as false positives and dismissed with reasons in the
+   [Security tab](https://github.com/andidev/snap-to-cursor/security/code-scanning); the one
+   that pointed at a real soundness gap (Windows version-block alignment) was fixed in #91.
 2. **Compiler warnings.** `warnings_fixed` requires that warnings are addressed. On macOS,
    `cargo check --all-targets` gave 13 "never used" warnings for recording code that only
    Windows and Linux use. Marking that code as Windows/Linux-only clears them.
@@ -110,7 +110,7 @@ Repository: `https://github.com/andidev/snap-to-cursor` (shortened to `REPO` bel
 |---|---|---|
 | static_analysis | Met | CodeQL (Rust, TypeScript, Actions) on every pull request and push: `REPO/actions/workflows/codeql.yml`; also zizmor and cargo-deny. |
 | static_analysis_common_vulnerabilities | Met | CodeQL's security queries look for common vulnerabilities. |
-| static_analysis_fixed | **Before submitting, item 1** | Met once the open CodeQL alerts are fixed or dismissed with a reason. |
+| static_analysis_fixed | Met | Every CodeQL alert is fixed or dismissed with its reason in the Security tab (triaged 2026-12-10; one hardening fix in `REPO/pull/91`). |
 | static_analysis_often | Met | On every pull request and push to main. |
 | dynamic_analysis | Met | cargo-fuzz targets for the phone's file names and MIME types: `REPO/tree/main/apps/desktop/src-tauri/crates/file-names/fuzz`; Fuzz workflow weekly. |
 | dynamic_analysis_unsafe | Unmet (suggested) | The fuzzed code is safe Rust; the `unsafe` code is OS calls (screen capture, keyboard, clipboard), checked by the tests on each platform but not fuzzed. |
