@@ -515,7 +515,6 @@ export default function VideoEditor() {
         </div>
         <span className="flex items-center gap-1.5 px-1.5 text-[12px] text-white/60 tabular-nums">
           <span>{formatEstimate(bytes)}</span>
-          {fmt === "gif" && init.mic && <span>GIF has no sound</span>}
         </span>
         <DoneButton busy={busy} onDone={() => void done()} folder={init.folder_name} />
       </FrostedBar>

@@ -162,22 +162,15 @@ describe("video editor", () => {
     expect(gif.getAttribute("aria-pressed")).toBe("true");
     // 233 frames (15.5 s at 15 fps) × 960 × 720 (1120 × 840 scaled to 960) × 0.2 bytes.
     expect(screen.getByText("≈ 32.2 MB")).toBeTruthy();
-    // No mic, so nothing to say about sound.
-    expect(screen.queryByText("GIF has no sound")).toBeNull();
   });
 
-  it("gif_with_mic_says_no_sound", async () => {
+  it("gif_with_mic_says_nothing_about_sound", async () => {
     init = { ...INIT, mic: true };
     await mount();
-    expect(screen.queryByText("GIF has no sound")).toBeNull();
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "GIF" }));
     });
-    expect(screen.getByText("GIF has no sound")).toBeTruthy();
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "MP4" }));
-    });
-    expect(screen.queryByText("GIF has no sound")).toBeNull();
+    expect(screen.queryByText(/no sound/)).toBeNull();
   });
 
   it("esc_again_on_long_take", async () => {
