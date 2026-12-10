@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isPc } from "../screenshot/platform";
@@ -67,6 +67,51 @@ function usePillTips() {
   return { tip, hover };
 }
 
+/** How far a press moves before it is a drag, not a click, in points. */
+const DRAG_SLOP = 4;
+
+/**
+ * Press anywhere on the pill and move: it follows (Rust moves its window, and on release keeps
+ * it on the display and saves the spot for the next takes there). A press that doesn't move
+ * stays a click. Not on Linux, where the pill stays outside the recorded area.
+ */
+function usePillDrag(on: boolean, onStart: () => void) {
+  const moved = useRef(false);
+  const onMouseDown = (e: React.MouseEvent) => {
+    if (!on || e.button !== 0) return;
+    const [x0, y0] = [e.screenX, e.screenY];
+    let dragging = false;
+    moved.current = false;
+    const step = (name: "start" | "move" | "end", ev: MouseEvent) =>
+      void invoke("recording_pill_drag", { step: name, dx: ev.screenX - x0, dy: ev.screenY - y0 }).catch(() => {});
+    const move = (ev: MouseEvent) => {
+      if (!dragging && Math.hypot(ev.screenX - x0, ev.screenY - y0) < DRAG_SLOP) return;
+      if (!dragging) {
+        dragging = true;
+        moved.current = true;
+        onStart();
+        step("start", ev);
+      }
+      step("move", ev);
+    };
+    const up = (ev: MouseEvent) => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      if (dragging) step("end", ev);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
+  // A drag that ends on a button doesn't click it.
+  const onClickCapture = (e: React.MouseEvent) => {
+    if (!moved.current) return;
+    moved.current = false;
+    e.stopPropagation();
+    e.preventDefault();
+  };
+  return { onMouseDown, onClickCapture };
+}
+
 export default function RecPill() {
   const s = useRecordingState();
   const [asking, setAsking] = useState<Question | null>(null);
@@ -78,6 +123,7 @@ export default function RecPill() {
     return () => void un.then((f) => f());
   }, []);
   const tips = usePillTips();
+  const drag = usePillDrag(!s?.pill, () => tips.hover(null));
   // The question goes with the recording.
   useEffect(() => {
     if (!live) setAsking(null);
@@ -107,12 +153,11 @@ export default function RecPill() {
   const at = s.pill ?? null;
   // Linux draws the tip above the pill in its work-area window.
   const side = at ? "above" : (s.pill_tip ?? null);
-  const drag = at ? undefined : true;
 
   return (
     <div
       data-testid="recpill"
-      data-tauri-drag-region={drag}
+     
       className={`fixed flex items-center justify-center select-none ${at ? "" : "inset-0"}`}
       // The window keeps room for the tip on one side; the pill sits in the rest.
       style={
@@ -121,9 +166,11 @@ export default function RecPill() {
           : { paddingTop: side === "above" ? TIP_ROOM : 0, paddingBottom: side === "below" ? TIP_ROOM : 0 }
       }
       onMouseOver={onOver}
+      onMouseDown={drag.onMouseDown}
+      onClickCapture={drag.onClickCapture}
       onMouseLeave={() => tips.hover(null)}
     >
-      <div data-pill data-tauri-drag-region={drag} className={`relative ${DARK}`}>
+      <div data-pill className={`relative ${DARK}`}>
         {tips.tip && side && (
           <span
             role="tooltip"
@@ -165,7 +212,7 @@ export default function RecPill() {
             <button type="button" aria-label="Stop" data-tip="Stop" data-keys={s.shortcut ? shortcutSymbols(s.shortcut) : undefined} className={DARK_BTN} onClick={() => run("recording_stop")}>
               <span className="h-2.5 w-2.5 rounded-[2px] bg-[#ff453a]" />
               <span
-                data-tauri-drag-region={drag}
+               
                 className={`min-w-[34px] text-left font-semibold tabular-nums ${paused ? "animate-pulse" : ""}`}
               >
                 {time}
@@ -202,7 +249,7 @@ export default function RecPill() {
                 {I.speaker}
               </span>
             )}
-            <span data-tauri-drag-region={drag} className="mx-0.5 h-4 w-px bg-white/20" />
+            <span className="mx-0.5 h-4 w-px bg-white/20" />
             <button
               type="button"
               aria-label={paused ? "Resume" : "Pause"}

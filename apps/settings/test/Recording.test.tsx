@@ -708,6 +708,40 @@ describe("recording pill", () => {
     }
   });
 
+  it("pill_drags_from_a_button_without_clicking_it", async () => {
+    current = state({ phase: "recording", elapsed_ms: 42_000, pill_tip: "below" });
+    await mount(<RecPill />);
+    const pause = screen.getByRole("button", { name: "Pause" });
+    fireEvent.mouseDown(pause, { button: 0, screenX: 100, screenY: 100 });
+    // Under the slop: nothing moves yet.
+    fireEvent.mouseMove(window, { screenX: 102, screenY: 101 });
+    expect(calls("recording_pill_drag")).toHaveLength(0);
+    fireEvent.mouseMove(window, { screenX: 160, screenY: 40 });
+    fireEvent.mouseUp(window, { screenX: 170, screenY: 30 });
+    fireEvent.click(pause);
+    expect(calls("recording_pill_drag").map((c) => c[1])).toEqual([
+      { step: "start", dx: 60, dy: -60 },
+      { step: "move", dx: 60, dy: -60 },
+      { step: "end", dx: 70, dy: -70 },
+    ]);
+    expect(calls("recording_pause")).toHaveLength(0);
+    // The next press without a move is a click again.
+    fireEvent.mouseDown(pause, { button: 0, screenX: 100, screenY: 100 });
+    fireEvent.mouseUp(window, { screenX: 100, screenY: 100 });
+    fireEvent.click(pause);
+    expect(calls("recording_pause")).toHaveLength(1);
+    expect(calls("recording_pill_drag")).toHaveLength(3);
+  });
+
+  it("pill_does_not_drag_on_linux_where_rust_places_it", async () => {
+    current = state({ phase: "recording", elapsed_ms: 42_000, pill: { x: 10, y: 10, w: 320, h: 52 } });
+    await mount(<RecPill />);
+    fireEvent.mouseDown(screen.getByRole("button", { name: "Pause" }), { button: 0, screenX: 0, screenY: 0 });
+    fireEvent.mouseMove(window, { screenX: 80, screenY: 80 });
+    fireEvent.mouseUp(window, { screenX: 80, screenY: 80 });
+    expect(calls("recording_pill_drag")).toHaveLength(0);
+  });
+
   it("pill_asks_when_the_tray_asks", async () => {
     current = state({ phase: "recording", elapsed_ms: 12_000 });
     await mount(<RecPill />);
@@ -732,7 +766,8 @@ describe("recording pill", () => {
   it("pill_drags_in_its_own_window", async () => {
     current = state({ phase: "recording", elapsed_ms: 5000 });
     await mount(<RecPill />);
-    expect(document.querySelector("[data-tauri-drag-region]")).not.toBeNull();
+    // Its own window, moved by the page's drag (`recording_pill_drag`), not the OS's.
+    expect(document.querySelector("[data-tauri-drag-region]")).toBeNull();
     expect(screen.getByTestId("recpill").style.left).toBe("");
   });
 
@@ -781,11 +816,6 @@ describe("recording pill", () => {
     expect(screen.queryByRole("button", { name: /microphone/ })).toBeNull();
   });
 
-  it("pill_has_a_drag_region", async () => {
-    current = state({ phase: "recording" });
-    await mount(<RecPill />);
-    expect(document.querySelector("[data-tauri-drag-region]")).not.toBeNull();
-  });
 });
 
 describe("outline", () => {

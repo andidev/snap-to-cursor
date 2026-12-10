@@ -257,9 +257,13 @@ impl Recording {
             _ => None,
         };
         let live = matches!(phase, Phase::Recording | Phase::Paused);
+        // The side the placed window has; before it is placed, the side it will have.
+        let placed = *self.pill_tip.lock().unwrap();
         let pill_tip = match (frame, overlay) {
-            (Some(f), Some((_, d))) if live && !PILL_OUTSIDE_ONLY => {
-                pill_frame(f, d, dock, false).map(|p| pill_window(p, d, dock).1)
+            _ if !live || PILL_OUTSIDE_ONLY => None,
+            _ if placed.is_some() => placed,
+            (Some(f), Some((id, d))) => {
+                pill_spot(cfg.pill_at.get(&id).copied(), f, d, dock).map(|(_, side)| side)
             }
             _ => None,
         };
@@ -1322,6 +1326,10 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
                 // Waits out a recorder start or stop, then reads the phase it left.
                 let st = rec.state(&displays);
                 let phase = st.phase;
+                // The pill's window is placed afresh for each recording.
+                if !matches!(phase, Phase::Recording | Phase::Paused) {
+                    *rec.pill_tip.lock().unwrap() = None;
+                }
                 // A new take (a restart's can follow the last with no other phase seen
                 // between): Esc goes back for its first seconds, and the pill says so.
                 let take = rec.session.takes();
@@ -1502,8 +1510,8 @@ fn apply(app: &AppHandle, rec: &Recording, layout: Layout) {
                         layout.pill.map(|p| (w, layout.overlay.unwrap_or(d), Some(p)))
                     }
                     (Some(w), Some(f), Some((_, d))) => {
-                        pill_frame(f, d, layout.dock, false).map(|p| {
-                            let (frame, side) = pill_window(p, d, layout.dock);
+                        let saved = layout.display.and_then(|(id, _)| rec.settings.get().pill_at.get(&id).copied());
+                        pill_spot(saved, f, d, layout.dock).map(|(frame, side)| {
                             *rec.pill_tip.lock().unwrap() = Some(side);
                             (w, frame, None)
                         })
@@ -2102,6 +2110,29 @@ pub enum TipSide {
     Below,
 }
 
+/// Where the pill goes on display `d` for the area `f`: the spot it was dragged to there
+/// (`saved`, from the display's top-left), kept on the display, unless that would cover the
+/// area; else under the area ([`pill_frame`]). With its window ([`pill_window`]).
+pub fn pill_spot(saved: Option<(i32, i32)>, f: Rect, d: Rect, dock: f64) -> Option<(Rect, TipSide)> {
+    let default = pill_frame(f, d, dock, false)?;
+    let pill = saved
+        .map(|(x, y)| keep_on(Rect { x: d.x + f64::from(x), y: d.y + f64::from(y), ..default }, d, dock))
+        .filter(|p| !overlaps(p, &f))
+        .unwrap_or(default);
+    Some(pill_window(pill, d, dock))
+}
+
+/// `p` moved the least to lie wholly on `d`, above its Dock.
+fn keep_on(p: Rect, d: Rect, dock: f64) -> Rect {
+    let x = p.x.clamp(d.x, (d.x + d.w - p.w).max(d.x));
+    let y = p.y.clamp(d.y, (d.y + d.h - dock.max(0.) - p.h).max(d.y));
+    Rect { x, y, ..p }
+}
+
+fn overlaps(a: &Rect, b: &Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
 /// The pill's window: the pill (`pill`, from [`pill_frame`]) with room for its tooltip on one
 /// side, so a tip shows without the window changing size (which flickered). The room lets
 /// clicks through (see `follow_pill_pointer`).
@@ -2112,6 +2143,64 @@ pub fn pill_window(pill: Rect, display: Rect, dock: f64) -> (Rect, TipSide) {
     } else {
         (Rect { y: pill.y - room, h: pill.h + room, ..pill }, TipSide::Above)
     }
+}
+
+/// The pill dragged by the page: `start` where it is, `move` by (`dx`, `dy`) points from
+/// there, `end` there: kept on its display, the tooltip's room on the side that fits, and the
+/// spot saved for that display. Not on Linux, where the pill stays outside the area. Main
+/// thread (a sync command).
+#[tauri::command]
+pub fn recording_pill_drag(app: AppHandle, step: String, dx: f64, dy: f64) {
+    static ORIGIN: Mutex<Option<(f64, f64)>> = Mutex::new(None);
+    if PILL_OUTSIDE_ONLY {
+        return;
+    }
+    let Some(w) = app.get_webview_window(PILL_LABEL) else { return };
+    let Ok(scale) = w.scale_factor() else { return };
+    let mut origin = ORIGIN.lock().unwrap();
+    if step == "start" || origin.is_none() {
+        let Ok(pos) = w.outer_position() else { return };
+        let pos = pos.to_logical::<f64>(scale);
+        *origin = Some((pos.x, pos.y));
+    }
+    let (ox, oy) = origin.expect("set above");
+    let (x, y) = (ox + dx, oy + dy);
+    if step != "end" {
+        let _ = w.set_position(tauri::LogicalPosition::new(x, y));
+        return;
+    }
+    *origin = None;
+    let Some(rec) = state(&app) else { return };
+    let Ok(size) = w.outer_size() else { return };
+    let size = size.to_logical::<f64>(scale);
+    // The pill without the tooltip's room.
+    let side = *rec.pill_tip.lock().unwrap();
+    let top = if side == Some(TipSide::Above) { y + PILL_TIP_ROOM } else { y };
+    let h = if side.is_some() { size.height - PILL_TIP_ROOM } else { size.height };
+    let pill = Rect { x, y: top, w: size.width, h };
+    let (cx, cy) = (pill.x + pill.w / 2., pill.y + pill.h / 2.);
+    let displays = crate::screenshot::display_frames();
+    let Some(&(id, d)) = displays
+        .iter()
+        .find(|(_, d)| cx >= d.x && cx < d.x + d.w && cy >= d.y && cy < d.y + d.h)
+        .or_else(|| displays.first())
+    else {
+        return;
+    };
+    let dock = rec.dock(id);
+    let pill = keep_on(pill, d, dock);
+    let (frame, side) = pill_window(pill, d, dock);
+    place(&w, frame);
+    *rec.pill_tip.lock().unwrap() = Some(side);
+    let at = ((pill.x - d.x).round() as i32, (pill.y - d.y).round() as i32);
+    let _ = rec.settings.update(|c| {
+        c.pill_at.insert(id, at);
+    });
+    // The page lays the pill out by the side; the state waits on the session: not here.
+    std::thread::spawn(move || {
+        let st = rec.state(&crate::screenshot::display_frames());
+        let _ = app.emit(STATE_EVENT, &st);
+    });
 }
 
 /// The ready control's Show clicks; returns the new value.
@@ -2860,6 +2949,26 @@ mod tests {
         // At the bottom, over the dock: above.
         let low = r(600., 1050. - 70. - 52. - 12., 320., 52.);
         assert_eq!(pill_window(low, display, 70.), (r(600., low.y - 34., 320., 86.), TipSide::Above));
+    }
+
+    #[test]
+    fn a_dragged_pill_goes_back_there_unless_it_would_cover_the_area() {
+        let d = r(0., 0., 1680., 1050.);
+        let area = r(300., 250., 500., 350.);
+        // Never dragged: under the area.
+        let (default, _) = pill_spot(None, area, d, 0.).unwrap();
+        assert_eq!(default.y, 250. + 350. + PILL_GAP);
+        // Dragged to the top-right corner: there, tip room below.
+        let (w, side) = pill_spot(Some((1300, 40)), area, d, 0.).unwrap();
+        assert_eq!((w.x, w.y, side), (1300., 40., TipSide::Below));
+        // Off the display: kept on it.
+        let (w, _) = pill_spot(Some((1600, 40)), area, d, 0.).unwrap();
+        assert_eq!(w.x, 1680. - 320.);
+        // Over the area: under the area instead.
+        assert_eq!(pill_spot(Some((400, 300)), area, d, 0.).unwrap().0, default);
+        // At the bottom, over the Dock: above the Dock, the tip room above.
+        let (w, side) = pill_spot(Some((100, 1040)), area, d, 70.).unwrap();
+        assert_eq!((w.y + w.h, side), (1050. - 70., TipSide::Above));
     }
 
     #[test]

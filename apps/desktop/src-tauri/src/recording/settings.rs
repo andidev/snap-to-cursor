@@ -31,6 +31,9 @@ pub struct RecordingConfig {
     pub last_mic_device: Option<String>,
     pub computer_audio: bool,
     pub show_clicks: bool,
+    /// Where the pill was dragged to, per display (its id): the pill's top-left from the
+    /// display's, in points. Takes on that display put it there unless it would cover the area.
+    pub pill_at: std::collections::BTreeMap<u32, (i32, i32)>,
 }
 
 fn countdown<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
@@ -85,6 +88,7 @@ impl Default for RecordingConfig {
             last_mic_device: None,
             computer_audio: false,
             show_clicks: true,
+            pill_at: Default::default(),
         }
     }
 }
