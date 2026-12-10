@@ -77,6 +77,8 @@ pub enum Ask {
     None,
     ConfirmDiscard,
     ConfirmRestart,
+    /// Back to the waiting screen, throwing the take away (⌃⌘Esc past 10 s).
+    ConfirmBack,
     EscAgain,
 }
 
@@ -178,6 +180,8 @@ struct State {
     exports: Vec<JoinHandle<()>>,
     /// Goes to of the last Done, for Try again.
     goes_to: Option<GoesTo>,
+    /// Back from a take started at once: this waiting screen waits for a key (Countdown only).
+    key_wait: bool,
 }
 
 /// How the latest export ended. `gen` counts the ends, so a follower that looks late still
@@ -264,6 +268,7 @@ impl RecSession {
                 last: None,
                 exports: Vec::new(),
                 goes_to: None,
+                key_wait: false,
             }),
             starting: Mutex::new(Starting::default()),
             phase_tx: watch::channel(Phase::Idle).0,
@@ -295,6 +300,9 @@ impl RecSession {
 
     fn set_phase(&self, st: &mut State, phase: Phase) {
         st.phase = phase;
+        if phase != Phase::Countdown {
+            st.key_wait = false;
+        }
         if phase != Phase::Editing {
             st.ask = Ask::None;
         }
@@ -688,6 +696,38 @@ impl RecSession {
         }
     }
 
+    /// ⌃⌘Esc, or Esc in a take's first seconds. Recording or Paused: throws the take away and
+    /// goes back to the waiting screen on the same source, asking first past 10 s (a second
+    /// press says yes). There it waits for a key when Start is Now, which has no waiting screen
+    /// of its own; the setting stays. Ready or Countdown: closes.
+    pub fn back(&self) -> Ask {
+        let mut st = self.lock();
+        match st.phase {
+            Phase::Recording | Phase::Paused if st.ask == Ask::ConfirmBack => {
+                st.ask = Ask::None;
+                self.apply(&mut st, Ask::ConfirmBack);
+                Ask::None
+            }
+            Phase::Recording | Phase::Paused => self.ask_or(&mut st, Ask::ConfirmBack),
+            Phase::Ready | Phase::Countdown => {
+                st.source = None;
+                self.set_phase(&mut st, Phase::Idle);
+                Ask::None
+            }
+            _ => Ask::None,
+        }
+    }
+
+    /// The question open while recording (the pill's, or the tray's dialog), if any.
+    pub fn open_ask(&self) -> Ask {
+        self.lock().ask
+    }
+
+    /// The waiting screen waits for a key whatever Start says (back from a take started at once).
+    pub fn key_wait(&self) -> bool {
+        self.lock().key_wait
+    }
+
     fn ask_or(&self, st: &mut State, ask: Ask) -> Ask {
         let elapsed = st
             .take
@@ -736,6 +776,24 @@ impl RecSession {
                         eprintln!("restarting the recording failed: {e:#}");
                     }
                 }
+            }
+            (Ask::ConfirmBack, Phase::Recording | Phase::Paused) => {
+                self.recorder.discard();
+                let source = st.take.as_ref().map(|t| t.record.media.as_ref());
+                let source = source.flatten().map(|m| m.source.clone());
+                let Some(source) = source else {
+                    return self.drop_take(st);
+                };
+                // Straight to the waiting screen: no Idle in between to close the windows.
+                if let Some(t) = st.take.take() {
+                    if let Err(e) = std::fs::remove_dir_all(&t.dir) {
+                        eprintln!("removing {} failed: {e}", t.dir.display());
+                    }
+                }
+                st.disk_warning = false;
+                st.source = Some(source);
+                self.set_phase(st, Phase::Countdown);
+                st.key_wait = !self.settings.get().waits();
             }
             (Ask::EscAgain, Phase::Editing) => self.drop_take(st),
             _ => {}
@@ -1550,6 +1608,64 @@ mod tests {
     }
 
     #[test]
+    fn back_from_a_take_started_at_once_waits_for_a_key_on_the_same_source() {
+        let r = rig();
+        let dir = start(&r);
+        r.clock.advance(2_000);
+        assert_eq!(r.s.back(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Countdown);
+        assert!(r.s.key_wait());
+        assert_eq!(r.s.source(), Some(src()));
+        assert_eq!(r.rec.discarded.load(Ordering::SeqCst), 1);
+        assert!(!dir.exists());
+        // Start stays Now for the next recording.
+        assert_eq!(r.settings.get().start, StartMode::Now);
+        // The key starts a new take on the same source.
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert!(!r.s.key_wait());
+        assert_eq!(r.rec.opts.lock().unwrap().as_ref().unwrap().source, src());
+    }
+
+    #[test]
+    fn back_with_a_countdown_counts_down_again_and_twice_closes() {
+        let r = rig();
+        r.settings.update(|c| c.start = StartMode::Countdown).unwrap();
+        r.s.ready(src()).unwrap();
+        r.s.record().unwrap();
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert_eq!(r.s.back(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Countdown);
+        assert!(!r.s.key_wait());
+        // Again on the waiting screen: the whole flow closes.
+        assert_eq!(r.s.back(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert_eq!(r.s.source(), None);
+    }
+
+    #[test]
+    fn back_past_ten_seconds_asks_and_a_second_press_says_yes() {
+        let r = rig();
+        let dir = start(&r);
+        r.clock.advance(42_000);
+        assert_eq!(r.s.back(), Ask::ConfirmBack);
+        assert_eq!(r.s.open_ask(), Ask::ConfirmBack);
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert!(dir.exists());
+        assert_eq!(r.s.back(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Countdown);
+        assert!(!dir.exists());
+        // Or the pill's yes.
+        let r = rig();
+        start(&r);
+        r.clock.advance(42_000);
+        assert_eq!(r.s.back(), Ask::ConfirmBack);
+        r.s.confirm();
+        assert_eq!(r.s.phase(), Phase::Countdown);
+    }
+
+    #[test]
     fn discard_asks_only_after_ten_seconds() {
         let r = rig();
         let dir = start(&r);
@@ -2225,6 +2341,34 @@ mod tests {
         r.s.ready(src()).unwrap();
         r.s.record().unwrap();
         assert_eq!(r.s.phase(), Phase::Recording);
+    }
+
+    #[test]
+    fn a_window_resized_while_waiting_records_the_new_area() {
+        let r = rig();
+        r.settings.update(|c| c.start = StartMode::Key).unwrap();
+        r.s.ready(Source::Window {
+            id: 9,
+            title: "Acme".into(),
+        })
+        .unwrap();
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Countdown);
+        let area = Source::Area {
+            display: 1,
+            rect: Rect {
+                x: 400.,
+                y: 250.,
+                w: 500.,
+                h: 366.,
+            },
+        };
+        r.s.set_source(area.clone()).unwrap();
+        // The key.
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert_eq!(r.rec.opts.lock().unwrap().as_ref().unwrap().source, area);
+        assert_eq!(r.s.source(), Some(area));
     }
 
     #[test]

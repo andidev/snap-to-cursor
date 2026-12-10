@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::menu::Menu;
@@ -26,6 +26,7 @@ use tauri_plugin_global_shortcut::Shortcut;
 use crate::delivery::{DeliverySettings, LatestCapture};
 use crate::notify::{Notifier, TauriNotifier};
 use crate::recording::deliver::platform_deliver;
+use crate::recording::keys::{self, Key};
 use crate::recording::model::{Export, Format, Source, Trim};
 use crate::recording::recorder::{
     mic_devices, platform_recorder, DiskSpace, MicDevice, Permission, Recorder,
@@ -98,6 +99,9 @@ pub struct StatePayload {
     /// draws `frame` at `frame - overlay`. On Linux the display's work area (see
     /// [`Recording::control_rect`]), and the pill's window too.
     pub overlay: Option<Rect>,
+    /// The display holding `frame` (its id): a window resized on the ready screen becomes an
+    /// area there.
+    pub display: Option<u32>,
     /// The points at that display's bottom that the Dock takes: the ready control stays above
     /// them, as the picker's toolbar does. 0 without a Dock there (and off macOS).
     pub dock: f64,
@@ -188,6 +192,10 @@ pub struct Recording {
     /// The pill is up for this take. Linux has none when the area leaves it no room: Discard
     /// and Restart from the tray then ask in a dialog.
     pill_shown: AtomicBool,
+    /// The recording keys registered now ([`keys::wanted`]).
+    keys: Mutex<Vec<Key>>,
+    /// Until when Esc alone goes back: a take's first seconds.
+    esc_until: Mutex<Option<Instant>>,
 }
 
 impl Recording {
@@ -213,6 +221,8 @@ impl Recording {
             failed: AtomicBool::new(false),
             tray_red: AtomicBool::new(false),
             pill_shown: AtomicBool::new(false),
+            keys: Mutex::new(Vec::new()),
+            esc_until: Mutex::new(None),
         }
     }
 
@@ -253,11 +263,17 @@ impl Recording {
             show_clicks: cfg.show_clicks,
             clicks: self.recorder.sees_clicks(),
             video_label: video_label(self.recorder.as_ref()),
-            start: cfg.start,
+            // Back from a take started at once, the waiting screen waits for a key.
+            start: if self.session.key_wait() {
+                StartMode::Key
+            } else {
+                cfg.start
+            },
             countdown_s: cfg.countdown_s,
             source,
             frame,
             overlay: window,
+            display: overlay.map(|(id, _)| id),
             dock,
             pill,
         }
@@ -292,7 +308,12 @@ impl Recording {
 
     fn model(&self, phase: Phase, elapsed_ms: u64, pct: u8) -> Vec<tray::MenuItem> {
         let failed = self.failed.load(Ordering::Relaxed);
-        let model = menu_model(phase, self.supported(), elapsed_ms, pct, failed);
+        let mic = self
+            .session
+            .recording_mic()
+            .filter(|m| *m)
+            .map(|_| self.session.recording_mic_muted());
+        let model = menu_model(phase, self.supported(), elapsed_ms, pct, failed, mic);
         menu_for_platform(model, cfg!(target_os = "macos"), self.supported())
     }
 
@@ -963,11 +984,91 @@ pub fn on_shortcut(app: &AppHandle, shortcut: &Shortcut) -> bool {
     let Some(rec) = state(app) else {
         return false;
     };
-    if rec.shortcut.lock().unwrap().as_ref() != Some(shortcut) {
-        return false;
+    if rec.shortcut.lock().unwrap().as_ref() == Some(shortcut) {
+        record_shortcut_pressed(app);
+        return true;
     }
-    record_shortcut_pressed(app);
-    true
+    match Key::of(shortcut) {
+        Some(key) if rec.keys.lock().unwrap().contains(&key) => {
+            let app = app.clone();
+            // The session may wait on the recorder: off the main thread.
+            std::thread::spawn(move || on_key(&app, &rec, key));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// A recording key ([`keys`]). Restart, Discard and Back ask first past 10 s, and the same key
+/// again says yes.
+fn on_key(app: &AppHandle, rec: &Recording, key: Key) {
+    let s = &rec.session;
+    let again = |ask: Ask| s.open_ask() == ask && s.confirm_ask(ask);
+    match key {
+        Key::Esc | Key::Back if TRAY_DIALOG.load(Ordering::SeqCst) => {}
+        Key::Esc | Key::Back => ask_from_tray(app, rec, s.back()),
+        Key::Pause if s.phase() == Phase::Paused => s.resume(),
+        Key::Pause => s.pause(),
+        Key::Mic => {
+            if s.toggle_mic_mute().is_ok() {
+                // The pill and the menu show it now, not at the next tick.
+                let st = rec.state(&crate::screenshot::display_frames());
+                let _ = app.emit(STATE_EVENT, &st);
+                rec.refresh_tray(app, st.phase, st.elapsed_ms, 0);
+            }
+        }
+        Key::Restart | Key::Discard if TRAY_DIALOG.load(Ordering::SeqCst) => {}
+        Key::Restart if again(Ask::ConfirmRestart) => {}
+        Key::Restart => ask_from_tray(app, rec, s.restart()),
+        Key::Discard if again(Ask::ConfirmDiscard) => {}
+        Key::Discard => ask_from_tray(app, rec, s.discard()),
+    }
+}
+
+/// Registers the recording keys `phase` wants and lets go of the rest. Waits on the main
+/// thread: a background thread only.
+fn sync_keys(app: &AppHandle, rec: &Recording, phase: Phase) {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    // Linux without the plugin (GNOME on Wayland, other Wayland desktops): the menu and the pill.
+    #[cfg(target_os = "linux")]
+    {
+        use crate::screenshot::linux_shortcut::{route, Route};
+        if route() != Route::Plugin {
+            return;
+        }
+    }
+    let esc = rec.esc_until.lock().unwrap().is_some_and(|t| Instant::now() < t);
+    let want = keys::wanted(phase, esc);
+    let mut live = rec.keys.lock().unwrap();
+    let gs = app.global_shortcut();
+    for k in live.clone() {
+        if !want.contains(&k) {
+            let _ = gs.unregister(k.shortcut());
+            live.retain(|l| *l != k);
+        }
+    }
+    for k in want {
+        if live.contains(&k) {
+            continue;
+        }
+        match gs.register(k.shortcut()) {
+            Ok(()) => live.push(k),
+            // Another app has it: the menu and the pill still do the job.
+            Err(e) => eprintln!("recording: {} is taken: {e}", k.accelerator()),
+        }
+    }
+}
+
+/// A take started: Esc alone goes back for its first seconds, then reaches the apps again.
+fn open_esc_window(app: &AppHandle, rec: &Arc<Recording>) {
+    *rec.esc_until.lock().unwrap() = Some(Instant::now() + keys::ESC_WINDOW);
+    let (app, rec) = (app.clone(), rec.clone());
+    let _ = std::thread::Builder::new()
+        .name("rec-esc".into())
+        .spawn(move || {
+            std::thread::sleep(keys::ESC_WINDOW);
+            sync_keys(&app, &rec, rec.session.current_phase());
+        });
 }
 
 const NO_RECORDING_TITLE: &str = "Can't record the screen";
@@ -1029,6 +1130,8 @@ pub fn is_menu_id(id: &str) -> bool {
             | tray::PAUSE_RESUME
             | tray::RESTART
             | tray::DISCARD
+            | tray::MIC
+            | tray::BACK
             | tray::CANCEL_EXPORT
             | tray::RETRY_EXPORT
             | tray::OPEN_FAILED
@@ -1059,6 +1162,8 @@ pub fn on_menu(app: &AppHandle, id: &str) {
             tray::RESTART | tray::DISCARD if TRAY_DIALOG.load(Ordering::SeqCst) => {}
             tray::RESTART => ask_from_tray(&app, &rec, s.restart()),
             tray::DISCARD => ask_from_tray(&app, &rec, s.discard()),
+            tray::MIC => on_key(&app, &rec, Key::Mic),
+            tray::BACK => on_key(&app, &rec, Key::Back),
             tray::CANCEL_EXPORT => s.cancel_export(),
             tray::RETRY_EXPORT | tray::OPEN_FAILED => {
                 if let Err(e) = rec.after_failure(id == tray::RETRY_EXPORT) {
@@ -1085,6 +1190,7 @@ fn ask_from_tray(app: &AppHandle, rec: &Recording, ask: Ask) {
     let verb = match ask {
         Ask::ConfirmDiscard => "Discard",
         Ask::ConfirmRestart => "Restart",
+        Ask::ConfirmBack => "Go back",
         _ => return,
     };
     if TRAY_DIALOG.swap(true, Ordering::SeqCst) {
@@ -1094,7 +1200,11 @@ fn ask_from_tray(app: &AppHandle, rec: &Recording, ask: Ask) {
     let time = tray::fmt_elapsed(rec.session.elapsed_ms());
     let yes = app
         .dialog()
-        .message(format!("{verb} {time}?"))
+        .message(if ask == Ask::ConfirmBack {
+            format!("Throw away {time} and go back to the area?")
+        } else {
+            format!("{verb} {time}?")
+        })
         .title("SnapToCursor")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
@@ -1204,6 +1314,11 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
                 }
                 let _ = app.emit(STATE_EVENT, &st);
                 rec.refresh_tray(&app, phase, st.elapsed_ms, rec.session.export_progress());
+                let recording = |p: Phase| matches!(p, Phase::Recording | Phase::Paused);
+                if phase == Phase::Recording && !recording(prev) {
+                    open_esc_window(&app, &rec);
+                }
+                sync_keys(&app, &rec, phase);
                 let take_px = (phase == Phase::Editing)
                     .then(|| rec.session.editor_init())
                     .flatten()
@@ -1643,16 +1758,23 @@ pub async fn recording_ready(
 ) -> Result<(), String> {
     blocking(&app, |r| can_take_pick(r.supported(), r.session.phase())).await??;
     crate::screenshot::ui::end_pick_for_recording(&app);
-    blocking(&app, move |r| {
+    let resized = blocking(&app, move |r| {
         *r.picked_frame.lock().unwrap() = frame;
         match r.session.phase() {
-            Phase::Ready | Phase::Countdown => r.session.set_source(source),
+            Phase::Ready | Phase::Countdown => r.session.set_source(source).map(|()| true),
             // One step: no frame of the ready control shows before the countdown or the take.
-            _ => r.session.ready(source).and_then(|()| r.session.record()),
+            _ => r.session.ready(source).and_then(|()| r.session.record()).map(|()| false),
         }
         .map_err(|e| format!("{e:#}"))
     })
-    .await?
+    .await??;
+    // Only phase changes and the countdown's ticks send the state: a resize while ready (after
+    // a failed start) sends it itself, so every page has the new source and frame.
+    if resized {
+        let st = blocking(&app, |r| r.state(&crate::screenshot::display_frames())).await?;
+        let _ = app.emit(STATE_EVENT, &st);
+    }
+    Ok(())
 }
 
 /// ● Record (or the countdown's end). On Linux the ready control goes first: the portal can't
@@ -2404,7 +2526,7 @@ mod tests {
     #[test]
     fn record_item_only_where_supported_off_the_mac() {
         let has = |m: &[tray::MenuItem]| m.iter().any(|i| i.id == tray::RECORD_SCREEN);
-        let full = |supported| menu_model(Phase::Idle, supported, 0, 0, false);
+        let full = |supported| menu_model(Phase::Idle, supported, 0, 0, false, None);
         assert!(has(&full(false)));
         assert!(!has(&menu_for_platform(full(false), false, false)));
         assert!(has(&menu_for_platform(full(true), false, true)));
@@ -2617,9 +2739,11 @@ mod tests {
         *rec.docks.lock().unwrap() = HashMap::from([(1, 70.)]);
         rec.session.ready(Source::Display { id: 1 }).unwrap();
         assert_eq!(rec.state(&displays).dock, 70.);
+        assert_eq!(rec.state(&displays).display, Some(1));
         // No Dock on the other display.
         rec.session.set_source(Source::Display { id: 2 }).unwrap();
         assert_eq!(rec.state(&displays).dock, 0.);
+        assert_eq!(rec.state(&displays).display, Some(2));
     }
 
     #[test]
@@ -2707,6 +2831,7 @@ mod tests {
             source: Some(Source::Display { id: 1 }),
             frame: None,
             overlay: None,
+            display: None,
             dock: 70.,
             pill: None,
         };

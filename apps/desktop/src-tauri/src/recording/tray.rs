@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use tauri::menu::{Menu, MenuItem as TauriItem, MenuItemBuilder, PredefinedMenuItem};
 use tauri::{AppHandle, Wry};
 
+use crate::recording::keys::Key;
 use crate::recording::session::Phase;
 
 pub const TAKE_SCREENSHOT: &str = "take-screenshot";
@@ -17,6 +18,10 @@ pub const STOP: &str = "rec-stop";
 pub const PAUSE_RESUME: &str = "rec-pause-resume";
 pub const RESTART: &str = "rec-restart";
 pub const DISCARD: &str = "rec-discard";
+/// Mute Microphone, or Unmute while muted; only when the take has the mic.
+pub const MIC: &str = "rec-mic";
+/// Throws the take away and goes back to the waiting screen.
+pub const BACK: &str = "rec-back";
 pub const CANCEL_EXPORT: &str = "rec-cancel-export";
 pub const SEPARATOR: &str = "rec-separator";
 /// After a failed export: a header, Try again and Open in editor.
@@ -51,13 +56,15 @@ pub fn fmt_elapsed(ms: u64) -> String {
 }
 
 /// The recording part of the menu, Take Screenshot included (it stays where it is).
-/// `failed`: the last export failed, and nothing has been opened or exported since.
+/// `failed`: the last export failed, and nothing has been opened or exported since. `mic`:
+/// while recording, whether the take's mic is muted (`None`: the take has no mic).
 pub fn menu_model(
     phase: Phase,
     supported: bool,
     elapsed_ms: u64,
     exporting_pct: u8,
     failed: bool,
+    mic: Option<bool>,
 ) -> Vec<MenuItem> {
     let item = |id, text: &str, enabled| MenuItem {
         id,
@@ -96,11 +103,27 @@ pub fn menu_model(
                 },
                 true,
             ),
+        ]
+        .into_iter()
+        .chain(mic.map(|muted| {
+            item(
+                MIC,
+                if muted {
+                    "Unmute Microphone"
+                } else {
+                    "Mute Microphone"
+                },
+                true,
+            )
+        }))
+        .chain([
             item(RESTART, "Restart", true),
             item(DISCARD, "Discard", true),
+            item(BACK, "Back to Area", true),
             separator,
             take_screenshot,
-        ],
+        ])
+        .collect(),
         Phase::Exporting => vec![
             item(
                 HEADER,
@@ -157,13 +180,29 @@ impl TrayMenu {
             PAUSE_RESUME,
             RESTART,
             DISCARD,
+            MIC,
+            BACK,
             CANCEL_EXPORT,
             FAILED_HEADER,
             RETRY_EXPORT,
             OPEN_FAILED,
         ] {
             let b = MenuItemBuilder::with_id(id, id);
-            let item = if matches!(id, RECORD_SCREEN | STOP) {
+            // The recording keys ([`crate::recording::keys`]) next to their lines.
+            let key = match id {
+                PAUSE_RESUME => Some(Key::Pause),
+                MIC => Some(Key::Mic),
+                RESTART => Some(Key::Restart),
+                DISCARD => Some(Key::Discard),
+                BACK => Some(Key::Back),
+                _ => None,
+            };
+            let item = if let Some(k) = key {
+                MenuItemBuilder::with_id(id, id)
+                    .accelerator(k.accelerator())
+                    .build(app)
+                    .or_else(|_| b.build(app))?
+            } else if matches!(id, RECORD_SCREEN | STOP) {
                 // A shortcut the menu can't show leaves the item without one.
                 MenuItemBuilder::with_id(id, id)
                     .accelerator(record_shortcut)
@@ -290,7 +329,7 @@ mod tests {
     #[test]
     fn menu_items_for_phase() {
         // Idle on macOS 15: Record Screen enabled, with the shortcut.
-        let idle = menu_model(Phase::Idle, true, 0, 0, false);
+        let idle = menu_model(Phase::Idle, true, 0, 0, false, None);
         assert_eq!(ids(&idle), [TAKE_SCREENSHOT, RECORD_SCREEN, EDIT_LAST]);
         let record = find(&idle, RECORD_SCREEN);
         assert_eq!(record.text, "Record Screen");
@@ -300,15 +339,15 @@ mod tests {
         assert!(find(&idle, EDIT_LAST).enabled);
 
         // Idle on macOS 14: greyed, saying why.
-        let old = menu_model(Phase::Idle, false, 0, 0, false);
+        let old = menu_model(Phase::Idle, false, 0, 0, false, None);
         let record = find(&old, RECORD_SCREEN);
         assert!(!record.enabled);
         assert_eq!(record.accessory, Some("Needs macOS 15"));
         assert_eq!(label(record), "Record Screen \u{2014} Needs macOS 15");
 
-        // Recording: the header with the time, Stop, Pause, Restart, Discard; Take Screenshot
-        // still works.
-        let rec = menu_model(Phase::Recording, true, 42_900, 0, false);
+        // Recording: the header with the time, Stop, Pause, Restart, Discard, Back to Area; Take
+        // Screenshot still works.
+        let rec = menu_model(Phase::Recording, true, 42_900, 0, false, None);
         assert_eq!(
             ids(&rec),
             [
@@ -317,10 +356,18 @@ mod tests {
                 PAUSE_RESUME,
                 RESTART,
                 DISCARD,
+                BACK,
                 SEPARATOR,
                 TAKE_SCREENSHOT
             ]
         );
+        assert_eq!(find(&rec, BACK).text, "Back to Area");
+        // A take with the mic: Mute Microphone after Pause, Unmute while muted.
+        let with_mic = menu_model(Phase::Recording, true, 0, 0, false, Some(false));
+        assert_eq!(ids(&with_mic)[3], MIC);
+        assert_eq!(find(&with_mic, MIC).text, "Mute Microphone");
+        let muted = menu_model(Phase::Paused, true, 0, 0, false, Some(true));
+        assert_eq!(find(&muted, MIC).text, "Unmute Microphone");
         let header = find(&rec, HEADER);
         assert_eq!(header.text, "Recording · 0:42");
         assert!(!header.enabled);
@@ -331,13 +378,13 @@ mod tests {
         assert_eq!(find(&rec, RESTART).text, "Restart");
         assert_eq!(find(&rec, DISCARD).text, "Discard");
         assert!(find(&rec, TAKE_SCREENSHOT).enabled);
-        let paused = menu_model(Phase::Paused, true, 61_000, 0, false);
+        let paused = menu_model(Phase::Paused, true, 61_000, 0, false, None);
         assert_eq!(find(&paused, PAUSE_RESUME).text, "Resume");
         assert_eq!(find(&paused, HEADER).text, "Recording · 1:01");
 
         // Exporting: the header with the percentage and Cancel; Record Screen and Edit Last
         // Capture greyed.
-        let exp = menu_model(Phase::Exporting, true, 0, 62, false);
+        let exp = menu_model(Phase::Exporting, true, 0, 62, false, None);
         assert_eq!(
             ids(&exp),
             [
@@ -358,7 +405,7 @@ mod tests {
 
         // Ready, countdown and the editor: a recording is open, so both are greyed.
         for phase in [Phase::Ready, Phase::Countdown, Phase::Editing] {
-            let m = menu_model(phase, true, 0, 0, false);
+            let m = menu_model(phase, true, 0, 0, false, None);
             assert_eq!(
                 ids(&m),
                 [TAKE_SCREENSHOT, RECORD_SCREEN, EDIT_LAST],
@@ -372,7 +419,7 @@ mod tests {
 
     #[test]
     fn a_failed_export_offers_try_again_and_the_editor() {
-        let m = menu_model(Phase::Idle, true, 0, 100, true);
+        let m = menu_model(Phase::Idle, true, 0, 100, true, None);
         assert_eq!(
             ids(&m),
             [
@@ -397,7 +444,7 @@ mod tests {
             Phase::Editing,
             Phase::Exporting,
         ] {
-            let m = menu_model(phase, true, 0, 0, true);
+            let m = menu_model(phase, true, 0, 0, true, None);
             assert!(!ids(&m).contains(&RETRY_EXPORT), "{phase:?}");
         }
     }

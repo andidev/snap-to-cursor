@@ -3,7 +3,7 @@ import { pickerMargin, pickerSize, setPickerMargin, toDisplay, type Margin } fro
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { PICKER_STYLES, PickerHighlight, type PickerStyle } from "./PickerHighlight";
-import { I, MicLevel, nextStart, useRecordingState, type Source, type StatePayload } from "../recording/state";
+import { I, MIN_RECORD_PT, MicLevel, nextStart, useRecordingState, type Source, type StatePayload } from "../recording/state";
 import { shortcutSymbols } from "./shortcut";
 
 /** A rect in overlay-local points (this display's top-left is 0, 0). */
@@ -498,6 +498,8 @@ function toSource(
 ): { source: Source; frame?: Rect } {
   if (g.kind === "drag") {
     const r = dragRect({ x: g.x, y: g.y }, { x: g.x2, y: g.y2 });
+    // Too small to record: a slip of the hand while clicking, so it is the click.
+    if (r.w < MIN_RECORD_PT || r.h < MIN_RECORD_PT) return toSource({ kind: "click", x: g.x, y: g.y }, display, frame, hovered);
     return { source: { area: { display, rect: { ...r, x: r.x + frame.x, y: r.y + frame.y } } } };
   }
   if (g.kind === "click" && hovered) {

@@ -874,6 +874,31 @@ describe("picker overlay", () => {
       ]);
     });
 
+    it("a_video_drag_too_small_to_record_is_a_click", async () => {
+      const win = { id: 42, title: "Acme Projects", frame: { x: 90, y: 40, w: 420, h: 320 } };
+      vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+        cmd === "picker_hover" ? { x: 100, y: 50, w: 400, h: 300, window: win } : null,
+      );
+      render(<Picker display={1} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await showVideo(1, "video");
+      const el = screen.getByTestId("picker");
+      fireEvent.mouseMove(el, { clientX: 200, clientY: 100 });
+      await act(async () => {
+        await new Promise((r) => requestAnimationFrame(() => r(null)));
+        await Promise.resolve();
+      });
+      // 31 × 4: a slip of the hand, not an area anyone means to record.
+      fireEvent.mouseDown(el, { clientX: 200, clientY: 100, button: 0 });
+      fireEvent.mouseMove(el, { clientX: 231, clientY: 104 });
+      fireEvent.mouseUp(el, { clientX: 231, clientY: 104, button: 0 });
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toEqual([
+        ["recording_ready", { source: { window: { id: 42, title: "Acme Projects" } }, frame: win.frame }],
+      ]);
+    });
+
     it("video_whole_screen_is_a_display_source", async () => {
       render(<Picker display={1} />);
       await act(async () => {

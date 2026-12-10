@@ -1,13 +1,27 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { DARK, DARK_BTN, I, MicLevel, fmtTime, useRecordingState, type Ask } from "./state";
+import { isPc } from "../screenshot/platform";
+import { DARK, DARK_BTN, ESC_WINDOW_MS, I, MicLevel, fmtTime, takeKey, useRecordingState, type Ask } from "./state";
 
-type Question = "discard" | "restart";
+type Question = "discard" | "restart" | "back";
 
 function questionOf(ask: Ask): Question | null {
-  return ask === "confirm_discard" ? "discard" : ask === "confirm_restart" ? "restart" : null;
+  return ask === "confirm_discard"
+    ? "discard"
+    : ask === "confirm_restart"
+      ? "restart"
+      : ask === "confirm_back"
+        ? "back"
+        : null;
 }
+
+/** The question's words and its yes. */
+const ASKED: Record<Question, { text: (time: string) => string; yes: string }> = {
+  discard: { text: (t) => `Discard ${t}?`, yes: "Discard" },
+  restart: { text: (t) => `Restart ${t}?`, yes: "Restart" },
+  back: { text: (t) => `Throw away ${t}?`, yes: "Go back" },
+};
 
 /**
  * The floating control while recording (its own 320×52 window, never in the recording, and
@@ -39,6 +53,10 @@ export default function RecPill() {
       .catch(() => {});
   };
   const run = (cmd: string) => void invoke(cmd).catch(() => {});
+  const pc = isPc();
+  const tip = (name: string, k: Parameters<typeof takeKey>[0]) => `${name} (${takeKey(k, pc)})`;
+  // A take's first seconds: Esc alone goes back to the area (Rust holds Esc that long).
+  const escGoesBack = phase === "recording" && s.elapsed_ms < ESC_WINDOW_MS;
   // Linux: the window covers the work area and Rust says where the pill goes (outside the
   // recorded area); it doesn't drag there. Elsewhere the window is the pill's own, and drags.
   const at = s.pill ?? null;
@@ -55,11 +73,11 @@ export default function RecPill() {
         {asking ? (
           <>
             <span className="pointer-events-none flex h-[26px] items-center px-[7px] font-semibold tabular-nums">
-              {`${asking === "discard" ? "Discard" : "Restart"} ${time}?`}
+              {ASKED[asking].text(time)}
             </span>
             <button
               type="button"
-              aria-label={asking === "discard" ? "Discard" : "Restart"}
+              aria-label={ASKED[asking].yes}
               className={`${DARK_BTN} !bg-danger px-2.5 font-semibold hover:!bg-[#c02418]`}
               onClick={() => {
                 setAsking(null);
@@ -67,7 +85,7 @@ export default function RecPill() {
               }}
             >
               {I.check}
-              {asking === "discard" ? "Discard" : "Restart"}
+              {ASKED[asking].yes}
             </button>
             <button type="button" className={DARK_BTN} onClick={() => setAsking(null)}>
               Keep recording
@@ -84,6 +102,11 @@ export default function RecPill() {
                 {time}
               </span>
             </button>
+            {escGoesBack && (
+              <span data-testid="esc-note" className="pointer-events-none flex h-[26px] items-center whitespace-nowrap px-[5px] text-white/70">
+                Esc goes back
+              </span>
+            )}
             {s.disk_warning && (
               <span
                 title="Low disk space: the recording stops on its own below 500 MB"
@@ -98,7 +121,7 @@ export default function RecPill() {
                 type="button"
                 aria-label={s.mic_muted ? "Unmute microphone" : "Mute microphone"}
                 aria-pressed={!!s.mic_muted}
-                title={s.mic_muted ? "Microphone muted (click to unmute)" : "Recording the microphone (click to mute)"}
+                title={tip(s.mic_muted ? "Microphone muted, click to unmute" : "Recording the microphone, click to mute", "mic")}
                 className={`${DARK_BTN} ${s.mic_muted ? "!text-[#ffb4ab]" : ""}`}
                 onClick={() => run("recording_toggle_mic_mute")}
               >
@@ -114,16 +137,16 @@ export default function RecPill() {
             <button
               type="button"
               aria-label={paused ? "Resume" : "Pause"}
-              title={paused ? "Resume" : "Pause"}
+              title={tip(paused ? "Resume" : "Pause", "pause")}
               className={DARK_BTN}
               onClick={() => run(paused ? "recording_resume" : "recording_pause")}
             >
               {paused ? I.play : I.pause}
             </button>
-            <button type="button" aria-label="Restart" title="Restart" className={DARK_BTN} onClick={() => ask("recording_restart")}>
+            <button type="button" aria-label="Restart" title={tip("Restart", "restart")} className={DARK_BTN} onClick={() => ask("recording_restart")}>
               {I.restart}
             </button>
-            <button type="button" aria-label="Discard" title="Discard" className={DARK_BTN} onClick={() => ask("recording_discard")}>
+            <button type="button" aria-label="Discard" title={tip("Discard", "discard")} className={DARK_BTN} onClick={() => ask("recording_discard")}>
               {I.trash}
             </button>
           </>
