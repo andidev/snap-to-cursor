@@ -31,6 +31,7 @@ let escAnswer = "esc_again";
 let doneError: string | null = null;
 
 beforeEach(() => {
+  localStorage.clear();
   handlers = {};
   init = { ...INIT };
   escAnswer = "esc_again";
@@ -93,9 +94,11 @@ describe("video editor", () => {
     await mount();
     const video = screen.getByTestId("video") as HTMLVideoElement;
     expect(video.getAttribute("src")).toBe(INIT.video_url);
-    expect(screen.getByText("0:03.1 – 0:18.6")).toBeTruthy();
-    expect(screen.getByText(/15\.5 s/)).toBeTruthy();
-    expect(screen.getByText("of 0:21.4")).toBeTruthy();
+    // Each handle's time under it, the kept length on the top edge, no total.
+    expect(screen.getByTestId("start-time").textContent).toBe("0:03.1");
+    expect(screen.getByTestId("end-time").textContent).toBe("0:18.6");
+    expect(screen.getByTestId("kept").textContent).toBe("15.5 s");
+    expect(screen.queryByText(/^of /)).toBeNull();
     expect(screen.getByRole("button", { name: "MP4" }).getAttribute("aria-pressed")).toBe("true");
     // 15.5 s kept of a 21.4 s take of 4.28 MB.
     expect(screen.getByText("≈ 3.1 MB")).toBeTruthy();
@@ -236,7 +239,7 @@ describe("video editor", () => {
     const start = screen.getByRole("slider", { name: "Trim start" });
     await key("ArrowRight", start);
     expect(calls("recording_set_trim").at(-1)).toEqual(["recording_set_trim", { startMs: 3_200, endMs: 18_600 }]);
-    expect(screen.getByText("0:03.2 – 0:18.6")).toBeTruthy();
+    expect(screen.getByTestId("start-time").textContent).toBe("0:03.2");
     const end = screen.getByRole("slider", { name: "Trim end" });
     // Shift moves a whole second; the end never comes within 1 s of the start.
     for (let i = 0; i < 20; i++) await key("ArrowLeft", end, { shiftKey: true });
@@ -303,7 +306,10 @@ describe("video editor", () => {
     expect(start.getAttribute("aria-valuenow")).toBe("0");
     await act(async () => answers[0]());
     await settle();
-    expect(start.getAttribute("aria-valuenow")).toBe("0");
+    expect(start.getAttribute("aria-valuenow")).toBe("0");    // The drag ends, so it doesn't reach the next test's window.
+    await act(async () => {
+      fireEvent.pointerUp(window, { clientX: 0 });
+    });
   });
 
   it("done_waits_for_the_trim_to_be_saved", async () => {
@@ -312,5 +318,164 @@ describe("video editor", () => {
     await key("Enter");
     const order = vi.mocked(invoke).mock.calls.map(([c]) => c).filter((c) => c !== "recording_editor_init");
     expect(order).toEqual(["recording_set_trim", "recording_done"]);
+  });
+
+  describe("timeline", () => {
+    // The strip is 640 wide from x = 0 here: 1 px = 21 400 / 640 ms.
+    beforeEach(() => {
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
+        left: 0, top: 0, right: 640, bottom: 84, width: 640, height: 84, x: 0, y: 0, toJSON: () => ({}),
+      } as DOMRect);
+    });
+    const video = () => screen.getByTestId("video") as HTMLVideoElement;
+
+    it("a_click_on_the_strip_moves_the_play_head", async () => {
+      await mount();
+      const track = screen.getByTestId("track");
+      await act(async () => {
+        fireEvent.pointerDown(track, { clientX: 320, button: 0 });
+        fireEvent.pointerMove(window, { clientX: 322 });
+        fireEvent.pointerUp(window, { clientX: 322 });
+      });
+      expect(video().currentTime).toBeCloseTo(10.7, 1);
+      expect(screen.getByTestId("playhead-time").textContent).toBe("0:10.7");
+      // No trim changed.
+      expect(calls("recording_set_trim")).toHaveLength(0);
+    });
+
+    it("press_and_drag_on_the_strip_picks_the_kept_range_as_one_undo", async () => {
+      await mount();
+      const track = screen.getByTestId("track");
+      // Right to left: from 0:16.0 back to 0:05.3.
+      await act(async () => {
+        fireEvent.pointerDown(track, { clientX: 480, button: 0 });
+        fireEvent.pointerMove(window, { clientX: 300 });
+        fireEvent.pointerMove(window, { clientX: 160 });
+      });
+      expect(screen.getByTestId("start-time").textContent).toBe("0:05.3");
+      await act(async () => {
+        fireEvent.pointerUp(window, { clientX: 160 });
+      });
+      await settle();
+      expect(calls("recording_set_trim")).toHaveLength(1);
+      expect(calls("recording_set_trim")[0][1]).toEqual({ startMs: 5_350, endMs: 16_050 });
+      expect(screen.getByTestId("end-time").textContent).toBe("0:16.0");
+      // The play head goes to the new start.
+      expect(video().currentTime).toBeCloseTo(5.35, 2);
+      await key("z", window, { metaKey: true });
+      expect(screen.getByTestId("start-time").textContent).toBe("0:03.1");
+      expect(screen.getByTestId("end-time").textContent).toBe("0:18.6");
+    });
+
+    it("a_tiny_dragged_range_is_kept_at_least_a_second_long", async () => {
+      await mount();
+      const track = screen.getByTestId("track");
+      await act(async () => {
+        fireEvent.pointerDown(track, { clientX: 639, button: 0 });
+        fireEvent.pointerMove(window, { clientX: 645 });
+        fireEvent.pointerUp(window, { clientX: 645 });
+      });
+      await settle();
+      expect(calls("recording_set_trim")[0][1]).toEqual({ startMs: 20_400, endMs: 21_400 });
+    });
+
+    it("the_play_head_time_hides_on_a_handle_and_hovering_shows_where_a_click_goes", async () => {
+      await mount();
+      // Opened at the kept start: the handle's own time says it.
+      expect(screen.queryByTestId("playhead-time")).toBeNull();
+      const track = screen.getByTestId("track");
+      await act(async () => {
+        fireEvent.pointerMove(track, { clientX: 320 });
+      });
+      expect(screen.getByTestId("hover-time").textContent).toBe("0:10.7");
+      // The player shows the hovered moment; the play head stays.
+      expect(video().currentTime).toBeCloseTo(10.7, 1);
+      await act(async () => {
+        fireEvent.pointerLeave(track);
+      });
+      expect(screen.queryByTestId("hover-time")).toBeNull();
+      // Off the strip: back to the play head's frame (the kept start).
+      expect(video().currentTime).toBeCloseTo(3.1, 1);
+    });
+
+    it("arrows_step_a_frame_or_a_second_and_i_o_s_e_set_the_ends_at_the_play_head", async () => {
+      await mount();
+      await key("ArrowRight", window, { shiftKey: true });
+      await key("ArrowRight");
+      expect(video().currentTime).toBeCloseTo(4.133, 2);
+      await key("i");
+      expect(calls("recording_set_trim").at(-1)![1]).toEqual({ startMs: 4_133, endMs: 18_600 });
+      await key("ArrowRight", window, { shiftKey: true });
+      await key("e");
+      expect(calls("recording_set_trim").at(-1)![1]).toEqual({ startMs: 4_133, endMs: 5_133 });
+      await key("s");
+      // Already there: nothing new is sent.
+      expect(calls("recording_set_trim")).toHaveLength(2);
+      // With ⌘ these are the app's, not the editor's.
+      await key("o", window, { metaKey: true });
+      expect(calls("recording_set_trim")).toHaveLength(2);
+    });
+
+    it("cmd_z_undoes_trims_and_shift_cmd_z_redoes_them", async () => {
+      await mount();
+      const start = screen.getByRole("slider", { name: "Trim start" });
+      await key("ArrowRight", start);
+      await key("ArrowRight", start);
+      expect(screen.getByTestId("start-time").textContent).toBe("0:03.3");
+      await key("z", window, { metaKey: true });
+      expect(screen.getByTestId("start-time").textContent).toBe("0:03.2");
+      await key("z", window, { metaKey: true });
+      expect(screen.getByTestId("start-time").textContent).toBe("0:03.1");
+      expect(calls("recording_set_trim").at(-1)![1]).toEqual({ startMs: 3_100, endMs: 18_600 });
+      // Nothing more to undo.
+      await key("z", window, { metaKey: true });
+      expect(screen.getByTestId("start-time").textContent).toBe("0:03.1");
+      await key("z", window, { metaKey: true, shiftKey: true });
+      expect(screen.getByTestId("start-time").textContent).toBe("0:03.2");
+      // Ctrl+Y redoes too (Windows, Linux).
+      await key("y", window, { ctrlKey: true });
+      expect(screen.getByTestId("start-time").textContent).toBe("0:03.3");
+    });
+
+    it("a_handle_drag_is_one_undo", async () => {
+      await mount();
+      const end = screen.getByRole("slider", { name: "Trim end" });
+      await act(async () => {
+        fireEvent.pointerDown(end, { clientX: 556 });
+        fireEvent.pointerMove(window, { clientX: 500 });
+        fireEvent.pointerMove(window, { clientX: 480 });
+        fireEvent.pointerUp(window, { clientX: 480 });
+      });
+      await settle();
+      expect(screen.getByTestId("end-time").textContent).toBe("0:16.0");
+      await key("z", window, { metaKey: true });
+      expect(screen.getByTestId("end-time").textContent).toBe("0:18.6");
+    });
+
+    it("the_trim_hint_shows_until_the_first_trim_ever", async () => {
+      await mount();
+      expect(screen.getByText("Drag the blue ends to trim")).toBeTruthy();
+      await key("ArrowRight", screen.getByRole("slider", { name: "Trim start" }));
+      expect(screen.queryByText("Drag the blue ends to trim")).toBeNull();
+      cleanup();
+      await mount();
+      expect(screen.queryByText("Drag the blue ends to trim")).toBeNull();
+    });
+
+    it("the_mic_waveform_shows_under_the_frames_only_with_levels", async () => {
+      await mount();
+      expect(screen.queryByTestId("wave")).toBeNull();
+      cleanup();
+      // 21.4 s of levels: loud in the first second, silent after.
+      init = { ...INIT, mic: true, levels: [...Array(20).fill(255), ...Array(408).fill(0)] } as typeof INIT;
+      await mount();
+      const bars = Array.from(screen.getByTestId("wave").querySelectorAll("rect"));
+      expect(bars.length).toBe(213);
+      expect(Number(bars[0].getAttribute("height"))).toBeGreaterThan(20);
+      expect(Number(bars[100].getAttribute("height"))).toBe(1.5);
+      // Outside the kept range: grey; inside: blue.
+      expect(bars[0].getAttribute("class")).toContain("fill-[#8e96a4]");
+      expect(bars[100].getAttribute("class")).toContain("fill-cursor");
+    });
   });
 });

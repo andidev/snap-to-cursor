@@ -124,7 +124,15 @@ struct Take {
     mic_muted: bool,
     tap: Option<TapWriter>,
     reopened: bool,
+    /// The mic's level while it recorded, one byte (0–255) per [`LEVEL_SLOT_MS`] of take time;
+    /// saved as [`LEVELS_FILE`] when the take stops, for the editor's waveform.
+    levels: Vec<u8>,
 }
+
+/// The take time one mic level stands for, in ms (the meter reads every 50 ms).
+pub const LEVEL_SLOT_MS: u64 = 50;
+/// The take's mic levels beside its video (see [`Take::levels`]).
+pub const LEVELS_FILE: &str = "levels.bin";
 
 impl Take {
     fn media(&mut self) -> &mut Media {
@@ -345,6 +353,31 @@ impl RecSession {
         st.take.as_ref().map_or(0, |t| t.elapsed(now))
     }
 
+    /// The meter read the take's mic at `db` (dBFS): kept at the take's time now, for the
+    /// editor's waveform. Only while recording the mic unmuted; the gaps (paused, muted) stay 0.
+    pub fn note_level(&self, db: f32) {
+        let level = crate::recording::meter::wave_level_of_db(db);
+        let mut st = self.lock();
+        if st.phase != Phase::Recording {
+            return;
+        }
+        let now = self.clock.now_ms();
+        let Some(t) = st.take.as_mut() else { return };
+        if !t.mic || t.mic_muted {
+            return;
+        }
+        let slot = (t.elapsed(now) / LEVEL_SLOT_MS) as usize;
+        // A take of hours is still small: 72 KB an hour.
+        if slot > 4 * 3600 * 1000 / LEVEL_SLOT_MS as usize {
+            return;
+        }
+        if t.levels.len() <= slot {
+            t.levels.resize(slot + 1, 0);
+        }
+        let v = (level.clamp(0.0, 1.0) * 255.0).round() as u8;
+        t.levels[slot] = t.levels[slot].max(v);
+    }
+
     pub fn disk_warning(&self) -> bool {
         self.lock().disk_warning
     }
@@ -537,6 +570,7 @@ impl RecSession {
             mic_muted: false,
             tap: None,
             reopened: false,
+            levels: Vec::new(),
         });
         self.set_phase(st, Phase::Recording);
         self.spawn_threads(st.gen, rx);
@@ -660,6 +694,11 @@ impl RecSession {
             eprintln!("writing events.json failed: {e}");
         }
         self.write_record(&take.dir, &take.record);
+        if !take.levels.is_empty() {
+            if let Err(e) = std::fs::write(take.dir.join(LEVELS_FILE), &take.levels) {
+                eprintln!("writing {LEVELS_FILE} failed: {e}");
+            }
+        }
         let init = take.init();
         st.take = Some(take);
         st.disk_warning = false;
@@ -1238,6 +1277,7 @@ impl RecSession {
             mic_muted: false,
             tap: None,
             reopened: true,
+            levels: Vec::new(),
         };
         let init = take.init();
         st.take = Some(take);
@@ -1822,6 +1862,41 @@ mod tests {
         assert_eq!(r.s.metered_mic(), None);
         r.s.stop().unwrap();
         assert!(!r.s.recording_mic_muted());
+    }
+
+    #[test]
+    fn the_mic_levels_follow_the_take_clock_and_are_saved_for_the_editor() {
+        let r = rig();
+        r.settings.update(|c| c.mic_device = Some("usb-1".into())).unwrap();
+        let dir = start(&r);
+        r.s.note_level(-33.0);
+        r.clock.advance(100);
+        r.s.note_level(-6.0);
+        // Muted: not kept.
+        r.s.toggle_mic_mute().unwrap();
+        r.clock.advance(100);
+        r.s.note_level(-6.0);
+        r.s.toggle_mic_mute().unwrap();
+        // Paused: not kept, and the take's clock stands still.
+        r.s.pause();
+        r.clock.advance(5_000);
+        r.s.note_level(-6.0);
+        r.s.resume();
+        r.clock.advance(100);
+        r.s.note_level(-60.0 + 54.0 * 0.2);
+        r.s.stop().unwrap();
+        let levels = std::fs::read(dir.join(LEVELS_FILE)).unwrap();
+        // -33 dB is half way up the waveform's -60…-6 dB; speech no longer fills it.
+        assert_eq!(levels, vec![128, 0, 255, 0, 0, 0, 51]);
+    }
+
+    #[test]
+    fn a_take_without_the_mic_has_no_levels() {
+        let r = rig();
+        let dir = start(&r);
+        r.s.note_level(-6.0);
+        r.s.stop().unwrap();
+        assert!(!dir.join(LEVELS_FILE).exists());
     }
 
     #[test]

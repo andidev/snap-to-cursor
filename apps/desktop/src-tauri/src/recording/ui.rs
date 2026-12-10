@@ -800,7 +800,12 @@ fn set_up_controls(app: &AppHandle, rec: Arc<Recording>) {
     #[cfg(not(target_os = "linux"))]
     follow_pill_pointer(app.clone(), rec.clone());
     let meter_rec = rec.clone();
-    crate::recording::meter::start(app.clone(), move |_| meter_wants(&meter_rec));
+    let level_rec = rec.clone();
+    crate::recording::meter::start(
+        app.clone(),
+        move |_| meter_wants(&meter_rec),
+        move |level| level_rec.session.note_level(level),
+    );
     tick(app.clone(), rec);
 }
 
@@ -1914,6 +1919,9 @@ pub struct EditorView {
     pub video_label: &'static str,
     /// Reopened after a failed export: why it failed (the editor's red pill).
     pub failed: Option<String>,
+    /// The mic's level, one byte per [`crate::recording::session::LEVEL_SLOT_MS`] of take time
+    /// (empty without the mic, or for a take from before), for the waveform under the frames.
+    pub levels: Vec<u8>,
 }
 
 /// The container the export is called in the editor: `WebM` when the recorder exports WebM.
@@ -1949,8 +1957,14 @@ pub fn editor_view(
             Export::Failed { reason } if reason != "cancelled" => Some(reason),
             _ => None,
         });
+    let levels = init
+        .take
+        .parent()
+        .and_then(|d| std::fs::read(d.join(crate::recording::session::LEVELS_FILE)).ok())
+        .unwrap_or_default();
     EditorView {
         init,
+        levels,
         video_url,
         width,
         height,

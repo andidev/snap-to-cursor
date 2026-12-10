@@ -53,6 +53,17 @@ pub fn level_of_db(db: f32) -> f32 {
     ((db - FLOOR_DB) / (FULL_DB - FLOOR_DB)).clamp(0.0, 1.0)
 }
 
+/// A level in dBFS for the editor's waveform, 0–1: a far wider range than the icon's, so speech
+/// sits mid-height and only shouting reaches the top (the icon's range saturates on speech).
+pub fn wave_level_of_db(db: f32) -> f32 {
+    const WAVE_FLOOR_DB: f32 = -60.0;
+    const WAVE_FULL_DB: f32 = -6.0;
+    if !db.is_finite() {
+        return 0.0;
+    }
+    ((db - WAVE_FLOOR_DB) / (WAVE_FULL_DB - WAVE_FLOOR_DB)).clamp(0.0, 1.0)
+}
+
 /// The RMS of 16-bit PCM in dBFS; None for no samples.
 pub fn rms_db(samples: &[i16]) -> Option<f32> {
     if samples.is_empty() {
@@ -187,7 +198,12 @@ pub fn kick() {
 
 /// Starts the meter thread. `want` says which mic to meter now (see [`wanted`]); it is asked on
 /// every kick and, while metering, every tick (Mic and its permission can change meanwhile).
-pub fn start(app: AppHandle, want: impl Fn(&AppHandle) -> Option<String> + Send + 'static) {
+/// `heard` gets each raw reading in dBFS (before smoothing), for the take's waveform.
+pub fn start(
+    app: AppHandle,
+    want: impl Fn(&AppHandle) -> Option<String> + Send + 'static,
+    heard: impl Fn(f32) + Send + 'static,
+) {
     let (tx, rx) = mpsc::channel::<()>();
     if KICK.set(Mutex::new(tx)).is_err() {
         return;
@@ -232,7 +248,11 @@ pub fn start(app: AppHandle, want: impl Fn(&AppHandle) -> Option<String> + Send 
                 let Some(source) = control.source() else {
                     continue;
                 };
-                let target = source.read_db().map_or(0.0, level_of_db);
+                let db = source.read_db();
+                if let Some(db) = db {
+                    heard(db);
+                }
+                let target = db.map_or(0.0, level_of_db);
                 let level = smooth.step(target);
                 // Two decimals are plenty for the icon; an unchanged level isn't sent again.
                 let level = (level * 100.0).round() / 100.0;
