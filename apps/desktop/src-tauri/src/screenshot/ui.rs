@@ -609,6 +609,10 @@ pub async fn picker_current(app: AppHandle, display: u32) -> Option<ShowPayload>
 /// ⌘⇧1 or the menu's Take Screenshot. The session may wait on a pick being saved or ask for
 /// permission, so it runs on a background thread.
 pub fn take_screenshot(app: &AppHandle) {
+    // Waiting to record is the Video picker's last step: switch from it, as in the picker.
+    if crate::recording::ui::cancel_waiting(app) {
+        eprintln!("screenshot: the shortcut cancelled the recording that was waiting");
+    }
     open_picker(app, PickerMode::Photo);
 }
 

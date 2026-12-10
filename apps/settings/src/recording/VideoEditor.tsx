@@ -42,6 +42,7 @@ interface Trim {
 
 const GIF_HINT = "GIFs are kept under 30 s; trim to enable";
 const ESC_AGAIN_EVENT = "recording://esc-again";
+const FINISH_REQUEST_EVENT = "recording://finish-request";
 /** Room above the video, under it before the filmstrip, and kept clear for the bar, in points. */
 const TOP_PT = 22 + TITLE_PT;
 /** Room for the play head's time and the kept length's tag above the frames. */
@@ -113,11 +114,13 @@ export default function VideoEditor() {
       })
       .catch((e) => setError(String(e)));
     const un = listen(ESC_AGAIN_EVENT, () => setEscArmed(true));
+    const finish = listen(FINISH_REQUEST_EVENT, () => void doneRef.current(true));
     const resize = () => setView({ w: window.innerWidth, h: window.innerHeight });
     window.addEventListener("resize", resize);
     return () => {
       live = false;
       void un.then((f) => f());
+      void finish.then((f) => f());
       window.removeEventListener("resize", resize);
     };
   }, []);
@@ -270,14 +273,19 @@ export default function VideoEditor() {
 
   // ---- Done and Esc -------------------------------------------------------------------------
 
-  const done = useCallback(async () => {
+  // thenPick: the record shortcut asked for Done, and the Video picker opens after.
+  const done = useCallback(async (thenPick = false) => {
     if (busy || gone || !init) return;
     setBusy(true);
     setError(null);
     video.current?.pause();
     try {
       await saving.current.catch(() => {});
-      await invoke("recording_done", { format: gifOff ? "mp4" : format, goesTo: "clipboard" });
+      await invoke("recording_done", {
+        format: gifOff ? "mp4" : format,
+        goesTo: "clipboard",
+        ...(thenPick ? { thenPick: true } : {}),
+      });
       // The app closes the window.
       setGone(true);
     } catch (e) {
@@ -286,6 +294,9 @@ export default function VideoEditor() {
       setBusy(false);
     }
   }, [busy, gone, init, format, gifOff]);
+  // The shortcut's listener is set up once; it calls the latest Done.
+  const doneRef = useRef(done);
+  doneRef.current = done;
 
   const esc = useCallback(async () => {
     if (busy || gone || !init) return;

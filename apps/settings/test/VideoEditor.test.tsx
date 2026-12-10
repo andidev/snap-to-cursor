@@ -226,6 +226,18 @@ describe("video editor", () => {
     expect(calls("recording_done")).toHaveLength(1);
   });
 
+  it("the_record_shortcut_runs_done_and_asks_for_the_picker_after", async () => {
+    await mount();
+    await act(async () => {
+      for (const h of handlers["recording://finish-request"] ?? []) h({ payload: null });
+    });
+    await settle();
+    expect(calls("recording_done")).toEqual([
+      ["recording_done", { format: "mp4", goesTo: "clipboard", thenPick: true }],
+    ]);
+    expect(screen.queryByRole("button", { name: /Done/ })).toBeNull();
+  });
+
   it("done_error_shows_the_red_pill_and_stays_open", async () => {
     doneError = "GIFs are kept under 30 s; trim to enable";
     await mount();

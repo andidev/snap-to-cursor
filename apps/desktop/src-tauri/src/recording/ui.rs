@@ -49,6 +49,8 @@ pub const ASK_EVENT: &str = "recording://ask";
 /// Rust → editor: its close button was the first Esc ("Press Esc again to discard this
 /// recording").
 pub const ESC_AGAIN_EVENT: &str = "recording://esc-again";
+/// The record shortcut while editing: the editor runs Done, and the Video picker opens after.
+pub const FINISH_REQUEST_EVENT: &str = "recording://finish-request";
 /// The tray icon's id (set by the app), for its title.
 pub const TRAY_ID: &str = "main";
 
@@ -159,6 +161,10 @@ pub enum ShortcutAction {
     Stopped,
     /// A take was starting (the portal's dialog up): it is thrown away once started.
     Cancelled,
+    /// Waiting for the start key, or counting down: back to nothing, as Esc does.
+    CancelledWaiting,
+    /// The editor is open: it finishes (Done), then the Video picker opens.
+    FinishEditor,
     Ignored,
 }
 
@@ -542,14 +548,19 @@ pub fn tray_title(phase: Phase, elapsed_ms: u64, pct: u8, failed: bool) -> Optio
     }
 }
 
-/// The record shortcut: Idle opens the picker in Video mode, Recording or Paused stops (the
-/// editor then opens), anything else is ignored. Blocks while stopping.
+/// The record shortcut: Idle opens the picker in Video mode, Ready or Countdown goes back to
+/// nothing (the same shortcut closes what it opened), Recording or Paused stops (the editor
+/// then opens), Editing asks the editor to finish. Blocks while stopping.
 pub fn on_record_shortcut(session: &RecSession) -> ShortcutAction {
     if session.cancel_start() {
         return ShortcutAction::Cancelled;
     }
     match session.phase() {
         Phase::Idle if session.can_start() => ShortcutAction::OpenPicker,
+        Phase::Ready | Phase::Countdown if session.cancel_waiting() => {
+            ShortcutAction::CancelledWaiting
+        }
+        Phase::Editing => ShortcutAction::FinishEditor,
         Phase::Recording | Phase::Paused => match session.stop() {
             Ok(_) => ShortcutAction::Stopped,
             Err(e) => {
@@ -1126,10 +1137,24 @@ pub fn record_shortcut_pressed(app: &AppHandle) {
             TauriNotifier(app.clone()).notify(title, body);
             return;
         }
-        if on_record_shortcut(&rec.session) == ShortcutAction::OpenPicker {
-            crate::screenshot::ui::record_screen(&app);
+        match on_record_shortcut(&rec.session) {
+            ShortcutAction::OpenPicker => crate::screenshot::ui::record_screen(&app),
+            ShortcutAction::FinishEditor => {
+                for (label, _) in app.webview_windows() {
+                    if is_editor(&label) {
+                        let _ = app.emit_to(EventTarget::webview_window(label), FINISH_REQUEST_EVENT, ());
+                    }
+                }
+            }
+            _ => {}
         }
     });
+}
+
+/// The screenshot shortcut (or Take Screenshot): a recording still waiting for its start key
+/// or counting down goes back to nothing first, so the Photo picker never opens over it.
+pub fn cancel_waiting(app: &AppHandle) -> bool {
+    state(app).is_some_and(|r| r.session.cancel_waiting())
 }
 
 /// Puts the recording lines in the tray menu, around its Take Screenshot item, and keeps them
@@ -2042,8 +2067,14 @@ pub async fn recording_esc(app: AppHandle) -> Result<Ask, String> {
 /// Done in the editor: the export starts in the background, and the format and Goes to
 /// become the saved setting.
 #[tauri::command]
-pub async fn recording_done(app: AppHandle, format: Format, goes_to: GoesTo) -> Result<(), String> {
-    blocking(&app, move |r| {
+pub async fn recording_done(
+    app: AppHandle,
+    format: Format,
+    goes_to: GoesTo,
+    then_pick: Option<bool>,
+) -> Result<(), String> {
+    let picker = app.clone();
+    let rx = blocking(&app, move |r| {
         r.session
             .done(format, goes_to)
             .map_err(|e| format!("{e:#}"))?;
@@ -2054,9 +2085,34 @@ pub async fn recording_done(app: AppHandle, format: Format, goes_to: GoesTo) -> 
         }) {
             eprintln!("recording: saving the format and Goes to failed: {e}");
         }
-        Ok(())
+        Ok::<_, String>(r.session.subscribe())
     })
-    .await?
+    .await??;
+    if then_pick == Some(true) {
+        // The record shortcut asked for Done: the Video picker opens once the export is over
+        // (Video is only offered with no recording open).
+        tauri::async_runtime::spawn(pick_after_export(picker, rx));
+    }
+    Ok(())
+}
+
+async fn pick_after_export(app: AppHandle, mut rx: tokio::sync::watch::Receiver<Phase>) {
+    if wait_out_export(&mut rx).await == Phase::Idle {
+        crate::screenshot::ui::record_screen(&app);
+    }
+}
+
+/// Waits while `rx` says Exporting; the phase after it (Idle, unless something else began).
+async fn wait_out_export(rx: &mut tokio::sync::watch::Receiver<Phase>) -> Phase {
+    loop {
+        let phase = *rx.borrow_and_update();
+        if phase != Phase::Exporting {
+            return phase;
+        }
+        if rx.changed().await.is_err() {
+            return phase;
+        }
+    }
 }
 
 /// The ready control's Mic: off, or the last device. The first turn-on asks for permission.
@@ -2434,22 +2490,39 @@ mod tests {
     }
 
     #[test]
+    fn the_picker_waits_out_the_export() {
+        let (tx, mut rx) = tokio::sync::watch::channel(Phase::Exporting);
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            tx.send_replace(Phase::Idle);
+            tx
+        });
+        let phase = tauri::async_runtime::block_on(wait_out_export(&mut rx));
+        assert_eq!(phase, Phase::Idle);
+        let _ = t.join();
+    }
+
+    #[test]
     fn shortcut_stops_while_recording() {
         let d = tempfile::tempdir().unwrap();
         let recorder = Arc::new(FakeRecorder::default());
         let s = session(d.path(), recorder.clone());
         // Idle: the picker opens in Video mode.
         assert_eq!(on_record_shortcut(&s), ShortcutAction::OpenPicker);
-        // Ready: ignored.
+        // Ready: back to nothing, as Esc does.
         s.ready(Source::Display { id: 1 }).unwrap();
-        assert_eq!(on_record_shortcut(&s), ShortcutAction::Ignored);
+        assert_eq!(on_record_shortcut(&s), ShortcutAction::CancelledWaiting);
+        assert_eq!(s.phase(), Phase::Idle);
+        assert_eq!(s.source(), None);
+        s.ready(Source::Display { id: 1 }).unwrap();
         s.record().unwrap();
         // Recording: stops, and the editor is next.
         assert_eq!(on_record_shortcut(&s), ShortcutAction::Stopped);
         assert_eq!(recorder.stops.load(Ordering::SeqCst), 1);
         assert_eq!(s.phase(), Phase::Editing);
-        // Editing: ignored.
-        assert_eq!(on_record_shortcut(&s), ShortcutAction::Ignored);
+        // Editing: the editor finishes, and the picker follows.
+        assert_eq!(on_record_shortcut(&s), ShortcutAction::FinishEditor);
+        assert_eq!(s.phase(), Phase::Editing);
         // Paused stops too (a 21 s take: the second Esc discards it).
         assert_eq!(s.esc(), Ask::EscAgain);
         s.esc();

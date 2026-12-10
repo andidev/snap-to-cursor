@@ -490,6 +490,18 @@ impl RecSession {
         self.start_take(&mut st, source)
     }
 
+    /// The screenshot or record shortcut while waiting for the start key or counting down:
+    /// back to nothing, as Esc does (true). Any other phase is left alone (false).
+    pub fn cancel_waiting(&self) -> bool {
+        let mut st = self.lock();
+        if !matches!(st.phase, Phase::Ready | Phase::Countdown) {
+            return false;
+        }
+        st.source = None;
+        self.set_phase(&mut st, Phase::Idle);
+        true
+    }
+
     /// A key during the countdown: nothing is recorded, as Esc in the picker.
     pub fn cancel_countdown(&self) {
         let mut st = self.lock();
@@ -1656,6 +1668,19 @@ mod tests {
         assert!(!r.s.cancel_start());
         assert_eq!(r.s.phase(), Phase::Recording);
         assert!(dir.exists());
+    }
+
+    #[test]
+    fn a_shortcut_while_waiting_goes_back_to_nothing_and_leaves_a_take_alone() {
+        let r = rig();
+        r.s.ready(src()).unwrap();
+        assert!(r.s.cancel_waiting());
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert_eq!(r.s.source(), None);
+        // A take that is running is not touched.
+        let _dir = start(&r);
+        assert!(!r.s.cancel_waiting());
+        assert_eq!(r.s.phase(), Phase::Recording);
     }
 
     #[test]
