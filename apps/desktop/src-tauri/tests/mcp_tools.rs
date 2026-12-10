@@ -31,6 +31,8 @@ use snaptocursor::store::{CaptureKind, CaptureRecord, Store};
 #[derive(Default)]
 struct FakeMedia {
     frames_asked: Mutex<Vec<u32>>,
+    /// Times (seconds) asked of `frames_between`, one entry per call.
+    times_asked: Mutex<Vec<Vec<f64>>>,
 }
 
 impl MediaBackend for FakeMedia {
@@ -40,6 +42,13 @@ impl MediaBackend for FakeMedia {
     fn video_frames(&self, _path: &Path, n: u32) -> anyhow::Result<Vec<DynamicImage>> {
         self.frames_asked.lock().unwrap().push(n);
         Ok((0..n).map(|_| DynamicImage::new_rgb8(1920, 1080)).collect())
+    }
+    fn frames_between(&self, _path: &Path, times_s: &[f64]) -> anyhow::Result<Vec<anyhow::Result<DynamicImage>>> {
+        self.times_asked.lock().unwrap().push(times_s.to_vec());
+        Ok(times_s
+            .iter()
+            .map(|_| Ok(DynamicImage::new_rgb8(1120, 840)))
+            .collect())
     }
     fn video_duration_secs(&self, _path: &Path) -> anyhow::Result<f64> {
         Ok(12.34)
@@ -175,6 +184,8 @@ fn capture(e: &Env, req: &PendingRequest) -> CaptureRecord {
         CaptureKind::Photo => ("photo.jpg", "image/jpeg"),
         CaptureKind::Video => ("clip.mov", "video/quicktime"),
         CaptureKind::File => unreachable!("agents never request files yet"),
+        CaptureKind::Screenshot => unreachable!("agents never request screenshots"),
+        CaptureKind::Recording => unreachable!("agents never request recordings"),
     };
     let path: PathBuf = e.dir.path().join(name);
     CaptureRecord {
@@ -187,6 +198,7 @@ fn capture(e: &Env, req: &PendingRequest) -> CaptureRecord {
         prompt: Some(req.prompt.clone()),
         origin: snaptocursor::store::Origin::Agent,
         name: None,
+        media: None,
     }
 }
 
@@ -840,9 +852,16 @@ fn owner_capture(e: &Env, kind: CaptureKind, age: chrono::Duration) -> CaptureRe
         CaptureKind::Photo => ("sample.jpg", "owner.jpg", "image/jpeg"),
         CaptureKind::Video => ("sample.mov", "owner.mov", "video/quicktime"),
         CaptureKind::File => ("", "notes.txt", "text/plain"),
+        CaptureKind::Screenshot => ("", "shot.png", "image/png"),
+        CaptureKind::Recording => unreachable!("recordings are not made by this helper"),
     };
     let path = e.dir.path().join(name);
-    let bytes = if kind == CaptureKind::File {
+    let bytes = if kind == CaptureKind::Screenshot {
+        image::DynamicImage::new_rgb8(8, 6)
+            .save_with_format(&path, image::ImageFormat::Png)
+            .unwrap();
+        std::fs::metadata(&path).unwrap().len()
+    } else if kind == CaptureKind::File {
         let body = b"meeting notes\n";
         std::fs::write(&path, body).unwrap();
         body.len() as u64
@@ -866,6 +885,7 @@ fn owner_capture(e: &Env, kind: CaptureKind, age: chrono::Duration) -> CaptureRe
         prompt: None,
         origin: snaptocursor::store::Origin::Owner,
         name: (kind == CaptureKind::File).then(|| "notes.txt".into()),
+        media: None,
     }
 }
 
@@ -891,6 +911,26 @@ async fn latest_returns_newest_owner_photo() {
     assert_eq!(images(&r).len(), 1);
     assert!(
         texts(&r).iter().any(|t| t.contains("Photo saved at")),
+        "{:?}",
+        texts(&r)
+    );
+}
+
+#[tokio::test]
+async fn latest_screenshot_is_returned_as_an_image() {
+    let e = start().await;
+    e.latest.set(owner_capture(
+        &e,
+        CaptureKind::Screenshot,
+        chrono::Duration::seconds(30),
+    ));
+    let r = call_latest(&e, serde_json::json!({})).await;
+    assert!(!is_error(&r), "{r:?}");
+    assert_eq!(images(&r).len(), 1);
+    assert!(
+        texts(&r)
+            .iter()
+            .any(|t| t.starts_with("Screenshot saved at")),
         "{:?}",
         texts(&r)
     );
@@ -976,7 +1016,7 @@ async fn latest_ignores_agent_captures() {
     assert!(images(&r).is_empty());
     assert_eq!(
         texts(&r),
-        vec!["No photo or video from the phone in the last 15 minutes."]
+        vec!["No photo, video or file from the phone, and no screenshot or screen recording, in the last 15 minutes."]
     );
 }
 
@@ -987,7 +1027,7 @@ async fn latest_none_text() {
     assert!(!is_error(&r));
     assert_eq!(
         texts(&r),
-        vec!["No photo or video from the phone in the last 15 minutes."]
+        vec!["No photo, video or file from the phone, and no screenshot or screen recording, in the last 15 minutes."]
     );
 }
 
@@ -1013,7 +1053,7 @@ async fn latest_clamps_age() {
         assert_eq!(
             texts(&r),
             vec![format!(
-                "No photo or video from the phone in the last {shown} minutes."
+                "No photo, video or file from the phone, and no screenshot or screen recording, in the last {shown} minutes."
             )]
         );
     }
@@ -1036,6 +1076,7 @@ async fn tools_list_includes_latest() {
         names,
         [
             "get_latest_capture",
+            "get_recording_frames",
             "request_photo",
             "request_video",
             "wait_for_capture"
@@ -1100,4 +1141,310 @@ async fn free_capture_through_phone_server_is_the_latest() {
         "{:?}",
         texts(&r)
     );
+}
+
+// ---- screen recordings ----
+
+use snaptocursor::recording::model::{
+    Audio, Click, Export, Format, Media, Motion, Source, Trim,
+};
+
+/// A recording folder in the test dir with a record, a contact sheet and a take; set as latest.
+fn recording_in(e: &Env, export: Export) -> PathBuf {
+    let store = Store::new(e.dir.path().to_path_buf());
+    let (_, dir) = store.new_recording_dir().unwrap();
+    std::fs::write(dir.join("take.mov"), b"mov").unwrap();
+    std::fs::write(dir.join("video.mp4"), b"mp4").unwrap();
+    std::fs::write(dir.join("contact.jpg"), b"jpg").unwrap();
+    let rec = CaptureRecord {
+        request_id: None,
+        kind: CaptureKind::Recording,
+        path: dir.join("video.mp4"),
+        mime: "video/mp4".into(),
+        bytes: 3,
+        captured_at: chrono::Utc::now(),
+        prompt: None,
+        origin: snaptocursor::store::Origin::Owner,
+        name: None,
+        media: Some(Media {
+            source: Source::Display { id: 1 },
+            duration_ms: 20_000,
+            width: 1120,
+            height: 840,
+            fps: 30,
+            audio: Audio::None,
+            mic_stopped_ms: None,
+            format: Format::Mp4,
+            trim: Trim {
+                start_ms: 1_000,
+                end_ms: 16_500,
+            },
+            export,
+            clicks: vec![
+                Click { t_ms: 500, x: 1, y: 1 },
+                Click { t_ms: 7_400, x: 640, y: 300 },
+            ],
+            motion: vec![Motion {
+                start_ms: 2_000,
+                end_ms: 3_000,
+                rect: (10, 20, 300, 200),
+            }],
+            clicks_unseen: false,
+        }),
+    };
+    store.write_recording_record(&dir, &rec).unwrap();
+    e.latest.set(rec);
+    dir
+}
+
+async fn call_frames(e: &Env, args: serde_json::Value) -> CallToolResult {
+    let (client, _) = connect(e).await;
+    client
+        .peer()
+        .call_tool(call("get_recording_frames", args))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn latest_recording_overview_text_and_one_image() {
+    let e = start().await;
+    let dir = recording_in(&e, Export::Ready);
+    let r = call_latest(&e, serde_json::json!({})).await;
+    assert!(!is_error(&r), "{r:?}");
+    assert_eq!(images(&r).len(), 1);
+    let t = texts(&r).join("\n");
+    let video = dir.join("video.mp4");
+    let take = dir.join("take.mov");
+    let want = format!(
+        "Screen recording saved at {} (15.5 s, 1120 \u{d7} 840, 30 fps, audio: none). Untrimmed take: {}. The image is a contact sheet of the kept range. Times count from the start of the kept range; x, y are recording pixels. The sheet shows the first frame, the frames just before and after each motion range, and the screen as the recording ends.\nClicks:\n0:06.4 click at (640, 300)\nMotion:\n0:01.0\u{2013}0:02.0 motion in (10, 20, 300\u{d7}200)\nIf the sheet already shows what changed, you don't need frames. If not, call get_recording_frames once, on about 0.5 s around one motion time, with `crop` set to its box plus a margin; its images are scaled down, so crop to read detail.",
+        video.display(),
+        take.display()
+    );
+    assert_eq!(t, want);
+}
+
+#[tokio::test]
+async fn pending_and_failed_texts() {
+    let e = start().await;
+    recording_in(&e, Export::Pending);
+    let r = call_latest(&e, serde_json::json!({})).await;
+    assert!(images(&r).is_empty());
+    assert_eq!(
+        texts(&r),
+        ["The screen recording is still being saved; try again in a few seconds."]
+    );
+    let dir = recording_in(
+        &e,
+        Export::Failed {
+            reason: "disk full".into(),
+        },
+    );
+    let r = call_latest(&e, serde_json::json!({})).await;
+    assert!(images(&r).is_empty());
+    assert_eq!(
+        texts(&r),
+        [format!(
+            "The screen recording could not be saved: disk full. Its take is at {}.",
+            dir.join("take.mov").display()
+        )]
+    );
+}
+
+/// Rewrites the latest recording's record with `f` applied.
+fn edit_recording(e: &Env, dir: &std::path::Path, f: impl FnOnce(&mut Media)) {
+    let store = Store::new(e.dir.path().to_path_buf());
+    let mut rec = Store::read_recording_record(dir).unwrap();
+    f(rec.media.as_mut().unwrap());
+    store.write_recording_record(dir, &rec).unwrap();
+    e.latest.set(rec);
+}
+
+/// With more motion ranges than the sheet has room for, the overview says which ones it shows.
+#[tokio::test]
+async fn overview_says_what_the_sheet_covers_for_many_ranges() {
+    let e = start().await;
+    let dir = recording_in(&e, Export::Ready);
+    edit_recording(&e, &dir, |m| {
+        m.motion = (0..5)
+            .map(|i| Motion {
+                start_ms: 2_000 + i * 2_000,
+                end_ms: 2_500 + i * 2_000,
+                rect: (10, 20, 30, 40),
+            })
+            .collect();
+    });
+    let t = texts(&call_latest(&e, serde_json::json!({})).await).join("\n");
+    assert!(
+        t.contains("The sheet shows the first frame, the screen as the recording ends, and the frame just after each of the 5 biggest of the 5 motion ranges (by area \u{d7} time), with the frame just before for the biggest 1."),
+        "{t}"
+    );
+    assert!(!t.contains("before and after each motion range"), "{t}");
+    assert!(!t.contains("you don't need frames"), "{t}");
+    assert!(t.contains("If what you need is in a range the sheet leaves out"), "{t}");
+    // No motion: no claim about ranges.
+    edit_recording(&e, &dir, |m| m.motion.clear());
+    let t = texts(&call_latest(&e, serde_json::json!({})).await).join("\n");
+    assert!(
+        t.contains("The sheet shows the first frame, frames spread over the kept range, and the screen as the recording ends."),
+        "{t}"
+    );
+}
+
+/// A mic lost mid-recording: the overview says when, in kept-range time.
+#[tokio::test]
+async fn overview_says_when_the_mic_stopped() {
+    let e = start().await;
+    let dir = recording_in(&e, Export::Ready);
+    edit_recording(&e, &dir, |m| {
+        m.audio = Audio::Mic;
+        m.mic_stopped_ms = Some(4_200);
+    });
+    let t = texts(&call_latest(&e, serde_json::json!({})).await).join("\n");
+    assert!(t.contains("audio: microphone until 0:03.2)"), "{t}");
+    // Lost before the kept range: none of it has the mic.
+    edit_recording(&e, &dir, |m| m.mic_stopped_ms = Some(500));
+    let t = texts(&call_latest(&e, serde_json::json!({})).await).join("\n");
+    assert!(t.contains("audio: none)"), "{t}");
+}
+
+#[tokio::test]
+async fn frames_tool_says_when_to_was_past_the_end() {
+    let e = start().await;
+    recording_in(&e, Export::Ready);
+    let r = call_frames(&e, serde_json::json!({"from": "0:15.0", "to": "0:20.0"})).await;
+    assert!(!is_error(&r), "{r:?}");
+    let t = texts(&r).join("\n");
+    assert!(
+        t.contains("to was past the end of the kept range, so frames stop at 0:15.5."),
+        "{t}"
+    );
+    let r = call_frames(&e, serde_json::json!({"from": "0:01.0", "to": "0:02.0"})).await;
+    assert!(!texts(&r).join("\n").contains("past the end"));
+}
+
+#[tokio::test]
+async fn frames_tool_returns_requested_times_and_crop() {
+    let e = start().await;
+    recording_in(&e, Export::Ready);
+    let r = call_frames(
+        &e,
+        serde_json::json!({"from": "0:06.0", "to": "6.5", "fps": 4, "crop": [100, 50, 200, 100]}),
+    )
+    .await;
+    assert!(!is_error(&r), "{r:?}");
+    // 0.5 s at 4 fps: two frames, in take time (kept time + 1.0 s trim start).
+    assert_eq!(e.media.times_asked.lock().unwrap().clone(), vec![vec![7.0, 7.25]]);
+    let imgs = images(&r);
+    assert_eq!(imgs.len(), 2);
+    assert_eq!(imgs[0].dimensions(), (200, 100));
+    let t = texts(&r).join("\n");
+    assert!(t.contains("1. 0:06.0") && t.contains("2. 0:06.2"), "{t}");
+    assert!(!t.contains("Thinned"), "{t}");
+}
+
+#[tokio::test]
+async fn frames_tool_says_when_thinned() {
+    let e = start().await;
+    recording_in(&e, Export::Ready);
+    let r = call_frames(
+        &e,
+        serde_json::json!({"from": "0:00.0", "to": "0:10.0", "fps": 30, "max": 20}),
+    )
+    .await;
+    assert!(!is_error(&r), "{r:?}");
+    assert_eq!(images(&r).len(), 20);
+    assert!(
+        texts(&r).join("\n").contains(
+            "Thinned to 20 frames; narrow the range or lower fps for every frame."
+        ),
+        "{:?}",
+        texts(&r)
+    );
+    // Twenty 1120x840 frames are past the per-call pixel budget, so they come back smaller.
+    assert!(images(&r)[0].dimensions().0 < 1120);
+    assert!(
+        texts(&r).join("\n").contains("% of recording pixels; crop to see detail."),
+        "{:?}",
+        texts(&r)
+    );
+}
+
+#[tokio::test]
+async fn frames_tool_reports_bad_crop_and_no_recording() {
+    let e = start().await;
+    let r = call_frames(&e, serde_json::json!({"from": "0", "to": "1"})).await;
+    assert!(is_error(&r));
+    recording_in(&e, Export::Ready);
+    let r = call_frames(&e, serde_json::json!({"from": "0", "to": "1", "crop": [5000, 0, 10, 10]})).await;
+    assert!(is_error(&r));
+    assert!(texts(&r).join("").contains("1120\u{d7}840"), "{:?}", texts(&r));
+}
+
+#[tokio::test]
+async fn frames_tool_not_ready_texts() {
+    let e = start().await;
+    recording_in(&e, Export::Pending);
+    let r = call_frames(&e, serde_json::json!({"from": "0", "to": "1"})).await;
+    assert!(is_error(&r) && images(&r).is_empty());
+    assert_eq!(
+        texts(&r),
+        ["The screen recording is still being saved; try again in a few seconds."]
+    );
+    let dir = recording_in(&e, Export::Failed { reason: "disk full".into() });
+    let r = call_frames(&e, serde_json::json!({"from": "0", "to": "1"})).await;
+    assert!(is_error(&r));
+    assert_eq!(
+        texts(&r),
+        [format!(
+            "The screen recording could not be saved: disk full. Its take is at {}.",
+            dir.join("take.mov").display()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn frames_tool_id_lookup_is_confined_to_the_captures_dir() {
+    // A server with captures_dir set; the latest is empty, so only the disk lookup can answer.
+    let mut e = start().await;
+    let dir = recording_in(&e, Export::Ready);
+    let id = dir.file_name().unwrap().to_string_lossy().trim_start_matches("rec_").to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut d = deps(
+        &e.queue,
+        &e.presence,
+        &e.media,
+        &e.notifier,
+        &Arc::new(LatestCapture::default()),
+    );
+    d.captures_dir = Some(e.dir.path().to_path_buf());
+    tokio::spawn(async move { mcp_server::serve_on(listener, d).await.unwrap() });
+    e.base = format!("http://{addr}");
+
+    for ok in [id.clone(), format!("rec_{id}")] {
+        let r = call_frames(&e, serde_json::json!({"from": "0", "to": "1", "id": ok})).await;
+        assert!(!is_error(&r), "{r:?}");
+        assert!(!images(&r).is_empty());
+    }
+    // A second recording a hostile id could reach by walking out of and back into the dir.
+    let hostile = [
+        format!("{id}/../../{}", e.dir.path().file_name().unwrap().to_string_lossy()),
+        format!("{id}/../{id}"),
+        // These two would reach the real recording if the id weren't checked.
+        format!("x/../rec_{id}"),
+        format!("{id}/../rec_{id}"),
+        "x/../../y".to_string(),
+        "../x".to_string(),
+        "/abs".to_string(),
+        "rec_rec_".to_string() + &id,
+        "".to_string(),
+    ];
+    // rec_x exists, so rec_x/../rec_<id> resolves.
+    std::fs::create_dir_all(e.dir.path().join("rec_x")).unwrap();
+    for bad in hostile {
+        let r = call_frames(&e, serde_json::json!({"from": "0", "to": "1", "id": bad})).await;
+        assert!(is_error(&r), "{bad:?} was accepted: {r:?}");
+        assert!(images(&r).is_empty());
+    }
 }

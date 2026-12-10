@@ -295,7 +295,7 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
 fn press_paste(paste: PasteKey) -> anyhow::Result<()> {
     let modifier = match paste {
         PasteKey::Alt => VK_MENU,
-        PasteKey::Ctrl | PasteKey::Cmd => VK_CONTROL,
+        PasteKey::Ctrl | PasteKey::CtrlShift | PasteKey::Cmd => VK_CONTROL,
     };
     let mut inputs = Vec::new();
     for held in [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN] {
@@ -395,6 +395,12 @@ pub fn write_clipboard(input: &PasteInput) -> anyhow::Result<()> {
             cb.set(u32::from(CF_UNICODETEXT.0), &win_rules::unicode_text(&path))
                 .context("could not write the photo to the clipboard")?;
         }
+        CaptureKind::Screenshot => {
+            anyhow::bail!("screenshots are copied by the screenshot session")
+        }
+        CaptureKind::Recording => {
+            anyhow::bail!("recordings are copied by the recording session")
+        }
         CaptureKind::Video | CaptureKind::File => {
             let what = if input.kind == CaptureKind::File {
                 "file"
@@ -411,6 +417,20 @@ pub fn write_clipboard(input: &PasteInput) -> anyhow::Result<()> {
                 .with_context(|| format!("could not write the {what} to the clipboard"))?;
         }
     }
+    Ok(())
+}
+
+/// A finished file onto the clipboard: `CF_HDROP` (Explorer, chat apps) plus its absolute
+/// path as text.
+pub fn write_file_clipboard(path: &Path) -> anyhow::Result<()> {
+    let path = absolute(path);
+    let cb = Clipboard::open()?;
+    // SAFETY: the clipboard is open.
+    unsafe { EmptyClipboard() }.context("could not clear the clipboard")?;
+    cb.set(u32::from(CF_HDROP.0), &win_rules::hdrop(&[&path]))
+        .context("could not write the file to the clipboard")?;
+    cb.set(u32::from(CF_UNICODETEXT.0), &win_rules::unicode_text(&path))
+        .context("could not write the file to the clipboard")?;
     Ok(())
 }
 
@@ -434,7 +454,7 @@ impl Permissions for WinPermissions {
         let uri = match which {
             PermissionPane::Notifications => "ms-settings:notifications",
             PermissionPane::Network => "ms-settings:network-status",
-            PermissionPane::Accessibility => return,
+            PermissionPane::Accessibility | PermissionPane::ScreenRecording => return,
         };
         crate::platform::reveal(Path::new(uri));
     }
@@ -480,6 +500,20 @@ mod tests {
             let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
             let _ = GlobalUnlock(HGLOBAL(h.0));
             Some(s)
+        }
+    }
+
+    #[test]
+    #[ignore = "overwrites the Windows clipboard"]
+    fn win_clipboard_file_is_hdrop_and_path() {
+        let _g = CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("take.mp4");
+        std::fs::write(&f, b"x").unwrap();
+        write_file_clipboard(&f).unwrap();
+        assert_eq!(read_text().as_deref(), Some(absolute(&f).as_str()));
+        unsafe {
+            assert!(IsClipboardFormatAvailable(u32::from(CF_HDROP.0)).is_ok());
         }
     }
 

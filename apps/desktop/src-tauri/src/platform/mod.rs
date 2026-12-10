@@ -1,14 +1,24 @@
 //! Per-OS paths, names and shell actions. macOS keeps what 0.1.0 did (`macos.rs`); Windows
-//! lives in `windows.rs`. Each backend provides:
+//! lives in `windows.rs`, Linux in `linux.rs` (its pure rules in `linux_rules.rs`). Each backend provides:
 //!
 //! - `data_base()`: the per-user folder the app's data folder sits in.
 //! - `downloads_dir()`: where "Save to folder" saves until a custom folder is chosen.
 //! - `reveal(dir)`: show a folder in Finder or File Explorer.
+//! - `open_url(url)`: open a web page in the default browser.
 //! - `launch_app()`: start the app from the stdio shim.
 //! - `local_host_name()`, `computer_name()`: the computer's network and display names.
 //! - `own_ipv6_prefixes()`: the computer's IPv6 addresses and prefix lengths.
 //! - `drop_unacked_after(stream, secs)`: drop a connection whose data goes unacknowledged.
 //! - `quarantine(path)`: mark a received file as downloaded.
+
+#[cfg(unix)]
+mod ifaddrs;
+pub mod linux_rules;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::*;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -19,10 +29,10 @@ pub use macos::*;
 mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::*;
-#[cfg(target_os = "windows")]
-mod windows_mdns;
-#[cfg(target_os = "windows")]
-pub use windows_mdns::start_mdns_responder;
+#[cfg(any(windows, target_os = "linux"))]
+mod mdns_responder;
+#[cfg(any(windows, target_os = "linux"))]
+pub use mdns_responder::{start_mdns_responder, ResponderScope};
 
 /// What a platform calls the computer in owner-facing text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -30,12 +40,15 @@ pub use windows_mdns::start_mdns_responder;
 pub enum Platform {
     Mac,
     Windows,
+    Linux,
 }
 
 impl Platform {
     pub const fn current() -> Platform {
         if cfg!(target_os = "windows") {
             Platform::Windows
+        } else if cfg!(target_os = "linux") {
+            Platform::Linux
         } else {
             Platform::Mac
         }
@@ -45,7 +58,7 @@ impl Platform {
     pub const fn computer(self) -> &'static str {
         match self {
             Platform::Mac => "Mac",
-            Platform::Windows => "PC",
+            Platform::Windows | Platform::Linux => "PC",
         }
     }
 }
@@ -73,6 +86,8 @@ mod tests {
     fn current_platform_matches_the_build() {
         let expected = if cfg!(target_os = "windows") {
             Platform::Windows
+        } else if cfg!(target_os = "linux") {
+            Platform::Linux
         } else {
             Platform::Mac
         };
@@ -83,5 +98,10 @@ mod tests {
         );
         assert_eq!(Platform::Mac.computer(), "Mac");
         assert_eq!(Platform::Windows.computer(), "PC");
+        assert_eq!(
+            serde_json::to_string(&Platform::Linux).unwrap(),
+            "\"linux\""
+        );
+        assert_eq!(Platform::Linux.computer(), "PC");
     }
 }

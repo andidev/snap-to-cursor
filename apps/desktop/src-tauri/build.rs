@@ -25,5 +25,10 @@ fn main() {
         .expect("write placeholder index.html");
     }
     println!("cargo:rerun-if-changed=../../phone/dist");
+    // ScreenCaptureKit exists from macOS 12.3 and screenshots only call it on 14+ (checked at run
+    // time). Weak-link it so the app still launches on older macOS without declaring a minimum.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
+    }
     tauri_build::build()
 }

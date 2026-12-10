@@ -5,17 +5,24 @@ pub mod config;
 #[cfg(debug_assertions)]
 pub mod debug_hooks;
 pub mod delivery;
+pub mod hidden;
 pub mod hostname;
+#[cfg(target_os = "macos")]
+pub mod macos_prompts;
 pub mod mcp_server;
 pub mod mdns;
 pub mod media;
 pub mod notify;
 pub mod pair_requests;
 pub mod pairing;
+pub mod perf_pids;
 pub mod phone_name;
 pub mod phone_server;
 pub mod platform;
 pub mod queue;
+pub mod recording;
+pub mod report_issue;
+pub mod screenshot;
 pub mod stdio_shim;
 pub mod store;
 pub mod updates;

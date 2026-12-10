@@ -7,15 +7,27 @@ problem.
 ## What SnapToCursor exposes
 
 - **The phone server**, on your local network, port **47800**, over plain HTTP. On Windows,
-  Windows Firewall lets it through on Private networks only, once you allow it. The page and
+  Windows Firewall lets it through on Private networks only, once you allow it. On Linux, a
+  firewall you turned on has to allow port 47800 (and UDP 5353 for the `.local` name when
+  Avahi isn't running, since SnapToCursor then answers mDNS itself). The page and
   its assets load for anyone who can reach that port; everything that sends, receives or reads
   captures (`/api/*`) needs the pairing token from the QR code. A phone without the token can
   only ask to pair, and the request has to be allowed on the computer. Over IPv6, only
   addresses on the local network are accepted.
 - **The agent (MCP) server**, on `127.0.0.1:47801` only. It can't be reached from the network;
   any program on your computer can use it.
+- **Keyboard access on Linux (Wayland).** To paste, SnapToCursor asks the desktop for the
+  RemoteDesktop portal's keyboard permission, once. It covers keyboard only (no screen or
+  mouse). GNOME has no settings screen for it: to take it back, quit SnapToCursor and delete
+  the `portal-token*` files in `~/.local/share/SnapToCursor`, and it has to ask again.
+  SnapToCursor never needs root.
+- **Screen Recording on the Mac.** Used only for screenshots: SnapToCursor captures the screen
+  when you press the screenshot shortcut or choose Take Screenshot, never in the background.
+  The screenshot is saved with your other captures, so, like them, any program on your computer
+  can read the latest one through the agent server for up to 24 hours after it is taken. Settings
+  can delete old captures after a number of days.
 - **Received files.** Files that aren't photos or videos are saved with macOS's quarantine
-  flag, or Windows' Mark of the Web, so the OS checks them before they open, as with a
+  flag, or Windows' Mark of the Web (Linux has no equivalent, so they are plain files), so the OS checks them before they open, as with a
   download.
 
 ## What it doesn't protect against
@@ -35,7 +47,24 @@ Updates are signed with SnapToCursor's own updater key, and the app checks the s
 before installing. The app is signed with a self-made certificate (not Apple's), so macOS asks
 you to click **Open Anyway** the first time you open the app; it keeps its permissions across updates because
 every release carries the same signature. The Windows installer isn't code-signed, so
-SmartScreen asks you to click **More info → Run anyway** the first time.
+SmartScreen asks you to click **More info → Run anyway** the first time. On Linux, the AppImage updates itself with the same signature check; the `.deb` doesn't update itself.
+
+## How the code is checked
+
+Every pull request and every push to `main`, and once a week regardless:
+
+- **Dependencies:** Rust crates are checked against the RustSec advisory database with
+  [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) (also licenses and sources), and
+  npm packages with `pnpm audit`.
+- **Our own code:** [CodeQL](https://codeql.github.com) scans the Rust, TypeScript and
+  workflow code.
+- **The build workflows:** [zizmor](https://docs.zizmor.sh) checks the GitHub Actions setup.
+  Every action is pinned to a commit, and release builds use no caches.
+- **Updates:** [Renovate](https://docs.renovatebot.com) proposes dependency updates every
+  week, and security fixes as soon as they're out. A new version reaches users only when a
+  release is published by hand, after testing.
+- **Practices:** [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/andidev/snap-to-cursor)
+  rates the project's security setup weekly.
 
 ## Reporting a vulnerability
 

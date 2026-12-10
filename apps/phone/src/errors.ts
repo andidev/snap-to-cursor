@@ -50,7 +50,7 @@ export interface DeliveryResult {
   folder?: string | null;
   message?: string | null;
   /** "elevated": Windows, the app in front runs as administrator and won't take the keys. */
-  reason?: "not_trusted" | "no_target" | "locked" | "elevated" | null;
+  reason?: "not_trusted" | "no_target" | "locked" | "elevated" | "no_keyboard" | null;
   /** Set on `failed`: "config" means a setting needs fixing, "os" that the OS refused. */
   kind?: "config" | "os" | null;
 }
@@ -70,6 +70,14 @@ export function needsAction(r: DeliveryResult): boolean {
   return r.result === "copied" || Boolean(r.message);
 }
 
+/**
+ * Whether sending the same capture again could paste it this time: the computer copied it only
+ * because SnapToCursor wasn't allowed to press the paste keys yet (macOS Accessibility).
+ */
+export function canPasteAgain(r: DeliveryResult): boolean {
+  return r.result === "copied" && r.reason === "not_trusted";
+}
+
 /** On-screen wording for what happened to a capture on the computer. A note on a paste (a
  * photo that went as a file, say) follows the main sentence. */
 export function describeDelivery(r: DeliveryResult): string {
@@ -82,13 +90,16 @@ export function describeDelivery(r: DeliveryResult): string {
     case "copied":
       if (r.reason === "not_trusted") {
         return withNote(
-          `Copied on your ${pc}. Press ${keys} to paste. To paste automatically, allow Accessibility in SnapToCursor's Settings.`,
+          `Copied on your ${pc}. Press ${keys} to paste it, or allow Accessibility on your ${pc}, click where it goes, and tap Paste again.`,
         );
       }
       if (r.reason === "locked") return withNote(`Copied on your ${pc}. Unlock it and press ${keys} to paste.`);
       if (r.reason === "elevated") {
         const app = r.app ?? "The app in front";
         return withNote(`Copied on your ${pc}. ${app} runs as administrator, so press ${keys} there yourself.`);
+      }
+      if (r.reason === "no_keyboard") {
+        return withNote(`Copied on your ${pc}. Allow keyboard access in SnapToCursor's Settings to paste for you.`);
       }
       return withNote(`Copied on your ${pc}. Press ${keys} to paste.`);
     case "saved":

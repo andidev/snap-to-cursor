@@ -10,18 +10,25 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
-      - apps/desktop/**
+      # The phone page and Settings are built into the app, and the dependencies and pnpm
+      # build it, so a change to any of them (a Renovate update, for one) gets a dry run too.
+      - apps/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
       - scripts/check-version.sh
       - scripts/changelog-section.sh
       - scripts/andidev.pem
   workflow_dispatch: # a dry run from main
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  # A new push to a pull request makes its older dry run useless, so cancel it. Never cancel
+  # a tag's build halfway through a release.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -44,7 +51,16 @@ jobs:
             args: ""
             rust_targets: ""
             app: ""
+          # AppImage + .deb; latest.json gains linux-x86_64. Last, so a Linux failure comes
+          # after the other platforms are already in the draft (see the delete step below).
+          - platform: ubuntu-22.04
+            args: ""
+            rust_targets: ""
+            app: ""
     runs-on: ${{ matrix.platform }}
+    permissions:
+      # Create the draft release and upload to it.
+      contents: write
     defaults:
       run:
         shell: bash
@@ -53,23 +69,37 @@ jobs:
     steps:
       # Keep LF line endings on Windows, so the bash scripts and embedded files are as on macOS.
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Tag matches the app version
         if: env.IS_TAG == 'true'
         run: scripts/check-version.sh "$GITHUB_REF_NAME"
 
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      # No caches for a tag: a release is built only from what this run downloads, so a cache
+      # poisoned by an earlier run can't end up in a signed release. (.github/zizmor.yml)
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
-          cache: pnpm
-      - uses: dtolnay/rust-toolchain@stable
+          node-version: 26
+          cache: ${{ env.IS_TAG != 'true' && 'pnpm' || '' }}
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
+          toolchain: stable
           targets: ${{ matrix.rust_targets }}
-      - uses: swatinem/rust-cache@v2
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: env.IS_TAG != 'true'
         with:
           workspaces: apps/desktop/src-tauri
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # The runner image has LLVM's libunwind-14-dev, which blocks libunwind-dev (needed by libgstreamer1.0-dev on 22.04).
+          sudo apt-get remove -y libunwind-14-dev || true
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev pkg-config file ffmpeg libheif-examples
 
       - run: pnpm install --frozen-lockfile
       - name: Tests
@@ -109,7 +139,7 @@ jobs:
           security find-identity -p codesigning "$keychain"
 
       - name: Build (and draft the release for a tag)
-        uses: tauri-apps/tauri-action@v1
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # No APPLE_CERTIFICATE: the step above imported it.
@@ -175,10 +205,20 @@ jobs:
           ls -l apps/desktop/src-tauri/target/release/bundle/nsis/
           ls apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe.sig
 
+      # The AppImage doubles as the Linux update bundle; its .sig is what the updater checks.
+      - name: Linux bundles and the AppImage updater signature exist
+        if: runner.os == 'Linux'
+        run: |
+          ls -l apps/desktop/src-tauri/target/release/bundle/appimage/ apps/desktop/src-tauri/target/release/bundle/deb/
+          ls apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage.sig
+
       # Any failed check after the draft was made deletes it, so a broken build can't be
       # published by mistake. A release that is already published is never touched.
+      # Not for the Linux job: it runs last, after macOS and Windows are in the draft, and a
+      # Linux-only failure must not delete their work. The draft then stays for the owner to
+      # inspect (it may hold part of the Linux files); the failed run says Linux is missing.
       - name: Delete the draft of a failed release
-        if: failure() && env.IS_TAG == 'true'
+        if: failure() && env.IS_TAG == 'true' && runner.os != 'Linux'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

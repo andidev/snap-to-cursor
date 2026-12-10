@@ -48,6 +48,9 @@ impl MediaBackend for FakeMedia {
     fn video_frames(&self, _path: &Path, n: u32) -> anyhow::Result<Vec<DynamicImage>> {
         Ok((0..n).map(|_| DynamicImage::new_rgb8(192, 108)).collect())
     }
+    fn frames_between(&self, _path: &Path, _times_s: &[f64]) -> anyhow::Result<Vec<anyhow::Result<DynamicImage>>> {
+        anyhow::bail!("no frames")
+    }
     fn video_duration_secs(&self, _path: &Path) -> anyhow::Result<f64> {
         Ok(3.0)
     }
@@ -104,27 +107,48 @@ async fn start_server() -> Server {
     start_server_on(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap()).await
 }
 
-/// A loopback port nothing listens on (yet).
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// A loopback port held for one test, so no other test's server can be given it. Until
+/// `start_server_at` serves on it, every connection is closed at once: no MCP server answers
+/// there, as when the app isn't running. (A port that is merely picked and let go can be
+/// handed to a test running in parallel, whose server then gets this test's requests.)
+struct Reserved {
+    port: u16,
+    listener: Arc<tokio::net::TcpListener>,
+    closer: tokio::task::JoinHandle<()>,
 }
 
-/// A loopback URL nothing listens on.
-fn dead_url() -> String {
-    format!("http://127.0.0.1:{}/mcp", free_port())
+async fn reserve_port() -> Reserved {
+    let listener = Arc::new(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap());
+    let port = listener.local_addr().unwrap().port();
+    let l = listener.clone();
+    let closer = tokio::spawn(async move {
+        loop {
+            if let Ok((conn, _)) = l.accept().await {
+                drop(conn);
+            }
+        }
+    });
+    Reserved { port, listener, closer }
 }
 
-async fn start_server_at(port: u16) -> Server {
-    start_server_on(
-        tokio::net::TcpListener::bind(("127.0.0.1", port))
-            .await
-            .unwrap(),
-    )
-    .await
+impl Reserved {
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/mcp", self.port)
+    }
+}
+
+/// A loopback URL with no MCP server, for as long as the returned port is kept.
+async fn dead_url() -> (String, Reserved) {
+    let r = reserve_port().await;
+    (r.url(), r)
+}
+
+/// Starts the server on a port reserved earlier.
+async fn start_server_at(reserved: Reserved) -> Server {
+    reserved.closer.abort();
+    let _ = reserved.closer.await;
+    let listener = Arc::try_unwrap(reserved.listener).expect("only the server holds the port now");
+    start_server_on(listener).await
 }
 
 fn shim_command(url: &str) -> tokio::process::Command {
@@ -192,6 +216,7 @@ fn photo(s: &Server, req: &PendingRequest) -> CaptureRecord {
         prompt: Some(req.prompt.clone()),
         origin: snaptocursor::store::Origin::Agent,
         name: None,
+        media: None,
     }
 }
 
@@ -231,6 +256,7 @@ async fn proxies_tools_list() {
         names,
         vec![
             "get_latest_capture",
+            "get_recording_frames",
             "request_photo",
             "request_video",
             "wait_for_capture"
@@ -345,7 +371,8 @@ async fn proxies_cancellation() {
 
 #[tokio::test]
 async fn not_running_returns_message() {
-    let (shim, _) = spawn_shim(&dead_url()).await;
+    let (url, _port) = dead_url().await;
+    let (shim, _) = spawn_shim(&url).await;
     let tools = by_name(
         bounded("tools/list via the shim", shim.peer().list_all_tools())
             .await
@@ -375,7 +402,8 @@ async fn not_running_returns_message() {
 
 #[tokio::test]
 async fn stdout_is_only_json_rpc() {
-    let mut child = shim_command(&dead_url())
+    let (url, _port) = dead_url().await;
+    let mut child = shim_command(&url)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -450,8 +478,9 @@ async fn launches_once_then_reports_not_running() {
     let launches = Arc::new(AtomicUsize::new(0));
     let counter = launches.clone();
     let started = Instant::now();
+    let (url, _port) = dead_url().await;
     let shim = in_process_shim(
-        &dead_url(),
+        &url,
         move || {
             counter.fetch_add(1, Ordering::SeqCst);
             Ok(())
@@ -484,16 +513,16 @@ async fn launches_once_then_reports_not_running() {
 
 #[tokio::test]
 async fn launched_app_is_used_once_it_listens() {
-    let port = free_port();
-    let url = format!("http://127.0.0.1:{port}/mcp");
+    let reserved = reserve_port().await;
+    let url = reserved.url();
     let (tx, rx) = tokio::sync::oneshot::channel::<Server>();
-    let slot = Mutex::new(Some(tx));
+    let slot = Mutex::new(Some((tx, reserved)));
     // The "app" starts listening half a second after it is launched.
     let launcher = move || {
-        if let Some(tx) = slot.lock().unwrap().take() {
+        if let Some((tx, reserved)) = slot.lock().unwrap().take() {
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                let _ = tx.send(start_server_at(port).await);
+                let _ = tx.send(start_server_at(reserved).await);
             });
         }
         Ok(())
@@ -521,8 +550,8 @@ async fn launched_app_is_used_once_it_listens() {
 
 #[tokio::test]
 async fn app_started_later_is_picked_up() {
-    let port = free_port();
-    let url = format!("http://127.0.0.1:{port}/mcp");
+    let reserved = reserve_port().await;
+    let url = reserved.url();
     let shim = in_process_shim(&url, || Ok(()), Duration::ZERO).await;
     let r = bounded(
         "request_photo",
@@ -532,7 +561,7 @@ async fn app_started_later_is_picked_up() {
     .await
     .unwrap();
     assert_eq!(texts(&r.content), vec![NOT_RUNNING.to_string()]);
-    let s = start_server_at(port).await;
+    let s = start_server_at(reserved).await;
     let task = {
         let peer = shim.peer().clone();
         tokio::spawn(async move {

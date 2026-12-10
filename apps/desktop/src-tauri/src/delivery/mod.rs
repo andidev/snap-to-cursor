@@ -1,14 +1,25 @@
 //! Platform-neutral delivery core: settings, folder copy, the latest-capture
-//! record and the traits the macOS and Windows backends implement.
+//! record and the traits the macOS, Windows and Linux backends implement.
 
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "linux")]
+pub mod linux_clipboard;
+#[cfg(target_os = "linux")]
+pub mod linux_wayland;
+#[cfg(target_os = "linux")]
+pub mod linux_x11;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod linux_rules;
 pub mod paste_keys;
 pub mod win_rules;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
 /// This OS's paste backend and permissions.
+#[cfg(target_os = "linux")]
+pub use linux::{LinuxDelivery as PlatformDelivery, LinuxPermissions as PlatformPermissions};
 #[cfg(target_os = "macos")]
 pub use macos::{MacDelivery as PlatformDelivery, MacPermissions as PlatformPermissions};
 #[cfg(target_os = "windows")]
@@ -133,7 +144,7 @@ impl DeliverySettings {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -184,6 +195,8 @@ pub enum CopyReason {
     Locked,
     /// Windows: the app in front runs as administrator, and Windows drops keys sent into it.
     Elevated,
+    /// Linux on Wayland: the keyboard access for pasting has not been granted.
+    NoKeyboard,
 }
 
 /// Why a delivery failed, so the phone knows whether the capture-folder note applies.
@@ -341,6 +354,8 @@ pub enum PermissionPane {
     Notifications,
     /// Windows: the network settings, to switch a Public Wi-Fi to Private.
     Network,
+    /// macOS: Privacy & Security > Screen Recording, for screenshots.
+    ScreenRecording,
 }
 
 pub trait Permissions: Send + Sync {
@@ -348,6 +363,11 @@ pub trait Permissions: Send + Sync {
     fn notifications(&self) -> NotificationStatus;
     fn prompt_accessibility(&self);
     fn open_settings(&self, which: PermissionPane);
+    /// Linux Wayland: whether the app may press keys through the desktop. `None` everywhere
+    /// else.
+    fn keyboard(&self) -> Option<linux_rules::KeyboardStatus> {
+        None
+    }
 }
 
 /// The most recent owner-initiated capture, for `get_latest_capture`.
@@ -357,6 +377,11 @@ pub struct LatestCapture(Mutex<Option<CaptureRecord>>);
 impl LatestCapture {
     pub fn set(&self, rec: CaptureRecord) {
         *self.0.lock().unwrap() = Some(rec);
+    }
+
+    /// The latest capture, however old.
+    pub fn get(&self) -> Option<CaptureRecord> {
+        self.0.lock().unwrap().clone()
     }
 
     pub fn get_since(&self, max_age: chrono::Duration) -> Option<CaptureRecord> {
@@ -837,8 +862,13 @@ mod tests {
         inp.kind = CaptureKind::File;
         inp.file_name = Some("a.zip".into());
         deliver(&cfg, &inp, &Fake(Mutex::new(0)), None, at());
-        let attr = crate::store::tests::quarantine_attr(&out.join("a.zip")).expect("mark");
-        assert!(crate::store::tests::is_our_mark(&attr), "{attr:?}");
+        let attr = crate::store::tests::quarantine_attr(&out.join("a.zip"));
+        if cfg!(target_os = "linux") {
+            assert_eq!(attr, None, "Linux files carry no downloaded-file mark");
+        } else {
+            let attr = attr.expect("mark");
+            assert!(crate::store::tests::is_our_mark(&attr), "{attr:?}");
+        }
     }
 
     #[test]
@@ -902,6 +932,7 @@ mod tests {
             prompt: None,
             origin: crate::store::Origin::Agent,
             name: None,
+            media: None,
         };
         l.set(rec.clone());
         assert!(l.get_since(chrono::Duration::seconds(60)).is_none());

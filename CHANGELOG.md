@@ -6,8 +6,139 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-10
+
+### Added
+
+- In video mode the picker's Mic button shows how loud the microphone is: the mic icon fills
+  from the bottom as you speak, so you can check the mic works before you pick. It shows only
+  while Mic is on and allowed; the mic is never opened for it otherwise.
+- While recording, the pill's Mic button shows the level too, and mutes the mic: click it to
+  mute, again to unmute. Muted stretches are silent in the video. On a Mac each mute and unmute
+  starts a new segment, as a pause does.
+
 ### Changed
 
+- Screen recording starts as soon as you pick the window, area or screen: the step with the
+  Record button is gone. In video mode the picker's toolbar has Mic (**M**), Show clicks
+  (**C**) and when the recording starts (**T**): **Now**, after a countdown (**3 s** by
+  default; any key during it cancels the recording), or **On key**, which waits on the
+  countdown screen until you press any key (Esc cancels). Settings has the same choice under
+  Start recording, and the countdown's length (3, 5 or 10 s).
+
+### Fixed
+
+- On a Mac, after a screenshot, SnapToCursor comes right after the app you switch to in ⌘Tab,
+  as any app you just used does, instead of last. The video editor now shows SnapToCursor in
+  the Dock and in ⌘Tab too, as the screenshot editor, Settings and Connect a Phone already did.
+- macOS: after you answer a system prompt that came up over SnapToCursor (screen capture's
+  Allow over the picker, Microphone over the recording's ready control), the window you were
+  in has the keyboard again, so Esc and Enter work. Before, the keyboard went to the app you
+  were in before, and the first click only brought SnapToCursor forward.
+- macOS: ⌘Tab no longer takes the keyboard from the screenshot picker or the recording's ready
+  control. Esc still cancels and Enter still starts the recording, as with macOS's own ⌘⇧4.
+  Before, ⌘Tab switched to an app hidden behind the picker, which then got your keys until
+  you clicked the picker.
+
+## [0.4.1] - 2026-12-07
+
+Check for updates whenever you like.
+
+### Added
+
+- **Check for Updates…** in the menu bar menu, and **Check now** in Settings, look for a new
+  version right away and say what they found. Settings always shows the installed version and
+  when it last checked.
+
+### Changed
+
+- The app checks for updates every 6 hours instead of once a day, and again when the computer
+  wakes if the last check is over an hour old.
+
+## [0.4.0] - 2026-12-07
+
+Screen recording on the Mac, Windows and Linux, and screenshots with markup.
+
+### Added
+
+- Screen recording on the Mac: press ⌘⇧1 (or choose **Record Screen**) to pick a window, an area
+  or a whole screen, then record with an optional microphone, computer audio, a ring drawn at each
+  click and an optional 3 or 5 s countdown. A small pill (stop, pause, restart, discard) and the
+  menu bar icon control it, and neither is in the video. The editor plays the clip, trims both ends
+  on a filmstrip, and exports MP4 or GIF (up to 30 s) to the clipboard or a folder in the background;
+  **Edit Last Capture** reopens it. Agents get a cheap overview from `get_latest_capture` (a contact
+  sheet, the clicks and where the screen moved, as text) and can look closer with the new
+  `get_recording_frames` tool. Needs macOS 15 and Screen Recording permission (Microphone, if you
+  turn it on).
+- Screen recording on Windows too: Alt+Shift+1, the same picker, controls, editor and agent
+  tools. Windows.Graphics.Capture and Media Foundation record an MP4 at each display's own scale,
+  WASAPI the mic and the system's sound; the controls are kept out of the video, and the tray
+  icon's tooltip and a red dot show the time. The clipboard gets the file and its path. Needs
+  Windows 10 version 2004 or later.
+- Screen recording on Linux too: Alt+Shift+1 (a GNOME custom shortcut on GNOME, which also
+  starts the app when it isn't running), the same picker, editor and agent tools, for an area or
+  a whole screen, on GNOME (Wayland and Xorg) and KDE Plasma on Wayland (Plasma on X11 can't
+  share the screen, and Settings says so). The xdg ScreenCast portal and GStreamer record VP8 and
+  Opus in WebM (MP4 with plugins-bad and openh264 or a hardware H.264 encoder; its sound is AAC
+  when GStreamer has an AAC encoder, else Opus); PipeWire's Pulse server gives the mic and
+  computer audio. GNOME and Plasma ask once to share the screen and remember it. Wayland can't
+  keep our windows out of the video, so the outline and the pill sit beside the area, and a whole
+  screen has neither (the tray's red dot, GNOME's tray title and GNOME's Stop sharing still
+  work). Clicks are shown on X11. The
+  editor plays the take over a loopback address only it knows. Needs the ScreenCast portal and
+  gstreamer1.0-pipewire and gstreamer1.0-plugins-good (Ubuntu's defaults).
+- Screenshots on the Mac: press ⌘⇧2 to pick a window, an area or the whole screen, and mark it
+  up with arrows, rectangles, multi-line text, pencil and blur in three sizes (keys A or L, R, T, P, B;
+  ⇧, ⌥, ⌘D, ⌘⇧> / ⌘⇧< and the arrow keys work as in Figma; ⇧-click or ⌘A selects several marks to
+  change, move or delete together). Going to the clipboard, it's there as soon as you pick,
+  and Done replaces it with the marked-up image; going to a folder, Done saves it to your save
+  folder. The editor's own toggle chooses. Agents get it from `get_latest_capture`. Needs
+  macOS 14 and Screen Recording permission.
+- Screenshots on Windows too: Alt+Shift+2 (Alt is where ⌘ is on a Mac keyboard), the same
+  picker and editor (in the editor, Ctrl stands for ⌘).
+  Every display at its own scale; windows are picked by their visible frame; the clipboard gets
+  PNG and a bitmap, kept out of clipboard history so Esc leaves no trace. Opening a PNG or JPEG
+  with SnapToCursor (Open with) edits it.
+- Screenshots on Linux: Alt+Shift+2, the same picker and editor (Ctrl stands for ⌘). The screen
+  is taken through the screenshot portal (GNOME asks once to allow it). On GNOME (Wayland and Xorg)
+  the shortcut is a GNOME custom keyboard shortcut that SnapToCursor keeps up to date; on other
+  X11 desktops it is a global shortcut. Wayland doesn't tell apps where windows are, so there a click takes the
+  whole screen and a drag an area. Esc puts back what the clipboard held. SnapToCursor now runs
+  in a systemd scope of its own, so GNOME knows it the same way however it was started: it asks
+  once more for keyboard access after this update, and then never again per way of starting.
+  Known issue: on GNOME with displays at different scales (and fractional scaling off), the
+  picker on a display the pointer is not on can draw at the wrong size; the screenshot itself is right.
+- While a screenshot is being edited, SnapToCursor shows in the Dock and in ⌘Tab, and the menu
+  has Show Screenshot Editor, so an editor behind another window is easy to bring back.
+- Connect a phone asks for Accessibility on a Mac before the first photo, with an Allow… button
+  and a check once it's on, so the first photo is pasted rather than only copied.
+- A photo the Mac could only copy because Accessibility was off has Paste again on the phone:
+  allow it, click where the photo goes, and tap Paste again instead of taking it again.
+- "Report an issue…" in the menu (and at the bottom of Settings) opens a bug report on GitHub
+  with your SnapToCursor version and system already filled in.
+
+### Fixed
+
+- On a Mac, Settings and Connect a Phone no longer sink under every other window. While one
+  is open, SnapToCursor shows in the Dock and in ⌘Tab, as it already did for the screenshot
+  editor, so it can be brought back to the front.
+
+## [0.3.0] - 2026-12-03
+
+SnapToCursor for Linux.
+
+### Added
+
+- Linux (x86_64): pasting at the cursor, saving to a folder, videos, files and agent requests,
+  as an AppImage (updates itself) or a `.deb` (its Get item opens the releases page). Tested on
+  Ubuntu 24.04 with GNOME on Wayland and on Xorg, and with KDE Plasma 5.27 on Wayland and X11.
+  On Wayland pasting uses the RemoteDesktop portal: GNOME asks once to allow keyboard access;
+  KDE 5.27 doesn't remember it, so the first capture after each start pastes a moment late.
+
+### Changed
+
+- The phone page reloads itself when the computer serves a newer version of it, so a
+  phone added to the Home Screen doesn't keep an old page after an update.
 - The Mac download is now `SnapToCursor_X.Y.Z_macOS.zip` instead of a `.dmg`. macOS asks you to
   click "Open Anyway" once, for the app, instead of twice (for the `.dmg` and then the app).
 

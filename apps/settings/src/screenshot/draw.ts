@@ -1,0 +1,309 @@
+// Painting marks onto a canvas, in image pixels. Shared by the editor's live
+// canvas and the final flatten.
+import { curveSegments, headFrom } from "./curve";
+import { markBounds } from "./gesture";
+import { arrowPoints, COLORS, normalizeBox, SIZE_SCALE, type ArrowMark, type Box, type Color, type Mark, type Pt, type Size } from "./marks";
+import { layoutText, LINE_HEIGHT } from "./text";
+
+const OUTLINE_DARK = "#15171c";
+const OUTLINE_LIGHT = "#ffffff";
+
+/** Rounded to a hundredth of a pixel, so 0.6 × 6 is 3.6 and not 3.5999999999999996. */
+const hundredths = (v: number) => Math.round(v * 100) / 100;
+
+/** A medium mark's line width and letter size, in points: bold enough to read in a shared screenshot. */
+export const STROKE_PT = 5.6;
+export const TEXT_PT = 28;
+
+/**
+ * A medium line's width in image pixels. Marks are sized in points, so they look the same on any
+ * display and whatever area was picked: `density` is the capture's pixels per point (2 on Retina).
+ */
+export function strokeWidth(density: number): number {
+  return STROKE_PT * density;
+}
+
+/** A text mark's letter size in image pixels, for its size (medium by default). */
+export function fontSize(density: number, size: Size = "m"): number {
+  return hundredths(TEXT_PT * density * SIZE_SCALE[size]);
+}
+
+/** The canvas font for text marks; the editor measures with this too. */
+export function textFont(density: number, size: Size = "m"): string {
+  return `bold ${fontSize(density, size)}px -apple-system, "Segoe UI", system-ui, sans-serif`;
+}
+
+/** A mark's line width: a medium line's, times its size. */
+const widthOf = (m: { size?: Size }, w: number) => hundredths(w * SIZE_SCALE[m.size ?? "m"]);
+
+/** The outline that keeps a mark readable on any image: dark around white, white around the rest. */
+const outlineOf = (c: Color) => (c === "white" ? OUTLINE_DARK : OUTLINE_LIGHT);
+
+const HEAD_ANGLE = Math.PI / 7;
+
+function head(tip: Pt, from: Pt, len: number): Pt[] {
+  const back = Math.atan2(from.y - tip.y, from.x - tip.x);
+  const wing = (a: number): Pt => ({ x: tip.x + len * Math.cos(a), y: tip.y + len * Math.sin(a) });
+  return [wing(back + HEAD_ANGLE), tip, wing(back - HEAD_ANGLE)];
+}
+
+/** A shaft plus open chevron heads (wing, tip, wing); the tip sits exactly on the endpoint. */
+export function arrowGeometry(from: Pt, to: Pt, width: number, both: boolean): { shaft: [Pt, Pt]; heads: Pt[][] } {
+  const len = width * 4;
+  const heads = [head(to, from, len)];
+  if (both) heads.push(head(from, to, len));
+  return { shaft: [from, to], heads };
+}
+
+/** The open chevron heads of an arrow with any bends, each pointing along the curve's end. */
+export function arrowHeads(m: ArrowMark, width: number): Pt[][] {
+  if (m.heads === "none") return [];
+  const pts = arrowPoints(m);
+  const len = width * 4;
+  const out = [head(m.to, headFrom(pts, true), len)];
+  if (m.heads === "both") out.push(head(m.from, headFrom(pts, false), len));
+  return out;
+}
+
+type Pass = { style: string; extra: number };
+
+function passes(color: Color, w: number): Pass[] {
+  return [
+    { style: outlineOf(color), extra: w },
+    { style: COLORS[color], extra: 0 },
+  ];
+}
+
+/** The part of `r` inside a `width`×`height` image; `null` when none of it is. */
+export function clampToCanvas(
+  r: { x: number; y: number; w: number; h: number },
+  width: number,
+  height: number,
+): { x: number; y: number; w: number; h: number } | null {
+  const x = Math.max(0, r.x);
+  const y = Math.max(0, r.y);
+  const w = Math.min(width, r.x + r.w) - x;
+  const h = Math.min(height, r.y + r.h) - y;
+  return w > 0 && h > 0 ? { x, y, w, h } : null;
+}
+
+/**
+ * Whether the context really has a canvas `filter`. Assigning one and reading it back is no test:
+ * WebKit has none, keeps the assigned string as a plain property, and draws unfiltered.
+ */
+function hasCanvasFilter(ctx: CanvasRenderingContext2D): boolean {
+  const proto = Object.getPrototypeOf(ctx);
+  return proto != null && "filter" in proto;
+}
+
+/** Where the image sits on the canvas, in canvas pixels: marks may reach past it. */
+export type Frame = { x: number; y: number; w: number; h: number };
+
+/**
+ * Paints the image and the marks. Marks are in image pixels; `frame` puts the image on a larger
+ * canvas (the editor's room around it, or an export grown to fit marks drawn outside it),
+ * which is transparent outside the image. Without `frame` the canvas is the image. `density` is
+ * the capture's pixels per point, which sizes the marks.
+ */
+export function drawDoc(
+  ctx: CanvasRenderingContext2D,
+  img: CanvasImageSource,
+  marks: Mark[],
+  frame: Frame = { x: 0, y: 0, w: ctx.canvas.width, h: ctx.canvas.height },
+  density = 1,
+): void {
+  const w = strokeWidth(density);
+  const grown = frame.x !== 0 || frame.y !== 0 || frame.w !== ctx.canvas.width || frame.h !== ctx.canvas.height;
+  ctx.save();
+  if (grown) {
+    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    ctx.translate(frame.x, frame.y);
+  }
+  ctx.drawImage(img, 0, 0);
+
+  for (const m of marks) {
+    if (m.kind !== "blur") continue;
+    // Only the image is blurred: the part of a blur outside it stays as it is.
+    const r = clampToCanvas(normalizeBox(m.rect), frame.w, frame.h);
+    if (!r) continue;
+    const amount = Math.max(12, normalizeBox(m.rect).w / 40);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(r.x, r.y, r.w, r.h);
+    ctx.clip();
+    if (hasCanvasFilter(ctx)) {
+      ctx.filter = `blur(${amount}px)`;
+      // Once: drawing the same blurred image again over itself changes nothing.
+      ctx.drawImage(img, 0, 0);
+    } else {
+      // No canvas filter (WebKit, so every Mac): shrink the region by `amount` and stretch it back
+      // smoothly. The detail is gone either way, so redaction never silently fails. The source
+      // rect is kept within the image (the region may reach past its edge).
+      const c = r;
+      const sw = Math.max(1, c.w / amount);
+      const sh = Math.max(1, c.h / amount);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, c.x, c.y, c.w, c.h, c.x, c.y, sw, sh);
+      // Reading the canvas back ignores the translation: its source rect is in canvas pixels.
+      const ox = grown ? frame.x : 0;
+      const oy = grown ? frame.y : 0;
+      ctx.drawImage(ctx.canvas, c.x + ox, c.y + oy, sw, sh, c.x, c.y, c.w, c.h);
+    }
+    ctx.restore();
+  }
+
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+
+  for (const m of marks) {
+    if (m.kind !== "box") continue;
+    const mw = widthOf(m, w);
+    for (const p of passes(m.color, mw)) {
+      ctx.strokeStyle = p.style;
+      ctx.lineWidth = mw + p.extra;
+      ctx.strokeRect(m.rect.x, m.rect.y, m.rect.w, m.rect.h);
+    }
+  }
+
+  for (const m of marks) {
+    if (m.kind !== "arrow") continue;
+    const mw = widthOf(m, w);
+    const heads = arrowHeads(m, mw);
+    const segs = m.via?.length ? curveSegments(arrowPoints(m)) : [];
+    for (const p of passes(m.color, mw)) {
+      ctx.strokeStyle = p.style;
+      ctx.lineWidth = mw + p.extra;
+      ctx.beginPath();
+      ctx.moveTo(m.from.x, m.from.y);
+      if (segs.length) for (const s of segs) ctx.bezierCurveTo(s.c1.x, s.c1.y, s.c2.x, s.c2.y, s.b.x, s.b.y);
+      else ctx.lineTo(m.to.x, m.to.y);
+      for (const h of heads) {
+        ctx.moveTo(h[0].x, h[0].y);
+        ctx.lineTo(h[1].x, h[1].y);
+        ctx.lineTo(h[2].x, h[2].y);
+      }
+      ctx.stroke();
+    }
+  }
+
+  for (const m of marks) {
+    if (m.kind !== "pencil") continue;
+    const mw = widthOf(m, w);
+    for (const p of passes(m.color, mw)) {
+      ctx.strokeStyle = p.style;
+      ctx.lineWidth = mw + p.extra;
+      ctx.beginPath();
+      smoothPath(ctx, m.points);
+      ctx.stroke();
+    }
+  }
+
+  ctx.textBaseline = "top";
+  ctx.lineJoin = "round";
+  for (const m of marks) {
+    if (m.kind !== "text") continue;
+    ctx.font = textFont(density, m.size);
+    const fontPx = fontSize(density, m.size);
+    const lineH = fontPx * LINE_HEIGHT;
+    ctx.strokeStyle = outlineOf(m.color);
+    ctx.lineWidth = widthOf(m, w);
+    ctx.fillStyle = COLORS[m.color];
+    // Each line sits in the middle of its line height, as in the typing field.
+    layoutText(m, fontPx, (s) => ctx.measureText(s).width).lines.forEach((line, i) => {
+      const y = m.at.y + i * lineH + (lineH - fontPx) / 2;
+      ctx.strokeText(line, m.at.x, y);
+      ctx.fillText(line, m.at.x, y);
+    });
+  }
+  ctx.restore();
+}
+
+/**
+ * A freehand path, smoothed: straight to the first midpoint, then a curve through each midpoint
+ * with the recorded point as its control, so a shaky hand draws a soft line. One point is a dot.
+ */
+function smoothPath(ctx: CanvasRenderingContext2D, pts: Pt[]): void {
+  ctx.moveTo(pts[0].x, pts[0].y);
+  if (pts.length === 1) {
+    ctx.lineTo(pts[0].x, pts[0].y);
+    return;
+  }
+  for (let i = 1; i < pts.length - 1; i++) {
+    const mid = { x: (pts[i].x + pts[i + 1].x) / 2, y: (pts[i].y + pts[i + 1].y) / 2 };
+    ctx.quadraticCurveTo(pts[i].x, pts[i].y, mid.x, mid.y);
+  }
+  const last = pts[pts.length - 1];
+  ctx.lineTo(last.x, last.y);
+}
+
+/**
+ * The area the finished image covers, in image pixels: the capture, grown to take in every mark
+ * drawn past its edges (with room for strokes, outlines and heads). Whole pixels.
+ */
+export function exportRect(
+  marks: Mark[],
+  width: number,
+  height: number,
+  measureText: (m: Extract<Mark, { kind: "text" }>) => Box,
+  density = 1,
+): Box {
+  const w = strokeWidth(density);
+  let x0 = 0;
+  let y0 = 0;
+  let x1 = width;
+  let y1 = height;
+  for (const m of marks) {
+    if (m.kind === "blur") continue; // only ever blurs the image itself
+    const b = markBounds(m, measureText);
+    const pad = widthOf(m, w) * 3;
+    x0 = Math.min(x0, b.x - pad);
+    y0 = Math.min(y0, b.y - pad);
+    x1 = Math.max(x1, b.x + b.w + pad);
+    y1 = Math.max(y1, b.y + b.h + pad);
+  }
+  x0 = Math.floor(x0);
+  y0 = Math.floor(y0);
+  return { x: x0, y: y0, w: Math.ceil(x1) - x0, h: Math.ceil(y1) - y0 };
+}
+
+/**
+ * Paints image + marks on an offscreen canvas and returns PNG bytes. The canvas grows past the
+ * capture to fit marks drawn outside it; that extra area is transparent.
+ */
+export async function flatten(img: ImageBitmap, marks: Mark[], density = 1): Promise<Uint8Array> {
+  const make = (w: number, h: number) => {
+    if (typeof OffscreenCanvas !== "undefined") {
+      const c = new OffscreenCanvas(w, h);
+      return {
+        ctx: c.getContext("2d") as unknown as CanvasRenderingContext2D | null,
+        toBlob: () => c.convertToBlob({ type: "image/png" }),
+      };
+    }
+    if (typeof document !== "undefined") {
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      return {
+        ctx: c.getContext("2d"),
+        toBlob: () =>
+          new Promise<Blob>((resolve, reject) =>
+            c.toBlob((b) => (b ? resolve(b) : reject(new Error("PNG encoding failed"))), "image/png"),
+          ),
+      };
+    }
+    throw new Error("no canvas available to flatten the screenshot");
+  };
+  // Text is measured with the font it is drawn in, on a scratch canvas.
+  const probe = make(1, 1).ctx;
+  const measure = (m: Extract<Mark, { kind: "text" }>): Box => {
+    const fontPx = fontSize(density, m.size);
+    if (probe) probe.font = textFont(density, m.size);
+    return layoutText(m, fontPx, (s) => (probe ? probe.measureText(s).width : s.length * fontPx * 0.6)).box;
+  };
+  const r = exportRect(marks, img.width, img.height, measure, density);
+  const { ctx, toBlob } = make(r.w, r.h);
+  if (!ctx) throw new Error("no 2d context");
+  drawDoc(ctx, img, marks, { x: -r.x, y: -r.y, w: img.width, h: img.height }, density);
+  return new Uint8Array(await (await toBlob()).arrayBuffer());
+}

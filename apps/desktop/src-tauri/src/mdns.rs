@@ -4,7 +4,7 @@
 //! "one-shot legacy unicast"). The responder must then reply straight to that port. macOS does;
 //! Windows' own responder only multicasts its answer to port 5353, which Android never hears, so
 //! Android reports the name as unknown. On Windows, SnapToCursor answers those lookups itself
-//! (`platform::windows_mdns`); everything else is left to Windows. The packet work is here, as
+//! (`platform::mdns_responder`); everything else is left to Windows. The packet work is here, as
 //! plain functions tested on every OS.
 
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -13,6 +13,10 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 pub const MDNS_PORT: u16 = 5353;
 /// RFC 6762 §6.7: answers to one-shot lookups carry a TTL of at most 10 s.
 const LEGACY_TTL: u32 = 10;
+
+/// A full mDNS answer's TTL, and the bit that tells caches to replace older records.
+const STANDARD_TTL: u32 = 120;
+const CACHE_FLUSH: u16 = 0x8000;
 
 const TYPE_A: u16 = 1;
 const TYPE_AAAA: u16 = 28;
@@ -88,13 +92,30 @@ fn parse_query(msg: &[u8]) -> Option<(u16, Vec<Question>)> {
     Some((id, questions))
 }
 
-fn record(name: &str, rtype: u16, data: &[u8]) -> Vec<u8> {
+fn record(name: &str, rtype: u16, class: u16, ttl: u32, data: &[u8]) -> Vec<u8> {
     let mut out = encode_name(name);
     out.extend_from_slice(&rtype.to_be_bytes());
-    out.extend_from_slice(&CLASS_IN.to_be_bytes());
-    out.extend_from_slice(&LEGACY_TTL.to_be_bytes());
+    out.extend_from_slice(&class.to_be_bytes());
+    out.extend_from_slice(&ttl.to_be_bytes());
     out.extend_from_slice(&(data.len() as u16).to_be_bytes());
     out.extend_from_slice(data);
+    out
+}
+
+/// A response (authoritative) with the given id, the questions echoed, and the answer records.
+fn response(id: u16, echoed: &[Question], answers: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&id.to_be_bytes());
+    out.extend_from_slice(&0x8400u16.to_be_bytes()); // response, authoritative
+    out.extend_from_slice(&(echoed.len() as u16).to_be_bytes());
+    out.extend_from_slice(&(answers.len() as u16).to_be_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0]);
+    for q in echoed {
+        out.extend_from_slice(&q.raw);
+    }
+    for a in answers {
+        out.extend_from_slice(a);
+    }
     out
 }
 
@@ -114,31 +135,47 @@ pub fn legacy_answer(
     for q in questions.iter().filter(|q| q.name == ours) {
         if matches!(q.qtype, TYPE_A | TYPE_ANY) {
             if let Some(ip) = v4 {
-                answers.push(record(&ours, TYPE_A, &ip.octets()));
+                answers.push(record(&ours, TYPE_A, CLASS_IN, LEGACY_TTL, &ip.octets()));
             }
         }
         if matches!(q.qtype, TYPE_AAAA | TYPE_ANY) {
             for ip in v6 {
-                answers.push(record(&ours, TYPE_AAAA, &ip.octets()));
+                answers.push(record(&ours, TYPE_AAAA, CLASS_IN, LEGACY_TTL, &ip.octets()));
             }
         }
     }
     if answers.is_empty() {
         return None;
     }
-    let mut out = Vec::new();
-    out.extend_from_slice(&id.to_be_bytes());
-    out.extend_from_slice(&0x8400u16.to_be_bytes()); // response, authoritative
-    out.extend_from_slice(&(questions.len() as u16).to_be_bytes());
-    out.extend_from_slice(&(answers.len() as u16).to_be_bytes());
-    out.extend_from_slice(&[0, 0, 0, 0]);
-    for q in &questions {
-        out.extend_from_slice(&q.raw);
-    }
-    for a in answers {
-        out.extend_from_slice(&a);
-    }
-    Some(out)
+    Some(response(id, &questions, &answers))
+}
+
+/// The reply to a full mDNS query (from port 5353) for `<host>.local`, to be multicast to the
+/// group: id 0, no questions echoed, one A record with the cache-flush bit and a 120 s TTL.
+/// Only A queries for exactly this name are answered; the computer's own responder (Avahi)
+/// handles the rest where there is one.
+pub fn standard_answer(query: &[u8], host: &str, addr: Ipv4Addr) -> Option<Vec<u8>> {
+    let (_, questions) = parse_query(query)?;
+    let ours = format!("{}.local", host.to_ascii_lowercase());
+    questions
+        .iter()
+        .any(|q| q.name == ours && q.qtype == TYPE_A)
+        .then(|| {
+            let answer = record(
+                &ours,
+                TYPE_A,
+                CLASS_IN | CACHE_FLUSH,
+                STANDARD_TTL,
+                &addr.octets(),
+            );
+            response(0, &[], &[answer])
+        })
+}
+
+/// Whether `query` asks for `<host>.local`: a cheap check, before any interface lookup.
+pub fn asks_for(query: &[u8], host: &str) -> bool {
+    let ours = format!("{}.local", host.to_ascii_lowercase());
+    parse_query(query).is_some_and(|(_, qs)| qs.iter().any(|q| q.name == ours))
 }
 
 /// The address to answer with: the computer's own IPv4 address on the asker's subnet, so a PC on
@@ -156,6 +193,14 @@ pub fn address_for(peer: Ipv4Addr, own: &[(Ipv4Addr, u8)]) -> Option<Ipv4Addr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asks_for_matches_only_our_name() {
+        let q = query(1, "Box.local", TYPE_A, 1);
+        assert!(asks_for(&q, "box"));
+        assert!(!asks_for(&q, "other"));
+        assert!(!asks_for(&[1, 2, 3], "box"));
+    }
 
     /// A one-shot query as the moto g(60) sends it (QM, one question).
     fn query(id: u16, name: &str, qtype: u16, class: u16) -> Vec<u8> {
@@ -192,6 +237,33 @@ mod tests {
         assert_eq!(u32::from_be_bytes([rest[4], rest[5], rest[6], rest[7]]), 10);
         assert_eq!(u16_at(rest, 8), 4);
         assert_eq!(&rest[10..14], &[192, 168, 86, 69]);
+    }
+
+    #[test]
+    fn standard_answer_sets_cache_flush_and_zero_id() {
+        let q = query(0xBEEF, "HpOmenMax.local", TYPE_A, 1);
+        let r = standard_answer(&q, "hpomenmax", V4).unwrap();
+        // A multicast response: id 0, response + authoritative, no questions echoed.
+        assert_eq!(u16_at(&r, 0), 0);
+        assert_eq!(u16_at(&r, 2), 0x8400);
+        assert_eq!((u16_at(&r, 4), u16_at(&r, 6)), (0, 1));
+        let name = encode_name("hpomenmax.local");
+        assert_eq!(&r[12..12 + name.len()], &name[..]);
+        let rest = &r[12 + name.len()..];
+        assert_eq!(u16_at(rest, 0), TYPE_A);
+        assert_eq!(u16_at(rest, 2), CLASS_IN | 0x8000);
+        assert_eq!(u32::from_be_bytes([rest[4], rest[5], rest[6], rest[7]]), 120);
+        assert_eq!(&rest[10..14], &[192, 168, 86, 69]);
+    }
+
+    #[test]
+    fn standard_answer_ignores_other_names() {
+        assert!(standard_answer(&query(1, "other.local", TYPE_A, 1), "pc", V4).is_none());
+        assert!(standard_answer(&query(1, "pc.local", TYPE_AAAA, 1), "pc", V4).is_none());
+        assert!(standard_answer(&query(1, "pc.local", 16, 1), "pc", V4).is_none());
+        let mut response = query(1, "pc.local", TYPE_A, 1);
+        response[2] = 0x84;
+        assert!(standard_answer(&response, "pc", V4).is_none());
     }
 
     #[test]

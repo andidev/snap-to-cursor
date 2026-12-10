@@ -236,3 +236,173 @@ Expected:
 ## 13. Known limit: video quality
 
 Videos from the phone page are 360×480. That is the quality iOS gives `<input capture>` video, and the page can't raise it. The frames an agent gets from `request_video` or `get_latest_capture` are that size, and blurry when there's motion. This isn't a failure; note it only if it gets worse.
+
+## 14. Mac screenshots
+
+The picker and editor are unit-tested, but capturing the real screen, the displays and the permissions are only checked here. Use the release install. Run the dev build from a terminal for the log lines in steps 3 and 12. Results from the first run: [checklist-results-2026-12-04-screenshots.md](checklist-results-2026-12-04-screenshots.md).
+
+Before you start:
+- macOS 14 or later, Screen Recording allowed (except in step 10).
+- For steps 1–2 and 11: a second display. A 1× display next to the built-in Retina one covers step 2 too.
+
+Steps:
+1. **Two displays.** With the second display left of the main one, then above it: ⌘⇧2, take each display whole (click its outer edge), an area on each, and drag an area from one display across onto the other.
+2. **Retina and 1×.** Check the sizes of the images from step 1.
+3. **Settings open.** With Settings open, take the whole screen.
+4. **Full screen.** Put an app in full screen, then take the first screenshot on that Space.
+5. **Marks.** Draw marks in every colour on a dark area and on a red one.
+6. **Paste.** Take a screenshot to the clipboard, press Done, and ⌘V into Claude Code in a terminal, Cursor, Slack, Mail and a browser chat box.
+7. **Folder.** Switch the editor to a custom folder and press Done. Delete that folder, then take another one and press Done.
+8. **Esc.** Copy some text, take a screenshot, press Esc. Take another one, copy different text while the editor is open, press Esc.
+9. **Shortcut again.** With the editor open, press ⌘⇧2.
+10. **Agent.** After Done, ask an agent to call `get_latest_capture`.
+11. **Display added.** Connect a display while SnapToCursor runs, then ⌘⇧2.
+12. **Quit.** With the editor open, choose Quit from the menu bar icon.
+13. **No permission.** Turn Screen Recording off for SnapToCursor, quit and reopen it, then press ⌘⇧2. Then use Settings' **Open Settings** button.
+14. **Small swatches.** On a 1× display, select a mark and look at its menu.
+
+Expected:
+- 1: A picker on each display. Each pick opens the editor on its own display. A drag across stops at the edge of the display it started on, and still opens the editor.
+- 2: Retina images have twice the pixels of the points picked; 1× images have the same.
+- 3: Settings is in the screenshot; the log has no "grab: no picker overlay listed yet".
+- 4: The picker and editor show on the full-screen Space, and the image has no picker corner brackets in it.
+- 5: Every colour reads on both.
+- 6: Each app gets the marked-up image (Claude Code shows `[Image #1]`).
+- 7: The first is saved in the custom folder; the second goes to Downloads, and a notification says the folder is gone.
+- 8: The first Esc puts the copied text back; the second keeps the different text.
+- 9: The open screenshot is finished (copied or saved) and a new picker shows.
+- 10: The agent gets the marked-up image.
+- 11: The new display gets a picker, and its picks work.
+- 12: The app quits, the screenshot being edited is deleted, and the clipboard holds what it did before.
+- 13: ⌘⇧2 shows SnapToCursor's own message about the permission, not a broken picker; Settings warns that Screen Recording is off; Open Settings opens the right pane, with SnapToCursor listed.
+- 14: Each colour dot sits in the middle of its ring.
+
+- [ ] two displays  - [ ] Retina and 1×  - [ ] Settings in the image  - [ ] full screen  - [ ] colours  - [ ] paste in each app  - [ ] folder and fallback  - [ ] Esc  - [ ] shortcut again  - [ ] agent  - [ ] display added  - [ ] quit  - [ ] no permission  - [ ] swatches
+
+## 15. Mac screen recording
+
+Recording is built and unit-tested, but capture, the permissions, the transparent controls, video playback in the editor and the real exports are only checked here. Do this with a debug build run from a terminal (log lines show there), and the release install for the permission prompts. Results go in `checklist-results-<date>-mac-recording.md`, written in the same way as [checklist-results-2026-12-04-screenshots.md](checklist-results-2026-12-04-screenshots.md).
+
+Before you start:
+- macOS 15 or later, Screen Recording allowed. Microphone not asked yet (reset it with `tccutil reset Microphone dev.andidev.snaptocursor`) for step 3.
+- Steps 18 and 25 need a second Retina display, and a 1× one if you have it.
+- Settings → Screen recordings: Goes to Clipboard, Format MP4, Countdown Off, Record computer audio off, Microphone Off, Show clicks on.
+- A page with something moving and clickable (the token test's fixture, `scripts/eval/recording-tokens/fixture/index.html`, will do), and a few seconds of speech or music for the audio steps.
+
+Steps:
+1. **Start.** Press ⌘⇧1. In the picker press V, then V again, then P, then P again, then click Photo and Video in the toolbar, and move the mouse over the toolbar. Click the toolbar's Esc; open the picker again and click its F. Press ⌘⇧2, then ⌘⇧2 again. Press ⌘⇧2, then ⌘⇧1, then ⌘⇧1 again. Change the screenshot shortcut in Settings and open the picker again; set it back. Open the menu bar icon and choose **Record Screen**, then press Esc.
+2. **Sources.** Record, in turn: a window (click it), an area (drag one), and a whole screen (click its outer edge). Move the window while you record it. Stop each with ■ in the pill.
+3. **Mic.** In the ready control, click Mic the first time (permission not asked yet) and allow it; record a few seconds of speech. Then repeat with the permission denied in System Settings (turn Mic off for SnapToCursor) and click Mic. Then with Mic off.
+4. **Mic device list.** Settings → Screen recordings → Microphone: open the list with a USB or Bluetooth mic connected, pick it, then record. Unplug the mic mid-recording.
+5. **Computer audio.** Turn on Settings → Record computer audio, play a sound from another app, record, and play the result.
+6. **Show clicks.** In the ready control, click Show clicks a few times without moving the mouse away, then move it away; look at Record before and while hovering it. Record with Show clicks on, click three times, play the clip. Repeat with it off. Change Settings → Show clicks while the ready control is open.
+7. **Countdown.** Set Countdown to 3 s, press Record. Press a key during the count. Press Record again and let it run.
+8. **Pause.** Record, pause for about 5 s with something moving on screen, resume, stop.
+9. **Restart and discard, under 10 s.** Record for under 10 s, then press ↺ and then 🗑 in the pill.
+10. **Restart and discard, over 10 s.** The same, after 15 s. Answer the question with its tick once, and with Keep recording once.
+11. **Tray menu while recording.** Open the menu bar icon, choose Pause, Resume, Restart, Discard and Stop Recording (one per recording).
+12. **Editor.** Stop a 20 s recording. Click the stage and press Space to play. Drag each trim handle, watch the label, press Space again.
+13. **Filmstrip.** Look at the strip under the clip with a moving page, and at its thumbnails after you trim.
+14. **Format.** Pick MP4, then GIF. Trim to over 30 s kept, and then to under. Turn the mic on before recording and pick GIF.
+15. **To the clipboard.** MP4 and then GIF with Goes to Clipboard, Done. ⌘V into Slack, a Finder window, and Claude Code in a terminal.
+16. **To a folder.** Switch Goes to to a folder, Done, twice in the same minute. Delete the folder and do it again.
+17. **Esc.** Stop a recording under 10 s and press Esc. Stop one over 10 s, or trim a short one, and press Esc, then Esc again. Press the window's close button on another. Copy some text first, and check the clipboard afterwards.
+18. **Edit Last Capture.** After Done, choose **Edit Last Capture** from the menu bar icon. Change the trim, press Done, press Esc on another reopen.
+19. **Agent.** After Done on a clip with clicks and a change on screen, ask an agent to call `get_latest_capture`, then `get_recording_frames` for a time range and a crop.
+20. **Click times.** Record three clicks you time against the clock on screen. Read the clicks in `get_latest_capture` and watch the video at those times.
+21. **Failed export.** Record 20 s and stop. With the editor open, block the export's file name in the recording's folder: `d=$(ls -td ~/Library/Application\ Support/SnapToCursor/captures/rec_* | head -1); mkdir -p "$d/video.mp4/block" "$d/video.gif/block"` (use `SnapToCursor-dev` for a debug build). Press Done. The export is written in the app's data folder and moved to `video.mp4` (or `.gif`) there, and a folder of that name makes the move fail. A full disk or a full save folder doesn't work for this: the export isn't written to the save folder, and a save folder that can't be written falls back to Downloads. Afterwards, `rm -r "$d/video.mp4" "$d/video.gif"` and press Try again.
+22. **Our UI out of the video.** Record with the pill and the outline visible, with the countdown on, and press ⌘⇧2 during the recording. Play the clip.
+23. **⌘⇧2 during a recording.** Take a screenshot while recording, and again while an export runs. Press ⌘⇧1 while recording.
+24. **Transparent windows and the pill.** While Ready and Recording, look at the ready control, the outline and the pill over a busy desktop. Drag the pill. Click through the area around it.
+25. **Two displays.** Record an area on each display, and a whole screen on each. Drag the area from one display to the other in the ready state.
+26. **Settings.** Change the shortcut in Settings → Screen recordings, then press the new keys, and the old ones. Change Goes to, Format and Countdown and open the picker again. On macOS 14, read the Settings group.
+27. **macOS 14.** In a VM, or by reading the check: the menu item, the picker and Settings.
+
+Expected:
+- 1: The picker opens with Video chosen. A small dark toolbar sits at the bottom centre of the display under the mouse, just above the Dock (like ⌘⇧5's bar), every time: Photo ⌘⇧2 | Video ⌘⇧1 (each mode's shortcut from Settings), F Full screen, Esc cancel; it moves to the other display with the mouse. Over the toolbar no window is highlighted and the cursor hint hides. Its Esc cancels and its F takes the whole screen. P and V each flip the mode (V, V gives Video then Photo; so does P, P; holding one flips once), and the cursor hint says "Click: full screen" over the desktop, and clicking a segment switches without taking anything. A changed shortcut shows in the segment the next time the picker opens. ⌘⇧2 over Video switches to Photo, and ⌘⇧2 again closes the picker; ⌘⇧1 over Photo switches to Video, and ⌘⇧1 again closes it. The menu item does the same as the shortcut.
+- 2: The window outline is plain, labelled "follows the window", and the recording follows the window when it moves. The area has the white corners, and the label shows its size. The screen has a plain outline. The pill sits under the area, or near the bottom centre for a whole screen.
+- 3: The first click asks for microphone permission, and the clip has the voice. When denied, the popover shows as soon as the ready control opens with Mic on (and after clicking Mic), offers **Open Settings**, and recording still works without sound; no permission prompt appears mid-recording. With Mic off the clip is silent, and the pill shows no mic icon (it does when on).
+- 4: The list holds the real devices, with Off at the top; the choice sticks (the ready control shows the name). Unplugging keeps the recording going without the mic (a tiny gap at the unplug is fine): the pill's mic icon goes, the clip has the voice up to the unplug, and the agent overview's audio reads `microphone until m:ss.s`.
+- 5: The clip has the other app's sound; the pill shows the speaker icon while it records.
+- 6: Each click on Show clicks changes it at once, under the mouse too: Off reads "Show clicks off", On has a grey background. Record is red all the time and a darker red under the mouse. With it on, a ring appears in the video at each click. With it off, no ring, but the agent still gets the clicks as text. The open ready control follows Settings at once.
+- 7: The count shows 3, 2, 1 inside the frame, and is not in the video. A key cancels it and goes back to ready. Without one, the recording starts at 0.
+- 8: The timer stops during the pause, the outline turns grey, and the video has no gap or frozen stretch where you paused.
+- 9: Under 10 s, both act at once and ask nothing. Restart starts a new take; Discard returns to idle and the editor doesn't open.
+- 10: A question like "Discard 0:15? ✓" shows inline in the pill; ✓ confirms, and Keep recording leaves the recording running.
+- 11: Each item does what it says; Restart and Discard past 10 s ask in the pill first. The menu bar shows `● m:ss`, and the menu names the time.
+- 12: The editor opens on the clip at its own size, on the source's display. Click or Space plays and pauses; playback stops at the kept end. Dragging a handle scrubs the video and the label shows "0:03.1 – 0:18.6 · 15.5 s of 0:21.4". The handles stop 1 s short of each other.
+- 13: The strip shows frames across the whole take, and still does after a trim.
+- 14: GIF greys out past 30 s of kept range, with a hint to trim. With the mic on and GIF, the bar says "GIF has no sound" and Done still works. The estimate in the bar follows the choice (≈ 4.2 MB style).
+- 15: Done closes the editor at once. The menu shows "Exporting recording… n%" with Cancel, then a notification: "Copied. Press ⌘V where you want it." It pastes as a video or a GIF in Slack, as a file in Finder, and as the file's path in Claude Code.
+- 16: A notification says "Saved to <folder>: SnapToCursor <date> at <time>.mp4"; the second file doesn't overwrite the first (it has "(2)"). The deleted folder falls back to Downloads, and a notification says so.
+- 17: Under 10 s and untrimmed, one Esc discards. Otherwise the first Esc shows "Press Esc again to discard this recording", and the second discards. The close button does the same. The clipboard holds what it did before.
+- 18: The editor reopens on the untrimmed take, with the earlier trim. Done again re-exports. Esc on a reopened clip closes the editor and deletes nothing.
+- 19: `get_latest_capture` returns `contact.jpg` (up to 8 stamped tiles), the clicks as text (`0:02.4 click at (954, 342)`), the motion list, the duration, size, fps and audio, and the file paths. `get_recording_frames` returns at most 20 images, says when it thinned them, and crops. Times count from the kept start.
+- 20: The clicks in the overview match the video at those times, within a frame or two.
+- 21: The export fails. The tray shows `⚠︎`, and its menu has "Couldn't save the recording" with **Try again** and **Open in editor** (the actions are in the tray menu, not in the notification). The cause reads "Is a directory". Try again after removing the folders works. Open in editor reopens the clip. While it's failed, the agent tools say it failed.
+- 22: The pill, the outline, the countdown, the ready control and the picker are in none of the clip, including the ⌘⇧2 picker.
+- 23: ⌘⇧2 works and gives a normal screenshot, with no recording controls in it. ⌘⇧1 during a recording stops it. Record Screen and Edit Last Capture are greyed out while recording or editing.
+- 24: The windows are transparent, with no grey or black box around the control, outline or pill. The pill drags by its background, and clicks outside it reach the app below. The recorded app keeps the keyboard after Record.
+- 25: Each display records at its own scale: Retina clips have twice the pixels of the points picked. The picker and ready control show on the right display.
+- 26: The shortcut changes at once, with no restart; the old keys do nothing and the menu bar item shows the new ones. The picker uses the new settings.
+- 27: On macOS 14 the menu item reads "Record Screen — Needs macOS 15" and is greyed out, the picker's toolbar has no Photo | Video segment (only F and Esc) and V does nothing, and Settings shows one line saying recordings need macOS 15.
+
+- [ ] start  - [ ] window, area, screen  - [ ] mic on, off, denied  - [ ] mic device list  - [ ] computer audio  - [ ] show clicks  - [ ] countdown  - [ ] pause  - [ ] restart and discard under 10 s  - [ ] restart and discard over 10 s  - [ ] tray menu  - [ ] editor plays `rec://` video and trims  - [ ] filmstrip  - [ ] MP4 and GIF (over 30 s greyed out)  - [ ] GIF with mic  - [ ] clipboard in Slack, Finder, Claude Code  - [ ] folder  - [ ] Esc rules  - [ ] Edit Last Capture  - [ ] agent results  - [ ] click times  - [ ] failed export  - [ ] our UI not in the video  - [ ] ⌘⇧2 during a recording  - [ ] transparent windows and pill drag  - [ ] two displays, Retina  - [ ] Settings shortcut  - [ ] macOS 14
+
+## 16. Windows screen recording
+
+Section 15 again on Windows 10 version 2004 or later, where capture is Windows.Graphics.Capture, the take is written with Media Foundation (`take.mp4`), and audio comes through WASAPI. The steps and their expected results are section 15's, with the changes below. Do this with a debug build run from a terminal (log lines show there), and the release install for the tray. Results go in `checklist-results-<date>-windows-recording.md`.
+
+Before you start:
+- Settings → Privacy & security → Microphone: "Let desktop apps access your microphone" on, for step 3 (turn it off for the "denied" part, and back on afterwards).
+- Steps 18 and 25 need a second display at another scale (150 % and 100 %, say).
+- Settings → Screen recordings as in section 15.
+- Something moving and clickable on screen, and a few seconds of speech or music.
+
+What changes:
+- **Keys.** Alt+Shift+1 records and Alt+Shift+2 takes a screenshot (⌘⇧1 and ⌘⇧2 on the Mac). F, Enter, P, V and Esc are the same.
+- **The taskbar, not the Dock.** In steps 1 and 2 the picker's toolbar, the ready control and the pill sit just above the taskbar, on whichever edge the taskbar is.
+- **Tray, not the menu bar.** The tray icon has no title: while recording its tooltip reads "SnapToCursor · ● 0:20" and the icon gets a red dot; a failed export reads "SnapToCursor · ⚠︎". Steps 11, 18 and 21 use the tray icon's menu (right-click).
+- **Step 3.** No permission prompt appears on Windows. "Denied" is the Microphone privacy switch above: with it off and Mic on, the popover shows with **Open Settings** (it opens Settings → Privacy → Microphone), and the recording works without sound.
+- **Step 5.** Computer audio is the whole system's sound (WASAPI loopback), for every source, including a window.
+- **Step 15.** The clipboard holds the file (CF_HDROP) and its path as text. Paste into Slack, an Explorer window (instead of Finder), and Claude Code in Windows Terminal. The notification reads "Copied. Press Ctrl+V where you want it."
+- **Step 21.** The recording's folder is under `%LOCALAPPDATA%\dev.andidev.snaptocursor\captures` (`dev.andidev.snaptocursor-dev` for a debug build). In PowerShell: `$d = (Get-ChildItem "$env:LOCALAPPDATA\dev.andidev.snaptocursor-dev\captures" -Directory | Sort-Object LastWriteTime | Select-Object -Last 1).FullName; New-Item -ItemType Directory "$d\video.mp4\block", "$d\video.gif\block"`. The cause reads "Access is denied. (os error 5)". Afterwards, `Remove-Item -Recurse "$d\video.mp4", "$d\video.gif"` and press Try again.
+- **Step 22.** Our windows are kept out with `WDA_EXCLUDEFROMCAPTURE`; they show in other apps' screen shares only while a recording runs.
+- **Step 25.** Also: with the mouse on the other display, F and Enter pick the display under the mouse, and the first picker after connecting a display draws on it.
+- **Step 27.** On Windows older than 10 version 2004 (by reading the check, `recording/recorder.rs`): the tray has no Record Screen item, the shortcut does nothing, and Settings shows one line: "Screen recordings need Windows 10 version 2004 or later."
+
+- [ ] start  - [ ] window, area, screen  - [ ] mic on, off, denied  - [ ] mic device list  - [ ] computer audio  - [ ] show clicks  - [ ] countdown  - [ ] pause  - [ ] restart and discard under 10 s  - [ ] restart and discard over 10 s  - [ ] tray menu and tooltip  - [ ] editor plays `take.mp4` and trims  - [ ] filmstrip  - [ ] MP4 and GIF (over 30 s greyed out)  - [ ] GIF with mic  - [ ] clipboard in Slack, Explorer, Claude Code  - [ ] folder  - [ ] Esc rules  - [ ] Edit Last Capture  - [ ] agent results  - [ ] click times  - [ ] failed export  - [ ] our UI not in the video  - [ ] Alt+Shift+2 during a recording  - [ ] transparent windows and pill drag  - [ ] two displays at two scales  - [ ] Settings shortcut  - [ ] older Windows
+
+## 17. Linux screen recording
+
+Section 15 again on Linux, where capture is the xdg ScreenCast portal (PipeWire, read by GStreamer's `pipewiresrc`), the take is VP8 and Opus in WebM (`take.webm`), and audio comes from PipeWire's Pulse server (`pulsesrc`). Run it on Ubuntu 24.04 in three sessions: GNOME on Wayland (all steps), GNOME on Xorg, and KDE Plasma on Wayland (the steps that differ, below). KDE's portal shares the screen only on Wayland: on Plasma X11 recording is off (no Record Screen), and Settings says "KDE Plasma shares the screen only in a Wayland session: log in to Plasma (Wayland)". Use a debug build started from a terminal (log lines show there), and an AppImage for step 28. Results go in `checklist-results-<date>-linux-recording.md`.
+
+Before you start:
+- GStreamer's `gstreamer1.0-pipewire` and `gstreamer1.0-plugins-good` (Ubuntu's defaults). For the MP4 half of step 14 add `gstreamer1.0-plugins-bad` with `libopenh264-7` (openh264enc), or a hardware H.264 encoder (VA-API's `vah264enc`, NVIDIA's `nvh264enc`). x264enc (GPL) is never used, even when installed.
+- GNOME with Ubuntu's AppIndicator extension on, for the tray.
+- Forget the screen share first, for step 2's portal dialog: delete `screencast-token` in `~/.local/share/SnapToCursor` (`SnapToCursor-dev` for a debug build).
+- Step 25 needs a second display. Steps 3 and 4 need a capture device: a USB mic, or a virtual one (`pw-cli create-node adapter factory.name=support.null-audio-sink media.class=Audio/Source/Virtual node.name=vmic node.description=VirtualMic object.linger=true audio.position=[FL,FR]`).
+- Settings → Screen recordings as in section 15. Format reads WebM when GStreamer has no H.264 encoder.
+- Something moving and clickable on screen, and a few seconds of speech or music.
+
+What changes:
+- **Keys.** Alt+Shift+1 records and Alt+Shift+2 takes a screenshot. On GNOME (Wayland and Xorg) these are GNOME custom shortcuts the app writes (Settings → Keyboard → Custom Shortcuts: "SnapToCursor: Record Screen") that run `snaptocursor --record`; on Plasma X11 the app grabs the keys itself. F, Enter, P, V and Esc are the same.
+- **The top bar, not the menu bar.** The tray icon sits in GNOME's top bar (Plasma: the panel's system tray). While recording, GNOME shows its title `● 0:20` next to the icon, which gets a red dot; Plasma shows the red dot only (its tooltip stays "snaptocursor": Plasma ignores the AppIndicator label), so the time is in the pill. A failed export shows `⚠︎`. Steps 11, 18 and 21 use the icon's menu.
+- **Step 1.** The picker's toolbar sits at the bottom centre of the work area (above Plasma's panel; GNOME's dock is on the left).
+- **Step 2.** The first recording shows the desktop's screen-share dialog (GNOME: "Share Screen" with "Remember this selection"; on Xorg it opens at the top left). Cancel shows "Couldn't start the recording: the screen share was refused" and leaves no recording behind. Share, and later recordings start without the dialog; the dialog's fade-out is not in the clip. A whole screen has no pill and no outline: Linux gives our windows no way to stay out of the recording, so they would be in it. Stop it with Alt+Shift+1 or the tray. Window recording is not offered: the picker records areas and screens. GNOME's own "Stop sharing" button in the top bar ends the recording too (the editor opens on what was recorded). The pill can't be dragged on Linux: it sits next to the area (below, right, left or above, in the work area clear of the top bar and the dock), and when there's no room it isn't shown.
+- **Step 3.** No permission prompt. Mic on with no capture device records nothing from the mic, and the pill shows no mic icon (the default Pulse source would otherwise be the speakers' monitor, doubling the computer audio).
+- **Step 6.** On Wayland clicks aren't seen: the ready control has no Show clicks, and `get_latest_capture` says clicks aren't recorded on Wayland. On Xorg it works as on the Mac.
+- **Step 10 without a pill.** Restart and Discard past 10 s from the tray on a whole screen ask in a dialog ("Discard 0:30?"). It is a window on the recorded screen, so it is in the clip while it shows. Opening the menu again while it shows opens no second dialog.
+- **Step 14.** WebM and GIF without plugins-bad, MP4 and GIF with it (H.264 with AAC when GStreamer has an AAC encoder, else Opus). Opus in an MP4 plays in browsers and VLC, but QuickTime, older Safari and some chat apps play it without sound: expected, and in the README.
+- **Step 15.** The clipboard holds the file (`text/uri-list` and `x-special/gnome-copied-files`) and its path as text. Paste into Slack, a Files window (instead of Finder), and Claude Code in a terminal. The notification reads "Copied. Press Ctrl+V where you want it."
+- **Step 21.** The recording's folder is under `~/.local/share/SnapToCursor/captures` (`SnapToCursor-dev` for a debug build): `d=$(ls -td ~/.local/share/SnapToCursor-dev/captures/rec_* | head -1); mkdir -p "$d/video.webm/block" "$d/video.gif/block"`. Afterwards, `rm -r "$d/video.webm" "$d/video.gif"` and press Try again.
+- **Step 22.** On Linux our windows can't be kept out of the clip: they are kept off the recorded area instead (the outline sits just outside it, the pill beside it, none on a whole screen), and the ready control hides before the first frame. The Alt+Shift+2 picker opened during a recording is in the clip, and so is its fade-out: that is expected.
+- **Step 25.** Also: an area on each display, and the pill stays on the area's display. F and Enter take the display under the pointer, whichever overlay has the keyboard, and the ready control shows there. In the ready state an area stops at its display's edge. A share remembered for one display asks again for the other (with two displays of the same make and no serial, as in a VM, GNOME can restore both onto the first: then it asks each time).
+- **Step 27.** Without the portal or GStreamer's PipeWire or VP8 plugins (start the app with `GST_PLUGIN_SYSTEM_PATH_1_0=/nonexistent GST_REGISTRY_1_0=/tmp/empty.bin`): the tray has no Record Screen item, the record shortcut isn't set, and Settings shows one line: "Screen recordings need the ScreenCast portal and GStreamer's PipeWire and VP8 plugins (gstreamer1.0-pipewire, gstreamer1.0-plugins-good)." A record shortcut still bound in GNOME from an earlier run shows a notification with that line. Started just after login, while the portal is still starting, recording turns on once the portal answers (the log says "the ScreenCast portal answered; recording is on").
+- **Step 28 (Linux only): the AppImage.** Build one (`pnpm --filter @snaptocursor/desktop tauri build --bundles appimage`) and run it. While it runs, `grep libgstreamer /proc/$(pgrep -x snaptocursor)/maps` shows the system's `/usr/lib/x86_64-linux-gnu/libgstreamer-1.0.so.0`, not a copy inside the AppImage, and the process is named `snaptocursor`. The tray has Record Screen and the record shortcut is set (GStreamer finds the system's plugins). Record an area, play it in the editor, and press Done.
+- **Also on Linux.**
+  - **Stock GNOME without the AppIndicator extension** (`gnome-extensions disable ubuntu-appindicators@ubuntu.com`): Settings opens and says the icon can't show. Record a whole screen: there is no pill and no tray, so only Alt+Shift+1 (or GNOME's own "Stop sharing" button) stops it. Turn the extension back on afterwards.
+  - **Cold start.** Quit the app and press Alt+Shift+1: GNOME's shortcut starts the app with `--record`, and the picker opens in Video mode.
+  - **VP8 threads on bare metal.** The encoder runs one thread under a hypervisor (libvpx's multithreaded VP8 hung a VirtualBox guest) and up to 4 on real hardware (`SNAPTOCURSOR_VP8_THREADS` overrides it). A VM can't test the multithreaded path: on a real PC, record a whole screen for a minute and check the clip has no frozen stretches and the app stays responsive.
+
+- [ ] start  - [ ] area, screen  - [ ] portal dialog, Cancel, Share, no dialog later  - [ ] GNOME's Stop sharing  - [ ] mic on, off, no capture device  - [ ] mic device list  - [ ] computer audio  - [ ] show clicks (Xorg), none on Wayland  - [ ] countdown  - [ ] pause  - [ ] restart and discard under 10 s  - [ ] restart and discard over 10 s, pill and dialog  - [ ] tray menu, title and red dot (GNOME, Plasma)  - [ ] editor plays `take.webm` and trims  - [ ] filmstrip  - [ ] WebM and GIF; MP4 with plugins-bad  - [ ] GIF with mic  - [ ] clipboard in Slack, Files, Claude Code  - [ ] folder  - [ ] Esc rules  - [ ] Edit Last Capture  - [ ] agent results  - [ ] click times (Xorg)  - [ ] failed export  - [ ] our UI off the recorded area  - [ ] Alt+Shift+2 during a recording  - [ ] pill placement in the work area  - [ ] two displays  - [ ] Settings shortcut  - [ ] unsupported  - [ ] AppImage  - [ ] no AppIndicator  - [ ] cold start

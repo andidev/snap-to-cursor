@@ -4,6 +4,7 @@
 //!
 //! All calls block the current thread; async callers should use `spawn_blocking`.
 
+use std::cell::Cell;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -16,10 +17,10 @@ use windows::Win32::Graphics::Imaging::{
     WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::Media::MediaFoundation::{
-    IMFSourceReader, MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL,
+    IMFMediaType, IMFSourceReader, MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL,
     MFMediaType_Video, MFStartup, MFVideoFormat_RGB32, MFSTARTUP_FULL, MF_MT_DEFAULT_STRIDE,
     MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_MT_VIDEO_ROTATION, MF_PD_DURATION,
-    MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
+    MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
     MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE, MF_VERSION,
 };
 use windows::Win32::System::Com::StructuredStorage::{
@@ -153,13 +154,30 @@ impl MediaBackend for WinMedia {
             .collect()
     }
 
+    fn frames_between(
+        &self,
+        path: &Path,
+        times_s: &[f64],
+    ) -> anyhow::Result<Vec<anyhow::Result<DynamicImage>>> {
+        let _com = Com::init()?;
+        let video = Video::open(path)?;
+        Ok(times_s
+            .iter()
+            .map(|&t| {
+                video
+                    .frame_at(t)
+                    .with_context(|| format!("frame at {t:.3}s"))
+            })
+            .collect())
+    }
+
     fn video_duration_secs(&self, path: &Path) -> anyhow::Result<f64> {
         let _com = Com::init()?;
         Video::open(path)?.duration_secs()
     }
 }
 
-fn mf_started() -> anyhow::Result<()> {
+pub(crate) fn mf_started() -> anyhow::Result<()> {
     static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
     STARTED
         // SAFETY: MFStartup once per process; never shut down, as the app runs until it exits.
@@ -173,7 +191,7 @@ struct Video {
     width: u32,
     height: u32,
     /// Bytes per row of the decoded RGB32 frames; negative when rows are stored bottom-up.
-    stride: i32,
+    stride: Cell<i32>,
     /// Clockwise rotation to apply for display (the phone's track transform).
     rotation: u32,
 }
@@ -206,15 +224,11 @@ impl Video {
             let current = reader.GetCurrentMediaType(STREAM)?;
             let size = current.GetUINT64(&MF_MT_FRAME_SIZE)?;
             let (width, height) = ((size >> 32) as u32, size as u32);
-            let stride = current
-                .GetUINT32(&MF_MT_DEFAULT_STRIDE)
-                .map(|s| s as i32)
-                .unwrap_or((width * 4) as i32);
             Ok(Video {
                 reader,
                 width,
                 height,
-                stride,
+                stride: Cell::new(rgb32_stride(&current)),
                 rotation,
             })
         }
@@ -265,6 +279,12 @@ impl Video {
                 if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                     break;
                 }
+                // The decoder pads some sizes (938 × 618 decodes into 944 × 624 rows) and
+                // says so only with the first sample; the picture stays the top-left part.
+                if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+                    let current = self.reader.GetCurrentMediaType(STREAM)?;
+                    self.stride.set(rgb32_stride(&current));
+                }
                 let Some(sample) = sample else { continue };
                 last = Some(sample);
                 if stamp >= target {
@@ -277,7 +297,7 @@ impl Video {
             let mut len = 0u32;
             buffer.Lock(&mut ptr, None, Some(&mut len))?;
             let bytes = std::slice::from_raw_parts(ptr, len as usize);
-            let img = bgrx_to_rgb(bytes, self.width, self.height, self.stride);
+            let img = bgrx_to_rgb(bytes, self.width, self.height, self.stride.get());
             let _ = buffer.Unlock();
             let img = img?;
             Ok(rotate(DynamicImage::ImageRgb8(img), self.rotation))
@@ -290,6 +310,16 @@ fn no_decoder(e: windows::core::Error, path: &Path) -> anyhow::Error {
         MissingCodec(NO_HEVC.into()).into()
     } else {
         anyhow!(e).context(format!("cannot open video {}", path.display()))
+    }
+}
+
+/// Bytes per row of an RGB32 type: its default stride, else four per pixel of its width.
+fn rgb32_stride(t: &IMFMediaType) -> i32 {
+    // SAFETY: attributes of a live media type.
+    unsafe {
+        t.GetUINT32(&MF_MT_DEFAULT_STRIDE)
+            .map(|s| s as i32)
+            .unwrap_or_else(|_| (t.GetUINT64(&MF_MT_FRAME_SIZE).unwrap_or(0) >> 32) as i32 * 4)
     }
 }
 

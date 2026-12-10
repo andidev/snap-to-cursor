@@ -27,6 +27,9 @@ impl MediaBackend for FakeMedia {
     fn video_frames(&self, _path: &Path, n: u32) -> anyhow::Result<Vec<DynamicImage>> {
         Ok((0..n).map(|_| DynamicImage::new_rgb8(16, 9)).collect())
     }
+    fn frames_between(&self, _path: &Path, _times_s: &[f64]) -> anyhow::Result<Vec<anyhow::Result<DynamicImage>>> {
+        anyhow::bail!("no frames")
+    }
     fn video_duration_secs(&self, _path: &Path) -> anyhow::Result<f64> {
         Ok(1.0)
     }
@@ -85,6 +88,9 @@ impl MediaBackend for BrokenMedia {
     fn video_frames(&self, _path: &Path, _n: u32) -> anyhow::Result<Vec<DynamicImage>> {
         anyhow::bail!("no frames")
     }
+    fn frames_between(&self, _path: &Path, _times_s: &[f64]) -> anyhow::Result<Vec<anyhow::Result<DynamicImage>>> {
+        anyhow::bail!("no frames")
+    }
     fn video_duration_secs(&self, _path: &Path) -> anyhow::Result<f64> {
         anyhow::bail!("no duration")
     }
@@ -98,6 +104,9 @@ impl MediaBackend for NoCodecMedia {
         Err(snaptocursor::media::MissingCodec("Windows can't read HEIC photos".into()).into())
     }
     fn video_frames(&self, _path: &Path, _n: u32) -> anyhow::Result<Vec<DynamicImage>> {
+        anyhow::bail!("no frames")
+    }
+    fn frames_between(&self, _path: &Path, _times_s: &[f64]) -> anyhow::Result<Vec<anyhow::Result<DynamicImage>>> {
         anyhow::bail!("no frames")
     }
     fn video_duration_secs(&self, _path: &Path) -> anyhow::Result<f64> {

@@ -9,6 +9,8 @@ pub const MAX_UPLOAD_BYTES: u64 = 1_073_741_824;
 pub const IMAGE_LONG_EDGE: u32 = 1568;
 pub const DEFAULT_FRAMES: u32 = 6;
 pub const DEFAULT_TIMEOUT_SECS: u64 = 300;
+/// How long one `ffprobe`, `ffmpeg` or `heif-dec` run may take on Linux before it is killed.
+pub const MEDIA_TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 pub const PROGRESS_EVERY_SECS: u64 = 10;
 pub const REQUEST_TTL_SECS: u64 = 3600;
 
@@ -19,12 +21,17 @@ pub struct Paths {
     pub token_file: PathBuf,
     pub settings_file: PathBuf,
     pub delivery_file: PathBuf,
+    pub screenshot_file: PathBuf,
     pub paste_keys_file: PathBuf,
     pub phone_name_file: PathBuf,
     /// Exists once a paired phone has connected; unpairing removes it.
     pub phone_seen_file: PathBuf,
     /// The last update version announced with a notification.
     pub update_notified_file: PathBuf,
+    /// Linux Wayland: the RemoteDesktop portal's restore token (mode 0600).
+    pub portal_token_file: PathBuf,
+    /// Linux: the ScreenCast portal's restore token for recording (mode 0600).
+    pub screencast_token_file: PathBuf,
 }
 
 impl Paths {
@@ -35,10 +42,13 @@ impl Paths {
             token_file: root.join("pairing-token"),
             settings_file: root.join("settings.json"),
             delivery_file: root.join("delivery.json"),
+            screenshot_file: root.join("screenshot.json"),
             paste_keys_file: root.join("paste-keys.json"),
             phone_name_file: root.join("phone-name.json"),
             phone_seen_file: root.join("phone-seen"),
             update_notified_file: root.join("update-notified"),
+            portal_token_file: root.join("portal-token"),
+            screencast_token_file: root.join("screencast-token"),
         }
     }
 
@@ -135,6 +145,8 @@ mod tests {
         assert_eq!(p.captures_dir, Path::new("/tmp/x/captures"));
         assert_eq!(p.token_file, Path::new("/tmp/x/pairing-token"));
         assert_eq!(p.settings_file, Path::new("/tmp/x/settings.json"));
+        assert_eq!(p.portal_token_file, Path::new("/tmp/x/portal-token"));
+        assert_eq!(p.screencast_token_file, Path::new("/tmp/x/screencast-token"));
     }
 
     #[test]

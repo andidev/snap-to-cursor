@@ -135,3 +135,33 @@ export function AgentWaiting({ request }: { request: AgentRequest }) {
     </div>
   );
 }
+
+/** A clipboard, for "Clipboard" in the screenshot editor's Goes to. */
+export function ClipboardIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
+      <path d="M9 4.5H7A1.5 1.5 0 0 0 5.5 6v13.5A1.5 1.5 0 0 0 7 21h10a1.5 1.5 0 0 0 1.5-1.5V6A1.5 1.5 0 0 0 17 4.5h-2" />
+      <rect x="9" y="3" width="6" height="3.5" rx="1" />
+    </svg>
+  );
+}
+
+/** A folder (the phone's Goes to shape), for the save folder in the screenshot editor. */
+export function FolderIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4.2l2 2.2H19a1.5 1.5 0 0 1 1.5 1.5v8.3A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z" />
+    </svg>
+  );
+}
+
+/** How long ago the last update check ran, from unix seconds. */
+export function checkedAgo(checkedAt: number | null, nowSeconds: number): string {
+  if (checkedAt == null) return "Not checked yet";
+  const ago = Math.max(0, nowSeconds - checkedAt);
+  const say = (n: number, unit: string) => `Checked ${n} ${unit}${n === 1 ? "" : "s"} ago`;
+  if (ago < 60) return "Checked just now";
+  if (ago < 3600) return say(Math.floor(ago / 60), "minute");
+  if (ago < 86400) return say(Math.floor(ago / 3600), "hour");
+  return say(Math.floor(ago / 86400), "day");
+}

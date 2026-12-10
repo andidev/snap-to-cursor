@@ -117,6 +117,16 @@ describe("connectEvents", () => {
     expect(onDelivery).toHaveBeenCalledWith({ mode: "folder", folder_name: "Shots" });
   });
 
+  it("delivers the build the computer serves", () => {
+    const onBuild = vi.fn();
+    connectEvents(vi.fn(), vi.fn(), vi.fn(), onBuild);
+    const es = FakeEventSource.instances[0];
+    es.listeners.build({ data: '"0123abcd"' });
+    es.listeners.build({ data: "not json" });
+    expect(onBuild).toHaveBeenCalledTimes(1);
+    expect(onBuild).toHaveBeenCalledWith("0123abcd");
+  });
+
   it("a delivery event resets the stale watchdog", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("offline")));
     const onState = vi.fn();

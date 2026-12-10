@@ -40,6 +40,8 @@ const KEY_V: u16 = 9;
 
 const ACCESSIBILITY_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+const SCREEN_RECORDING_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
 const NOTIFICATIONS_URL: &str =
     "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
 
@@ -216,6 +218,12 @@ pub fn write_clipboard(input: &PasteInput) -> anyhow::Result<()> {
                     && pb.setString_forType(&url, unsafe { NSPasteboardTypeFileURL });
                 anyhow::ensure!(ok, "could not write the photo to the clipboard");
             }
+            CaptureKind::Screenshot => {
+                anyhow::bail!("screenshots are copied by the screenshot session")
+            }
+            CaptureKind::Recording => {
+                anyhow::bail!("recordings are copied by the recording session")
+            }
             CaptureKind::Video | CaptureKind::File => {
                 let what = if input.kind == CaptureKind::File {
                     "file"
@@ -231,6 +239,23 @@ pub fn write_clipboard(input: &PasteInput) -> anyhow::Result<()> {
                 anyhow::ensure!(ok, "could not write the {what} to the clipboard");
             }
         }
+        Ok(())
+    })
+}
+
+/// A finished file for ⌘V: its file URL plus its absolute path as plain text, which Finder,
+/// Slack and terminals accept.
+pub fn write_file_clipboard(path: &Path) -> anyhow::Result<()> {
+    autoreleasepool(|_| {
+        let path = absolute(path);
+        anyhow::ensure!(path.is_file(), "{} is not a file", path.display());
+        let url = file_url_string(&path)?;
+        let text = NSString::from_str(&path.to_string_lossy());
+        let pb = NSPasteboard::generalPasteboard();
+        pb.clearContents();
+        let ok = pb.setString_forType(&url, unsafe { NSPasteboardTypeFileURL })
+            && pb.setString_forType(&text, unsafe { NSPasteboardTypeString });
+        anyhow::ensure!(ok, "could not write the file to the clipboard");
         Ok(())
     })
 }
@@ -272,7 +297,7 @@ fn is_trusted() -> bool {
 fn post_paste(key: PasteKey) -> anyhow::Result<()> {
     let flags = match key {
         PasteKey::Cmd => CGEventFlags::MaskCommand,
-        PasteKey::Ctrl => CGEventFlags::MaskControl,
+        PasteKey::Ctrl | PasteKey::CtrlShift => CGEventFlags::MaskControl,
         PasteKey::Alt => CGEventFlags::MaskAlternate,
     };
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
@@ -307,6 +332,7 @@ impl Permissions for MacPermissions {
         let url = match which {
             PermissionPane::Accessibility => ACCESSIBILITY_URL,
             PermissionPane::Notifications => NOTIFICATIONS_URL,
+            PermissionPane::ScreenRecording => SCREEN_RECORDING_URL,
             // macOS has no Public/Private network setting.
             PermissionPane::Network => return,
         };

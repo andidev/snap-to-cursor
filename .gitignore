@@ -10,3 +10,4 @@ DerivedData/
 *.xcresult
 xcuserdata/
 *.xcodeproj/project.xcworkspace/
+scripts/eval/recording-tokens/out/

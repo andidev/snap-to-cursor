@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SnapToCursor: send photos from your phone to your Mac or PC, pasted where you're typing</title>
-  <meta name="description" content="Send photos, videos and files from your iPhone or Android phone to your Mac or Windows PC (Linux coming soon), pasted where you're typing or handed to your AI agent over MCP. Over your own Wi-Fi: no cloud, no account, no phone app. Free and open source.">
+  <title>SnapToCursor: send photos from your phone to your Mac, Windows PC or Linux computer, pasted where you're typing</title>
+  <meta name="description" content="Send photos, videos and files from your iPhone or Android phone to your Mac, Windows PC or Linux computer, pasted where you're typing or handed to your AI agent over MCP. Over your own Wi-Fi: no cloud, no account, no phone app. Free and open source.">
   <link rel="canonical" href="https://andidev.github.io/snap-to-cursor/">
   <link rel="icon" href="icon.png">
   <link rel="stylesheet" href="style.css">
@@ -12,14 +12,14 @@
   <meta property="og:url" content="https://andidev.github.io/snap-to-cursor/">
   <meta property="og:site_name" content="SnapToCursor">
   <meta property="og:title" content="SnapToCursor: phone photos, pasted where you're typing">
-  <meta property="og:description" content="Snap it on your phone. It lands where you're typing on your Mac or PC, or with your AI agent. Over your own Wi-Fi, no cloud, no account.">
+  <meta property="og:description" content="Snap it on your phone. It lands where you're typing on your Mac, Windows PC or Linux computer, or with your AI agent. Over your own Wi-Fi, no cloud, no account.">
   <meta property="og:image" content="https://andidev.github.io/snap-to-cursor/og.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
   <meta property="og:image:alt" content="SnapToCursor: snap it on your phone, it lands where you're typing.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="SnapToCursor: phone photos, pasted where you're typing">
-  <meta name="twitter:description" content="Snap it on your phone. It lands where you're typing on your Mac or PC, or with your AI agent. Over your own Wi-Fi, no cloud, no account.">
+  <meta name="twitter:description" content="Snap it on your phone. It lands where you're typing on your Mac, Windows PC or Linux computer, or with your AI agent. Over your own Wi-Fi, no cloud, no account.">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -29,7 +29,7 @@
     "url": "https://andidev.github.io/snap-to-cursor/",
     "image": "https://andidev.github.io/snap-to-cursor/og.png",
     "applicationCategory": "UtilitiesApplication",
-    "operatingSystem": "macOS, Windows 10, Windows 11",
+    "operatingSystem": "macOS, Windows 10, Windows 11, Linux",
     "downloadUrl": "https://github.com/andidev/snap-to-cursor/releases/latest",
     "license": "https://www.apache.org/licenses/LICENSE-2.0",
     "isAccessibleForFree": true,
@@ -44,6 +44,7 @@
     <nav>
       <a href="#features">Features</a>
       <a href="#agents">Agents</a>
+      <a href="#screenshots">Screenshots</a>
       <a href="#faq">FAQ</a>
       <a href="https://github.com/andidev/snap-to-cursor">GitHub</a>
     </nav>
@@ -54,13 +55,14 @@
       <div class="pitch">
         <h1><img src="icon.png" width="64" height="64" alt="">SnapToCursor</h1>
         <p class="lead">Snap it on your phone. It lands where you're typing.</p>
-        <p class="sub">Send photos, videos and files from your iPhone or Android phone to your Mac or PC, pasted at your cursor or saved to a folder. Over your own Wi-Fi. No cloud, no account, no phone app.</p>
+        <p class="sub">Send photos, videos and files from your iPhone or Android phone to your Mac, Windows PC or Linux computer, pasted at your cursor or saved to a folder. Over your own Wi-Fi. No cloud, no account, no phone app.</p>
         <div class="buttons">
           <a class="button primary" href="https://github.com/andidev/snap-to-cursor/releases/latest">Download for macOS</a>
           <a class="button primary" href="https://github.com/andidev/snap-to-cursor/releases/latest">Download for Windows</a>
+          <a class="button primary" href="https://github.com/andidev/snap-to-cursor/releases/latest">Download for Linux</a>
           <a class="button" href="https://github.com/andidev/snap-to-cursor">View on GitHub</a>
         </div>
-        <p class="fine">Free · Apache-2.0 · macOS and Windows 10/11, Linux coming soon · <a href="#install">How to open it the first time</a></p>
+        <p class="fine">Free · Apache-2.0 · macOS, Windows 10/11 and Linux · <a href="#install">How to open it the first time</a></p>
       </div>
       <figure class="picture">
         <video src="media/demo-paste.mp4" poster="media/demo-paste.jpg" autoplay muted loop playsinline width="1608" height="1150" aria-label="A photo of a printer label, taken on the phone, is pasted into a Claude chat on the computer, and Claude answers which paper rolls fit."></video>
@@ -70,16 +72,17 @@
     <section id="features" class="why wrap">
       <div><h3>Pasted at your cursor</h3><p>Click into any text field, tap the shutter on your phone. No AirDrop, no messaging yourself, no hunting through Downloads.</p></div>
       <div><h3>Your agent can ask</h3><p>Claude Code, Cursor, Codex and other MCP clients can ask you for a photo or video. Answer with any capture, or a screenshot you already have.</p></div>
-      <div><h3>Local only</h3><p>Your phone talks straight to your computer over your own network. Nothing goes through a server.</p></div>
+      <div><h3>Local, paired once</h3><p>Your phone talks straight to your computer over your own network. Nothing goes through a server. Scan a QR code once and you stay connected across reboots; one phone can pair with several computers.</p></div>
       <div><h3>Photos, videos, files</h3><p>Paste at the cursor, or save to Downloads or a folder you choose, with one tap on the phone.</p></div>
-      <div><h3>Pair once</h3><p>Scan a QR code and you stay connected across reboots. One phone can pair with several computers.</p></div>
-      <div><h3>The phone you have</h3><p>iPhone (Safari or Chrome) and Android (Chrome). Nothing to install from an app store. On the computer: macOS or Windows, with Linux coming soon.</p></div>
+      <div><h3>Screenshots (Mac, Windows and Linux)</h3><p>Press ⌘⇧2 (Alt+Shift+2 on Windows and Linux), pick a window, an area or the screen, mark it up with arrows, boxes, text and blur, then copy it or save it to a folder. On the Mac it needs macOS 14 or later. <a href="#screenshots">See it</a>.</p></div>
+      <div><h3>Screen recordings (Mac, Windows and Linux)</h3><p>Press ⌘⇧1 (Alt+Shift+1 on Windows and Linux), record a window, an area or the screen with your voice and the clicks shown, trim it, and copy an MP4 (WebM on Linux without an H.264 encoder) or GIF. Your agent gets a contact sheet, the clicks and what moved as text, and can ask for the frames it needs. Needs macOS 15, Windows 10 version 2004 or later, or on Linux GNOME, or KDE Plasma on Wayland, with the ScreenCast portal and GStreamer (areas and screens).</p></div>
+      <div><h3>The phone you have</h3><p>iPhone (Safari or Chrome) and Android (Chrome). Nothing to install from an app store. On the computer: macOS, Windows or Linux.</p></div>
     </section>
 
     <section class="how wrap">
       <h2>How it works</h2>
       <ol class="steps">
-        <li><b>Install</b><span>Download SnapToCursor and open it. It lives in your menu bar, or the system tray on Windows.</span></li>
+        <li><b>Install</b><span>Download SnapToCursor and open it. It lives in your menu bar, or the system tray on Windows and Linux.</span></li>
         <li><b>Scan</b><span>Choose <i>Connect a phone…</i> and scan the QR code with your phone's camera.</span></li>
         <li><b>Snap</b><span>Put your cursor where the photo should go and tap the shutter on your phone.</span></li>
       </ol>
@@ -95,6 +98,7 @@
         <li>Download <code>SnapToCursor_…_macOS.zip</code> from the <a href="https://github.com/andidev/snap-to-cursor/releases/latest">latest release</a>. Your browser or Finder unzips it into <b>SnapToCursor</b>.</li>
         <li>Drag <b>SnapToCursor</b> into <b>Applications</b> and open it. macOS stops it the first time (see below).</li>
         <li>Allow <b>Accessibility</b> when asked. It's needed to paste into other apps.</li>
+        <li>The first time you press <b>⌘⇧2</b>, allow <b>Screen Recording</b>. It's only needed for screenshots and screen recordings.</li>
       </ol>
       <div class="note">
         <h3>"Apple could not verify SnapToCursor is free of malware"</h3>
@@ -112,6 +116,13 @@
         <li>Download <code>SnapToCursor_…_x64-setup.exe</code> from the <a href="https://github.com/andidev/snap-to-cursor/releases/latest">latest release</a> and open it. Windows stops it the first time (see below).</li>
         <li>It installs for your user account, with no administrator rights, and starts. SnapToCursor lives in the <b>system tray</b>; click <b>^</b> next to the clock if you don't see it.</li>
         <li>When Windows Firewall asks, leave <b>Private networks</b> ticked and click <b>Allow</b>, so your phone can reach it.</li>
+      </ol>
+      <h3>Linux</h3>
+      <ol>
+        <li>Download <code>SnapToCursor_…_amd64.AppImage</code> (run <code>chmod +x</code> on it, then run it; it updates itself; Ubuntu 24.04 needs <code>sudo apt install libfuse2t64</code> first) or <code>SnapToCursor_…_amd64.deb</code> (<code>sudo apt install ./SnapToCursor_*.deb</code>; for a new version its menu offers <b>Get</b>, which opens the releases page).</li>
+        <li>SnapToCursor lives in the <b>system tray</b>. Stock GNOME shows no tray icons: install the <i>AppIndicator and KStatusNotifierItem Support</i> extension (Ubuntu has it built in).</li>
+        <li>On Wayland, click <b>Allow</b> when the desktop asks to allow keyboard access the first time a capture should paste. It never needs root.</li>
+        <li>The first time you press <b>Alt+Shift+2</b>, GNOME asks to allow screenshots: click <b>Allow</b> (KDE Plasma doesn't ask).</li>
       </ol>
       <div class="note">
         <h3>"Windows protected your PC"</h3>
@@ -134,7 +145,15 @@
       <div class="code"><code>claude mcp add --transport http --scope user snaptocursor http://127.0.0.1:47801/mcp</code><button type="button" class="copy">Copy</button></div>
       <p>For other clients, as an HTTP server:</p>
       <div class="code"><code>{ "mcpServers": { "snaptocursor": { "url": "http://127.0.0.1:47801/mcp" } } }</code><button type="button" class="copy">Copy</button></div>
-      <p class="fine">Tools: <code>request_photo</code>, <code>request_video</code>, <code>wait_for_capture</code>, <code>get_latest_capture</code>. Settings shows the exact commands for your machine.</p>
+      <p class="fine">Tools: <code>request_photo</code>, <code>request_video</code>, <code>wait_for_capture</code>, <code>get_latest_capture</code>, <code>get_recording_frames</code>. Settings shows the exact commands for your machine.</p>
+    </section>
+
+    <section id="screenshots" class="agents wrap">
+      <h2>Screenshots on the Mac, Windows and Linux</h2>
+      <p>Press <b>⌘⇧2</b> (<b>Alt+Shift+2</b> on Windows and Linux), pick a window, an area or the whole screen, and mark it up: arrows, boxes, text, a pencil, and blur for anything private. Done copies it, ready to paste into your agent's chat, or saves it to a folder. Your agent can also fetch it with <code>get_latest_capture</code>. On the Mac it needs macOS 14 or later. On Linux it uses the desktop's screenshot portal (GNOME and KDE have it); on Wayland a click takes the whole screen, since apps can't see where windows are.</p>
+      <figure class="picture">
+        <video src="media/demo-screenshot.mp4" poster="media/demo-screenshot.jpg" autoplay muted loop playsinline width="1608" height="1150" aria-label="On a Mac, ⌘⇧2 picks an area of a web page with a misaligned Send invite button; in the editor an arrow points at the button, a note says Button overflows and the email address is blurred; the marked-up screenshot is then pasted into an agent's chat box with Can you fix this?"></video>
+      </figure>
     </section>
 
     <section class="privacy wrap">
@@ -149,12 +168,14 @@
 
     <section id="faq" class="faq wrap">
       <h2>FAQ</h2>
-      <details><summary>Why doesn't it paste?</summary><p>On a Mac, check that Accessibility is on for SnapToCursor in System Settings → Privacy &amp; Security → Accessibility, and that a text field has focus. Without Accessibility, captures are copied to the clipboard instead. On Windows, SnapToCursor can't paste into an app running as administrator: the capture is copied, so press Ctrl+V there yourself.</p></details>
-      <details><summary>The phone can't connect.</summary><p>Both devices must be on the same network; guest networks often block devices from talking to each other. Allow incoming connections if macOS asks. On Windows, allow SnapToCursor when Windows Firewall asks, and make sure your Wi-Fi is set to a Private network, not Public: Settings warns you when it isn't.</p></details>
+      <details><summary>Why doesn't it paste?</summary><p>On a Mac, check that Accessibility is on for SnapToCursor in System Settings → Privacy &amp; Security → Accessibility, and that a text field has focus. Without Accessibility, captures are copied to the clipboard instead. On Windows, SnapToCursor can't paste into an app running as administrator: the capture is copied, so press Ctrl+V there yourself. On Linux, see <i>Why doesn't it paste on Linux?</i> below.</p></details>
+      <details><summary>⌘⇧2 doesn't take a screenshot.</summary><p>Screenshots need Screen Recording permission: turn SnapToCursor on in System Settings → Privacy &amp; Security → Screen &amp; System Audio Recording (on macOS 14: Screen Recording). If the screenshot shows the desktop without your windows, it's missing too. After an update, macOS can forget it while the switch still looks on: remove SnapToCursor from the list with −, then press the shortcut again and allow it. If another app uses ⌘⇧2, pick another shortcut in Settings. Screenshots need macOS 14 or later. On Windows, another app may hold Alt+Shift+2: Settings → Screenshots says so; pick another shortcut there. On Linux, GNOME gets the shortcut as one of its custom keyboard shortcuts, and asks once to <b>Allow</b> screenshots; on other Wayland desktops use <b>Take Screenshot</b> in the tray menu, or bind <code>snaptocursor --screenshot</code> to a key yourself. <a href="https://github.com/andidev/snap-to-cursor#2-doesnt-take-a-screenshot">More in the README</a>.</p></details>
+      <details><summary>Why doesn't it paste on Linux?</summary><p>On Wayland, allow keyboard access when the desktop asks (Settings → Keyboard access can ask again). If you refused, press Ctrl+V yourself after each capture. Wayland can't tell which window is in front, so SnapToCursor always presses Ctrl+V: in a plain terminal use Ctrl+Shift+V yourself.</p></details>
+      <details><summary>The phone can't connect.</summary><p>Both devices must be on the same network; guest networks often block devices from talking to each other. Allow incoming connections if macOS asks. On Windows, allow SnapToCursor when Windows Firewall asks, and make sure your Wi-Fi is set to a Private network, not Public: Settings warns you when it isn't. On Linux with a firewall, run <code>sudo ufw allow 47800/tcp</code> (Fedora: <code>sudo firewall-cmd --add-port=47800/tcp --permanent &amp;&amp; sudo firewall-cmd --reload</code>).</p></details>
       <details><summary>Windows can't read my iPhone's HEIC photos.</summary><p>Windows needs Microsoft's HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store for HEIC photos and HEVC videos. Without them, SnapToCursor still pastes or saves the file, but can't show it as an image.</p></details>
       <details><summary>How do I get photos from my iPhone to a Windows PC without iCloud?</summary><p>Install SnapToCursor on the PC, scan its QR code with the iPhone's camera, and tap the shutter. The photo goes straight over your Wi-Fi into the app you're typing in, or into a folder. No iCloud, no cable, no app from the App Store. It works the same from an Android phone, and to a Mac.</p></details>
-      <details><summary>Is it an AirDrop alternative?</summary><p>For phone-to-computer, yes, and one that also works between an iPhone and Windows, or an Android phone and a Mac. Unlike AirDrop, it puts the photo where your cursor is instead of in Downloads, and your AI agent can ask for one. It only goes one way: from the phone to the computer.</p></details>
-      <details><summary>Does it work on Linux?</summary><p>Not yet; Linux support is coming soon. Watch the <a href="https://github.com/andidev/snap-to-cursor/releases">releases</a> to hear when it's out.</p></details>
+      <details><summary>Is it an AirDrop alternative?</summary><p>For phone-to-computer, yes, and one that also works between an iPhone and Windows or Linux, or an Android phone and a Mac. Unlike AirDrop, it puts the photo where your cursor is instead of in Downloads, and your AI agent can ask for one. It only goes one way: from the phone to the computer.</p></details>
+      <details><summary>Does it work on Linux?</summary><p>Yes: an AppImage or a <code>.deb</code> for x86_64, tested on Ubuntu 24.04 with GNOME (Wayland and Xorg) and KDE Plasma 5.27. On Wayland, allow keyboard access the first time a capture should paste. Screenshots too: Alt+Shift+2, through the desktop's screenshot portal. See <a href="#install">Install</a>.</p></details>
       <details><summary>Does it work away from home?</summary><p>Not yet. Phone and computer need to be on the same network.</p></details>
       <details><summary>Why "Cursor"?</summary><p>It's the cursor where you type: SnapToCursor pastes into any app. (Yes, that includes the Cursor editor.)</p></details>
       <p class="fine">More in the <a href="https://github.com/andidev/snap-to-cursor#faq">README</a>.</p>

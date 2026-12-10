@@ -25,18 +25,61 @@ pub const OVERRIDE_ENV: &str = "SNAPTOCURSOR_UPDATE_URL";
 pub const CONFIRM_TEXT: &str = "An agent is waiting for a capture. Update and restart anyway?";
 
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(10);
-const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 /// How often the loop looks at the clock. Sleep timers stop while the Mac sleeps, so the
 /// schedule is kept in wall-clock time and only this short tick is a timer.
 const TICK: Duration = Duration::from_secs(10 * 60);
+/// A tick this much later than the last one means the computer slept in between.
+const WAKE_GAP: Duration = Duration::from_secs(15 * 60);
+/// On waking, check only when the last check is older than this.
+const WAKE_STALE: Duration = Duration::from_secs(60 * 60);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// A stalled download gives up, so the menu can't stay on "Downloading update…".
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
-/// When to check next: a day after a check that worked, an hour after one that failed.
+/// When to check next: 6 hours after a check that worked, an hour after one that failed.
 pub fn next_check(succeeded: bool, now: SystemTime) -> SystemTime {
     now + if succeeded { CHECK_EVERY } else { RETRY_AFTER }
+}
+
+/// Whether the loop should check on this tick: when the next check is due, or when the
+/// computer has just woken (the last tick is long past) and the last check is over an hour old.
+pub fn should_check_now(
+    now: SystemTime,
+    due: SystemTime,
+    last_tick: SystemTime,
+    checked_at: Option<SystemTime>,
+) -> bool {
+    if now >= due {
+        return true;
+    }
+    let woke = now.duration_since(last_tick).unwrap_or_default() > WAKE_GAP;
+    let stale = checked_at.is_none_or(|c| now.duration_since(c).unwrap_or_default() > WAKE_STALE);
+    woke && stale
+}
+
+/// What a check found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CheckOutcome {
+    Found(String),
+    UpToDate,
+    Failed(String),
+}
+
+/// Whether finding a new version sends the notification. A check the owner asked for answers
+/// in its own dialog or in Settings, so it finds quietly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Announce {
+    Notify,
+    Quiet,
+}
+
+/// The background schedule and what the last check found, for Settings.
+struct Schedule {
+    due: SystemTime,
+    checked_at: Option<SystemTime>,
+    check_failed: bool,
 }
 
 /// Runs `fut`, giving up after `limit` with "<what> timed out."
@@ -80,15 +123,45 @@ pub enum Phase {
     Downloading { version: String },
 }
 
-/// The menu bar item for a phase: its text and whether it can be clicked.
-pub fn menu_label(phase: &Phase) -> Option<(String, bool)> {
+/// Where the app's menu lives, as the update notification names it.
+#[cfg(target_os = "linux")]
+const MENU_NAME: &str = "SnapToCursor\u{2019}s menu";
+#[cfg(not(target_os = "linux"))]
+const MENU_NAME: &str = "the menu bar menu";
+
+/// Whether this install can replace itself. A Linux package install can't (the package
+/// manager owns it): there the update opens the release page instead.
+pub fn self_update_supported() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::platform::linux_rules::self_update_allowed(
+        std::env::var_os("APPIMAGE").as_deref(),
+    );
+    #[cfg(not(target_os = "linux"))]
+    true
+}
+
+/// The menu item for a phase: its text and whether it can be clicked.
+pub fn menu_label(phase: &Phase, self_update: bool) -> Option<(String, bool)> {
     match phase {
         Phase::Idle => None,
-        Phase::Available { version } => {
+        Phase::Available { version } if self_update => {
             Some((format!("Update to {version}\u{2026} (restarts SnapToCursor)"), true))
+        }
+        Phase::Available { version } => {
+            Some((format!("Get {version}\u{2026} (opens the download page)"), true))
         }
         Phase::Downloading { .. } => Some(("Downloading update\u{2026}".into(), false)),
     }
+}
+
+/// The notification for a newly found version: its title and text.
+pub fn announcement(version: &str, self_update: bool) -> (String, String) {
+    let text = if self_update {
+        format!("Choose \u{201c}Update to {version}\u{2026}\u{201d} in {MENU_NAME} to install it.")
+    } else {
+        format!("Choose \u{201c}Get {version}\u{2026}\u{201d} in {MENU_NAME} to download it.")
+    };
+    (format!("SnapToCursor {version} is available"), text)
 }
 
 /// What Settings shows.
@@ -97,6 +170,14 @@ pub struct UpdateView {
     pub current: String,
     pub available: Option<String>,
     pub downloading: bool,
+    /// False for a Linux package install: Settings offers the download page, not an install.
+    pub self_update: bool,
+    /// A check is running.
+    pub checking: bool,
+    /// When the last check ran, in unix seconds; none before the first.
+    pub checked_at: Option<u64>,
+    /// The last check couldn't reach the update server.
+    pub check_failed: bool,
 }
 
 pub struct Updates {
@@ -109,6 +190,11 @@ pub struct Updates {
     announce: Mutex<()>,
     /// Set while an install runs, so a second click (menu and Settings) can't start another.
     installing: AtomicBool,
+    /// See `self_update_supported`.
+    self_update: bool,
+    /// Held while a check runs, so the menu, Settings and the schedule never check at once.
+    check: tokio::sync::Mutex<()>,
+    schedule: Mutex<Schedule>,
 }
 
 /// Held while an install runs; dropping it lets the next one start.
@@ -121,7 +207,12 @@ impl Drop for InstallGuard<'_> {
 }
 
 impl Updates {
-    pub fn new(current: &str, notified_file: PathBuf, notifier: Arc<dyn Notifier>) -> Arc<Updates> {
+    pub fn new(
+        current: &str,
+        notified_file: PathBuf,
+        notifier: Arc<dyn Notifier>,
+        self_update: bool,
+    ) -> Arc<Updates> {
         Arc::new(Updates {
             current: current.to_string(),
             notified_file,
@@ -129,7 +220,18 @@ impl Updates {
             phase: watch::Sender::new(Phase::Idle),
             announce: Mutex::new(()),
             installing: AtomicBool::new(false),
+            self_update,
+            check: tokio::sync::Mutex::new(()),
+            schedule: Mutex::new(Schedule {
+                due: SystemTime::UNIX_EPOCH,
+                checked_at: None,
+                check_failed: false,
+            }),
         })
+    }
+
+    pub fn self_update(&self) -> bool {
+        self.self_update
     }
 
     /// None while another install runs.
@@ -158,11 +260,76 @@ impl Updates {
             Phase::Available { version } => (Some(version), false),
             Phase::Downloading { version } => (Some(version), true),
         };
-        UpdateView { current: self.current.clone(), available, downloading }
+        let schedule = self.schedule.lock().unwrap();
+        UpdateView {
+            current: self.current.clone(),
+            available,
+            downloading,
+            self_update: self.self_update,
+            checking: self.checking(),
+            checked_at: schedule
+                .checked_at
+                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs()),
+            check_failed: schedule.check_failed,
+        }
+    }
+
+    /// Waits for any running check, then holds the check until the guard drops.
+    pub async fn lock_check(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.check.lock().await
+    }
+
+    pub fn checking(&self) -> bool {
+        self.check.try_lock().is_err()
+    }
+
+    /// When the background loop checks next.
+    pub fn due(&self) -> SystemTime {
+        self.schedule.lock().unwrap().due
+    }
+
+    pub fn checked_at(&self) -> Option<SystemTime> {
+        self.schedule.lock().unwrap().checked_at
+    }
+
+    /// Apply a check's result: offer or take back the update, note when it ran and whether it
+    /// failed, and move the next scheduled check on from now.
+    pub fn record(
+        &self,
+        result: Result<Option<String>, String>,
+        announce: Announce,
+        now: SystemTime,
+    ) -> CheckOutcome {
+        {
+            let mut schedule = self.schedule.lock().unwrap();
+            schedule.due = next_check(result.is_ok(), now);
+            schedule.checked_at = Some(now);
+            schedule.check_failed = result.is_err();
+        }
+        match result {
+            Ok(Some(version)) => {
+                self.found_with(&version, announce);
+                CheckOutcome::Found(version)
+            }
+            Ok(None) => {
+                self.none_available();
+                CheckOutcome::UpToDate
+            }
+            Err(e) => {
+                self.check_failed(&e);
+                CheckOutcome::Failed(e)
+            }
+        }
     }
 
     /// A newer version exists: offer it, and notify once per version across restarts.
     pub fn found(&self, version: &str) {
+        self.found_with(version, Announce::Notify);
+    }
+
+    /// As `found`; `Announce::Quiet` offers it and marks it announced without notifying.
+    pub fn found_with(&self, version: &str, announce: Announce) {
         let _guard = self.announce.lock().unwrap();
         if matches!(self.phase(), Phase::Downloading { .. }) {
             return;
@@ -172,10 +339,10 @@ impl Updates {
         if announced.trim() == version {
             return;
         }
-        self.notifier.notify(
-            &format!("SnapToCursor {version} is available"),
-            &format!("Choose \u{201c}Update to {version}\u{2026}\u{201d} in the menu bar menu to install it."),
-        );
+        if announce == Announce::Notify {
+            let (title, text) = announcement(version, self.self_update);
+            self.notifier.notify(&title, &text);
+        }
         if let Err(e) = std::fs::write(&self.notified_file, version) {
             eprintln!("could not save {}: {e}", self.notified_file.display());
         }
@@ -249,28 +416,24 @@ async fn check_once(app: &AppHandle) -> Result<Option<tauri_plugin_updater::Upda
     .await
 }
 
-/// Check shortly after launch, then once a day by the clock (an hour after a failure).
+/// Check now: wait for any running check, ask the update server, and apply the result.
+pub async fn check_now(app: &AppHandle, updates: &Updates, announce: Announce) -> CheckOutcome {
+    let _checking = updates.lock_check().await;
+    let result = check_once(app).await.map(|update| update.map(|u| u.version));
+    updates.record(result, announce, SystemTime::now())
+}
+
+/// Check shortly after launch, then every 6 hours by the clock (an hour after a failure),
+/// and when the computer wakes if the last check is over an hour old.
 pub async fn run(app: AppHandle, updates: Arc<Updates>) {
     tokio::time::sleep(FIRST_CHECK_DELAY).await;
-    let mut due = SystemTime::now();
+    let mut last_tick = SystemTime::now();
     loop {
-        if SystemTime::now() >= due {
-            let succeeded = match check_once(&app).await {
-                Ok(Some(update)) => {
-                    updates.found(&update.version);
-                    true
-                }
-                Ok(None) => {
-                    updates.none_available();
-                    true
-                }
-                Err(e) => {
-                    updates.check_failed(&e);
-                    false
-                }
-            };
-            due = next_check(succeeded, SystemTime::now());
+        let now = SystemTime::now();
+        if should_check_now(now, updates.due(), last_tick, updates.checked_at()) {
+            check_now(&app, &updates, Announce::Notify).await;
         }
+        last_tick = SystemTime::now();
         tokio::time::sleep(TICK).await;
     }
 }
@@ -376,8 +539,108 @@ impl InstallHost for TauriInstallHost {
     }
 
     fn restart(&self) {
+        // On the main thread `restart` skips `RunEvent::Exit`: discard an open editor here.
+        crate::screenshot::ui::discard_on_exit(&self.app);
         self.app.restart();
     }
+}
+
+/// The menu's "Check for Updates…" item, and its text while a check runs.
+pub const CHECK_MENU_TEXT: &str = "Check for Updates\u{2026}";
+pub const CHECKING_MENU_TEXT: &str = "Checking for Updates\u{2026}";
+
+/// The dialog a check from the menu ends with: its title, its text, and the label of the
+/// button that installs (none when there is nothing to install).
+pub fn result_dialog(
+    outcome: &CheckOutcome,
+    current: &str,
+    self_update: bool,
+) -> (String, String, Option<String>) {
+    match outcome {
+        CheckOutcome::Found(version) => {
+            let (text, action) = if self_update {
+                (
+                    format!("You have {current}. Updating restarts SnapToCursor."),
+                    "Update and Restart".to_string(),
+                )
+            } else {
+                (
+                    format!("You have {current}. This opens the download page."),
+                    format!("Get {version}"),
+                )
+            };
+            (format!("SnapToCursor {version} is available"), text, Some(action))
+        }
+        CheckOutcome::UpToDate => (
+            "You\u{2019}re up to date".into(),
+            format!("SnapToCursor {current} is the latest version."),
+            None,
+        ),
+        CheckOutcome::Failed(e) => ("Couldn\u{2019}t check for updates".into(), e.clone(), None),
+    }
+}
+
+/// "Check for Updates…" in the menu: check now, then say what was found in a dialog, and
+/// install when the owner chooses to. Development builds never check.
+pub fn check_from_menu(
+    app: AppHandle,
+    updates: Arc<Updates>,
+    queue: Arc<Queue>,
+    item: tauri::menu::MenuItem<tauri::Wry>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let _ = item.set_text(CHECKING_MENU_TEXT);
+        let _ = item.set_enabled(false);
+        let outcome = if should_check(cfg!(debug_assertions)) {
+            check_now(&app, &updates, Announce::Quiet).await
+        } else {
+            CheckOutcome::Failed("Update checks are off in development builds.".into())
+        };
+        let _ = item.set_text(CHECK_MENU_TEXT);
+        let _ = item.set_enabled(true);
+        let (title, text, action) = result_dialog(&outcome, updates.current(), updates.self_update());
+        let dialog_app = app.clone();
+        let chose_action = tauri::async_runtime::spawn_blocking(move || {
+            use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+            let dialog = dialog_app.dialog().message(text).title(title);
+            match action {
+                Some(action) => dialog
+                    .kind(MessageDialogKind::Info)
+                    .buttons(MessageDialogButtons::OkCancelCustom(action, "Later".into()))
+                    .blocking_show(),
+                None => {
+                    let kind = if matches!(outcome, CheckOutcome::Failed(_)) {
+                        MessageDialogKind::Warning
+                    } else {
+                        MessageDialogKind::Info
+                    };
+                    dialog.kind(kind).buttons(MessageDialogButtons::Ok).blocking_show();
+                    false
+                }
+            }
+        })
+        .await
+        .unwrap_or(false);
+        if chose_action {
+            start_install(app, updates, queue);
+        }
+    });
+}
+
+/// Where an install that can't replace itself sends the owner for the new version.
+#[cfg(target_os = "linux")]
+const RELEASES_PAGE: &str = "https://github.com/andidev/snap-to-cursor/releases/latest";
+
+/// Begin installing the offered update in the background. A `.deb` install can't replace
+/// itself (the package manager owns it), so on Linux outside an AppImage this opens the
+/// releases page instead and downloads nothing.
+pub fn start_install(app: AppHandle, updates: Arc<Updates>, queue: Arc<Queue>) {
+    #[cfg(target_os = "linux")]
+    if !updates.self_update() {
+        crate::platform::open_url(RELEASES_PAGE);
+        return;
+    }
+    tauri::async_runtime::spawn(install(app, updates, queue));
 }
 
 pub async fn install(app: AppHandle, updates: Arc<Updates>, queue: Arc<Queue>) {
@@ -407,20 +670,39 @@ mod tests {
     }
 
     fn updates(dir: &tempfile::TempDir, notifier: &Arc<FakeNotifier>) -> Arc<Updates> {
-        Updates::new("0.1.0", dir.path().join("update-notified"), notifier.clone())
+        Updates::new("0.1.0", dir.path().join("update-notified"), notifier.clone(), true)
     }
 
     #[test]
     fn menu_shows_available_and_downloading() {
         assert_eq!(
-            menu_label(&Phase::Available { version: "0.2.0".into() }),
+            menu_label(&Phase::Available { version: "0.2.0".into() }, true),
             Some(("Update to 0.2.0\u{2026} (restarts SnapToCursor)".into(), true))
         );
         assert_eq!(
-            menu_label(&Phase::Downloading { version: "0.2.0".into() }),
+            menu_label(&Phase::Downloading { version: "0.2.0".into() }, true),
             Some(("Downloading update\u{2026}".into(), false))
         );
-        assert_eq!(menu_label(&Phase::Idle), None);
+        assert_eq!(menu_label(&Phase::Idle, true), None);
+    }
+
+    #[test]
+    fn a_package_install_offers_the_download_page() {
+        assert_eq!(
+            menu_label(&Phase::Available { version: "0.2.0".into() }, false),
+            Some(("Get 0.2.0\u{2026} (opens the download page)".into(), true))
+        );
+        assert_eq!(
+            announcement("0.2.0", false),
+            (
+                "SnapToCursor 0.2.0 is available".to_string(),
+                format!("Choose \u{201c}Get 0.2.0\u{2026}\u{201d} in {MENU_NAME} to download it.")
+            )
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let notifier = Arc::new(FakeNotifier::default());
+        let u = Updates::new("0.1.0", dir.path().join("n"), notifier.clone(), false);
+        assert!(!u.view().self_update);
     }
 
     #[test]
@@ -432,8 +714,7 @@ mod tests {
             notifier.sent(),
             vec![(
                 "SnapToCursor 0.2.0 is available".to_string(),
-                "Choose \u{201c}Update to 0.2.0\u{2026}\u{201d} in the menu bar menu to install it."
-                    .to_string()
+                format!("Choose \u{201c}Update to 0.2.0\u{2026}\u{201d} in {MENU_NAME} to install it.")
             )]
         );
         // The app restarts: a new `Updates` reads what was announced from the file.
@@ -506,7 +787,15 @@ mod tests {
         let u = updates(&dir, &notifier);
         assert_eq!(
             u.view(),
-            UpdateView { current: "0.1.0".into(), available: None, downloading: false }
+            UpdateView {
+                current: "0.1.0".into(),
+                available: None,
+                downloading: false,
+                self_update: true,
+                checking: false,
+                checked_at: None,
+                check_failed: false,
+            }
         );
         u.found("0.2.0");
         assert_eq!(
@@ -514,7 +803,11 @@ mod tests {
             UpdateView {
                 current: "0.1.0".into(),
                 available: Some("0.2.0".into()),
-                downloading: false
+                downloading: false,
+                self_update: true,
+                checking: false,
+                checked_at: None,
+                check_failed: false,
             }
         );
     }
@@ -540,7 +833,7 @@ mod tests {
     #[test]
     fn checks_daily_by_the_clock_and_retries_failures_within_the_hour() {
         let now = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-        assert_eq!(next_check(true, now), now + Duration::from_secs(24 * 60 * 60));
+        assert_eq!(next_check(true, now), now + Duration::from_secs(6 * 60 * 60));
         assert_eq!(next_check(false, now), now + Duration::from_secs(60 * 60));
     }
 
@@ -724,5 +1017,119 @@ mod tests {
         install_with(&u, &host).await;
         assert_eq!(host.asked.load(Ordering::SeqCst), 2);
         assert!(!host.restarted.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn record_sets_schedule_and_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = updates(&dir, &n);
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        assert_eq!(u.view().checked_at, None);
+        assert_eq!(u.record(Ok(None), Announce::Notify, t), CheckOutcome::UpToDate);
+        assert_eq!(u.due(), t + Duration::from_secs(6 * 3600));
+        assert_eq!(u.view().checked_at, Some(1_000_000));
+        assert!(!u.view().check_failed);
+        assert_eq!(
+            u.record(Err("offline".into()), Announce::Notify, t),
+            CheckOutcome::Failed("offline".into())
+        );
+        assert_eq!(u.due(), t + Duration::from_secs(3600));
+        assert!(u.view().check_failed);
+        assert_eq!(
+            u.record(Ok(Some("0.2.0".into())), Announce::Notify, t),
+            CheckOutcome::Found("0.2.0".into())
+        );
+        assert_eq!(u.view().available.as_deref(), Some("0.2.0"));
+        assert!(!u.view().check_failed);
+    }
+
+    #[test]
+    fn a_quiet_find_marks_the_version_announced() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = updates(&dir, &n);
+        u.found_with("0.2.0", Announce::Quiet);
+        assert!(n.sent().is_empty());
+        assert_eq!(u.phase(), Phase::Available { version: "0.2.0".into() });
+        u.found_with("0.2.0", Announce::Notify);
+        assert!(n.sent().is_empty());
+    }
+
+    #[test]
+    fn record_up_to_date_keeps_a_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = updates(&dir, &n);
+        u.found("0.2.0");
+        u.downloading();
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        assert_eq!(u.record(Ok(None), Announce::Quiet, t), CheckOutcome::UpToDate);
+        assert_eq!(u.phase(), Phase::Downloading { version: "0.2.0".into() });
+    }
+
+    #[test]
+    fn checks_on_wake_only_when_stale() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let h = |n: u64| Duration::from_secs(n * 3600);
+        let tick = Duration::from_secs(600);
+        let due = t0 + h(6);
+        // An ordinary tick, not yet due.
+        assert!(!should_check_now(t0 + h(1), due, t0 + h(1) - tick, Some(t0)));
+        // Due.
+        assert!(should_check_now(t0 + h(6), due, t0 + h(6) - tick, Some(t0)));
+        // Woke after 3 h asleep, the last check 3 h old.
+        assert!(should_check_now(t0 + h(3), due, t0, Some(t0)));
+        // Woke after 40 min asleep, the last check 40 min old.
+        assert!(!should_check_now(t0 + Duration::from_secs(2400), due, t0, Some(t0)));
+        // Woke before any check had run.
+        assert!(should_check_now(t0 + h(1), due, t0, None));
+    }
+
+    #[tokio::test]
+    async fn a_manual_check_waits_for_a_running_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = updates(&dir, &n);
+        assert!(!u.checking());
+        let first = u.lock_check().await;
+        assert!(u.checking());
+        let u2 = u.clone();
+        let second = tokio::spawn(async move {
+            let _g = u2.lock_check().await;
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!second.is_finished());
+        drop(first);
+        second.await.unwrap();
+        assert!(!u.checking());
+    }
+
+    #[test]
+    fn result_dialog_texts() {
+        assert_eq!(
+            result_dialog(&CheckOutcome::Found("0.4.0".into()), "0.3.0", true),
+            (
+                "SnapToCursor 0.4.0 is available".to_string(),
+                "You have 0.3.0. Updating restarts SnapToCursor.".to_string(),
+                Some("Update and Restart".to_string())
+            )
+        );
+        assert_eq!(
+            result_dialog(&CheckOutcome::Found("0.4.0".into()), "0.3.0", false).2,
+            Some("Get 0.4.0".to_string())
+        );
+        assert_eq!(
+            result_dialog(&CheckOutcome::UpToDate, "0.4.0", true),
+            (
+                "You\u{2019}re up to date".to_string(),
+                "SnapToCursor 0.4.0 is the latest version.".to_string(),
+                None
+            )
+        );
+        assert_eq!(
+            result_dialog(&CheckOutcome::Failed("timed out".into()), "0.4.0", true),
+            ("Couldn\u{2019}t check for updates".to_string(), "timed out".to_string(), None)
+        );
     }
 }

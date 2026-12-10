@@ -1,0 +1,631 @@
+//! The macOS recorder (macOS 15): one `SCStream` per segment, each with an
+//! `SCRecordingOutput` writing `segment_<n>.mov`. Pause finishes the segment and stops its
+//! stream; resume starts a new stream on the same filter and settings for the next segment
+//! (a running stream only sends a frame when the screen changes, so a segment added to it
+//! would start late). Stop joins the segments into `take.mov`. The streams' own frames feed
+//! the tap. AVFoundation does the passthrough export.
+//!
+//! Built on `objc2-screen-capture-kit` directly: Cap's MIT `scap-screencapturekit` wraps the
+//! same stream through `cidre` and has no `SCRecordingOutput`, so it isn't used.
+//!
+//! Never calls back into the session (which holds its lock while calling in): results go
+//! back through the event channel only.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use anyhow::anyhow;
+use dispatch2::{DispatchQueue, DispatchRetained};
+use objc2::rc::{autoreleasepool, Retained};
+use objc2_core_graphics::CGMainDisplayID;
+use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
+use objc2_screen_capture_kit::SCStream;
+
+use super::macos_export as export;
+use super::macos_rules::{segment_name, TakeClock};
+use super::macos_stream::{
+    capture_for, new_stream, shareable_content, wait_for, Capture, ClickMonitor, Segment, Shared,
+    StreamHandler, TIMEOUT,
+};
+use crate::recording::model::{Audio, Trim};
+use crate::recording::recorder::{Permission, Recorder, RecorderEvent, StartOptions, TakeInfo};
+
+/// macOS 15 or later (`SCRecordingOutput`), checked at run time.
+pub fn os_supported() -> bool {
+    NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
+        majorVersion: 15,
+        minorVersion: 0,
+        patchVersion: 0,
+    })
+}
+
+/// The microphones, as (id, name).
+pub fn mic_devices() -> Vec<(String, String)> {
+    export::mic_devices()
+}
+
+/// One stream writing one segment. Pausing stops both: a running stream only sends a frame
+/// when the screen changes, and a segment file starts at its first frame, so a segment added
+/// to an idle stream would start late; a new stream sends its first frame at once.
+struct Running {
+    stream: Retained<SCStream>,
+    segment: Segment,
+}
+
+impl Running {
+    fn start(a: &Active, path: &Path) -> anyhow::Result<Running> {
+        let stream = new_stream(&a.capture, &a.handler, &a.queue, &a.opts)?;
+        let segment = Segment::start(&stream, path, &a.shared)?;
+        let started = wait_for("starting the screen recording", TIMEOUT, |h| unsafe {
+            stream.startCaptureWithCompletionHandler(Some(h))
+        })
+        .and_then(|()| segment.wait_started());
+        match started {
+            Ok(()) => Ok(Running { stream, segment }),
+            Err(e) => {
+                let _ = (Running { stream, segment }).finish(&a.shared);
+                let _ = std::fs::remove_file(path);
+                Err(e)
+            }
+        }
+    }
+
+    /// Completes the segment file and stops the stream. The segment's path comes back even
+    /// when finishing it failed.
+    fn finish(self, shared: &Shared) -> (PathBuf, Option<anyhow::Error>) {
+        let path = self.segment.path.clone();
+        // A stream that died may never confirm the file; the session waits on this.
+        let timeout = Duration::from_secs(if shared.was_lost() { 2 } else { 15 });
+        let error = self.segment.finish(&self.stream, timeout).err();
+        let stream = self.stream;
+        if let Err(e) = wait_for("stopping the screen recording", TIMEOUT, |h| unsafe {
+            stream.stopCaptureWithCompletionHandler(Some(h))
+        }) {
+            // Already stopped (a lost source) is fine.
+            eprintln!("recording: {e:#}");
+        }
+        (path, error)
+    }
+}
+
+/// A take in progress.
+struct Active {
+    dir: PathBuf,
+    opts: StartOptions,
+    capture: Capture,
+    handler: Retained<StreamHandler>,
+    queue: DispatchRetained<DispatchQueue>,
+    shared: Arc<Shared>,
+    /// The stream and segment being written; `None` while paused.
+    running: Option<Running>,
+    /// Finished segments, in order.
+    done: Vec<PathBuf>,
+    /// The audio the take was started with: a mic lost later is still in the earlier
+    /// segments.
+    audio: Audio,
+    /// The mic while it is muted: later segments leave it out until it is unmuted.
+    muted_mic: Option<String>,
+    next: u32,
+    clicks: ClickMonitor,
+}
+
+// SAFETY: ScreenCaptureKit objects may be messaged from any thread; the take is only used
+// behind the recorder's mutex.
+unsafe impl Send for Active {}
+
+impl Active {
+    fn clock(&self) -> MutexGuard<'_, TakeClock> {
+        self.shared.clock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Ends the take: no more events, the segment being written finished. Returns every
+    /// segment, and the error from finishing the last one.
+    fn shut_down(&mut self) -> (Vec<PathBuf>, Option<anyhow::Error>) {
+        self.shared.stop_sending();
+        self.clicks.remove();
+        let mut error = None;
+        if let Some(running) = self.running.take() {
+            let (path, e) = running.finish(&self.shared);
+            if let Some(e) = e {
+                eprintln!("recording: {e:#}");
+                error = Some(e);
+            }
+            self.done.push(path);
+        }
+        (std::mem::take(&mut self.done), error)
+    }
+}
+
+/// Ends the segment being written and starts the next one with the stream as `a.opts` and
+/// `a.capture.config` say now, as a pause then a resume would: the segment so far is kept (when
+/// it can be read). Paused, nothing: resume starts with the new settings. `why` is for the log.
+fn next_segment(a: &mut Active, why: &str) -> anyhow::Result<()> {
+    let Some(running) = a.running.take() else {
+        return Ok(());
+    };
+    a.clock().pause();
+    let (path, error) = autoreleasepool(|_| running.finish(&a.shared));
+    if let Some(e) = error {
+        eprintln!("recording: finishing the segment before {why}: {e:#}");
+    }
+    let ms = export::duration_ms(&path);
+    a.clock().set_segment_length(ms.map(|m| m as f64));
+    if ms.is_some() {
+        a.done.push(path);
+    } else {
+        let _ = std::fs::remove_file(&path);
+    }
+    a.shared.clear_lost();
+    let path = a.dir.join(segment_name(a.next));
+    a.next += 1;
+    a.clock().resume();
+    match autoreleasepool(|_| Running::start(a, &path)) {
+        Ok(r) => {
+            a.running = Some(r);
+            Ok(())
+        }
+        Err(e) => {
+            a.clock().pause();
+            Err(e)
+        }
+    }
+}
+
+pub struct MacRecorder {
+    active: Mutex<Option<Active>>,
+}
+
+impl MacRecorder {
+    pub fn new() -> MacRecorder {
+        MacRecorder {
+            active: Mutex::new(None),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<Active>> {
+        self.active.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Default for MacRecorder {
+    fn default() -> Self {
+        MacRecorder::new()
+    }
+}
+
+fn audio_of(opts: &StartOptions) -> Audio {
+    match (opts.mic_device.is_some(), opts.computer_audio) {
+        (true, true) => Audio::Both,
+        (true, false) => Audio::Mic,
+        (false, true) => Audio::Computer,
+        (false, false) => Audio::None,
+    }
+}
+
+fn start_take(
+    dir: &Path,
+    opts: StartOptions,
+    events: Sender<RecorderEvent>,
+) -> anyhow::Result<Active> {
+    // Connects this process to the window server before ScreenCaptureKit is used.
+    let _ = CGMainDisplayID();
+    let content = shareable_content()?;
+    let capture = capture_for(&content, &opts)?;
+    let shared = Shared::new(events, capture.geometry);
+    let handler = StreamHandler::new(shared.clone());
+    let queue = DispatchQueue::new("com.snaptocursor.recording", None);
+    let clicks = ClickMonitor::new();
+    let audio = audio_of(&opts);
+    let mut a = Active {
+        dir: dir.to_path_buf(),
+        opts,
+        capture,
+        handler,
+        queue,
+        shared,
+        running: None,
+        done: Vec::new(),
+        audio,
+        muted_mic: None,
+        next: 2,
+        clicks,
+    };
+    a.running = Some(Running::start(&a, &dir.join(segment_name(1)))?);
+    a.shared.send(a.shared.bounds_event());
+    a.clicks.install(a.shared.clone());
+    Ok(a)
+}
+
+impl Recorder for MacRecorder {
+    fn supported(&self) -> bool {
+        os_supported()
+    }
+
+    fn mic_permission(&self) -> Permission {
+        export::mic_permission()
+    }
+
+    fn request_mic(&self) {
+        export::request_mic()
+    }
+
+    fn start(
+        &self,
+        dir: &Path,
+        opts: StartOptions,
+        events: Sender<RecorderEvent>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            os_supported(),
+            crate::recording::session::UNSUPPORTED
+        );
+        let mut active = self.lock();
+        anyhow::ensure!(active.is_none(), "A recording is already running");
+        let take = autoreleasepool(|_| start_take(dir, opts, events))?;
+        *active = Some(take);
+        Ok(())
+    }
+
+    fn pause(&self) -> anyhow::Result<()> {
+        let mut guard = self.lock();
+        let a = guard
+            .as_mut()
+            .ok_or_else(|| anyhow!("Nothing is recording"))?;
+        let Some(running) = a.running.take() else {
+            return Ok(());
+        };
+        // Frames from here on are dropped; the segment's own length sets the take time.
+        a.clock().pause();
+        let (path, error) = autoreleasepool(|_| running.finish(&a.shared));
+        let ms = export::duration_ms(&path);
+        a.clock().set_segment_length(ms.map(|m| m as f64));
+        a.done.push(path);
+        error.map_or(Ok(()), Err)
+    }
+
+    fn resume(&self) -> anyhow::Result<()> {
+        let mut guard = self.lock();
+        let a = guard
+            .as_mut()
+            .ok_or_else(|| anyhow!("Nothing is recording"))?;
+        if a.running.is_some() {
+            return Ok(());
+        }
+        let path = a.dir.join(segment_name(a.next));
+        a.next += 1;
+        a.clock().resume();
+        match autoreleasepool(|_| Running::start(a, &path)) {
+            Ok(r) => {
+                a.running = Some(r);
+                Ok(())
+            }
+            Err(e) => {
+                a.clock().pause();
+                Err(e)
+            }
+        }
+    }
+
+    fn drop_mic(&self) -> anyhow::Result<()> {
+        let mut guard = self.lock();
+        let a = guard
+            .as_mut()
+            .ok_or_else(|| anyhow!("Nothing is recording"))?;
+        // Every later segment's stream leaves the mic out.
+        a.opts.mic_device = None;
+        a.muted_mic = None;
+        unsafe { a.capture.config.setCaptureMicrophone(false) };
+        next_segment(a, "the mic was lost")
+    }
+
+    fn set_mic_muted(&self, muted: bool) -> anyhow::Result<()> {
+        let mut guard = self.lock();
+        let a = guard
+            .as_mut()
+            .ok_or_else(|| anyhow!("Nothing is recording"))?;
+        if muted {
+            let Some(mic) = a.opts.mic_device.take() else {
+                return Ok(());
+            };
+            a.muted_mic = Some(mic);
+        } else {
+            let Some(mic) = a.muted_mic.take() else {
+                return Ok(());
+            };
+            a.opts.mic_device = Some(mic);
+        }
+        // ScreenCaptureKit writes the file itself: the mic goes in or out with a new segment
+        // (the device chosen at the start stays set). The join leaves silence where it was out.
+        unsafe { a.capture.config.setCaptureMicrophone(!muted) };
+        next_segment(a, if muted { "the mic was muted" } else { "the mic was unmuted" })
+    }
+
+    fn stop(&self) -> anyhow::Result<TakeInfo> {
+        let mut a = self
+            .lock()
+            .take()
+            .ok_or_else(|| anyhow!("Nothing is recording"))?;
+        autoreleasepool(|_| {
+            let (segments, error) = a.shut_down();
+            let take = a.dir.join("take.mov");
+            let duration_ms = match export::join_segments(&segments, &take) {
+                Ok(ms) => ms,
+                Err(e) => return Err(error.map_or(e, |first| first.context("joining failed"))),
+            };
+            let audio = if export::has_audio(&take) {
+                a.audio
+            } else {
+                Audio::None
+            };
+            let size = a.capture.geometry.size;
+            Ok(TakeInfo {
+                path: take,
+                duration_ms,
+                width: size.0,
+                height: size.1,
+                fps: a.opts.fps,
+                audio,
+            })
+        })
+    }
+
+    fn discard(&self) {
+        let Some(mut a) = self.lock().take() else {
+            return;
+        };
+        autoreleasepool(|_| {
+            let (segments, _) = a.shut_down();
+            for s in segments {
+                let _ = std::fs::remove_file(s);
+            }
+        });
+    }
+
+    fn export_mp4(
+        &self,
+        take: &Path,
+        trim: Trim,
+        out: &Path,
+        progress: &dyn Fn(u8),
+    ) -> anyhow::Result<()> {
+        autoreleasepool(|_| export::export_mp4(take, trim, out, progress))
+    }
+}
+
+/// Run by hand on a Mac with Screen Recording permission:
+/// `cargo test --lib recording::macos -- --ignored --nocapture`.
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{self, Receiver};
+
+    use super::*;
+    use crate::recording::model::Source;
+    use crate::recording::recorder::RECORDING_CONTROLS_TITLE;
+
+    fn main_display() -> StartOptions {
+        StartOptions {
+            source: Source::Display {
+                id: CGMainDisplayID(),
+            },
+            fps: 30,
+            mic_device: None,
+            computer_audio: false,
+            show_clicks: true,
+            exclude_window_titles: vec![RECORDING_CONTROLS_TITLE.into()],
+        }
+    }
+
+    /// (frames, bounds events, other events) so far, checking each frame on the way.
+    fn drain(rx: &Receiver<RecorderEvent>) -> (Vec<u64>, usize, Vec<String>) {
+        let (mut frames, mut bounds, mut other) = (Vec::new(), 0, Vec::new());
+        for ev in rx.try_iter() {
+            match ev {
+                RecorderEvent::Frame(f) => {
+                    assert!(f.width.max(f.height) <= 960, "{}x{}", f.width, f.height);
+                    assert!(f.stride >= f.width as usize * 4);
+                    assert!(
+                        f.bgra.len() >= f.stride * (f.height as usize - 1) + f.width as usize * 4
+                    );
+                    frames.push(f.t_ms);
+                }
+                RecorderEvent::Bounds { rect, scale } => {
+                    eprintln!("bounds {rect:?} at {scale} px/pt");
+                    bounds += 1;
+                }
+                RecorderEvent::Click { at, t_ms } => {
+                    other.push(format!("click {at:?} at {t_ms} ms"))
+                }
+                RecorderEvent::SourceLost => other.push("source lost".into()),
+                RecorderEvent::MicLost => other.push("mic lost".into()),
+                RecorderEvent::Failed(why) => other.push(format!("failed: {why}")),
+            }
+        }
+        (frames, bounds, other)
+    }
+
+    fn record(r: &MacRecorder, dir: &Path, spans: &[(u64, bool)]) -> (TakeInfo, Vec<u64>, usize) {
+        let (tx, rx) = mpsc::channel();
+        r.start(dir, main_display(), tx).expect("start");
+        for &(ms, paused) in spans {
+            if paused {
+                r.pause().expect("pause");
+            } else {
+                r.resume().expect("resume");
+            }
+            std::thread::sleep(Duration::from_millis(ms));
+        }
+        let info = r.stop().expect("stop");
+        let (frames, bounds, other) = drain(&rx);
+        assert!(other.is_empty(), "unexpected events: {other:?}");
+        eprintln!(
+            "take {:?}: {} ms, {}x{}, {} frames ({:?}..{:?})",
+            info.path,
+            info.duration_ms,
+            info.width,
+            info.height,
+            frames.len(),
+            frames.first(),
+            frames.last()
+        );
+        (info, frames, bounds)
+    }
+
+    #[test]
+    #[ignore]
+    fn mac_records_two_seconds_of_main_display() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = MacRecorder::new();
+        assert!(r.supported());
+        // Resume on a running take does nothing: this is just 2 s of recording.
+        let (info, frames, bounds) = record(&r, dir.path(), &[(2000, false)]);
+        assert_eq!(info.path, dir.path().join("take.mov"));
+        assert!(info.path.is_file());
+        assert!(
+            (1700..=2600).contains(&info.duration_ms),
+            "duration {} ms",
+            info.duration_ms
+        );
+        assert!(frames.len() >= 20, "only {} frames", frames.len());
+        assert!(
+            frames.windows(2).all(|w| w[1] > w[0]),
+            "frame times go back"
+        );
+        assert!(*frames.last().unwrap() <= info.duration_ms + 100);
+        assert_eq!(bounds, 1);
+        assert_eq!(info.fps, 30);
+        assert_eq!(info.audio, Audio::None);
+        assert!(info.width > 0 && info.height > 0);
+        // No segment files are left over.
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("take.mov")]);
+    }
+
+    #[test]
+    #[ignore]
+    fn mac_pause_joins_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = MacRecorder::new();
+        let (info, frames, _) = record(
+            &r,
+            dir.path(),
+            &[(1000, false), (1000, true), (1000, false)],
+        );
+        assert!(info.path.is_file());
+        assert!(
+            (1700..=2600).contains(&info.duration_ms),
+            "duration {} ms",
+            info.duration_ms
+        );
+        // Take time skips the pause: no gap of a second between frames.
+        assert!(
+            frames.windows(2).all(|w| w[1] > w[0]),
+            "frame times go back"
+        );
+        let gap = frames.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0);
+        assert!(gap < 600, "a {gap} ms gap in take time");
+        assert!(*frames.last().unwrap() <= info.duration_ms + 100);
+        assert!(!dir.path().join("segment_1.mov").exists());
+        assert!(!dir.path().join("segment_2.mov").exists());
+    }
+
+    #[test]
+    #[ignore]
+    fn mac_export_trims_to_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = MacRecorder::new();
+        let (info, _, _) = record(&r, dir.path(), &[(2000, false)]);
+        let out = dir.path().join("video.mp4");
+        let seen = std::sync::Mutex::new(Vec::new());
+        r.export_mp4(
+            &info.path,
+            Trim {
+                start_ms: 500,
+                end_ms: 1500,
+            },
+            &out,
+            &|p| seen.lock().unwrap().push(p),
+        )
+        .expect("export");
+        let ms = export::duration_ms(&out).expect("an mp4");
+        eprintln!("export: {ms} ms, progress {:?}", seen.lock().unwrap());
+        assert!((850..=1150).contains(&ms), "exported {ms} ms");
+        assert_eq!(seen.lock().unwrap().last(), Some(&100));
+        // A failure carries the export's own error text.
+        let err = r
+            .export_mp4(
+                &dir.path().join("missing.mov"),
+                Trim {
+                    start_ms: 0,
+                    end_ms: 1000,
+                },
+                &out,
+                &|_| {},
+            )
+            .unwrap_err();
+        assert!(!err.to_string().is_empty());
+    }
+
+    /// Records the frontmost ordinary window of another app for a second: the bounds the
+    /// frames report are the window's frame (global points, top-left origin).
+    #[test]
+    #[ignore]
+    fn mac_window_bounds_match_the_window() {
+        let content = shareable_content().unwrap();
+        let own = std::process::id() as i32;
+        let window = unsafe { content.windows() }
+            .iter()
+            .find(|w| unsafe {
+                w.isOnScreen()
+                    && w.windowLayer() == 0
+                    && w.frame().size.width > 200.0
+                    && w.owningApplication().is_some_and(|a| a.processID() != own)
+            })
+            .expect("an on-screen window");
+        let frame = unsafe { window.frame() };
+        let mut opts = main_display();
+        opts.source = Source::Window {
+            id: unsafe { window.windowID() },
+            title: String::new(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let r = MacRecorder::new();
+        let (tx, rx) = mpsc::channel();
+        r.start(dir.path(), opts, tx).expect("start");
+        std::thread::sleep(Duration::from_millis(1000));
+        let info = r.stop().expect("stop");
+        let bounds: Vec<_> = rx
+            .try_iter()
+            .filter_map(|e| match e {
+                RecorderEvent::Bounds { rect, scale } => Some((rect, scale)),
+                _ => None,
+            })
+            .collect();
+        eprintln!(
+            "window {frame:?}; take {}x{}; bounds {bounds:?}",
+            info.width, info.height
+        );
+        let (last, scale) = *bounds.last().expect("bounds");
+        assert!((last.x - frame.origin.x).abs() < 2.0 && (last.y - frame.origin.y).abs() < 2.0);
+        assert!(
+            (last.w * scale - info.width as f64).abs() < 4.0,
+            "scale {scale}"
+        );
+    }
+
+    #[test]
+    fn audio_follows_the_options() {
+        let mut o = main_display();
+        assert_eq!(audio_of(&o), Audio::None);
+        o.mic_device = Some("default".into());
+        assert_eq!(audio_of(&o), Audio::Mic);
+        o.computer_audio = true;
+        assert_eq!(audio_of(&o), Audio::Both);
+        o.mic_device = None;
+        assert_eq!(audio_of(&o), Audio::Computer);
+    }
+}

@@ -24,6 +24,11 @@ pub fn reveal(dir: &Path) {
     let _ = Command::new("open").arg(dir).spawn();
 }
 
+/// Open a web page in the default browser.
+pub fn open_url(url: &str) {
+    let _ = Command::new("open").arg(url).spawn();
+}
+
 /// `open -b dev.andidev.snaptocursor`, keeping its output off our stdout.
 pub fn launch_app() -> io::Result<()> {
     let status = Command::new("open")
@@ -66,31 +71,7 @@ fn scutil_get(key: &str) -> Option<String> {
 /// The Mac's IPv6 addresses with their prefix lengths, read now (networks change while the app
 /// runs). Empty if the interface list can't be read.
 pub fn own_ipv6_prefixes() -> Vec<(std::net::Ipv6Addr, u8)> {
-    let mut out = Vec::new();
-    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: getifaddrs fills `head` with a list we free with freeifaddrs below; every pointer
-    // read is checked for null and its family checked before the cast to sockaddr_in6.
-    unsafe {
-        if libc::getifaddrs(&mut head) != 0 {
-            return out;
-        }
-        let mut cur = head;
-        while !cur.is_null() {
-            let ifa = &*cur;
-            if !ifa.ifa_addr.is_null()
-                && !ifa.ifa_netmask.is_null()
-                && i32::from((*ifa.ifa_addr).sa_family) == libc::AF_INET6
-            {
-                let addr = &*(ifa.ifa_addr as *const libc::sockaddr_in6);
-                let mask = &*(ifa.ifa_netmask as *const libc::sockaddr_in6);
-                let len = u128::from_be_bytes(mask.sin6_addr.s6_addr).leading_ones() as u8;
-                out.push((std::net::Ipv6Addr::from(addr.sin6_addr.s6_addr), len));
-            }
-            cur = ifa.ifa_next;
-        }
-        libc::freeifaddrs(head);
-    }
-    out
+    super::ifaddrs::own_prefixes().1
 }
 
 /// macOS has no Public/Private network setting that blocks phones.
@@ -149,6 +130,32 @@ pub fn quarantine(path: &Path) -> io::Result<()> {
 }
 
 /// The quarantine flag on `path`, for tests.
+/// Whether SnapToCursor is the active app. Main thread only (false elsewhere).
+pub fn app_is_active() -> bool {
+    objc2_foundation::MainThreadMarker::new()
+        .is_some_and(|mtm| objc2_app_kit::NSApplication::sharedApplication(mtm).isActive())
+}
+
+/// Puts SnapToCursor right after the frontmost app in ⌘Tab, as for any app just used, once it
+/// has become a regular app while already active (see `app::must_rejoin_app_switcher`). Only a
+/// fresh activation does that, so it hands the activation to the Dock, which has no windows to
+/// raise, and takes it straight back: nothing on screen changes. Main thread only.
+pub fn rejoin_app_switcher() {
+    use objc2_app_kit::{NSApplication, NSApplicationActivationOptions, NSRunningApplication};
+    let Some(mtm) = objc2_foundation::MainThreadMarker::new() else {
+        return;
+    };
+    let dock = NSRunningApplication::runningApplicationsWithBundleIdentifier(
+        objc2_foundation::ns_string!("com.apple.dock"),
+    );
+    let Some(dock) = dock.firstObject() else {
+        return;
+    };
+    dock.activateWithOptions(NSApplicationActivationOptions::empty());
+    #[allow(deprecated)] // `activate` would wait for the Dock to yield, which it never does.
+    NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+}
+
 #[cfg(test)]
 pub(crate) fn quarantine_mark(path: &Path) -> Option<String> {
     use std::os::unix::ffi::OsStrExt;

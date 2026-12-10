@@ -1,0 +1,27 @@
+[package]
+name = "scap-direct3d"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Screen capture on Windows.Graphics.Capture, vendored from Cap (see README.md)."
+
+# Windows only: elsewhere the crate is empty.
+[target.'cfg(windows)'.dependencies]
+thiserror = "2"
+# The app's own `windows` version, so `ID3D11Texture2D` and the rest are the same types in both.
+windows = { version = "0.101", features = [
+  "Foundation",
+  "Foundation_Metadata",
+  "Graphics_Capture",
+  "Graphics_DirectX",
+  "Graphics_DirectX_Direct3D11",
+  "Win32_Foundation",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_System_LibraryLoader",
+  "Win32_System_SystemInformation",
+  "Win32_System_WinRT_Direct3D11",
+] }

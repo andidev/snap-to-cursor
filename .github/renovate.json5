@@ -1,0 +1,73 @@
+// Renovate keeps the dependencies up to date: npm packages, Rust crates, GitHub Actions and the
+// Node and pnpm versions. Docs: https://docs.renovatebot.com
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: [
+    "config:recommended",
+    // Pin GitHub Actions to commit SHAs (a tag can be moved; a SHA can't) and keep them updated.
+    "helpers:pinGitHubActionDigests",
+    // Commit messages like "chore(deps): …", as the rest of the history.
+    ":semanticCommits",
+  ],
+  // One batch a week, so updates arrive together instead of one notification at a time.
+  schedule: ["before 6am on monday"], // UTC
+  // Wait 3 days after a version is published: most broken or hijacked releases are pulled
+  // within hours.
+  minimumReleaseAge: "3 days",
+  // Refresh the lock files weekly, so dependencies of dependencies get their fixes too.
+  lockFileMaintenance: {
+    enabled: true,
+    schedule: ["before 6am on monday"], // UTC
+  },
+  // Security fixes don't wait for Monday or for the 3 days.
+  vulnerabilityAlerts: {
+    schedule: ["at any time"],
+    minimumReleaseAge: null,
+    automerge: true,
+  },
+  // Renovate merges by itself only when every check on the PR is green (tests included).
+  // GitHub's own auto-merge would wait only for the checks branch protection requires, and
+  // the tests can't be required there: they skip docs-only changes.
+  platformAutomerge: false,
+  // Rebase a PR only when it conflicts with main, not every time main moves. Otherwise each
+  // merge restarts CI (with its ~20-minute release build) on every other open update, and a
+  // batch of updates can keep restarting each other for hours. main is tested after each merge.
+  rebaseWhen: "conflicted",
+  packageRules: [
+    {
+      // Everything except major versions: one PR, merged by itself once the tests pass.
+      // A new version reaches users only when the owner publishes a release.
+      matchUpdateTypes: ["minor", "patch", "pin", "digest", "lockFileMaintenance"],
+      groupName: "non-major dependencies",
+      groupSlug: "non-major",
+      automerge: true,
+    },
+    {
+      // Major versions can break things: a PR each, for the owner to review.
+      matchUpdateTypes: ["major"],
+      automerge: false,
+    },
+    {
+      // A Tauri major (tauri, plugins, CLI, JS API) only works when all move together.
+      matchPackageNames: ["tauri", "tauri-build", "tauri-plugin-*", "@tauri-apps/*"],
+      matchUpdateTypes: ["major"],
+      groupName: "Tauri major",
+    },
+    {
+      // A Rust crate below 1.0 (rand 0.9, base64 0.22…) may break its API in a "minor"
+      // release. Its own PR, so a breaking one can't hold up the weekly group; it still
+      // merges by itself if it builds and the tests pass.
+      matchManagers: ["cargo"],
+      matchCurrentValue: "/^0\\./",
+      matchUpdateTypes: ["minor"],
+      groupName: null,
+      groupSlug: null,
+    },
+    {
+      // A new major of a GitHub Action is checked by the very workflows it runs in.
+      matchManagers: ["github-actions"],
+      matchUpdateTypes: ["major"],
+      automerge: true,
+    },
+  ],
+}

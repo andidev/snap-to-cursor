@@ -1,6 +1,6 @@
 [package]
 name = "snaptocursor"
-version = "0.2.0"
+version = "0.5.0"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -8,7 +8,8 @@ license = "Apache-2.0"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+# macos-private-api: the screenshot picker overlay is a transparent window.
+tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-autostart = "2"
 serde = { version = "1", features = ["derive"] }
@@ -18,13 +19,16 @@ tokio = { version = "1", features = ["fs", "io-util", "net", "rt-multi-thread", 
 futures-util = "0.3"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
-rand = "0.9"
+rand = "0.10"
 rust-embed = "8"
 mime_guess = "2"
-base64 = "0.22"
+base64 = "0.23"
 subtle = "2"
 anyhow = "1"
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+gif = "0.14"
+color_quant = "2.0"
+png-fast = { path = "crates/png-fast" }
 rmcp = { version = "3.12", features = ["server", "macros", "transport-streamable-http-server", "transport-io", "client", "transport-streamable-http-client-reqwest"] }
 tauri-plugin-notification = "2"
 tokio-util = "0.7"
@@ -36,8 +40,32 @@ tauri-plugin-updater = { version = "2", default-features = false, features = ["n
 tauri-plugin-process = "2"
 socket2 = { version = "0.6", features = ["all"] }
 
+# The screenshot shortcut (macOS 14+, Windows and Linux on X11; GNOME on Wayland gets a custom
+# keyboard shortcut instead).
+tauri-plugin-global-shortcut = "2"
+
+# The screenshot picker encodes and crops full-display images: unoptimised, a 5K PNG takes
+# seconds in a debug build. Optimise the image crates even in dev builds (`png-fast` holds the
+# encoder's generic code, which would otherwise be compiled unoptimised in this crate).
+[profile.dev.package.png-fast]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+[profile.dev.package.simd-adler32]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.adler2]
+opt-level = 3
+
 [dev-dependencies]
-reqwest = { version = "0.12", features = ["multipart", "json", "stream"] }
+reqwest = { version = "0.13", features = ["multipart", "json", "stream"] }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util", "process"] }
 rmcp = { version = "3.12", features = ["client", "transport-streamable-http-client-reqwest", "transport-child-process"] }
@@ -47,19 +75,58 @@ libc = "0.2"
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = "0.3"
-objc2-av-foundation = { version = "0.3", features = ["objc2-core-media"] }
+objc2-av-foundation = { version = "0.3", features = ["objc2-core-media", "AVAsset", "AVAssetExportSession", "AVComposition", "AVCaptureDevice", "AVMediaFormat"] }
 objc2-core-foundation = "0.3"
 objc2-core-graphics = "0.3"
 objc2-core-media = "0.3"
+objc2-core-video = "0.3"
+dispatch2 = "0.3"
 objc2-foundation = "0.3"
 objc2-image-io = "0.3"
+objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "SCShareableContent", "SCScreenshotManager", "SCStream", "SCRecordingOutput", "SCError", "block2", "dispatch2", "libc", "objc2-av-foundation", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media"] }
 objc2-user-notifications = "0.3"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+dirs = "7"
+tempfile = "3"
+# D-Bus. The same major as ashpd 0.14, so the Wayland paste code can share one connection with it
+# (dismissing an abandoned dialog, Request.Close, needs that). On Tokio, like ashpd: every call
+# runs on the app's runtime (see `platform::dbus_block_on`).
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
+x11rb = { version = "0.14", features = ["xtest", "xinput"] }
+# Screen recording: the system's GStreamer, loaded at runtime (floor 1.20: no v1_22+ features).
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = "0.25"
+gstreamer-audio = "0.25"
+gstreamer-pbutils = "0.25"
+wl-clipboard-rs = "0.9"
+# The RemoteDesktop portal presses Ctrl+V on Wayland. Both features are needed: remote_desktop
+# alone does not compile (it uses the screencast types).
+ashpd = { version = "0.14", features = ["remote_desktop", "screencast", "screenshot"] }
+# The screenshot overlays go fullscreen on their own display.
+gtk = "0.19"
+# On X11 the overlays take the keyboard with the X server's time (focus-stealing prevention).
+gdkx11 = "0.19"
+
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = [
+# Screen recording on Windows.Graphics.Capture: Cap's MIT crate, vendored (see its README.md).
+scap-direct3d = { path = "crates/scap-direct3d" }
+windows = { version = "0.101", features = [
+  "Foundation_Metadata",
+  "Graphics_Capture",
+  "Graphics_DirectX_Direct3D11",
+  "Win32_Devices_FunctionDiscovery",
   "Win32_Foundation",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
   "Win32_Graphics_Imaging",
+  "Win32_Media_Audio",
   "Win32_Media_MediaFoundation",
   "Win32_NetworkManagement_IpHelper",
   "Win32_NetworkManagement_Ndis",
@@ -72,11 +139,17 @@ windows = { version = "0.62", features = [
   "Win32_System_DataExchange",
   "Win32_System_Memory",
   "Win32_System_Ole",
+  "Win32_System_Performance",
+  "Win32_System_Registry",
   "Win32_System_StationsAndDesktops",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
   "Win32_System_Variant",
+  "Win32_System_WinRT_Direct3D11",
+  "Win32_System_WinRT_Graphics_Capture",
+  "Win32_UI_HiDpi",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",
+  "Win32_UI_Shell_PropertiesSystem",
   "Win32_UI_WindowsAndMessaging",
 ] }

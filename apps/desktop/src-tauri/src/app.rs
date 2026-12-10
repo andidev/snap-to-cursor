@@ -5,6 +5,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::commands::{self, SettingsState};
@@ -36,12 +37,17 @@ fn phone_status_label(connected: bool) -> &'static str {
     }
 }
 
-/// Build the settings window hidden, so its page is loaded before the owner first asks for it.
+/// Build the settings window, hidden until `show_window` shows it.
 fn build_settings(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     WebviewWindowBuilder::new(app, SETTINGS_LABEL, WebviewUrl::App("index.html".into()))
         .title(format!("{APP_NAME} Settings"))
         .inner_size(520.0, 760.0)
         .visible(false)
+        .on_page_load(|w, p| {
+            if p.event() == tauri::webview::PageLoadEvent::Finished {
+                crate::perf_pids::page_loaded(w.label());
+            }
+        })
         .build()
 }
 
@@ -49,12 +55,99 @@ fn build_settings(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
 fn build_pair(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     WebviewWindowBuilder::new(app, PAIR_LABEL, WebviewUrl::App("index.html#pair".into()))
         .title("Connect a Phone")
-        .inner_size(340.0, 480.0)
+        .inner_size(340.0, 540.0)
         .resizable(false)
         .minimizable(false)
         .maximizable(false)
         .visible(false)
         .build()
+}
+
+/// Whether a screenshot editor is open, for `sync_dock`.
+static EDITOR_OPEN: AtomicBool = AtomicBool::new(false);
+/// Whether a video editor is open, for `sync_dock`.
+static VIDEO_EDITOR_OPEN: AtomicBool = AtomicBool::new(false);
+/// Whether `sync_dock` last made the app a regular one (Dock icon, ⌘Tab).
+#[cfg(target_os = "macos")]
+static IN_DOCK: AtomicBool = AtomicBool::new(false);
+
+/// macOS: SnapToCursor shows in the Dock and ⌘Tab while any of its windows is open (Settings,
+/// Connect a Phone, a screenshot or video editor), and is a menu-bar-only app otherwise.
+pub fn wants_dock(settings: bool, pair: bool, editor: bool, video_editor: bool) -> bool {
+    settings || pair || editor || video_editor
+}
+
+/// Whether the app must take its place in ⌘Tab again after becoming a regular one. macOS
+/// orders ⌘Tab by when each app was last made active, and an activation while the app was
+/// menu-bar-only doesn't count: an app already active when it turns regular (the picker or
+/// the recording controls had the keyboard) goes to the end of ⌘Tab, not right after the
+/// app the owner switches to.
+pub fn must_rejoin_app_switcher(was_in_dock: bool, in_dock: bool, active: bool) -> bool {
+    !was_in_dock && in_dock && active
+}
+
+/// Sets the activation policy from the windows open now. Without a Dock icon and a place in
+/// ⌘Tab, every app the owner switches to lifts its windows above ours, and nothing can lift
+/// ours back: they sink under everything. Main thread only.
+pub fn sync_dock(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let visible = |label: &str| {
+            app.get_webview_window(label)
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false)
+        };
+        let dock = wants_dock(
+            visible(SETTINGS_LABEL),
+            visible(PAIR_LABEL),
+            EDITOR_OPEN.load(Ordering::SeqCst),
+            VIDEO_EDITOR_OPEN.load(Ordering::SeqCst),
+        );
+        let policy = if dock {
+            tauri::ActivationPolicy::Regular
+        } else {
+            tauri::ActivationPolicy::Accessory
+        };
+        if let Err(e) = app.set_activation_policy(policy) {
+            eprintln!("could not set the activation policy: {e}");
+            return;
+        }
+        let was_in_dock = IN_DOCK.swap(dock, Ordering::SeqCst);
+        if must_rejoin_app_switcher(was_in_dock, dock, crate::platform::app_is_active()) {
+            crate::platform::rejoin_app_switcher();
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
+/// A screenshot editor opened or closed. Main thread only.
+pub fn set_editor_open(app: &AppHandle, open: bool) {
+    EDITOR_OPEN.store(open, Ordering::SeqCst);
+    sync_dock(app);
+}
+
+/// A video editor opened or closed. Main thread only.
+pub fn set_video_editor_open(app: &AppHandle, open: bool) {
+    VIDEO_EDITOR_OPEN.store(open, Ordering::SeqCst);
+    sync_dock(app);
+}
+
+/// A click on the Dock icon: the editor first, then Settings, then Connect a Phone. Main
+/// thread only.
+fn bring_back(app: &AppHandle) {
+    if crate::screenshot::ui::bring_editor_back(app) {
+        return;
+    }
+    for label in [SETTINGS_LABEL, PAIR_LABEL] {
+        if let Some(w) = app.get_webview_window(label) {
+            if w.is_visible().unwrap_or(false) {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+                return;
+            }
+        }
+    }
 }
 
 /// Show a window and bring the app forward: as an Accessory (no Dock icon) app,
@@ -66,18 +159,96 @@ fn show_window(
 ) {
     let window = match app.get_webview_window(label) {
         Some(w) => w,
-        None => match build(app) {
-            Ok(w) => w,
-            Err(_) => return,
-        },
+        None => {
+            crate::perf_pids::building(label);
+            match build(app) {
+                Ok(w) => w,
+                Err(_) => return,
+            }
+        }
     };
     let _ = window.unminimize();
+    // GNOME Wayland (Mutter) ignores gtk_window_present on an already-mapped window that has
+    // no activation token, so an open window stays behind. A newly mapped window does get
+    // focus, so unmap it and map it again. The gap lets the compositor see the unmap; a
+    // hide and show in one main-loop turn can be coalesced.
+    #[cfg(target_os = "linux")]
+    if window.is_visible().unwrap_or(false) {
+        let _ = window.hide();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            let _ = window.show();
+            let _ = window.set_focus();
+        });
+        return;
+    }
     let _ = window.show();
+    sync_dock(app);
     let _ = window.set_focus();
+}
+
+/// How long a closed Settings or Connect a Phone window stays hidden before it is destroyed.
+const RETIRE_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Destroys the window `label` after [`RETIRE_AFTER`], unless it was shown again meanwhile.
+fn destroy_if_still_hidden(app: &AppHandle, label: &str) {
+    let (app, label) = (app.clone(), label.to_owned());
+    std::thread::spawn(move || {
+        std::thread::sleep(RETIRE_AFTER);
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(w) = handle.get_webview_window(&label) {
+                if !w.is_visible().unwrap_or(true) {
+                    let _ = w.destroy();
+                }
+            }
+        });
+    });
 }
 
 fn show_settings(app: &AppHandle) {
     show_window(app, SETTINGS_LABEL, build_settings);
+}
+
+/// Linux: keep `tray_missing` in step with the desktop's tray host, off the main thread. At
+/// start a missing host gets `TRAY_HOST_GRACE` to appear (the AppIndicator extension can come
+/// up after the app at login); if it doesn't, Settings opens, since without a tray icon the
+/// owner has no way in. A host that comes or goes later only updates what Settings shows.
+#[cfg(target_os = "linux")]
+fn watch_tray_host(app: AppHandle, state: Arc<SettingsState>) {
+    use crate::platform::linux_rules::{tray_host_check, TrayHostCheck, TRAY_HOST_GRACE};
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Instant;
+
+    let start = Instant::now();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = crate::platform::watch_tray_host(|present| {
+            let _ = tx.send(present);
+        });
+    });
+    std::thread::spawn(move || {
+        let mut present = false;
+        let missing = loop {
+            match tray_host_check(present, start.elapsed(), TRAY_HOST_GRACE) {
+                TrayHostCheck::Present => break false,
+                TrayHostCheck::Missing => break true,
+                TrayHostCheck::Wait(left) => match rx.recv_timeout(left) {
+                    Ok(now) => present = now,
+                    Err(RecvTimeoutError::Timeout) => {}
+                    // No session bus to ask: the icon can't be shown either.
+                    Err(RecvTimeoutError::Disconnected) => break true,
+                },
+            }
+        };
+        state.tray_missing.store(missing, Ordering::Relaxed);
+        if missing {
+            show_settings(&app);
+        }
+        for present in rx {
+            state.tray_missing.store(!present, Ordering::Relaxed);
+        }
+    });
 }
 
 fn show_pair(app: &AppHandle) {
@@ -205,8 +376,39 @@ fn downloads_dir() -> Option<std::path::PathBuf> {
 }
 
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    crate::screenshot::leave_app_scope();
     tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol(
+            crate::screenshot::ui::SCHEME,
+            crate::screenshot::ui::serve_frozen,
+        )
+        .register_asynchronous_uri_scheme_protocol(
+            crate::recording::serve::SCHEME,
+            crate::recording::serve::serve_rec,
+        )
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // GNOME's screenshot shortcut on Wayland runs `snaptocursor --screenshot`, which
+            // reaches the running app here (see `screenshot::linux_shortcut`).
+            #[cfg(target_os = "linux")]
+            if _args.iter().any(|a| a == crate::screenshot::SCREENSHOT_ARG) {
+                crate::screenshot::ui::take_screenshot(app);
+                return;
+            }
+            // Its record shortcut runs `snaptocursor --record` the same way.
+            #[cfg(target_os = "linux")]
+            if _args.iter().any(|a| a == crate::screenshot::RECORD_ARG) {
+                crate::recording::ui::record_shortcut_pressed(app);
+                return;
+            }
+            // Windows' Open With starts a second instance with the image as an argument.
+            #[cfg(target_os = "windows")]
+            if let Some(path) =
+                crate::screenshot::open::image_in_args(&_args, std::path::Path::new(&_cwd))
+            {
+                crate::screenshot::ui::open_image(app, path, true);
+                return;
+            }
             show_settings(app);
         }))
         .plugin(tauri_plugin_autostart::init(
@@ -230,8 +432,51 @@ pub fn run() {
             commands::reset_delivery_folder,
             commands::open_permission_settings,
             commands::install_update,
+            commands::check_for_updates,
+            commands::report_issue,
+            commands::set_screenshot_shortcut,
+            commands::set_screenshot_picker_style,
+            commands::set_recording_shortcut,
+            commands::set_recording_goes_to,
+            commands::set_recording_format,
+            commands::set_recording_countdown,
+            commands::set_recording_start,
+            commands::set_recording_computer_audio,
+            commands::set_recording_show_clicks,
+            commands::set_recording_mic_device,
+            crate::screenshot::ui::picker_hover,
+            crate::screenshot::ui::picker_key_elsewhere,
+            crate::screenshot::ui::picker_current,
+            crate::screenshot::ui::picker_log,
+            crate::screenshot::ui::picker_finish,
+            crate::screenshot::ui::picker_cancel,
+            crate::screenshot::ui::picker_set_mode,
+            crate::screenshot::ui::screenshot_current,
+            crate::screenshot::ui::screenshot_done,
+            crate::screenshot::ui::screenshot_discard,
+            crate::screenshot::ui::set_screenshot_goes_to,
+            crate::screenshot::ui::set_screenshot_mark_style,
+            crate::recording::ui::recording_ready,
+            crate::recording::ui::recording_record,
+            crate::recording::ui::recording_cancel_countdown,
+            crate::recording::ui::recording_stop,
+            crate::recording::ui::recording_pause,
+            crate::recording::ui::recording_resume,
+            crate::recording::ui::recording_discard,
+            crate::recording::ui::recording_restart,
+            crate::recording::ui::recording_confirm,
+            crate::recording::ui::recording_state,
+            crate::recording::ui::recording_editor_init,
+            crate::recording::ui::recording_set_trim,
+            crate::recording::ui::recording_esc,
+            crate::recording::ui::recording_done,
+            crate::recording::ui::recording_toggle_mic,
+            crate::recording::ui::recording_toggle_mic_mute,
+            crate::recording::ui::recording_toggle_clicks,
+            crate::recording::ui::recording_open_mic_settings,
         ])
         .setup(|app| {
+            crate::perf_pids::start(app.handle());
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let paths = Paths::default_root().expect("no per-user data folder");
@@ -243,16 +488,32 @@ pub fn run() {
             let connect =
                 MenuItemBuilder::with_id("connect-phone", "Connect a phone…").build(app)?;
             let settings = MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
+            let check_updates =
+                MenuItemBuilder::with_id("check-updates", updates::CHECK_MENU_TEXT).build(app)?;
             let save_folder =
                 MenuItemBuilder::with_id("save-folder", "Open save folder").build(app)?;
             let test_request =
                 MenuItemBuilder::with_id("test-request", "Send test request").build(app)?;
+            let report_issue =
+                MenuItemBuilder::with_id("report-issue", "Report an issue…").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
             let ports = Ports::load(&paths.settings_file);
-            let mut menu = MenuBuilder::new(app)
-                .items(&[&phone_status, &connect])
+            // One screenshot settings for the session, the menu and Settings.
+            let screenshot_settings =
+                crate::screenshot::settings::ScreenshotSettings::load(&paths.screenshot_file);
+            let mut menu = MenuBuilder::new(app).items(&[&phone_status, &connect]);
+            // "Take Screenshot", showing the shortcut (macOS 14+ only).
+            let take_screenshot = if crate::screenshot::supported() {
+                let item = take_screenshot_item(app.handle(), &screenshot_settings.get().shortcut)?;
+                // Record Screen and Edit Last Capture come in around it (`recording::tray`).
+                menu = menu.separator().item(&item);
+                Some(item)
+            } else {
+                None
+            };
+            let mut menu = menu
                 .separator()
-                .items(&[&settings, &save_folder, &test_request]);
+                .items(&[&settings, &check_updates, &save_folder, &test_request, &report_issue]);
             let pairing = Arc::new(Pairing::load_or_create(&paths.token_file)?);
             // One queue and presence for the whole app, shared by the phone and MCP servers.
             let queue = Queue::new();
@@ -280,12 +541,31 @@ pub fn run() {
                 paths.captures_dir.clone(),
                 delivery.clone(),
             ));
+            // WebKitGTK's `<video>` can't play `rec://`: the editor plays over loopback HTTP.
+            #[cfg(target_os = "linux")]
+            if let Err(e) = crate::recording::serve::start_loopback(paths.captures_dir.clone()) {
+                eprintln!("recording: the editor's video server did not start: {e}");
+            }
             let pair_requests = Arc::new(PairRequests::default());
             // Android can't resolve a Windows PC's `.local` name through Windows' own mDNS
             // responder (see `crate::mdns`), so SnapToCursor answers those lookups itself.
             #[cfg(target_os = "windows")]
             if let Some(host) = crate::hostname::local_host_name() {
-                crate::platform::start_mdns_responder(host);
+                crate::platform::start_mdns_responder(
+                    host,
+                    crate::platform::ResponderScope::OneShotOnly,
+                );
+            }
+            // Linux: Avahi answers for the name where it runs (the default on most desktops);
+            // without it SnapToCursor answers every lookup itself.
+            #[cfg(target_os = "linux")]
+            if !crate::platform::avahi_running() {
+                if let Some(host) = crate::hostname::local_host_name() {
+                    crate::platform::start_mdns_responder(
+                        host,
+                        crate::platform::ResponderScope::All,
+                    );
+                }
             }
             // One name for the phone page and Settings; the Mac's own name until the owner sets one.
             let phone_name = Arc::new(PhoneName::load(
@@ -295,13 +575,21 @@ pub fn run() {
                     crate::hostname::local_host_name().as_deref(),
                 ),
             ));
+            // Linux Wayland: one portal keyboard for paste and the Settings row. It restores a
+            // saved grant in the background and shows no dialog at start.
+            #[cfg(target_os = "linux")]
+            let keyboard = crate::delivery::linux::start_keyboard(paths.portal_token_file.clone());
+            #[cfg(target_os = "linux")]
+            let permissions = Arc::new(PlatformPermissions::new(keyboard.clone()));
+            #[cfg(not(target_os = "linux"))]
+            let permissions = Arc::new(PlatformPermissions);
             let mut settings_state = SettingsState::new(
                 paths.clone(),
                 ports,
                 pairing.clone(),
                 presence.clone(),
                 delivery.clone(),
-                Arc::new(PlatformPermissions),
+                permissions,
                 pair_requests.clone(),
             );
             settings_state.phone_name = phone_name.clone();
@@ -310,13 +598,99 @@ pub fn run() {
                 env!("CARGO_PKG_VERSION"),
                 paths.update_notified_file.clone(),
                 Arc::new(TauriNotifier(app.handle().clone())),
+                updates::self_update_supported(),
             );
             settings_state.updates = app_updates.clone();
-            let settings_state = Arc::new(settings_state);
             let tray_queue = queue.clone();
             let notifier = Arc::new(TauriNotifier(app.handle().clone()));
             // One latest-capture slot: the phone server sets it, the MCP tool reads it.
             let latest = Arc::new(LatestCapture::default());
+            // ⌘⇧2 (macOS 14+ and Windows): pick, mark up, then copy or save. Screenshots become the
+            // latest capture; they save to the phone's save folder but never change its setting.
+            let grabber = crate::screenshot::platform_grabber();
+            // Launched by Windows' Open With: the image opens once screenshots are set up.
+            #[cfg(target_os = "windows")]
+            if let Some(path) = std::env::current_dir().ok().and_then(|cwd| {
+                crate::screenshot::open::image_in_args(std::env::args_os(), &cwd)
+            }) {
+                crate::screenshot::ui::open_image(app.handle(), path, true);
+            }
+            crate::screenshot::ui::setup(
+                app.handle(),
+                crate::screenshot::session::Session::new(
+                    grabber.clone(),
+                    crate::screenshot::platform_clipboard(),
+                    Arc::new(Store::new(paths.captures_dir.clone())),
+                    screenshot_settings.clone(),
+                    delivery.clone(),
+                    latest.clone(),
+                    downloads_dir(),
+                )
+                .with_notifier(Arc::new(TauriNotifier(app.handle().clone()))),
+            );
+            // A system prompt (screen capture's Allow, Microphone) closing over one of our
+            // windows gives the keyboard back to it, not to the app from before.
+            #[cfg(target_os = "macos")]
+            {
+                let handle = app.handle().clone();
+                crate::macos_prompts::watch(move || {
+                    handle
+                        .webview_windows()
+                        .values()
+                        .any(|w| w.is_visible().unwrap_or(false))
+                });
+            }
+            // ⌘⇧1 (macOS 15+): record the screen. After screenshots, whose shortcut plugin it
+            // shares; its controls exist before any recording starts.
+            crate::recording::ui::setup(
+                app.handle(),
+                &paths.data_dir,
+                Arc::new(Store::new(paths.captures_dir.clone())),
+                latest.clone(),
+                delivery.clone(),
+            );
+            // Started by the shortcut while the app wasn't running: take the screenshot now.
+            #[cfg(target_os = "linux")]
+            if std::env::args().any(|a| a == crate::screenshot::SCREENSHOT_ARG) {
+                crate::screenshot::ui::take_screenshot(app.handle());
+            }
+            // Or by the record shortcut: open the picker in Video mode.
+            #[cfg(target_os = "linux")]
+            if std::env::args().any(|a| a == crate::screenshot::RECORD_ARG) {
+                crate::recording::ui::record_shortcut_pressed(app.handle());
+            }
+            let screenshots = Arc::new(commands::Screenshots::new(
+                crate::screenshot::supported(),
+                screenshot_settings.clone(),
+                grabber,
+                crate::screenshot::ui::registrar(app.handle()),
+            ));
+            // Another app holding the shortcut is shown like a taken port.
+            let mut shortcut_warning = None;
+            if screenshots.supported {
+                if let Err(e) = screenshots.register_saved() {
+                    let shortcut = screenshot_settings.get().shortcut;
+                    eprintln!("screenshot: could not register {shortcut}: {e}");
+                }
+                // A desktop with no global shortcuts (Linux: Wayland other than GNOME) isn't
+                // another app holding it: Settings says why, and the menu has Take Screenshot.
+                if !screenshots.is_registered() && screenshots.shortcut_unavailable().is_none() {
+                    let shortcut = screenshot_settings.get().shortcut;
+                    let label = commands::shortcut_problem(&shortcut);
+                    settings_state.add_problem(label.clone());
+                    let separator = PredefinedMenuItem::separator(app)?;
+                    let warning = MenuItemBuilder::with_id("shortcut-in-use", label)
+                        .enabled(false)
+                        .build(app)?;
+                    menu = menu.item(&separator).item(&warning);
+                    shortcut_warning = Some((separator, warning));
+                }
+            }
+            settings_state.screenshots = Some(screenshots.clone());
+            let settings_state = Arc::new(settings_state);
+            // Stock GNOME shows no tray icons: Settings says so, and opens (watched below).
+            #[cfg(target_os = "linux")]
+            let tray_state = settings_state.clone();
             let mut mcp_deps = McpDeps::new(
                 queue.clone(),
                 Arc::new(PlatformMedia),
@@ -326,8 +700,14 @@ pub fn run() {
             );
             // An agent asking with no phone connected: show the QR code to scan.
             mcp_deps.on_no_phone = show_pairing_hook(app.handle());
+            mcp_deps.captures_dir = Some(paths.captures_dir.clone());
             // The concrete handle is kept for the debug dry-run hook; the phone server only
             // sees the `Delivery` trait.
+            #[cfg(target_os = "linux")]
+            let mac_delivery = Arc::new(
+                PlatformDelivery::new(paths.paste_keys_file.clone()).with_keyboard(keyboard),
+            );
+            #[cfg(not(target_os = "linux"))]
             let mac_delivery = Arc::new(PlatformDelivery::new(paths.paste_keys_file.clone()));
             let delivery_deps = DeliveryDeps {
                 delivery: delivery.clone(),
@@ -385,16 +765,33 @@ pub fn run() {
             app.manage(settings_state);
             let menu = menu.separator().item(&quit).build()?;
             keep_update_item_in_step(app.handle(), &menu, &app_updates)?;
+            if let Some(item) = take_screenshot {
+                crate::recording::ui::install_menu(app.handle(), &menu);
+                keep_screenshot_item_in_step(&menu, item, shortcut_warning, &screenshots);
+                app.manage(EditorMenuItem {
+                    menu: menu.clone(),
+                    item: MenuItemBuilder::with_id(SHOW_EDITOR_ID, "Show Screenshot Editor")
+                        .build(app)?,
+                    shown: AtomicBool::new(false),
+                });
+            }
             if updates::should_check(cfg!(debug_assertions)) {
                 tauri::async_runtime::spawn(updates::run(app.handle().clone(), app_updates));
             }
 
-            let mut tray = TrayIconBuilder::new()
+            let mut tray = TrayIconBuilder::with_id(crate::recording::ui::TRAY_ID)
                 .tooltip(APP_NAME)
                 .menu(&menu)
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "connect-phone" => show_pair(app),
                     "settings" => show_settings(app),
+                    "take-screenshot" => crate::screenshot::ui::take_screenshot_from_menu(app),
+                    id if crate::recording::ui::is_menu_id(id) => {
+                        crate::recording::ui::on_menu(app, id)
+                    }
+                    SHOW_EDITOR_ID => {
+                        crate::screenshot::ui::bring_editor_back(app);
+                    }
                     "save-folder" => open_save_folder(&tray_delivery),
                     "test-request" => {
                         tray_queue.create(
@@ -404,13 +801,18 @@ pub fn run() {
                             1,
                         );
                     }
-                    "update" => {
-                        tauri::async_runtime::spawn(updates::install(
-                            app.clone(),
-                            tray_updates.clone(),
-                            install_queue.clone(),
-                        ));
-                    }
+                    "update" => updates::start_install(
+                        app.clone(),
+                        tray_updates.clone(),
+                        install_queue.clone(),
+                    ),
+                    "check-updates" => updates::check_from_menu(
+                        app.clone(),
+                        tray_updates.clone(),
+                        install_queue.clone(),
+                        check_updates.clone(),
+                    ),
+                    "report-issue" => crate::report_issue::open(),
                     "quit" => app.exit(0),
                     _ => {}
                 });
@@ -430,32 +832,140 @@ pub fn run() {
                     tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
                 tray = tray.icon(tray_icon);
             }
+            // Linux: the same colour icon until the tray gets its own treatment.
+            #[cfg(target_os = "linux")]
+            {
+                let tray_icon =
+                    tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
+                tray = tray.icon(tray_icon);
+            }
             tray.build(app)?;
-            // Preload both pages so the first open is instant, and so a window shown for a
-            // phone or an agent (from a server thread) is never created at that moment.
-            let _ = build_settings(app.handle());
-            let _ = build_pair(app.handle());
+            // Settings and Connect a Phone are built when first opened (about 130 ms to load
+            // on an M1), not at launch: hidden, they held ~50 MB for nothing (docs/perf). A
+            // window shown for a phone or an agent is built on the main thread
+            // (`show_pairing_hook`), as the editors are.
+            // Without a tray icon the owner has no way in: open Settings.
+            #[cfg(target_os = "linux")]
+            watch_tray_host(app.handle().clone(), tray_state);
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing a window only hides it, so it stays loaded for the next open.
+            // Closing hides the window, then destroys it a moment later: a hidden page kept its
+            // last frame and its web process (~50 MB for Settings, docs/perf). The next open
+            // builds it again. Destroying a web view still on screen crashed WebKit (see the
+            // screenshot editor's `destroy_later`), hence the hide first.
             if window.label() == SETTINGS_LABEL || window.label() == PAIR_LABEL {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
+                    sync_dock(window.app_handle());
+                    destroy_if_still_hidden(window.app_handle(), window.label());
                 }
             }
         })
         .build(tauri::generate_context!())
         .expect("error building tauri app")
-        .run(|_app, event| {
+        .run(|app, event| match event {
             // Menu-bar app: keep running when the settings window closes.
-            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
                 if code.is_none() {
                     api.prevent_exit();
                 }
             }
+            // Quit, or a restart for an update: a screenshot being edited is discarded.
+            tauri::RunEvent::Exit => crate::screenshot::ui::discard_on_exit(app),
+            // Finder's Open With: the first image opens in the screenshot editor.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Opened { urls } => {
+                let image = urls
+                    .iter()
+                    .filter_map(|u| u.to_file_path().ok())
+                    .find(|p| crate::screenshot::open::is_editable_image(p));
+                if let Some(path) = image {
+                    crate::screenshot::ui::open_image(app, path, true);
+                }
+            }
+            // A click on the Dock icon, which shows only while one of our windows is open.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => bring_back(app),
+            _ => {}
         });
+}
+
+const SHOW_EDITOR_ID: &str = "show-screenshot-editor";
+
+/// The menu's "Show Screenshot Editor", which is in the menu only while an editor is open.
+struct EditorMenuItem {
+    menu: Menu<tauri::Wry>,
+    item: MenuItem<tauri::Wry>,
+    shown: AtomicBool,
+}
+
+/// Puts "Show Screenshot Editor" in the menu, just below "Take Screenshot", or takes it out.
+pub fn show_editor_menu_item(app: &AppHandle, show: bool) {
+    let Some(entry) = app.try_state::<EditorMenuItem>() else {
+        return;
+    };
+    if entry.shown.swap(show, Ordering::SeqCst) == show {
+        return;
+    }
+    if show {
+        // "Update to …" may sit above it, so its place is looked up now.
+        let at = entry
+            .menu
+            .items()
+            .ok()
+            .and_then(|items| items.iter().position(|i| i.id() == "take-screenshot"))
+            .map_or(0, |i| i + 1);
+        let _ = entry.menu.insert(&entry.item, at);
+    } else {
+        let _ = entry.menu.remove(&entry.item);
+    }
+}
+
+/// The menu's "Take Screenshot", with the shortcut as its accelerator. A shortcut the menu
+/// can't show leaves the item without one.
+fn take_screenshot_item(app: &AppHandle, shortcut: &str) -> tauri::Result<MenuItem<tauri::Wry>> {
+    const ID: &str = "take-screenshot";
+    const TEXT: &str = "Take Screenshot";
+    MenuItemBuilder::with_id(ID, TEXT)
+        .accelerator(shortcut)
+        .build(app)
+        .or_else(|_| MenuItemBuilder::with_id(ID, TEXT).build(app))
+}
+
+/// A shortcut changed in Settings: show it on "Take Screenshot", and drop the launch's "in
+/// use" line once a shortcut is registered.
+fn keep_screenshot_item_in_step(
+    menu: &Menu<tauri::Wry>,
+    item: MenuItem<tauri::Wry>,
+    mut warning: Option<(PredefinedMenuItem<tauri::Wry>, MenuItem<tauri::Wry>)>,
+    screenshots: &Arc<commands::Screenshots>,
+) {
+    let menu = menu.clone();
+    let screenshots = screenshots.clone();
+    let mut changes = screenshots.settings.subscribe();
+    tauri::async_runtime::spawn(async move {
+        let mut shown = changes.borrow_and_update().shortcut.clone();
+        while changes.changed().await.is_ok() {
+            let shortcut = changes.borrow_and_update().shortcut.clone();
+            if shortcut != shown {
+                // Tauri already drops an accelerator muda can't parse; if setting it still
+                // fails, the item shows none rather than the old shortcut.
+                if let Err(e) = item.set_accelerator(Some(shortcut.as_str())) {
+                    eprintln!("screenshot: the menu can't show {shortcut}: {e}");
+                    let _ = item.set_accelerator(None::<&str>);
+                }
+                shown = shortcut;
+            }
+            if screenshots.is_registered() {
+                if let Some((separator, line)) = warning.take() {
+                    let _ = menu.remove(&line);
+                    let _ = menu.remove(&separator);
+                }
+            }
+        }
+    });
 }
 
 /// Show "Update to …" at the top of the menu while an update is offered, and keep its text
@@ -469,11 +979,12 @@ fn keep_update_item_in_step(
     let separator = PredefinedMenuItem::separator(app)?;
     let menu = menu.clone();
     let mut phases = updates.subscribe();
+    let self_update = updates.self_update();
     tauri::async_runtime::spawn(async move {
         let mut shown = false;
         loop {
             let phase: Phase = phases.borrow_and_update().clone();
-            match updates::menu_label(&phase) {
+            match updates::menu_label(&phase, self_update) {
                 Some((text, enabled)) => {
                     let _ = item.set_text(text);
                     let _ = item.set_enabled(enabled);
@@ -498,6 +1009,29 @@ fn keep_update_item_in_step(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn in_the_dock_while_any_window_is_open() {
+        assert!(!wants_dock(false, false, false, false));
+        assert!(wants_dock(true, false, false, false));
+        assert!(wants_dock(false, true, false, false));
+        assert!(wants_dock(false, false, true, false));
+        assert!(wants_dock(false, false, false, true));
+        // Closing the editor keeps the Dock icon while Settings is still open.
+        assert!(wants_dock(true, false, false, false));
+    }
+
+    #[test]
+    fn rejoins_app_switcher_only_when_turning_regular_while_active() {
+        // The picker had the keyboard when the editor opened: ⌘Tab would put us last.
+        assert!(must_rejoin_app_switcher(false, true, true));
+        // Not active yet: the window's own activation comes next and counts.
+        assert!(!must_rejoin_app_switcher(false, true, false));
+        // Already regular, or going back to the menu bar.
+        assert!(!must_rejoin_app_switcher(true, true, true));
+        assert!(!must_rejoin_app_switcher(true, false, true));
+    }
+
     use super::*;
 
     #[test]

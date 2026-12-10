@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("qrcode", () => ({
@@ -7,6 +7,7 @@ vi.mock("qrcode", () => ({
 }));
 import { invoke } from "@tauri-apps/api/core";
 import App from "../src/App";
+import { shortcutFromKey, shortcutSymbols } from "../src/screenshot/shortcut";
 
 const TOKEN = "s3cretTok3n";
 const URL1 = `http://Mac.local:47800/?t=${TOKEN}`;
@@ -30,7 +31,19 @@ const status = {
   phone_name: { name: "MacBook Pro", custom: null as string | null, default: "MacBook Pro", max_chars: 30 },
   phone_seen: false,
   agent_request: null as { kind: string; prompt: string } | null,
-  update: { current: "0.1.0", available: null as string | null, downloading: false },
+  update: {
+    current: "0.1.0",
+    available: null as string | null,
+    downloading: false,
+  } as {
+    current: string;
+    available: string | null;
+    downloading: boolean;
+    self_update?: boolean;
+    checking?: boolean;
+    checked_at?: number | null;
+    check_failed?: boolean;
+  },
 };
 
 let current = status;
@@ -535,6 +548,14 @@ describe("updates", () => {
     expect(screen.getByText("SnapToCursor 0.1.0")).toBeTruthy();
   });
 
+  it("reports an issue from the footer", async () => {
+    await renderApp();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Report an issue" }));
+    });
+    expect(invoke).toHaveBeenCalledWith("report_issue");
+  });
+
   it("offers an available update", async () => {
     current = { ...status, update: { current: "0.1.0", available: "0.2.0", downloading: false } };
     await renderApp();
@@ -551,9 +572,154 @@ describe("updates", () => {
     expect(screen.queryByRole("button", { name: "Update to 0.2.0" })).toBeNull();
   });
 
-  it("no update row when up to date", async () => {
+  it("a Linux package install offers the download page", async () => {
+    current = {
+      ...status,
+      update: { current: "0.1.0", available: "0.2.0", downloading: false, self_update: false },
+    };
+    await renderApp();
+    expect(screen.getByText("Opens the download page.")).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Get 0.2.0" }));
+    });
+    expect(invoke).toHaveBeenCalledWith("install_update");
+  });
+
+  it("shows the version and Check now when up to date", async () => {
     await renderApp();
     expect(screen.queryByRole("button", { name: /Update to/ })).toBeNull();
+    expect(screen.getByText("Version 0.1.0")).toBeTruthy();
+    expect(screen.getByText(/Not checked yet/)).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+    });
+    expect(invoke).toHaveBeenCalledWith("check_for_updates");
+  });
+
+  it("says when it last checked", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    current = {
+      ...status,
+      update: { current: "0.1.0", available: null, downloading: false, checked_at: now - 9 * 3600 },
+    };
+    await renderApp();
+    expect(screen.getByText(/Checked 9 hours ago/)).toBeTruthy();
+  });
+
+  it("shows a check in progress", async () => {
+    current = { ...status, update: { current: "0.1.0", available: null, downloading: false, checking: true } };
+    await renderApp();
+    expect(screen.getByText("Checking…")).toBeTruthy();
+  });
+
+  it("shows a failed check", async () => {
+    current = {
+      ...status,
+      update: { current: "0.1.0", available: null, downloading: false, check_failed: true },
+    };
+    await renderApp();
+    expect(screen.getByText("Couldn't reach GitHub. Try again.")).toBeTruthy();
+  });
+});
+
+describe("settings App on Linux", () => {
+  const linux = { ...status, platform: "linux" };
+
+  it("says PC and your file manager, with no Accessibility row or Windows notes", async () => {
+    current = {
+      ...linux,
+      delivery: { mode: "folder", folder_name: null },
+      pairing_urls: [],
+      network_public: true,
+      permissions: { accessibility: false, notifications: "notdetermined" },
+    };
+    await renderApp();
+    expect(screen.getByText("Show in your file manager")).toBeTruthy();
+    expect(screen.getByText("No network address found. Connect this PC to Wi-Fi.")).toBeTruthy();
+    expect(screen.queryByText("Accessibility")).toBeNull();
+    expect(screen.queryByText("Permissions")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("explains a missing tray icon, and says nothing when the tray works", async () => {
+    current = { ...linux, tray_missing: true };
+    await renderApp();
+    expect(
+      screen.getByText(
+        "Your desktop can't show SnapToCursor's icon in the top bar. On GNOME, turn on the AppIndicator extension. Everything in the menu is also here.",
+      ),
+    ).toBeTruthy();
+    cleanup();
+    current = { ...linux, tray_missing: false };
+    await renderApp();
+    expect(screen.queryByText(/top bar/)).toBeNull();
+  });
+
+  const wayland = (keyboard: string, mode = "paste") => ({
+    ...linux,
+    session: "wayland",
+    delivery: { mode, folder_name: null },
+    permissions: { accessibility: true, notifications: "notdetermined", keyboard },
+  });
+
+  it("shows Keyboard access on Wayland and asks through open_permission_settings", async () => {
+    // Folder mode shows no warning, so the row has the only Allow button.
+    current = wayland("not_asked", "folder");
+    await renderApp();
+    expect(screen.getByText("Keyboard access")).toBeTruthy();
+    expect(screen.getByText("Not allowed")).toBeTruthy();
+    expect(screen.queryByText("Accessibility")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    });
+    expect(invoke).toHaveBeenCalledWith("open_permission_settings", { which: "accessibility" });
+  });
+
+  it("explains a refused keyboard and offers to ask again", async () => {
+    current = wayland("refused");
+    await renderApp();
+    expect(
+      screen.getByText("Your desktop didn't allow it. Ask again, or press Ctrl+V yourself after each capture."),
+    ).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Ask again" }).length).toBeGreaterThan(0);
+  });
+
+  it("shows a granted keyboard as Allowed, with no button or warning", async () => {
+    current = wayland("granted");
+    await renderApp();
+    expect(screen.getByText("Keyboard access")).toBeTruthy();
+    expect(screen.getByText("Allowed")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("warns about the keyboard only in paste mode", async () => {
+    current = wayland("not_asked");
+    await renderApp();
+    expect(screen.getByRole("alert").textContent).toContain("Keyboard access");
+    cleanup();
+    current = wayland("not_asked", "folder");
+    await renderApp();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("has no Accessibility or Keyboard access row on X11", async () => {
+    current = {
+      ...linux,
+      session: "x11",
+      permissions: { accessibility: true, notifications: "notdetermined", keyboard: null },
+    };
+    await renderApp();
+    expect(screen.queryByText("Accessibility")).toBeNull();
+    expect(screen.queryByText("Keyboard access")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("has no administrator note in paste mode", async () => {
+    current = { ...linux };
+    await renderApp();
+    expect(screen.queryByText(/administrator/)).toBeNull();
   });
 });
 
@@ -592,5 +758,435 @@ describe("settings App on Windows", () => {
     await renderApp();
     expect(screen.getByText("Show in Finder")).toBeTruthy();
     expect(screen.queryByText(/administrator/)).toBeNull();
+  });
+});
+
+describe("settings App, screenshots", () => {
+  const shots = {
+    supported: true,
+    permission: "granted",
+    shortcut: "CmdOrCtrl+Shift+2",
+    goes_to: "clipboard",
+    picker_style: "glow",
+    shortcut_error: null as string | null,
+  };
+  const withShots = { ...status, screenshots: shots };
+  beforeEach(() => {
+    current = withShots;
+  });
+
+  it("screenshots_group_shows_shortcut_and_goes_to", async () => {
+    current = { ...withShots, delivery: { mode: "paste", folder_name: "Shots" } };
+    await renderApp();
+    expect(screen.getByText("Screenshots")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Shortcut ⌘⇧2" }).textContent).toBe("⌘⇧2");
+    const goesTo = screen.getByRole("radiogroup", { name: "Screenshots go to" });
+    const clipboard = within(goesTo).getByRole("radio", { name: "Clipboard" }) as HTMLInputElement;
+    expect(clipboard.checked).toBe(true);
+    // The folder is the phone's save folder, as in the editor.
+    await act(async () => {
+      fireEvent.click(within(goesTo).getByRole("radio", { name: "Shots" }));
+    });
+    expect(invoke).toHaveBeenCalledWith("set_screenshot_goes_to", { goesTo: "folder" });
+    // The phone's own Goes to is untouched.
+    expect(invoke).not.toHaveBeenCalledWith("set_delivery_mode", expect.anything());
+  });
+
+  it("goes to shows Downloads when no folder is set", async () => {
+    current = { ...withShots, screenshots: { ...shots, goes_to: "folder" } };
+    await renderApp();
+    const goesTo = screen.getByRole("radiogroup", { name: "Screenshots go to" });
+    expect((within(goesTo).getByRole("radio", { name: "Downloads" }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("picker style row switches between Glow and Frosted", async () => {
+    await renderApp();
+    const style = screen.getByRole("radiogroup", { name: "Picker style" });
+    expect((within(style).getByRole("radio", { name: "Glow" }) as HTMLInputElement).checked).toBe(true);
+    await act(async () => {
+      fireEvent.click(within(style).getByRole("radio", { name: "Frosted" }));
+    });
+    expect(invoke).toHaveBeenCalledWith("set_screenshot_picker_style", { style: "frosted" });
+  });
+
+  it("unsupported_mac_shows_the_one_line", async () => {
+    current = { ...withShots, screenshots: { ...shots, supported: false, permission: "unsupported" } };
+    await renderApp();
+    expect(screen.getByText("Screenshots need macOS 14 Sonoma or later.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Shortcut/ })).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "Screenshots go to" })).toBeNull();
+    expect(screen.queryByText("Screen Recording")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("screen_recording_off_warns_and_opens_settings", async () => {
+    current = { ...withShots, screenshots: { ...shots, permission: "denied" } };
+    await renderApp();
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Screen Recording is off, so SnapToCursor can't take screenshots.");
+    await act(async () => {
+      fireEvent.click(within(alert).getByText("Open Settings"));
+    });
+    expect(invoke).toHaveBeenCalledWith("open_permission_settings", { which: "screen_recording" });
+    // The Permissions row says Off and opens the same pane.
+    expect(screen.getByText("Screen Recording")).toBeTruthy();
+    const buttons = screen.getAllByText("Open Settings");
+    vi.mocked(invoke).mockClear();
+    await act(async () => {
+      fireEvent.click(buttons[buttons.length - 1]);
+    });
+    expect(invoke).toHaveBeenCalledWith("open_permission_settings", { which: "screen_recording" });
+  });
+
+  it("screen recording allowed: the row says so and nothing warns", async () => {
+    await renderApp();
+    expect(screen.getByText("Screen Recording")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("Open Settings")).toBeNull();
+  });
+
+  it("recording_a_new_shortcut_calls_set_screenshot_shortcut", async () => {
+    await renderApp();
+    const recorder = screen.getByRole("button", { name: "Shortcut ⌘⇧2" });
+    fireEvent.click(recorder);
+    expect(recorder.textContent).toBe("Type a shortcut…");
+    // Modifiers alone and keys without ⌘, ⌃ or ⌥ don't make a shortcut.
+    fireEvent.keyDown(recorder, { key: "Meta", code: "MetaLeft", metaKey: true });
+    fireEvent.keyDown(recorder, { key: "5", code: "Digit5" });
+    expect(invoke).not.toHaveBeenCalledWith("set_screenshot_shortcut", expect.anything());
+    await act(async () => {
+      fireEvent.keyDown(recorder, { key: "%", code: "Digit5", metaKey: true, shiftKey: true });
+    });
+    expect(invoke).toHaveBeenCalledWith("set_screenshot_shortcut", { shortcut: "CmdOrCtrl+Shift+5" });
+  });
+
+  it("Escape stops recording without changing the shortcut", async () => {
+    await renderApp();
+    const recorder = screen.getByRole("button", { name: "Shortcut ⌘⇧2" });
+    fireEvent.click(recorder);
+    fireEvent.keyDown(recorder, { key: "Escape", code: "Escape" });
+    expect(recorder.textContent).toBe("⌘⇧2");
+    expect(invoke).not.toHaveBeenCalledWith("set_screenshot_shortcut", expect.anything());
+  });
+
+  it("shortcut_in_use_shows_the_error", async () => {
+    // Taken at launch: the saved shortcut isn't registered.
+    current = { ...withShots, screenshots: { ...shots, shortcut_error: "That shortcut is in use by another app." } };
+    await renderApp();
+    expect(screen.getByText("That shortcut is in use by another app.")).toBeTruthy();
+    cleanup();
+    // Taken when recording a new one: the old one stays, and the error shows under the row.
+    current = withShots;
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "get_status") return current;
+      if (cmd === "set_screenshot_shortcut") throw "That shortcut is in use by another app.";
+      return undefined;
+    });
+    await renderApp();
+    const recorder = screen.getByRole("button", { name: "Shortcut ⌘⇧2" });
+    fireEvent.click(recorder);
+    await act(async () => {
+      fireEvent.keyDown(recorder, { key: "k", code: "KeyK", ctrlKey: true, altKey: true });
+    });
+    expect(invoke).toHaveBeenCalledWith("set_screenshot_shortcut", { shortcut: "Ctrl+Alt+K" });
+    expect(screen.getByText("That shortcut is in use by another app.")).toBeTruthy();
+    expect(recorder.textContent).toBe("⌘⇧2");
+  });
+
+  it("recording_the_same_shortcut_retries_only_after_it_failed", async () => {
+    // Registered: pressing the same shortcut changes nothing.
+    await renderApp();
+    let recorder = screen.getByRole("button", { name: "Shortcut ⌘⇧2" });
+    fireEvent.click(recorder);
+    await act(async () => {
+      fireEvent.keyDown(recorder, { key: "@", code: "Digit2", metaKey: true, shiftKey: true });
+    });
+    expect(invoke).not.toHaveBeenCalledWith("set_screenshot_shortcut", expect.anything());
+    cleanup();
+    // Taken at launch: the same shortcut is tried again.
+    current = { ...withShots, screenshots: { ...shots, shortcut_error: "That shortcut is in use by another app." } };
+    await renderApp();
+    recorder = screen.getByRole("button", { name: "Shortcut ⌘⇧2" });
+    fireEvent.click(recorder);
+    await act(async () => {
+      fireEvent.keyDown(recorder, { key: "@", code: "Digit2", metaKey: true, shiftKey: true });
+    });
+    expect(invoke).toHaveBeenCalledWith("set_screenshot_shortcut", { shortcut: "CmdOrCtrl+Shift+2" });
+  });
+
+  it("Linux has the Screenshots group, without Screen Recording", async () => {
+    current = { ...withShots, platform: "linux" };
+    await renderApp();
+    expect(screen.getByText("Screenshots")).toBeTruthy();
+    expect(screen.getByRole("radiogroup", { name: "Screenshots go to" })).toBeTruthy();
+    expect(screen.queryByText("Screen Recording")).toBeNull();
+    expect(screen.queryByText(/macOS 14/)).toBeNull();
+  });
+
+  it("Linux without a desktop session says so, not macOS", async () => {
+    current = { ...withShots, platform: "linux", screenshots: { ...shots, supported: false, permission: "unsupported" } };
+    await renderApp();
+    expect(screen.getByText("Screenshots need a desktop session.")).toBeTruthy();
+    expect(screen.queryByText(/macOS 14/)).toBeNull();
+  });
+
+  it("Windows has the Screenshots group, without Screen Recording", async () => {
+    current = { ...withShots, platform: "windows" };
+    await renderApp();
+    expect(screen.getByText("Screenshots")).toBeTruthy();
+    expect(screen.getByRole("radiogroup", { name: "Screenshots go to" })).toBeTruthy();
+    expect(screen.queryByText("Screen Recording")).toBeNull();
+    expect(screen.queryByText(/macOS 14/)).toBeNull();
+  });
+});
+
+describe("settings App, screen recordings", () => {
+  const rec = {
+    supported: true,
+    config: {
+      shortcut: "CmdOrCtrl+Shift+1",
+      goes_to: "clipboard",
+      format: "mp4",
+      start: "countdown",
+      countdown_s: 3,
+      mic_device: null as string | null,
+      last_mic_device: null as string | null,
+      computer_audio: false,
+      show_clicks: true,
+    },
+    mic_permission: "not_asked",
+    mic_devices: [
+      { id: "BuiltInMic", name: "MacBook Pro Microphone" },
+      { id: "AirPods", name: "AirPods" },
+    ],
+  };
+  const withRec = { ...status, recording: rec };
+  beforeEach(() => {
+    current = withRec;
+  });
+
+  it("recordings_group_rows", async () => {
+    current = { ...withRec, delivery: { mode: "paste", folder_name: "Shots" } };
+    await renderApp();
+    expect(screen.getByText("Screen recordings")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Shortcut ⌘⇧1" })).toBeTruthy();
+    const goesTo = screen.getByRole("radiogroup", { name: "Recordings go to" });
+    expect((within(goesTo).getByRole("radio", { name: "Clipboard" }) as HTMLInputElement).checked).toBe(true);
+    const format = screen.getByRole("radiogroup", { name: "Format" });
+    expect((within(format).getByRole("radio", { name: "MP4" }) as HTMLInputElement).checked).toBe(true);
+    const start = screen.getByRole("radiogroup", { name: "Start recording" });
+    expect(within(start).getAllByRole("radio").map((r) => r.parentElement?.textContent)).toEqual([
+      "Right away",
+      "After a countdown",
+      "When I press a key",
+    ]);
+    expect((within(start).getByRole("radio", { name: "After a countdown" }) as HTMLInputElement).checked).toBe(true);
+    const countdown = screen.getByRole("radiogroup", { name: "Count down from" });
+    expect(within(countdown).getAllByRole("radio").map((r) => r.parentElement?.textContent)).toEqual([
+      "3 s",
+      "5 s",
+      "10 s",
+    ]);
+    expect((within(countdown).getByRole("radio", { name: "3 s" }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByRole("switch", { name: "Record computer audio" })).toBeTruthy();
+    const mic = screen.getByRole("combobox", { name: "Microphone" }) as HTMLSelectElement;
+    expect(Array.from(mic.options).map((o) => o.textContent)).toEqual([
+      "Off",
+      "MacBook Pro Microphone",
+      "AirPods",
+    ]);
+    expect(mic.value).toBe("");
+    const clicks = screen.getByRole("switch", { name: "Show clicks" }) as HTMLInputElement;
+    expect(clicks.checked).toBe(true);
+    expect(screen.getByText("Draws a ring where you click into the video. Agents always get the clicks as text.")).toBeTruthy();
+  });
+
+  it("count_down_from_shows_only_for_the_countdown", async () => {
+    current = { ...withRec, recording: { ...rec, config: { ...rec.config, start: "key" } } };
+    await renderApp();
+    expect(screen.getByRole("radiogroup", { name: "Start recording" })).toBeTruthy();
+    expect(screen.queryByRole("radiogroup", { name: "Count down from" })).toBeNull();
+  });
+
+  it("recordings_rows_save_each_change", async () => {
+    await renderApp();
+    const click = async (el: HTMLElement) => {
+      await act(async () => {
+        fireEvent.click(el);
+      });
+    };
+    await click(within(screen.getByRole("radiogroup", { name: "Format" })).getByRole("radio", { name: "GIF" }));
+    expect(invoke).toHaveBeenCalledWith("set_recording_format", { format: "gif" });
+    await click(within(screen.getByRole("radiogroup", { name: "Count down from" })).getByRole("radio", { name: "5 s" }));
+    expect(invoke).toHaveBeenCalledWith("set_recording_countdown", { seconds: 5 });
+    await click(within(screen.getByRole("radiogroup", { name: "Start recording" })).getByRole("radio", { name: "When I press a key" }));
+    expect(invoke).toHaveBeenCalledWith("set_recording_start", { start: "key" });
+    await click(within(screen.getByRole("radiogroup", { name: "Recordings go to" })).getByRole("radio", { name: "Downloads" }));
+    expect(invoke).toHaveBeenCalledWith("set_recording_goes_to", { goesTo: "folder" });
+    await click(screen.getByRole("switch", { name: "Record computer audio" }));
+    expect(invoke).toHaveBeenCalledWith("set_recording_computer_audio", { enabled: true });
+    await click(screen.getByRole("switch", { name: "Show clicks" }));
+    expect(invoke).toHaveBeenCalledWith("set_recording_show_clicks", { enabled: false });
+    await act(async () => {
+      fireEvent.change(screen.getByRole("combobox", { name: "Microphone" }), { target: { value: "AirPods" } });
+    });
+    expect(invoke).toHaveBeenCalledWith("set_recording_mic_device", { device: "AirPods" });
+    await act(async () => {
+      fireEvent.change(screen.getByRole("combobox", { name: "Microphone" }), { target: { value: "" } });
+    });
+    expect(invoke).toHaveBeenCalledWith("set_recording_mic_device", { device: null });
+  });
+
+  it("old_macos_shows_one_line", async () => {
+    current = { ...withRec, recording: { ...rec, supported: false, mic_devices: [] } };
+    await renderApp();
+    expect(screen.getByText("Screen recordings")).toBeTruthy();
+    expect(screen.getByText("Screen recordings need macOS 15 Sequoia or later.")).toBeTruthy();
+    expect(screen.queryByRole("radiogroup", { name: "Format" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Microphone" })).toBeNull();
+    expect(screen.queryByText("Microphone")).toBeNull();
+  });
+
+  it("microphone_permission_row_states", async () => {
+    await renderApp();
+    expect(screen.getByText("Not asked yet")).toBeTruthy();
+    expect(screen.getByText("Asked the first time you turn on Mic")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open Settings" })).toBeNull();
+    cleanup();
+
+    current = { ...withRec, recording: { ...rec, mic_permission: "allowed" } };
+    await renderApp();
+    const labels = screen.getAllByText("Microphone");
+    const permissionRow = labels[labels.length - 1].parentElement as HTMLElement;
+    expect(within(permissionRow).getByText("Allowed")).toBeTruthy();
+    expect(screen.queryByText("Asked the first time you turn on Mic")).toBeNull();
+    cleanup();
+
+    current = { ...withRec, recording: { ...rec, mic_permission: "denied" } };
+    await renderApp();
+    expect(screen.queryByText("Asked the first time you turn on Mic")).toBeNull();
+    const buttons = screen.getAllByRole("button", { name: "Open Settings" });
+    await act(async () => {
+      fireEvent.click(buttons[buttons.length - 1]);
+    });
+    expect(invoke).toHaveBeenCalledWith("recording_open_mic_settings");
+  });
+
+  it("denied microphone with a device chosen says recordings have no voice", async () => {
+    current = {
+      ...withRec,
+      recording: { ...rec, mic_permission: "denied", config: { ...rec.config, mic_device: "AirPods" } },
+    };
+    await renderApp();
+    expect(screen.getByText("Microphone access is off; recordings have no voice.")).toBeTruthy();
+    expect((screen.getByRole("combobox", { name: "Microphone" }) as HTMLSelectElement).value).toBe("AirPods");
+  });
+
+  it("recordings_group_shows_on_windows", async () => {
+    current = { ...withRec, platform: "windows" };
+    await renderApp();
+    expect(screen.getByText("Screen recordings")).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Record computer audio" })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Microphone" })).toBeTruthy();
+    expect(screen.getAllByText("Microphone")).toHaveLength(1);
+    expect(screen.queryByText("Asked the first time you turn on Mic")).toBeNull();
+  });
+
+  it("old_windows_shows_one_line", async () => {
+    current = { ...withRec, platform: "windows", recording: { ...rec, supported: false, mic_devices: [] } };
+    await renderApp();
+    expect(screen.getByText("Screen recordings")).toBeTruthy();
+    expect(screen.getByText("Screen recordings need Windows 10 version 2004 or later.")).toBeTruthy();
+    expect(screen.queryByRole("radiogroup", { name: "Format" })).toBeNull();
+  });
+
+  const linuxRec = {
+    ...rec,
+    config: { ...rec.config, shortcut: "Alt+Shift+1" },
+    mic_permission: "allowed",
+    mic_devices: [{ id: "alsa_input.usb", name: "USB Microphone" }],
+    shortcut_error: null as string | null,
+  };
+
+  it("recordings_group_shows_on_linux", async () => {
+    current = { ...withRec, platform: "linux", recording: linuxRec };
+    await renderApp();
+    expect(screen.getByText("Screen recordings")).toBeTruthy();
+    // The keys read as the test browser shows them (it is no Linux browser).
+    expect(screen.getByRole("button", { name: /^Shortcut .*1$/ })).toBeTruthy();
+    expect(screen.getByRole("radiogroup", { name: "Recordings go to" })).toBeTruthy();
+    expect(screen.getByRole("radiogroup", { name: "Format" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Record computer audio" })).toBeTruthy();
+    const mic = screen.getByRole("combobox", { name: "Microphone" }) as HTMLSelectElement;
+    expect(Array.from(mic.options).map((o) => o.textContent)).toEqual(["Off", "USB Microphone"]);
+    // No Microphone permission row: Linux asks nothing.
+    expect(screen.getAllByText("Microphone")).toHaveLength(1);
+    expect(screen.queryByText("Asked the first time you turn on Mic")).toBeNull();
+    expect(screen.queryByText(/macOS 15/)).toBeNull();
+  });
+
+  it("format_reads_webm_without_h264", async () => {
+    current = { ...withRec, platform: "linux", recording: { ...linuxRec, video_label: "WebM" } };
+    await renderApp();
+    const format = screen.getByRole("radiogroup", { name: "Format" });
+    const webm = within(format).getByRole("radio", { name: "WebM" }) as HTMLInputElement;
+    expect(webm.checked).toBe(true);
+    expect(within(format).queryByRole("radio", { name: "MP4" })).toBeNull();
+    expect(within(format).getByRole("radio", { name: "GIF" })).toBeTruthy();
+  });
+
+  it("linux_unsupported_shows_one_line", async () => {
+    current = { ...withRec, platform: "linux", recording: { ...linuxRec, supported: false, mic_devices: [] } };
+    await renderApp();
+    expect(screen.getByText("Screen recordings")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Screen recordings need the ScreenCast portal and GStreamer's PipeWire and VP8 plugins (gstreamer1.0-pipewire, gstreamer1.0-plugins-good).",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/macOS 15/)).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "Format" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Microphone" })).toBeNull();
+  });
+
+  it("plasma_x11_says_to_log_in_to_plasma_wayland", async () => {
+    const why = "KDE Plasma shares the screen only in a Wayland session: log in to Plasma (Wayland)";
+    current = {
+      ...withRec,
+      platform: "linux",
+      recording: { ...linuxRec, supported: false, mic_devices: [], unsupported_reason: why },
+    };
+    await renderApp();
+    expect(screen.getByText(why)).toBeTruthy();
+    expect(screen.queryByText(/gstreamer1.0-pipewire/)).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "Format" })).toBeNull();
+  });
+
+  it("linux_without_global_shortcuts_says_to_bind_record", async () => {
+    const why =
+      "This desktop gives apps no global shortcuts. Use Record Screen in the menu, or add a keyboard shortcut in your desktop's settings that runs: snaptocursor --record";
+    current = { ...withRec, platform: "linux", recording: { ...linuxRec, shortcut_error: why } };
+    await renderApp();
+    expect(screen.getByText(why)).toBeTruthy();
+  });
+});
+
+describe("shortcut text", () => {
+  it("is symbols on the Mac and words on Windows", () => {
+    expect(shortcutSymbols("CmdOrCtrl+Shift+2", false)).toBe("⌘⇧2");
+    expect(shortcutSymbols("CmdOrCtrl+Shift+2", true)).toBe("Ctrl+Shift+2");
+    expect(shortcutSymbols("Super+Alt+KeyA", true, false)).toBe("Win+Alt+A");
+    expect(shortcutSymbols("Super+Alt+KeyA", true, true)).toBe("Super+Alt+A");
+    expect(shortcutSymbols("Alt+Shift+2", true, true)).toBe("Alt+Shift+2");
+    expect(shortcutSymbols("Ctrl+ArrowUp", false)).toBe("⌃↑");
+  });
+
+  it("records Ctrl as the main modifier on Windows", () => {
+    const press = { key: "@", code: "Digit2", metaKey: false, ctrlKey: true, altKey: false, shiftKey: true };
+    expect(shortcutFromKey(press, true)).toBe("CmdOrCtrl+Shift+2");
+    expect(shortcutFromKey(press, false)).toBe("Ctrl+Shift+2");
+    expect(shortcutFromKey({ ...press, ctrlKey: false, metaKey: true }, true)).toBe("Super+Shift+2");
+    expect(shortcutFromKey({ ...press, ctrlKey: false, metaKey: true }, false)).toBe("CmdOrCtrl+Shift+2");
+    expect(shortcutFromKey({ ...press, ctrlKey: false }, true)).toBeNull();
   });
 });

@@ -9,12 +9,17 @@ use image::DynamicImage;
 
 use crate::config::IMAGE_LONG_EDGE;
 
+pub mod cli_args;
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
 /// This OS's media backend.
+#[cfg(target_os = "linux")]
+pub use linux::LinuxMedia as PlatformMedia;
 #[cfg(target_os = "macos")]
 pub use macos::MacMedia as PlatformMedia;
 #[cfg(target_os = "windows")]
@@ -41,6 +46,13 @@ pub trait MediaBackend: Send + Sync {
     fn decode(&self, path: &Path) -> anyhow::Result<DynamicImage>;
     /// `n` stills spread evenly over the whole video, at `(i + 0.5) * duration / n`.
     fn video_frames(&self, path: &Path, n: u32) -> anyhow::Result<Vec<DynamicImage>>;
+    /// Full-resolution stills at exactly these times (seconds), in order. The outer error means the
+    /// file could not be opened; otherwise one result per time, same order and length.
+    fn frames_between(
+        &self,
+        path: &Path,
+        times_s: &[f64],
+    ) -> anyhow::Result<Vec<anyhow::Result<DynamicImage>>>;
     fn video_duration_secs(&self, path: &Path) -> anyhow::Result<f64>;
 }
 

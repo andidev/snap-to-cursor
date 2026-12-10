@@ -1,0 +1,2285 @@
+//! The recording session: one recording at a time, from the ready frame through the editor
+//! to the background export. Driven by the UI (later tasks) and by the recorder's events.
+//!
+//! Click mapping: the recorder sends `RecorderEvent::Bounds { rect, scale }` (source rect in
+//! points, recording px per point) on start and when a followed window moves. Clicks are
+//! mapped with the latest one; the first one also sizes the tap. Clicks before any `Bounds`
+//! are dropped.
+//!
+//! Time: every time in a take (clicks, tap frames and so motion, trim, the drill-down) counts
+//! from the video's first frame, with paused stretches left out. The recorder stamps each
+//! click on that clock when it happens; the session's own clock only runs the pill's timer.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use serde::Serialize;
+use tokio::sync::watch;
+
+use crate::delivery::{folder_display_name, LatestCapture};
+use crate::notify::Notifier;
+use crate::recording::deliver::Deliver;
+use crate::recording::model::{Audio, Click, Export, Format, Media, Source, Trim};
+use crate::recording::recorder::{
+    FreeSpace, Permission, Recorder, RecorderEvent, StartOptions, RECORDING_CONTROLS_TITLE,
+};
+use crate::recording::settings::RecordingSettings;
+use crate::recording::tap::TapWriter;
+use crate::recording::{contact, events, gif, motion, tap};
+use crate::screenshot::settings::GoesTo;
+use crate::screenshot::Rect;
+use crate::store::{CaptureKind, CaptureRecord, Origin, Store};
+
+/// Discard, Restart and Esc on a fresh take ask first past this.
+pub const CONFIRM_PAST_MS: u64 = 10_000;
+/// The pill warns below this much free space.
+pub const DISK_WARN_BYTES: u64 = 2_000_000_000;
+/// The recording stops on its own below this much free space.
+pub const DISK_STOP_BYTES: u64 = 500_000_000;
+pub const MIN_KEPT_MS: u64 = 1_000;
+pub const MAX_GIF_MS: u64 = 30_000;
+/// The take's frame rate.
+const FPS: u32 = 30;
+pub const FAILURE_TITLE: &str = "Couldn't save the recording";
+
+/// The notification after a recording goes to the clipboard, with this platform's paste keys.
+#[cfg(target_os = "macos")]
+const COPIED_NOTE: &str = "Copied. Press ⌘V where you want it.";
+#[cfg(not(target_os = "macos"))]
+const COPIED_NOTE: &str = "Copied. Press Ctrl+V where you want it.";
+/// Why recording isn't available here, in Settings and from the record shortcut.
+#[cfg(target_os = "macos")]
+pub const UNSUPPORTED: &str = "Screen recordings need macOS 15 Sequoia or later.";
+#[cfg(target_os = "windows")]
+pub const UNSUPPORTED: &str = "Screen recordings need Windows 10 version 2004 or later.";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub const UNSUPPORTED: &str = "Screen recordings need the ScreenCast portal and GStreamer's PipeWire and VP8 plugins (gstreamer1.0-pipewire, gstreamer1.0-plugins-good).";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Idle,
+    Ready,
+    Countdown,
+    Recording,
+    Paused,
+    Editing,
+    Exporting,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ask {
+    None,
+    ConfirmDiscard,
+    ConfirmRestart,
+    EscAgain,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EditorInit {
+    pub id: String,
+    pub take: PathBuf,
+    pub duration_ms: u64,
+    pub trim: Trim,
+    pub reopened: bool,
+    pub mic: bool,
+}
+
+/// Milliseconds from any fixed point; injectable so tests don't sleep.
+pub trait Clock: Send + Sync {
+    fn now_ms(&self) -> u64;
+}
+
+pub struct SystemClock(Instant);
+
+impl Clock for SystemClock {
+    fn now_ms(&self) -> u64 {
+        self.0.elapsed().as_millis() as u64
+    }
+}
+
+/// The take being recorded or edited.
+struct Take {
+    id: String,
+    dir: PathBuf,
+    /// `record.json` as last written (or, in the editor, about to be): its `media` holds the
+    /// duration, trim, audio and clicks.
+    record: CaptureRecord,
+    /// Recording time before the current run (ms), and when the current run began.
+    run_ms: u64,
+    running_since: Option<u64>,
+    bounds: Option<(Rect, f64)>,
+    /// The mic is being recorded: on, allowed, and not lost since.
+    mic: bool,
+    /// The take's mic device (`"default"` the system's), while it has one.
+    mic_device: Option<String>,
+    /// The mic is muted (the pill's Mic button): the take goes on with silence.
+    mic_muted: bool,
+    tap: Option<TapWriter>,
+    reopened: bool,
+}
+
+impl Take {
+    fn media(&mut self) -> &mut Media {
+        self.record
+            .media
+            .as_mut()
+            .expect("a recording record has media")
+    }
+
+    fn elapsed(&self, now: u64) -> u64 {
+        self.run_ms + self.running_since.map_or(0, |s| now.saturating_sub(s))
+    }
+
+    fn init(&self) -> EditorInit {
+        let m = self
+            .record
+            .media
+            .as_ref()
+            .expect("a recording record has media");
+        EditorInit {
+            id: self.id.clone(),
+            take: crate::recording::take_path(&self.dir),
+            duration_ms: m.duration_ms,
+            trim: m.trim,
+            reopened: self.reopened,
+            mic: matches!(m.audio, Audio::Mic | Audio::Both),
+        }
+    }
+}
+
+/// A take starting (the recorder's start can wait on the portal's dialog on Linux), and
+/// whether a stop asked meanwhile cancels it. Not under the state lock, which start holds.
+#[derive(Default)]
+struct Starting {
+    starting: bool,
+    cancel: bool,
+}
+
+struct State {
+    phase: Phase,
+    /// Bumped per take, so a stale event pump or ticker leaves a newer take alone.
+    gen: u64,
+    /// Bumped per export (and by Cancel), so a cancelled export leaves the record alone.
+    export_gen: u64,
+    source: Option<Source>,
+    take: Option<Take>,
+    ask: Ask,
+    disk_warning: bool,
+    progress: u8,
+    /// The folder of the last recording sent to export, for Edit Last Capture.
+    last: Option<PathBuf>,
+    /// Every export thread not yet joined, a cancelled one still running included.
+    exports: Vec<JoinHandle<()>>,
+    /// Goes to of the last Done, for Try again.
+    goes_to: Option<GoesTo>,
+}
+
+/// How the latest export ended. `gen` counts the ends, so a follower that looks late still
+/// sees each one once (the latest, if several ended meanwhile).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportEnd {
+    pub gen: u64,
+    pub export: Option<Export>,
+}
+
+pub struct RecSession {
+    me: Weak<RecSession>,
+    store: Arc<Store>,
+    settings: Arc<RecordingSettings>,
+    recorder: Arc<dyn Recorder>,
+    disk: Arc<dyn FreeSpace>,
+    latest: Arc<LatestCapture>,
+    notifier: Arc<dyn Notifier>,
+    deliver: Arc<dyn Deliver>,
+    clock: Arc<dyn Clock>,
+    /// How often the disk check runs while recording; `None` runs no ticker thread.
+    ticker: Option<Duration>,
+    state: Mutex<State>,
+    starting: Mutex<Starting>,
+    phase_tx: watch::Sender<Phase>,
+    export_tx: watch::Sender<ExportEnd>,
+}
+
+impl RecSession {
+    pub fn new(
+        store: Arc<Store>,
+        settings: Arc<RecordingSettings>,
+        recorder: Arc<dyn Recorder>,
+        disk: Arc<dyn FreeSpace>,
+        latest: Arc<LatestCapture>,
+        notifier: Arc<dyn Notifier>,
+        deliver: Arc<dyn Deliver>,
+    ) -> Arc<Self> {
+        Self::with_hooks(
+            store,
+            settings,
+            recorder,
+            disk,
+            latest,
+            notifier,
+            deliver,
+            Arc::new(SystemClock(Instant::now())),
+            Some(Duration::from_secs(1)),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn with_hooks(
+        store: Arc<Store>,
+        settings: Arc<RecordingSettings>,
+        recorder: Arc<dyn Recorder>,
+        disk: Arc<dyn FreeSpace>,
+        latest: Arc<LatestCapture>,
+        notifier: Arc<dyn Notifier>,
+        deliver: Arc<dyn Deliver>,
+        clock: Arc<dyn Clock>,
+        ticker: Option<Duration>,
+    ) -> Arc<Self> {
+        Arc::new_cyclic(|me| RecSession {
+            me: me.clone(),
+            store,
+            settings,
+            recorder,
+            disk,
+            latest,
+            notifier,
+            deliver,
+            clock,
+            ticker,
+            state: Mutex::new(State {
+                phase: Phase::Idle,
+                gen: 0,
+                export_gen: 0,
+                source: None,
+                take: None,
+                ask: Ask::None,
+                disk_warning: false,
+                progress: 0,
+                last: None,
+                exports: Vec::new(),
+                goes_to: None,
+            }),
+            starting: Mutex::new(Starting::default()),
+            phase_tx: watch::channel(Phase::Idle).0,
+            export_tx: watch::channel(ExportEnd {
+                gen: 0,
+                export: None,
+            })
+            .0,
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn starting(&self) -> MutexGuard<'_, Starting> {
+        self.starting.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// While a take starts: it is thrown away once started, and true. Never waits on the
+    /// state lock, which the start holds (on Linux while the portal's dialog is up).
+    pub fn cancel_start(&self) -> bool {
+        let mut s = self.starting();
+        if s.starting {
+            s.cancel = true;
+        }
+        s.starting
+    }
+
+    fn set_phase(&self, st: &mut State, phase: Phase) {
+        st.phase = phase;
+        if phase != Phase::Editing {
+            st.ask = Ask::None;
+        }
+        self.phase_tx.send_replace(phase);
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.lock().phase
+    }
+
+    /// The phase as last published; never waits on a recorder start or stop.
+    pub fn current_phase(&self) -> Phase {
+        *self.phase_tx.borrow()
+    }
+
+    /// Every export's end (done, failed or cancelled), sent after the session is Idle.
+    pub fn export_ends(&self) -> watch::Receiver<ExportEnd> {
+        self.export_tx.subscribe()
+    }
+
+    fn export_ended(&self, export: Export) {
+        self.export_tx.send_modify(|e| {
+            e.gen += 1;
+            e.export = Some(export);
+        });
+    }
+
+    /// Every phase change, for the UI.
+    pub fn subscribe(&self) -> watch::Receiver<Phase> {
+        self.phase_tx.subscribe()
+    }
+
+    /// Recorded time so far, paused time left out.
+    pub fn elapsed_ms(&self) -> u64 {
+        let st = self.lock();
+        let now = self.clock.now_ms();
+        st.take.as_ref().map_or(0, |t| t.elapsed(now))
+    }
+
+    pub fn disk_warning(&self) -> bool {
+        self.lock().disk_warning
+    }
+
+    /// The export's progress, 0–100, while Exporting.
+    pub fn export_progress(&self) -> u8 {
+        self.lock().progress
+    }
+
+    /// False while a recording, its editor or its export is open, or when unsupported.
+    pub fn can_start(&self) -> bool {
+        self.recorder.supported() && self.lock().phase == Phase::Idle
+    }
+
+    /// The source picked (Ready, Countdown) or being recorded.
+    pub fn source(&self) -> Option<Source> {
+        self.lock().source.clone()
+    }
+
+    /// Where the source is on screen (points), from the recorder, while recording.
+    pub fn bounds(&self) -> Option<Rect> {
+        let st = self.lock();
+        st.take.as_ref().and_then(|t| t.bounds).map(|(r, _)| r)
+    }
+
+    /// Whether the take being recorded has the mic: `None` with no take recording.
+    pub fn recording_mic(&self) -> Option<bool> {
+        let st = self.lock();
+        match st.phase {
+            Phase::Recording | Phase::Paused => st.take.as_ref().map(|t| t.mic),
+            _ => None,
+        }
+    }
+
+    /// Whether the take being recorded has its mic muted (false with no take, or no mic).
+    pub fn recording_mic_muted(&self) -> bool {
+        let st = self.lock();
+        match st.phase {
+            Phase::Recording | Phase::Paused => {
+                st.take.as_ref().is_some_and(|t| t.mic && t.mic_muted)
+            }
+            _ => false,
+        }
+    }
+
+    /// The mic the level meter may open while recording: the take's, while it records the mic
+    /// unmuted (not paused).
+    pub fn metered_mic(&self) -> Option<String> {
+        let st = self.lock();
+        if st.phase != Phase::Recording {
+            return None;
+        }
+        let t = st.take.as_ref()?;
+        (t.mic && !t.mic_muted).then(|| t.mic_device.clone()).flatten()
+    }
+
+    /// The pill's Mic button: mutes the take's mic, or unmutes it, while recording or paused.
+    /// Returns whether it is muted now. A take without the mic (off, or lost) refuses.
+    pub fn toggle_mic_mute(&self) -> anyhow::Result<bool> {
+        let mut st = self.lock();
+        anyhow::ensure!(
+            matches!(st.phase, Phase::Recording | Phase::Paused),
+            "Nothing is recording"
+        );
+        let t = st.take.as_mut().ok_or_else(|| anyhow::anyhow!("Nothing is recording"))?;
+        anyhow::ensure!(t.mic, "The recording has no microphone");
+        let muted = !t.mic_muted;
+        self.recorder.set_mic_muted(muted)?;
+        t.mic_muted = muted;
+        Ok(muted)
+    }
+
+    /// The ready state's area resized (Ready or Countdown only).
+    pub fn set_source(&self, source: Source) -> anyhow::Result<()> {
+        let mut st = self.lock();
+        anyhow::ensure!(
+            matches!(st.phase, Phase::Ready | Phase::Countdown),
+            "Nothing is ready to record"
+        );
+        st.source = Some(source);
+        Ok(())
+    }
+
+    /// The record of the last recording sent to export (or stopped with an error), as last
+    /// written: its export state says how the export ended.
+    pub fn last_recording(&self) -> Option<CaptureRecord> {
+        let dir = self.lock().last.clone()?;
+        Store::read_recording_record(&dir).ok()
+    }
+
+    /// A pick in Video mode: shows the ready state for `source`.
+    pub fn ready(&self, source: Source) -> anyhow::Result<()> {
+        anyhow::ensure!(self.recorder.supported(), UNSUPPORTED);
+        let mut st = self.lock();
+        anyhow::ensure!(st.phase == Phase::Idle, "A recording is already open");
+        st.source = Some(source);
+        self.set_phase(&mut st, Phase::Ready);
+        Ok(())
+    }
+
+    /// From Ready: starts recording, or the countdown when one is set. From Countdown (its
+    /// end): starts recording.
+    pub fn record(&self) -> anyhow::Result<()> {
+        let mut st = self.lock();
+        match st.phase {
+            // A countdown, or the key: the countdown screen shows until its end or the key.
+            Phase::Ready if self.settings.get().waits() => {
+                self.set_phase(&mut st, Phase::Countdown);
+                return Ok(());
+            }
+            Phase::Ready | Phase::Countdown => {}
+            _ => anyhow::bail!("Nothing is ready to record"),
+        }
+        let source = st.source.clone().expect("a source while ready");
+        self.start_take(&mut st, source)
+    }
+
+    /// A key during the countdown: nothing is recorded, as Esc in the picker.
+    pub fn cancel_countdown(&self) {
+        let mut st = self.lock();
+        if st.phase == Phase::Countdown {
+            st.source = None;
+            self.set_phase(&mut st, Phase::Idle);
+        }
+    }
+
+    /// A fresh `rec_` folder with a Pending record, then the recorder. On failure the folder
+    /// goes and the session is Ready again.
+    fn start_take(&self, st: &mut State, source: Source) -> anyhow::Result<()> {
+        st.source = Some(source.clone());
+        self.set_phase(st, Phase::Ready);
+        let cfg = self.settings.get();
+        let (id, dir) = self.store.new_recording_dir()?;
+        let mut record = new_record(&dir, &source, cfg.format);
+        record.media.as_mut().expect("media").clicks_unseen = !self.recorder.sees_clicks();
+        // A mic not allowed (denied, or not asked yet) is left off: the recording still works.
+        let mic_device = cfg
+            .mic_device
+            .filter(|_| self.recorder.mic_permission() == Permission::Allowed);
+        let mic = mic_device.is_some();
+        let opts = StartOptions {
+            source,
+            fps: FPS,
+            mic_device: mic_device.clone(),
+            computer_audio: cfg.computer_audio,
+            show_clicks: cfg.show_clicks,
+            // The controls, and the ⌘⇧2 picker should a screenshot be taken meanwhile.
+            exclude_window_titles: vec![
+                RECORDING_CONTROLS_TITLE.into(),
+                crate::screenshot::OVERLAY_TITLE.into(),
+            ],
+        };
+        let (tx, rx) = mpsc::channel();
+        *self.starting() = Starting {
+            starting: true,
+            cancel: false,
+        };
+        let started = self
+            .store
+            .write_recording_record(&dir, &record)
+            .map_err(anyhow::Error::from)
+            .and_then(|()| self.recorder.start(&dir, opts, tx));
+        let cancelled = std::mem::take(&mut *self.starting()).cancel;
+        if let Err(e) = started {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+        if cancelled {
+            // Stopped while it started: no take of a fraction of a second, and no editor.
+            self.recorder.discard();
+            if let Err(e) = std::fs::remove_dir_all(&dir) {
+                eprintln!("removing {} failed: {e}", dir.display());
+            }
+            st.source = None;
+            self.set_phase(st, Phase::Idle);
+            return Ok(());
+        }
+        st.gen += 1;
+        st.disk_warning = false;
+        st.take = Some(Take {
+            id,
+            dir,
+            record,
+            run_ms: 0,
+            running_since: Some(self.clock.now_ms()),
+            bounds: None,
+            mic,
+            mic_device,
+            mic_muted: false,
+            tap: None,
+            reopened: false,
+        });
+        self.set_phase(st, Phase::Recording);
+        self.spawn_threads(st.gen, rx);
+        Ok(())
+    }
+
+    /// The event pump (until the recorder drops its sender) and the disk ticker.
+    fn spawn_threads(&self, gen: u64, rx: Receiver<RecorderEvent>) {
+        let me = self.me.clone();
+        let _ = std::thread::Builder::new()
+            .name("rec-events".into())
+            .spawn(move || {
+                for ev in rx {
+                    let Some(s) = me.upgrade() else { break };
+                    s.event(gen, ev);
+                }
+            });
+        if let Some(every) = self.ticker {
+            let me = self.me.clone();
+            let _ = std::thread::Builder::new()
+                .name("rec-disk".into())
+                .spawn(move || loop {
+                    std::thread::sleep(every);
+                    match me.upgrade() {
+                        Some(s) if s.tick_gen(gen) => {}
+                        _ => break,
+                    }
+                });
+        }
+    }
+
+    pub fn pause(&self) {
+        let mut st = self.lock();
+        if st.phase != Phase::Recording {
+            return;
+        }
+        if let Err(e) = self.recorder.pause() {
+            eprintln!("pausing the recording failed: {e:#}");
+            return;
+        }
+        let now = self.clock.now_ms();
+        if let Some(t) = st.take.as_mut() {
+            t.run_ms = t.elapsed(now);
+            t.running_since = None;
+        }
+        self.set_phase(&mut st, Phase::Paused);
+    }
+
+    pub fn resume(&self) {
+        let mut st = self.lock();
+        if st.phase != Phase::Paused {
+            return;
+        }
+        if let Err(e) = self.recorder.resume() {
+            eprintln!("resuming the recording failed: {e:#}");
+            return;
+        }
+        let now = self.clock.now_ms();
+        if let Some(t) = st.take.as_mut() {
+            t.running_since = Some(now);
+        }
+        self.set_phase(&mut st, Phase::Recording);
+    }
+
+    /// Ends the take and opens the editor; a take still starting is cancelled instead.
+    pub fn stop(&self) -> anyhow::Result<EditorInit> {
+        anyhow::ensure!(!self.cancel_start(), "The recording hadn't started yet: it's cancelled");
+        let mut st = self.lock();
+        self.stop_locked(&mut st)
+    }
+
+    /// Ends the take and opens the editor. If the recorder can't stop, the record says why
+    /// and the session is Idle.
+    fn stop_locked(&self, st: &mut State) -> anyhow::Result<EditorInit> {
+        anyhow::ensure!(
+            matches!(st.phase, Phase::Recording | Phase::Paused),
+            "Nothing is recording"
+        );
+        let mut take = st.take.take().expect("a take while recording");
+        let info = match self.recorder.stop() {
+            Ok(info) => info,
+            Err(e) => {
+                // Never silent: the record, the toast and the tray all say it failed.
+                let reason = format!("{e:#}");
+                let failed = Export::Failed {
+                    reason: reason.clone(),
+                };
+                take.media().export = failed.clone();
+                self.write_record(&take.dir, &take.record);
+                st.last = Some(take.dir.clone());
+                st.disk_warning = false;
+                self.set_phase(st, Phase::Idle);
+                self.export_ended(failed);
+                self.notifier
+                    .notify(FAILURE_TITLE, &format!("{FAILURE_TITLE}: {reason}."));
+                return Err(e);
+            }
+        };
+        if let Some(w) = take.tap.take() {
+            if let Err(e) = w.finish() {
+                eprintln!("writing the tap index failed: {e}");
+            }
+        }
+        let audio = info.audio;
+        let bytes = std::fs::metadata(&info.path).map_or(0, |m| m.len());
+        take.record.mime = crate::recording::take_mime(&info.path).into();
+        take.record.path = info.path.clone();
+        take.record.bytes = bytes;
+        let m = take.media();
+        m.duration_ms = info.duration_ms;
+        m.width = info.width;
+        m.height = info.height;
+        m.fps = info.fps;
+        m.audio = audio;
+        m.trim = Trim {
+            start_ms: 0,
+            end_ms: info.duration_ms,
+        };
+        let clicks = &take.record.media.as_ref().expect("media").clicks;
+        if let Err(e) = events::write_events(&take.dir, clicks, &[]) {
+            eprintln!("writing events.json failed: {e}");
+        }
+        self.write_record(&take.dir, &take.record);
+        let init = take.init();
+        st.take = Some(take);
+        st.disk_warning = false;
+        self.set_phase(st, Phase::Editing);
+        Ok(init)
+    }
+
+    /// The editor's state while Editing (after an automatic stop too).
+    pub fn editor_init(&self) -> Option<EditorInit> {
+        let st = self.lock();
+        match (st.phase, &st.take) {
+            (Phase::Editing, Some(t)) => Some(t.init()),
+            _ => None,
+        }
+    }
+
+    /// Ready or Countdown: closes. Recording or Paused: discards, asking first past 10 s.
+    pub fn discard(&self) -> Ask {
+        let mut st = self.lock();
+        match st.phase {
+            Phase::Ready | Phase::Countdown => {
+                st.source = None;
+                self.set_phase(&mut st, Phase::Idle);
+                Ask::None
+            }
+            Phase::Recording | Phase::Paused => self.ask_or(&mut st, Ask::ConfirmDiscard),
+            _ => Ask::None,
+        }
+    }
+
+    /// Recording or Paused: throws the take away and records again on the same source,
+    /// asking first past 10 s.
+    pub fn restart(&self) -> Ask {
+        let mut st = self.lock();
+        match st.phase {
+            Phase::Recording | Phase::Paused => self.ask_or(&mut st, Ask::ConfirmRestart),
+            _ => Ask::None,
+        }
+    }
+
+    fn ask_or(&self, st: &mut State, ask: Ask) -> Ask {
+        let elapsed = st
+            .take
+            .as_ref()
+            .map_or(0, |t| t.elapsed(self.clock.now_ms()));
+        if elapsed > CONFIRM_PAST_MS {
+            st.ask = ask;
+            return ask;
+        }
+        self.apply(st, ask);
+        Ask::None
+    }
+
+    /// Yes to the open question.
+    pub fn confirm(&self) {
+        let mut st = self.lock();
+        let ask = std::mem::replace(&mut st.ask, Ask::None);
+        self.apply(&mut st, ask);
+    }
+
+    /// Yes to `ask`, if it is still the open question (a dialog shown for it may have been
+    /// overtaken by another ask). Returns whether it acted.
+    pub fn confirm_ask(&self, ask: Ask) -> bool {
+        let mut st = self.lock();
+        if ask == Ask::None || st.ask != ask {
+            return false;
+        }
+        st.ask = Ask::None;
+        self.apply(&mut st, ask);
+        true
+    }
+
+    fn apply(&self, st: &mut State, ask: Ask) {
+        match (ask, st.phase) {
+            (Ask::ConfirmDiscard, Phase::Recording | Phase::Paused) => {
+                self.recorder.discard();
+                self.drop_take(st);
+            }
+            (Ask::ConfirmRestart, Phase::Recording | Phase::Paused) => {
+                self.recorder.discard();
+                let source = st.take.as_ref().map(|t| t.record.media.as_ref());
+                let source = source.flatten().map(|m| m.source.clone());
+                self.drop_take(st);
+                if let Some(source) = source {
+                    if let Err(e) = self.start_take(st, source) {
+                        eprintln!("restarting the recording failed: {e:#}");
+                    }
+                }
+            }
+            (Ask::EscAgain, Phase::Editing) => self.drop_take(st),
+            _ => {}
+        }
+    }
+
+    /// Deletes the take's folder; Idle.
+    fn drop_take(&self, st: &mut State) {
+        if let Some(t) = st.take.take() {
+            if let Err(e) = std::fs::remove_dir_all(&t.dir) {
+                eprintln!("removing {} failed: {e}", t.dir.display());
+            }
+        }
+        st.source = None;
+        st.disk_warning = false;
+        self.set_phase(st, Phase::Idle);
+    }
+
+    pub fn on_event(&self, ev: RecorderEvent) {
+        let gen = self.lock().gen;
+        self.event(gen, ev);
+    }
+
+    fn event(&self, gen: u64, ev: RecorderEvent) {
+        let mut st = self.lock();
+        if st.gen != gen || !matches!(st.phase, Phase::Recording | Phase::Paused) {
+            return;
+        }
+        let take = st.take.as_mut().expect("a take while recording");
+        match ev {
+            RecorderEvent::Frame(f) => {
+                if take.tap.is_none() {
+                    let size = take.bounds.map_or((f.width, f.height), |(r, s)| {
+                        ((r.w * s).round() as u32, (r.h * s).round() as u32)
+                    });
+                    match TapWriter::new(&take.dir, size) {
+                        Ok(w) => take.tap = Some(w),
+                        Err(e) => eprintln!("starting the tap failed: {e}"),
+                    }
+                }
+                if let Some(Err(e)) = take.tap.as_mut().map(|w| w.push(&f)) {
+                    eprintln!("writing a tap frame failed: {e}");
+                }
+            }
+            RecorderEvent::Click { at, t_ms } => {
+                // The recorder stamped it while recording (it sends none while paused), so
+                // a click handled just after a pause still counts.
+                let px = take
+                    .bounds
+                    .and_then(|(r, s)| events::to_recording_px(at, r, s));
+                if let Some((x, y)) = px {
+                    take.media().clicks.push(Click { t_ms, x, y });
+                }
+            }
+            RecorderEvent::Bounds { rect, scale } => take.bounds = Some((rect, scale)),
+            RecorderEvent::MicLost => {
+                // The recording goes on without the mic, in a new segment.
+                if !take.mic {
+                    return;
+                }
+                take.mic = false;
+                let now = self.clock.now_ms();
+                let at = take.elapsed(now);
+                take.media().mic_stopped_ms = Some(at);
+                if let Err(e) = self.recorder.drop_mic() {
+                    eprintln!("going on without the mic failed: {e:#}");
+                    if let Err(e) = self.stop_locked(&mut st) {
+                        eprintln!("stopping after a lost mic failed: {e:#}");
+                    }
+                }
+            }
+            RecorderEvent::SourceLost | RecorderEvent::Failed(_) => {
+                if let RecorderEvent::Failed(why) = &ev {
+                    eprintln!("the recorder failed: {why}");
+                }
+                if let Err(e) = self.stop_locked(&mut st) {
+                    eprintln!("stopping after a lost source failed: {e:#}");
+                }
+            }
+        }
+    }
+
+    /// The disk check (the ticker thread calls it every second while recording).
+    pub fn tick(&self) {
+        let gen = self.lock().gen;
+        self.tick_gen(gen);
+    }
+
+    /// False once this take is no longer recording, which ends its ticker.
+    fn tick_gen(&self, gen: u64) -> bool {
+        let mut st = self.lock();
+        if st.gen != gen || !matches!(st.phase, Phase::Recording | Phase::Paused) {
+            return false;
+        }
+        let dir = st
+            .take
+            .as_ref()
+            .expect("a take while recording")
+            .dir
+            .clone();
+        let free = self.disk.free_bytes(&dir);
+        st.disk_warning = free < DISK_WARN_BYTES;
+        if free < DISK_STOP_BYTES {
+            if let Err(e) = self.stop_locked(&mut st) {
+                eprintln!("stopping on low disk failed: {e:#}");
+            }
+            return false;
+        }
+        true
+    }
+
+    /// Clamped to the take, at least 1 s long, start before end.
+    pub fn set_trim(&self, trim: Trim) -> Trim {
+        let mut st = self.lock();
+        if st.phase != Phase::Editing {
+            return trim;
+        }
+        st.ask = Ask::None;
+        let take = st.take.as_mut().expect("a take while editing");
+        let m = take.media();
+        m.trim = clamp_trim(trim, m.duration_ms);
+        m.trim
+    }
+
+    /// Esc (or the close button) in the editor. A reopened recording just closes. A fresh
+    /// take is discarded at once when 10 s or shorter and untrimmed; otherwise on a second Esc.
+    pub fn esc(&self) -> Ask {
+        let mut st = self.lock();
+        if st.phase != Phase::Editing {
+            return Ask::None;
+        }
+        let take = st.take.as_ref().expect("a take while editing");
+        if take.reopened {
+            st.take = None;
+            self.set_phase(&mut st, Phase::Idle);
+            return Ask::None;
+        }
+        let m = take
+            .record
+            .media
+            .as_ref()
+            .expect("a recording record has media");
+        let untrimmed = m.trim.start_ms == 0 && m.trim.end_ms == m.duration_ms;
+        if st.ask == Ask::EscAgain || (m.duration_ms <= CONFIRM_PAST_MS && untrimmed) {
+            self.drop_take(&mut st);
+            return Ask::None;
+        }
+        st.ask = Ask::EscAgain;
+        Ask::EscAgain
+    }
+
+    /// Done in the editor: the export runs on its own thread and this returns at once.
+    pub fn done(&self, format: Format, goes_to: GoesTo) -> anyhow::Result<()> {
+        let mut st = self.lock();
+        self.done_locked(&mut st, format, goes_to)
+    }
+
+    fn done_locked(&self, st: &mut State, format: Format, goes_to: GoesTo) -> anyhow::Result<()> {
+        anyhow::ensure!(st.phase == Phase::Editing, "No recording is open");
+        let take = st.take.as_mut().expect("a take while editing");
+        let trim = take.media().trim;
+        if format == Format::Gif && trim.end_ms - trim.start_ms > MAX_GIF_MS {
+            anyhow::bail!("GIFs are kept under 30 s; trim to enable");
+        }
+        let mut take = st.take.take().expect("a take while editing");
+        let m = take.media();
+        m.format = format;
+        m.export = Export::Pending;
+        take.record.captured_at = Utc::now();
+        self.write_record(&take.dir, &take.record);
+        // Agents see it at once, as still being saved (the record on disk says how it ends).
+        self.latest.set(take.record.clone());
+        st.export_gen += 1;
+        st.progress = 0;
+        st.last = Some(take.dir.clone());
+        st.goes_to = Some(goes_to);
+        self.set_phase(st, Phase::Exporting);
+        let (me, eg) = (self.me.clone(), st.export_gen);
+        let (dir, record) = (take.dir, take.record);
+        st.exports.retain(|h| !h.is_finished());
+        let spawned = std::thread::Builder::new()
+            .name("rec-export".into())
+            .spawn({
+                let (dir, record) = (dir.clone(), record.clone());
+                move || {
+                    if let Some(s) = me.upgrade() {
+                        s.run_export(eg, dir, record, goes_to);
+                    }
+                }
+            });
+        match spawned {
+            Ok(handle) => {
+                st.exports.push(handle);
+                Ok(())
+            }
+            Err(e) => {
+                // No export runs: the record says so and the session is Idle again.
+                let mut record = record;
+                let failed = Export::Failed {
+                    reason: format!("{e}"),
+                };
+                if let Some(m) = record.media.as_mut() {
+                    m.export = failed.clone();
+                }
+                self.write_record(&dir, &record);
+                self.latest.set(record);
+                st.export_gen += 1;
+                self.set_phase(st, Phase::Idle);
+                self.export_ended(failed);
+                Err(e.into())
+            }
+        }
+    }
+
+    fn run_export(&self, eg: u64, dir: PathBuf, mut rec: CaptureRecord, goes_to: GoesTo) {
+        let result = self.produce(eg, &dir, &mut rec, goes_to);
+        // Whatever this export left under its own part names (all of it when it failed or
+        // was cancelled; nothing once committed).
+        for part in part_names(eg, self.recorder.video_ext()) {
+            let _ = std::fs::remove_file(dir.join(part));
+        }
+        let mut st = self.lock();
+        if st.export_gen != eg {
+            return; // cancelled; Cancel wrote the record
+        }
+        let note = match result {
+            Ok((title, body)) => {
+                rec.media.as_mut().expect("media").export = Export::Ready;
+                // Ready now: a long recording or a slow export still counts as just captured.
+                rec.captured_at = Utc::now();
+                self.write_record(&dir, &rec);
+                self.latest.set(rec.clone());
+                (title.to_string(), body)
+            }
+            Err(e) => {
+                let reason = format!("{e:#}");
+                rec.media.as_mut().expect("media").export = Export::Failed {
+                    reason: reason.clone(),
+                };
+                self.write_record(&dir, &rec);
+                self.latest.set(rec.clone());
+                (
+                    FAILURE_TITLE.to_string(),
+                    format!("{FAILURE_TITLE}: {reason}."),
+                )
+            }
+        };
+        st.progress = 100;
+        self.set_phase(&mut st, Phase::Idle);
+        drop(st);
+        let export = rec.media.map(|m| m.export).unwrap_or(Export::Ready);
+        self.export_ended(export);
+        self.notifier.notify(&note.0, &note.1);
+    }
+
+    /// Export, then motion and the contact sheet, then delivery. Returns the toast. Files are
+    /// written under this export's own part names and renamed to `video.<ext>` and
+    /// `contact.jpg` only while it is still the current export, so a cancelled export that
+    /// finishes late never touches a newer one's files.
+    fn produce(
+        &self,
+        eg: u64,
+        dir: &Path,
+        rec: &mut CaptureRecord,
+        goes_to: GoesTo,
+    ) -> anyhow::Result<(&'static str, String)> {
+        let media = rec.media.as_mut().expect("media");
+        let (trim, format) = (media.trim, media.format);
+        let video_ext = self.recorder.video_ext();
+        let (ext, mime) = match format {
+            Format::Mp4 if video_ext == "webm" => ("webm", "video/webm"),
+            Format::Mp4 => ("mp4", "video/mp4"),
+            Format::Gif => ("gif", "image/gif"),
+        };
+        let out = dir.join(format!("video.{ext}"));
+        let [part_mp4, part_gif, part_contact] = part_names(eg, video_ext).map(|n| dir.join(n));
+        let part = if format == Format::Mp4 {
+            part_mp4
+        } else {
+            part_gif
+        };
+        let index = tap::read_index(dir).ok().filter(|i| !i.frames.is_empty());
+        let progress = |p: u8| {
+            let mut st = self.lock();
+            if st.export_gen == eg {
+                st.progress = p;
+            }
+        };
+        match (format, &index) {
+            (Format::Gif, Some(index)) => gif::encode(index, trim, &part, &progress)?,
+            (Format::Gif, None) => anyhow::bail!("the recording has no frames for a GIF"),
+            (Format::Mp4, _) => {
+                self.recorder
+                    .export_mp4(&crate::recording::take_path(dir), trim, &part, &progress)?
+            }
+        }
+        self.still_exporting(eg)?;
+        if let Some(index) = &index {
+            media.motion = motion::motion(index)?;
+            let picks = contact::pick(index, &media.motion, trim);
+            contact::build(index, &picks, trim, &part_contact)?;
+        }
+        if let Err(e) = events::write_events(dir, &media.clicks, &media.motion) {
+            eprintln!("writing events.json failed: {e}");
+        }
+        {
+            let st = self.lock();
+            anyhow::ensure!(st.export_gen == eg, "cancelled");
+            for old in ["video.mp4", "video.webm", "video.gif", "contact.jpg"] {
+                let _ = std::fs::remove_file(dir.join(old));
+            }
+            std::fs::rename(&part, &out)?;
+            if part_contact.exists() {
+                std::fs::rename(&part_contact, dir.join("contact.jpg"))?;
+            }
+        }
+        let note = match goes_to {
+            GoesTo::Clipboard => {
+                self.deliver.clipboard_file(&out)?;
+                (
+                    "Recording copied",
+                    COPIED_NOTE.into(),
+                )
+            }
+            GoesTo::Folder => {
+                let saved = self.deliver.to_folder(&out)?;
+                let folder = folder_display_name(saved.parent().unwrap_or(Path::new("")));
+                let file = saved.file_name().unwrap_or_default().to_string_lossy();
+                ("Recording saved", format!("Saved to {folder}: {file}"))
+            }
+        };
+        rec.bytes = std::fs::metadata(&out).map_or(0, |m| m.len());
+        rec.path = out;
+        rec.mime = mime.into();
+        Ok(note)
+    }
+
+    fn still_exporting(&self, eg: u64) -> anyhow::Result<()> {
+        anyhow::ensure!(self.lock().export_gen == eg, "cancelled");
+        Ok(())
+    }
+
+    /// Cancel in the tray: Idle at once; the record says cancelled and the take stays, so
+    /// Edit Last Capture can reopen it. The export thread's result is ignored.
+    pub fn cancel_export(&self) {
+        let mut st = self.lock();
+        if st.phase != Phase::Exporting {
+            return;
+        }
+        st.export_gen += 1;
+        if let Some(dir) = st.last.clone() {
+            if let Ok(mut rec) = Store::read_recording_record(&dir) {
+                if let Some(m) = rec.media.as_mut() {
+                    m.export = Export::Failed {
+                        reason: "cancelled".into(),
+                    };
+                }
+                self.write_record(&dir, &rec);
+                self.latest.set(rec);
+            }
+        }
+        self.set_phase(&mut st, Phase::Idle);
+        self.export_ended(Export::Failed {
+            reason: "cancelled".into(),
+        });
+    }
+
+    /// Try again after a failed (or cancelled) export: the same take, trim, format and Goes
+    /// to, exported again without opening the editor.
+    pub fn retry_export(&self) -> anyhow::Result<()> {
+        let mut st = self.lock();
+        self.reopen_locked(&mut st)?;
+        let format = st
+            .take
+            .as_ref()
+            .and_then(|t| t.record.media.as_ref())
+            .map_or(Format::Mp4, |m| m.format);
+        let goes_to = st.goes_to.unwrap_or_else(|| self.settings.get().goes_to);
+        let done = self.done_locked(&mut st, format, goes_to);
+        if done.is_err() {
+            st.take = None;
+            self.set_phase(&mut st, Phase::Idle);
+        }
+        done
+    }
+
+    /// Blocks until every export thread (a cancelled one still running included) ends.
+    pub fn wait_export(&self) {
+        let handles = std::mem::take(&mut self.lock().exports);
+        for h in handles {
+            let _ = h.join();
+        }
+    }
+
+    /// Edit Last Capture for a recording: the last one exported here, else the latest
+    /// capture when it's a recording. Opens the untrimmed take with its trim.
+    pub fn reopen_last(&self) -> anyhow::Result<EditorInit> {
+        let mut st = self.lock();
+        self.reopen_locked(&mut st)
+    }
+
+    fn reopen_locked(&self, st: &mut State) -> anyhow::Result<EditorInit> {
+        anyhow::ensure!(st.phase == Phase::Idle, "A recording is already open");
+        let latest = self
+            .latest
+            .get()
+            .filter(|r| r.kind == CaptureKind::Recording)
+            .and_then(|r| r.path.parent().map(Path::to_path_buf));
+        let dir = st
+            .last
+            .clone()
+            .or(latest)
+            .ok_or_else(|| anyhow::anyhow!("There's no recording to reopen"))?;
+        let record = Store::read_recording_record(&dir)?;
+        anyhow::ensure!(record.media.is_some(), "That capture isn't a recording");
+        anyhow::ensure!(
+            crate::recording::take_path(&dir).exists(),
+            "The recording's take is gone"
+        );
+        let id = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().trim_start_matches("rec_").to_string())
+            .unwrap_or_default();
+        let take = Take {
+            id,
+            dir,
+            record,
+            run_ms: 0,
+            running_since: None,
+            bounds: None,
+            mic: false,
+            mic_device: None,
+            mic_muted: false,
+            tap: None,
+            reopened: true,
+        };
+        let init = take.init();
+        st.take = Some(take);
+        self.set_phase(st, Phase::Editing);
+        Ok(init)
+    }
+
+    fn write_record(&self, dir: &Path, rec: &CaptureRecord) {
+        if let Err(e) = self.store.write_recording_record(dir, rec) {
+            eprintln!("writing {}/record.json failed: {e}", dir.display());
+        }
+    }
+}
+
+fn new_record(dir: &Path, source: &Source, format: Format) -> CaptureRecord {
+    CaptureRecord {
+        request_id: None,
+        kind: CaptureKind::Recording,
+        // A placeholder until stop(), which sets the real path and mime (take.mp4 on Windows).
+        path: dir.join("take.mov"),
+        mime: "video/quicktime".into(),
+        bytes: 0,
+        captured_at: Utc::now(),
+        prompt: None,
+        origin: Origin::Owner,
+        name: None,
+        media: Some(Media {
+            source: source.clone(),
+            duration_ms: 0,
+            width: 0,
+            height: 0,
+            fps: FPS,
+            audio: Audio::None,
+            mic_stopped_ms: None,
+            format,
+            trim: Trim {
+                start_ms: 0,
+                end_ms: 0,
+            },
+            export: Export::Pending,
+            clicks: vec![],
+            motion: vec![],
+            clicks_unseen: false,
+        }),
+    }
+}
+
+/// The files one export writes before it commits: video (MP4 or WebM), GIF, contact sheet.
+fn part_names(eg: u64, video_ext: &str) -> [String; 3] {
+    [
+        format!("video.{eg}.part.{video_ext}"),
+        format!("video.{eg}.part.gif"),
+        format!("contact.{eg}.part.jpg"),
+    ]
+}
+
+/// Both ends within the take; when the range is under 1 s (or reversed) the end moves to
+/// start + 1 s (within the take) and the start to end - 1 s.
+fn clamp_trim(trim: Trim, duration_ms: u64) -> Trim {
+    let mut start = trim.start_ms.min(duration_ms);
+    let mut end = trim.end_ms.min(duration_ms);
+    if end < start + MIN_KEPT_MS {
+        end = (start + MIN_KEPT_MS).min(duration_ms);
+        start = end.saturating_sub(MIN_KEPT_MS);
+    }
+    Trim {
+        start_ms: start,
+        end_ms: end,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recording::recorder::{Permission, TakeInfo};
+    use crate::recording::settings::StartMode;
+    use crate::recording::tap::test_support::frame;
+    use crate::screenshot::Point;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::mpsc::{self, Sender};
+
+    #[derive(Default)]
+    struct FakeRecorder {
+        dir: Mutex<Option<PathBuf>>,
+        opts: Mutex<Option<StartOptions>>,
+        sender: Mutex<Option<Sender<RecorderEvent>>>,
+        duration_ms: AtomicU64,
+        fail_export: Mutex<Option<String>>,
+        /// Each export waits on the next gate, if any.
+        gates: Mutex<std::collections::VecDeque<mpsc::Receiver<()>>>,
+        discarded: AtomicUsize,
+        /// The mic permission; `None` is Allowed.
+        mic: Mutex<Option<Permission>>,
+        fail_stop: Mutex<Option<String>>,
+        fail_drop_mic: Mutex<Option<String>>,
+        dropped_mic: AtomicUsize,
+        /// Each `set_mic_muted` call, in order.
+        muted: Mutex<Vec<bool>>,
+        /// Write `take.mp4` (the Windows recorder) instead of `take.mov`.
+        mp4: std::sync::atomic::AtomicBool,
+        /// Export WebM (`video_ext` is `webm`).
+        webm: std::sync::atomic::AtomicBool,
+        /// `sees_clicks` answer; true unless `unseen` is set.
+        unseen: std::sync::atomic::AtomicBool,
+        /// The take path the last export was asked to read.
+        exported_from: Mutex<Option<PathBuf>>,
+        /// The next start says so on the first, then waits on the second (a portal dialog).
+        start_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+    }
+
+    impl Recorder for FakeRecorder {
+        fn supported(&self) -> bool {
+            true
+        }
+        fn mic_permission(&self) -> Permission {
+            self.mic.lock().unwrap().unwrap_or(Permission::Allowed)
+        }
+        fn request_mic(&self) {}
+        fn start(
+            &self,
+            dir: &Path,
+            opts: StartOptions,
+            events: Sender<RecorderEvent>,
+        ) -> anyhow::Result<()> {
+            *self.dir.lock().unwrap() = Some(dir.to_path_buf());
+            *self.opts.lock().unwrap() = Some(opts);
+            *self.sender.lock().unwrap() = Some(events);
+            let gate = self.start_gate.lock().unwrap().take();
+            if let Some((entered, go)) = gate {
+                let _ = entered.send(());
+                let _ = go.recv();
+            }
+            Ok(())
+        }
+        fn pause(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn resume(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn drop_mic(&self) -> anyhow::Result<()> {
+            if let Some(why) = self.fail_drop_mic.lock().unwrap().clone() {
+                anyhow::bail!("{why}");
+            }
+            self.dropped_mic.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn set_mic_muted(&self, muted: bool) -> anyhow::Result<()> {
+            self.muted.lock().unwrap().push(muted);
+            Ok(())
+        }
+        fn stop(&self) -> anyhow::Result<TakeInfo> {
+            if let Some(why) = self.fail_stop.lock().unwrap().clone() {
+                self.sender.lock().unwrap().take();
+                anyhow::bail!("{why}");
+            }
+            let dir = self.dir.lock().unwrap().clone().unwrap();
+            let opts = self.opts.lock().unwrap().clone().unwrap();
+            self.sender.lock().unwrap().take();
+            let path = dir.join(if self.webm.load(Ordering::SeqCst) {
+                "take.webm"
+            } else if self.mp4.load(Ordering::SeqCst) {
+                "take.mp4"
+            } else {
+                "take.mov"
+            });
+            std::fs::write(&path, b"take")?;
+            let audio = match (opts.mic_device.is_some(), opts.computer_audio) {
+                (true, true) => Audio::Both,
+                (true, false) => Audio::Mic,
+                (false, true) => Audio::Computer,
+                (false, false) => Audio::None,
+            };
+            Ok(TakeInfo {
+                path,
+                duration_ms: self.duration_ms.load(Ordering::SeqCst),
+                width: 640,
+                height: 400,
+                fps: 30,
+                audio,
+            })
+        }
+        fn video_ext(&self) -> &'static str {
+            if self.webm.load(Ordering::SeqCst) {
+                "webm"
+            } else {
+                "mp4"
+            }
+        }
+        fn sees_clicks(&self) -> bool {
+            !self.unseen.load(Ordering::SeqCst)
+        }
+        fn discard(&self) {
+            self.sender.lock().unwrap().take();
+            self.discarded.fetch_add(1, Ordering::SeqCst);
+        }
+        fn export_mp4(
+            &self,
+            take: &Path,
+            _trim: Trim,
+            out: &Path,
+            progress: &dyn Fn(u8),
+        ) -> anyhow::Result<()> {
+            *self.exported_from.lock().unwrap() = Some(take.to_path_buf());
+            let gate = self.gates.lock().unwrap().pop_front();
+            if let Some(rx) = gate {
+                let _ = rx.recv();
+            }
+            if let Some(reason) = self.fail_export.lock().unwrap().clone() {
+                anyhow::bail!("{reason}");
+            }
+            progress(100);
+            std::fs::write(out, b"mp4")?;
+            Ok(())
+        }
+    }
+
+    struct FakeDisk(AtomicU64);
+    impl FreeSpace for FakeDisk {
+        fn free_bytes(&self, _dir: &Path) -> u64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeClock(AtomicU64);
+    impl FakeClock {
+        fn advance(&self, ms: u64) {
+            self.0.fetch_add(ms, Ordering::SeqCst);
+        }
+    }
+    impl Clock for FakeClock {
+        fn now_ms(&self) -> u64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeNotifier(Mutex<Vec<(String, String)>>);
+    impl Notifier for FakeNotifier {
+        fn notify(&self, title: &str, body: &str) {
+            self.0.lock().unwrap().push((title.into(), body.into()));
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeDeliver {
+        clipboard: Mutex<Vec<PathBuf>>,
+        folder: Mutex<Vec<PathBuf>>,
+    }
+    impl Deliver for FakeDeliver {
+        fn clipboard_file(&self, path: &Path) -> anyhow::Result<()> {
+            self.clipboard.lock().unwrap().push(path.to_path_buf());
+            Ok(())
+        }
+        fn to_folder(&self, path: &Path) -> anyhow::Result<PathBuf> {
+            self.folder.lock().unwrap().push(path.to_path_buf());
+            Ok(path.to_path_buf())
+        }
+    }
+
+    struct Rig {
+        _d: tempfile::TempDir,
+        s: Arc<RecSession>,
+        rec: Arc<FakeRecorder>,
+        disk: Arc<FakeDisk>,
+        clock: Arc<FakeClock>,
+        notifier: Arc<FakeNotifier>,
+        deliver: Arc<FakeDeliver>,
+        latest: Arc<LatestCapture>,
+        settings: Arc<RecordingSettings>,
+    }
+
+    fn rig() -> Rig {
+        let d = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::new(d.path().join("captures")));
+        let settings = RecordingSettings::load(&d.path().join("recording.json"));
+        // Record starts the take at once; the countdown has its own test.
+        settings.update(|c| c.start = StartMode::Now).unwrap();
+        let rec = Arc::new(FakeRecorder::default());
+        let disk = Arc::new(FakeDisk(AtomicU64::new(100_000_000_000)));
+        let clock = Arc::new(FakeClock::default());
+        let notifier = Arc::new(FakeNotifier::default());
+        let deliver = Arc::new(FakeDeliver::default());
+        let latest = Arc::new(LatestCapture::default());
+        let s = RecSession::with_hooks(
+            store,
+            settings.clone(),
+            rec.clone(),
+            disk.clone(),
+            latest.clone(),
+            notifier.clone(),
+            deliver.clone(),
+            clock.clone(),
+            None,
+        );
+        Rig {
+            _d: d,
+            s,
+            rec,
+            disk,
+            clock,
+            notifier,
+            deliver,
+            latest,
+            settings,
+        }
+    }
+
+    fn src() -> Source {
+        Source::Display { id: 1 }
+    }
+
+    /// Ready, then record; the take's folder.
+    fn start(r: &Rig) -> PathBuf {
+        r.s.ready(src()).unwrap();
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Recording);
+        r.rec.dir.lock().unwrap().clone().unwrap()
+    }
+
+    /// A stopped take of `ms`, in the editor.
+    fn take(r: &Rig, ms: u64) -> (PathBuf, EditorInit) {
+        r.rec.duration_ms.store(ms, Ordering::SeqCst);
+        let dir = start(r);
+        r.clock.advance(ms);
+        let init = r.s.stop().unwrap();
+        assert_eq!(r.s.phase(), Phase::Editing);
+        (dir, init)
+    }
+
+    fn record(dir: &Path) -> CaptureRecord {
+        Store::read_recording_record(dir).unwrap()
+    }
+
+    /// Starts recording on another thread with the recorder's start held (as the portal's
+    /// dialog holds it on Linux); returns the thread and the sender that lets start finish.
+    fn start_held(r: &Rig) -> (std::thread::JoinHandle<anyhow::Result<()>>, mpsc::Sender<()>) {
+        let (entered_tx, entered) = mpsc::channel();
+        let (go, go_rx) = mpsc::channel();
+        *r.rec.start_gate.lock().unwrap() = Some((entered_tx, go_rx));
+        r.s.ready(src()).unwrap();
+        let s = r.s.clone();
+        let t = std::thread::spawn(move || s.record());
+        entered.recv().unwrap();
+        (t, go)
+    }
+
+    /// Alt+Shift+1 (or Stop) while the portal's dialog was up waited for the take to start,
+    /// then stopped it: a 0.2 s take and the editor. Now it cancels the starting take.
+    #[test]
+    fn stop_while_the_take_starts_cancels_it() {
+        let r = rig();
+        let (t, go) = start_held(&r);
+        assert!(r.s.stop().is_err());
+        go.send(()).unwrap();
+        t.join().unwrap().unwrap();
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert_eq!(r.rec.discarded.load(Ordering::SeqCst), 1);
+        assert!(!r.rec.dir.lock().unwrap().clone().unwrap().exists());
+        // Nothing lingers: the next take records and stops as usual.
+        let dir = start(&r);
+        assert!(r.s.stop().is_ok());
+        assert_eq!(r.s.phase(), Phase::Editing);
+        assert!(dir.exists());
+    }
+
+    /// Asked with no take starting, nothing is cancelled.
+    #[test]
+    fn cancel_start_only_while_a_take_starts() {
+        let r = rig();
+        assert!(!r.s.cancel_start());
+        let dir = start(&r);
+        assert!(!r.s.cancel_start());
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert!(dir.exists());
+    }
+
+    #[test]
+    fn discard_asks_only_after_ten_seconds() {
+        let r = rig();
+        let dir = start(&r);
+        assert_eq!(record(&dir).media.unwrap().export, Export::Pending);
+        r.clock.advance(9_000);
+        assert_eq!(r.s.elapsed_ms(), 9_000);
+        assert_eq!(r.s.discard(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert!(!dir.exists());
+
+        let dir = start(&r);
+        r.clock.advance(42_000);
+        assert_eq!(r.s.discard(), Ask::ConfirmDiscard);
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert!(dir.exists());
+        r.s.confirm();
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert!(!dir.exists());
+        assert_eq!(r.rec.discarded.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn paused_time_is_not_counted() {
+        let r = rig();
+        start(&r);
+        r.clock.advance(4_000);
+        r.s.pause();
+        assert_eq!(r.s.phase(), Phase::Paused);
+        r.clock.advance(60_000);
+        assert_eq!(r.s.elapsed_ms(), 4_000);
+        assert_eq!(r.s.discard(), Ask::None);
+    }
+
+    #[test]
+    fn esc_rules_in_editor() {
+        let r = rig();
+        let (dir, init) = take(&r, 8_000);
+        assert_eq!(
+            init.trim,
+            Trim {
+                start_ms: 0,
+                end_ms: 8_000
+            }
+        );
+        assert!(!init.reopened);
+        assert_eq!(r.s.esc(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert!(!dir.exists());
+
+        let (dir, _) = take(&r, 8_000);
+        r.s.set_trim(Trim {
+            start_ms: 1_000,
+            end_ms: 8_000,
+        });
+        assert_eq!(r.s.esc(), Ask::EscAgain);
+        assert_eq!(r.s.phase(), Phase::Editing);
+        assert_eq!(r.s.esc(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert!(!dir.exists());
+
+        let (dir, init) = take(&r, 21_000);
+        assert_eq!(r.s.esc(), Ask::EscAgain);
+        assert_eq!(r.s.phase(), Phase::Editing);
+        r.s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        r.s.wait_export();
+        let again = r.s.reopen_last().unwrap();
+        assert!(again.reopened);
+        assert_eq!(again.id, init.id);
+        assert_eq!(r.s.esc(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert!(dir.join("take.mov").exists());
+        assert!(dir.join("video.mp4").exists());
+    }
+
+    #[test]
+    fn source_lost_stops_and_keeps_take() {
+        let r = rig();
+        let dir = start(&r);
+        r.clock.advance(5_000);
+        r.s.on_event(RecorderEvent::SourceLost);
+        assert_eq!(r.s.phase(), Phase::Editing);
+        assert!(dir.join("take.mov").exists());
+        assert!(r.s.editor_init().is_some());
+    }
+
+    #[test]
+    fn mic_lost_keeps_recording_without_audio() {
+        let r = rig();
+        r.settings
+            .update(|c| c.mic_device = Some("default".into()))
+            .unwrap();
+        let dir = start(&r);
+        let opts = r.rec.opts.lock().unwrap().clone().unwrap();
+        assert_eq!(opts.mic_device.as_deref(), Some("default"));
+        assert_eq!(r.s.recording_mic(), Some(true));
+        // Our controls and the ⌘⇧2 picker are never in the video.
+        assert_eq!(
+            opts.exclude_window_titles,
+            vec![
+                RECORDING_CONTROLS_TITLE.to_string(),
+                crate::screenshot::OVERLAY_TITLE.to_string()
+            ]
+        );
+        r.clock.advance(1_500);
+        r.s.on_event(RecorderEvent::MicLost);
+        // A new segment without the mic, and the recording goes on.
+        assert_eq!(r.rec.dropped_mic.load(Ordering::SeqCst), 1);
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert_eq!(r.s.recording_mic(), Some(false));
+        r.clock.advance(3_000);
+        let init = r.s.stop().unwrap();
+        // The take holds the mic up to the unplug; the record says when it stopped.
+        assert!(init.mic);
+        let m = record(&dir).media.unwrap();
+        assert_eq!(m.audio, Audio::Mic);
+        assert_eq!(m.mic_stopped_ms, Some(1_500));
+    }
+
+    #[test]
+    fn the_mic_mutes_and_unmutes_while_recording_and_the_meter_follows() {
+        let r = rig();
+        // No take: nothing to mute.
+        assert!(r.s.toggle_mic_mute().is_err());
+        r.settings
+            .update(|c| c.mic_device = Some("usb-1".into()))
+            .unwrap();
+        start(&r);
+        assert!(!r.s.recording_mic_muted());
+        assert_eq!(r.s.metered_mic().as_deref(), Some("usb-1"));
+        assert!(r.s.toggle_mic_mute().unwrap());
+        assert!(r.s.recording_mic_muted());
+        // Muted: the meter closes; the take still has the mic.
+        assert_eq!(r.s.metered_mic(), None);
+        assert_eq!(r.s.recording_mic(), Some(true));
+        // Paused: no meter, but it can be unmuted for the resume.
+        r.s.pause();
+        assert!(!r.s.toggle_mic_mute().unwrap());
+        assert_eq!(r.s.metered_mic(), None);
+        r.s.resume();
+        assert_eq!(r.s.metered_mic().as_deref(), Some("usb-1"));
+        assert_eq!(*r.rec.muted.lock().unwrap(), vec![true, false]);
+        // Lost: nothing to mute any more.
+        r.s.on_event(RecorderEvent::MicLost);
+        assert!(r.s.toggle_mic_mute().is_err());
+        assert_eq!(r.s.metered_mic(), None);
+        r.s.stop().unwrap();
+        assert!(!r.s.recording_mic_muted());
+    }
+
+    #[test]
+    fn a_take_without_the_mic_has_nothing_to_mute() {
+        let r = rig();
+        start(&r);
+        assert!(r.s.toggle_mic_mute().is_err());
+        assert_eq!(r.s.metered_mic(), None);
+        assert!(r.rec.muted.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn mic_lost_that_cannot_go_on_stops_and_keeps_the_take() {
+        let r = rig();
+        r.settings
+            .update(|c| c.mic_device = Some("default".into()))
+            .unwrap();
+        let dir = start(&r);
+        *r.rec.fail_drop_mic.lock().unwrap() = Some("the stream won't start".into());
+        r.clock.advance(2_000);
+        r.s.on_event(RecorderEvent::MicLost);
+        assert_eq!(r.s.phase(), Phase::Editing);
+        assert!(dir.join("take.mov").exists());
+        assert_eq!(record(&dir).media.unwrap().mic_stopped_ms, Some(2_000));
+    }
+
+    #[test]
+    fn denied_mic_records_without_it() {
+        for perm in [Permission::Denied, Permission::NotAsked] {
+            let r = rig();
+            r.settings
+                .update(|c| c.mic_device = Some("default".into()))
+                .unwrap();
+            *r.rec.mic.lock().unwrap() = Some(perm);
+            let dir = start(&r);
+            let opts = r.rec.opts.lock().unwrap().clone().unwrap();
+            assert_eq!(opts.mic_device, None, "{perm:?}");
+            assert_eq!(r.s.recording_mic(), Some(false));
+            r.clock.advance(3_000);
+            let init = r.s.stop().unwrap();
+            assert!(!init.mic);
+            assert_eq!(record(&dir).media.unwrap().audio, Audio::None);
+            // The setting stays on, for when the permission is given.
+            assert!(r.settings.get().mic_device.is_some());
+        }
+    }
+
+    #[test]
+    fn a_failed_stop_is_never_silent() {
+        let r = rig();
+        let mut ends = r.s.export_ends();
+        ends.borrow_and_update();
+        let dir = start(&r);
+        *r.rec.fail_stop.lock().unwrap() = Some("joining failed".into());
+        r.clock.advance(5_000);
+        r.s.on_event(RecorderEvent::SourceLost);
+        assert_eq!(r.s.phase(), Phase::Idle);
+        let notes = r.notifier.0.lock().unwrap().clone();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].0, FAILURE_TITLE);
+        assert!(notes[0].1.contains("joining failed"), "{}", notes[0].1);
+        assert!(ends.has_changed().unwrap());
+        assert!(matches!(
+            ends.borrow_and_update().export,
+            Some(Export::Failed { .. })
+        ));
+        assert!(matches!(
+            record(&dir).media.unwrap().export,
+            Export::Failed { .. }
+        ));
+    }
+
+    #[test]
+    fn low_disk_warns_then_stops() {
+        let r = rig();
+        let dir = start(&r);
+        r.s.tick();
+        assert!(!r.s.disk_warning());
+        r.disk.0.store(1_500_000_000, Ordering::SeqCst);
+        r.s.tick();
+        assert!(r.s.disk_warning());
+        assert_eq!(r.s.phase(), Phase::Recording);
+        r.disk.0.store(400_000_000, Ordering::SeqCst);
+        r.s.tick();
+        assert_eq!(r.s.phase(), Phase::Editing);
+        assert!(dir.join("take.mov").exists());
+    }
+
+    #[test]
+    fn done_exports_in_background_and_sets_latest() {
+        let r = rig();
+        let (open, gate) = mpsc::channel();
+        r.rec.gates.lock().unwrap().push_back(gate);
+        r.rec.duration_ms.store(1_000, Ordering::SeqCst);
+        let dir = start(&r);
+        r.s.on_event(RecorderEvent::Bounds {
+            rect: Rect {
+                x: 100.,
+                y: 100.,
+                w: 32.,
+                h: 20.,
+            },
+            scale: 2.0,
+        });
+        for i in 0..10u64 {
+            let x = i as u32 * 4;
+            r.s.on_event(RecorderEvent::Frame(frame(
+                i * 100,
+                64,
+                40,
+                &[(x, 0, 8, 8)],
+            )));
+        }
+        r.clock.advance(500);
+        r.s.on_event(RecorderEvent::Click {
+            at: Point { x: 110., y: 105. },
+            t_ms: 500,
+        });
+        r.clock.advance(500);
+        r.s.stop().unwrap();
+        r.s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        assert_eq!(r.s.phase(), Phase::Exporting);
+        assert_eq!(record(&dir).media.unwrap().export, Export::Pending);
+        // Agents see it at once, as still being saved.
+        let pending = r.latest.get().unwrap();
+        assert_eq!(pending.path.parent(), Some(dir.as_path()));
+        assert_eq!(pending.media.unwrap().export, Export::Pending);
+        open.send(()).unwrap();
+        r.s.wait_export();
+        assert_eq!(r.s.phase(), Phase::Idle);
+        let rec = record(&dir);
+        let media = rec.media.clone().unwrap();
+        assert_eq!(media.export, Export::Ready);
+        assert_eq!(
+            media.clicks,
+            vec![Click {
+                t_ms: 500,
+                x: 20,
+                y: 10
+            }]
+        );
+        assert_eq!(rec.path, dir.join("video.mp4"));
+        assert!(dir.join("contact.jpg").exists());
+        // events.json has the clicks and the motion the export found.
+        let ev = events::read_events(&dir).unwrap();
+        assert_eq!(ev.clicks, media.clicks);
+        assert!(!media.motion.is_empty());
+        assert_eq!(ev.motion, media.motion);
+        assert_eq!(r.latest.get(), Some(rec));
+        assert_eq!(
+            *r.deliver.clipboard.lock().unwrap(),
+            vec![dir.join("video.mp4")]
+        );
+        assert!(r.deliver.folder.lock().unwrap().is_empty());
+        let notes = r.notifier.0.lock().unwrap().clone();
+        let paste = if cfg!(target_os = "macos") { "⌘V" } else { "Ctrl+V" };
+        assert_eq!(
+            notes,
+            vec![(
+                "Recording copied".to_string(),
+                format!("Copied. Press {paste} where you want it.")
+            )]
+        );
+    }
+
+    /// The recorder's first frame came 300 ms after `record()` and clicks reach the session
+    /// late (queued behind tap frames): a click keeps the take time it was stamped with, on
+    /// the video's clock, not when the session got it or the session's own clock.
+    #[test]
+    fn clicks_keep_the_video_time_they_were_stamped_with() {
+        let r = rig();
+        let dir = start(&r);
+        r.s.on_event(RecorderEvent::Bounds {
+            rect: Rect {
+                x: 0.,
+                y: 0.,
+                w: 100.,
+                h: 100.,
+            },
+            scale: 1.0,
+        });
+        r.clock.advance(2_820);
+        r.s.on_event(RecorderEvent::Click {
+            at: Point { x: 10., y: 20. },
+            t_ms: 2_020,
+        });
+        // Stamped just before a pause, handled after it: still a click.
+        r.clock.advance(1_000);
+        r.s.pause();
+        r.s.on_event(RecorderEvent::Click {
+            at: Point { x: 30., y: 40. },
+            t_ms: 2_990,
+        });
+        r.s.resume();
+        r.rec.duration_ms.store(5_000, Ordering::SeqCst);
+        r.s.stop().unwrap();
+        let want = vec![
+            Click {
+                t_ms: 2_020,
+                x: 10,
+                y: 20,
+            },
+            Click {
+                t_ms: 2_990,
+                x: 30,
+                y: 40,
+            },
+        ];
+        assert_eq!(record(&dir).media.unwrap().clicks, want);
+        assert_eq!(events::read_events(&dir).unwrap().clicks, want);
+    }
+
+    /// A long recording, or a slow export, still counts as just captured once it is ready,
+    /// and again after a re-export.
+    #[test]
+    fn latest_is_stamped_when_the_export_ends() {
+        let r = rig();
+        let (dir, _) = take(&r, 5_000);
+        // The take began two hours ago.
+        if let Some(t) = r.s.lock().take.as_mut() {
+            t.record.captured_at = Utc::now() - chrono::Duration::hours(2);
+        }
+        let before = Utc::now();
+        r.s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        r.s.wait_export();
+        let latest = r.latest.get().unwrap();
+        assert!(latest.captured_at >= before);
+        assert_eq!(record(&dir).captured_at, latest.captured_at);
+        // Reopened and exported again, two hours later.
+        let mut rec = record(&dir);
+        rec.captured_at = Utc::now() - chrono::Duration::hours(2);
+        r.s.write_record(&dir, &rec);
+        r.s.reopen_last().unwrap();
+        let before = Utc::now();
+        r.s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        r.s.wait_export();
+        assert!(r.latest.get().unwrap().captured_at >= before);
+    }
+
+    #[test]
+    fn failed_export_keeps_take_and_reopens() {
+        let r = rig();
+        *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
+        let (dir, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
+        r.s.wait_export();
+        assert_eq!(
+            record(&dir).media.unwrap().export,
+            Export::Failed {
+                reason: "disk full".into()
+            }
+        );
+        let notes = r.notifier.0.lock().unwrap().clone();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].0.starts_with("Couldn't save the recording"));
+        assert!(dir.join("take.mov").exists());
+        // Agents are told it failed.
+        let latest = r.latest.get().unwrap();
+        assert_eq!(latest.path.parent(), Some(dir.as_path()));
+        assert_eq!(
+            latest.media.unwrap().export,
+            Export::Failed {
+                reason: "disk full".into()
+            }
+        );
+        assert!(r.deliver.folder.lock().unwrap().is_empty());
+        let init = r.s.reopen_last().unwrap();
+        assert!(init.reopened);
+        assert_eq!(init.take, dir.join("take.mov"));
+        assert_eq!(r.s.phase(), Phase::Editing);
+    }
+
+    #[test]
+    fn editor_init_uses_the_takes_real_path() {
+        let r = rig();
+        r.rec.mp4.store(true, Ordering::SeqCst);
+        let (dir, init) = take(&r, 5_000);
+        assert_eq!(init.take, dir.join("take.mp4"));
+        let rec = record(&dir);
+        assert_eq!(rec.path, dir.join("take.mp4"));
+        assert_eq!(rec.mime, "video/mp4");
+    }
+
+    #[test]
+    fn webm_recorder_exports_video_webm() {
+        let r = rig();
+        r.rec.webm.store(true, Ordering::SeqCst);
+        let (dir, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
+        r.s.wait_export();
+        assert_eq!(
+            r.rec.exported_from.lock().unwrap().clone(),
+            Some(dir.join("take.webm"))
+        );
+        let rec = record(&dir);
+        assert_eq!(rec.path, dir.join("video.webm"));
+        assert_eq!(rec.mime, "video/webm");
+        assert!(!dir.join("video.mp4").exists());
+    }
+
+    #[test]
+    fn unseen_clicks_are_recorded_in_the_media() {
+        let r = rig();
+        r.rec.unseen.store(true, Ordering::SeqCst);
+        let (dir, _) = take(&r, 5_000);
+        assert!(record(&dir).media.unwrap().clicks_unseen);
+    }
+
+    #[test]
+    fn export_reads_the_mp4_take() {
+        let r = rig();
+        r.rec.mp4.store(true, Ordering::SeqCst);
+        let (dir, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
+        r.s.wait_export();
+        assert_eq!(
+            r.rec.exported_from.lock().unwrap().clone(),
+            Some(dir.join("take.mp4"))
+        );
+    }
+
+    #[test]
+    fn reopen_finds_an_mp4_take() {
+        let r = rig();
+        r.rec.mp4.store(true, Ordering::SeqCst);
+        *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
+        let (dir, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
+        r.s.wait_export();
+        let init = r.s.reopen_last().unwrap();
+        assert_eq!(init.take, dir.join("take.mp4"));
+    }
+
+    #[test]
+    fn try_again_reexports_with_the_last_choice() {
+        let r = rig();
+        *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
+        let (dir, _) = take(&r, 5_000);
+        // Settings say Clipboard; this Done chose Folder.
+        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
+        r.s.wait_export();
+        assert!(matches!(
+            record(&dir).media.unwrap().export,
+            Export::Failed { .. }
+        ));
+        *r.rec.fail_export.lock().unwrap() = None;
+        r.s.retry_export().unwrap();
+        r.s.wait_export();
+        assert_eq!(r.s.phase(), Phase::Idle);
+        let media = record(&dir).media.unwrap();
+        assert_eq!(media.export, Export::Ready);
+        assert_eq!(media.format, Format::Mp4);
+        assert_eq!(r.deliver.folder.lock().unwrap().len(), 1);
+        assert_eq!(r.latest.get().unwrap().path.parent(), Some(dir.as_path()));
+        // Nothing to retry while a recording is open.
+        take(&r, 2_000);
+        assert!(r.s.retry_export().is_err());
+        assert_eq!(r.s.phase(), Phase::Editing);
+    }
+
+    #[test]
+    fn every_export_end_is_published_once_idle() {
+        let r = rig();
+        let mut ends = r.s.export_ends();
+        assert_eq!(ends.borrow_and_update().gen, 0);
+        take(&r, 2_000);
+        r.s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        r.s.wait_export();
+        assert!(ends.has_changed().unwrap());
+        let end = ends.borrow_and_update().clone();
+        assert_eq!((end.gen, end.export), (1, Some(Export::Ready)));
+        assert_eq!(r.s.current_phase(), Phase::Idle);
+        // A cancel ends one too.
+        let (tx, gate) = mpsc::channel();
+        r.rec.gates.lock().unwrap().push_back(gate);
+        take(&r, 2_000);
+        r.s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        r.s.cancel_export();
+        let end = ends.borrow_and_update().clone();
+        assert_eq!(end.gen, 2);
+        assert_eq!(
+            end.export,
+            Some(Export::Failed {
+                reason: "cancelled".into()
+            })
+        );
+        tx.send(()).unwrap();
+        r.s.wait_export();
+        // The cancelled export finishing late publishes nothing.
+        assert!(!ends.has_changed().unwrap());
+    }
+
+    #[test]
+    fn restart_starts_a_fresh_take() {
+        let r = rig();
+        let first = start(&r);
+        r.clock.advance(3_000);
+        assert_eq!(r.s.restart(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert_eq!(r.s.elapsed_ms(), 0);
+        let second = r.rec.dir.lock().unwrap().clone().unwrap();
+        assert!(!first.exists());
+        assert!(second.exists() && second != first);
+        r.clock.advance(11_000);
+        assert_eq!(r.s.restart(), Ask::ConfirmRestart);
+        r.s.confirm();
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert!(!second.exists());
+    }
+
+    #[test]
+    fn a_stale_dialog_does_not_confirm_the_newer_ask() {
+        let r = rig();
+        let dir = start(&r);
+        r.clock.advance(42_000);
+        // Discard's dialog shows, then Restart asks too: yes to the first dialog does nothing.
+        assert_eq!(r.s.discard(), Ask::ConfirmDiscard);
+        assert_eq!(r.s.restart(), Ask::ConfirmRestart);
+        assert!(!r.s.confirm_ask(Ask::ConfirmDiscard));
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert!(dir.exists());
+        assert_eq!(r.rec.discarded.load(Ordering::SeqCst), 0);
+        // Yes to the shown ask acts.
+        assert!(r.s.confirm_ask(Ask::ConfirmRestart));
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert!(!dir.exists());
+        assert!(!r.s.confirm_ask(Ask::ConfirmRestart));
+    }
+
+    /// Export output in the folder: `video*` and `contact*` names.
+    fn outputs(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("video") || n.starts_with("contact"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn cancelled() -> Export {
+        Export::Failed {
+            reason: "cancelled".into(),
+        }
+    }
+
+    #[test]
+    fn cancel_then_late_completion_stays_cancelled() {
+        let r = rig();
+        let (open, gate) = mpsc::channel();
+        r.rec.gates.lock().unwrap().push_back(gate);
+        let (dir, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        r.s.cancel_export();
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert_eq!(record(&dir).media.unwrap().export, cancelled());
+        open.send(()).unwrap();
+        r.s.wait_export();
+        assert_eq!(record(&dir).media.unwrap().export, cancelled());
+        assert_eq!(r.latest.get().unwrap().media.unwrap().export, cancelled());
+        assert!(r.deliver.clipboard.lock().unwrap().is_empty());
+        assert!(outputs(&dir).is_empty(), "{:?}", outputs(&dir));
+        assert!(r.notifier.0.lock().unwrap().is_empty());
+        assert!(dir.join("take.mov").exists());
+    }
+
+    #[test]
+    fn reexport_after_cancel_succeeds() {
+        let r = rig();
+        let (open_old, gate_old) = mpsc::channel();
+        let (open_new, gate_new) = mpsc::channel();
+        r.rec.gates.lock().unwrap().push_back(gate_old);
+        r.rec.gates.lock().unwrap().push_back(gate_new);
+        let (dir, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
+        r.s.cancel_export();
+        let init = r.s.reopen_last().unwrap();
+        assert!(init.reopened);
+        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
+        assert_eq!(r.s.phase(), Phase::Exporting);
+        open_new.send(()).unwrap();
+        open_old.send(()).unwrap();
+        r.s.wait_export();
+        assert_eq!(r.s.phase(), Phase::Idle);
+        let rec = record(&dir);
+        assert_eq!(rec.media.clone().unwrap().export, Export::Ready);
+        assert_eq!(outputs(&dir), vec!["video.mp4".to_string()]);
+        assert_eq!(
+            *r.deliver.folder.lock().unwrap(),
+            vec![dir.join("video.mp4")]
+        );
+        assert_eq!(r.latest.get(), Some(rec));
+    }
+
+    #[test]
+    fn the_countdown_runs_first_and_a_key_cancels_the_recording() {
+        let r = rig();
+        r.settings.update(|c| c.start = StartMode::Countdown).unwrap();
+        r.s.ready(src()).unwrap();
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Countdown);
+        // A key: nothing is recorded and nothing is left open, as Esc in the picker.
+        r.s.cancel_countdown();
+        assert_eq!((r.s.phase(), r.s.source()), (Phase::Idle, None));
+        assert!(r.s.can_start());
+        // The countdown's end starts the take.
+        r.s.ready(src()).unwrap();
+        r.s.record().unwrap();
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Recording);
+    }
+
+    #[test]
+    fn start_on_key_waits_in_the_countdown_phase() {
+        let r = rig();
+        r.settings.update(|c| c.start = StartMode::Key).unwrap();
+        r.s.ready(src()).unwrap();
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Countdown);
+        // The key.
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Recording);
+        // Now: no wait.
+        let r = rig();
+        r.settings.update(|c| c.start = StartMode::Now).unwrap();
+        r.s.ready(src()).unwrap();
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Recording);
+    }
+
+    #[test]
+    fn only_one_recording() {
+        let r = rig();
+        start(&r);
+        assert!(!r.s.can_start());
+        assert!(r.s.ready(src()).is_err());
+        assert_eq!(r.s.phase(), Phase::Recording);
+    }
+
+    #[test]
+    fn trim_keeps_one_second_and_order() {
+        let r = rig();
+        take(&r, 21_000);
+        let t = |s, e| {
+            r.s.set_trim(Trim {
+                start_ms: s,
+                end_ms: e,
+            })
+        };
+        assert_eq!(
+            t(18_000, 3_000),
+            Trim {
+                start_ms: 18_000,
+                end_ms: 19_000
+            }
+        );
+        assert_eq!(
+            t(20_500, 3_000),
+            Trim {
+                start_ms: 20_000,
+                end_ms: 21_000
+            }
+        );
+        assert_eq!(
+            t(5_000, 5_200),
+            Trim {
+                start_ms: 5_000,
+                end_ms: 6_000
+            }
+        );
+        assert_eq!(
+            t(0, 99_000),
+            Trim {
+                start_ms: 0,
+                end_ms: 21_000
+            }
+        );
+        assert_eq!(
+            r.s.editor_init().unwrap().trim,
+            Trim {
+                start_ms: 0,
+                end_ms: 21_000
+            }
+        );
+    }
+}

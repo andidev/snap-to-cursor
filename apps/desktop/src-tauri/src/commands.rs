@@ -1,6 +1,7 @@
 //! Tauri commands behind the settings window.
 
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -12,12 +13,14 @@ use crate::delivery::{
     DeliveryMode, DeliverySettings, DeliveryView, NotificationStatus, PermissionPane, Permissions,
 };
 use crate::hostname;
+use crate::notify::NoNotifier;
 use crate::pair_requests::{PairRequestView, PairRequests};
 use crate::pairing::{pairing_urls, Pairing};
 use crate::phone_name::{PhoneName, FALLBACK_NAME, MAX_NAME_CHARS};
 use crate::phone_server::Presence;
 use crate::queue::Queue;
-use crate::notify::NoNotifier;
+use crate::screenshot::settings::{GoesTo, PickerStyle, ScreenshotConfig, ScreenshotSettings};
+use crate::screenshot::{CapturePermission, ScreenGrabber};
 use crate::store::CaptureKind;
 use crate::updates::{UpdateView, Updates};
 
@@ -36,6 +39,11 @@ pub struct SettingsState {
     pub queue: Arc<Queue>,
     /// Update checks; the app swaps in the one with real notifications.
     pub updates: Arc<Updates>,
+    /// Linux: no tray host is running, so the menu's icon can't be seen. The app keeps it
+    /// current as the host comes and goes.
+    pub tray_missing: AtomicBool,
+    /// The screenshot shortcut and settings; the app sets it (on every OS).
+    pub screenshots: Option<Arc<Screenshots>>,
     problems: Mutex<Vec<String>>,
 }
 
@@ -53,6 +61,7 @@ impl SettingsState {
             env!("CARGO_PKG_VERSION"),
             paths.update_notified_file.clone(),
             Arc::new(NoNotifier),
+            true,
         );
         SettingsState {
             paths,
@@ -65,6 +74,8 @@ impl SettingsState {
             phone_name: Arc::new(PhoneName::in_memory(FALLBACK_NAME)),
             queue: Queue::new(),
             updates,
+            tray_missing: AtomicBool::new(false),
+            screenshots: None,
             problems: Mutex::new(Vec::new()),
         }
     }
@@ -75,10 +86,249 @@ impl SettingsState {
     }
 }
 
+/// What Settings says when another app holds the shortcut.
+pub const SHORTCUT_IN_USE: &str = "That shortcut is in use by another app.";
+/// What Settings says about a shortcut that can't be a global shortcut.
+#[cfg(target_os = "macos")]
+pub const INVALID_SHORTCUT: &str = "That shortcut can't be used. Hold ⌘, ⌃ or ⌥ and press a key.";
+#[cfg(not(target_os = "macos"))]
+pub const INVALID_SHORTCUT: &str = "That shortcut can't be used. Hold Ctrl or Alt and press a key.";
+const SHORTCUT_PROBLEM_PREFIX: &str = "Screenshot shortcut ";
+
+/// An accelerator as the Mac writes it, in the accelerator's own order: `CmdOrCtrl+Shift+2` is
+/// `⌘⇧2`.
+pub fn shortcut_symbols(accelerator: &str) -> String {
+    accelerator
+        .split('+')
+        .map(|part| match part.trim().to_uppercase().as_str() {
+            "CMDORCTRL" | "CMDORCONTROL" | "COMMANDORCONTROL" | "COMMANDORCTRL" | "CMD"
+            | "COMMAND" | "SUPER" | "META" => "⌘".to_string(),
+            "CTRL" | "CONTROL" => "⌃".to_string(),
+            "ALT" | "OPTION" => "⌥".to_string(),
+            "SHIFT" => "⇧".to_string(),
+            _ => {
+                let p = part.trim();
+                p.strip_prefix("Key")
+                    .or_else(|| p.strip_prefix("Digit"))
+                    .unwrap_or(p)
+                    .to_string()
+            }
+        })
+        .collect()
+}
+
+/// The key with the Windows logo, as the PC's OS names it.
+const SUPER_WORD: &str = if cfg!(target_os = "linux") { "Super" } else { "Win" };
+
+/// An accelerator as Windows and Linux write it: `CmdOrCtrl+Shift+2` is `Ctrl+Shift+2`.
+pub fn shortcut_words(accelerator: &str) -> String {
+    accelerator
+        .split('+')
+        .map(|part| match part.trim().to_uppercase().as_str() {
+            "CMDORCTRL" | "CMDORCONTROL" | "COMMANDORCONTROL" | "COMMANDORCTRL" | "CTRL"
+            | "CONTROL" => "Ctrl".to_string(),
+            "CMD" | "COMMAND" | "SUPER" | "META" => SUPER_WORD.to_string(),
+            "ALT" | "OPTION" => "Alt".to_string(),
+            "SHIFT" => "Shift".to_string(),
+            _ => {
+                let p = part.trim();
+                p.strip_prefix("Key")
+                    .or_else(|| p.strip_prefix("Digit"))
+                    .unwrap_or(p)
+                    .to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// An accelerator as this OS writes it: [`shortcut_symbols`] on the Mac, [`shortcut_words`]
+/// on Windows and Linux.
+pub fn shortcut_text(accelerator: &str) -> String {
+    if cfg!(target_os = "macos") {
+        shortcut_symbols(accelerator)
+    } else {
+        shortcut_words(accelerator)
+    }
+}
+
+/// The menu and Settings line for a shortcut another app held at launch.
+pub fn shortcut_problem(accelerator: &str) -> String {
+    format!(
+        "{SHORTCUT_PROBLEM_PREFIX}{} is in use by another app",
+        shortcut_text(accelerator)
+    )
+}
+
+/// Whether `accelerator` can be the screenshot shortcut: the global-shortcut plugin parses it,
+/// and it holds ⌘, ⌃ or ⌥ (a bare key or Shift+key would take that key from every app).
+pub fn validate_shortcut(accelerator: &str) -> Result<(), String> {
+    use tauri_plugin_global_shortcut::{Modifiers, Shortcut};
+    let parsed: Shortcut = accelerator
+        .parse()
+        .map_err(|_| INVALID_SHORTCUT.to_string())?;
+    if parsed
+        .mods
+        .intersects(Modifiers::SUPER | Modifiers::CONTROL | Modifiers::ALT)
+    {
+        Ok(())
+    } else {
+        Err(INVALID_SHORTCUT.into())
+    }
+}
+
+/// Registers and unregisters the screenshot shortcut: the global-shortcut plugin in the app, a
+/// fake in tests.
+pub trait ShortcutRegistrar: Send + Sync {
+    fn register(&self, accelerator: &str) -> Result<(), String>;
+    fn unregister(&self, accelerator: &str);
+    /// Why this desktop gives apps no global shortcut at all, if it gives none (Linux: Wayland
+    /// desktops other than GNOME). Then no shortcut is "in use by another app".
+    fn unavailable(&self) -> Option<String> {
+        None
+    }
+}
+
+/// The screenshot side of Settings: its settings, permission and the shortcut registered now.
+pub struct Screenshots {
+    /// macOS 14 or later.
+    pub supported: bool,
+    pub settings: Arc<ScreenshotSettings>,
+    grabber: Arc<dyn ScreenGrabber>,
+    registrar: Arc<dyn ShortcutRegistrar>,
+    /// The accelerator registered now; `None` while none is (the saved one was taken).
+    registered: Mutex<Option<String>>,
+}
+
+impl Screenshots {
+    pub fn new(
+        supported: bool,
+        settings: Arc<ScreenshotSettings>,
+        grabber: Arc<dyn ScreenGrabber>,
+        registrar: Arc<dyn ShortcutRegistrar>,
+    ) -> Screenshots {
+        Screenshots {
+            supported,
+            settings,
+            grabber,
+            registrar,
+            registered: Mutex::new(None),
+        }
+    }
+
+    /// Registers the saved shortcut (at launch).
+    pub fn register_saved(&self) -> Result<(), String> {
+        let shortcut = self.settings.get().shortcut;
+        let mut registered = self.registered.lock().unwrap();
+        self.registrar.register(&shortcut)?;
+        *registered = Some(shortcut);
+        Ok(())
+    }
+
+    /// Why this desktop has no screenshot shortcut, if it has none.
+    pub fn shortcut_unavailable(&self) -> Option<String> {
+        self.registrar.unavailable()
+    }
+
+    /// Whether the saved shortcut is registered now.
+    pub fn is_registered(&self) -> bool {
+        self.registered.lock().unwrap().as_deref() == Some(self.settings.get().shortcut.as_str())
+    }
+
+    /// Makes `shortcut` the screenshot shortcut at once. An invalid one changes nothing; one that
+    /// another app holds keeps the old one registered.
+    pub fn change_shortcut(&self, shortcut: &str) -> Result<ScreenshotConfig, String> {
+        if !self.supported {
+            return Err("Screenshots need macOS 14 Sonoma or later.".into());
+        }
+        validate_shortcut(shortcut)?;
+        let mut registered = self.registered.lock().unwrap();
+        if registered.as_deref() == Some(shortcut) {
+            return Ok(self.settings.get());
+        }
+        let old = registered.take();
+        if let Some(old) = &old {
+            self.registrar.unregister(old);
+        }
+        let put_back = |registered: &mut Option<String>| {
+            if let Some(old) = &old {
+                if self.registrar.register(old).is_ok() {
+                    *registered = Some(old.clone());
+                }
+            }
+        };
+        if self.registrar.register(shortcut).is_err() {
+            put_back(&mut registered);
+            return Err(SHORTCUT_IN_USE.into());
+        }
+        match self.settings.set_shortcut(shortcut.to_string()) {
+            Ok(cfg) => {
+                *registered = Some(shortcut.to_string());
+                Ok(cfg)
+            }
+            Err(e) => {
+                self.registrar.unregister(shortcut);
+                put_back(&mut registered);
+                Err(format!("Could not save the shortcut: {e}"))
+            }
+        }
+    }
+
+    pub fn view(&self) -> ScreenshotsView {
+        let cfg = self.settings.get();
+        let shortcut_error = (self.supported && !self.is_registered()).then(|| {
+            self.registrar
+                .unavailable()
+                .unwrap_or_else(|| SHORTCUT_IN_USE.into())
+        });
+        ScreenshotsView {
+            supported: self.supported,
+            permission: if self.supported {
+                self.grabber.permission()
+            } else {
+                CapturePermission::Unsupported
+            },
+            shortcut: cfg.shortcut,
+            goes_to: cfg.goes_to,
+            picker_style: cfg.picker_style,
+            shortcut_error,
+        }
+    }
+}
+
+/// What Settings shows in its Screenshots group and the Screen Recording row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScreenshotsView {
+    pub supported: bool,
+    pub permission: CapturePermission,
+    /// The accelerator, e.g. `CmdOrCtrl+Shift+2`.
+    pub shortcut: String,
+    pub goes_to: GoesTo,
+    pub picker_style: PickerStyle,
+    /// The saved shortcut is not registered (another app holds it).
+    pub shortcut_error: Option<String>,
+}
+
+impl ScreenshotsView {
+    fn unsupported() -> ScreenshotsView {
+        let cfg = ScreenshotConfig::default();
+        ScreenshotsView {
+            supported: false,
+            permission: CapturePermission::Unsupported,
+            shortcut: cfg.shortcut,
+            goes_to: cfg.goes_to,
+            picker_style: cfg.picker_style,
+            shortcut_error: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PermissionsView {
     pub accessibility: bool,
     pub notifications: NotificationStatus,
+    /// Linux Wayland: whether the app may press keys through the desktop. `None` elsewhere.
+    pub keyboard: Option<crate::delivery::linux_rules::KeyboardStatus>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -107,6 +357,15 @@ pub struct Status {
     /// Windows: the Wi-Fi the QR code's address is on is set to Public, where Windows Firewall
     /// blocks phones. Always false on macOS.
     pub network_public: bool,
+    /// Linux: the desktop shows no tray icons (stock GNOME), so Settings says so. Always false
+    /// elsewhere.
+    pub tray_missing: bool,
+    /// Linux: `x11` or `wayland`. `None` elsewhere, and without a graphical session.
+    pub session: Option<&'static str>,
+    pub screenshots: ScreenshotsView,
+    /// Screen recording's settings and microphone permission; `get_status` fills it in
+    /// (`None` before recording is set up).
+    pub recording: Option<crate::recording::ui::RecordingView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -155,6 +414,7 @@ pub(crate) fn build_status(
         permissions: PermissionsView {
             accessibility: s.permissions.accessibility(),
             notifications: s.permissions.notifications(),
+            keyboard: s.permissions.keyboard(),
         },
         pair_request: s.pair_requests.pending(),
         phone_name: PhoneNameView::from(s.phone_name.as_ref()),
@@ -167,6 +427,16 @@ pub(crate) fn build_status(
         update: s.updates.view(),
         platform: crate::platform::Platform::current(),
         network_public: false,
+        tray_missing: s.tray_missing.load(Ordering::Relaxed),
+        #[cfg(target_os = "linux")]
+        session: crate::delivery::linux::current_session_label(),
+        #[cfg(not(target_os = "linux"))]
+        session: None,
+        screenshots: s
+            .screenshots
+            .as_ref()
+            .map_or_else(ScreenshotsView::unsupported, |shots| shots.view()),
+        recording: None,
     }
 }
 
@@ -174,8 +444,29 @@ pub(crate) fn build_status(
 #[tauri::command]
 pub fn install_update(app: AppHandle, state: State<'_, Arc<SettingsState>>) -> Result<(), String> {
     let s = state.inner();
-    tauri::async_runtime::spawn(crate::updates::install(app, s.updates.clone(), s.queue.clone()));
+    crate::updates::start_install(app, s.updates.clone(), s.queue.clone());
     Ok(())
+}
+
+/// Check for an update now. Settings reads what it found from the next status poll.
+/// Development builds never check.
+#[tauri::command]
+pub async fn check_for_updates(
+    app: AppHandle,
+    state: State<'_, Arc<SettingsState>>,
+) -> Result<(), String> {
+    if !crate::updates::should_check(cfg!(debug_assertions)) {
+        return Ok(());
+    }
+    let updates = state.inner().updates.clone();
+    crate::updates::check_now(&app, &updates, crate::updates::Announce::Quiet).await;
+    Ok(())
+}
+
+/// Open a new GitHub issue on the bug report form, with the version and system filled in.
+#[tauri::command]
+pub fn report_issue() {
+    crate::report_issue::open();
 }
 
 /// Rotate the pairing token and return the new URLs.
@@ -205,6 +496,7 @@ pub async fn get_status(
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
         let mut status = build_status(&state, host.as_deref(), ip, launch, &exe);
+        status.recording = crate::recording::ui::settings_view(&app);
         status.network_public = hostname::lan_ipv4()
             .and_then(crate::platform::network_is_public)
             .unwrap_or(false);
@@ -345,9 +637,142 @@ pub async fn choose_delivery_folder(
     .map_err(|e| format!("Could not choose a folder: {e}"))?
 }
 
+/// A recorded shortcut becomes the screenshot shortcut at once; the launch's "in use" problem
+/// goes once one is registered.
+pub(crate) fn apply_screenshot_shortcut(
+    s: &SettingsState,
+    shortcut: &str,
+) -> Result<ScreenshotConfig, String> {
+    let shots = s
+        .screenshots
+        .as_ref()
+        .ok_or("Screenshots are not available here.")?;
+    let cfg = shots.change_shortcut(shortcut)?;
+    s.problems
+        .lock()
+        .unwrap()
+        .retain(|p| !p.starts_with(SHORTCUT_PROBLEM_PREFIX));
+    Ok(cfg)
+}
+
+/// Async: registering waits on the main thread, so it must not run there.
+#[tauri::command]
+pub async fn set_screenshot_shortcut(
+    state: State<'_, Arc<SettingsState>>,
+    shortcut: String,
+) -> Result<ScreenshotConfig, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || apply_screenshot_shortcut(&state, &shortcut))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+pub(crate) fn apply_picker_style(
+    s: &SettingsState,
+    style: PickerStyle,
+) -> Result<ScreenshotConfig, String> {
+    let shots = s
+        .screenshots
+        .as_ref()
+        .ok_or("Screenshots are not available here.")?;
+    shots
+        .settings
+        .set_picker_style(style)
+        .map_err(|e| format!("Could not save the picker style: {e}"))
+}
+
+/// Settings' Picker style: Glow or Frosted, used from the next ⌘⇧2.
+#[tauri::command]
+pub fn set_screenshot_picker_style(
+    state: State<'_, Arc<SettingsState>>,
+    style: PickerStyle,
+) -> Result<ScreenshotConfig, String> {
+    apply_picker_style(&state, style)
+}
+
+/// Settings' Screen recordings shortcut. Async: registering waits on the main thread.
+#[tauri::command]
+pub async fn set_recording_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::recording::ui::change_shortcut(&app, &shortcut).map(|_| ())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn set_recording_goes_to(app: AppHandle, goes_to: GoesTo) -> Result<(), String> {
+    crate::recording::ui::update_settings(&app, |c| c.goes_to = goes_to).map(|_| ())
+}
+
+#[tauri::command]
+pub fn set_recording_format(
+    app: AppHandle,
+    format: crate::recording::model::Format,
+) -> Result<(), String> {
+    crate::recording::ui::update_settings(&app, |c| c.format = format).map(|_| ())
+}
+
+/// The countdown's length: 3, 5 or 10 seconds; anything else is saved as 3.
+#[tauri::command]
+pub fn set_recording_countdown(app: AppHandle, seconds: u8) -> Result<(), String> {
+    crate::recording::ui::update_settings(&app, |c| c.countdown_s = seconds).map(|_| ())
+}
+
+/// When the recording starts after the pick: now, after the countdown, or on a key (Settings,
+/// and the picker's toolbar in Video mode).
+#[tauri::command]
+pub fn set_recording_start(
+    app: AppHandle,
+    start: crate::recording::settings::StartMode,
+) -> Result<(), String> {
+    crate::recording::ui::update_settings(&app, |c| c.start = start).map(|_| ())
+}
+
+#[tauri::command]
+pub fn set_recording_computer_audio(app: AppHandle, enabled: bool) -> Result<(), String> {
+    crate::recording::ui::update_settings(&app, |c| c.computer_audio = enabled).map(|_| ())
+}
+
+#[tauri::command]
+pub fn set_recording_show_clicks(app: AppHandle, enabled: bool) -> Result<(), String> {
+    crate::recording::ui::update_settings(&app, |c| c.show_clicks = enabled).map(|_| ())
+}
+
+/// Settings' Microphone: a device id, or `null` for off. Also the device the ready control's
+/// Mic restores. Async: the first device asks the system for microphone access.
+#[tauri::command]
+pub async fn set_recording_mic_device(
+    app: AppHandle,
+    device: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::recording::ui::set_mic_device(&app, device).map(|_| ())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub fn open_permission_settings(state: State<'_, Arc<SettingsState>>, which: PermissionPane) {
-    state.permissions.open_settings(which);
+    open_permission_pane(&state, which);
+}
+
+/// Opens a permission's pane in System Settings. macOS lists an app under Screen Recording or
+/// Accessibility only once it has asked for access, so while one is off it is asked for first
+/// (Screen Recording only where screenshots are supported).
+fn open_permission_pane(s: &SettingsState, which: PermissionPane) {
+    if which == PermissionPane::Accessibility && !s.permissions.accessibility() {
+        s.permissions.prompt_accessibility();
+    }
+    if which == PermissionPane::ScreenRecording {
+        if let Some(shots) = s.screenshots.as_ref().filter(|shots| shots.supported) {
+            if shots.grabber.permission() == CapturePermission::Denied {
+                shots.grabber.request_permission();
+            }
+        }
+    }
+    s.permissions.open_settings(which);
 }
 
 #[cfg(test)]
@@ -356,6 +781,8 @@ mod tests {
     use crate::config::Paths;
     use crate::delivery::DeliverySettings;
     use crate::phone_server::Presence;
+    use crate::screenshot::settings::{GoesTo, PickerStyle, DEFAULT_SHORTCUT};
+    use crate::screenshot::CapturePermission;
     use std::sync::Arc;
 
     struct FakePermissions;
@@ -459,6 +886,20 @@ mod tests {
     }
 
     #[test]
+    fn status_serializes_the_keyboard_and_session_as_snake_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = build_status(&state(dir.path()), None, None, false, "x");
+        // The fake has no keyboard, like macOS and Windows.
+        let v = serde_json::to_value(&st).unwrap();
+        assert!(v["permissions"]["keyboard"].is_null());
+        st.permissions.keyboard = Some(crate::delivery::linux_rules::KeyboardStatus::NotAsked);
+        st.session = Some("wayland");
+        let v = serde_json::to_value(&st).unwrap();
+        assert_eq!(v["permissions"]["keyboard"], "not_asked");
+        assert_eq!(v["session"], "wayland");
+    }
+
+    #[test]
     fn status_contains_mcp_url_and_urls() {
         let dir = tempfile::tempdir().unwrap();
         let s = state(dir.path());
@@ -498,6 +939,18 @@ mod tests {
     }
 
     #[test]
+    fn status_reports_a_missing_tray_only_when_the_app_found_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = state(dir.path());
+        assert!(!build_status(&s, None, None, false, "x").tray_missing);
+        s.tray_missing.store(true, Ordering::Relaxed);
+        assert!(build_status(&s, None, None, false, "x").tray_missing);
+        // A host that appears later clears it.
+        s.tray_missing.store(false, Ordering::Relaxed);
+        assert!(!build_status(&s, None, None, false, "x").tray_missing);
+    }
+
+    #[test]
     fn status_reports_problems() {
         let dir = tempfile::tempdir().unwrap();
         let s = state(dir.path());
@@ -533,6 +986,380 @@ mod tests {
                 prompt: "first".into()
             })
         );
+    }
+
+    #[test]
+    fn status_without_screenshots_says_unsupported() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = state(dir.path());
+        let v = build_status(&s, None, None, false, "x").screenshots;
+        assert!(!v.supported);
+        assert_eq!(v.permission, CapturePermission::Unsupported);
+        assert_eq!(v.shortcut, DEFAULT_SHORTCUT);
+    }
+
+    #[test]
+    fn shortcuts_show_as_mac_symbols() {
+        assert_eq!(shortcut_symbols("CmdOrCtrl+Shift+2"), "⌘⇧2");
+        assert_eq!(shortcut_symbols("Ctrl+Alt+KeyA"), "⌃⌥A");
+        assert_eq!(shortcut_symbols("Cmd+Digit5"), "⌘5");
+        assert_eq!(shortcut_symbols("Super+F5"), "⌘F5");
+        assert_eq!(
+            shortcut_problem(DEFAULT_SHORTCUT),
+            format!(
+                "Screenshot shortcut {} is in use by another app",
+                DEFAULT_SHORTCUT_TEXT
+            )
+        );
+    }
+
+    /// The default shortcut as this OS writes it.
+    const DEFAULT_SHORTCUT_TEXT: &str = if cfg!(target_os = "macos") {
+        "⌘⇧2"
+    } else {
+        "Alt+Shift+2"
+    };
+
+    #[test]
+    fn shortcuts_show_as_windows_words() {
+        assert_eq!(shortcut_words("CmdOrCtrl+Shift+2"), "Ctrl+Shift+2");
+        assert_eq!(shortcut_words("Ctrl+Alt+KeyA"), "Ctrl+Alt+A");
+        assert_eq!(
+            shortcut_words("Super+Digit5"),
+            if cfg!(target_os = "linux") { "Super+5" } else { "Win+5" }
+        );
+        assert_eq!(shortcut_words("Alt+F5"), "Alt+F5");
+    }
+
+    /// The global-shortcut plugin, faked: `taken` are held by other apps.
+    #[derive(Default)]
+    struct FakeRegistrar {
+        none_here: Option<String>,
+        taken: Mutex<Vec<String>>,
+        registered: Mutex<Vec<String>>,
+        calls: Mutex<Vec<String>>,
+    }
+    impl ShortcutRegistrar for FakeRegistrar {
+        fn unavailable(&self) -> Option<String> {
+            self.none_here.clone()
+        }
+        fn register(&self, accelerator: &str) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("register {accelerator}"));
+            if let Some(why) = &self.none_here {
+                return Err(why.clone());
+            }
+            if self.taken.lock().unwrap().iter().any(|t| t == accelerator) {
+                return Err("already registered".into());
+            }
+            self.registered.lock().unwrap().push(accelerator.into());
+            Ok(())
+        }
+        fn unregister(&self, accelerator: &str) {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("unregister {accelerator}"));
+            self.registered.lock().unwrap().retain(|r| r != accelerator);
+        }
+    }
+
+    struct FakeGrabber(CapturePermission);
+    impl crate::screenshot::ScreenGrabber for FakeGrabber {
+        fn permission(&self) -> CapturePermission {
+            self.0
+        }
+        fn request_permission(&self) {}
+        fn grab(&self) -> anyhow::Result<crate::screenshot::Frozen> {
+            anyhow::bail!("not in tests")
+        }
+    }
+
+    fn with_screenshots(
+        dir: &std::path::Path,
+        taken: &[&str],
+    ) -> (SettingsState, Arc<Screenshots>, Arc<FakeRegistrar>) {
+        let mut s = state(dir);
+        let registrar = Arc::new(FakeRegistrar::default());
+        *registrar.taken.lock().unwrap() = taken.iter().map(|t| t.to_string()).collect();
+        let shots = Arc::new(Screenshots::new(
+            true,
+            ScreenshotSettings::load(&dir.join("screenshot.json")),
+            Arc::new(FakeGrabber(CapturePermission::Denied)),
+            registrar.clone(),
+        ));
+        s.screenshots = Some(shots.clone());
+        (s, shots, registrar)
+    }
+
+    #[test]
+    fn status_shows_the_screenshot_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, shots, _) = with_screenshots(dir.path(), &[]);
+        shots.register_saved().unwrap();
+        shots.settings.set_goes_to(GoesTo::Folder).unwrap();
+        let v = build_status(&s, None, None, false, "x").screenshots;
+        assert!(v.supported);
+        assert_eq!(v.permission, CapturePermission::Denied);
+        assert_eq!(v.shortcut, DEFAULT_SHORTCUT);
+        assert_eq!(v.goes_to, GoesTo::Folder);
+        assert_eq!(v.picker_style, PickerStyle::Glow);
+        assert_eq!(v.shortcut_error, None);
+        let json = serde_json::to_value(&v).unwrap();
+        assert_eq!(json["permission"], "denied");
+        assert_eq!(json["goes_to"], "folder");
+        assert_eq!(json["picker_style"], "glow");
+    }
+
+    /// Logs what a permission button does, in order.
+    #[derive(Default)]
+    struct PaneLog(Mutex<Vec<String>>);
+    /// The log, and whether Accessibility is allowed.
+    struct LoggingPermissions(Arc<PaneLog>, bool);
+    impl Permissions for LoggingPermissions {
+        fn accessibility(&self) -> bool {
+            self.1
+        }
+        fn notifications(&self) -> NotificationStatus {
+            NotificationStatus::Denied
+        }
+        fn prompt_accessibility(&self) {
+            self.0 .0.lock().unwrap().push("prompt".into());
+        }
+        fn open_settings(&self, which: PermissionPane) {
+            self.0 .0.lock().unwrap().push(format!("open {which:?}"));
+        }
+    }
+    struct LoggingGrabber(CapturePermission, Arc<PaneLog>);
+    impl crate::screenshot::ScreenGrabber for LoggingGrabber {
+        fn permission(&self) -> CapturePermission {
+            self.0
+        }
+        fn request_permission(&self) {
+            self.1 .0.lock().unwrap().push("request".into());
+        }
+        fn grab(&self) -> anyhow::Result<crate::screenshot::Frozen> {
+            anyhow::bail!("not in tests")
+        }
+    }
+
+    fn pane_log(
+        supported: bool,
+        permission: CapturePermission,
+        which: PermissionPane,
+    ) -> Vec<String> {
+        pane_log_trusted(supported, permission, which, true)
+    }
+
+    fn pane_log_trusted(
+        supported: bool,
+        permission: CapturePermission,
+        which: PermissionPane,
+        trusted: bool,
+    ) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Arc::new(PaneLog::default());
+        let mut s = state(dir.path());
+        s.permissions = Arc::new(LoggingPermissions(log.clone(), trusted));
+        s.screenshots = Some(Arc::new(Screenshots::new(
+            supported,
+            ScreenshotSettings::load(&dir.path().join("screenshot.json")),
+            Arc::new(LoggingGrabber(permission, log.clone())),
+            Arc::new(FakeRegistrar::default()),
+        )));
+        open_permission_pane(&s, which);
+        let v = log.0.lock().unwrap().clone();
+        v
+    }
+
+    #[test]
+    fn screen_recording_button_asks_for_access_before_opening_the_pane() {
+        use CapturePermission::*;
+        use PermissionPane::*;
+        // macOS lists the app under Screen Recording only after it asked.
+        assert_eq!(
+            pane_log(true, Denied, ScreenRecording),
+            ["request", "open ScreenRecording"]
+        );
+        // Already granted, unsupported OS, or another pane: no request.
+        assert_eq!(
+            pane_log(true, Granted, ScreenRecording),
+            ["open ScreenRecording"]
+        );
+        assert_eq!(
+            pane_log(false, Denied, ScreenRecording),
+            ["open ScreenRecording"]
+        );
+        assert_eq!(
+            pane_log(true, Unsupported, ScreenRecording),
+            ["open ScreenRecording"]
+        );
+        assert_eq!(
+            pane_log(true, Denied, Accessibility),
+            ["open Accessibility"]
+        );
+    }
+
+    #[test]
+    fn accessibility_button_asks_before_opening_the_pane_until_allowed() {
+        use CapturePermission::*;
+        use PermissionPane::*;
+        // macOS lists the app under Accessibility only after it asked, and its own prompt
+        // explains what to do there.
+        assert_eq!(
+            pane_log_trusted(true, Granted, Accessibility, false),
+            ["prompt", "open Accessibility"]
+        );
+        assert_eq!(
+            pane_log_trusted(true, Granted, Accessibility, true),
+            ["open Accessibility"]
+        );
+        // Other panes never prompt for Accessibility.
+        assert_eq!(
+            pane_log_trusted(true, Granted, Notifications, false),
+            ["open Notifications"]
+        );
+    }
+
+    #[test]
+    fn picker_style_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _, _) = with_screenshots(dir.path(), &[]);
+        let c = apply_picker_style(&s, PickerStyle::Frosted).unwrap();
+        assert_eq!(c.picker_style, PickerStyle::Frosted);
+        assert_eq!(
+            build_status(&s, None, None, false, "x")
+                .screenshots
+                .picker_style,
+            PickerStyle::Frosted
+        );
+    }
+
+    #[test]
+    fn taken_shortcut_keeps_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, shots, reg) = with_screenshots(dir.path(), &["CmdOrCtrl+Shift+5"]);
+        shots.register_saved().unwrap();
+        let err = apply_screenshot_shortcut(&s, "CmdOrCtrl+Shift+5").unwrap_err();
+        assert_eq!(err, "That shortcut is in use by another app.");
+        assert_eq!(*reg.registered.lock().unwrap(), vec![DEFAULT_SHORTCUT]);
+        assert_eq!(shots.settings.get().shortcut, DEFAULT_SHORTCUT);
+        let v = build_status(&s, None, None, false, "x").screenshots;
+        assert_eq!(v.shortcut, DEFAULT_SHORTCUT);
+        assert_eq!(v.shortcut_error, None);
+    }
+
+    #[test]
+    fn a_new_shortcut_replaces_the_old_one_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, shots, reg) = with_screenshots(dir.path(), &[]);
+        shots.register_saved().unwrap();
+        let c = apply_screenshot_shortcut(&s, "CmdOrCtrl+Shift+5").unwrap();
+        assert_eq!(c.shortcut, "CmdOrCtrl+Shift+5");
+        assert_eq!(*reg.registered.lock().unwrap(), vec!["CmdOrCtrl+Shift+5"]);
+        assert_eq!(
+            ScreenshotSettings::load(&dir.path().join("screenshot.json"))
+                .get()
+                .shortcut,
+            "CmdOrCtrl+Shift+5"
+        );
+        assert!(shots.is_registered());
+    }
+
+    #[test]
+    fn an_invalid_shortcut_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, shots, reg) = with_screenshots(dir.path(), &[]);
+        shots.register_saved().unwrap();
+        reg.calls.lock().unwrap().clear();
+        for bad in [
+            "",
+            "nonsense",
+            "CmdOrCtrl+Shift",
+            "Cmd+Nope",
+            "2",
+            "Shift+2",
+        ] {
+            let err = apply_screenshot_shortcut(&s, bad).unwrap_err();
+            assert_eq!(err, INVALID_SHORTCUT, "{bad:?}");
+        }
+        assert!(reg.calls.lock().unwrap().is_empty());
+        assert_eq!(*reg.registered.lock().unwrap(), vec![DEFAULT_SHORTCUT]);
+        assert_eq!(shots.settings.get().shortcut, DEFAULT_SHORTCUT);
+    }
+
+    #[test]
+    fn a_desktop_without_shortcuts_says_so_instead_of_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = state(dir.path());
+        let registrar = Arc::new(FakeRegistrar {
+            none_here: Some("This desktop gives apps no global shortcuts.".into()),
+            ..Default::default()
+        });
+        let shots = Arc::new(Screenshots::new(
+            true,
+            ScreenshotSettings::load(&dir.path().join("screenshot.json")),
+            Arc::new(FakeGrabber(CapturePermission::Denied)),
+            registrar,
+        ));
+        s.screenshots = Some(shots.clone());
+        assert!(shots.register_saved().is_err());
+        assert_eq!(
+            shots.shortcut_unavailable().as_deref(),
+            Some("This desktop gives apps no global shortcuts.")
+        );
+        let st = build_status(&s, None, None, false, "x");
+        assert_eq!(
+            st.screenshots.shortcut_error.as_deref(),
+            Some("This desktop gives apps no global shortcuts.")
+        );
+        assert!(st.problems.is_empty());
+    }
+
+    #[test]
+    fn a_shortcut_taken_at_launch_is_reported_until_another_is_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, shots, reg) = with_screenshots(dir.path(), &[DEFAULT_SHORTCUT]);
+        assert!(shots.register_saved().is_err());
+        s.add_problem(shortcut_problem(DEFAULT_SHORTCUT));
+        let st = build_status(&s, None, None, false, "x");
+        assert_eq!(
+            st.screenshots.shortcut_error.as_deref(),
+            Some("That shortcut is in use by another app.")
+        );
+        assert_eq!(
+            st.problems,
+            vec![format!(
+                "Screenshot shortcut {DEFAULT_SHORTCUT_TEXT} is in use by another app"
+            )]
+        );
+        // Nothing was registered, so nothing is unregistered.
+        apply_screenshot_shortcut(&s, "CmdOrCtrl+Shift+6").unwrap();
+        assert!(!reg
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.starts_with("unregister")));
+        let st = build_status(&s, None, None, false, "x");
+        assert_eq!(st.screenshots.shortcut_error, None);
+        assert!(st.problems.is_empty());
+    }
+
+    #[test]
+    fn choosing_the_same_shortcut_again_retries_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, shots, reg) = with_screenshots(dir.path(), &[DEFAULT_SHORTCUT]);
+        assert!(shots.register_saved().is_err());
+        reg.taken.lock().unwrap().clear();
+        apply_screenshot_shortcut(&s, DEFAULT_SHORTCUT).unwrap();
+        assert_eq!(*reg.registered.lock().unwrap(), vec![DEFAULT_SHORTCUT]);
+        // Already registered: nothing to do.
+        reg.calls.lock().unwrap().clear();
+        apply_screenshot_shortcut(&s, DEFAULT_SHORTCUT).unwrap();
+        assert!(reg.calls.lock().unwrap().is_empty());
     }
 
     #[test]
