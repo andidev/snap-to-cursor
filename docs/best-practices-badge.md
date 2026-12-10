@@ -1,8 +1,8 @@
 # OpenSSF Best Practices badge: answers
 
 Answers for the **passing** level of the [OpenSSF Best Practices badge](https://www.bestpractices.dev/),
-ready to paste into the form. Drafted 2026-12-10 from the repository as it was then; check the
-one still open under **Before submitting** first. Sign in at bestpractices.dev with GitHub, add
+ready to paste into the form. Drafted 2026-12-10 from the repository as it was then; both items
+under **Before submitting** are done once #91 and #92 are merged. Sign in at bestpractices.dev with GitHub, add
 `https://github.com/andidev/snap-to-cursor`, and copy each answer and justification.
 
 Once the badge is earned, add it to the README beside the Scorecard badge; Scorecard's
@@ -16,9 +16,8 @@ Repository: `https://github.com/andidev/snap-to-cursor` (shortened to `REPO` bel
    were triaged as false positives and dismissed with reasons in the
    [Security tab](https://github.com/andidev/snap-to-cursor/security/code-scanning); the one
    that pointed at a real soundness gap (Windows version-block alignment) was fixed in #91.
-2. **Compiler warnings.** `warnings_fixed` requires that warnings are addressed. On macOS,
-   `cargo check --all-targets` gave 13 "never used" warnings for recording code that only
-   Windows and Linux use. Marking that code as Windows/Linux-only clears them.
+2. ~~**Compiler warnings.**~~ Done 2026-12-10: the 13 "never used" warnings on macOS, for
+   recording code only Windows and Linux use, are cleared in #92.
 
 ## Basics
 
@@ -80,7 +79,7 @@ Repository: `https://github.com/andidev/snap-to-cursor` (shortened to `REPO` bel
 | tests_are_added | Met | Recent pull requests add tests with their changes, e.g. `REPO/pull/87` (fuzz targets plus a regression test). |
 | tests_documented_added | Met | CONTRIBUTING.md states the test rule for pull requests. |
 | warnings | Met | Rust compiler warnings (on by default) and TypeScript `strict` mode, checked by `pnpm typecheck` in CI. |
-| warnings_fixed | **Before submitting, item 2** | Met once the 13 platform-only "never used" warnings are cleared. |
+| warnings_fixed | Met | No compiler warnings on macOS, Windows or Linux; platform-only code is marked so (`REPO/pull/92`). |
 | warnings_strict | Unmet (suggested) | Warnings don't fail the build yet; could add `cargo clippy -- -D warnings` to CI. |
 
 ## Security
