@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { GoesToToggle, type GoesTo } from "../screenshot/GoesToToggle";
-import { DARK_PILL, DoneButton, FrostedBar, TOOL_GROUP, toolButton } from "../screenshot/FrostedBar";
+import type { GoesTo } from "../screenshot/GoesToToggle";
+import { BarDivider, DARK_PILL, DoneButton, EDITOR_BACKDROP, EditorChrome, FrostedBar, TITLE_PT, TOOL_GROUP, toolButton } from "../screenshot/FrostedBar";
 import { modPrefix } from "../screenshot/platform";
-import { clampTrim, estimateBytes, formatEstimate, formatRange, MAX_GIF_MS, MIN_KEPT_MS, type Format } from "./trim";
+import { useSeparateSound } from "./sound";
+import { clampTrim, estimateBytes, fmtTenths, formatEstimate, formatRange, MAX_GIF_MS, MIN_KEPT_MS, type Format } from "./trim";
 
 /** `recording_editor_init`: the session's take, and what the page needs beside it. */
 export interface EditorView {
@@ -30,6 +31,8 @@ export interface EditorView {
   failed: string | null;
   /** What the export container is called: "WebM" when there is no H.264 encoder (absent: MP4). */
   video_label?: string;
+  /** The mic's level, 0–255 per `LEVEL_SLOT_MS` of take time; empty without the mic. */
+  levels?: number[];
 }
 
 interface Trim {
@@ -39,18 +42,29 @@ interface Trim {
 
 const GIF_HINT = "GIFs are kept under 30 s; trim to enable";
 const ESC_AGAIN_EVENT = "recording://esc-again";
+const FINISH_REQUEST_EVENT = "recording://finish-request";
 /** Room above the video, under it before the filmstrip, and kept clear for the bar, in points. */
-const TOP_PT = 22;
-const FILM_GAP_PT = 18;
+const TOP_PT = 22 + TITLE_PT;
+/** Room for the play head's time and the kept length's tag above the frames. */
+const FILM_GAP_PT = 40;
 const BAR_ROOM_PT = 64;
 const SIDE_PT = 24;
-/** The filmstrip: its thumbnails' height, its whole height with the labels, and its widest. */
+/** The filmstrip: its thumbnails' height, the labels' row under it, and its widest. */
 const THUMB_H = 52;
-const STRIP_H = 84;
+const LABELS_H = 32;
 const STRIP_MAX_W = 640;
+/** The mic's waveform lane under the frames, and the gap above it. */
+const WAVE_H = 28;
+const WAVE_GAP = 4;
+/** One mic level per this much take time (Rust's `LEVEL_SLOT_MS`). */
+const LEVEL_SLOT_MS = 50;
 /** A trim handle's arrow-key step, and with Shift, in ms. */
 const STEP_MS = 100;
 const BIG_STEP_MS = 1000;
+/** ← and → on the play head: one frame of the take (30 fps), or 1 s with Shift. */
+const FRAME_MS = 1000 / 30;
+/** The play head's time shows unless it sits this near a handle, whose own time shows. */
+const AT_HANDLE_MS = 50;
 
 /**
  * The editor in video mode, after a recording stops: the take plays on the stage (click it or
@@ -64,9 +78,16 @@ export default function VideoEditor() {
   const trimRef = useRef(trim);
   trimRef.current = trim;
   const [format, setFormat] = useState<Format>("mp4");
-  const [goesTo, setGoesTo] = useState<GoesTo>("clipboard");
   const [playing, setPlaying] = useState(false);
   const [playhead, setPlayhead] = useState(0);
+  const playheadRef = useRef(0);
+  playheadRef.current = playhead;
+  /** Trims to go back to (⌘Z) and forward again (⇧⌘Z). */
+  const undoStack = useRef<Trim[]>([]);
+  const redoStack = useRef<Trim[]>([]);
+  /** The trim a handle drag started from, for its undo. */
+  const dragFrom = useRef<Trim | null>(null);
+
   const [escArmed, setEscArmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -74,6 +95,8 @@ export default function VideoEditor() {
   const [gone, setGone] = useState(false);
   const [view, setView] = useState({ w: window.innerWidth, h: window.innerHeight });
   const video = useRef<HTMLVideoElement>(null);
+  // The take's sound beside the muted video, so its picture doesn't stop as the sound starts.
+  useSeparateSound(video, !!init?.mic && !!init?.video_url, init?.id);
   /** The trims sent to the app, in order; Done waits for the last. */
   const saving = useRef<Promise<unknown>>(Promise.resolve());
   const trimSeq = useRef(0);
@@ -87,16 +110,17 @@ export default function VideoEditor() {
         setTrimState({ start: i.trim.start_ms, end: i.trim.end_ms });
         setPlayhead(i.trim.start_ms);
         setFormat(i.format);
-        setGoesTo(i.goes_to);
         if (i.failed) setError(`Couldn't save the recording: ${i.failed}.`);
       })
       .catch((e) => setError(String(e)));
     const un = listen(ESC_AGAIN_EVENT, () => setEscArmed(true));
+    const finish = listen(FINISH_REQUEST_EVENT, () => void doneRef.current(true));
     const resize = () => setView({ w: window.innerWidth, h: window.innerHeight });
     window.addEventListener("resize", resize);
     return () => {
       live = false;
       void un.then((f) => f());
+      void finish.then((f) => f());
       window.removeEventListener("resize", resize);
     };
   }, []);
@@ -112,6 +136,15 @@ export default function VideoEditor() {
 
   // ---- Playing ------------------------------------------------------------------------------
 
+  /**
+   * Where playing stops: the kept range's end, or, started past it, the take's end. Set on
+   * every play and every jump while playing.
+   */
+  const stopAtEnd = useRef(true);
+  const playFrom = (ms: number) => {
+    stopAtEnd.current = ms < trim.end - 50;
+  };
+
   const togglePlay = useCallback(() => {
     const v = video.current;
     if (!v) return;
@@ -119,14 +152,21 @@ export default function VideoEditor() {
       v.pause();
       return;
     }
-    // Plays the kept range: from its start when outside it or at its end.
-    const at = v.currentTime * 1000;
-    if (at < trim.start || at >= trim.end - 50) v.currentTime = trim.start / 1000;
-    setPlayhead(v.currentTime * 1000);
+    // Plays from the play head, wherever it is; stopped at the kept range's end (or the
+    // take's), it starts over from the kept range's start.
+    let at = v.currentTime * 1000;
+    const atStop = Math.abs(at - trim.end) < 50 || at >= total - 50;
+    if (atStop) {
+      at = trim.start;
+      v.currentTime = at / 1000;
+    }
+    playFrom(at);
+    setPlayhead(at);
     void v.play()?.catch(() => {});
-  }, [trim]);
+  }, [trim, total]);
 
-  // While playing: the playhead follows, and the kept range's end stops it.
+  // While playing: the playhead follows, and the kept range's end stops it (when it started
+  // before it).
   useEffect(() => {
     if (!playing) return;
     let frame = 0;
@@ -134,7 +174,7 @@ export default function VideoEditor() {
       const v = video.current;
       if (!v) return;
       const at = v.currentTime * 1000;
-      if (at >= trim.end) {
+      if (stopAtEnd.current && at >= trim.end) {
         v.pause();
         v.currentTime = trim.end / 1000;
         setPlayhead(trim.end);
@@ -154,6 +194,16 @@ export default function VideoEditor() {
       v.currentTime = ms / 1000;
     }
     setPlayhead(ms);
+  };
+
+  /**
+   * Hovering the strip shows that moment in the player (skimming) without moving the play
+   * head; `null` (the pointer left) shows the play head's frame again. Not while playing.
+   */
+  const skim = (ms: number | null) => {
+    const v = video.current;
+    if (!v || !v.paused) return;
+    v.currentTime = (ms ?? playheadRef.current) / 1000;
   };
 
   // ---- Trim ---------------------------------------------------------------------------------
@@ -177,22 +227,65 @@ export default function VideoEditor() {
     [total],
   );
 
+  /** A trim the person made: undoable. */
+  const commitTrim = useCallback(
+    (from: Trim, next: Trim) => {
+      if (from.start === next.start && from.end === next.end) return;
+      undoStack.current.push(from);
+      redoStack.current = [];
+      saveTrim(next);
+    },
+    [saveTrim],
+  );
+
+  /** ⌘Z (`back`) or ⇧⌘Z: the trim before or after, and the play head to its start. */
+  const undoRedo = (back: boolean) => {
+    const from = back ? undoStack.current : redoStack.current;
+    const to = back ? redoStack.current : undoStack.current;
+    const t = from.pop();
+    if (!t) return;
+    to.push(trimRef.current);
+    saveTrim(t);
+    seek(t.start);
+  };
+
   /** A handle moved to `ms`: it stops 1 s short of the other one. */
   const moved = (which: "start" | "end", ms: number, cur: Trim): Trim =>
     which === "start"
       ? { start: Math.max(0, Math.min(ms, cur.end - MIN_KEPT_MS)), end: cur.end }
       : { start: cur.start, end: Math.min(total, Math.max(ms, cur.start + MIN_KEPT_MS)) };
 
+  /** A range dragged out on the strip, from `a` to `b` in either order; at least 1 s long. */
+  const ranged = (a: number, b: number): Trim => {
+    let start = Math.min(a, b);
+    let end = Math.max(a, b);
+    if (end - start < MIN_KEPT_MS) {
+      // Grows the way it was dragged, then the other way at the take's ends.
+      if (b >= a) end = Math.min(total, start + MIN_KEPT_MS);
+      else start = Math.max(0, end - MIN_KEPT_MS);
+      if (end - start < MIN_KEPT_MS) {
+        if (start === 0) end = Math.min(total, MIN_KEPT_MS);
+        else start = Math.max(0, end - MIN_KEPT_MS);
+      }
+    }
+    return { start: Math.round(start), end: Math.round(end) };
+  };
+
   // ---- Done and Esc -------------------------------------------------------------------------
 
-  const done = useCallback(async () => {
+  // thenPick: the record shortcut asked for Done, and the Video picker opens after.
+  const done = useCallback(async (thenPick = false) => {
     if (busy || gone || !init) return;
     setBusy(true);
     setError(null);
     video.current?.pause();
     try {
       await saving.current.catch(() => {});
-      await invoke("recording_done", { format: gifOff ? "mp4" : format, goesTo });
+      await invoke("recording_done", {
+        format: gifOff ? "mp4" : format,
+        goesTo: "clipboard",
+        ...(thenPick ? { thenPick: true } : {}),
+      });
       // The app closes the window.
       setGone(true);
     } catch (e) {
@@ -200,7 +293,10 @@ export default function VideoEditor() {
     } finally {
       setBusy(false);
     }
-  }, [busy, gone, init, format, gifOff, goesTo]);
+  }, [busy, gone, init, format, gifOff]);
+  // The shortcut's listener is set up once; it calls the latest Done.
+  const doneRef = useRef(done);
+  doneRef.current = done;
 
   const esc = useCallback(async () => {
     if (busy || gone || !init) return;
@@ -220,7 +316,30 @@ export default function VideoEditor() {
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e: KeyboardEvent) => {
     if (gone) return;
-    const onButton = (e.target as HTMLElement | null)?.closest?.("button");
+    const target = e.target as HTMLElement | null;
+    const onButton = target?.closest?.("button");
+    const onHandle = target?.closest?.("[role=slider]");
+    const mod = e.metaKey || e.ctrlKey;
+    const k = e.key.toLowerCase();
+    if (mod && !e.altKey && (k === "z" || k === "y")) {
+      e.preventDefault();
+      undoRedo(k === "z" && !e.shiftKey);
+      return;
+    }
+    if (!mod && !e.altKey && !onHandle && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      e.preventDefault();
+      const step = (e.shiftKey ? 1000 : FRAME_MS) * (e.key === "ArrowLeft" ? -1 : 1);
+      seek(Math.round(Math.max(0, Math.min(total, playheadRef.current + step))));
+      return;
+    }
+    // I or S: the kept range starts at the play head; O or E: it ends there.
+    if (!mod && !e.altKey && !e.shiftKey && (k === "i" || k === "s" || k === "o" || k === "e")) {
+      e.preventDefault();
+      const cur = trimRef.current;
+      const which = k === "i" || k === "s" ? "start" : "end";
+      commitTrim(cur, moved(which, Math.round(playheadRef.current), cur));
+      return;
+    }
     if (e.key === " " && !onButton) {
       e.preventDefault();
       togglePlay();
@@ -247,33 +366,38 @@ export default function VideoEditor() {
     const step = (e.shiftKey ? BIG_STEP_MS : STEP_MS) * dir;
     const cur = trimRef.current;
     const next = moved(which, (which === "start" ? cur.start : cur.end) + step, cur);
-    saveTrim(next);
+    commitTrim(cur, next);
     seek(which === "start" ? next.start : next.end);
   }
 
   // ---- Render -------------------------------------------------------------------------------
 
-  if (gone || !init) return <div className="fixed inset-0 bg-[#dfe3ea]" />;
+  if (gone || !init) return <div className={`fixed inset-0 ${EDITOR_BACKDROP}`} />;
 
   // The take fits above the filmstrip and the bar, never larger than its own points.
   const pxW = init.width || video.current?.videoWidth || 16;
   const pxH = init.height || video.current?.videoHeight || 10;
   const availW = Math.max(40, view.w - 2 * SIDE_PT);
-  const availH = Math.max(40, view.h - TOP_PT - FILM_GAP_PT - STRIP_H - BAR_ROOM_PT);
+  const levels = init.levels ?? [];
+  const wave = levels.some((l) => l > 0);
+  const trackH = THUMB_H + (wave ? WAVE_GAP + WAVE_H : 0);
+  const availH = Math.max(40, view.h - TOP_PT - FILM_GAP_PT - trackH - LABELS_H - BAR_ROOM_PT);
   const k = Math.min(availW / pxW, availH / pxH, 1 / (window.devicePixelRatio || 1));
   const vw = pxW * k;
   const vh = pxH * k;
   const stripW = Math.min(STRIP_MAX_W, view.w - 2 * SIDE_PT);
   const label = formatRange(trim.start, trim.end, total);
   const [times, keptText] = label.range.split(" · ");
+  void label.of;
   const fmt: Format = gifOff ? "mp4" : format;
   const bytes = estimateBytes(fmt, { keptMs: kept, totalMs: total, takeBytes: init.take_bytes, width: pxW, height: pxH });
 
   return (
-    <div data-testid="video-editor" className="fixed inset-0 select-none overflow-hidden bg-[#dfe3ea]">
+    <div data-testid="video-editor" className={`fixed inset-0 select-none overflow-hidden ${EDITOR_BACKDROP}`}>
+      <EditorChrome />
       <div
         data-testid="video-box"
-        className="absolute cursor-pointer overflow-hidden bg-white shadow-[0_0_0_.5px_rgba(0,0,0,.12),0_2px_10px_rgba(0,0,0,.08)]"
+        className="absolute cursor-pointer overflow-hidden bg-black shadow-[0_0_0_.5px_rgba(255,255,255,.12),0_6px_24px_rgba(0,0,0,.35)]"
         style={{ left: (view.w - vw) / 2, top: TOP_PT, width: vw, height: vh }}
         onClick={togglePlay}
       >
@@ -312,9 +436,39 @@ export default function VideoEditor() {
         total={total}
         trim={trim}
         playhead={playhead}
+        levels={wave ? levels : null}
+        // How to trim, while the whole take is still kept (any drag or trim changes that).
+        hint={trim.start <= 0 && trim.end >= total}
+        onScrub={(ms) => {
+          // A click while playing goes on playing from there.
+          const v = video.current;
+          if (v && !v.paused) {
+            playFrom(ms);
+            v.currentTime = ms / 1000;
+            setPlayhead(ms);
+          } else seek(ms);
+        }}
+        onSkim={skim}
+        onSelect={(a, b, final) => {
+          trimSeq.current += 1;
+          dragFrom.current ??= trimRef.current;
+          const next = ranged(a, b);
+          if (final) {
+            const from = dragFrom.current;
+            dragFrom.current = null;
+            commitTrim(from, next);
+            seek(next.start);
+          } else {
+            setTrimState(next);
+            setEscArmed(false);
+            // The player follows the end being dragged.
+            skim(b);
+          }
+        }}
         onDrag={(which, ms) => {
           // An answer to an earlier trim must not move the handle back mid-drag.
           trimSeq.current += 1;
+          dragFrom.current ??= trimRef.current;
           const next = moved(which, ms, trimRef.current);
           setTrimState(next);
           setEscArmed(false);
@@ -322,13 +476,15 @@ export default function VideoEditor() {
         }}
         onDrop={(which, ms) => {
           const next = moved(which, ms, trimRef.current);
-          saveTrim(next);
+          const from = dragFrom.current ?? trimRef.current;
+          dragFrom.current = null;
+          if (from.start === next.start && from.end === next.end) saveTrim(next);
+          else commitTrim(from, next);
           seek(which === "start" ? next.start : next.end);
         }}
         onKey={handleKey}
         times={times}
         kept={keptText}
-        of={label.of}
       />
       <FrostedBar
         error={error}
@@ -357,29 +513,20 @@ export default function VideoEditor() {
             </button>
           ))}
         </div>
-        <span className="flex items-center gap-1.5 px-0.5 text-[12px] text-muted tabular-nums">
+        <span className="flex items-center gap-1.5 px-1.5 text-[12px] text-hud-dim tabular-nums">
           <span>{formatEstimate(bytes)}</span>
-          {fmt === "gif" && init.mic && <span>GIF has no sound</span>}
         </span>
-        <GoesToToggle
-          variant="bar"
-          goesTo={goesTo}
-          folderName={init.folder_name}
-          onChange={setGoesTo}
-          hints={{
-            clipboard: `Copies it to the clipboard: press ${modPrefix()}V where you want it`,
-            folder: `Saves it to ${init.folder_name}`,
-          }}
-        />
-        <DoneButton busy={busy} onDone={() => void done()} />
+        <DoneButton busy={busy} onDone={() => void done()} folder={init.folder_name} />
       </FrostedBar>
     </div>
   );
 }
 
 /**
- * Under the take: its frames, the cut-off parts dimmed, two blue handles and the playhead,
- * then "0:03.1 – 0:18.6 · 15.5 s" and "of 0:21.4".
+ * Under the take: its frames (and the mic's waveform when it has one), the cut-off parts
+ * dimmed, two blue handles with their times under them, the kept length on the top edge, and
+ * the play head with its time. Hovering shows that moment in the player, a click moves the
+ * play head there, and press-and-drag picks a new kept range.
  */
 function Filmstrip(p: {
   url: string | null;
@@ -390,19 +537,40 @@ function Filmstrip(p: {
   total: number;
   trim: Trim;
   playhead: number;
+  levels: number[] | null;
+  hint: boolean;
+  onScrub: (ms: number) => void;
+  onSkim: (ms: number | null) => void;
+  /** Press and drag on the strip: the range from `a` to `b` is the kept range (`final` on release). */
+  onSelect: (a: number, b: number, final: boolean) => void;
   onDrag: (which: "start" | "end", ms: number) => void;
   onDrop: (which: "start" | "end", ms: number) => void;
   onKey: (which: "start" | "end", e: ReactKeyboardEvent) => void;
   times: string;
   kept: string;
-  of: string;
 }) {
+  const [hover, setHover] = useState<number | null>(null);
+  const [scrubbing, setScrubbing] = useState(false);
+  const trackH = THUMB_H + (p.levels ? WAVE_GAP + WAVE_H : 0);
   const px = (ms: number) => (p.total > 0 ? (ms / p.total) * p.width : 0);
   const msAt = (e: { clientX: number }, strip: HTMLElement) => {
     const r = strip.getBoundingClientRect();
     // Whole ms: the app takes integers.
     return Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / (r.width || 1))) * p.total);
   };
+  /** Followed on the window: the pointer soon leaves what it pressed. */
+  const follow = (onMove: (ev: PointerEvent) => void, onUp: (ev: PointerEvent) => void) => {
+    const up = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      onUp(ev);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
+  const [startText, endText] = p.times.split(" – ");
   const handle = (which: "start" | "end") => (
     <div
       role="slider"
@@ -411,62 +579,186 @@ function Filmstrip(p: {
       aria-valuemin={0}
       aria-valuemax={p.total}
       aria-valuenow={which === "start" ? p.trim.start : p.trim.end}
-      aria-valuetext={which === "start" ? p.times.split(" – ")[0] : p.times.split(" – ")[1]}
-      title={which === "start" ? "Drag to trim the start" : "Drag to trim the end"}
-      className={`absolute -top-0.5 flex h-14 w-3 cursor-ew-resize touch-none items-center justify-center bg-cursor outline-none focus-visible:ring-2 focus-visible:ring-cursor/40 ${
+      aria-valuetext={which === "start" ? startText : endText}
+      title={which === "start" ? "Drag to trim the start (I or S: at the play head)" : "Drag to trim the end (O or E: at the play head)"}
+      className={`group absolute flex w-3 cursor-ew-resize touch-none items-center justify-center bg-cursor outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-cursor/40 ${
         which === "start" ? "rounded-l-[6px]" : "rounded-r-[6px]"
       }`}
-      style={{ left: which === "start" ? px(p.trim.start) - 12 : px(p.trim.end) }}
+      style={{ left: which === "start" ? px(p.trim.start) - 12 : px(p.trim.end), top: -2, height: trackH + 4 }}
       onKeyDown={(e) => p.onKey(which, e)}
       onPointerDown={(e) => {
         e.preventDefault();
         e.stopPropagation();
+        setHover(null);
         const strip = e.currentTarget.parentElement!;
-        // Followed on the window: the pointer soon leaves the 12 pt handle.
-        const move = (ev: PointerEvent) => p.onDrag(which, msAt(ev, strip));
-        const up = (ev: PointerEvent) => {
-          window.removeEventListener("pointermove", move);
-          window.removeEventListener("pointerup", up);
-          window.removeEventListener("pointercancel", up);
-          p.onDrop(which, msAt(ev, strip));
-        };
-        window.addEventListener("pointermove", move);
-        window.addEventListener("pointerup", up);
-        window.addEventListener("pointercancel", up);
+        follow(
+          (ev) => p.onDrag(which, msAt(ev, strip)),
+          (ev) => p.onDrop(which, msAt(ev, strip)),
+        );
       }}
     >
-      <span aria-hidden="true" className="h-[18px] w-0.5 rounded-[1px] bg-white/90" />
+      <span aria-hidden="true" className="h-[18px] w-0.5 rounded-[1px] bg-white/90 group-hover:bg-white" />
     </div>
   );
+  const a = px(p.trim.start);
+  const b = px(p.trim.end);
+  // The two times part when there's room for both, else one label between the handles.
+  const apart = b - a >= 2 * 52 + 8;
+  const clampX = (x: number, half: number) => Math.max(half, Math.min(p.width - half, x));
+  const atHandle = Math.abs(p.playhead - p.trim.start) < AT_HANDLE_MS || Math.abs(p.playhead - p.trim.end) < AT_HANDLE_MS;
+  const bubble = "pointer-events-none absolute -translate-x-1/2 whitespace-nowrap rounded-[5px] px-1.5 py-0.5 text-[11px] text-page-fg tabular-nums";
   return (
-    <div className="absolute" style={{ left: p.left, top: p.top, width: p.width, height: STRIP_H }}>
-      <Thumbs url={p.url} width={p.width} aspect={p.aspect} total={p.total} />
+    <div className="absolute" style={{ left: p.left, top: p.top, width: p.width, height: trackH + LABELS_H }}>
+      <div
+        data-testid="track"
+        className="absolute inset-x-0 top-0 cursor-pointer touch-none"
+        style={{ height: trackH }}
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          const strip = e.currentTarget.parentElement!;
+          const from = msAt(e, strip);
+          const x0 = e.clientX;
+          let selecting = false;
+          setScrubbing(true);
+          follow(
+            (ev) => {
+              // A click moves the play head; past a few points it's a drag that picks a range.
+              if (!selecting && Math.abs(ev.clientX - x0) < 4) return;
+              if (!selecting) {
+                selecting = true;
+                setHover(null);
+              }
+              p.onSelect(from, msAt(ev, strip), false);
+            },
+            (ev) => {
+              setScrubbing(false);
+              if (selecting) p.onSelect(from, msAt(ev, strip), true);
+              else {
+                setHover(null);
+                p.onScrub(from);
+              }
+            },
+          );
+        }}
+        onPointerMove={(e) => {
+          if (scrubbing) return;
+          const ms = msAt(e, e.currentTarget.parentElement!);
+          setHover(ms);
+          p.onSkim(ms);
+        }}
+        onPointerLeave={() => {
+          if (scrubbing || hover === null) return;
+          setHover(null);
+          p.onSkim(null);
+        }}
+      >
+        <Thumbs url={p.url} width={p.width} aspect={p.aspect} total={p.total} />
+        {p.levels && <Wave levels={p.levels} width={p.width} total={p.total} trim={p.trim} />}
+      </div>
       <div
         className="pointer-events-none absolute top-0 rounded-l-[6px] bg-[rgba(21,23,28,.55)]"
-        style={{ left: 0, width: px(p.trim.start), height: THUMB_H }}
+        style={{ left: 0, width: a, height: THUMB_H }}
       />
       <div
         className="pointer-events-none absolute top-0 rounded-r-[6px] bg-[rgba(21,23,28,.55)]"
-        style={{ left: px(p.trim.end), width: p.width - px(p.trim.end), height: THUMB_H }}
+        style={{ left: b, width: p.width - b, height: THUMB_H }}
       />
       <div
-        className="pointer-events-none absolute -top-0.5 h-14 border-y-2 border-cursor"
-        style={{ left: px(p.trim.start), width: px(p.trim.end) - px(p.trim.start) }}
+        className="pointer-events-none absolute border-y-2 border-cursor"
+        style={{ left: a, width: b - a, top: -2, height: trackH + 4 }}
       />
+      <span
+        data-testid="kept"
+        className="pointer-events-none absolute -translate-x-1/2 rounded-[9px] bg-cursor px-[7px] text-[11px] leading-[16px] text-white tabular-nums"
+        style={{ left: (a + b) / 2, top: -11 }}
+      >
+        {p.kept}
+      </span>
       {handle("start")}
       {handle("end")}
+      {hover !== null && (
+        <>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -ml-px w-0.5 rounded-[1px] bg-page-fg/60"
+            style={{ left: px(hover), top: -2, height: trackH + 4 }}
+          />
+          <span data-testid="hover-time" className={`${bubble} bg-page-fg/15`} style={{ left: clampX(px(hover), 22), top: -36 }}>
+            {fmtTenths(hover)}
+          </span>
+        </>
+      )}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -top-1.5 -ml-px h-16 w-0.5 rounded-[1px] bg-white shadow-[0_0_0_.5px_rgba(0,0,0,.35),0_1px_3px_rgba(0,0,0,.3)]"
-        style={{ left: px(p.playhead) }}
+        className="pointer-events-none absolute -ml-px w-0.5 rounded-[1px] bg-white shadow-[0_0_0_.5px_rgba(0,0,0,.35),0_1px_3px_rgba(0,0,0,.3)]"
+        style={{ left: px(p.playhead), top: -6, height: trackH + 12 }}
       />
-      <div className="absolute inset-x-0 top-[62px] flex items-center gap-2 text-[12px] text-muted tabular-nums">
-        <span>
-          <b className="font-semibold text-ink">{p.times}</b> · {p.kept}
+      {!atHandle && (
+        <span data-testid="playhead-time" className={`${bubble} !text-page-inv bg-page-fg`} style={{ left: clampX(px(p.playhead), 22), top: -36 }}>
+          {fmtTenths(p.playhead)}
         </span>
-        <span className="ml-auto">{p.of}</span>
+      )}
+      <div className="pointer-events-none absolute inset-x-0 text-[12px] font-semibold text-page-fg tabular-nums" style={{ top: trackH + 10 }}>
+        {apart ? (
+          <>
+            <span data-testid="start-time" className="absolute -translate-x-1/2" style={{ left: clampX(a - 6, 24) }}>
+              {startText}
+            </span>
+            <span data-testid="end-time" className="absolute -translate-x-1/2" style={{ left: clampX(b + 6, 24) }}>
+              {endText}
+            </span>
+          </>
+        ) : (
+          <span data-testid="range-time" className="absolute -translate-x-1/2 whitespace-nowrap" style={{ left: clampX((a + b) / 2, 56) }}>
+            {p.times}
+          </span>
+        )}
+        {p.hint && (
+          <span className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap font-normal text-page-dim">Drag the ends or select a range to trim</span>
+        )}
       </div>
     </div>
+  );
+}
+
+/**
+ * The mic's waveform: one bar per few points, the loudest level the take had in its time, white
+ * inside the kept range and grey outside.
+ */
+function Wave({ levels, width, total, trim }: { levels: number[]; width: number; total: number; trim: Trim }) {
+  const n = Math.max(1, Math.floor(width / 3));
+  const bw = width / n;
+  const bars: { x: number; h: number; inside: boolean }[] = [];
+  for (let i = 0; i < n; i++) {
+    const from = Math.floor(((i / n) * total) / LEVEL_SLOT_MS);
+    const to = Math.max(from + 1, Math.ceil((((i + 1) / n) * total) / LEVEL_SLOT_MS));
+    let peak = 0;
+    for (let j = from; j < to && j < levels.length; j++) peak = Math.max(peak, levels[j]);
+    const mid = ((i + 0.5) / n) * total;
+    bars.push({ x: i * bw, h: Math.max(1.5, (peak / 255) * (WAVE_H - 4)), inside: mid >= trim.start && mid <= trim.end });
+  }
+  return (
+    <svg
+      data-testid="wave"
+      aria-hidden="true"
+      className="absolute left-0 rounded-[5px] bg-hud/85"
+      width={width}
+      height={WAVE_H}
+      style={{ top: THUMB_H + WAVE_GAP }}
+    >
+      {bars.map((r, i) => (
+        <rect
+          key={i}
+          x={r.x + bw * 0.18}
+          y={(WAVE_H - r.h) / 2}
+          width={bw * 0.64}
+          height={r.h}
+          rx={Math.min(1, bw * 0.3)}
+          className={r.inside ? "fill-[#eef1f5]" : "fill-white/25"}
+        />
+      ))}
+    </svg>
   );
 }
 
@@ -511,7 +803,7 @@ function Thumbs({ url, width, aspect, total }: { url: string | null; width: numb
 
   const dpr = window.devicePixelRatio || 1;
   return (
-    <div className="absolute left-0 top-0 flex overflow-hidden rounded-[6px] bg-[#c9ced8]" style={{ width, height: THUMB_H }}>
+    <div className="absolute left-0 top-0 flex overflow-hidden rounded-[6px] bg-page-fg/10" style={{ width, height: THUMB_H }}>
       {Array.from({ length: n }, (_, i) => (
         <canvas
           key={i}

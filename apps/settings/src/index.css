@@ -6,15 +6,75 @@
   --color-line: #e4e6ea;
   --color-muted: #6b7280;
   --color-cursor: #3b5bff;
+  /* Settings and the pairing window: light here, dark below. */
+  --color-card: #ffffff;
+  --color-field: #e8e8ed;
+  --color-switch-off: #d9d9de;
+  --color-dot-off: #b0b3ba;
+  --color-faint: #9a9ea6;
+  --color-edge: rgb(0 0 0 / 0.12);
+  --color-edge-strong: rgb(0 0 0 / 0.2);
+  --color-warn-bg: #fff8e6;
+  --color-error-bg: #fdecea;
+  --color-error-fg: #8c1d13;
   --color-ok: #1f9d55;
   --color-danger: #d92d20;
+  /* The bars, menus, pill and toolbar ("hud"): black in light and dark alike. */
+  --color-hud: #15171c;
+  --color-hud-fg: #ffffff;
+  --color-hud-dim: rgb(255 255 255 / 0.6);
+  --color-hud-off: rgb(255 255 255 / 0.35);
+  --color-hud-hover: #3b3f48;
+  --color-hud-lit: #3b3f48;
+  --color-hud-on: #ffffff;
+  --color-hud-on-fg: #15171c;
+  --color-hud-key: rgb(255 255 255 / 0.15);
+  --color-hud-key-fg: rgb(255 255 255 / 0.8);
+  --color-hud-on-key: rgb(21 23 28 / 0.1);
+  --color-hud-on-key-fg: rgb(21 23 28 / 0.7);
+  --color-hud-sep: rgb(255 255 255 / 0.2);
+  --color-hud-edge: rgb(255 255 255 / 0.1);
+  --color-hud-warn: #ffb4ab;
+  /* Text and marks on a window's own background: they follow light and dark (below). */
+  --color-page-fg: #1d1d1f;
+  --color-page-dim: rgb(29 29 31 / 0.55);
+  --color-page-inv: #ffffff;
+  --color-page-bg: #f5f5f7;
+  /* The editors' window: see-through on the Mac, solid elsewhere. */
+  --color-backdrop-clear: rgb(242 242 245 / 0.86);
+  --color-backdrop-solid: #ececef;
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
 }
 
 html,
 body {
-  background: #f5f5f7;
+  background: var(--color-page-bg);
   color: var(--color-ink);
   -webkit-font-smoothing: antialiased;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-page-fg: #f2f2f4;
+    --color-page-dim: rgb(242 242 244 / 0.55);
+    --color-page-inv: #15171c;
+    --color-page-bg: #161618;
+    --color-ink: #f2f2f4;
+    --color-haze: #2a2b30;
+    --color-line: #38393e;
+    --color-muted: #9a9ea6;
+    --color-card: #1f2024;
+    --color-field: #2e2f34;
+    --color-switch-off: #45464c;
+    --color-dot-off: #6b6e75;
+    --color-faint: #6b6e75;
+    --color-edge: rgb(255 255 255 / 0.1);
+    --color-edge-strong: rgb(255 255 255 / 0.16);
+    --color-warn-bg: #352a10;
+    --color-error-bg: #3b1714;
+    --color-error-fg: #ffb4ab;
+    --color-backdrop-clear: rgb(8 9 12 / 0.8);
+    --color-backdrop-solid: #26292f;
+  }
 }

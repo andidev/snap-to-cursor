@@ -1,6 +1,7 @@
-//! "Delete old captures": prunes the app's working capture store. Agents are handed paths
-//! into it, so it can't simply be hidden away and forgotten; it would grow forever. The
-//! owner's save folder (Downloads or their own) is never touched.
+//! Prunes the app's working capture store, which agents are handed paths into, so it would
+//! otherwise grow forever. With "Delete old captures" on, also the files SnapToCursor saved
+//! into the save folder: those in its saved list (see `delivery::saved_list`), and those with
+//! the names it gave before that list (`SnapToCursor <timestamp>…`). Nothing else there.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -39,15 +40,62 @@ pub fn prune(dir: &Path, days: u32, now: SystemTime) -> usize {
         .count()
 }
 
+/// Delete the files directly in the save folder `dir` that SnapToCursor saved there under its
+/// old names (`SnapToCursor <timestamp>…`, before the saved list) and last modified more than `days` days before `now`. Nothing
+/// else in the folder, and no subfolder, is touched. Returns how many were deleted.
+pub fn prune_saved(dir: &Path, days: u32, now: SystemTime) -> usize {
+    let Some(cutoff) = now.checked_sub(DAY * days) else {
+        return 0;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|e| ours(&e.file_name().to_string_lossy()))
+        .filter(|e| {
+            e.metadata().is_ok_and(|m| {
+                m.is_file() && m.modified().ok().is_some_and(|t| t < cutoff)
+            }) && std::fs::remove_file(e.path()).is_ok()
+        })
+        .count()
+}
+
+/// `SnapToCursor 2026-12-10 at 09.32.35.png`, or with ` (2)` before the extension.
+fn ours(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("SnapToCursor ") else {
+        return false;
+    };
+    let b = rest.as_bytes();
+    b.len() >= 22
+        && rest.is_char_boundary(22)
+        && chrono::NaiveDateTime::parse_from_str(&rest[..22], "%Y-%m-%d at %H.%M.%S").is_ok()
+}
+
 /// Prune at launch, once a day, and whenever the settings change (a shorter period takes
 /// effect at once). Runs for the life of the app.
-pub async fn run(dir: PathBuf, settings: Arc<DeliverySettings>) {
+pub async fn run(dir: PathBuf, downloads: Option<PathBuf>, settings: Arc<DeliverySettings>) {
     let mut changes = settings.subscribe();
     loop {
-        if let Some(days) = settings.get().cleanup_days {
-            let dir = dir.clone();
-            let _ = tokio::task::spawn_blocking(move || prune(&dir, days, SystemTime::now())).await;
-        }
+        let cfg = settings.get();
+        let store_days = match (cfg.cleanup_days, cfg.saved_days) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let saved = cfg.saved_days.zip(cfg.folder.or_else(|| downloads.clone()));
+        let dir = dir.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(days) = store_days {
+                prune(&dir, days, SystemTime::now());
+            }
+            if let Some((days, folder)) = saved {
+                prune_saved(&folder, days, SystemTime::now());
+                if let Some(cutoff) = SystemTime::now().checked_sub(DAY * days) {
+                    crate::delivery::saved_list::prune(cutoff);
+                }
+            }
+        })
+        .await;
         tokio::select! {
             _ = tokio::time::sleep(DAY) => {}
             changed = changes.changed() => {
@@ -62,6 +110,22 @@ pub async fn run(dir: PathBuf, settings: Arc<DeliverySettings>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prune_saved_deletes_only_our_old_files() {
+        let d = tempfile::tempdir().unwrap();
+        let week = DAY * 8;
+        let old_ours = touch(d.path(), "SnapToCursor 2026-12-01 at 23.20.03.png", week);
+        let old_dup = touch(d.path(), "SnapToCursor 2026-12-01 at 23.20.03 (2).mp4", week);
+        let new_ours = touch(d.path(), "SnapToCursor 2026-12-10 at 09.00.00.png", DAY / 2);
+        let old_theirs = touch(d.path(), "holiday.png", week);
+        let old_named = touch(d.path(), "SnapToCursor notes.txt", week);
+        std::fs::create_dir(d.path().join("SnapToCursor 2026-12-01 at 23.20.03 dir")).unwrap();
+        assert_eq!(prune_saved(d.path(), 7, SystemTime::now()), 2);
+        assert!(!old_ours.exists() && !old_dup.exists());
+        assert!(new_ours.exists() && old_theirs.exists() && old_named.exists());
+        assert!(d.path().join("SnapToCursor 2026-12-01 at 23.20.03 dir").exists());
+    }
 
     fn touch(dir: &Path, name: &str, age: Duration) -> PathBuf {
         let p = dir.join(name);
@@ -114,7 +178,7 @@ mod tests {
         let ancient = touch(&captures, "ancient.jpg", DAY * 30);
         let recent = touch(&captures, "recent.jpg", DAY * 3);
         let settings = DeliverySettings::load(&d.path().join("delivery.json"));
-        tokio::spawn(run(captures.clone(), settings.clone()));
+        tokio::spawn(run(captures.clone(), None, settings.clone()));
         let gone = |p: PathBuf| async move {
             for _ in 0..100 {
                 if !p.exists() {
@@ -136,7 +200,7 @@ mod tests {
         let ancient = touch(d.path(), "ancient.jpg", DAY * 400);
         let settings = DeliverySettings::load(&d.path().join("delivery.json"));
         settings.set_cleanup_days(None).unwrap();
-        tokio::spawn(run(d.path().to_path_buf(), settings));
+        tokio::spawn(run(d.path().to_path_buf(), None, settings));
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(ancient.exists());
     }

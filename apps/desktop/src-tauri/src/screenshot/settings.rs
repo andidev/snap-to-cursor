@@ -10,12 +10,12 @@ use tokio::sync::watch;
 
 use crate::delivery::write_atomic;
 
-/// ⌘⇧2 on the Mac. Alt+Shift+2 on Windows and Linux: Alt is where ⌘ is on a Mac keyboard, so
+/// ⌘⇧1 on the Mac. Alt+Shift+1 on Windows and Linux: Alt is where ⌘ is on a Mac keyboard, so
 /// the hand makes the same shape on both (and GNOME binds nothing to it).
 #[cfg(target_os = "macos")]
-pub const DEFAULT_SHORTCUT: &str = "CmdOrCtrl+Shift+2";
+pub const DEFAULT_SHORTCUT: &str = "CmdOrCtrl+Shift+1";
 #[cfg(not(target_os = "macos"))]
-pub const DEFAULT_SHORTCUT: &str = "Alt+Shift+2";
+pub const DEFAULT_SHORTCUT: &str = "Alt+Shift+1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -25,21 +25,11 @@ pub enum GoesTo {
     Folder,
 }
 
-/// How the picker shows what would be taken: the rest shaded (Glow) or blurred (Frosted).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PickerStyle {
-    #[default]
-    Glow,
-    Frosted,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScreenshotConfig {
     pub goes_to: GoesTo,
     pub shortcut: String,
-    pub picker_style: PickerStyle,
     /// The colour and size the editor's marks last had, for the next screenshot to start with.
     /// Kept as the editor names them (it checks them), so a name this version doesn't know
     /// never makes the whole file unreadable.
@@ -52,7 +42,6 @@ impl Default for ScreenshotConfig {
         ScreenshotConfig {
             goes_to: GoesTo::default(),
             shortcut: DEFAULT_SHORTCUT.to_string(),
-            picker_style: PickerStyle::default(),
             mark_color: None,
             mark_size: None,
         }
@@ -93,10 +82,6 @@ impl ScreenshotSettings {
 
     pub fn set_shortcut(&self, shortcut: String) -> io::Result<ScreenshotConfig> {
         self.update(|c| c.shortcut = shortcut)
-    }
-
-    pub fn set_picker_style(&self, style: PickerStyle) -> io::Result<ScreenshotConfig> {
-        self.update(|c| c.picker_style = style)
     }
 
     pub fn set_mark_style(&self, color: String, size: String) -> io::Result<ScreenshotConfig> {
@@ -177,27 +162,10 @@ mod tests {
     }
 
     #[test]
-    fn picker_style_defaults_to_glow_and_persists() {
+    fn an_old_file_with_a_picker_style_still_loads() {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("screenshot.json");
-        // A file written before the setting existed still loads, as Glow.
-        std::fs::write(
-            &f,
-            br#"{"goes_to":"folder","shortcut":"CmdOrCtrl+Shift+2"}"#,
-        )
-        .unwrap();
-        let s = ScreenshotSettings::load(&f);
-        assert_eq!(s.get().picker_style, PickerStyle::Glow);
-        assert_eq!(s.get().goes_to, GoesTo::Folder);
-        let c = s.set_picker_style(PickerStyle::Frosted).unwrap();
-        assert_eq!(c.picker_style, PickerStyle::Frosted);
-        assert_eq!(
-            ScreenshotSettings::load(&f).get().picker_style,
-            PickerStyle::Frosted
-        );
-        assert_eq!(
-            serde_json::to_value(PickerStyle::Frosted).unwrap(),
-            serde_json::json!("frosted")
-        );
+        std::fs::write(&f, br#"{"goes_to":"folder","picker_style":"frosted"}"#).unwrap();
+        assert_eq!(ScreenshotSettings::load(&f).get().goes_to, GoesTo::Folder);
     }
 }

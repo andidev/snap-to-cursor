@@ -98,6 +98,7 @@ fn content_type(path: &Path) -> &'static str {
         Some("mov") => "video/quicktime",
         Some("mp4") => "video/mp4",
         Some("webm") => "video/webm",
+        Some("m4a") => "audio/mp4",
         Some("gif") => "image/gif",
         Some("jpg" | "jpeg") => "image/jpeg",
         _ => "application/octet-stream",
@@ -161,8 +162,10 @@ pub fn respond(captures_dir: &Path, rel: &str, range: Option<&str>) -> Response<
     let kind = content_type(&path);
     // No range (or one this doesn't understand): the whole file when it fits in one chunk,
     // else its first chunk as `bytes=0-` would get.
+    // The editor reads a take's sound (`audio.m4a`) whole, with a plain fetch.
+    let whole_ok = kind == "audio/mp4";
     let range = match range.map(|r| parse_range(r, len)) {
-        None | Some(Ok(None)) if len > MAX_CHUNK => Some(Ok(Some((0, MAX_CHUNK - 1)))),
+        None | Some(Ok(None)) if len > MAX_CHUNK && !whole_ok => Some(Ok(Some((0, MAX_CHUNK - 1)))),
         r => r,
     };
     match range {
@@ -321,14 +324,31 @@ pub fn serve_rec(
         .get("Range")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
+    // The editor fetches the take's sound (its page's origin is not `rec://`): only our own
+    // pages may read it.
+    let dev_origin = cfg!(debug_assertions)
+        .then(|| ctx.app_handle().config().build.dev_url.as_ref())
+        .flatten()
+        .map(|u| u.origin().ascii_serialization());
+    let allow_origin = request
+        .headers()
+        .get("Origin")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|o| crate::screenshot::ui::cors_origin(o, dev_origin.as_deref()))
+        .map(str::to_owned);
     std::thread::spawn(move || {
-        let response = match (captures, rel) {
+        let mut response = match (captures, rel) {
             (Some(dir), Some(rel)) => respond(&dir, &rel, range.as_deref()),
             _ => Response::builder()
                 .status(StatusCode::NOT_FOUND)
                 .body(Vec::new())
                 .expect("response"),
         };
+        if let Some(origin) = allow_origin.and_then(|o| o.parse().ok()) {
+            let h = response.headers_mut();
+            h.insert("Access-Control-Allow-Origin", origin);
+            h.insert("Vary", "Origin".parse().expect("header"));
+        }
         responder.respond(response);
     });
 }
@@ -371,6 +391,18 @@ mod tests {
 
     /// A request without a range never reads a whole long take into memory: past one chunk
     /// it gets the first chunk as a 206, and the player asks for the rest.
+    /// The editor reads a take's sound with one plain fetch: it comes whole, however long.
+    #[test]
+    fn a_takes_sound_comes_whole() {
+        let (_d, caps) = store();
+        let len = MAX_CHUNK + 10;
+        std::fs::write(caps.join("rec_1/audio.m4a"), vec![7u8; len as usize]).unwrap();
+        let r = respond(&caps, "rec_1/audio.m4a", None);
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.body().len() as u64, len);
+        assert_eq!(header(&r, "Content-Type"), Some("audio/mp4"));
+    }
+
     #[test]
     fn full_request_for_a_long_file_gets_the_first_chunk() {
         let (_d, caps) = store();

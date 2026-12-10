@@ -12,7 +12,7 @@ export function isLinux(): boolean {
   );
 }
 
-/** Whether this is a PC (Windows or Linux), where shortcuts are written `Ctrl+Shift+2` and Ctrl
+/** Whether this is a PC (Windows or Linux), where shortcuts are written `Ctrl+Shift+1` and Ctrl
  *  stands where the Mac has ⌘. */
 export function isPc(): boolean {
   return isWindows() || isLinux();

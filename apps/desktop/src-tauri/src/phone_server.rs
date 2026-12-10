@@ -896,7 +896,8 @@ async fn free_capture(
     let mut agent_jpeg = None;
     let mut paste_kind = record.kind;
     let mut note = None;
-    if mode == DeliveryMode::Paste && record.kind == CaptureKind::Photo {
+    // Copied either way, so the clipboard gets the photo the computer can show.
+    if record.kind == CaptureKind::Photo {
         match write_agent_jpeg(state.media.clone(), record.path.clone()).await {
             Ok(path) => agent_jpeg = Some(path),
             // The computer can't show this photo, but the file is fine: paste it as a file.

@@ -19,6 +19,13 @@ pub fn downloads_dir() -> Option<PathBuf> {
         .map(|h| PathBuf::from(h).join("Downloads"))
 }
 
+/// The owner's `~/Pictures`.
+pub fn pictures_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join("Pictures"))
+}
+
 /// Show `dir` in Finder.
 pub fn reveal(dir: &Path) {
     let _ = Command::new("open").arg(dir).spawn();

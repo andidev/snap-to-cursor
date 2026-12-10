@@ -1,13 +1,28 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { DARK, DARK_BTN, I, MicLevel, fmtTime, useRecordingState, type Ask } from "./state";
+import { isPc } from "../screenshot/platform";
+import { shortcutSymbols } from "../screenshot/shortcut";
+import { DARK, DARK_BTN, ESC_WINDOW_MS, I, MicLevel, fmtTime, takeKey, useRecordingState, type Ask } from "./state";
 
-type Question = "discard" | "restart";
+type Question = "discard" | "restart" | "back";
 
 function questionOf(ask: Ask): Question | null {
-  return ask === "confirm_discard" ? "discard" : ask === "confirm_restart" ? "restart" : null;
+  return ask === "confirm_discard"
+    ? "discard"
+    : ask === "confirm_restart"
+      ? "restart"
+      : ask === "confirm_back"
+        ? "back"
+        : null;
 }
+
+/** The question's words and its yes. */
+const ASKED: Record<Question, { text: (time: string) => string; yes: string }> = {
+  discard: { text: (t) => `Discard ${t}?`, yes: "Discard" },
+  restart: { text: (t) => `Restart ${t}?`, yes: "Restart" },
+  back: { text: (t) => `Throw away ${t}?`, yes: "Go back" },
+};
 
 /**
  * The floating control while recording (its own 320×52 window, never in the recording, and
@@ -15,6 +30,88 @@ function questionOf(ask: Ask): Question | null {
  * recorded area): stop with the time, mute the mic, pause, restart, discard. Discard and Restart ask once, inline,
  * when Rust says the take is long enough to matter.
  */
+/** Room the window keeps for a tip (Rust's `PILL_TIP_ROOM`). */
+const TIP_ROOM = 34;
+/**
+ * The pill's tooltips, shown at once on hover. macOS shows none of its own for an app that
+ * isn't active, and the pill's app never is while recording, so the page draws them, in the
+ * room Rust keeps in the window (`pill_tip`): the window never changes size for one.
+ */
+type Tip = { text: string; keys: string | null };
+
+/**
+ * What the pointer over `el` shows: its button's tip; over the pill between buttons (a gap,
+ * the divider, the time) the tip already up, so moving across doesn't flicker; else none.
+ */
+function tipAt(el: Element | null | undefined, was: Tip | null): Tip | null {
+  const at = el?.closest("[data-tip]");
+  if (at) return { text: at.getAttribute("data-tip") ?? "", keys: at.getAttribute("data-keys") };
+  return el?.closest("[data-pill]") ? was : null;
+}
+
+function usePillTips() {
+  const [tip, setTip] = useState<Tip | null>(null);
+  const hover = (el: Element | null | undefined) =>
+    setTip((was) => {
+      const next = tipAt(el, was);
+      return next?.text === was?.text && next?.keys === was?.keys ? was : next;
+    });
+  // macOS: Rust says where the pointer is over the pill (the page gets no hover of its own
+  // there); elsewhere the page's own mouse events do it.
+  useEffect(() => {
+    const un = listen<[number, number] | null>("recording://pill-pointer", (e) => {
+      hover(e.payload ? document.elementFromPoint(e.payload[0], e.payload[1]) : null);
+    });
+    return () => void un.then((f) => f());
+  }, []);
+  return { tip, hover };
+}
+
+/** How far a press moves before it is a drag, not a click, in points. */
+const DRAG_SLOP = 4;
+
+/**
+ * Press anywhere on the pill and move: it follows (Rust moves its window, and on release keeps
+ * it on the display and saves the spot for the next takes there). A press that doesn't move
+ * stays a click. Not on Linux, where the pill stays outside the recorded area.
+ */
+function usePillDrag(on: boolean, onStart: () => void) {
+  const moved = useRef(false);
+  const onMouseDown = (e: React.MouseEvent) => {
+    if (!on || e.button !== 0) return;
+    const [x0, y0] = [e.screenX, e.screenY];
+    let dragging = false;
+    moved.current = false;
+    const step = (name: "start" | "move" | "end", ev: MouseEvent) =>
+      void invoke("recording_pill_drag", { step: name, dx: ev.screenX - x0, dy: ev.screenY - y0 }).catch(() => {});
+    const move = (ev: MouseEvent) => {
+      if (!dragging && Math.hypot(ev.screenX - x0, ev.screenY - y0) < DRAG_SLOP) return;
+      if (!dragging) {
+        dragging = true;
+        moved.current = true;
+        onStart();
+        step("start", ev);
+      }
+      step("move", ev);
+    };
+    const up = (ev: MouseEvent) => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      if (dragging) step("end", ev);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
+  // A drag that ends on a button doesn't click it.
+  const onClickCapture = (e: React.MouseEvent) => {
+    if (!moved.current) return;
+    moved.current = false;
+    e.stopPropagation();
+    e.preventDefault();
+  };
+  return { onMouseDown, onClickCapture };
+}
+
 export default function RecPill() {
   const s = useRecordingState();
   const [asking, setAsking] = useState<Question | null>(null);
@@ -25,12 +122,20 @@ export default function RecPill() {
     const un = listen<Ask>("recording://ask", (e) => setAsking(questionOf(e.payload)));
     return () => void un.then((f) => f());
   }, []);
+  const tips = usePillTips();
+  const drag = usePillDrag(!s?.pill, () => tips.hover(null));
   // The question goes with the recording.
   useEffect(() => {
     if (!live) setAsking(null);
   }, [live]);
+  // A tip goes when its button does: the take ends or a question takes the pill.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => tips.hover(null), [live, asking]);
 
   if (!s || !live) return null;
+  const onOver = (e: React.MouseEvent) => {
+    tips.hover(e.target as Element);
+  };
   const paused = phase === "paused";
   const time = fmtTime(s.elapsed_ms);
   const ask = (cmd: "recording_discard" | "recording_restart") => {
@@ -39,27 +144,63 @@ export default function RecPill() {
       .catch(() => {});
   };
   const run = (cmd: string) => void invoke(cmd).catch(() => {});
+  const pc = isPc();
+  const tip = (name: string, k: Parameters<typeof takeKey>[0]) => ({ "data-tip": name, "data-keys": takeKey(k, pc) });
+  // A take's first seconds: Esc alone goes back to the area (Rust holds Esc that long). It says
+  // so in the tip's place, unless the pointer is on a button: that button's tip wins.
+  const escGoesBack = phase === "recording" && s.elapsed_ms < ESC_WINDOW_MS && !asking && !tips.tip;
   // Linux: the window covers the work area and Rust says where the pill goes (outside the
   // recorded area); it doesn't drag there. Elsewhere the window is the pill's own, and drags.
   const at = s.pill ?? null;
-  const drag = at ? undefined : true;
+  // Linux draws the tip above the pill in its work-area window.
+  const side = at ? "above" : (s.pill_tip ?? null);
 
   return (
     <div
       data-testid="recpill"
-      data-tauri-drag-region={drag}
+     
       className={`fixed flex items-center justify-center select-none ${at ? "" : "inset-0"}`}
-      style={at ? { left: at.x, top: at.y, width: at.w, height: at.h } : undefined}
+      // The window keeps room for the tip on one side; the pill sits in the rest.
+      style={
+        at
+          ? { left: at.x, top: at.y, width: at.w, height: at.h }
+          : { paddingTop: side === "above" ? TIP_ROOM : 0, paddingBottom: side === "below" ? TIP_ROOM : 0 }
+      }
+      onMouseOver={onOver}
+      onMouseDown={drag.onMouseDown}
+      onClickCapture={drag.onClickCapture}
+      onMouseLeave={() => tips.hover(null)}
     >
-      <div data-tauri-drag-region={drag} className={DARK}>
+      <div data-pill className={`relative ${DARK}`}>
+        {side && (tips.tip || escGoesBack) && (
+          <span
+            role="tooltip"
+            data-testid={tips.tip ? undefined : "esc-note"}
+            className={`pointer-events-none absolute left-1/2 flex -translate-x-1/2 items-center whitespace-nowrap rounded-md bg-hud px-2 py-1 text-[11.5px] text-white shadow-[0_4px_12px_rgba(0,0,0,0.25)] ${
+              side === "above" ? "bottom-[calc(100%+6px)]" : "top-[calc(100%+6px)]"
+            }`}
+          >
+            {tips.tip ? (
+              <>
+                {tips.tip.text}
+                {tips.tip.keys && <kbd className="ml-1.5 inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-[4px] bg-white/15 px-1 font-sans text-[10px] font-semibold leading-none text-white/80">{tips.tip.keys}</kbd>}
+              </>
+            ) : (
+              <>
+                <kbd className="mr-1.5 inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-[4px] bg-white/15 px-1 font-sans text-[10px] font-semibold leading-none text-white/80">Esc</kbd>
+                goes back
+              </>
+            )}
+          </span>
+        )}
         {asking ? (
           <>
             <span className="pointer-events-none flex h-[26px] items-center px-[7px] font-semibold tabular-nums">
-              {`${asking === "discard" ? "Discard" : "Restart"} ${time}?`}
+              {ASKED[asking].text(time)}
             </span>
             <button
               type="button"
-              aria-label={asking === "discard" ? "Discard" : "Restart"}
+              aria-label={ASKED[asking].yes}
               className={`${DARK_BTN} !bg-danger px-2.5 font-semibold hover:!bg-[#c02418]`}
               onClick={() => {
                 setAsking(null);
@@ -67,7 +208,7 @@ export default function RecPill() {
               }}
             >
               {I.check}
-              {asking === "discard" ? "Discard" : "Restart"}
+              {ASKED[asking].yes}
             </button>
             <button type="button" className={DARK_BTN} onClick={() => setAsking(null)}>
               Keep recording
@@ -75,10 +216,10 @@ export default function RecPill() {
           </>
         ) : (
           <>
-            <button type="button" aria-label="Stop" title="Stop" className={DARK_BTN} onClick={() => run("recording_stop")}>
+            <button type="button" aria-label="Stop" data-tip="Stop" data-keys={s.shortcut ? shortcutSymbols(s.shortcut) : undefined} className={DARK_BTN} onClick={() => run("recording_stop")}>
               <span className="h-2.5 w-2.5 rounded-[2px] bg-[#ff453a]" />
               <span
-                data-tauri-drag-region={drag}
+               
                 className={`min-w-[34px] text-left font-semibold tabular-nums ${paused ? "animate-pulse" : ""}`}
               >
                 {time}
@@ -86,8 +227,8 @@ export default function RecPill() {
             </button>
             {s.disk_warning && (
               <span
-                title="Low disk space: the recording stops on its own below 500 MB"
-                className="flex h-[26px] items-center px-[7px] text-[#ffb4ab]"
+                data-tip="Low disk space: stops on its own below 500 MB"
+                className="flex h-[26px] items-center px-[7px] text-hud-warn"
               >
                 Low disk
               </span>
@@ -98,32 +239,32 @@ export default function RecPill() {
                 type="button"
                 aria-label={s.mic_muted ? "Unmute microphone" : "Mute microphone"}
                 aria-pressed={!!s.mic_muted}
-                title={s.mic_muted ? "Microphone muted (click to unmute)" : "Recording the microphone (click to mute)"}
-                className={`${DARK_BTN} ${s.mic_muted ? "!text-[#ffb4ab]" : ""}`}
+                {...tip(s.mic_muted ? "Unmute microphone" : "Mute microphone", "mic")}
+                className={`${DARK_BTN} ${s.mic_muted ? "!text-hud-warn" : ""}`}
                 onClick={() => run("recording_toggle_mic_mute")}
               >
                 {s.mic_muted ? I.micOff : <MicLevel />}
               </button>
             )}
             {s.computer_audio && (
-              <span title="Recording computer audio" className="flex h-[26px] min-w-[26px] items-center justify-center text-white/60">
+              <span data-tip="Recording computer audio" className="flex h-[26px] min-w-[26px] items-center justify-center text-hud-dim">
                 {I.speaker}
               </span>
             )}
-            <span data-tauri-drag-region={drag} className="mx-0.5 h-4 w-px bg-white/20" />
+            <span className="mx-0.5 h-4 w-px bg-hud-sep" />
             <button
               type="button"
               aria-label={paused ? "Resume" : "Pause"}
-              title={paused ? "Resume" : "Pause"}
+              {...tip(paused ? "Resume" : "Pause", "pause")}
               className={DARK_BTN}
               onClick={() => run(paused ? "recording_resume" : "recording_pause")}
             >
               {paused ? I.play : I.pause}
             </button>
-            <button type="button" aria-label="Restart" title="Restart" className={DARK_BTN} onClick={() => ask("recording_restart")}>
+            <button type="button" aria-label="Restart" {...tip("Restart", "restart")} className={DARK_BTN} onClick={() => ask("recording_restart")}>
               {I.restart}
             </button>
-            <button type="button" aria-label="Discard" title="Discard" className={DARK_BTN} onClick={() => ask("recording_discard")}>
+            <button type="button" aria-label="Discard" {...tip("Discard", "discard")} className={DARK_BTN} onClick={() => ask("recording_discard")}>
               {I.trash}
             </button>
           </>

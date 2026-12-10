@@ -111,7 +111,7 @@ export default function PairWindow() {
         </div>
       ) : url ? (
         <>
-          <div className="rounded-[10px] bg-white p-3 shadow-[0_0_0_0.5px_rgba(0,0,0,.12)]">
+          <div className="rounded-[10px] bg-card p-3 shadow-[0_0_0_0.5px_var(--color-edge)]">
             <PairingQr url={url} size={agent ? QR_SIZE_WITH_BANNER : QR_SIZE} />
           </div>
           <p className="mt-4 leading-[1.45]">
@@ -138,7 +138,7 @@ export default function PairWindow() {
       )}
       {error && <p className="mt-3 text-xs text-danger">{error}</p>}
       <p className="mt-auto flex items-center gap-1.5 pt-4 text-muted" role="status">
-        <Dot color={status.phone_connected ? "bg-ok" : "bg-[#b0b3ba]"} />
+        <Dot color={status.phone_connected ? "bg-ok" : "bg-dot-off"} />
         {status.phone_connected ? "Phone connected" : "No phone connected"}
       </p>
     </main>
@@ -159,7 +159,7 @@ function PastePermission({ allowed, onAllow }: { allowed: boolean; onAllow: () =
     );
   }
   return (
-    <div className="mt-4 flex w-full items-center gap-3 rounded-[10px] bg-white px-3 py-2.5 text-left shadow-[0_0_0_0.5px_rgba(0,0,0,.12)]">
+    <div className="mt-4 flex w-full items-center gap-3 rounded-[10px] bg-card px-3 py-2.5 text-left shadow-[0_0_0_0.5px_var(--color-edge)]">
       <div className="min-w-0 flex-1 leading-[1.35]">
         <b className="font-semibold">Allow pasting</b>
         <div className="text-xs text-muted">

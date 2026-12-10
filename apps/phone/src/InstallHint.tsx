@@ -85,12 +85,12 @@ function StepsSheet({ steps, note, onClose }: { steps: ReactNode[]; note: string
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col justify-end">
-      <div data-testid="install-backdrop" className="absolute inset-0 animate-fade-in bg-ink/35" onClick={onClose} />
+      <div data-testid="install-backdrop" className="absolute inset-0 animate-fade-in bg-black/40" onClick={onClose} />
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby={title}
-        className="relative mx-auto w-full max-w-md animate-sheet-up rounded-t-[22px] bg-white px-5 pt-2.5 pb-[calc(18px+env(safe-area-inset-bottom))]"
+        className="relative mx-auto w-full max-w-md animate-sheet-up rounded-t-[22px] bg-paper px-5 pt-2.5 pb-[calc(18px+env(safe-area-inset-bottom))]"
       >
         <span className="mx-auto mb-3.5 block h-[5px] w-9 rounded-full bg-line" aria-hidden="true" />
         <h2 id={title} className="mb-1 text-[17px] font-semibold">
@@ -111,7 +111,7 @@ function StepsSheet({ steps, note, onClose }: { steps: ReactNode[]; note: string
           type="button"
           onClick={onClose}
           autoFocus
-          className="mt-5 h-[44px] w-full rounded-full bg-ink text-[15px] font-semibold text-white"
+          className="mt-5 h-[44px] w-full rounded-full bg-ink text-[15px] font-semibold text-paper"
         >
           Done
         </button>
@@ -151,7 +151,7 @@ export function InstallHint() {
         >
           <AddToPhoneIcon />
           Add to Home Screen
-          <span className="rounded-full bg-ink px-2.5 py-[3px] text-[12px] font-semibold text-white">How</span>
+          <span className="rounded-full bg-ink px-2.5 py-[3px] text-[12px] font-semibold text-paper">How</span>
         </button>
         <button
           type="button"

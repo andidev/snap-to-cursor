@@ -23,10 +23,11 @@ pub const LEVEL_EVENT: &str = "recording://mic-level";
 /// How often the level goes out (and the rules are checked) while metering: 20 Hz.
 const TICK: Duration = Duration::from_millis(50);
 
-/// What reads as silence, and what fills the icon: quiet speech sits low, loud speech fills it.
-/// Loud speech close to a MacBook's built-in mic read about -25 dB RMS.
+/// What reads as silence, and what fills the icon: speech sits around the middle, only very
+/// loud speech fills it. Normal speech at a MacBook's built-in mic read about -31 to -22 dB
+/// RMS, which filled the icon with a -20 dB top (and still felt full at -10 dB).
 const FLOOR_DB: f32 = -55.0;
-const FULL_DB: f32 = -20.0;
+const FULL_DB: f32 = -5.0;
 /// How much of the way to a louder reading one tick goes (fast), and to a quieter one (slow, so
 /// the bar falls like a VU meter's instead of flickering between words).
 const ATTACK: f32 = 0.6;
@@ -51,6 +52,17 @@ pub fn level_of_db(db: f32) -> f32 {
         return 0.0;
     }
     ((db - FLOOR_DB) / (FULL_DB - FLOOR_DB)).clamp(0.0, 1.0)
+}
+
+/// A level in dBFS for the editor's waveform, 0–1: a far wider range than the icon's, so speech
+/// sits mid-height and only shouting reaches the top (the icon's range saturates on speech).
+pub fn wave_level_of_db(db: f32) -> f32 {
+    const WAVE_FLOOR_DB: f32 = -60.0;
+    const WAVE_FULL_DB: f32 = -6.0;
+    if !db.is_finite() {
+        return 0.0;
+    }
+    ((db - WAVE_FLOOR_DB) / (WAVE_FULL_DB - WAVE_FLOOR_DB)).clamp(0.0, 1.0)
 }
 
 /// The RMS of 16-bit PCM in dBFS; None for no samples.
@@ -187,7 +199,12 @@ pub fn kick() {
 
 /// Starts the meter thread. `want` says which mic to meter now (see [`wanted`]); it is asked on
 /// every kick and, while metering, every tick (Mic and its permission can change meanwhile).
-pub fn start(app: AppHandle, want: impl Fn(&AppHandle) -> Option<String> + Send + 'static) {
+/// `heard` gets each raw reading in dBFS (before smoothing), for the take's waveform.
+pub fn start(
+    app: AppHandle,
+    want: impl Fn(&AppHandle) -> Option<String> + Send + 'static,
+    heard: impl Fn(f32) + Send + 'static,
+) {
     let (tx, rx) = mpsc::channel::<()>();
     if KICK.set(Mutex::new(tx)).is_err() {
         return;
@@ -232,7 +249,11 @@ pub fn start(app: AppHandle, want: impl Fn(&AppHandle) -> Option<String> + Send 
                 let Some(source) = control.source() else {
                     continue;
                 };
-                let target = source.read_db().map_or(0.0, level_of_db);
+                let db = source.read_db();
+                if let Some(db) = db {
+                    heard(db);
+                }
+                let target = db.map_or(0.0, level_of_db);
                 let level = smooth.step(target);
                 // Two decimals are plenty for the icon; an unchanged level isn't sent again.
                 let level = (level * 100.0).round() / 100.0;
@@ -460,17 +481,19 @@ mod tests {
     }
 
     #[test]
-    fn quiet_speech_sits_low_and_loud_speech_fills() {
+    fn speech_sits_mid_and_only_very_loud_speech_fills() {
         assert_eq!(level_of_db(f32::NEG_INFINITY), 0.0);
         assert_eq!(level_of_db(-90.0), 0.0);
         assert_eq!(level_of_db(FLOOR_DB), 0.0);
         // Room noise and quiet speech.
         assert!(level_of_db(-50.0) < 0.15);
         assert!((0.2..0.5).contains(&level_of_db(-40.0)));
-        // Normal speech near the middle, loud speech full.
-        assert!((0.5..0.75).contains(&level_of_db(-30.0)));
-        assert!(level_of_db(-25.0) > 0.8);
-        assert_eq!(level_of_db(-20.0), 1.0);
+        // Normal speech around the middle, never full; very loud speech full.
+        assert!((0.45..0.65).contains(&level_of_db(-30.0)));
+        assert!((0.6..0.8).contains(&level_of_db(-22.0)));
+        assert!(level_of_db(-15.0) < 1.0);
+        assert!(level_of_db(-10.0) < 1.0);
+        assert_eq!(level_of_db(-5.0), 1.0);
         assert_eq!(level_of_db(0.0), 1.0);
         assert_eq!(level_of_db(f32::NAN), 0.0);
     }

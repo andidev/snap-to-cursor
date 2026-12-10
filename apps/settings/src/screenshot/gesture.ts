@@ -1,5 +1,6 @@
 // The editor's pointer gestures as pure geometry: what a drag in progress makes of a mark.
 // Coordinates are image pixels.
+import type { HideLook } from "./hide";
 import { sampleCurve } from "./curve";
 import { arrowPoints, normalizeBox, withSize, type ArrowMark, type Box, type Color, type Mark, type Pt, type Size } from "./marks";
 
@@ -13,7 +14,7 @@ export type Gesture =
    * Drawing a new mark. With Text, the drag sets the width of a new text box (`min` the narrowest);
    * with Pencil, `points` collects the path after `down`.
    */
-  | { kind: "draw"; tool: Tool; down: Pt; id: string; color: Color; size?: Size; min?: number; points?: Pt[] }
+  | { kind: "draw"; tool: Tool; down: Pt; id: string; color: Color; size?: Size; min?: number; points?: Pt[]; look?: HideLook }
   /**
    * Moving the selected marks, pressed on `hit`; with `copies` (⌥ held at the press), copies with
    * those ids (one per mark, in order) move instead. `shift`: ⇧ was held at the press, and `added`:
@@ -215,7 +216,7 @@ function drawn(g: Extract<Gesture, { kind: "draw" }>, p: Pt, mods: Mods): Mark {
     case "box":
       return { id: g.id, kind: "box", rect: between(a, q), color: g.color };
     case "blur":
-      return { id: g.id, kind: "blur", rect: between(a, q) };
+      return g.look && g.look !== "blur" ? { id: g.id, kind: "blur", rect: between(a, q), look: g.look } : { id: g.id, kind: "blur", rect: between(a, q) };
     case "text": {
       const r = between(a, q);
       return { id: g.id, kind: "text", at: { x: r.x, y: r.y }, text: "", width: Math.max(g.min ?? 1, r.w), color: g.color };

@@ -10,7 +10,8 @@ use objc2::rc::Retained;
 use objc2::runtime::Bool;
 use objc2::AllocAnyThread;
 use objc2_av_foundation::{
-    AVAsset, AVAssetExportPresetPassthrough, AVAssetExportSession, AVAssetExportSessionStatus,
+    AVAsset, AVAssetExportPresetAppleM4A, AVAssetExportPresetPassthrough, AVAssetExportSession,
+    AVAssetExportSessionStatus, AVFileTypeAppleM4A,
     AVAuthorizationStatus, AVCaptureDevice, AVFileType, AVFileTypeMPEG4, AVFileTypeQuickTimeMovie,
     AVMediaTypeAudio, AVMutableComposition, AVURLAsset,
 };
@@ -59,12 +60,24 @@ fn export(
     file_type: &AVFileType,
     progress: &dyn Fn(u8),
 ) -> anyhow::Result<()> {
+    export_with(asset, unsafe { AVAssetExportPresetPassthrough }, range, out, file_type, progress)
+}
+
+/// [`export`] with another preset.
+fn export_with(
+    asset: &AVAsset,
+    preset: &NSString,
+    range: Option<CMTimeRange>,
+    out: &Path,
+    file_type: &AVFileType,
+    progress: &dyn Fn(u8),
+) -> anyhow::Result<()> {
     let _ = std::fs::remove_file(out);
     let session = unsafe {
         AVAssetExportSession::initWithAsset_presetName(
             AVAssetExportSession::alloc(),
             asset,
-            AVAssetExportPresetPassthrough,
+            preset,
         )
     }
     .ok_or_else(|| anyhow!("this recording can't be exported"))?;
@@ -149,6 +162,19 @@ pub(super) fn join_segments(segments: &[std::path::PathBuf], take: &Path) -> any
         let _ = std::fs::remove_file(s);
     }
     duration_ms(take).ok_or_else(|| anyhow!("the joined recording can't be read"))
+}
+
+/// The take's sound alone as an M4A (AAC), for the editor to play beside the muted video: a
+/// `<video>` with sound holds its picture while the audio output starts, on every play.
+pub(super) fn audio_m4a(take: &Path, out: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(take.is_file(), "the recording file is missing");
+    anyhow::ensure!(has_audio(take), "the recording has no sound");
+    let m4a = unsafe { AVFileTypeAppleM4A }.ok_or_else(|| anyhow!("M4A isn't available"))?;
+    // Written beside and renamed, so a half-written file is never served.
+    let part = out.with_extension("m4a.part");
+    export_with(&asset(take), unsafe { AVAssetExportPresetAppleM4A }, None, &part, m4a, &|_| {})?;
+    std::fs::rename(&part, out)?;
+    Ok(())
 }
 
 /// The trimmed MP4: a passthrough copy of `trim` of `take`.

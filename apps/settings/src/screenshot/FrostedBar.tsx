@@ -1,7 +1,30 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { isPc } from "./platform";
 
 /**
- * The editors' floating frosted bar, at the bottom of the window: drag it by its background.
+ * The editors' look, light or dark with the system (`--color-backdrop-*` in index.css). On the
+ * Mac the window is see-through (`editor_chrome` in Rust), its title bar part of it: the page
+ * shades what's behind (no blur), keeps `TITLE_PT` clear for the traffic lights, and drags the
+ * window by that strip. Elsewhere it is a solid grey under a usual title bar.
+ */
+export const SEE_THROUGH = !isPc();
+export const EDITOR_BACKDROP = SEE_THROUGH ? "bg-backdrop-clear" : "bg-backdrop-solid";
+export const TITLE_PT = SEE_THROUGH ? 28 : 0;
+
+/** Makes the page see-through (Mac), and gives it the strip that drags the window. */
+export function EditorChrome() {
+  useEffect(() => {
+    if (!SEE_THROUGH) return;
+    document.documentElement.style.background = "transparent";
+    document.body.style.background = "transparent";
+  }, []);
+  if (!SEE_THROUGH) return null;
+  return <div data-tauri-drag-region className="fixed inset-x-0 top-0 z-10 cursor-default" style={{ height: TITLE_PT }} />;
+}
+
+/**
+ * The editors' floating bar, at the bottom of the window, like the picker's toolbar and the
+ * recording pill (light or dark with the system): drag it by its background.
  * `error` shows as the red pill above it; `above` holds other pills that sit there.
  */
 export function FrostedBar({ error, above, children }: { error: string | null; above?: ReactNode; children: ReactNode }) {
@@ -30,7 +53,7 @@ export function FrostedBar({ error, above, children }: { error: string | null; a
 
   return (
     <div
-      className="fixed inset-x-0 bottom-3 mx-auto flex w-fit max-w-[calc(100vw-16px)] cursor-grab flex-wrap items-stretch justify-center gap-2.5 whitespace-nowrap rounded-[14px] bg-white/92 px-2 py-1.5 text-ink shadow-[0_0_0_0.5px_#d3d6dc,0_6px_20px_rgba(0,0,0,.16)] backdrop-blur-[10px]"
+      className="fixed inset-x-0 bottom-3 mx-auto flex w-fit max-w-[calc(100vw-16px)] cursor-grab flex-wrap items-center justify-center gap-0.5 whitespace-nowrap rounded-[10px] bg-hud p-1 text-[12px] text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
       style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}
       onMouseDown={(e) => {
         // The bar is never drawn on.
@@ -57,14 +80,15 @@ export function FrostedBar({ error, above, children }: { error: string | null; a
 }
 
 /** The bar's blue Done ↵. */
-export function DoneButton({ busy, onDone }: { busy: boolean; onDone: () => void }) {
+/** Done: copies it, ready to paste, and saves it to `folder`. */
+export function DoneButton({ busy, onDone, folder }: { busy: boolean; onDone: () => void; folder?: string }) {
   return (
     <button
       type="button"
       disabled={busy}
       onClick={onDone}
-      title="Done (Enter)"
-      className="flex cursor-default items-center gap-1 rounded-[9px] bg-cursor px-3.5 text-[12px] font-semibold text-white disabled:opacity-60"
+      title={folder ? `Done (Enter): copies it and saves it to ${folder}` : "Done (Enter)"}
+      className="ml-1 flex h-[26px] cursor-default items-center gap-1 rounded-md bg-cursor px-3 text-[12px] font-semibold text-white hover:brightness-110 disabled:opacity-60"
     >
       Done
       <span aria-hidden="true">↵</span>
@@ -74,12 +98,23 @@ export function DoneButton({ busy, onDone }: { busy: boolean; onDone: () => void
 
 /** A pill above the bar, like the editors' "Press Esc again" (dark) or the error (red). */
 export const DARK_PILL =
-  "pointer-events-none absolute bottom-full mb-2 rounded-full bg-[#15171c]/90 px-3 py-1.5 text-[12px] text-white shadow-[0_6px_18px_rgba(0,0,0,.25)]";
+  "pointer-events-none absolute bottom-full mb-2 rounded-full bg-hud/90 px-3 py-1.5 text-[12px] text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]";
 
-/** The bar's grey group of buttons (tools, MP4 | GIF), and one button in it. */
-export const TOOL_GROUP = "flex gap-0.5 rounded-[9px] bg-[#eceef1] p-[3px]";
+/** A group of the bar's buttons (tools, MP4 | GIF), and one button in it: the chosen one white,
+ *  like the picker's Photo | Video. */
+export const TOOL_GROUP = "flex items-center gap-0.5";
 export function toolButton(on: boolean): string {
-  return `flex cursor-default items-center gap-1 rounded-[7px] px-2.5 py-1 text-[12px] disabled:text-[#b6b9c0] ${
-    on ? "bg-white font-semibold text-ink shadow-[0_0_0_0.5px_var(--color-line)]" : "text-muted"
+  return `flex h-[26px] cursor-default items-center gap-1 rounded-md px-[7px] text-[12px] disabled:text-hud-off ${
+    on ? "bg-hud-on font-semibold text-hud-on-fg" : "text-hud-fg enabled:hover:bg-hud-hover"
   }`;
+}
+
+/** The thin line between the bar's groups, as in the picker's toolbar. */
+export function BarDivider() {
+  return <span aria-hidden="true" className="mx-1 h-4 w-px bg-hud-sep" />;
+}
+
+/** A key cap in a bar button: dark on the chosen (white) one, light on the others. */
+export function keyCap(on: boolean): string {
+  return `ml-0.5 rounded-[4px] px-1 font-sans text-[10px] font-medium leading-[15px] ${on ? "bg-hud-on-key text-hud-on-key-fg" : "bg-hud-key text-hud-key-fg"}`;
 }

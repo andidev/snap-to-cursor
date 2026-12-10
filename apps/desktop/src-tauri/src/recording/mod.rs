@@ -12,6 +12,7 @@ pub mod contact;
 pub mod deliver;
 pub mod frames;
 pub mod gif;
+pub mod keys;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "linux")]

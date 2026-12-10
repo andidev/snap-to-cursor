@@ -112,6 +112,11 @@ pub trait Recorder: Send + Sync {
         out: &Path,
         progress: &dyn Fn(u8),
     ) -> anyhow::Result<()>;
+    /// The take's sound alone, as an M4A at `out`, for the editor to play beside the muted
+    /// video (see `macos_export::audio_m4a`). Elsewhere the editor plays the video's own sound.
+    fn audio_only(&self, _take: &Path, _out: &Path) -> anyhow::Result<()> {
+        anyhow::bail!(UNSUPPORTED)
+    }
 }
 
 pub trait FreeSpace: Send + Sync {

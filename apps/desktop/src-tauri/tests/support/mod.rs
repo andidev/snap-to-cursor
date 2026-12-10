@@ -31,6 +31,10 @@ impl Delivery for NoopDelivery {
             kind: None,
         }
     }
+
+    fn copy(&self, _cap: &PasteInput) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Small blank images, one-second videos.

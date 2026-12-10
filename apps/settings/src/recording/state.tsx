@@ -2,6 +2,10 @@ import { useEffect, useId, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+/** The smallest area worth recording, on either side (points): a smaller drag in the picker is a
+ *  click, and a resize stops there. */
+export const MIN_RECORD_PT = 32;
+
 /** A rect in global points. */
 export interface Rect {
   x: number;
@@ -48,10 +52,14 @@ export interface StatePayload {
    * is the countdown's length. */
   start: Start;
   countdown_s: number;
+  /** The record shortcut (an accelerator), which also stops a recording. Absent in older builds. */
+  shortcut?: string;
   source: Source | null;
   frame: Rect | null;
   /** The full-display window's frame: draw `frame` at `frame - overlay`. */
   overlay: Rect | null;
+  /** The display holding `frame` (its id): a window resized on the ready screen becomes an area there. */
+  display?: number | null;
   /** The points at that display's bottom the Dock takes (0 when none): stay above them. */
   dock?: number;
   /**
@@ -59,9 +67,26 @@ export interface StatePayload {
    * only part of that window that takes clicks. Absent elsewhere: the pill has its own small window.
    */
   pill?: Rect | null;
+  /** While recording (not Linux): the side of the pill's window kept for its tooltip. */
+  pill_tip?: "above" | "below" | null;
 }
 
-export type Ask = "none" | "confirm_discard" | "confirm_restart" | "esc_again";
+export type Ask = "none" | "confirm_discard" | "confirm_restart" | "confirm_back" | "esc_again";
+
+/** The recording's keys, as Rust registers them (`recording::keys`): ⌃⌘ on macOS, Ctrl+Alt+Shift elsewhere. */
+export type TakeKey = "back" | "pause" | "mic" | "restart" | "discard";
+const KEY_CHAR: Record<TakeKey, [string, string]> = {
+  back: ["Esc", "Esc"],
+  pause: ["P", "P"],
+  mic: ["M", "M"],
+  restart: ["R", "R"],
+  discard: ["⌫", "Backspace"],
+};
+export function takeKey(k: TakeKey, pc: boolean): string {
+  return pc ? `Ctrl+Alt+Shift+${KEY_CHAR[k][1]}` : `⌃⌘${KEY_CHAR[k][0]}`;
+}
+/** How long Esc alone goes back after a take starts (Rust's `keys::ESC_WINDOW`). */
+export const ESC_WINDOW_MS = 3000;
 
 /** The latest recording state: fetched once, then followed from the event. */
 export function useRecordingState(): StatePayload | null {
@@ -264,10 +289,10 @@ export const I = {
 };
 
 /** Shared class names of the dark controls (the mark menu's look). */
-export const DARK = "flex items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-ink p-1 text-[12.5px] text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]";
+export const DARK = "flex items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-hud p-1 text-[12.5px] text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,0.25)]";
 /** No background of its own (buttons are transparent by default): a second `bg-*` on the same
  *  button would lose or win by its place in the built CSS, not by the order of the classes. */
-export const DARK_BTN = "flex h-[26px] min-w-[26px] cursor-pointer items-center justify-center gap-[5px] rounded-md border-0 px-[7px] text-inherit hover:bg-[#3b3f48]";
+export const DARK_BTN = "flex h-[26px] min-w-[26px] cursor-pointer items-center justify-center gap-[5px] rounded-md border-0 px-[7px] text-inherit hover:bg-hud-hover";
 
 /**
  * The ready control's top: under the source, or inside its bottom when there's no room below
@@ -278,4 +303,31 @@ export function controlTop(r: { y: number; h: number }, bottom: number): number 
   const below = r.y + r.h + 14;
   if (below + 40 <= bottom) return below;
   return Math.max(8, Math.min(r.y + r.h, bottom) - 50);
+}
+
+/** The countdown's circle and the hint under it, with a margin: an area at least this big holds it. */
+export const COUNTDOWN_SIZE = { w: 240, h: 170 };
+const COUNTDOWN_GAP = 14;
+
+/**
+ * Where the countdown goes, in the window's points: in the middle of the source when it fits
+ * there; otherwise just outside it, above, then below, then beside it (right, then left), kept
+ * on the display (`W` wide, `bottom` less the Dock). A source with room nowhere around it is
+ * nearly the display's size, so the countdown fits inside after all.
+ */
+export function countdownBox(r: Rect, W: number, bottom: number): Rect & { inside: boolean } {
+  const { w, h } = COUNTDOWN_SIZE;
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(v, hi));
+  const cx = clamp(r.x + r.w / 2 - w / 2, 8, W - w - 8);
+  const cy = clamp(r.y + r.h / 2 - h / 2, 8, bottom - h - 8);
+  if (r.w >= w && r.h >= h) return { x: r.x + r.w / 2 - w / 2, y: r.y + r.h / 2 - h / 2, w, h, inside: true };
+  const above = r.y - COUNTDOWN_GAP - h;
+  if (above >= 8) return { x: cx, y: above, w, h, inside: false };
+  const below = r.y + r.h + COUNTDOWN_GAP;
+  if (below + h <= bottom - 8) return { x: cx, y: below, w, h, inside: false };
+  const right = r.x + r.w + COUNTDOWN_GAP;
+  if (right + w <= W - 8) return { x: right, y: cy, w, h, inside: false };
+  const left = r.x - COUNTDOWN_GAP - w;
+  if (left >= 8) return { x: left, y: cy, w, h, inside: false };
+  return { x: cx, y: cy, w, h, inside: true };
 }

@@ -46,11 +46,6 @@ pub const MAX_GIF_MS: u64 = 30_000;
 const FPS: u32 = 30;
 pub const FAILURE_TITLE: &str = "Couldn't save the recording";
 
-/// The notification after a recording goes to the clipboard, with this platform's paste keys.
-#[cfg(target_os = "macos")]
-const COPIED_NOTE: &str = "Copied. Press ⌘V where you want it.";
-#[cfg(not(target_os = "macos"))]
-const COPIED_NOTE: &str = "Copied. Press Ctrl+V where you want it.";
 /// Why recording isn't available here, in Settings and from the record shortcut.
 #[cfg(target_os = "macos")]
 pub const UNSUPPORTED: &str = "Screen recordings need macOS 15 Sequoia or later.";
@@ -77,6 +72,8 @@ pub enum Ask {
     None,
     ConfirmDiscard,
     ConfirmRestart,
+    /// Back to the waiting screen, throwing the take away (⌃⌘Esc past 10 s).
+    ConfirmBack,
     EscAgain,
 }
 
@@ -122,7 +119,15 @@ struct Take {
     mic_muted: bool,
     tap: Option<TapWriter>,
     reopened: bool,
+    /// The mic's level while it recorded, one byte (0–255) per [`LEVEL_SLOT_MS`] of take time;
+    /// saved as [`LEVELS_FILE`] when the take stops, for the editor's waveform.
+    levels: Vec<u8>,
 }
+
+/// The take time one mic level stands for, in ms (the meter reads every 50 ms).
+pub const LEVEL_SLOT_MS: u64 = 50;
+/// The take's mic levels beside its video (see [`Take::levels`]).
+pub const LEVELS_FILE: &str = "levels.bin";
 
 impl Take {
     fn media(&mut self) -> &mut Media {
@@ -178,6 +183,10 @@ struct State {
     exports: Vec<JoinHandle<()>>,
     /// Goes to of the last Done, for Try again.
     goes_to: Option<GoesTo>,
+    /// Back from a take started at once: this waiting screen waits for a key (Countdown only).
+    key_wait: bool,
+    /// Takes started so far: a restart is a new take even where no other phase shows between.
+    takes: u64,
 }
 
 /// How the latest export ended. `gen` counts the ends, so a follower that looks late still
@@ -264,6 +273,8 @@ impl RecSession {
                 last: None,
                 exports: Vec::new(),
                 goes_to: None,
+                key_wait: false,
+                takes: 0,
             }),
             starting: Mutex::new(Starting::default()),
             phase_tx: watch::channel(Phase::Idle).0,
@@ -295,6 +306,9 @@ impl RecSession {
 
     fn set_phase(&self, st: &mut State, phase: Phase) {
         st.phase = phase;
+        if phase != Phase::Countdown {
+            st.key_wait = false;
+        }
         if phase != Phase::Editing {
             st.ask = Ask::None;
         }
@@ -332,6 +346,31 @@ impl RecSession {
         let st = self.lock();
         let now = self.clock.now_ms();
         st.take.as_ref().map_or(0, |t| t.elapsed(now))
+    }
+
+    /// The meter read the take's mic at `db` (dBFS): kept at the take's time now, for the
+    /// editor's waveform. Only while recording the mic unmuted; the gaps (paused, muted) stay 0.
+    pub fn note_level(&self, db: f32) {
+        let level = crate::recording::meter::wave_level_of_db(db);
+        let mut st = self.lock();
+        if st.phase != Phase::Recording {
+            return;
+        }
+        let now = self.clock.now_ms();
+        let Some(t) = st.take.as_mut() else { return };
+        if !t.mic || t.mic_muted {
+            return;
+        }
+        let slot = (t.elapsed(now) / LEVEL_SLOT_MS) as usize;
+        // A take of hours is still small: 72 KB an hour.
+        if slot > 4 * 3600 * 1000 / LEVEL_SLOT_MS as usize {
+            return;
+        }
+        if t.levels.len() <= slot {
+            t.levels.resize(slot + 1, 0);
+        }
+        let v = (level.clamp(0.0, 1.0) * 255.0).round() as u8;
+        t.levels[slot] = t.levels[slot].max(v);
     }
 
     pub fn disk_warning(&self) -> bool {
@@ -451,6 +490,18 @@ impl RecSession {
         self.start_take(&mut st, source)
     }
 
+    /// The screenshot or record shortcut while waiting for the start key or counting down:
+    /// back to nothing, as Esc does (true). Any other phase is left alone (false).
+    pub fn cancel_waiting(&self) -> bool {
+        let mut st = self.lock();
+        if !matches!(st.phase, Phase::Ready | Phase::Countdown) {
+            return false;
+        }
+        st.source = None;
+        self.set_phase(&mut st, Phase::Idle);
+        true
+    }
+
     /// A key during the countdown: nothing is recorded, as Esc in the picker.
     pub fn cancel_countdown(&self) {
         let mut st = self.lock();
@@ -464,6 +515,7 @@ impl RecSession {
     /// goes and the session is Ready again.
     fn start_take(&self, st: &mut State, source: Source) -> anyhow::Result<()> {
         st.source = Some(source.clone());
+        st.takes += 1;
         self.set_phase(st, Phase::Ready);
         let cfg = self.settings.get();
         let (id, dir) = self.store.new_recording_dir()?;
@@ -480,7 +532,7 @@ impl RecSession {
             mic_device: mic_device.clone(),
             computer_audio: cfg.computer_audio,
             show_clicks: cfg.show_clicks,
-            // The controls, and the ⌘⇧2 picker should a screenshot be taken meanwhile.
+            // The controls, and the ⌘⇧1 picker should a screenshot be taken meanwhile.
             exclude_window_titles: vec![
                 RECORDING_CONTROLS_TITLE.into(),
                 crate::screenshot::OVERLAY_TITLE.into(),
@@ -525,6 +577,7 @@ impl RecSession {
             mic_muted: false,
             tap: None,
             reopened: false,
+            levels: Vec::new(),
         });
         self.set_phase(st, Phase::Recording);
         self.spawn_threads(st.gen, rx);
@@ -648,6 +701,15 @@ impl RecSession {
             eprintln!("writing events.json failed: {e}");
         }
         self.write_record(&take.dir, &take.record);
+        if !take.levels.is_empty() {
+            if let Err(e) = std::fs::write(take.dir.join(LEVELS_FILE), &take.levels) {
+                eprintln!("writing {LEVELS_FILE} failed: {e}");
+            }
+        }
+        // Ready to paste at once, as the take is; Done copies the trimmed export over it.
+        if let Err(e) = self.deliver.clipboard_file(&info.path) {
+            eprintln!("copying the take failed: {e:#}");
+        }
         let init = take.init();
         st.take = Some(take);
         st.disk_warning = false;
@@ -686,6 +748,43 @@ impl RecSession {
             Phase::Recording | Phase::Paused => self.ask_or(&mut st, Ask::ConfirmRestart),
             _ => Ask::None,
         }
+    }
+
+    /// ⌃⌘Esc, or Esc in a take's first seconds. Recording or Paused: throws the take away and
+    /// goes back to the waiting screen on the same source, asking first past 10 s (a second
+    /// press says yes). There it waits for a key when Start is Now, which has no waiting screen
+    /// of its own; the setting stays. Ready or Countdown: closes.
+    pub fn back(&self) -> Ask {
+        let mut st = self.lock();
+        match st.phase {
+            Phase::Recording | Phase::Paused if st.ask == Ask::ConfirmBack => {
+                st.ask = Ask::None;
+                self.apply(&mut st, Ask::ConfirmBack);
+                Ask::None
+            }
+            Phase::Recording | Phase::Paused => self.ask_or(&mut st, Ask::ConfirmBack),
+            Phase::Ready | Phase::Countdown => {
+                st.source = None;
+                self.set_phase(&mut st, Phase::Idle);
+                Ask::None
+            }
+            _ => Ask::None,
+        }
+    }
+
+    /// The question open while recording (the pill's, or the tray's dialog), if any.
+    pub fn open_ask(&self) -> Ask {
+        self.lock().ask
+    }
+
+    /// The waiting screen waits for a key whatever Start says (back from a take started at once).
+    /// Takes started so far (see [`State::takes`]).
+    pub fn takes(&self) -> u64 {
+        self.lock().takes
+    }
+
+    pub fn key_wait(&self) -> bool {
+        self.lock().key_wait
     }
 
     fn ask_or(&self, st: &mut State, ask: Ask) -> Ask {
@@ -736,6 +835,24 @@ impl RecSession {
                         eprintln!("restarting the recording failed: {e:#}");
                     }
                 }
+            }
+            (Ask::ConfirmBack, Phase::Recording | Phase::Paused) => {
+                self.recorder.discard();
+                let source = st.take.as_ref().map(|t| t.record.media.as_ref());
+                let source = source.flatten().map(|m| m.source.clone());
+                let Some(source) = source else {
+                    return self.drop_take(st);
+                };
+                // Straight to the waiting screen: no Idle in between to close the windows.
+                if let Some(t) = st.take.take() {
+                    if let Err(e) = std::fs::remove_dir_all(&t.dir) {
+                        eprintln!("removing {} failed: {e}", t.dir.display());
+                    }
+                }
+                st.disk_warning = false;
+                st.source = Some(source);
+                self.set_phase(st, Phase::Countdown);
+                st.key_wait = !self.settings.get().waits();
             }
             (Ask::EscAgain, Phase::Editing) => self.drop_take(st),
             _ => {}
@@ -1052,20 +1169,23 @@ impl RecSession {
                 std::fs::rename(&part_contact, dir.join("contact.jpg"))?;
             }
         }
-        let note = match goes_to {
-            GoesTo::Clipboard => {
-                self.deliver.clipboard_file(&out)?;
-                (
-                    "Recording copied",
-                    COPIED_NOTE.into(),
-                )
-            }
-            GoesTo::Folder => {
-                let saved = self.deliver.to_folder(&out)?;
+        // Both: copied as a file, ready to paste, and saved, ready to use. A failed half is said
+        // in the note; only both failing fails the export.
+        let _ = goes_to;
+        let copied = self.deliver.clipboard_file(&out);
+        let saved = self.deliver.to_folder(&out);
+        let note = match (copied, saved) {
+            (Ok(()), Ok(saved)) => {
                 let folder = folder_display_name(saved.parent().unwrap_or(Path::new("")));
                 let file = saved.file_name().unwrap_or_default().to_string_lossy();
-                ("Recording saved", format!("Saved to {folder}: {file}"))
+                ("Recording copied and saved", format!("Ready to paste, and saved to {folder}: {file}"))
             }
+            (Ok(()), Err(e)) => ("Recording copied, not saved", format!("Couldn't save it: {e:#}")),
+            (Err(e), Ok(saved)) => {
+                let folder = folder_display_name(saved.parent().unwrap_or(Path::new("")));
+                ("Recording saved, not copied", format!("Saved to {folder}. Couldn't copy it: {e:#}"))
+            }
+            (Err(c), Err(_)) => return Err(c),
         };
         rec.bytes = std::fs::metadata(&out).map_or(0, |m| m.len());
         rec.path = out;
@@ -1171,6 +1291,7 @@ impl RecSession {
             mic_muted: false,
             tap: None,
             reopened: true,
+            levels: Vec::new(),
         };
         let init = take.init();
         st.take = Some(take);
@@ -1519,7 +1640,7 @@ mod tests {
         (t, go)
     }
 
-    /// Alt+Shift+1 (or Stop) while the portal's dialog was up waited for the take to start,
+    /// Alt+Shift+2 (or Stop) while the portal's dialog was up waited for the take to start,
     /// then stopped it: a 0.2 s take and the editor. Now it cancels the starting take.
     #[test]
     fn stop_while_the_take_starts_cancels_it() {
@@ -1547,6 +1668,77 @@ mod tests {
         assert!(!r.s.cancel_start());
         assert_eq!(r.s.phase(), Phase::Recording);
         assert!(dir.exists());
+    }
+
+    #[test]
+    fn a_shortcut_while_waiting_goes_back_to_nothing_and_leaves_a_take_alone() {
+        let r = rig();
+        r.s.ready(src()).unwrap();
+        assert!(r.s.cancel_waiting());
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert_eq!(r.s.source(), None);
+        // A take that is running is not touched.
+        let _dir = start(&r);
+        assert!(!r.s.cancel_waiting());
+        assert_eq!(r.s.phase(), Phase::Recording);
+    }
+
+    #[test]
+    fn back_from_a_take_started_at_once_waits_for_a_key_on_the_same_source() {
+        let r = rig();
+        let dir = start(&r);
+        r.clock.advance(2_000);
+        assert_eq!(r.s.back(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Countdown);
+        assert!(r.s.key_wait());
+        assert_eq!(r.s.source(), Some(src()));
+        assert_eq!(r.rec.discarded.load(Ordering::SeqCst), 1);
+        assert!(!dir.exists());
+        // Start stays Now for the next recording.
+        assert_eq!(r.settings.get().start, StartMode::Now);
+        // The key starts a new take on the same source.
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert!(!r.s.key_wait());
+        assert_eq!(r.rec.opts.lock().unwrap().as_ref().unwrap().source, src());
+    }
+
+    #[test]
+    fn back_with_a_countdown_counts_down_again_and_twice_closes() {
+        let r = rig();
+        r.settings.update(|c| c.start = StartMode::Countdown).unwrap();
+        r.s.ready(src()).unwrap();
+        r.s.record().unwrap();
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert_eq!(r.s.back(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Countdown);
+        assert!(!r.s.key_wait());
+        // Again on the waiting screen: the whole flow closes.
+        assert_eq!(r.s.back(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert_eq!(r.s.source(), None);
+    }
+
+    #[test]
+    fn back_past_ten_seconds_asks_and_a_second_press_says_yes() {
+        let r = rig();
+        let dir = start(&r);
+        r.clock.advance(42_000);
+        assert_eq!(r.s.back(), Ask::ConfirmBack);
+        assert_eq!(r.s.open_ask(), Ask::ConfirmBack);
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert!(dir.exists());
+        assert_eq!(r.s.back(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Countdown);
+        assert!(!dir.exists());
+        // Or the pill's yes.
+        let r = rig();
+        start(&r);
+        r.clock.advance(42_000);
+        assert_eq!(r.s.back(), Ask::ConfirmBack);
+        r.s.confirm();
+        assert_eq!(r.s.phase(), Phase::Countdown);
     }
 
     #[test]
@@ -1645,7 +1837,7 @@ mod tests {
         let opts = r.rec.opts.lock().unwrap().clone().unwrap();
         assert_eq!(opts.mic_device.as_deref(), Some("default"));
         assert_eq!(r.s.recording_mic(), Some(true));
-        // Our controls and the ⌘⇧2 picker are never in the video.
+        // Our controls and the ⌘⇧1 picker are never in the video.
         assert_eq!(
             opts.exclude_window_titles,
             vec![
@@ -1697,6 +1889,41 @@ mod tests {
         assert_eq!(r.s.metered_mic(), None);
         r.s.stop().unwrap();
         assert!(!r.s.recording_mic_muted());
+    }
+
+    #[test]
+    fn the_mic_levels_follow_the_take_clock_and_are_saved_for_the_editor() {
+        let r = rig();
+        r.settings.update(|c| c.mic_device = Some("usb-1".into())).unwrap();
+        let dir = start(&r);
+        r.s.note_level(-33.0);
+        r.clock.advance(100);
+        r.s.note_level(-6.0);
+        // Muted: not kept.
+        r.s.toggle_mic_mute().unwrap();
+        r.clock.advance(100);
+        r.s.note_level(-6.0);
+        r.s.toggle_mic_mute().unwrap();
+        // Paused: not kept, and the take's clock stands still.
+        r.s.pause();
+        r.clock.advance(5_000);
+        r.s.note_level(-6.0);
+        r.s.resume();
+        r.clock.advance(100);
+        r.s.note_level(-60.0 + 54.0 * 0.2);
+        r.s.stop().unwrap();
+        let levels = std::fs::read(dir.join(LEVELS_FILE)).unwrap();
+        // -33 dB is half way up the waveform's -60…-6 dB; speech no longer fills it.
+        assert_eq!(levels, vec![128, 0, 255, 0, 0, 0, 51]);
+    }
+
+    #[test]
+    fn a_take_without_the_mic_has_no_levels() {
+        let r = rig();
+        let dir = start(&r);
+        r.s.note_level(-6.0);
+        r.s.stop().unwrap();
+        assert!(!dir.join(LEVELS_FILE).exists());
     }
 
     #[test]
@@ -1846,20 +2073,16 @@ mod tests {
         assert!(!media.motion.is_empty());
         assert_eq!(ev.motion, media.motion);
         assert_eq!(r.latest.get(), Some(rec));
+        // The take was copied at the stop, ready to paste; Done copies and saves the export.
         assert_eq!(
             *r.deliver.clipboard.lock().unwrap(),
-            vec![dir.join("video.mp4")]
+            vec![dir.join("take.mov"), dir.join("video.mp4")]
         );
-        assert!(r.deliver.folder.lock().unwrap().is_empty());
+        assert_eq!(*r.deliver.folder.lock().unwrap(), vec![dir.join("video.mp4")]);
         let notes = r.notifier.0.lock().unwrap().clone();
-        let paste = if cfg!(target_os = "macos") { "⌘V" } else { "Ctrl+V" };
-        assert_eq!(
-            notes,
-            vec![(
-                "Recording copied".to_string(),
-                format!("Copied. Press {paste} where you want it.")
-            )]
-        );
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].0, "Recording copied and saved");
+        assert!(notes[0].1.starts_with("Ready to paste, and saved to "), "{notes:?}");
     }
 
     /// The recorder's first frame came 300 ms after `record()` and clicks reach the session
@@ -2124,6 +2347,8 @@ mod tests {
         assert_eq!(r.s.phase(), Phase::Recording);
         assert!(!dir.exists());
         assert!(!r.s.confirm_ask(Ask::ConfirmRestart));
+        // A restart is a new take: Esc goes back again for its first seconds.
+        assert!(r.s.takes() >= 2);
     }
 
     /// Export output in the folder: `video*` and `contact*` names.
@@ -2157,7 +2382,8 @@ mod tests {
         r.s.wait_export();
         assert_eq!(record(&dir).media.unwrap().export, cancelled());
         assert_eq!(r.latest.get().unwrap().media.unwrap().export, cancelled());
-        assert!(r.deliver.clipboard.lock().unwrap().is_empty());
+        // Only the stop's copy of the take: no export reached the clipboard.
+        assert_eq!(*r.deliver.clipboard.lock().unwrap(), vec![dir.join("take.mov")]);
         assert!(outputs(&dir).is_empty(), "{:?}", outputs(&dir));
         assert!(r.notifier.0.lock().unwrap().is_empty());
         assert!(dir.join("take.mov").exists());
@@ -2225,6 +2451,34 @@ mod tests {
         r.s.ready(src()).unwrap();
         r.s.record().unwrap();
         assert_eq!(r.s.phase(), Phase::Recording);
+    }
+
+    #[test]
+    fn a_window_resized_while_waiting_records_the_new_area() {
+        let r = rig();
+        r.settings.update(|c| c.start = StartMode::Key).unwrap();
+        r.s.ready(Source::Window {
+            id: 9,
+            title: "Acme".into(),
+        })
+        .unwrap();
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Countdown);
+        let area = Source::Area {
+            display: 1,
+            rect: Rect {
+                x: 400.,
+                y: 250.,
+                w: 500.,
+                h: 366.,
+            },
+        };
+        r.s.set_source(area.clone()).unwrap();
+        // The key.
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert_eq!(r.rec.opts.lock().unwrap().as_ref().unwrap().source, area);
+        assert_eq!(r.s.source(), Some(area));
     }
 
     #[test]

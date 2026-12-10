@@ -34,7 +34,7 @@ export function Shutter({
   const name = { photo: "Take photo", video: "Record video", file: "Choose file" }[kind];
   const face = {
     photo: "bg-ink",
-    video: "bg-white shadow-[inset_0_0_0_3px_var(--color-ink)]",
+    video: "bg-paper shadow-[inset_0_0_0_3px_var(--color-ink)]",
     file: "bg-haze",
   }[kind];
   const ring = asked ? " outline outline-[3px] outline-offset-4 outline-cursor" : "";

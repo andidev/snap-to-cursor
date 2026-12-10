@@ -3,14 +3,11 @@ import { pickerSize } from "./edge";
 import type { Rect } from "./Picker";
 
 /**
- * How the picker shows what would be taken. Both keep it in its own colours:
- * - `glow`: the rest is shaded dark, with a soft white light and viewfinder corners around it.
- * - `frosted`: the rest is blurred and darkened; costs more, so it is a choice.
+ * How the picker shows what would be taken, in its own colours: the rest shaded dark, with a soft
+ * white light and viewfinder corners around it.
  */
-export type PickerStyle = "glow" | "frosted";
-export const PICKER_STYLES: PickerStyle[] = ["glow", "frosted"];
 
-/** The dark laid over everything outside what would be taken (glow style). */
+/** The dark laid over everything outside what would be taken. */
 const SHADE = "rgba(8,9,12,0.8)";
 /** How the highlight moves between windows: short enough never to lag behind the mouse. */
 const GLIDE_MS = 120;
@@ -26,7 +23,6 @@ const CORNER_WIDTH = 4;
 const CORNER_GAP = 8;
 /** At full screen the corners sit this far inside the display's edges, so they stay visible. */
 const EDGE_MARGIN = 6;
-const BLUR_PX = 16;
 
 export function windowRadius(r: Rect) {
   return r.w >= pickerSize().w && r.h >= pickerSize().h ? 0 : WINDOW_RADIUS;
@@ -35,18 +31,14 @@ export function windowRadius(r: Rect) {
 const box = (r: Rect): CSSProperties => ({ left: r.x, top: r.y, width: r.w, height: r.h });
 
 interface Props {
-  style: PickerStyle;
-  image: string | null;
   /** The window under the mouse or the dragged area; null over the desktop (the whole display). */
   spot: Rect | null;
   /** True while dragging: the highlight follows the mouse at once, with square corners. */
   dragging: boolean;
 }
 
-export function PickerHighlight({ style, image, spot, dragging }: Props) {
+export function PickerHighlight({ spot, dragging }: Props) {
   const radius = spot && !dragging ? windowRadius(spot) : 0;
-  // Before the frozen image arrives there is nothing to blur: frosted shades like glow until then.
-  if (style === "frosted" && image) return <Frosted image={image} spot={spot} dragging={dragging} radius={radius} />;
   return <Glow spot={spot} dragging={dragging} radius={radius} />;
 }
 
@@ -108,53 +100,6 @@ function Glow({ spot, dragging, radius }: { spot: Rect | null; dragging: boolean
         <div style={corner({ left: 0, bottom: 0 }, `0 0 ${w} ${w}`, "borderBottomLeftRadius")} />
         <div style={corner({ right: 0, bottom: 0 }, `0 ${w} ${w} 0`, "borderBottomRightRadius")} />
       </div>
-    </>
-  );
-}
-
-function Frosted({ image, spot, dragging, radius }: { image: string; spot: Rect | null; dragging: boolean; radius: number }) {
-  const W = pickerSize().w;
-  const H = pickerSize().h;
-  const clip = spot
-    ? `inset(${spot.y}px ${W - spot.x - spot.w}px ${H - spot.y - spot.h}px ${spot.x}px round ${radius}px)`
-    : "inset(0px 0px 0px 0px round 0px)";
-  return (
-    <>
-      {/* The blurred copy, slightly enlarged so the blur doesn't darken the screen's edges. */}
-      <img
-        data-testid="frosted"
-        src={image}
-        alt=""
-        draggable={false}
-        className="pointer-events-none absolute inset-0 h-full w-full"
-        style={{
-          filter: `blur(${BLUR_PX}px) brightness(0.72)`,
-          transform: "scale(1.04)",
-          opacity: spot ? 1 : 0,
-          transition: "opacity 150ms ease-out",
-        }}
-      />
-      {/* The sharp image, cut to what would be taken. */}
-      <img
-        src={image}
-        alt=""
-        draggable={false}
-        className="pointer-events-none absolute inset-0 h-full w-full"
-        style={{ clipPath: clip, transition: dragging ? "none" : glide(["clip-path"]) }}
-      />
-      {spot && (
-        <div
-          data-testid={dragging ? "area" : "hover"}
-          data-style="frosted"
-          className="pointer-events-none absolute"
-          style={{
-            ...box(spot),
-            borderRadius: radius,
-            boxShadow: "0 0 0 1.5px rgba(255,255,255,0.9), 0 20px 60px rgba(0,0,0,0.45)",
-            transition: dragging ? "none" : glide(["left", "top", "width", "height", "border-radius"]),
-          }}
-        />
-      )}
     </>
   );
 }

@@ -13,7 +13,7 @@ export function MacButton({
 }) {
   const look = primary
     ? "bg-cursor text-white"
-    : "bg-white shadow-[0_0_0_0.5px_rgba(0,0,0,.2),0_1px_1px_rgba(0,0,0,.06)] active:bg-haze";
+    : "bg-card shadow-[0_0_0_0.5px_var(--color-edge-strong),0_1px_1px_rgba(0,0,0,.06)] active:bg-haze";
   return (
     <button type="button" onClick={onClick} className={`h-6 shrink-0 rounded-md px-2.5 text-[13px] whitespace-nowrap ${look}`}>
       {children}
@@ -48,9 +48,9 @@ export function Group({
   tone?: "plain" | "warn" | "error";
 }) {
   const look = {
-    plain: "bg-white shadow-[0_0_0_0.5px_rgba(0,0,0,.12)] divide-line",
-    warn: "bg-[#fff8e6] shadow-[0_0_0_0.5px_rgba(194,124,0,.35)] divide-[rgba(194,124,0,.2)]",
-    error: "bg-[#fdecea] shadow-[0_0_0_0.5px_rgba(217,45,32,.3)] divide-[rgba(217,45,32,.15)] text-[#8c1d13]",
+    plain: "bg-card shadow-[0_0_0_0.5px_var(--color-edge)] divide-line",
+    warn: "bg-warn-bg shadow-[0_0_0_0.5px_rgba(194,124,0,.35)] divide-[rgba(194,124,0,.2)]",
+    error: "bg-error-bg shadow-[0_0_0_0.5px_rgba(217,45,32,.3)] divide-[rgba(217,45,32,.15)] text-error-fg",
   }[tone];
   return (
     <section className="mt-5 first:mt-0">

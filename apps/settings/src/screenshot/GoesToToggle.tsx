@@ -5,8 +5,8 @@ export type GoesTo = "clipboard" | "folder";
 
 /**
  * A screenshot's Goes to: Clipboard | the save folder. The editor and Settings share it: Settings
- * as a pill, the editor's bar (`variant="bar"`) in the shape of its tool buttons, with what each
- * choice does in its tooltip.
+ * as a pill, the editors' dark bar (`variant="bar"`) in the shape of its tool buttons, with what
+ * each choice does in its tooltip.
  */
 export function GoesToToggle({
   goesTo,
@@ -30,8 +30,10 @@ export function GoesToToggle({
   const option = (value: GoesTo, icon: ReactNode, text: string) => (
     <label
       title={hints?.[value]}
-      className={`flex cursor-pointer items-center gap-1 px-2.5 text-[12px] text-muted transition-colors has-[:checked]:bg-white has-[:checked]:font-semibold has-[:checked]:text-ink has-[:checked]:shadow-[0_0_0_0.5px_var(--color-line)] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-cursor ${
-        bar ? "cursor-default rounded-[7px] py-1" : "rounded-full"
+      className={`flex cursor-pointer items-center gap-1 text-[12px] transition-colors has-[:checked]:font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-cursor ${
+        bar
+          ? "h-[26px] cursor-default rounded-md px-[7px] text-hud-fg hover:bg-hud-hover has-[:checked]:bg-hud-on has-[:checked]:text-hud-on-fg has-[:checked]:hover:bg-hud-on"
+          : "rounded-full px-2.5 text-muted has-[:checked]:bg-card has-[:checked]:text-ink has-[:checked]:shadow-[0_0_0_0.5px_var(--color-line)]"
       }`}
     >
       <input
@@ -50,7 +52,7 @@ export function GoesToToggle({
     <div
       role="radiogroup"
       aria-label={label}
-      className={bar ? "flex gap-0.5 rounded-[9px] bg-[#eceef1] p-[3px]" : "flex h-7 rounded-full bg-[#eceef1] p-[3px]"}
+      className={bar ? "flex items-center gap-0.5" : "flex h-7 rounded-full bg-[#eceef1] p-[3px]"}
     >
       {option("clipboard", <ClipboardIcon />, "Clipboard")}
       {option("folder", <FolderIcon />, folderName)}
