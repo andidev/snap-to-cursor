@@ -1,7 +1,12 @@
 # Builds SnapToCursor and, for a version tag, creates a DRAFT GitHub release with the
 # installer, the updater bundle and latest.json. The owner tests the draft and publishes it
-# by hand (docs/release.md). Pull requests that touch the release setup run the same build
-# as a dry run: built and signature-checked, nothing released.
+# by hand (docs/release.md). Pull requests that touch the app or the release setup run the same
+# build as a dry run: built and signature-checked, nothing released.
+#
+# GitHub has few macOS runners to share, and a job that waits too long for one is cancelled
+# before it starts ("not acquired"). So a pull request's dry run builds the Mac app only when
+# the pull request changes the release setup (see `plan`); the Test workflow still builds and
+# tests the Mac code on every pull request. A tag and a dry run started by hand build all three.
 name: Release
 
 on:
@@ -31,7 +36,52 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Which platforms this run builds: all three for a tag or a run started by hand; for a pull
+  # request, the Mac app only when it changes the release setup or what goes into the Mac
+  # bundle. The list is the build job's matrix, in build order.
+  plan:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-latest
+    permissions:
+      # List the pull request's changed files.
+      pull-requests: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          # The Mac app is built for Apple silicon and Intel in one universal app.
+          mac='{"platform":"macos-latest","args":"--target universal-apple-darwin","rust_targets":"aarch64-apple-darwin,x86_64-apple-darwin","app":"apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/SnapToCursor.app"}'
+          # Unsigned per-user NSIS installer (owner's decision); latest.json gains windows-x86_64.
+          windows='{"platform":"windows-latest","args":"","rust_targets":"","app":""}'
+          # AppImage + .deb; latest.json gains linux-x86_64. Last, so a Linux failure comes
+          # after the other platforms are already in the draft (see the delete step below).
+          linux='{"platform":"ubuntu-22.04","args":"","rust_targets":"","app":""}'
+
+          with_mac=true
+          if [[ "$EVENT" == "pull_request" ]]; then
+            files="$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename')"
+            setup='^(\.github/workflows/release\.yml|scripts/(check-version|changelog-section|build-mac)\.sh|scripts/andidev\.pem|apps/desktop/src-tauri/(tauri\.conf\.json|Info\.plist|Entitlements\.plist|build\.rs))$'
+            if grep -qE "$setup" <<<"$files"; then
+              echo "The release setup changed: building the Mac app too."
+            else
+              echo "The release setup didn't change: no Mac build (the Test workflow covers the Mac code)."
+              with_mac=false
+            fi
+          fi
+          if [[ "$with_mac" == true ]]; then
+            echo "matrix={\"include\":[$mac,$windows,$linux]}" >> "$GITHUB_OUTPUT"
+          else
+            echo "matrix={\"include\":[$windows,$linux]}" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: plan
     # Pull requests from forks get no secrets, so they can't sign; the Test workflow
     # still runs their tests.
     if: github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork
@@ -40,23 +90,7 @@ jobs:
       # One at a time: the first job drafts the release and the next adds to that draft (and
       # to its latest.json), so two jobs never race to create it.
       max-parallel: 1
-      matrix:
-        include:
-          - platform: macos-latest
-            args: --target universal-apple-darwin
-            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
-            app: apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/SnapToCursor.app
-          # Unsigned per-user NSIS installer (owner's decision); latest.json gains windows-x86_64.
-          - platform: windows-latest
-            args: ""
-            rust_targets: ""
-            app: ""
-          # AppImage + .deb; latest.json gains linux-x86_64. Last, so a Linux failure comes
-          # after the other platforms are already in the draft (see the delete step below).
-          - platform: ubuntu-22.04
-            args: ""
-            rust_targets: ""
-            app: ""
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.platform }}
     permissions:
       # Create the draft release and upload to it.
@@ -159,11 +193,13 @@ jobs:
 
       - name: Signed with the andidev certificate
         if: runner.os == 'macOS'
+        env:
+          APP: ${{ matrix.app }}
         run: |
           want="$(openssl x509 -in scripts/andidev.pem -noout -fingerprint -sha1 | sed 's/.*=//; s/://g' | tr 'A-F' 'a-f')"
-          requirement="$(codesign -d -r- "${{ matrix.app }}" 2>&1)"
+          requirement="$(codesign -d -r- "$APP" 2>&1)"
           echo "$requirement"
-          if codesign --verify --deep --strict "${{ matrix.app }}" \
+          if codesign --verify --deep --strict "$APP" \
             && grep -q "certificate leaf = H\"$want\"" <<<"$requirement"; then
             echo "signed with andidev ($want)"
           else
@@ -182,10 +218,12 @@ jobs:
       # ditto keeps the signature; unzipping it again checks that it survived.
       - name: Zip the app
         if: runner.os == 'macOS'
+        env:
+          APP: ${{ matrix.app }}
         run: |
           version="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
           zip="$RUNNER_TEMP/SnapToCursor_${version}_macOS.zip"
-          ditto -c -k --keepParent "${{ matrix.app }}" "$zip"
+          ditto -c -k --keepParent "$APP" "$zip"
           ditto -x -k "$zip" "$RUNNER_TEMP/unzipped"
           codesign --verify --deep --strict "$RUNNER_TEMP/unzipped/SnapToCursor.app"
           ls -l "$zip"

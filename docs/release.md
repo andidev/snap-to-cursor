@@ -141,7 +141,10 @@ locally; only testing the macOS app in the draft needs a Mac.
    `apps/desktop/src-tauri/Cargo.toml` (`[package]`) and `apps/desktop/package.json`. Run
    `cargo check` once in `apps/desktop/src-tauri` so `Cargo.lock` follows.
 2. In `CHANGELOG.md`, move the `Unreleased` entries under `## [X.Y.Z] - YYYY-MM-DD`.
-3. Commit, then tag and push the tag:
+3. Commit and merge it to `main`. Then run a full dry run there first: Actions → **Release** →
+   **Run workflow** on `main`. Pull requests only build the Mac app when they change the
+   release setup (see below), so this is the first build of the signed universal Mac app since
+   the last release. When it's green, tag and push the tag:
 
    ```sh
    git tag vX.Y.Z && git push origin vX.Y.Z
@@ -166,5 +169,12 @@ locally; only testing the macOS app in the draft needs a Mac.
    the draft before publishing; a broken published release is fixed with a new version.
 
 Pull requests that change the app or the release setup run the same workflow as a dry run:
-built and signature-checked, nothing released. It can also be started by hand from the
-Actions tab once the workflow is on `main`.
+built and signature-checked, nothing released. To spare GitHub's scarce macOS runners (a job
+that waits too long for one is cancelled before it starts), a pull request's dry run builds the
+Mac app only when the pull request changes the release setup: `release.yml`, the release
+scripts, the signing certificate, `tauri.conf.json`, `Info.plist`, `Entitlements.plist` or
+`build.rs`. The Test workflow still builds and tests the Mac code on every pull request. A dry
+run started by hand from the Actions tab builds all three platforms.
+
+If a macOS job is cancelled with "The job was not acquired by Runner of type hosted", GitHub
+had no Mac free: re-run the failed jobs.
