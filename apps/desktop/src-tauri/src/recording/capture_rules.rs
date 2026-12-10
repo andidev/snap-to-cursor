@@ -354,12 +354,15 @@ pub const MIX_KEEP_FRAMES: usize = MIX_RATE as usize * 150 / 1000;
 pub struct Mixer {
     /// Interleaved stereo samples per source.
     queues: Vec<VecDeque<f32>>,
+    /// Muted sources: what they push is dropped, so the mix has silence in their place.
+    muted: Vec<bool>,
 }
 
 impl Mixer {
     pub fn new(sources: usize) -> Mixer {
         Mixer {
             queues: (0..sources).map(|_| VecDeque::new()).collect(),
+            muted: vec![false; sources],
         }
     }
 
@@ -368,6 +371,9 @@ impl Mixer {
         let Some(q) = self.queues.get_mut(source) else {
             return;
         };
+        if self.muted[source] {
+            return;
+        }
         q.extend(samples);
         let max = MIX_QUEUE_FRAMES * 2;
         if q.len() > max {
@@ -403,6 +409,16 @@ impl Mixer {
     pub fn clear(&mut self) {
         for q in &mut self.queues {
             q.clear();
+        }
+    }
+
+    /// Mutes or unmutes `source` (the mic): muting drops what it has queued too.
+    pub fn set_muted(&mut self, source: usize, muted: bool) {
+        if let Some(m) = self.muted.get_mut(source) {
+            *m = muted;
+            if muted {
+                self.queues[source].clear();
+            }
         }
     }
 
@@ -755,4 +771,25 @@ mod tests {
         assert_eq!(frames_due(1000, 47000), 1000);
         assert_eq!(frames_due(10, 48000), 0);
     }
+
+    #[test]
+    fn a_muted_source_is_silence_and_the_other_goes_on() {
+        let mut m = Mixer::new(2);
+        m.push(0, &[0.25, 0.25]);
+        m.push(1, &[0.5, 0.5]);
+        // Muting drops what the mic had queued, and what it pushes meanwhile.
+        m.set_muted(1, true);
+        m.push(1, &[0.5, 0.5]);
+        let q = (0.25 * i16::MAX as f32).round() as i16;
+        assert_eq!(m.take(1), vec![q, q]);
+        assert_eq!(m.take(1), vec![0, 0]);
+        // Unmuted: it is in the mix again.
+        m.set_muted(1, false);
+        m.push(1, &[0.5, 0.5]);
+        let h = (0.5 * i16::MAX as f32).round() as i16;
+        assert_eq!(m.take(1), vec![h, h]);
+        // Out of range: nothing happens.
+        m.set_muted(5, true);
+    }
+
 }

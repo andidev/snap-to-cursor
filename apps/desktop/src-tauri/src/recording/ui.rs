@@ -32,7 +32,7 @@ use crate::recording::recorder::{
     RECORDING_CONTROLS_TITLE,
 };
 use crate::recording::session::{Ask, EditorInit, ExportEnd, Phase, RecSession};
-use crate::recording::settings::{RecordingConfig, RecordingSettings};
+use crate::recording::settings::{RecordingConfig, RecordingSettings, StartMode};
 use crate::recording::tray::{self, menu_model, TrayMenu};
 use crate::screenshot::settings::GoesTo;
 use crate::screenshot::Rect;
@@ -76,6 +76,8 @@ pub struct StatePayload {
     pub mic: bool,
     /// The Mic setting is on, whatever the permission says.
     pub mic_wanted: bool,
+    /// The take's mic is muted (the pill's Mic button); false with no take recording.
+    pub mic_muted: bool,
     /// `not_asked`, `allowed` or `denied`.
     pub mic_permission: &'static str,
     pub computer_audio: bool,
@@ -84,8 +86,8 @@ pub struct StatePayload {
     pub clicks: bool,
     /// What the export container is called: `WebM` or `MP4`.
     pub video_label: &'static str,
-    /// The countdown is on (the picker's toolbar shows and toggles it).
-    pub countdown: bool,
+    /// When the recording starts after the pick (the picker's toolbar shows and cycles it).
+    pub start: StartMode,
     /// Its length in seconds, also while it is off.
     pub countdown_s: u8,
     pub source: Option<Source>,
@@ -245,12 +247,13 @@ impl Recording {
                 cfg.mic_device.is_some() && self.recorder.mic_permission() == Permission::Allowed,
             ),
             mic_wanted: cfg.mic_device.is_some(),
+            mic_muted: self.session.recording_mic_muted(),
             mic_permission: self.mic_permission_name(),
             computer_audio: cfg.computer_audio,
             show_clicks: cfg.show_clicks,
             clicks: self.recorder.sees_clicks(),
             video_label: video_label(self.recorder.as_ref()),
-            countdown: cfg.countdown,
+            start: cfg.start,
             countdown_s: cfg.countdown_s,
             source,
             frame,
@@ -753,7 +756,24 @@ fn set_up_controls(app: &AppHandle, rec: Arc<Recording>) {
     follow_phases(app.clone(), rec.clone());
     follow_settings(app.clone(), rec.clone());
     follow_exports(app.clone(), rec.clone());
+    let meter_rec = rec.clone();
+    crate::recording::meter::start(app.clone(), move |_| meter_wants(&meter_rec));
     tick(app.clone(), rec);
+}
+
+/// The mic the level meter opens now: the take's while it records the mic unmuted (for the
+/// pill), else the picker's (see [`crate::recording::meter::wanted`]) while idle.
+fn meter_wants(rec: &Recording) -> Option<String> {
+    if let Some(mic) = rec.session.metered_mic() {
+        return Some(mic);
+    }
+    let video = crate::screenshot::ui::picking_video();
+    if !video || rec.session.current_phase() != Phase::Idle {
+        return None;
+    }
+    let cfg = rec.settings.get();
+    let permission = rec.recorder.mic_permission();
+    crate::recording::meter::wanted(video, cfg.mic_device.as_deref(), permission)
 }
 
 fn register_shortcut(app: &AppHandle, rec: &Recording) {
@@ -1131,7 +1151,7 @@ struct Layout {
 fn shown_settings_changed(a: &RecordingConfig, b: &RecordingConfig) -> bool {
     a.show_clicks != b.show_clicks
         || a.computer_audio != b.computer_audio
-        || a.countdown != b.countdown
+        || a.start != b.start
         || a.countdown_s != b.countdown_s
         || a.mic_device != b.mic_device
 }
@@ -1175,6 +1195,8 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
                 if phase == prev {
                     continue;
                 }
+                // The meter follows the take: on while it records the mic, off when paused.
+                crate::recording::meter::kick();
                 // A new export or recording clears a failure, unless the session has moved
                 // on (to the Idle that the failure came with).
                 if phase != Phase::Idle && rec.session.current_phase() == phase {
@@ -1638,9 +1660,9 @@ pub async fn recording_ready(
 /// session stays Ready, so no phase change would show it).
 #[tauri::command]
 pub async fn recording_record(app: AppHandle) -> Result<(), String> {
-    let countdown_s = blocking(&app, |r| r.settings.get().countdown_secs()).await?;
+    let waits = blocking(&app, |r| r.settings.get().waits()).await?;
     let phase = blocking(&app, |r| r.session.phase()).await?;
-    let hide_first = PILL_OUTSIDE_ONLY && record_starts_now(phase, countdown_s);
+    let hide_first = PILL_OUTSIDE_ONLY && record_starts_now(phase, waits);
     if hide_first {
         if let Some(w) = app.get_webview_window(READY_LABEL) {
             let _ = w.hide();
@@ -1661,11 +1683,11 @@ pub async fn recording_record(app: AppHandle) -> Result<(), String> {
 /// How long the ready control takes to leave the screen once hidden (Linux).
 const READY_GONE: Duration = Duration::from_millis(200);
 
-/// Whether Record starts the take now (rather than the countdown).
-fn record_starts_now(phase: Phase, countdown_s: u8) -> bool {
+/// Whether Record starts the take now (rather than the countdown or the wait for a key).
+fn record_starts_now(phase: Phase, waits: bool) -> bool {
     match phase {
         Phase::Countdown => true,
-        Phase::Ready => countdown_s == 0,
+        Phase::Ready => !waits,
         _ => false,
     }
 }
@@ -1850,6 +1872,20 @@ pub async fn recording_toggle_mic(app: AppHandle) -> Result<MicState, String> {
     .await?
 }
 
+/// The pill's Mic button: mutes or unmutes the take's mic. The pages get the state at once
+/// (the tick would take up to 250 ms), and the level meter follows.
+#[tauri::command]
+pub async fn recording_toggle_mic_mute(app: AppHandle) -> Result<bool, String> {
+    let emit_to = app.clone();
+    let muted = blocking(&app, |r| r.session.toggle_mic_mute().map_err(|e| format!("{e:#}"))).await??;
+    crate::recording::meter::kick();
+    if let Some(r) = state(&emit_to) {
+        let st = r.state(&crate::screenshot::display_frames());
+        let _ = emit_to.emit(STATE_EVENT, &st);
+    }
+    Ok(muted)
+}
+
 /// The ready control's Show clicks; returns the new value.
 #[tauri::command]
 pub async fn recording_toggle_clicks(app: AppHandle) -> Result<bool, String> {
@@ -1969,7 +2005,7 @@ mod tests {
     fn session(dir: &Path, recorder: Arc<FakeRecorder>) -> Arc<RecSession> {
         let settings = RecordingSettings::load(&dir.join(RECORDING_FILE));
         // Record starts the take at once.
-        settings.update(|c| c.countdown = false).unwrap();
+        settings.update(|c| c.start = StartMode::Now).unwrap();
         RecSession::new(
             Arc::new(Store::new(dir.join("captures"))),
             settings,
@@ -2102,7 +2138,7 @@ mod tests {
         settings
             .update(|c| {
                 c.mic_device = Some("default".into());
-                c.countdown = false;
+                c.start = StartMode::Now;
             })
             .unwrap();
         let s = RecSession::new(
@@ -2147,7 +2183,7 @@ mod tests {
         assert!(changed(|c| c.show_clicks = !c.show_clicks));
         assert!(changed(|c| c.computer_audio = true));
         assert!(changed(|c| c.countdown_s = 5));
-        assert!(changed(|c| c.countdown = !c.countdown));
+        assert!(changed(|c| c.start = StartMode::Key));
         assert!(changed(|c| c.mic_device = Some("default".into())));
         // What no control shows: no push.
         assert!(!changed(|_| {}));
@@ -2208,7 +2244,7 @@ mod tests {
         let v = rec.view(mic);
         assert!(v.supported);
         let shown = RecordingConfig {
-            countdown: false, // As `session` leaves it.
+            start: StartMode::Now, // As `session` leaves it.
             ..RecordingConfig::default()
         };
         assert_eq!(v.config, shown);
@@ -2216,7 +2252,7 @@ mod tests {
         assert_eq!(v.mic_devices, mic());
         assert_eq!(v.video_label, "MP4");
         let json = serde_json::to_value(&v).unwrap();
-        assert_eq!(json["config"]["countdown"], false);
+        assert_eq!(json["config"]["start"], "now");
         assert_eq!(json["config"]["countdown_s"], 3);
         assert_eq!(json["mic_devices"][0]["name"], "MacBook Pro Microphone");
         assert_eq!(json["video_label"], "MP4");
@@ -2507,13 +2543,13 @@ mod tests {
     }
 
     #[test]
-    fn record_starts_now_unless_a_countdown_comes_first() {
-        assert!(record_starts_now(Phase::Ready, 0));
-        assert!(!record_starts_now(Phase::Ready, 3));
-        // The countdown's end.
-        assert!(record_starts_now(Phase::Countdown, 3));
-        assert!(!record_starts_now(Phase::Recording, 0));
-        assert!(!record_starts_now(Phase::Idle, 0));
+    fn record_starts_now_unless_a_countdown_or_a_key_comes_first() {
+        assert!(record_starts_now(Phase::Ready, false));
+        assert!(!record_starts_now(Phase::Ready, true));
+        // The countdown's end, or the key.
+        assert!(record_starts_now(Phase::Countdown, true));
+        assert!(!record_starts_now(Phase::Recording, false));
+        assert!(!record_starts_now(Phase::Idle, false));
     }
 
     #[test]
@@ -2660,12 +2696,13 @@ mod tests {
             disk_warning: false,
             mic: true,
             mic_wanted: true,
+            mic_muted: false,
             mic_permission: "allowed",
             computer_audio: false,
             show_clicks: true,
             clicks: true,
             video_label: "MP4",
-            countdown: false,
+            start: StartMode::Countdown,
             countdown_s: 3,
             source: Some(Source::Display { id: 1 }),
             frame: None,
@@ -2682,6 +2719,7 @@ mod tests {
             "disk_warning",
             "mic",
             "mic_wanted",
+            "mic_muted",
             "mic_permission",
             "computer_audio",
         ] {

@@ -30,6 +30,8 @@ pub(super) enum WriterMsg {
     /// Paused at take ms: the last frame is written again there.
     Pause(u64),
     DropMic,
+    /// The mic muted (`true`) or unmuted: muted stretches are silent.
+    MuteMic(bool),
     /// Ends the take at take ms and answers with what was written.
     Stop(u64, Sender<anyhow::Result<Written>>),
 }
@@ -379,6 +381,11 @@ pub(super) fn spawn_writer(
                         w.mic_reported = true;
                         if let Some(a) = w.audio.as_mut() {
                             a.drop_mic();
+                        }
+                    }
+                    Ok(WriterMsg::MuteMic(muted)) => {
+                        if let Some(a) = w.audio.as_mut() {
+                            a.set_mic_muted(muted);
                         }
                     }
                     Ok(WriterMsg::Stop(end, reply)) => {

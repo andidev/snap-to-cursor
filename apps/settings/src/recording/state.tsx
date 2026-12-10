@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -16,6 +16,14 @@ export type Source =
   | { area: { display: number; rect: Rect } }
   | { window: { id: number; title: string } };
 
+/** When a recording starts once its area is picked: at once, after the countdown, or on a key. */
+export type Start = "now" | "countdown" | "key";
+
+/** The toolbar's cycle: now → countdown → key → now. */
+export function nextStart(s: Start): Start {
+  return s === "now" ? "countdown" : s === "countdown" ? "key" : "now";
+}
+
 export type Phase = "idle" | "ready" | "countdown" | "recording" | "paused" | "editing" | "exporting";
 
 /** `recording://state`, also what `recording_state` returns. */
@@ -27,6 +35,8 @@ export interface StatePayload {
   mic: boolean;
   /** The Mic setting is on, whatever the permission says. */
   mic_wanted: boolean;
+  /** While recording: the take's mic is muted (the pill's Mic button). Absent: no. */
+  mic_muted?: boolean;
   mic_permission: "not_asked" | "allowed" | "denied";
   computer_audio: boolean;
   show_clicks: boolean;
@@ -34,8 +44,9 @@ export interface StatePayload {
   clicks?: boolean;
   /** `WebM` or `MP4` (absent: MP4). */
   video_label?: string;
-  /** The countdown is on (the picker's toolbar toggles it); `countdown_s` is its length. */
-  countdown: boolean;
+  /** When the recording starts after the pick (the picker's toolbar cycles it); `countdown_s`
+   * is the countdown's length. */
+  start: Start;
   countdown_s: number;
   source: Source | null;
   frame: Rect | null;
@@ -94,6 +105,14 @@ export function isAreaSource(s: Source | null): s is { area: { display: number; 
 }
 
 /** Icons from the mock (24-grid, stroked in the current colour). */
+/** A keyboard (the wait for a key on the countdown screen). */
+export const KEYBOARD = (
+  <>
+    <rect x="2.5" y="6" width="19" height="12" rx="2" />
+    <path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8" />
+  </>
+);
+
 export function Icon({ d, size = 14, fill = false }: { d: React.ReactNode; size?: number; fill?: boolean }) {
   return (
     <svg
@@ -119,6 +138,58 @@ const MIC = (
     <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" />
   </>
 );
+/** The capsule inside the mic outline, which the level fills: y 3–15. */
+const CAPSULE = "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z";
+const CAPSULE_TOP = 3;
+const CAPSULE_H = 12;
+
+/** `recording://mic-level`: 0–1 while the picker's mic meter runs, null once it stops. */
+export const MIC_LEVEL_EVENT = "recording://mic-level";
+
+/**
+ * The mic icon filled from the bottom by the live input level, like a bar. It follows the
+ * level event itself, so only this icon redraws ~20 times a second. Nothing fills until Rust
+ * sends a level (it meters only in Video mode with Mic on and allowed).
+ */
+export function MicLevel() {
+  const [level, setLevel] = useState<number | null>(null);
+  const clip = useId();
+  useEffect(() => {
+    let live = true;
+    const un = listen<number | null>(MIC_LEVEL_EVENT, (e) => {
+      if (live) setLevel(e.payload);
+    });
+    return () => {
+      live = false;
+      void un.then((f) => f());
+    };
+  }, []);
+  const h = Math.min(1, Math.max(0, level ?? 0)) * CAPSULE_H;
+  return (
+    <span className="relative block" data-testid="mic-level" data-level={level ?? ""}>
+      <Icon
+        d={
+          <>
+            {MIC}
+            <clipPath id={clip}>
+              <path d={CAPSULE} />
+            </clipPath>
+            <rect
+              x={9}
+              y={CAPSULE_TOP + CAPSULE_H - h}
+              width={6}
+              height={h}
+              clipPath={`url(#${clip})`}
+              fill="currentColor"
+              stroke="none"
+            />
+          </>
+        }
+      />
+    </span>
+  );
+}
+
 export const I = {
   mic: <Icon d={MIC} />,
   micOff: (

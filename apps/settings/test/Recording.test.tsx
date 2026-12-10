@@ -24,7 +24,7 @@ const state = (over: object = {}) => ({
   show_clicks: true,
   clicks: true,
   video_label: "MP4",
-  countdown: false,
+  start: "now",
   countdown_s: 3,
   source: { area: { display: 1, rect: { x: 340, y: 196, w: 560, h: 420 } } },
   frame: { x: 340, y: 196, w: 560, h: 420 },
@@ -96,11 +96,104 @@ describe("ready control", () => {
 
   it("any_key_cancels_the_countdown", async () => {
     await mount(<Ready />);
-    await push(state({ phase: "countdown", countdown_s: 3 }));
+    await push(state({ phase: "countdown", start: "countdown", countdown_s: 3 }));
     expect(screen.getByTestId("count").textContent).toBe("3");
+    expect(screen.getByText("Any key cancels")).toBeTruthy();
     fireEvent.keyDown(window, { key: "a" });
     expect(calls("recording_cancel_countdown")).toHaveLength(1);
     expect(calls("recording_record")).toHaveLength(0);
+  });
+
+  it("waiting_for_a_key_starts_on_any_key_and_esc_cancels", async () => {
+    vi.useFakeTimers();
+    try {
+      await mount(<Ready />);
+      await push(state({ phase: "countdown", start: "key", countdown_s: 3 }));
+      // A keyboard in the circle, not a number.
+      const circle = screen.getByTestId("count");
+      expect(circle.textContent).toBe("");
+      expect(circle.querySelector("svg")).not.toBeNull();
+      expect(screen.getByText("Any key starts · Esc cancels")).toBeTruthy();
+      // No timer: nothing starts on its own.
+      await act(async () => {
+        vi.advanceTimersByTime(4000);
+      });
+      expect(calls("recording_record")).toHaveLength(0);
+      // A modifier alone, or a repeat, does nothing.
+      for (const key of ["Shift", "Meta", "Alt", "Control", "AltGraph"]) fireEvent.keyDown(window, { key });
+      fireEvent.keyDown(window, { key: "a", repeat: true });
+      expect(calls("recording_record")).toHaveLength(0);
+      expect(calls("recording_cancel_countdown")).toHaveLength(0);
+      // A click on the circle starts.
+      fireEvent.click(screen.getByRole("button", { name: "Start recording" }));
+      expect(calls("recording_record")).toHaveLength(1);
+      // Another key or click while that start is under way asks no second time.
+      fireEvent.keyDown(window, { key: "a" });
+      fireEvent.keyDown(window, { key: "b" });
+      expect(calls("recording_record")).toHaveLength(1);
+      // Esc cancels.
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(calls("recording_cancel_countdown")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("any_key_starts_the_wait_and_a_failed_start_can_be_tried_again", async () => {
+    let fail = true;
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "recording_state") return current;
+      if (cmd === "recording_record" && fail) throw "busy";
+      return null;
+    });
+    await mount(<Ready />);
+    await push(state({ phase: "countdown", start: "key", countdown_s: 3 }));
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "a" });
+      await Promise.resolve();
+    });
+    fail = false;
+    fireEvent.keyDown(window, { key: "a" });
+    expect(calls("recording_record")).toHaveLength(2);
+  });
+
+  it("an_open_wait_keeps_how_it_began_when_settings_change", async () => {
+    vi.useFakeTimers();
+    try {
+      await mount(<Ready />);
+      await push(state({ phase: "countdown", start: "key", countdown_s: 3 }));
+      // Settings switched to the countdown meanwhile: this wait still waits for the key.
+      await push(state({ phase: "countdown", start: "countdown", countdown_s: 3 }));
+      expect(screen.getByText("Any key starts · Esc cancels")).toBeTruthy();
+      await act(async () => {
+        vi.advanceTimersByTime(4000);
+      });
+      expect(calls("recording_record")).toHaveLength(0);
+      // And a running countdown stays one when Settings switches to the key.
+      await push(state({ phase: "idle" }));
+      await push(state({ phase: "countdown", start: "countdown", countdown_s: 3 }));
+      await push(state({ phase: "countdown", start: "key", countdown_s: 3 }));
+      expect(screen.getByText("Any key cancels")).toBeTruthy();
+      await act(async () => {
+        vi.advanceTimersByTime(3500);
+      });
+      expect(calls("recording_record")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the_wait_says_when_the_keys_went_to_another_app", async () => {
+    await mount(<Ready />);
+    await push(state({ phase: "countdown", start: "key", countdown_s: 3 }));
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    expect(screen.getByText("Keys go to another app · click here")).toBeTruthy();
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(screen.getByText("Any key starts · Esc cancels")).toBeTruthy();
   });
 
   it("a_denied_mic_shows_at_once", async () => {
@@ -145,7 +238,7 @@ describe("ready control", () => {
     fireEvent.keyDown(window, { key: "Enter", repeat: true });
     expect(calls("recording_record")).toHaveLength(1);
     // Auto-repeat never cancels the countdown it started.
-    await push(state({ phase: "countdown", countdown_s: 3 }));
+    await push(state({ phase: "countdown", start: "countdown", countdown_s: 3 }));
     fireEvent.keyDown(window, { key: "Enter", repeat: true });
     expect(calls("recording_cancel_countdown")).toHaveLength(0);
   });
@@ -324,6 +417,33 @@ describe("recording pill", () => {
     expect(calls("recording_resume")).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: /Stop/ }));
     expect(calls("recording_stop")).toHaveLength(1);
+  });
+
+  it("pill_mic_shows_the_live_level_and_mutes", async () => {
+    current = state({ phase: "recording", elapsed_ms: 5000, mic: true, mic_wanted: true });
+    await mount(<RecPill />);
+    const mute = screen.getByRole("button", { name: "Mute microphone" });
+    expect(mute.getAttribute("aria-pressed")).toBe("false");
+    // The level fills the icon from the bottom.
+    await act(async () => {
+      for (const h of handlers["recording://mic-level"] ?? []) h({ payload: 0.5 });
+    });
+    expect(Number(screen.getByTestId("mic-level").querySelector("rect")!.getAttribute("height"))).toBeCloseTo(6);
+    fireEvent.click(mute);
+    expect(calls("recording_toggle_mic_mute")).toHaveLength(1);
+    // Muted: the crossed-out mic, no level, and a click unmutes.
+    await push(state({ phase: "recording", elapsed_ms: 5000, mic: true, mic_wanted: true, mic_muted: true }));
+    const unmute = screen.getByRole("button", { name: "Unmute microphone" });
+    expect(unmute.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByTestId("mic-level")).toBeNull();
+    fireEvent.click(unmute);
+    expect(calls("recording_toggle_mic_mute")).toHaveLength(2);
+  });
+
+  it("pill_without_the_mic_has_no_mic_button", async () => {
+    current = state({ phase: "recording", elapsed_ms: 5000, mic: false, mic_wanted: true });
+    await mount(<RecPill />);
+    expect(screen.queryByRole("button", { name: /microphone/ })).toBeNull();
   });
 
   it("pill_has_a_drag_region", async () => {

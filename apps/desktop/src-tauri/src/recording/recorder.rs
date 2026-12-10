@@ -88,6 +88,12 @@ pub trait Recorder: Send + Sync {
     /// mic, as pause and resume do; a paused take resumes without it. The take's audio still
     /// names the mic, which the earlier segments hold.
     fn drop_mic(&self) -> anyhow::Result<()>;
+    /// Mutes the mic (`true`) or unmutes it while the take goes on: muted stretches are
+    /// silent. A take without the mic, or one already so, is left as it is.
+    fn set_mic_muted(&self, muted: bool) -> anyhow::Result<()> {
+        let _ = muted;
+        anyhow::bail!("muting the mic isn't supported here")
+    }
     /// Ends the take; segments are joined into the take (`dir/take.mov` on the Mac, `dir/take.mp4` on Windows).
     fn stop(&self) -> anyhow::Result<TakeInfo>;
     fn discard(&self);

@@ -503,7 +503,7 @@ describe("picker overlay", () => {
     const REC = {
       phase: "idle", elapsed_ms: 0, disk_warning: false, mic: false, mic_wanted: false,
       mic_permission: "allowed", computer_audio: false, show_clicks: true, clicks: true,
-      countdown: true, countdown_s: 3, source: null, frame: null, overlay: null,
+      start: "countdown", countdown_s: 3, source: null, frame: null, overlay: null,
     };
     const calls = (cmd: string) => vi.mocked(invoke).mock.calls.filter(([c]) => c === cmd);
 
@@ -518,7 +518,7 @@ describe("picker overlay", () => {
       expect(pressed("Mic")).toBe("false");
       expect(screen.getByRole("button", { name: /^Show clicks/ }).textContent).toBe("Show clicksC");
       expect(pressed("Show clicks")).toBe("true");
-      expect(screen.getByRole("button", { name: /^3 s/ }).textContent).toBe("3 sT");
+      expect(screen.getByRole("button", { name: /^Start/ }).textContent).toBe("3 sT");
       // Photo mode has none of them.
       fireEvent.keyDown(window, { key: "p" });
       expect(bar.textContent).not.toContain("Mic");
@@ -542,12 +542,30 @@ describe("picker overlay", () => {
       fireEvent.keyDown(window, { key: "c", metaKey: true });
       expect(calls("recording_toggle_mic")).toHaveLength(1);
       expect(calls("recording_toggle_clicks")).toHaveLength(1);
-      expect(calls("set_recording_countdown_on")).toEqual([["set_recording_countdown_on", { on: false }]]);
-      // The countdown off: it says so, and T turns it back on.
-      await send("recording://state", { ...REC, countdown: false });
-      expect(screen.getByRole("button", { name: /^No countdown/ })).toBeTruthy();
+      expect(calls("set_recording_start")).toEqual([["set_recording_start", { start: "key" }]]);
+    });
+
+    it("t_and_the_timer_cycle_now_countdown_key", async () => {
+      await mount();
+      await showVideo(1, "video");
+      await hoverHint(screen.getByTestId("picker"));
+      const label = async (start: string) => {
+        await send("recording://state", { ...REC, start, countdown_s: 5 });
+        return screen.getByRole("button", { name: /^Start/ }).textContent;
+      };
+      // The timer always; the label says which.
+      expect(await label("now")).toBe("NowT");
+      expect(await label("countdown")).toBe("5 sT");
+      expect(await label("key")).toBe("On keyT");
+      expect(screen.getByRole("button", { name: /^Start/ }).querySelector("svg")).not.toBeNull();
+      // T and a click each send the next one: key → now, then (once Rust says now) now → countdown.
       fireEvent.keyDown(window, { key: "t" });
-      expect(calls("set_recording_countdown_on")[1]).toEqual(["set_recording_countdown_on", { on: true }]);
+      await send("recording://state", { ...REC, start: "now" });
+      fireEvent.click(screen.getByRole("button", { name: /^Start/ }));
+      expect(calls("set_recording_start")).toEqual([
+        ["set_recording_start", { start: "now" }],
+        ["set_recording_start", { start: "countdown" }],
+      ]);
     });
 
     it("a_recorder_that_cant_see_clicks_offers_no_show_clicks", async () => {
@@ -559,6 +577,43 @@ describe("picker overlay", () => {
       expect(screen.queryByRole("button", { name: /^Show clicks/ })).toBeNull();
       fireEvent.keyDown(window, { key: "c" });
       expect(calls("recording_toggle_clicks")).toHaveLength(0);
+    });
+
+    it("the_mic_icon_fills_with_the_live_input_level_while_mic_is_on_and_allowed", async () => {
+      await mount();
+      await showVideo(1, "video");
+      await send("recording://state", { ...REC, mic: true, mic_wanted: true });
+      await hoverHint(screen.getByTestId("picker"));
+      const meter = screen.getByTestId("mic-level");
+      const fill = () => Number(meter.querySelector("rect")!.getAttribute("height"));
+      // Nothing until Rust's meter sends a level.
+      expect(meter.dataset.level).toBe("");
+      expect(fill()).toBe(0);
+      await send("recording://mic-level", 0.25);
+      expect(fill()).toBeCloseTo(3);
+      await send("recording://mic-level", 1);
+      expect(fill()).toBeCloseTo(12);
+      // From the bottom of the capsule up.
+      expect(Number(meter.querySelector("rect")!.getAttribute("y"))).toBeCloseTo(3);
+      // The meter stopped: empty again.
+      await send("recording://mic-level", null);
+      expect(fill()).toBe(0);
+    });
+
+    it("no_level_when_mic_is_off_denied_or_not_asked", async () => {
+      await mount();
+      await showVideo(1, "video");
+      await hoverHint(screen.getByTestId("picker"));
+      for (const st of [
+        REC,
+        { ...REC, mic_wanted: true, mic_permission: "denied" },
+        { ...REC, mic_wanted: true, mic_permission: "not_asked" },
+      ]) {
+        await send("recording://state", st);
+        await send("recording://mic-level", 0.8);
+        expect(screen.getByRole("button", { name: /^Mic/ })).toBeTruthy();
+        expect(screen.queryByTestId("mic-level")).toBeNull();
+      }
     });
 
     it("p_and_v_each_flip_the_mode", async () => {

@@ -6,12 +6,23 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- In video mode the picker's Mic button shows how loud the microphone is: the mic icon fills
+  from the bottom as you speak, so you can check the mic works before you pick. It shows only
+  while Mic is on and allowed; the mic is never opened for it otherwise.
+- While recording, the pill's Mic button shows the level too, and mutes the mic: click it to
+  mute, again to unmute. Muted stretches are silent in the video. On a Mac each mute and unmute
+  starts a new segment, as a pause does.
+
 ### Changed
 
 - Screen recording starts as soon as you pick the window, area or screen: the step with the
   Record button is gone. In video mode the picker's toolbar has Mic (**M**), Show clicks
-  (**C**) and the countdown (**T**). The countdown is on by default, 3 s; any key during it
-  cancels the recording. Settings has the countdown switch and its length (3, 5 or 10 s).
+  (**C**) and when the recording starts (**T**): **Now**, after a countdown (**3 s** by
+  default; any key during it cancels the recording), or **On key**, which waits on the
+  countdown screen until you press any key (Esc cancels). Settings has the same choice under
+  Start recording, and the countdown's length (3, 5 or 10 s).
 
 ### Fixed
 

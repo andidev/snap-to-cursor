@@ -6,7 +6,9 @@ import {
   DARK,
   DARK_BTN,
   I,
+  Icon,
   isAreaSource,
+  KEYBOARD,
   isWindowSource,
   localFrame,
   useRecordingState,
@@ -18,6 +20,10 @@ const CORNERS: Corner[] = ["nw", "ne", "sw", "se"];
 const ARM = 34;
 const MIN_SIZE = 16;
 const SHADE = "rgba(8,9,12,0.8)";
+/** Keys that, pressed alone, don't start a recording that waits for a key. */
+const MODIFIERS = new Set([
+  "Shift", "Meta", "Alt", "AltGraph", "Control", "CapsLock", "Fn", "FnLock", "OS", "Hyper", "Super", "Symbol",
+]);
 
 interface MicResult {
   mic: boolean;
@@ -63,16 +69,49 @@ export default function Ready() {
   }, [phase]);
 
   // Record (the button, Enter, or the countdown's end); a refusal shows under the control.
+  // One start at a time: a second key or click while it is under way asks nothing more. A failed
+  // start can be tried again; a new phase ends it.
+  const starting = useRef(false);
+  useEffect(() => {
+    starting.current = false;
+  }, [phase]);
   const record = useCallback(() => {
+    if (starting.current) return;
+    starting.current = true;
     setError(null);
-    invoke("recording_record").catch((e: unknown) => setError(String(e)));
+    invoke("recording_record").catch((e: unknown) => {
+      starting.current = false;
+      setError(String(e));
+    });
   }, []);
 
-  // The countdown runs here; at its end the page asks Rust to record.
+  // The countdown runs here; at its end the page asks Rust to record. Started on a key, the same
+  // phase waits for the key instead: no timer.
+  // A wait keeps how it began: Settings changed meanwhile applies to the next one.
   const countdown = phase === "countdown";
+  const began = useRef<"timed" | "key" | null>(null);
+  if (!countdown) began.current = null;
+  else if (began.current === null) began.current = s?.start === "countdown" ? "timed" : "key";
+  const onKey = countdown && began.current === "key";
+  const timed = countdown && !onKey;
+  const onKeyRef = useRef(onKey);
+  onKeyRef.current = onKey;
+  // Keys go elsewhere once the window loses the keyboard (a click on another display): the hint
+  // says so, and a click here brings them back.
+  const [focused, setFocused] = useState(() => document.hasFocus());
+  useEffect(() => {
+    const on = () => setFocused(true);
+    const off = () => setFocused(false);
+    window.addEventListener("focus", on);
+    window.addEventListener("blur", off);
+    return () => {
+      window.removeEventListener("focus", on);
+      window.removeEventListener("blur", off);
+    };
+  }, []);
   const countdownS = s?.countdown_s ?? 0;
   useEffect(() => {
-    if (!countdown) {
+    if (!timed) {
       setCount(null);
       return;
     }
@@ -86,7 +125,7 @@ export default function Ready() {
       } else setCount(n);
     }, 1000);
     return () => clearInterval(t);
-  }, [countdown, countdownS, record]);
+  }, [timed, countdownS, record]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -96,7 +135,15 @@ export default function Ready() {
       const onButton = e.target instanceof HTMLElement && e.target.closest("button") !== null;
       if (onButton && (e.key === "Enter" || e.key === " ")) return;
       const p = live.current.s?.phase;
-      if (p === "countdown") {
+      if (p === "countdown" && onKeyRef.current) {
+        // Waiting for the key: Esc cancels, a modifier alone waits on (it may start a shortcut),
+        // any other key starts. The page takes the key, so it isn't in the recording.
+        if (e.key === "Escape") void invoke("recording_cancel_countdown").catch(() => {});
+        else if (!MODIFIERS.has(e.key)) {
+          e.preventDefault();
+          record();
+        }
+      } else if (p === "countdown") {
         // Nothing is recorded: the countdown is all that shows of the ready step.
         void invoke("recording_cancel_countdown").catch(() => {});
       } else if (p === "ready") {
@@ -267,13 +314,28 @@ export default function Ready() {
           className="pointer-events-none absolute flex flex-col items-center justify-center gap-2.5"
           style={{ left: r.x, top: r.y, width: r.w, height: r.h }}
         >
-          <div
-            data-testid="count"
-            className="flex h-[120px] w-[120px] items-center justify-center rounded-full bg-ink/70 text-[64px] font-semibold tabular-nums text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
-          >
-            {count ?? countdownS}
+          {onKey ? (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="count"
+              aria-label="Start recording"
+              onClick={record}
+              className="pointer-events-auto flex h-[120px] w-[120px] cursor-pointer items-center justify-center rounded-full bg-ink/70 text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)] hover:bg-ink/80"
+            >
+              <Icon d={KEYBOARD} size={56} />
+            </button>
+          ) : (
+            <div
+              data-testid="count"
+              className="flex h-[120px] w-[120px] items-center justify-center rounded-full bg-ink/70 text-[64px] font-semibold tabular-nums text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
+            >
+              {count ?? countdownS}
+            </div>
+          )}
+          <div className="rounded-md bg-black/75 px-2 py-1 text-[11px] text-white/85">
+            {!onKey ? "Any key cancels" : focused ? "Any key starts · Esc cancels" : "Keys go to another app · click here"}
           </div>
-          <div className="rounded-md bg-black/75 px-2 py-1 text-[11px] text-white/85">Any key cancels</div>
         </div>
       )}
 

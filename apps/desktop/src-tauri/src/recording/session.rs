@@ -116,6 +116,10 @@ struct Take {
     bounds: Option<(Rect, f64)>,
     /// The mic is being recorded: on, allowed, and not lost since.
     mic: bool,
+    /// The take's mic device (`"default"` the system's), while it has one.
+    mic_device: Option<String>,
+    /// The mic is muted (the pill's Mic button): the take goes on with silence.
+    mic_muted: bool,
     tap: Option<TapWriter>,
     reopened: bool,
 }
@@ -364,6 +368,44 @@ impl RecSession {
         }
     }
 
+    /// Whether the take being recorded has its mic muted (false with no take, or no mic).
+    pub fn recording_mic_muted(&self) -> bool {
+        let st = self.lock();
+        match st.phase {
+            Phase::Recording | Phase::Paused => {
+                st.take.as_ref().is_some_and(|t| t.mic && t.mic_muted)
+            }
+            _ => false,
+        }
+    }
+
+    /// The mic the level meter may open while recording: the take's, while it records the mic
+    /// unmuted (not paused).
+    pub fn metered_mic(&self) -> Option<String> {
+        let st = self.lock();
+        if st.phase != Phase::Recording {
+            return None;
+        }
+        let t = st.take.as_ref()?;
+        (t.mic && !t.mic_muted).then(|| t.mic_device.clone()).flatten()
+    }
+
+    /// The pill's Mic button: mutes the take's mic, or unmutes it, while recording or paused.
+    /// Returns whether it is muted now. A take without the mic (off, or lost) refuses.
+    pub fn toggle_mic_mute(&self) -> anyhow::Result<bool> {
+        let mut st = self.lock();
+        anyhow::ensure!(
+            matches!(st.phase, Phase::Recording | Phase::Paused),
+            "Nothing is recording"
+        );
+        let t = st.take.as_mut().ok_or_else(|| anyhow::anyhow!("Nothing is recording"))?;
+        anyhow::ensure!(t.mic, "The recording has no microphone");
+        let muted = !t.mic_muted;
+        self.recorder.set_mic_muted(muted)?;
+        t.mic_muted = muted;
+        Ok(muted)
+    }
+
     /// The ready state's area resized (Ready or Countdown only).
     pub fn set_source(&self, source: Source) -> anyhow::Result<()> {
         let mut st = self.lock();
@@ -397,7 +439,8 @@ impl RecSession {
     pub fn record(&self) -> anyhow::Result<()> {
         let mut st = self.lock();
         match st.phase {
-            Phase::Ready if self.settings.get().countdown_secs() > 0 => {
+            // A countdown, or the key: the countdown screen shows until its end or the key.
+            Phase::Ready if self.settings.get().waits() => {
                 self.set_phase(&mut st, Phase::Countdown);
                 return Ok(());
             }
@@ -434,7 +477,7 @@ impl RecSession {
         let opts = StartOptions {
             source,
             fps: FPS,
-            mic_device,
+            mic_device: mic_device.clone(),
             computer_audio: cfg.computer_audio,
             show_clicks: cfg.show_clicks,
             // The controls, and the ⌘⇧2 picker should a screenshot be taken meanwhile.
@@ -478,6 +521,8 @@ impl RecSession {
             running_since: Some(self.clock.now_ms()),
             bounds: None,
             mic,
+            mic_device,
+            mic_muted: false,
             tap: None,
             reopened: false,
         });
@@ -1122,6 +1167,8 @@ impl RecSession {
             running_since: None,
             bounds: None,
             mic: false,
+            mic_device: None,
+            mic_muted: false,
             tap: None,
             reopened: true,
         };
@@ -1199,6 +1246,7 @@ fn clamp_trim(trim: Trim, duration_ms: u64) -> Trim {
 mod tests {
     use super::*;
     use crate::recording::recorder::{Permission, TakeInfo};
+    use crate::recording::settings::StartMode;
     use crate::recording::tap::test_support::frame;
     use crate::screenshot::Point;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -1219,6 +1267,8 @@ mod tests {
         fail_stop: Mutex<Option<String>>,
         fail_drop_mic: Mutex<Option<String>>,
         dropped_mic: AtomicUsize,
+        /// Each `set_mic_muted` call, in order.
+        muted: Mutex<Vec<bool>>,
         /// Write `take.mp4` (the Windows recorder) instead of `take.mov`.
         mp4: std::sync::atomic::AtomicBool,
         /// Export WebM (`video_ext` is `webm`).
@@ -1266,6 +1316,10 @@ mod tests {
                 anyhow::bail!("{why}");
             }
             self.dropped_mic.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn set_mic_muted(&self, muted: bool) -> anyhow::Result<()> {
+            self.muted.lock().unwrap().push(muted);
             Ok(())
         }
         fn stop(&self) -> anyhow::Result<TakeInfo> {
@@ -1395,7 +1449,7 @@ mod tests {
         let store = Arc::new(Store::new(d.path().join("captures")));
         let settings = RecordingSettings::load(&d.path().join("recording.json"));
         // Record starts the take at once; the countdown has its own test.
-        settings.update(|c| c.countdown = false).unwrap();
+        settings.update(|c| c.start = StartMode::Now).unwrap();
         let rec = Arc::new(FakeRecorder::default());
         let disk = Arc::new(FakeDisk(AtomicU64::new(100_000_000_000)));
         let clock = Arc::new(FakeClock::default());
@@ -1612,6 +1666,46 @@ mod tests {
         let m = record(&dir).media.unwrap();
         assert_eq!(m.audio, Audio::Mic);
         assert_eq!(m.mic_stopped_ms, Some(1_500));
+    }
+
+    #[test]
+    fn the_mic_mutes_and_unmutes_while_recording_and_the_meter_follows() {
+        let r = rig();
+        // No take: nothing to mute.
+        assert!(r.s.toggle_mic_mute().is_err());
+        r.settings
+            .update(|c| c.mic_device = Some("usb-1".into()))
+            .unwrap();
+        start(&r);
+        assert!(!r.s.recording_mic_muted());
+        assert_eq!(r.s.metered_mic().as_deref(), Some("usb-1"));
+        assert!(r.s.toggle_mic_mute().unwrap());
+        assert!(r.s.recording_mic_muted());
+        // Muted: the meter closes; the take still has the mic.
+        assert_eq!(r.s.metered_mic(), None);
+        assert_eq!(r.s.recording_mic(), Some(true));
+        // Paused: no meter, but it can be unmuted for the resume.
+        r.s.pause();
+        assert!(!r.s.toggle_mic_mute().unwrap());
+        assert_eq!(r.s.metered_mic(), None);
+        r.s.resume();
+        assert_eq!(r.s.metered_mic().as_deref(), Some("usb-1"));
+        assert_eq!(*r.rec.muted.lock().unwrap(), vec![true, false]);
+        // Lost: nothing to mute any more.
+        r.s.on_event(RecorderEvent::MicLost);
+        assert!(r.s.toggle_mic_mute().is_err());
+        assert_eq!(r.s.metered_mic(), None);
+        r.s.stop().unwrap();
+        assert!(!r.s.recording_mic_muted());
+    }
+
+    #[test]
+    fn a_take_without_the_mic_has_nothing_to_mute() {
+        let r = rig();
+        start(&r);
+        assert!(r.s.toggle_mic_mute().is_err());
+        assert_eq!(r.s.metered_mic(), None);
+        assert!(r.rec.muted.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -2100,7 +2194,7 @@ mod tests {
     #[test]
     fn the_countdown_runs_first_and_a_key_cancels_the_recording() {
         let r = rig();
-        r.settings.update(|c| c.countdown = true).unwrap();
+        r.settings.update(|c| c.start = StartMode::Countdown).unwrap();
         r.s.ready(src()).unwrap();
         r.s.record().unwrap();
         assert_eq!(r.s.phase(), Phase::Countdown);
@@ -2111,6 +2205,24 @@ mod tests {
         // The countdown's end starts the take.
         r.s.ready(src()).unwrap();
         r.s.record().unwrap();
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Recording);
+    }
+
+    #[test]
+    fn start_on_key_waits_in_the_countdown_phase() {
+        let r = rig();
+        r.settings.update(|c| c.start = StartMode::Key).unwrap();
+        r.s.ready(src()).unwrap();
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Countdown);
+        // The key.
+        r.s.record().unwrap();
+        assert_eq!(r.s.phase(), Phase::Recording);
+        // Now: no wait.
+        let r = rig();
+        r.settings.update(|c| c.start = StartMode::Now).unwrap();
+        r.s.ready(src()).unwrap();
         r.s.record().unwrap();
         assert_eq!(r.s.phase(), Phase::Recording);
     }
