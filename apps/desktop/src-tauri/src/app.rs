@@ -424,6 +424,8 @@ pub fn run() {
             commands::revoke_pairing,
             commands::answer_pair_request,
             commands::set_launch_at_login,
+            commands::get_appearance,
+            commands::set_appearance,
             commands::open_save_folder,
             commands::set_cleanup_days,
             commands::set_saved_days,
@@ -544,6 +546,12 @@ pub fn run() {
             });
             // The same `DeliverySettings` serves the phone, the MCP side and the Settings window.
             crate::delivery::saved_list::init(paths.data_dir.join("saved-files.tsv"));
+            // Light, dark, or the system's, before any window shows.
+            let appearance = Arc::new(crate::appearance::AppearanceSetting::load(
+                &paths.data_dir.join("appearance.json"),
+            ));
+            crate::appearance::apply(app.handle(), appearance.get());
+            app.manage(appearance);
             let delivery = DeliverySettings::load(&paths.delivery_file);
             if new_install && !cfg!(debug_assertions) {
                 delivery.first_run_folder(crate::platform::pictures_dir());

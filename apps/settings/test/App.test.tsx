@@ -770,6 +770,22 @@ describe("settings App, screenshots", () => {
     expect(screen.queryByRole("radiogroup", { name: "Picker style" })).toBeNull();
   });
 
+  it("appearance_follows_the_system_until_light_or_dark_is_chosen", async () => {
+    const base = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
+      cmd === "get_appearance" ? "dark" : base(cmd, args as never),
+    );
+    await renderApp();
+    const group = screen.getByRole("radiogroup", { name: "Appearance" });
+    const radio = (n: string) => within(group).getByRole("radio", { name: n }) as HTMLInputElement;
+    expect(radio("Dark").checked).toBe(true);
+    await act(async () => {
+      fireEvent.click(radio("System"));
+    });
+    expect(radio("System").checked).toBe(true);
+    expect(vi.mocked(invoke).mock.calls).toContainEqual(["set_appearance", { appearance: "system" }]);
+  });
+
   it("unsupported_mac_shows_the_one_line", async () => {
     current = { ...withShots, screenshots: { ...shots, supported: false, permission: "unsupported" } };
     await renderApp();

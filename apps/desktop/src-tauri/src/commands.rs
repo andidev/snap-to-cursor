@@ -535,6 +535,27 @@ pub fn revoke_pairing(state: State<'_, Arc<SettingsState>>) -> Result<Vec<String
 }
 
 #[tauri::command]
+pub fn get_appearance(
+    state: State<'_, Arc<crate::appearance::AppearanceSetting>>,
+) -> crate::appearance::Appearance {
+    state.get()
+}
+
+/// Light, dark, or follow the system: saved, and every window follows at once.
+#[tauri::command]
+pub fn set_appearance(
+    app: AppHandle,
+    state: State<'_, Arc<crate::appearance::AppearanceSetting>>,
+    appearance: crate::appearance::Appearance,
+) -> Result<(), String> {
+    state
+        .set(appearance)
+        .map_err(|e| format!("Could not save the appearance: {e}"))?;
+    crate::appearance::apply(&app, appearance);
+    Ok(())
+}
+
+#[tauri::command]
 pub fn set_launch_at_login(app: AppHandle, enabled: bool) -> Result<(), String> {
     let launch = app.autolaunch();
     let result = if enabled {

@@ -289,10 +289,10 @@ export const I = {
 };
 
 /** Shared class names of the dark controls (the mark menu's look). */
-export const DARK = "flex items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-ink p-1 text-[12.5px] text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]";
+export const DARK = "flex items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-hud p-1 text-[12.5px] text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,0.25)]";
 /** No background of its own (buttons are transparent by default): a second `bg-*` on the same
  *  button would lose or win by its place in the built CSS, not by the order of the classes. */
-export const DARK_BTN = "flex h-[26px] min-w-[26px] cursor-pointer items-center justify-center gap-[5px] rounded-md border-0 px-[7px] text-inherit hover:bg-[#3b3f48]";
+export const DARK_BTN = "flex h-[26px] min-w-[26px] cursor-pointer items-center justify-center gap-[5px] rounded-md border-0 px-[7px] text-inherit hover:bg-hud-hover";
 
 /**
  * The ready control's top: under the source, or inside its bottom when there's no room below

@@ -120,7 +120,7 @@ function SizeIcon({ size, look }: { size: Size; look: SizeLook }) {
         A
       </span>
     );
-  return <span aria-hidden="true" className="block w-3.5 rounded-full bg-white" style={{ height: SIZE_LINE[size] }} />;
+  return <span aria-hidden="true" className="block w-3.5 rounded-full bg-current" style={{ height: SIZE_LINE[size] }} />;
 }
 
 /** ⌘⇧> (bigger) or ⌘⇧< (smaller), as in Figma: 1, -1, or 0 for any other key. */
@@ -813,15 +813,15 @@ function ScreenshotEditor() {
       {startHint && !escArmed && !edit && !doc.marks.length && !live.length && (
         <div
           data-testid="start-hint"
-          className="pointer-events-none fixed inset-x-0 bottom-[72px] mx-auto w-fit rounded-full bg-[#15171c]/90 px-3 py-1.5 text-[12px] text-white/80 shadow-[0_6px_18px_rgba(0,0,0,.25)]"
+          className="pointer-events-none fixed inset-x-0 bottom-[72px] mx-auto w-fit rounded-full bg-hud/90 px-3 py-1.5 text-[12px] text-hud-dim shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
         >
-          <b className="font-semibold text-white">Drag:</b> an arrow · <b className="font-semibold text-white">Double-click:</b> text
+          <b className="font-semibold text-hud-fg">Drag:</b> an arrow · <b className="font-semibold text-hud-fg">Double-click:</b> text
         </div>
       )}
       {escArmed && (
         <div
           role="status"
-          className="pointer-events-none fixed inset-x-0 bottom-[72px] mx-auto w-fit rounded-full bg-[#15171c]/90 px-3 py-1.5 text-[12px] text-white shadow-[0_6px_18px_rgba(0,0,0,.25)]"
+          className="pointer-events-none fixed inset-x-0 bottom-[72px] mx-auto w-fit rounded-full bg-hud/90 px-3 py-1.5 text-[12px] text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
         >
           Press <b>Esc</b> again to discard this screenshot and your marks
         </div>
@@ -1044,7 +1044,7 @@ function MarkMenu({
       aria-label={label}
       title={label}
       onClick={() => onActions(as)}
-      className="flex h-[26px] min-w-[26px] items-center justify-center rounded-md px-1.5 text-[13px] hover:bg-[#3b3f48]"
+      className="flex h-[26px] min-w-[26px] items-center justify-center rounded-md px-1.5 text-[13px] hover:bg-hud-hover"
     >
       {glyph}
     </button>
@@ -1053,7 +1053,7 @@ function MarkMenu({
     <div
       role="toolbar"
       aria-label={marks.length > 1 ? `${marks.length} marks` : "Mark"}
-      className="absolute flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-[#15171c] p-1 text-white shadow-[0_6px_18px_rgba(0,0,0,.25)]"
+      className="absolute flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-hud p-1 text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
       style={{ left: place.left, top: place.top, cursor: "default" }}
       onMouseDown={(e) => {
         e.stopPropagation();
@@ -1087,7 +1087,7 @@ function MarkMenu({
         ))}
       {styled.length > 0 && (
         <>
-          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-white/20" />
+          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-hud-sep" />
           {SIZES.map((sz) => (
             <button
               key={sz}
@@ -1097,13 +1097,13 @@ function MarkMenu({
               title={`${SIZE_NAMES[sz]} (${modPrefix()}${shiftPrefix()}> bigger, ${modPrefix()}${shiftPrefix()}< smaller)`}
               onClick={() => onActions(styled.map((m): Action => ({ type: "size", id: m.id, size: sz })))}
               className={`flex h-[26px] w-[24px] items-center justify-center rounded-md ${
-                size === sz ? "bg-[#3b3f48]" : "hover:bg-[#3b3f48]"
+                size === sz ? "bg-hud-lit" : "hover:bg-hud-hover"
               }`}
             >
               <SizeIcon size={sz} look={look} />
             </button>
           ))}
-          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-white/20" />
+          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-hud-sep" />
         </>
       )}
       {hides.length > 0 && (
@@ -1117,13 +1117,13 @@ function MarkMenu({
               title={h.title}
               onClick={() => onActions(hides.map((m): Action => ({ type: "look", id: m.id, look: h.look })))}
               className={`flex h-[26px] items-center justify-center rounded-md px-2 text-[12px] ${
-                hideLook === h.look ? "bg-white font-semibold text-ink" : "hover:bg-[#3b3f48]"
+                hideLook === h.look ? "bg-hud-on font-semibold text-hud-on-fg" : "hover:bg-hud-hover"
               }`}
             >
               {h.label}
             </button>
           ))}
-          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-white/20" />
+          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-hud-sep" />
         </>
       )}
       {arrows.length > 0 && (
@@ -1142,7 +1142,7 @@ function MarkMenu({
               title={h.label}
               onClick={() => onActions(arrows.map((m): Action => ({ type: "heads", id: m.id, heads: h.heads })))}
               className={`flex h-[26px] min-w-[26px] items-center justify-center rounded-md px-1.5 text-[13px] ${
-                heads === h.heads ? "bg-[#3b3f48]" : "hover:bg-[#3b3f48]"
+                heads === h.heads ? "bg-hud-lit" : "hover:bg-hud-hover"
               }`}
             >
               {h.glyph}

@@ -143,7 +143,7 @@ const DEFAULT_CLEANUP_DAYS = 30;
 const MAX_CLEANUP_DAYS = 365;
 
 const SWITCH =
-  "relative h-[22px] w-[38px] shrink-0 cursor-pointer appearance-none rounded-full bg-[#d9d9de] transition-colors checked:bg-ok after:absolute after:top-[2px] after:left-[2px] after:h-[18px] after:w-[18px] after:rounded-full after:bg-white after:shadow-[0_1px_2px_rgba(0,0,0,.25)] after:transition-transform checked:after:translate-x-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cursor";
+  "relative h-[22px] w-[38px] shrink-0 cursor-pointer appearance-none rounded-full bg-switch-off transition-colors checked:bg-ok after:absolute after:top-[2px] after:left-[2px] after:h-[18px] after:w-[18px] after:rounded-full after:bg-white after:shadow-[0_1px_2px_rgba(0,0,0,.25)] after:transition-transform checked:after:translate-x-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cursor";
 
 /** "after [N] days": a typed number is saved on Enter or when the field loses focus. */
 function DaysField({ days, onSave }: { days: number; onSave: (d: number) => void }) {
@@ -170,7 +170,7 @@ function DaysField({ days, onSave }: { days: number; onSave: (d: number) => void
         onChange={(e) => setDraft(e.target.value)}
         onBlur={commit}
         onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
-        className="h-6 w-12 rounded-md bg-white px-1.5 text-center text-ink shadow-[0_0_0_0.5px_rgba(0,0,0,.2)] focus-visible:outline-2 focus-visible:outline-cursor"
+        className="h-6 w-12 rounded-md bg-card px-1.5 text-center text-ink shadow-[0_0_0_0.5px_var(--color-edge-strong)] focus-visible:outline-2 focus-visible:outline-cursor"
       />
       days
     </label>
@@ -213,7 +213,7 @@ function NameField({
           (e.target as HTMLInputElement).blur();
         }
       }}
-      className="h-6 w-40 rounded-md bg-white px-2 text-ink shadow-[0_0_0_0.5px_rgba(0,0,0,.2)] placeholder:text-[#9a9ea6] focus-visible:outline-2 focus-visible:outline-cursor"
+      className="h-6 w-40 rounded-md bg-card px-2 text-ink shadow-[0_0_0_0.5px_var(--color-edge-strong)] placeholder:text-faint focus-visible:outline-2 focus-visible:outline-cursor"
     />
   );
 }
@@ -270,11 +270,11 @@ function Segmented<T extends string>({
   onChange: (v: T) => void;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex shrink-0 rounded-[7px] bg-[#e8e8ed] p-0.5">
+    <div role="radiogroup" aria-label={label} className="inline-flex shrink-0 rounded-[7px] bg-field p-0.5">
       {options.map(([v, text]) => (
         <label
           key={v}
-          className="h-[22px] cursor-pointer whitespace-nowrap rounded-[5px] px-[11px] text-[12.5px] leading-[22px] has-[:checked]:bg-white has-[:checked]:font-medium has-[:checked]:shadow-[0_1px_2px_rgba(0,0,0,.15)] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-cursor"
+          className="h-[22px] cursor-pointer whitespace-nowrap rounded-[5px] px-[11px] text-[12.5px] leading-[22px] has-[:checked]:bg-card has-[:checked]:font-medium has-[:checked]:shadow-[0_1px_2px_rgba(0,0,0,.15)] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-cursor"
         >
           <input type="radio" name={name} className="sr-only" checked={value === v} onChange={() => onChange(v)} />
           {text}
@@ -283,6 +283,13 @@ function Segmented<T extends string>({
     </div>
   );
 }
+
+type Appearance = "system" | "light" | "dark";
+const APPEARANCES: [Appearance, string][] = [
+  ["system", "System"],
+  ["light", "Light"],
+  ["dark", "Dark"],
+];
 
 export default function App() {
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
@@ -295,6 +302,16 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const [appearance, setAppearanceState] = useState<Appearance>("system");
+  useEffect(() => {
+    invoke<Appearance>("get_appearance")
+      .then((a) => a && setAppearanceState(a))
+      .catch(() => {});
+  }, []);
+  const setAppearance = (a: Appearance) => {
+    setAppearanceState(a);
+    invoke("set_appearance", { appearance: a }).catch((e: unknown) => setActionError(String(e)));
+  };
 
   // `force` (after an action) always fetches; a timer tick skips while a poll is outstanding.
   // Only the newest request may update the state, so a slow older poll can't overwrite it.
@@ -470,7 +487,7 @@ export default function App() {
           </svg>
         </h1>
         <span className="flex items-center gap-1.5 text-muted">
-          <Dot color={status.phone_connected ? "bg-ok" : "bg-[#b0b3ba]"} />
+          <Dot color={status.phone_connected ? "bg-ok" : "bg-dot-off"} />
           {status.phone_connected ? "Phone connected" : "No phone connected"}
         </span>
       </header>
@@ -766,7 +783,7 @@ export default function App() {
                   aria-label="Microphone"
                   value={rec.config.mic_device ?? ""}
                   onChange={(e) => setRecordingMic(e.target.value === "" ? null : e.target.value)}
-                  className="h-[26px] max-w-[220px] cursor-pointer truncate rounded-[6px] bg-[#e8e8ed] px-2 text-[12.5px] focus-visible:outline-2 focus-visible:outline-cursor"
+                  className="h-[26px] max-w-[220px] cursor-pointer truncate rounded-[6px] bg-field px-2 text-[12.5px] focus-visible:outline-2 focus-visible:outline-cursor"
                 >
                   <option value="">Off</option>
                   {rec.config.mic_device !== null && !rec.mic_devices.some((d) => d.id === rec.config.mic_device) && (
@@ -825,7 +842,7 @@ export default function App() {
         <details className="group">
           <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between px-3.5 py-2 [&::-webkit-details-marker]:hidden">
             <span>Cursor and other apps</span>
-            <span className="text-[#9a9ea6]">
+            <span className="text-faint">
               <span className="group-open:hidden">Show config ›</span>
               <span className="hidden group-open:inline">Hide config</span>
             </span>
@@ -898,7 +915,7 @@ export default function App() {
                         ? "bg-ok"
                         : rec.mic_permission === "denied"
                           ? "bg-danger"
-                          : "bg-[#b0b3ba]"
+                          : "bg-dot-off"
                     }
                   />
                   <span>
@@ -915,6 +932,13 @@ export default function App() {
       )}
 
       <Group title="General">
+        <Row>
+          <div>
+            Appearance
+            <div className="mt-0.5 text-xs text-muted">Settings and the editors; toolbars stay black</div>
+          </div>
+          <Segmented label="Appearance" name="appearance" options={APPEARANCES} value={appearance} onChange={setAppearance} />
+        </Row>
         <Row>
           <label htmlFor="login" className="flex-1 cursor-pointer">
             Open at login

@@ -191,7 +191,7 @@ export default function App() {
         <button
           type="button"
           onClick={takeOver}
-          className="h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-white"
+          className="h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-paper"
         >
           Use this tab
         </button>
@@ -253,7 +253,7 @@ export default function App() {
           <div className="mx-auto flex gap-3">
             <button
               type="button"
-              className="h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-white disabled:opacity-40"
+              className="h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-paper disabled:opacity-40"
               onClick={upload.resend}
               disabled={conn !== "connected"}
             >
@@ -261,7 +261,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              className="h-[42px] rounded-full px-6 text-[15px] font-semibold text-ink shadow-[inset_0_0_0_1px_rgba(0,0,0,.15)]"
+              className="h-[42px] rounded-full px-6 text-[15px] font-semibold text-ink shadow-[inset_0_0_0_1px_var(--color-line)]"
               onClick={upload.reset}
             >
               OK
@@ -271,7 +271,7 @@ export default function App() {
           needsAction(d) && (
             <button
               type="button"
-              className="mx-auto h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-white"
+              className="mx-auto h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-paper"
               onClick={upload.reset}
             >
               OK
@@ -357,13 +357,13 @@ export default function App() {
 
       {/* Pinned to the bottom of the screen, so the buttons stay under the thumb however long the page gets. */}
       {!unpaired && !replaced && !typing && (
-        <div className="sticky bottom-0 flex flex-col items-center gap-[18px] bg-white pt-3 pb-[calc(18px+env(safe-area-inset-bottom))]">
+        <div className="sticky bottom-0 flex flex-col items-center gap-[18px] bg-paper pt-3 pb-[calc(18px+env(safe-area-inset-bottom))]">
           {failed && !failedRequestGone ? (
             <button
               type="button"
               onClick={upload.retry}
               disabled={offline}
-              className="h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-white disabled:opacity-40"
+              className="h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-paper disabled:opacity-40"
             >
               Try again
             </button>

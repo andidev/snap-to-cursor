@@ -85,7 +85,7 @@ export function DestinationPicker({
         <span className="font-medium">Paste at cursor</span>
         <span
           aria-hidden="true"
-          className={`relative h-[26px] w-[44px] shrink-0 rounded-full transition-colors ${pasteOn ? "bg-[#34c759]" : "bg-[#d1d1d6]"}`}
+          className={`relative h-[26px] w-[44px] shrink-0 rounded-full transition-colors ${pasteOn ? "bg-[#34c759]" : "bg-switch-off"}`}
         >
           <span
             className={`absolute top-[2px] size-[22px] rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,.2)] transition-[left] ${pasteOn ? "left-[20px]" : "left-[2px]"}`}

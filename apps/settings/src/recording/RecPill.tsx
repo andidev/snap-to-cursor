@@ -176,7 +176,7 @@ export default function RecPill() {
           <span
             role="tooltip"
             data-testid={tips.tip ? undefined : "esc-note"}
-            className={`pointer-events-none absolute left-1/2 flex -translate-x-1/2 items-center whitespace-nowrap rounded-md bg-ink px-2 py-1 text-[11.5px] text-white shadow-[0_4px_12px_rgba(0,0,0,0.25)] ${
+            className={`pointer-events-none absolute left-1/2 flex -translate-x-1/2 items-center whitespace-nowrap rounded-md bg-hud px-2 py-1 text-[11.5px] text-white shadow-[0_4px_12px_rgba(0,0,0,0.25)] ${
               side === "above" ? "bottom-[calc(100%+6px)]" : "top-[calc(100%+6px)]"
             }`}
           >
@@ -228,7 +228,7 @@ export default function RecPill() {
             {s.disk_warning && (
               <span
                 data-tip="Low disk space: stops on its own below 500 MB"
-                className="flex h-[26px] items-center px-[7px] text-[#ffb4ab]"
+                className="flex h-[26px] items-center px-[7px] text-hud-warn"
               >
                 Low disk
               </span>
@@ -240,18 +240,18 @@ export default function RecPill() {
                 aria-label={s.mic_muted ? "Unmute microphone" : "Mute microphone"}
                 aria-pressed={!!s.mic_muted}
                 {...tip(s.mic_muted ? "Unmute microphone" : "Mute microphone", "mic")}
-                className={`${DARK_BTN} ${s.mic_muted ? "!text-[#ffb4ab]" : ""}`}
+                className={`${DARK_BTN} ${s.mic_muted ? "!text-hud-warn" : ""}`}
                 onClick={() => run("recording_toggle_mic_mute")}
               >
                 {s.mic_muted ? I.micOff : <MicLevel />}
               </button>
             )}
             {s.computer_audio && (
-              <span data-tip="Recording computer audio" className="flex h-[26px] min-w-[26px] items-center justify-center text-white/60">
+              <span data-tip="Recording computer audio" className="flex h-[26px] min-w-[26px] items-center justify-center text-hud-dim">
                 {I.speaker}
               </span>
             )}
-            <span className="mx-0.5 h-4 w-px bg-white/20" />
+            <span className="mx-0.5 h-4 w-px bg-hud-sep" />
             <button
               type="button"
               aria-label={paused ? "Resume" : "Pause"}

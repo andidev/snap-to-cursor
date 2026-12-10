@@ -30,10 +30,10 @@ export function GoesToToggle({
   const option = (value: GoesTo, icon: ReactNode, text: string) => (
     <label
       title={hints?.[value]}
-      className={`flex cursor-pointer items-center gap-1 text-[12px] transition-colors has-[:checked]:bg-white has-[:checked]:font-semibold has-[:checked]:text-ink has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-cursor ${
+      className={`flex cursor-pointer items-center gap-1 text-[12px] transition-colors has-[:checked]:font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-cursor ${
         bar
-          ? "h-[26px] cursor-default rounded-md px-[7px] text-white hover:bg-[#3b3f48] has-[:checked]:hover:bg-white"
-          : "rounded-full px-2.5 text-muted has-[:checked]:shadow-[0_0_0_0.5px_var(--color-line)]"
+          ? "h-[26px] cursor-default rounded-md px-[7px] text-hud-fg hover:bg-hud-hover has-[:checked]:bg-hud-on has-[:checked]:text-hud-on-fg has-[:checked]:hover:bg-hud-on"
+          : "rounded-full px-2.5 text-muted has-[:checked]:bg-card has-[:checked]:text-ink has-[:checked]:shadow-[0_0_0_0.5px_var(--color-line)]"
       }`}
     >
       <input

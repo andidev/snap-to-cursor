@@ -402,14 +402,14 @@ export default function Ready() {
                 if (moved.current) moved.current = false;
                 else record();
               }}
-              className="pointer-events-auto flex h-[120px] w-[120px] cursor-pointer items-center justify-center rounded-full bg-ink/70 text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)] hover:bg-ink/80"
+              className="pointer-events-auto flex h-[120px] w-[120px] cursor-pointer items-center justify-center rounded-full bg-hud/70 text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)] hover:bg-hud/80"
             >
               <Icon d={KEYBOARD} size={56} />
             </button>
           ) : (
             <div
               data-testid="count"
-              className="flex h-[120px] w-[120px] items-center justify-center rounded-full bg-ink/70 text-[64px] font-semibold tabular-nums text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
+              className="flex h-[120px] w-[120px] items-center justify-center rounded-full bg-hud/70 text-[64px] font-semibold tabular-nums text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
             >
               {count ?? countdownS}
             </div>
@@ -423,7 +423,7 @@ export default function Ready() {
       {!countdown && (
         <div className={`${DARK} absolute -translate-x-1/2`} style={{ left: cx, top: barTop }}>
           {denied ? (
-            <button type="button" className={`${DARK_BTN} bg-[#3b3f48] text-[#ffb4ab]`} title="Microphone" onClick={toggleMic}>
+            <button type="button" className={`${DARK_BTN} bg-hud-lit text-hud-warn`} title="Microphone" onClick={toggleMic}>
               {I.micOff}Mic
             </button>
           ) : (
@@ -431,7 +431,7 @@ export default function Ready() {
               type="button"
               aria-pressed={micOn}
               title={micOn ? "Microphone on (click for Off)" : "Microphone off (click to turn on)"}
-              className={`${DARK_BTN} ${micOn ? "bg-[#3b3f48]" : ""}`}
+              className={`${DARK_BTN} ${micOn ? "bg-hud-lit" : ""}`}
               onClick={toggleMic}
             >
               {micOn ? I.mic : I.micOff}Mic
@@ -443,7 +443,7 @@ export default function Ready() {
               role="img"
               aria-label="Records computer audio"
               title="Records computer audio (change in Settings)"
-              className="flex h-[26px] min-w-[26px] items-center justify-center text-white/60"
+              className="flex h-[26px] min-w-[26px] items-center justify-center text-hud-dim"
             >
               {I.speaker}
             </span>
@@ -453,7 +453,7 @@ export default function Ready() {
               type="button"
               aria-pressed={showClicks}
               title="Show clicks: draws a ring where you click into the video. Agents always get the clicks as text."
-              className={`${DARK_BTN} ${showClicks ? "bg-[#3b3f48]" : ""}`}
+              className={`${DARK_BTN} ${showClicks ? "bg-hud-lit" : ""}`}
               onClick={toggleClicks}
             >
               {/* On has the hover's colour: under the mouse, only "off" shows that it changed. */}
@@ -461,7 +461,7 @@ export default function Ready() {
               <OffTag off={!showClicks} />
             </button>
           )}
-          <span className="mx-0.5 h-4 w-px bg-white/20" />
+          <span className="mx-0.5 h-4 w-px bg-hud-sep" />
           <button
             type="button"
             title="Record (Enter)"
@@ -485,7 +485,7 @@ export default function Ready() {
       {!countdown && error && (
         <div
           role="alert"
-          className="absolute max-w-[420px] -translate-x-1/2 rounded-[10px] bg-ink px-3 py-2 text-[12px] leading-[1.45] text-[#ffb4ab] shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
+          className="absolute max-w-[420px] -translate-x-1/2 rounded-[10px] bg-hud px-3 py-2 text-[12px] leading-[1.45] text-hud-warn shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,0.25)]"
           style={{ left: cx, top: barTop + 44 > bottom - 40 ? Math.max(8, barTop - 44) : barTop + 44 }}
         >
           Couldn't start the recording: {error}
@@ -493,7 +493,7 @@ export default function Ready() {
       )}
       {!countdown && denied && (
         <div
-          className="absolute w-[270px] rounded-[10px] bg-ink px-3 py-2.5 text-[12px] leading-[1.45] text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
+          className="absolute w-[270px] rounded-[10px] bg-hud px-3 py-2.5 text-[12px] leading-[1.45] text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,0.25)]"
           style={{ left: Math.min(cx + 200, W - 280), top: Math.max(8, barTop - 30) }}
         >
           <b className="font-semibold">Microphone is off for SnapToCursor.</b> Turn it on in {isPc() ? "Settings" : "System Settings"} to
@@ -501,14 +501,14 @@ export default function Ready() {
           <div className="mt-2 flex gap-1.5">
             <button
               type="button"
-              className="h-6 cursor-pointer rounded-md bg-white px-2.5 text-[12px] font-semibold text-ink"
+              className="h-6 cursor-pointer rounded-md bg-hud-on px-2.5 text-[12px] font-semibold text-hud-on-fg"
               onClick={() => void invoke("recording_open_mic_settings").catch(() => {})}
             >
               {isPc() ? "Open Settings" : "Open System Settings"}
             </button>
             <button
               type="button"
-              className="h-6 cursor-pointer rounded-md bg-transparent px-2.5 text-[12px] text-white shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.35)]"
+              className="h-6 cursor-pointer rounded-md bg-transparent px-2.5 text-[12px] text-hud-fg shadow-[inset_0_0_0_0.5px_var(--color-hud-sep)]"
               onClick={() => setPopDismissed(true)}
             >
               Not now
@@ -527,7 +527,7 @@ export default function Ready() {
  */
 function OffTag({ off }: { off: boolean }) {
   return off ? (
-    <span data-testid="off-tag" className="text-white/60">
+    <span data-testid="off-tag" className="text-hud-dim">
       {" off"}
     </span>
   ) : (

@@ -12,7 +12,7 @@ type Step =
   | { kind: "expired" }
   | { kind: "failed"; message: string };
 
-const button = "h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-white disabled:opacity-40";
+const button = "h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-paper disabled:opacity-40";
 const quiet = "text-[15px] text-muted underline underline-offset-2";
 
 /**

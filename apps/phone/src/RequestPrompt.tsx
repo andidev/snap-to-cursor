@@ -103,7 +103,7 @@ export function RequestPrompt({
           className="h-11 rounded-xl border border-line px-3 text-base outline-none focus:border-cursor"
         />
         <div className="flex gap-2">
-          <button type="button" {...onTap(send)} className="h-11 rounded-full bg-ink px-5 text-[15px] font-semibold text-white">
+          <button type="button" {...onTap(send)} className="h-11 rounded-full bg-ink px-5 text-[15px] font-semibold text-paper">
             Decline
           </button>
           <button type="button" {...onTap(() => setDeclining(false))} className="h-11 rounded-full bg-haze px-5 text-[15px] font-semibold">

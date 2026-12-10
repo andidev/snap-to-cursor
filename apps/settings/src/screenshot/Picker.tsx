@@ -563,7 +563,7 @@ function Cap({ k, on }: { k: string; on?: boolean }) {
   return (
     <kbd
       className={`inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-[4px] px-1 font-sans text-[10px] font-semibold leading-none ${
-        on ? "bg-ink/10 text-ink/70" : "bg-white/15 text-white/80"
+        on ? "bg-hud-on-key text-hud-on-key-fg" : "bg-hud-key text-hud-key-fg"
       }`}
     >
       {k}
@@ -605,7 +605,7 @@ function Toolbar({
       tabIndex={-1}
       title={title}
       onClick={onClick}
-      className="flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] text-white/75 hover:bg-[#3b3f48] hover:text-white"
+      className="flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] text-hud-dim hover:bg-hud-hover hover:text-hud-fg"
     >
       <Cap k={key} />
       {label}
@@ -629,8 +629,8 @@ function Toolbar({
       aria-label={name}
       title={`${title} (${key})`}
       onClick={onClick}
-      className={`flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] hover:bg-[#3b3f48] ${
-        warn ? "text-[#ffb4ab]" : on ? "bg-[#3b3f48] text-white" : "text-white/55"
+      className={`flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] hover:bg-hud-hover ${
+        warn ? "text-hud-warn" : on ? "bg-hud-lit text-hud-fg" : "text-hud-dim"
       }`}
     >
       {icon}
@@ -690,7 +690,7 @@ function Toolbar({
         title={keys ? `${label} (${keys}; P or V switches)` : `${label} (P or V switches)`}
         onClick={() => onMode(name)}
         className={`flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] ${
-          mode === name ? "bg-white font-semibold text-ink" : "text-white hover:bg-[#3b3f48]"
+          mode === name ? "bg-hud-on font-semibold text-hud-on-fg" : "text-hud-fg hover:bg-hud-hover"
         }`}
       >
         {icon}
@@ -702,7 +702,7 @@ function Toolbar({
   const bar = (testId: string, bottom: number, children: React.ReactNode) => (
     <div
       data-testid={testId}
-      className="pointer-events-auto absolute flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-[#15171c] p-1 text-[12px] text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
+      className="pointer-events-auto absolute flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-hud p-1 text-[12px] text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,0.25)]"
       style={{ left: "50%", bottom, cursor: "default" }}
       // A press here is on the toolbar, not a pick.
       onMouseDown={(e) => e.stopPropagation()}
@@ -724,7 +724,7 @@ function Toolbar({
                 {seg("photo", "Photo", shortcuts?.photo, I.camera)}
                 {seg("video", "Video", shortcuts?.video, I.video)}
               </span>
-              <span className="mx-1 h-4 w-px bg-white/20" />
+              <span className="mx-1 h-4 w-px bg-hud-sep" />
             </>
           )}
           {action("F", "Full screen", "Take the full screen (F)", onWhole)}

@@ -532,9 +532,9 @@ describe("video editor", () => {
       expect(bars.length).toBe(213);
       expect(Number(bars[0].getAttribute("height"))).toBeGreaterThan(20);
       expect(Number(bars[100].getAttribute("height"))).toBe(1.5);
-      // Outside the kept range: grey; inside: blue.
-      expect(bars[0].getAttribute("class")).toContain("fill-[#8e96a4]");
-      expect(bars[100].getAttribute("class")).toContain("fill-cursor");
+      // Outside the kept range: faint; inside: white.
+      expect(bars[0].getAttribute("class")).toContain("fill-white/25");
+      expect(bars[100].getAttribute("class")).toContain("fill-[#eef1f5]");
     });
   });
 });

@@ -1,4 +1,5 @@
 pub mod app;
+pub mod appearance;
 pub mod cleanup;
 pub mod commands;
 pub mod config;

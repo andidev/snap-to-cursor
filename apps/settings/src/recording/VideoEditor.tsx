@@ -513,7 +513,7 @@ export default function VideoEditor() {
             </button>
           ))}
         </div>
-        <span className="flex items-center gap-1.5 px-1.5 text-[12px] text-white/60 tabular-nums">
+        <span className="flex items-center gap-1.5 px-1.5 text-[12px] text-hud-dim tabular-nums">
           <span>{formatEstimate(bytes)}</span>
         </span>
         <DoneButton busy={busy} onDone={() => void done()} folder={init.folder_name} />
@@ -606,7 +606,7 @@ function Filmstrip(p: {
   const apart = b - a >= 2 * 52 + 8;
   const clampX = (x: number, half: number) => Math.max(half, Math.min(p.width - half, x));
   const atHandle = Math.abs(p.playhead - p.trim.start) < AT_HANDLE_MS || Math.abs(p.playhead - p.trim.end) < AT_HANDLE_MS;
-  const bubble = "pointer-events-none absolute -translate-x-1/2 whitespace-nowrap rounded-[5px] px-1.5 py-0.5 text-[11px] text-white tabular-nums";
+  const bubble = "pointer-events-none absolute -translate-x-1/2 whitespace-nowrap rounded-[5px] px-1.5 py-0.5 text-[11px] text-page-fg tabular-nums";
   return (
     <div className="absolute" style={{ left: p.left, top: p.top, width: p.width, height: trackH + LABELS_H }}>
       <div
@@ -681,10 +681,10 @@ function Filmstrip(p: {
         <>
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -ml-px w-0.5 rounded-[1px] bg-white/60"
+            className="pointer-events-none absolute -ml-px w-0.5 rounded-[1px] bg-page-fg/60"
             style={{ left: px(hover), top: -2, height: trackH + 4 }}
           />
-          <span data-testid="hover-time" className={`${bubble} bg-white/25`} style={{ left: clampX(px(hover), 22), top: -36 }}>
+          <span data-testid="hover-time" className={`${bubble} bg-page-fg/15`} style={{ left: clampX(px(hover), 22), top: -36 }}>
             {fmtTenths(hover)}
           </span>
         </>
@@ -695,11 +695,11 @@ function Filmstrip(p: {
         style={{ left: px(p.playhead), top: -6, height: trackH + 12 }}
       />
       {!atHandle && (
-        <span data-testid="playhead-time" className={`${bubble} !text-ink bg-white`} style={{ left: clampX(px(p.playhead), 22), top: -36 }}>
+        <span data-testid="playhead-time" className={`${bubble} !text-page-inv bg-page-fg`} style={{ left: clampX(px(p.playhead), 22), top: -36 }}>
           {fmtTenths(p.playhead)}
         </span>
       )}
-      <div className="pointer-events-none absolute inset-x-0 text-[12px] font-semibold text-white tabular-nums" style={{ top: trackH + 10 }}>
+      <div className="pointer-events-none absolute inset-x-0 text-[12px] font-semibold text-page-fg tabular-nums" style={{ top: trackH + 10 }}>
         {apart ? (
           <>
             <span data-testid="start-time" className="absolute -translate-x-1/2" style={{ left: clampX(a - 6, 24) }}>
@@ -715,7 +715,7 @@ function Filmstrip(p: {
           </span>
         )}
         {p.hint && (
-          <span className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap font-normal text-white/55">Drag the ends or select a range to trim</span>
+          <span className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap font-normal text-page-dim">Drag the ends or select a range to trim</span>
         )}
       </div>
     </div>
@@ -723,7 +723,7 @@ function Filmstrip(p: {
 }
 
 /**
- * The mic's waveform: one bar per few points, the loudest level the take had in its time, blue
+ * The mic's waveform: one bar per few points, the loudest level the take had in its time, white
  * inside the kept range and grey outside.
  */
 function Wave({ levels, width, total, trim }: { levels: number[]; width: number; total: number; trim: Trim }) {
@@ -742,7 +742,7 @@ function Wave({ levels, width, total, trim }: { levels: number[]; width: number;
     <svg
       data-testid="wave"
       aria-hidden="true"
-      className="absolute left-0 rounded-[5px] bg-white/10"
+      className="absolute left-0 rounded-[5px] bg-hud/85"
       width={width}
       height={WAVE_H}
       style={{ top: THUMB_H + WAVE_GAP }}
@@ -755,7 +755,7 @@ function Wave({ levels, width, total, trim }: { levels: number[]; width: number;
           width={bw * 0.64}
           height={r.h}
           rx={Math.min(1, bw * 0.3)}
-          className={r.inside ? "fill-cursor" : "fill-[#8e96a4] opacity-60"}
+          className={r.inside ? "fill-[#eef1f5]" : "fill-white/25"}
         />
       ))}
     </svg>
@@ -803,7 +803,7 @@ function Thumbs({ url, width, aspect, total }: { url: string | null; width: numb
 
   const dpr = window.devicePixelRatio || 1;
   return (
-    <div className="absolute left-0 top-0 flex overflow-hidden rounded-[6px] bg-white/10" style={{ width, height: THUMB_H }}>
+    <div className="absolute left-0 top-0 flex overflow-hidden rounded-[6px] bg-page-fg/10" style={{ width, height: THUMB_H }}>
       {Array.from({ length: n }, (_, i) => (
         <canvas
           key={i}
