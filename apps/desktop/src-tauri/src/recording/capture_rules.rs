@@ -249,7 +249,7 @@ pub fn fit_frame(
 /// BGRA): rows are copied as they are and only the padding is written (opaque black), into
 /// `out`'s existing allocation. No zero-fill and no per-pixel alpha pass: a full-display frame
 /// took 5 ms with them (docs/perf/windows-recording-cpu-2026-12-07.md).
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn fit_frame_opaque(
     src: &[u8],
     src_w: u32,

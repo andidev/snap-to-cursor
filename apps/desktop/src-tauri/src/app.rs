@@ -135,6 +135,7 @@ pub fn set_video_editor_open(app: &AppHandle, open: bool) {
 
 /// A click on the Dock icon: the editor first, then Settings, then Connect a Phone. Main
 /// thread only.
+#[cfg(target_os = "macos")]
 fn bring_back(app: &AppHandle) {
     if crate::screenshot::ui::bring_editor_back(app) {
         return;
