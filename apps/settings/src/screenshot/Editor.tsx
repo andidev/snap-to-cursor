@@ -52,7 +52,7 @@ interface EditorInit {
   mark_color?: string | null;
   mark_size?: string | null;
   folder_name: string;
-  /** ⌘⇧2 already asked to finish before this window could hear it: run Done at once. */
+  /** ⌘⇧1 already asked to finish before this window could hear it: run Done at once. */
   finish_requested: boolean;
 }
 

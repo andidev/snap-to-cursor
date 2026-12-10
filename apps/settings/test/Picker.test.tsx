@@ -452,7 +452,7 @@ describe("picker overlay", () => {
   });
 
   describe("video mode", () => {
-    const SHORTCUTS = { photo: "CmdOrCtrl+Shift+2", video: "CmdOrCtrl+Shift+1" };
+    const SHORTCUTS = { photo: "CmdOrCtrl+Shift+1", video: "CmdOrCtrl+Shift+2" };
     const showVideo = (session: number, mode: "photo" | "video", video = true, shortcuts: object = SHORTCUTS) =>
       send("picker:show", {
         display: 1, session, frame: FRAME, image: "frozen://1?s=1", style: "glow", mode, video, shortcuts,
@@ -488,8 +488,8 @@ describe("picker overlay", () => {
       expect(pressed("Photo")).toBe("true");
       expect(pressed("Video")).toBe("false");
       // Each mode with its global shortcut, as the tray menu writes it.
-      expect(screen.getByRole("button", { name: /^Photo/ }).textContent).toBe("Photo⌘⇧2");
-      expect(screen.getByRole("button", { name: /^Video/ }).textContent).toBe("Video⌘⇧1");
+      expect(screen.getByRole("button", { name: /^Photo/ }).textContent).toBe("Photo⌘⇧1");
+      expect(screen.getByRole("button", { name: /^Video/ }).textContent).toBe("Video⌘⇧2");
       expect(bar.textContent).toContain("F");
       expect(bar.textContent).toContain("Full screen");
       expect(bar.textContent).not.toContain("whole screen");
@@ -675,7 +675,7 @@ describe("picker overlay", () => {
       expect(screen.getByRole("button", { name: /^Photo/ }).textContent).toBe("Photo⌥⇧S");
       expect(screen.getByRole("button", { name: /^Video/ }).textContent).toBe("Video⌘⌥R");
       // Changed in Settings since: the next picker shows the new keys.
-      await showVideo(2, "photo", true, { photo: "CmdOrCtrl+Shift+3", video: "CmdOrCtrl+Shift+1" });
+      await showVideo(2, "photo", true, { photo: "CmdOrCtrl+Shift+3", video: "CmdOrCtrl+Shift+2" });
       await hoverHint(screen.getByTestId("picker"));
       expect(screen.getByRole("button", { name: /^Photo/ }).textContent).toBe("Photo⌘⇧3");
     });
@@ -698,7 +698,7 @@ describe("picker overlay", () => {
       await mount();
       await showVideo(1, "photo");
       await hoverHint(screen.getByTestId("picker"));
-      // ⌘⇧1 while the picker is open: Rust sends the new mode.
+      // ⌘⇧2 while the picker is open: Rust sends the new mode.
       await send("picker:mode", { session: 1, mode: "video" });
       expect(pressed("Video")).toBe("true");
       // Another session's is ignored.
@@ -710,7 +710,7 @@ describe("picker overlay", () => {
 
     it("a_mode_that_arrives_before_its_show_is_kept", async () => {
       await mount();
-      // ⌘⇧2 then ⌘⇧1 at once: the switch can reach the page before the show it follows.
+      // ⌘⇧1 then ⌘⇧2 at once: the switch can reach the page before the show it follows.
       await send("picker:mode", { session: 1, mode: "video" });
       await showVideo(1, "photo");
       await hoverHint(screen.getByTestId("picker"));

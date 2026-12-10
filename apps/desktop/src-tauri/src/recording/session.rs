@@ -492,7 +492,7 @@ impl RecSession {
             mic_device: mic_device.clone(),
             computer_audio: cfg.computer_audio,
             show_clicks: cfg.show_clicks,
-            // The controls, and the ⌘⇧2 picker should a screenshot be taken meanwhile.
+            // The controls, and the ⌘⇧1 picker should a screenshot be taken meanwhile.
             exclude_window_titles: vec![
                 RECORDING_CONTROLS_TITLE.into(),
                 crate::screenshot::OVERLAY_TITLE.into(),
@@ -1586,7 +1586,7 @@ mod tests {
         (t, go)
     }
 
-    /// Alt+Shift+1 (or Stop) while the portal's dialog was up waited for the take to start,
+    /// Alt+Shift+2 (or Stop) while the portal's dialog was up waited for the take to start,
     /// then stopped it: a 0.2 s take and the editor. Now it cancels the starting take.
     #[test]
     fn stop_while_the_take_starts_cancels_it() {
@@ -1770,7 +1770,7 @@ mod tests {
         let opts = r.rec.opts.lock().unwrap().clone().unwrap();
         assert_eq!(opts.mic_device.as_deref(), Some("default"));
         assert_eq!(r.s.recording_mic(), Some(true));
-        // Our controls and the ⌘⇧2 picker are never in the video.
+        // Our controls and the ⌘⇧1 picker are never in the video.
         assert_eq!(
             opts.exclude_window_titles,
             vec![

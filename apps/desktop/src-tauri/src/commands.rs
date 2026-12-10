@@ -95,8 +95,8 @@ pub const INVALID_SHORTCUT: &str = "That shortcut can't be used. Hold ⌘, ⌃ o
 pub const INVALID_SHORTCUT: &str = "That shortcut can't be used. Hold Ctrl or Alt and press a key.";
 const SHORTCUT_PROBLEM_PREFIX: &str = "Screenshot shortcut ";
 
-/// An accelerator as the Mac writes it, in the accelerator's own order: `CmdOrCtrl+Shift+2` is
-/// `⌘⇧2`.
+/// An accelerator as the Mac writes it, in the accelerator's own order: `CmdOrCtrl+Shift+1` is
+/// `⌘⇧1`.
 pub fn shortcut_symbols(accelerator: &str) -> String {
     accelerator
         .split('+')
@@ -120,7 +120,7 @@ pub fn shortcut_symbols(accelerator: &str) -> String {
 /// The key with the Windows logo, as the PC's OS names it.
 const SUPER_WORD: &str = if cfg!(target_os = "linux") { "Super" } else { "Win" };
 
-/// An accelerator as Windows and Linux write it: `CmdOrCtrl+Shift+2` is `Ctrl+Shift+2`.
+/// An accelerator as Windows and Linux write it: `CmdOrCtrl+Shift+1` is `Ctrl+Shift+1`.
 pub fn shortcut_words(accelerator: &str) -> String {
     accelerator
         .split('+')
@@ -301,7 +301,7 @@ impl Screenshots {
 pub struct ScreenshotsView {
     pub supported: bool,
     pub permission: CapturePermission,
-    /// The accelerator, e.g. `CmdOrCtrl+Shift+2`.
+    /// The accelerator, e.g. `CmdOrCtrl+Shift+1`.
     pub shortcut: String,
     pub goes_to: GoesTo,
     pub picker_style: PickerStyle,
@@ -681,7 +681,7 @@ pub(crate) fn apply_picker_style(
         .map_err(|e| format!("Could not save the picker style: {e}"))
 }
 
-/// Settings' Picker style: Glow or Frosted, used from the next ⌘⇧2.
+/// Settings' Picker style: Glow or Frosted, used from the next ⌘⇧1.
 #[tauri::command]
 pub fn set_screenshot_picker_style(
     state: State<'_, Arc<SettingsState>>,
@@ -1000,7 +1000,7 @@ mod tests {
 
     #[test]
     fn shortcuts_show_as_mac_symbols() {
-        assert_eq!(shortcut_symbols("CmdOrCtrl+Shift+2"), "⌘⇧2");
+        assert_eq!(shortcut_symbols("CmdOrCtrl+Shift+1"), "⌘⇧1");
         assert_eq!(shortcut_symbols("Ctrl+Alt+KeyA"), "⌃⌥A");
         assert_eq!(shortcut_symbols("Cmd+Digit5"), "⌘5");
         assert_eq!(shortcut_symbols("Super+F5"), "⌘F5");
@@ -1015,14 +1015,14 @@ mod tests {
 
     /// The default shortcut as this OS writes it.
     const DEFAULT_SHORTCUT_TEXT: &str = if cfg!(target_os = "macos") {
-        "⌘⇧2"
+        "⌘⇧1"
     } else {
-        "Alt+Shift+2"
+        "Alt+Shift+1"
     };
 
     #[test]
     fn shortcuts_show_as_windows_words() {
-        assert_eq!(shortcut_words("CmdOrCtrl+Shift+2"), "Ctrl+Shift+2");
+        assert_eq!(shortcut_words("CmdOrCtrl+Shift+1"), "Ctrl+Shift+1");
         assert_eq!(shortcut_words("Ctrl+Alt+KeyA"), "Ctrl+Alt+A");
         assert_eq!(
             shortcut_words("Super+Digit5"),
@@ -1280,7 +1280,7 @@ mod tests {
             "CmdOrCtrl+Shift",
             "Cmd+Nope",
             "2",
-            "Shift+2",
+            "Shift+1",
         ] {
             let err = apply_screenshot_shortcut(&s, bad).unwrap_err();
             assert_eq!(err, INVALID_SHORTCUT, "{bad:?}");

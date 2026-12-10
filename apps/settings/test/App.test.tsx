@@ -765,7 +765,7 @@ describe("settings App, screenshots", () => {
   const shots = {
     supported: true,
     permission: "granted",
-    shortcut: "CmdOrCtrl+Shift+2",
+    shortcut: "CmdOrCtrl+Shift+1",
     goes_to: "clipboard",
     picker_style: "glow",
     shortcut_error: null as string | null,
@@ -779,7 +779,7 @@ describe("settings App, screenshots", () => {
     current = { ...withShots, delivery: { mode: "paste", folder_name: "Shots" } };
     await renderApp();
     expect(screen.getByText("Screenshots")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Shortcut ⌘⇧2" }).textContent).toBe("⌘⇧2");
+    expect(screen.getByRole("button", { name: "Shortcut ⌘⇧1" }).textContent).toBe("⌘⇧1");
     const goesTo = screen.getByRole("radiogroup", { name: "Screenshots go to" });
     const clipboard = within(goesTo).getByRole("radio", { name: "Clipboard" }) as HTMLInputElement;
     expect(clipboard.checked).toBe(true);
@@ -847,7 +847,7 @@ describe("settings App, screenshots", () => {
 
   it("recording_a_new_shortcut_calls_set_screenshot_shortcut", async () => {
     await renderApp();
-    const recorder = screen.getByRole("button", { name: "Shortcut ⌘⇧2" });
+    const recorder = screen.getByRole("button", { name: "Shortcut ⌘⇧1" });
     fireEvent.click(recorder);
     expect(recorder.textContent).toBe("Type a shortcut…");
     // Modifiers alone and keys without ⌘, ⌃ or ⌥ don't make a shortcut.
@@ -862,10 +862,10 @@ describe("settings App, screenshots", () => {
 
   it("Escape stops recording without changing the shortcut", async () => {
     await renderApp();
-    const recorder = screen.getByRole("button", { name: "Shortcut ⌘⇧2" });
+    const recorder = screen.getByRole("button", { name: "Shortcut ⌘⇧1" });
     fireEvent.click(recorder);
     fireEvent.keyDown(recorder, { key: "Escape", code: "Escape" });
-    expect(recorder.textContent).toBe("⌘⇧2");
+    expect(recorder.textContent).toBe("⌘⇧1");
     expect(invoke).not.toHaveBeenCalledWith("set_screenshot_shortcut", expect.anything());
   });
 
@@ -883,35 +883,35 @@ describe("settings App, screenshots", () => {
       return undefined;
     });
     await renderApp();
-    const recorder = screen.getByRole("button", { name: "Shortcut ⌘⇧2" });
+    const recorder = screen.getByRole("button", { name: "Shortcut ⌘⇧1" });
     fireEvent.click(recorder);
     await act(async () => {
       fireEvent.keyDown(recorder, { key: "k", code: "KeyK", ctrlKey: true, altKey: true });
     });
     expect(invoke).toHaveBeenCalledWith("set_screenshot_shortcut", { shortcut: "Ctrl+Alt+K" });
     expect(screen.getByText("That shortcut is in use by another app.")).toBeTruthy();
-    expect(recorder.textContent).toBe("⌘⇧2");
+    expect(recorder.textContent).toBe("⌘⇧1");
   });
 
   it("recording_the_same_shortcut_retries_only_after_it_failed", async () => {
     // Registered: pressing the same shortcut changes nothing.
     await renderApp();
-    let recorder = screen.getByRole("button", { name: "Shortcut ⌘⇧2" });
+    let recorder = screen.getByRole("button", { name: "Shortcut ⌘⇧1" });
     fireEvent.click(recorder);
     await act(async () => {
-      fireEvent.keyDown(recorder, { key: "@", code: "Digit2", metaKey: true, shiftKey: true });
+      fireEvent.keyDown(recorder, { key: "@", code: "Digit1", metaKey: true, shiftKey: true });
     });
     expect(invoke).not.toHaveBeenCalledWith("set_screenshot_shortcut", expect.anything());
     cleanup();
     // Taken at launch: the same shortcut is tried again.
     current = { ...withShots, screenshots: { ...shots, shortcut_error: "That shortcut is in use by another app." } };
     await renderApp();
-    recorder = screen.getByRole("button", { name: "Shortcut ⌘⇧2" });
+    recorder = screen.getByRole("button", { name: "Shortcut ⌘⇧1" });
     fireEvent.click(recorder);
     await act(async () => {
-      fireEvent.keyDown(recorder, { key: "@", code: "Digit2", metaKey: true, shiftKey: true });
+      fireEvent.keyDown(recorder, { key: "@", code: "Digit1", metaKey: true, shiftKey: true });
     });
-    expect(invoke).toHaveBeenCalledWith("set_screenshot_shortcut", { shortcut: "CmdOrCtrl+Shift+2" });
+    expect(invoke).toHaveBeenCalledWith("set_screenshot_shortcut", { shortcut: "CmdOrCtrl+Shift+1" });
   });
 
   it("Linux has the Screenshots group, without Screen Recording", async () => {
@@ -944,7 +944,7 @@ describe("settings App, screen recordings", () => {
   const rec = {
     supported: true,
     config: {
-      shortcut: "CmdOrCtrl+Shift+1",
+      shortcut: "CmdOrCtrl+Shift+2",
       goes_to: "clipboard",
       format: "mp4",
       start: "countdown",
@@ -969,7 +969,7 @@ describe("settings App, screen recordings", () => {
     current = { ...withRec, delivery: { mode: "paste", folder_name: "Shots" } };
     await renderApp();
     expect(screen.getByText("Screen recordings")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Shortcut ⌘⇧1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Shortcut ⌘⇧2" })).toBeTruthy();
     const goesTo = screen.getByRole("radiogroup", { name: "Recordings go to" });
     expect((within(goesTo).getByRole("radio", { name: "Clipboard" }) as HTMLInputElement).checked).toBe(true);
     const format = screen.getByRole("radiogroup", { name: "Format" });
@@ -1102,7 +1102,7 @@ describe("settings App, screen recordings", () => {
 
   const linuxRec = {
     ...rec,
-    config: { ...rec.config, shortcut: "Alt+Shift+1" },
+    config: { ...rec.config, shortcut: "Alt+Shift+2" },
     mic_permission: "allowed",
     mic_devices: [{ id: "alsa_input.usb", name: "USB Microphone" }],
     shortcut_error: null as string | null,
@@ -1113,7 +1113,7 @@ describe("settings App, screen recordings", () => {
     await renderApp();
     expect(screen.getByText("Screen recordings")).toBeTruthy();
     // The keys read as the test browser shows them (it is no Linux browser).
-    expect(screen.getByRole("button", { name: /^Shortcut .*1$/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Shortcut .*2$/ })).toBeTruthy();
     expect(screen.getByRole("radiogroup", { name: "Recordings go to" })).toBeTruthy();
     expect(screen.getByRole("radiogroup", { name: "Format" })).toBeTruthy();
     expect(screen.getByRole("switch", { name: "Record computer audio" })).toBeTruthy();
@@ -1173,20 +1173,20 @@ describe("settings App, screen recordings", () => {
 
 describe("shortcut text", () => {
   it("is symbols on the Mac and words on Windows", () => {
-    expect(shortcutSymbols("CmdOrCtrl+Shift+2", false)).toBe("⌘⇧2");
-    expect(shortcutSymbols("CmdOrCtrl+Shift+2", true)).toBe("Ctrl+Shift+2");
+    expect(shortcutSymbols("CmdOrCtrl+Shift+1", false)).toBe("⌘⇧1");
+    expect(shortcutSymbols("CmdOrCtrl+Shift+1", true)).toBe("Ctrl+Shift+1");
     expect(shortcutSymbols("Super+Alt+KeyA", true, false)).toBe("Win+Alt+A");
     expect(shortcutSymbols("Super+Alt+KeyA", true, true)).toBe("Super+Alt+A");
-    expect(shortcutSymbols("Alt+Shift+2", true, true)).toBe("Alt+Shift+2");
+    expect(shortcutSymbols("Alt+Shift+1", true, true)).toBe("Alt+Shift+1");
     expect(shortcutSymbols("Ctrl+ArrowUp", false)).toBe("⌃↑");
   });
 
   it("records Ctrl as the main modifier on Windows", () => {
-    const press = { key: "@", code: "Digit2", metaKey: false, ctrlKey: true, altKey: false, shiftKey: true };
-    expect(shortcutFromKey(press, true)).toBe("CmdOrCtrl+Shift+2");
-    expect(shortcutFromKey(press, false)).toBe("Ctrl+Shift+2");
-    expect(shortcutFromKey({ ...press, ctrlKey: false, metaKey: true }, true)).toBe("Super+Shift+2");
-    expect(shortcutFromKey({ ...press, ctrlKey: false, metaKey: true }, false)).toBe("CmdOrCtrl+Shift+2");
+    const press = { key: "@", code: "Digit1", metaKey: false, ctrlKey: true, altKey: false, shiftKey: true };
+    expect(shortcutFromKey(press, true)).toBe("CmdOrCtrl+Shift+1");
+    expect(shortcutFromKey(press, false)).toBe("Ctrl+Shift+1");
+    expect(shortcutFromKey({ ...press, ctrlKey: false, metaKey: true }, true)).toBe("Super+Shift+1");
+    expect(shortcutFromKey({ ...press, ctrlKey: false, metaKey: true }, false)).toBe("CmdOrCtrl+Shift+1");
     expect(shortcutFromKey({ ...press, ctrlKey: false }, true)).toBeNull();
   });
 });

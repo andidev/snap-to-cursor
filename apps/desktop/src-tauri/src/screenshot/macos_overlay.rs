@@ -135,7 +135,7 @@ pub fn overlays_shown() {
 
 /// Sets the crosshair again after something reset the cursor: the app finishing becoming
 /// active (macOS does that a moment after the overlays show), or a picker page finishing
-/// loading (the first ⌘⇧2 after launch builds the overlays). `why` goes to the dev log.
+/// loading (the first ⌘⇧1 after launch builds the overlays). `why` goes to the dev log.
 /// Main thread only.
 pub fn crosshair_again(why: &str) {
     if MainThreadMarker::new().is_none() {
@@ -155,7 +155,7 @@ pub fn overlays_hidden() {
     }
 }
 
-/// Hides the app, which hands the keyboard back to the app that was in front before ⌘⇧2.
+/// Hides the app, which hands the keyboard back to the app that was in front before ⌘⇧1.
 /// Main thread only.
 pub fn hide_app() {
     if let Some(mtm) = MainThreadMarker::new() {

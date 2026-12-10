@@ -855,7 +855,7 @@ impl ShortcutPlugin for RealPlugin<'_> {
             };
             match route() {
                 Route::Plugin => {}
-                // `into_string` is `shift+alt+Digit1`, which GNOME's binding rule reads.
+                // `into_string` is `shift+alt+Digit2`, which GNOME's binding rule reads.
                 Route::Gnome => {
                     return register_gnome_record(
                         &shortcut.into_string(),
@@ -2672,7 +2672,7 @@ mod tests {
     fn changing_the_shortcut_never_holds_the_lock_the_main_thread_takes() {
         let d = tempfile::tempdir().unwrap();
         let rec = recording_for(d.path());
-        let old: Shortcut = "CmdOrCtrl+Shift+1".parse().unwrap();
+        let old: Shortcut = "CmdOrCtrl+Shift+2".parse().unwrap();
         let new: Shortcut = "CmdOrCtrl+Shift+5".parse().unwrap();
         let busy: Shortcut = "CmdOrCtrl+Shift+6".parse().unwrap();
         *rec.shortcut.lock().unwrap() = Some(old);
@@ -3053,7 +3053,7 @@ mod tests {
             video_label: "MP4",
             start: StartMode::Countdown,
             countdown_s: 3,
-            shortcut: "CmdOrCtrl+Shift+1".into(),
+            shortcut: "CmdOrCtrl+Shift+2".into(),
             source: Some(Source::Display { id: 1 }),
             frame: None,
             overlay: None,
@@ -3084,15 +3084,15 @@ mod tests {
         let s: Shortcut = crate::recording::settings::DEFAULT_SHORTCUT
             .parse()
             .unwrap();
-        assert_eq!(s.key, tauri_plugin_global_shortcut::Code::Digit1);
+        assert_eq!(s.key, tauri_plugin_global_shortcut::Code::Digit2);
     }
 
-    /// Linux hands GNOME the parsed shortcut's `into_string` (`shift+alt+Digit1`).
+    /// Linux hands GNOME the parsed shortcut's `into_string` (`shift+alt+Digit2`).
     #[test]
     fn a_parsed_shortcut_becomes_a_gnome_binding() {
         use crate::screenshot::linux_rules::gnome_binding;
-        let s: Shortcut = "Alt+Shift+1".parse().unwrap();
-        assert_eq!(gnome_binding(&s.into_string()).as_deref(), Some("<Shift><Alt>1"));
+        let s: Shortcut = "Alt+Shift+2".parse().unwrap();
+        assert_eq!(gnome_binding(&s.into_string()).as_deref(), Some("<Shift><Alt>2"));
         let s: Shortcut = "CmdOrCtrl+Shift+KeyR".parse().unwrap();
         assert!(gnome_binding(&s.into_string()).is_some());
         let s: Shortcut = "Super+Alt+F9".parse().unwrap();

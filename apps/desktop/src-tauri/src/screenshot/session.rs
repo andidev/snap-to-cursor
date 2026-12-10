@@ -1,6 +1,6 @@
 //! One screenshot at a time: idle → picking → editing → done or discarded.
 //!
-//! ⌘⇧2 starts picking: the screen is grabbed (frozen) and the overlays show it. The pick is cropped,
+//! ⌘⇧1 starts picking: the screen is grabbed (frozen) and the overlays show it. The pick is cropped,
 //! saved to the store and, in Clipboard mode, put on the clipboard at once (what it held is kept in
 //! memory). The editor then shows it. Done replaces the file with the annotated image and copies or
 //! saves it; Esc deletes it and puts the clipboard back, unless the owner has copied something since.
@@ -125,7 +125,7 @@ pub enum FinishOutcome {
 /// What runs once the open editor finishes with Done.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pending {
-    /// ⌘⇧2 (or the record shortcut) while editing: picking starts, for this mode.
+    /// ⌘⇧1 (or the record shortcut) while editing: picking starts, for this mode.
     Pick(PickerMode),
     /// An image opened while editing: it opens next (`beside`: Folder mode saves next to it).
     Open { path: PathBuf, beside: bool },
@@ -160,7 +160,7 @@ pub struct EditorInit {
     pub mark_size: Option<String>,
     /// Where Folder mode saves: the custom folder's name, or "Downloads".
     pub folder_name: String,
-    /// ⌘⇧2 already asked to finish (possibly before the window existed, when the
+    /// ⌘⇧1 already asked to finish (possibly before the window existed, when the
     /// finish-request event had no one to reach): the editor runs Done as soon as it loads.
     pub finish_requested: bool,
 }
@@ -189,13 +189,13 @@ struct Editing {
     width: u32,
     height: u32,
     source: Source,
-    /// ⌘⇧2 or an opened image while editing: what runs after Done.
+    /// ⌘⇧1 or an opened image while editing: what runs after Done.
     after_done: Option<Pending>,
 }
 
 /// Where the image being edited came from.
 enum Source {
-    /// A fresh ⌘⇧2 capture. `clip` is set when the pick copied the raw screenshot.
+    /// A fresh ⌘⇧1 capture. `clip` is set when the pick copied the raw screenshot.
     Capture { clip: Option<Clip> },
     /// An image file opened in the editor, copied into the store. `beside`: Folder mode saves
     /// next to `original`; otherwise to the save folder.
@@ -212,7 +212,7 @@ struct State {
     /// The newest picking session's id; 0 before the first.
     last_id: u64,
     phase: Phase,
-    /// Done finished an editor that ⌘⇧2 asked to finish: the glue starts picking.
+    /// Done finished an editor that ⌘⇧1 asked to finish: the glue starts picking.
     pending: Option<Pending>,
 }
 
@@ -549,7 +549,7 @@ impl Session {
     /// Crops the pick, saves it and (Clipboard mode) copies it, keeping what the clipboard held.
     /// Picking ends either way; on success the session is editing.
     pub fn pick(&self, sel: &Selection) -> anyhow::Result<CaptureRecord> {
-        // Held to the end, so a ⌘⇧2 meanwhile sees the editor this pick opens.
+        // Held to the end, so a ⌘⇧1 meanwhile sees the editor this pick opens.
         let mut st = self.lock();
         let frozen = match &st.phase {
             Phase::Picking(Picking {
@@ -656,7 +656,7 @@ impl Session {
         ed.record.bytes = annotated_png.len() as u64;
         let outcome = match self.settings.get().goes_to {
             GoesTo::Clipboard => {
-                // What to put back if the write fails: what the clipboard held before ⌘⇧2 while
+                // What to put back if the write fails: what the clipboard held before ⌘⇧1 while
                 // it still holds our raw copy, otherwise what it holds now.
                 let clip = match &mut ed.source {
                     Source::Capture { clip } => clip.take(),
@@ -783,7 +783,7 @@ impl Session {
         }
     }
 
-    /// Done ran for an editor that ⌘⇧2 or an opened image asked to finish: what runs now (once).
+    /// Done ran for an editor that ⌘⇧1 or an opened image asked to finish: what runs now (once).
     pub fn take_pending(&self) -> Option<Pending> {
         self.lock().pending.take()
     }
@@ -836,7 +836,7 @@ impl Session {
         };
         let mut st = self.lock();
         if !matches!(st.phase, Phase::Idle) {
-            // ⌘⇧2 or another open won the race while this one decoded.
+            // ⌘⇧1 or another open won the race while this one decoded.
             let _ = std::fs::remove_file(&record.path);
             return OpenOutcome::Busy;
         }
@@ -1308,7 +1308,7 @@ mod tests {
         );
         let saved = f.downloads.join("SnapToCursor 2026-12-01 at 23.20.03.png");
         assert_eq!(std::fs::read(&saved).unwrap(), png);
-        // The clipboard goes back to what it held before ⌘⇧2.
+        // The clipboard goes back to what it held before ⌘⇧1.
         assert_eq!(f.clipboard.text().as_deref(), Some("before"));
         assert_eq!(latest_path(&f), Some(rec.path));
         let shown = f.notifier.0.lock().unwrap().clone();
@@ -1375,7 +1375,7 @@ mod tests {
 
     #[test]
     fn a_finish_asked_before_the_editor_opened_reaches_it_on_load() {
-        // ⌘⇧2 while the pick is still being saved: the finish-request event goes out before the
+        // ⌘⇧1 while the pick is still being saved: the finish-request event goes out before the
         // editor window exists, so the editor learns of it from `current()` instead.
         let f = fixture();
         pick(&f);
@@ -1593,14 +1593,14 @@ mod tests {
     #[test]
     fn a_shortcut_switches_an_open_picker_to_its_mode_or_closes_it() {
         use PickerMode::{Photo, Video};
-        // ⌘⇧1 over Photo: Video; ⌘⇧2 over Video: Photo.
+        // ⌘⇧2 over Photo: Video; ⌘⇧1 over Video: Photo.
         assert!(switches(Photo, Video, true));
         assert!(switches(Video, Photo, true));
         assert!(switches(Video, Photo, false));
         // The mode already shown: the press closes the picker, as before.
         assert!(!switches(Photo, Photo, true));
         assert!(!switches(Video, Video, true));
-        // No Video (below macOS 15, or while a recording is open): ⌘⇧1 closes it.
+        // No Video (below macOS 15, or while a recording is open): ⌘⇧2 closes it.
         assert!(!switches(Photo, Video, false));
     }
 
@@ -1636,19 +1636,19 @@ mod tests {
         let f = fixture();
         assert_eq!(press(&f, Photo, true), StartOutcome::Picking(1));
         let mut heard = vec![];
-        // ⌘⇧1 over Photo: Video, and the overlays are told.
+        // ⌘⇧2 over Photo: Video, and the overlays are told.
         let out = f.session.start_in(Video, true, |id, m| heard.push((id, m)));
         assert_eq!(out, StartOutcome::Switched(1));
         assert_eq!(f.session.picking_mode(1), Some(Video));
-        // ⌘⇧2 over Video: Photo.
+        // ⌘⇧1 over Video: Photo.
         let out = f.session.start_in(Photo, true, |id, m| heard.push((id, m)));
         assert_eq!(out, StartOutcome::Switched(1));
         assert_eq!(heard, vec![(1, Video), (1, Photo)]);
-        // ⌘⇧2 again over Photo: closes, and nothing is told.
+        // ⌘⇧1 again over Photo: closes, and nothing is told.
         let out = f.session.start_in(Photo, true, |_, _| panic!("no switch"));
         assert_eq!(out, StartOutcome::CancelledPick(1));
         assert!(!f.session.is_picking(1));
-        // ⌘⇧1 where Video isn't offered: closes too.
+        // ⌘⇧2 where Video isn't offered: closes too.
         assert_eq!(press(&f, Photo, false), StartOutcome::Picking(2));
         assert_eq!(press(&f, Video, false), StartOutcome::CancelledPick(2));
     }
@@ -1658,7 +1658,7 @@ mod tests {
         use PickerMode::{Photo, Video};
         let f = fixture();
         assert_eq!(press(&f, Photo, true), StartOutcome::Picking(1));
-        // V on an overlay: the picker shows Video, so ⌘⇧1 now closes it and ⌘⇧2 switches.
+        // V on an overlay: the picker shows Video, so ⌘⇧2 now closes it and ⌘⇧1 switches.
         assert!(f.session.set_mode(1, Video, true, |_| {}));
         assert_eq!(press(&f, Photo, true), StartOutcome::Switched(1));
         assert_eq!(press(&f, Photo, true), StartOutcome::CancelledPick(1));

@@ -499,6 +499,8 @@ pub fn run() {
                 MenuItemBuilder::with_id("report-issue", "Report an issue…").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
             let ports = Ports::load(&paths.settings_file);
+            // The screenshot and record shortcuts' defaults swapped: move old ones, once.
+            crate::recording::settings::swap_old_default_shortcuts(&paths.data_dir);
             // One screenshot settings for the session, the menu and Settings.
             let screenshot_settings =
                 crate::screenshot::settings::ScreenshotSettings::load(&paths.screenshot_file);
@@ -606,7 +608,7 @@ pub fn run() {
             let notifier = Arc::new(TauriNotifier(app.handle().clone()));
             // One latest-capture slot: the phone server sets it, the MCP tool reads it.
             let latest = Arc::new(LatestCapture::default());
-            // ⌘⇧2 (macOS 14+ and Windows): pick, mark up, then copy or save. Screenshots become the
+            // ⌘⇧1 (macOS 14+ and Windows): pick, mark up, then copy or save. Screenshots become the
             // latest capture; they save to the phone's save folder but never change its setting.
             let grabber = crate::screenshot::platform_grabber();
             // Launched by Windows' Open With: the image opens once screenshots are set up.
@@ -641,7 +643,7 @@ pub fn run() {
                         .any(|w| w.is_visible().unwrap_or(false))
                 });
             }
-            // ⌘⇧1 (macOS 15+): record the screen. After screenshots, whose shortcut plugin it
+            // ⌘⇧2 (macOS 15+): record the screen. After screenshots, whose shortcut plugin it
             // shares; its controls exist before any recording starts.
             crate::recording::ui::setup(
                 app.handle(),

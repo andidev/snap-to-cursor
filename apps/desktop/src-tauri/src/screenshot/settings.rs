@@ -10,12 +10,12 @@ use tokio::sync::watch;
 
 use crate::delivery::write_atomic;
 
-/// ⌘⇧2 on the Mac. Alt+Shift+2 on Windows and Linux: Alt is where ⌘ is on a Mac keyboard, so
+/// ⌘⇧1 on the Mac. Alt+Shift+1 on Windows and Linux: Alt is where ⌘ is on a Mac keyboard, so
 /// the hand makes the same shape on both (and GNOME binds nothing to it).
 #[cfg(target_os = "macos")]
-pub const DEFAULT_SHORTCUT: &str = "CmdOrCtrl+Shift+2";
+pub const DEFAULT_SHORTCUT: &str = "CmdOrCtrl+Shift+1";
 #[cfg(not(target_os = "macos"))]
-pub const DEFAULT_SHORTCUT: &str = "Alt+Shift+2";
+pub const DEFAULT_SHORTCUT: &str = "Alt+Shift+1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -183,7 +183,7 @@ mod tests {
         // A file written before the setting existed still loads, as Glow.
         std::fs::write(
             &f,
-            br#"{"goes_to":"folder","shortcut":"CmdOrCtrl+Shift+2"}"#,
+            br#"{"goes_to":"folder","shortcut":"CmdOrCtrl+Shift+1"}"#,
         )
         .unwrap();
         let s = ScreenshotSettings::load(&f);

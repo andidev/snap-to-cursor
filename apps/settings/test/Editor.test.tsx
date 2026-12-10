@@ -75,7 +75,7 @@ async function renderEditor(init: Partial<typeof INIT> = {}) {
     if (cmd === "screenshot_current") return { ...INIT, ...init };
     if (cmd === "screenshot_done") return doneResult;
     if (cmd === "set_screenshot_goes_to") {
-      return { goes_to: (args as { goesTo: string }).goesTo, shortcut: "CmdOrCtrl+Shift+2" };
+      return { goes_to: (args as { goesTo: string }).goesTo, shortcut: "CmdOrCtrl+Shift+1" };
     }
     return null;
   });

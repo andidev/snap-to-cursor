@@ -602,13 +602,13 @@ describe("recording pill", () => {
   });
 
   it("pill_buttons_show_their_keys", async () => {
-    current = state({ phase: "recording", elapsed_ms: 42_000, mic: true, shortcut: "CmdOrCtrl+Shift+1" });
+    current = state({ phase: "recording", elapsed_ms: 42_000, mic: true, shortcut: "CmdOrCtrl+Shift+2" });
     await mount(<RecPill />);
     const tip = (name: string) => {
       const b = screen.getByRole("button", { name });
       return [b.getAttribute("data-tip"), b.getAttribute("data-keys")];
     };
-    expect(tip("Stop")[1]).toMatch(/^(⌘⇧1|Ctrl\+Shift\+1)$/);
+    expect(tip("Stop")[1]).toMatch(/^(⌘⇧2|Ctrl\+Shift\+1)$/);
     expect(tip("Pause")).toEqual(["Pause", expect.stringMatching(/^(⌃⌘P|Ctrl\+Alt\+Shift\+P)$/)]);
     expect(tip("Restart")[1]).toMatch(/^(⌃⌘R|Ctrl\+Alt\+Shift\+R)$/);
     expect(tip("Discard")[1]).toMatch(/^(⌃⌘⌫|Ctrl\+Alt\+Shift\+Backspace)$/);

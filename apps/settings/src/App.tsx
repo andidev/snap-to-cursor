@@ -61,7 +61,7 @@ interface Status {
   tray_missing?: boolean;
   /** Linux: which display server. Null elsewhere. */
   session?: "x11" | "wayland" | null;
-  /** The ⌘⇧2 screenshot (macOS 14+). Absent from an app before screenshots. */
+  /** The ⌘⇧1 screenshot (macOS 14+). Absent from an app before screenshots. */
   screenshots?: Screenshots;
   /** Screen recording (macOS 15+, Windows 10 2004+, Linux). Absent from an app before recording. */
   recording?: RecordingStatus | null;
@@ -118,7 +118,7 @@ interface Screenshots {
   /** macOS 14 or later. */
   supported: boolean;
   permission: "granted" | "denied" | "unsupported";
-  /** The accelerator, e.g. `CmdOrCtrl+Shift+2`. */
+  /** The accelerator, e.g. `CmdOrCtrl+Shift+1`. */
   shortcut: string;
   goes_to: GoesTo;
   picker_style: PickerStyle;

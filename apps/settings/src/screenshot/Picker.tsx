@@ -16,7 +16,7 @@ export interface Rect {
 
 interface PickerShow {
   display: number;
-  /** Increases with every ⌘⇧2; events of an older or closed session are ignored. */
+  /** Increases with every ⌘⇧1; events of an older or closed session are ignored. */
   session: number;
   frame: Rect;
   /** `frozen://<display>?s=<session>`, or null while the grab is still running. */

@@ -253,7 +253,7 @@ pub const RECORD_BINDING: GnomeBinding = GnomeBinding {
     arg: RECORD_ARG,
 };
 
-/// A Tauri accelerator (`Alt+Shift+2`) as GNOME writes a key binding (`<Alt><Shift>2`); `None`
+/// A Tauri accelerator (`Alt+Shift+1`) as GNOME writes a key binding (`<Alt><Shift>1`); `None`
 /// when GNOME can't bind it (no key, or a key it has no name for).
 pub fn gnome_binding(accelerator: &str) -> Option<String> {
     let mut mods = String::new();
@@ -369,7 +369,7 @@ pub fn gvariant_string(s: &str) -> String {
     format!("'{}'", s.replace('\\', r"\\").replace('\'', r"\'"))
 }
 
-/// A GSettings string as `gsettings get` prints it (`'<Alt>2'`), unquoted.
+/// A GSettings string as `gsettings get` prints it (`'<Alt>1'`), unquoted.
 pub fn parse_string(s: &str) -> String {
     let s = s.trim();
     s.strip_prefix('\'')
@@ -378,7 +378,7 @@ pub fn parse_string(s: &str) -> String {
         .to_string()
 }
 
-/// Two GNOME bindings for the same keys, written either way (`<Shift><Alt>2` = `<Alt><Shift>2`,
+/// Two GNOME bindings for the same keys, written either way (`<Shift><Alt>1` = `<Alt><Shift>1`,
 /// `<Ctrl>` = `<Control>` = `<Primary>`).
 pub fn same_binding(a: &str, b: &str) -> bool {
     fn norm(s: &str) -> Option<(Vec<String>, String)> {
@@ -681,7 +681,7 @@ mod tests {
 
     #[test]
     fn accelerators_become_gnome_bindings() {
-        assert_eq!(gnome_binding("Alt+Shift+2").as_deref(), Some("<Alt><Shift>2"));
+        assert_eq!(gnome_binding("Alt+Shift+1").as_deref(), Some("<Alt><Shift>1"));
         assert_eq!(
             gnome_binding("CmdOrCtrl+Shift+KeyS").as_deref(),
             Some("<Control><Shift>s")
@@ -741,16 +741,16 @@ mod tests {
         assert_eq!(l, ["/a/", "/b/"]);
         assert_eq!(format_string_list(&l), "['/a/', '/b/']");
         assert_eq!(format_string_list(&[]), "[]");
-        assert_eq!(parse_string("'<Alt>2'\n"), "<Alt>2");
+        assert_eq!(parse_string("'<Alt>1'\n"), "<Alt>1");
         assert_eq!(gvariant_string(r"sh -c 'a\b'"), r"'sh -c \'a\\b\''");
     }
 
     #[test]
     fn bindings_compare_however_they_are_written() {
-        assert!(same_binding("<Shift><Alt>2", "<Alt><Shift>2"));
+        assert!(same_binding("<Shift><Alt>1", "<Alt><Shift>1"));
         assert!(same_binding("<Ctrl>s", "<Control>S"));
         assert!(same_binding("<Primary>s", "<Control>s"));
-        assert!(!same_binding("<Alt>2", "<Alt><Shift>2"));
+        assert!(!same_binding("<Alt>1", "<Alt><Shift>1"));
         assert!(!same_binding("", ""));
     }
 }

@@ -95,7 +95,7 @@ fn ns_error(what: &str, error: *mut NSError) -> anyhow::Error {
 }
 
 /// Fetches the shareable content once, so ScreenCaptureKit's first-use setup is paid at
-/// launch rather than on the first ⌘⇧2. Only call with permission already granted.
+/// launch rather than on the first ⌘⇧1. Only call with permission already granted.
 pub fn warm_up() {
     let started = Instant::now();
     let _ = CGMainDisplayID();
