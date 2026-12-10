@@ -1,0 +1,35 @@
+name: Feature request
+description: Something you'd like SnapToCursor to do, or do better.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks! Requests decide what gets built next. SnapToCursor keeps its interface minimal and its flows quick, so a request may be built a little differently from how it's asked, to fit that.
+
+        **Don't paste your pairing link or QR code here**: it lets anyone on your network send files to your computer.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to get done?
+      description: The task or situation, e.g. "I send receipts from my phone to a folder every week". This matters more than how a button should look.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What gets in the way today?
+      description: What you do now instead, or where it stops.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: How you imagine it working, if you have one in mind.
+  - type: input
+    id: system
+    attributes:
+      label: Computer and phone
+      description: If it's about one platform.
+      placeholder: "Windows 11, Android Chrome"

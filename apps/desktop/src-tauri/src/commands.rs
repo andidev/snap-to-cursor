@@ -469,6 +469,12 @@ pub fn report_issue() {
     crate::report_issue::open();
 }
 
+/// Open a new GitHub issue on the feature request form.
+#[tauri::command]
+pub fn request_feature() {
+    crate::report_issue::open_feature_request();
+}
+
 /// Rotate the pairing token and return the new URLs.
 fn revoke_urls(
     s: &SettingsState,

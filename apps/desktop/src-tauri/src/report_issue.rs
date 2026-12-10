@@ -1,10 +1,14 @@
 //! "Report an issue…": opens a new GitHub issue on the bug report form, with the app version
 //! and the system already filled in. Only those go in the URL: never the pairing token, paths
 //! or logs, since the URL passes through the browser and GitHub.
+//!
+//! "Request a feature…": opens the feature request form, with nothing filled in.
 
 /// The bug report form in `.github/ISSUE_TEMPLATE/`.
 const NEW_ISSUE: &str = "https://github.com/andidev/snap-to-cursor/issues/new";
 const TEMPLATE: &str = "bug_report.yml";
+/// The feature request form in `.github/ISSUE_TEMPLATE/`.
+const FEATURE_TEMPLATE: &str = "feature_request.yml";
 
 /// The new-issue URL. `version` and `system` fill the form fields with those ids.
 pub fn issue_url(version: &str, system: &str) -> String {
@@ -14,6 +18,13 @@ pub fn issue_url(version: &str, system: &str) -> String {
     )
     .expect("NEW_ISSUE is a valid URL")
     .to_string()
+}
+
+/// The new-issue URL on the feature request form.
+pub fn feature_url() -> String {
+    url::Url::parse_with_params(NEW_ISSUE, &[("template", FEATURE_TEMPLATE)])
+        .expect("NEW_ISSUE is a valid URL")
+        .to_string()
 }
 
 /// The OS, its version where cheap to read, and the CPU, e.g. "macOS 15.2 (aarch64)".
@@ -71,6 +82,11 @@ pub fn open() {
     crate::platform::open_url(&issue_url(env!("CARGO_PKG_VERSION"), &system_description()));
 }
 
+/// Open the feature request form in the browser.
+pub fn open_feature_request() {
+    crate::platform::open_url(&feature_url());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,6 +105,23 @@ mod tests {
                 ("system".into(), "macOS 15.2 (aarch64)".into()),
             ]
         );
+    }
+
+    #[test]
+    fn feature_url_opens_the_feature_request_form() {
+        let url = url::Url::parse(&feature_url()).unwrap();
+        assert_eq!(url.host_str(), Some("github.com"));
+        assert_eq!(url.path(), "/andidev/snap-to-cursor/issues/new");
+        let q: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+        assert_eq!(q, vec![("template".into(), "feature_request.yml".into())]);
+    }
+
+    #[test]
+    fn both_forms_exist_in_the_repository() {
+        let forms = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../.github/ISSUE_TEMPLATE/");
+        for form in [TEMPLATE, FEATURE_TEMPLATE] {
+            assert!(std::path::Path::new(forms).join(form).is_file(), "{form}");
+        }
     }
 
     #[test]
