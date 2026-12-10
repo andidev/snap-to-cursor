@@ -6,6 +6,8 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-10
+
 ### Added
 
 - In video mode the picker's Mic button shows how loud the microphone is: the mic icon fills
