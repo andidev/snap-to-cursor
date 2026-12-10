@@ -206,13 +206,16 @@ fn process_elevated(process: HANDLE) -> bool {
 fn file_description(exe: &Path) -> Option<String> {
     let path = wide(&exe.to_string_lossy());
     // SAFETY: the version block is `size` bytes; VerQueryValueW returns pointers into it,
-    // which are read before `block` is dropped.
+    // which are read before `block` is dropped, and only after it reports success with a
+    // length that covers the read. The block is held as u32s, so it starts 4-byte aligned and
+    // the u16 reads below are aligned (the resource's own structures are 4-byte aligned within
+    // it); a Vec<u8> only promises 1-byte alignment.
     unsafe {
         let size = GetFileVersionInfoSizeW(PCWSTR(path.as_ptr()), None);
         if size == 0 {
             return None;
         }
-        let mut block = vec![0u8; size as usize];
+        let mut block = vec![0u32; (size as usize).div_ceil(4)];
         GetFileVersionInfoW(PCWSTR(path.as_ptr()), None, size, block.as_mut_ptr().cast()).ok()?;
         let mut ptr: *mut c_void = std::ptr::null_mut();
         let mut len = 0u32;
