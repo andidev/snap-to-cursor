@@ -1,6 +1,10 @@
 //! The recorders' platform-neutral pure parts, kept apart from the capture APIs so they can be
 //! tested without hardware: take-time accounting across pauses, the tap's frame rate and size,
 //! the cursor box, the recording size and which of our windows a display recording leaves out.
+//!
+//! The frame fitting, click ring, pacing and audio mixing are for the Windows and Linux
+//! recorders; on the Mac, ScreenCaptureKit and AVFoundation do those, so they are marked
+//! `allow(dead_code)` there and still tested on every platform.
 
 use std::collections::VecDeque;
 
@@ -106,6 +110,7 @@ impl TakeClock {
 
     /// Whether take time runs: not paused, and the stretch has its first frame. Before that
     /// first frame, take time stands still.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn started(&self) -> bool {
         !self.paused && self.seg_first.is_some()
     }
@@ -214,6 +219,7 @@ pub fn windows_to_exclude(
 
 /// Copies a frame of any size top-left onto a `w`×`h` BGRA canvas (stride w*4): cropped when
 /// larger, black where smaller.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn fit_frame(
     src: &[u8],
     src_w: u32,
@@ -243,6 +249,7 @@ pub fn fit_frame(
 /// BGRA): rows are copied as they are and only the padding is written (opaque black), into
 /// `out`'s existing allocation. No zero-fill and no per-pixel alpha pass: a full-display frame
 /// took 5 ms with them (docs/perf/windows-recording-cpu-2026-12-07.md).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn fit_frame_opaque(
     src: &[u8],
     src_w: u32,
@@ -273,11 +280,13 @@ pub fn fit_frame_opaque(
 }
 
 /// How long the click ring takes to fade out.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub const RING_MS: u64 = 400;
 
 /// Draws the click ring (Show clicks) into a BGRA frame: a ring of radius 18 px × scale,
 /// 3 px × scale wide, around (x, y), fading out over 400 ms of `age_ms`. Colour: `#ff3b30` at
 /// 85 % alpha, blended.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn draw_ring(
     bgra: &mut [u8],
     w: u32,
@@ -315,12 +324,14 @@ pub fn draw_ring(
 
 /// Video pacing: which frames the sink writer gets, at most `fps` a second. Frames go to the
 /// nearest slot of a fixed grid (one slot every 1/fps from take time 0), one frame per slot.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub struct Pacer {
     interval_ms: f64,
     /// The first slot still free.
     next_slot: u64,
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 impl Pacer {
     pub fn new(fps: u32) -> Pacer {
         Pacer {
@@ -343,14 +354,18 @@ impl Pacer {
 }
 
 /// The take's audio rate (Hz); both channels of the mix are at this rate.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub const MIX_RATE: u64 = 48_000;
 /// The most a source keeps queued (frames), so an unpulled mix can't grow without bound.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const MIX_QUEUE_FRAMES: usize = 2 * MIX_RATE as usize;
 /// The most a source keeps queued after a `take` (frames): 150 ms ahead of the take clock.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub const MIX_KEEP_FRAMES: usize = MIX_RATE as usize * 150 / 1000;
 
 /// Mixes queued float stereo 48 kHz from each source into `n` frames, zero-filling a source
 /// that is short, and clamps to i16.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub struct Mixer {
     /// Interleaved stereo samples per source.
     queues: Vec<VecDeque<f32>>,
@@ -358,6 +373,7 @@ pub struct Mixer {
     muted: Vec<bool>,
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 impl Mixer {
     pub fn new(sources: usize) -> Mixer {
         Mixer {
@@ -431,6 +447,7 @@ impl Mixer {
 }
 
 /// The frames due by take time `t_ms` at 48 kHz, minus those already emitted.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn frames_due(t_ms: u64, emitted: u64) -> usize {
     (t_ms * MIX_RATE / 1000).saturating_sub(emitted) as usize
 }
