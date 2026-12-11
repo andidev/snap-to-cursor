@@ -1450,7 +1450,7 @@ impl RecSession {
         anyhow::ensure!(st.phase == Phase::Idle, "A recording is already open");
         anyhow::ensure!(
             !st.jobs.iter().any(|j| j.dir == dir),
-            "That recording is still being saved"
+            t("error-recording-still-saving", &[])
         );
         let record = Store::read_recording_record(&dir)?;
         anyhow::ensure!(record.media.is_some(), "That capture isn't a recording");

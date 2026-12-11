@@ -172,6 +172,7 @@ rec-reopen-failed-title = Não foi possível abrir a gravação
 rec-cannot-record-title = Não é possível gravar a tela
 error-save-microphone = Não foi possível salvar o microfone: { $error }
 error-recording-open = Já há uma gravação aberta
+error-recording-still-saving = Essa gravação ainda está sendo salva
 error-recording-unavailable = A gravação de tela não está disponível
 error-save-setting = Não foi possível salvar a configuração: { $error }
 # Dialogs from the tray menu while recording. $time is like 0:42.
@@ -206,6 +207,13 @@ card-photo-failed = Não foi possível copiar a foto de { $device }
 card-video-failed = Não foi possível copiar o vídeo de { $device }
 card-held = Não foi colado enquanto você grava. Está na área de transferência.
 card-paste = Colar
+card-capture-gone = Esta captura não está mais disponível.
+card-paste-not-trusted = O SnapToCursor precisa de acesso à Acessibilidade para colar.
+card-paste-no-target = Nenhum app para colar. Está na área de transferência.
+card-paste-locked = A tela está bloqueada. Está na área de transferência.
+card-paste-elevated = O app em primeiro plano é executado como administrador. Está na área de transferência.
+card-paste-no-keyboard = O acesso ao teclado para colar não foi concedido.
+card-paste-not-pasted = Não foi colado. Está na área de transferência.
 # A recording's export on its card. $format is GIF, MP4 or WEBM; $folder a folder name.
 rec-card-making = Criando { $format }…
 rec-card-then = Depois será copiado e salvo em { $folder }

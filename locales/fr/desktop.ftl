@@ -172,6 +172,7 @@ rec-reopen-failed-title = Impossible d’ouvrir l’enregistrement
 rec-cannot-record-title = Impossible d’enregistrer l’écran
 error-save-microphone = Impossible d’enregistrer le micro : { $error }
 error-recording-open = Un enregistrement est déjà ouvert
+error-recording-still-saving = Cet enregistrement est encore en cours de sauvegarde
 error-recording-unavailable = L’enregistrement d’écran n’est pas disponible
 error-save-setting = Impossible d’enregistrer le réglage : { $error }
 # Dialogs from the tray menu while recording. $time is like 0:42.
@@ -206,6 +207,13 @@ card-photo-failed = Impossible de copier la photo de { $device }
 card-video-failed = Impossible de copier la vidéo de { $device }
 card-held = Pas collé pendant l’enregistrement. C’est dans le presse-papiers.
 card-paste = Coller
+card-capture-gone = Cette capture n’est plus disponible.
+card-paste-not-trusted = SnapToCursor a besoin de l’autorisation Accessibilité pour coller.
+card-paste-no-target = Aucune app où coller. C’est dans le presse-papiers.
+card-paste-locked = L’écran est verrouillé. C’est dans le presse-papiers.
+card-paste-elevated = L’app au premier plan s’exécute en tant qu’administrateur. C’est dans le presse-papiers.
+card-paste-no-keyboard = L’accès au clavier pour coller n’est pas accordé.
+card-paste-not-pasted = Pas collé. C’est dans le presse-papiers.
 # A recording's export on its card. $format is GIF, MP4 or WEBM; $folder a folder name.
 rec-card-making = Création du { $format }…
 rec-card-then = Puis copié et enregistré dans { $folder }

@@ -172,6 +172,7 @@ rec-reopen-failed-title = 无法打开录屏
 rec-cannot-record-title = 无法录制屏幕
 error-save-microphone = 无法保存麦克风设置：{ $error }
 error-recording-open = 已有一个录屏处于打开状态
+error-recording-still-saving = 该录屏仍在保存中
 error-recording-unavailable = 无法使用录屏
 error-save-setting = 无法保存设置：{ $error }
 # Dialogs from the tray menu while recording. $time is like 0:42.
@@ -206,6 +207,13 @@ card-photo-failed = 无法复制来自{ $device }的照片
 card-video-failed = 无法复制来自{ $device }的视频
 card-held = 录制期间未粘贴，已在剪贴板中。
 card-paste = 粘贴
+card-capture-gone = 此捕获已不再可用。
+card-paste-not-trusted = SnapToCursor 需要辅助功能权限才能粘贴。
+card-paste-no-target = 没有可粘贴的应用，已在剪贴板中。
+card-paste-locked = 屏幕已锁定，已在剪贴板中。
+card-paste-elevated = 前台应用以管理员身份运行，已在剪贴板中。
+card-paste-no-keyboard = 未授予用于粘贴的键盘访问权限。
+card-paste-not-pasted = 未粘贴，已在剪贴板中。
 # A recording's export on its card. $format is GIF, MP4 or WEBM; $folder a folder name.
 rec-card-making = 正在生成 { $format }…
 rec-card-then = 随后复制并保存到 { $folder }

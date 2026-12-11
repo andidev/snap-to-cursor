@@ -172,6 +172,7 @@ rec-reopen-failed-title = Aufzeichnung konnte nicht geöffnet werden
 rec-cannot-record-title = Bildschirm kann nicht aufgezeichnet werden
 error-save-microphone = Mikrofon konnte nicht gespeichert werden: { $error }
 error-recording-open = Es ist schon eine Aufzeichnung offen
+error-recording-still-saving = Diese Aufzeichnung wird noch gespeichert
 error-recording-unavailable = Bildschirmaufzeichnung ist nicht verfügbar
 error-save-setting = Einstellung konnte nicht gespeichert werden: { $error }
 # Dialogs from the tray menu while recording. $time is like 0:42.
@@ -206,6 +207,13 @@ card-photo-failed = Foto von { $device } konnte nicht kopiert werden
 card-video-failed = Video von { $device } konnte nicht kopiert werden
 card-held = Während der Aufnahme nicht eingefügt. Es liegt in der Zwischenablage.
 card-paste = Einfügen
+card-capture-gone = Diese Aufnahme ist nicht mehr verfügbar.
+card-paste-not-trusted = SnapToCursor braucht Zugriff auf die Bedienungshilfen, um einzufügen.
+card-paste-no-target = Keine App zum Einfügen. Es liegt in der Zwischenablage.
+card-paste-locked = Der Bildschirm ist gesperrt. Es liegt in der Zwischenablage.
+card-paste-elevated = Die App im Vordergrund läuft als Administrator. Es liegt in der Zwischenablage.
+card-paste-no-keyboard = Der Tastaturzugriff zum Einfügen ist nicht erteilt.
+card-paste-not-pasted = Nicht eingefügt. Es liegt in der Zwischenablage.
 # A recording's export on its card. $format is GIF, MP4 or WEBM; $folder a folder name.
 rec-card-making = { $format } wird erstellt …
 rec-card-then = Danach kopiert und in { $folder } gespeichert

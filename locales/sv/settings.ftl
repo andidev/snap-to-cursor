@@ -114,7 +114,7 @@ settings-paste-at-cursor = Klistra in vid markören
 settings-paste-at-cursor-detail = Det du skickar från telefonen klistras också in där markören står.
 settings-paste-at-cursor-detail-windows = Det du skickar från telefonen klistras också in där markören står. Appar som körs som administratör tar inte emot det: tryck på Ctrl+V där själv.
 
-settings-capture-card = Visa ett kort efter varje skärmdump och inspelning
+settings-capture-card = Visa ett kort efter varje bild eller video
 settings-capture-card-detail = I stället för en notis. Klicka på det för att hitta filen.
 
 settings-save-folder = Mapp för sparade filer

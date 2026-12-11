@@ -172,6 +172,7 @@ rec-reopen-failed-title = 録画を開けませんでした
 rec-cannot-record-title = 画面を録画できません
 error-save-microphone = マイクを保存できませんでした：{ $error }
 error-recording-open = 録画がすでに開いています
+error-recording-still-saving = その録画はまだ保存中です
 error-recording-unavailable = 画面録画は利用できません
 error-save-setting = 設定を保存できませんでした：{ $error }
 # Dialogs from the tray menu while recording. $time is like 0:42.
@@ -206,6 +207,13 @@ card-photo-failed = { $device } の写真をコピーできませんでした
 card-video-failed = { $device } のビデオをコピーできませんでした
 card-held = 録画中のため貼り付けていません。クリップボードにあります。
 card-paste = 貼り付け
+card-capture-gone = このキャプチャは利用できなくなりました。
+card-paste-not-trusted = ペーストするには SnapToCursor にアクセシビリティのアクセス権が必要です。
+card-paste-no-target = ペースト先のアプリがありません。クリップボードにあります。
+card-paste-locked = 画面がロックされています。クリップボードにあります。
+card-paste-elevated = 前面のアプリが管理者として実行されています。クリップボードにあります。
+card-paste-no-keyboard = ペーストのためのキーボードアクセスが許可されていません。
+card-paste-not-pasted = ペーストしていません。クリップボードにあります。
 # A recording's export on its card. $format is GIF, MP4 or WEBM; $folder a folder name.
 rec-card-making = { $format } を作成中…
 rec-card-then = 完了後にコピーして { $folder } に保存します

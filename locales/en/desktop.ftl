@@ -172,6 +172,7 @@ rec-reopen-failed-title = Couldn't open the recording
 rec-cannot-record-title = Can't record the screen
 error-save-microphone = Could not save the microphone: { $error }
 error-recording-open = A recording is already open
+error-recording-still-saving = That recording is still being saved
 error-recording-unavailable = Screen recording isn't available
 error-save-setting = Could not save the setting: { $error }
 # Dialogs from the tray menu while recording. $time is like 0:42.
@@ -207,6 +208,15 @@ card-photo-failed = Couldn't copy the photo from { $device }
 card-video-failed = Couldn't copy the video from { $device }
 card-held = Not pasted while you record. It's on the clipboard.
 card-paste = Paste
+# A held phone capture's Paste, when the capture has gone from the store.
+card-capture-gone = This capture is no longer available.
+# Why a card's Paste didn't paste.
+card-paste-not-trusted = SnapToCursor needs Accessibility access to paste.
+card-paste-no-target = No app to paste into. It's on the clipboard.
+card-paste-locked = The screen is locked. It's on the clipboard.
+card-paste-elevated = The app in front runs as administrator. It's on the clipboard.
+card-paste-no-keyboard = Keyboard access for pasting isn't granted.
+card-paste-not-pasted = Not pasted. It's on the clipboard.
 # A recording's export on its card. $format is GIF, MP4 or WEBM; $folder a folder name.
 rec-card-making = Making { $format }…
 rec-card-then = Then copied, and saved to { $folder }

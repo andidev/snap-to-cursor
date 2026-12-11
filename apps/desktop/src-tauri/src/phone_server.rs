@@ -300,7 +300,7 @@ impl PhoneActions {
     /// Pastes the held `capture`. Only a paste that went in counts: otherwise it stays held,
     /// and the reason comes back for the card.
     fn paste(&self, capture: &FsPath) -> Result<(), String> {
-        let gone = || "This capture is no longer available.".to_string();
+        let gone = || crate::i18n::t("card-capture-gone", &[]);
         let held = self.held.take(capture).ok_or_else(gone)?;
         if !held.capture.exists() {
             return Err(gone());
@@ -329,17 +329,15 @@ fn not_pasted(r: &DeliveryResult) -> String {
     if let Some(m) = &r.message {
         return m.clone();
     }
-    match r.reason {
-        Some(CopyReason::NotTrusted) => "SnapToCursor needs Accessibility access to paste.",
-        Some(CopyReason::NoTarget) => "No app to paste into. It's on the clipboard.",
-        Some(CopyReason::Locked) => "The screen is locked. It's on the clipboard.",
-        Some(CopyReason::Elevated) => {
-            "The app in front runs as administrator. It's on the clipboard."
-        }
-        Some(CopyReason::NoKeyboard) => "Keyboard access for pasting isn't granted.",
-        None => "Not pasted. It's on the clipboard.",
-    }
-    .to_string()
+    let id = match r.reason {
+        Some(CopyReason::NotTrusted) => "card-paste-not-trusted",
+        Some(CopyReason::NoTarget) => "card-paste-no-target",
+        Some(CopyReason::Locked) => "card-paste-locked",
+        Some(CopyReason::Elevated) => "card-paste-elevated",
+        Some(CopyReason::NoKeyboard) => "card-paste-no-keyboard",
+        None => "card-paste-not-pasted",
+    };
+    crate::i18n::t(id, &[])
 }
 
 /// What a phone capture's card says, and whether it shows at all.
