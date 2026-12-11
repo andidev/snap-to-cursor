@@ -261,7 +261,13 @@ fn apply(app: &AppHandle, cards: &[Card], hidden: bool) {
     let _ = w.show();
 }
 
-/// The card window, built the first time it's needed. Main thread only.
+/// Builds the card window, hidden, at setup: macOS recordings leave out only the windows that
+/// exist when they start, so one built later would be in the video. Main thread only.
+pub fn build_window(app: &AppHandle) {
+    let _ = window(app);
+}
+
+/// The card window: built at setup ([`build_window`]), or now if that failed. Main thread only.
 fn window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     if let Some(w) = app.get_webview_window(CARD_LABEL) {
         return Some(w);
@@ -590,6 +596,18 @@ mod tests {
         assert_eq!(
             dispatch(&handlers, &cancel),
             Err("Nothing handles this action".into())
+        );
+    }
+
+    #[test]
+    fn the_card_window_has_a_capability() {
+        // Without one, the page's `listen` is denied and the cards never update.
+        let caps: serde_json::Value =
+            serde_json::from_str(include_str!("../../capabilities/default.json")).unwrap();
+        let windows = caps["windows"].as_array().unwrap();
+        assert!(
+            windows.iter().any(|w| w.as_str() == Some(CARD_LABEL)),
+            "{CARD_LABEL} has no capability in {windows:?}"
         );
     }
 

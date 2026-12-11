@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for the settings, pair, screenshot picker, screenshot editor and screen recording windows",
+  "description": "Default capabilities for the settings, pair, screenshot picker, screenshot editor, screen recording and capture card windows",
   "windows": [
     "settings",
     "pair",
@@ -10,7 +10,8 @@
     "recording-ready",
     "recording-pill",
     "recording-outline",
-    "recording-editor-*"
+    "recording-editor-*",
+    "card"
   ],
   "permissions": ["core:default", "core:window:allow-start-dragging"]
 }
