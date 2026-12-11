@@ -46,8 +46,6 @@ use crate::store::{CaptureKind, CaptureRecord, Store};
 /// Rust → pages: the recording's state, every 250 ms while recording or counting down and on
 /// every phase change ([`StatePayload`]).
 pub const STATE_EVENT: &str = "recording://state";
-/// Rust → pages: the export's progress and end ([`ExportPayload`]).
-pub const EXPORT_EVENT: &str = "recording://export";
 /// Rust → pages: Discard or Restart from the tray asks first ([`Ask`]); the pill shows it.
 pub const ASK_EVENT: &str = "recording://ask";
 /// Rust → editor: its close button was the first Esc ("Press Esc again to discard this
@@ -122,15 +120,6 @@ pub struct StatePayload {
     pub pill: Option<Rect>,
     /// Elsewhere, while recording: the side of the pill's window kept for its tooltip.
     pub pill_tip: Option<TipSide>,
-}
-
-/// `{ "pct": 62 }`, `{ "done": true }` or `{ "failed": "<reason>" }`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum ExportPayload {
-    Pct { pct: u8 },
-    Done { done: bool },
-    Failed { failed: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -776,12 +765,15 @@ fn state(app: &AppHandle) -> Option<Arc<Recording>> {
 /// A recording is set up, counting down, running or paused: a phone capture is not pasted
 /// then. Reads the phase as last published, so it never waits on the session.
 pub fn holds_paste(app: &AppHandle) -> bool {
-    state(app).is_some_and(|r| {
-        matches!(
-            r.session.current_phase(),
-            Phase::Ready | Phase::Countdown | Phase::Recording | Phase::Paused
-        )
-    })
+    state(app).is_some_and(|r| busy(r.session.current_phase()))
+}
+
+/// A recording is set up, counting down, running or paused (see [`holds_paste`]).
+fn busy(phase: Phase) -> bool {
+    matches!(
+        phase,
+        Phase::Ready | Phase::Countdown | Phase::Recording | Phase::Paused
+    )
 }
 
 /// The record shortcut as Settings has it (an accelerator); `None` before setup.
@@ -1481,6 +1473,8 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
                 if phase == prev {
                     continue;
                 }
+                // Linux: the cards are kept out of the video (nothing elsewhere).
+                crate::card::ui::recording_busy(&app, busy(phase));
                 // The meter follows the take: on while it records the mic, off when paused.
                 crate::recording::meter::kick();
                 let _ = app.emit(STATE_EVENT, &st);
@@ -1515,32 +1509,24 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
         });
 }
 
-/// An export end's `recording://export` payload.
-fn export_payload(end: &ExportEnd) -> Option<ExportPayload> {
-    match &end.job.as_ref()?.export {
-        Export::Ready => Some(ExportPayload::Done { done: true }),
-        Export::Failed { reason } => Some(ExportPayload::Failed {
-            failed: reason.clone(),
-        }),
-        Export::Pending => None,
-    }
+/// An export end's job, when it is done or failed (a cancel says nothing).
+fn ended(end: ExportEnd) -> Option<JobEnd> {
+    end.job.filter(|j| j.export != Export::Pending)
 }
 
-/// Every export's end, from the session itself: tell the pages, show the end's card (or with
-/// cards off, today's notification), and offer Try again and Open in editor for an export that
-/// failed.
+/// Every export's end, from the session itself: show the end's card (or with cards off,
+/// today's notification), and offer Try again and Open in editor for an export that failed.
 fn follow_exports(app: AppHandle, rec: Arc<Recording>) {
     let rx = rec.session.export_ends();
     let _ = std::thread::Builder::new()
         .name("rec-export-ui".into())
         .spawn(move || {
             for end in rx {
-                let (Some(payload), Some(job)) = (export_payload(&end), end.job) else {
+                let Some(job) = ended(end) else {
                     continue;
                 };
                 rec.note_export_end(&job);
                 report_end(&app, &rec, &job);
-                let _ = app.emit(EXPORT_EVENT, payload);
                 let s = &rec.session;
                 rec.refresh_tray(&app, s.current_phase(), s.elapsed_ms());
             }
@@ -1771,13 +1757,12 @@ fn take_size(init: &EditorInit) -> Option<(u32, u32)> {
     (m.width > 0 && m.height > 0).then_some((m.width, m.height))
 }
 
-/// Every 250 ms: the state while recording or counting down, the newest export's progress
-/// while one runs, and the tray (while recording, or exports run or just changed).
+/// Every 250 ms: the state while recording or counting down, the exports' progress cards,
+/// and the tray (while recording, or exports run or just changed).
 fn tick(app: AppHandle, rec: Arc<Recording>) {
     let _ = std::thread::Builder::new()
         .name("rec-tick".into())
         .spawn(move || {
-            let mut last_pct = None;
             let mut last_exports: Vec<(JobId, u8)> = Vec::new();
             let mut carded: HashMap<JobId, u8> = HashMap::new();
             loop {
@@ -1797,13 +1782,6 @@ fn tick(app: AppHandle, rec: Arc<Recording>) {
                 }
                 last_exports = now;
                 report_progress(&app, &rec, &exports, &mut carded);
-                let pct = exports.last().map(|e| e.pct);
-                if pct != last_pct {
-                    if let Some(pct) = pct {
-                        let _ = app.emit(EXPORT_EVENT, ExportPayload::Pct { pct });
-                    }
-                    last_pct = pct;
-                }
             }
         });
 }
@@ -2826,13 +2804,13 @@ mod tests {
         s.done(Format::Mp4).unwrap();
         s.wait_export();
         // Both ends wait for the follower, each once.
-        let payloads: Vec<_> = rx.try_iter().map(|e| export_payload(&e)).collect();
+        let ends: Vec<_> = rx.try_iter().map(|e| ended(e).map(|j| j.export)).collect();
         assert_eq!(
-            payloads,
+            ends,
             vec![
-                Some(ExportPayload::Done { done: true }),
-                Some(ExportPayload::Failed {
-                    failed: "disk full".into()
+                Some(Export::Ready),
+                Some(Export::Failed {
+                    reason: "disk full".into()
                 }),
             ]
         );
@@ -3747,21 +3725,6 @@ mod tests {
 
     #[test]
     fn payloads_have_the_documented_shape() {
-        let v = |p: ExportPayload| serde_json::to_value(p).unwrap();
-        assert_eq!(
-            v(ExportPayload::Pct { pct: 62 }),
-            serde_json::json!({ "pct": 62 })
-        );
-        assert_eq!(
-            v(ExportPayload::Done { done: true }),
-            serde_json::json!({ "done": true })
-        );
-        assert_eq!(
-            v(ExportPayload::Failed {
-                failed: "disk full".into()
-            }),
-            serde_json::json!({ "failed": "disk full" })
-        );
         let st = StatePayload {
             phase: Phase::Recording,
             elapsed_ms: 1,

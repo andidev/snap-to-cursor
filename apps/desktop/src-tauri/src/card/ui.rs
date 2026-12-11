@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, EventTarget, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -94,8 +94,12 @@ pub struct CardReporter {
     deliverer: Arc<dyn Delivery>,
     hub: Mutex<CardHub>,
     actions: Mutex<Vec<Arc<dyn CardActions>>>,
-    /// The picker is open: the window stays hidden until it closes.
-    capturing: AtomicBool,
+    /// The picker is open: the window stays hidden until it closes. Read on the main thread,
+    /// when the window is put in step ([`apply`]).
+    capturing: Arc<AtomicBool>,
+    /// Linux: a recording is set up, counting down, running or paused, so the window stays
+    /// hidden (see [`RECORDING_HIDES`]). Read on the main thread, as `capturing`.
+    recording: Arc<AtomicBool>,
     /// The pointer follower has started (with the window).
     following: AtomicBool,
 }
@@ -114,7 +118,8 @@ impl CardReporter {
             deliverer,
             hub: Mutex::new(CardHub::new()),
             actions: Mutex::new(Vec::new()),
-            capturing: AtomicBool::new(false),
+            capturing: Arc::new(AtomicBool::new(false)),
+            recording: Arc::new(AtomicBool::new(false)),
             following: AtomicBool::new(false),
         })
     }
@@ -136,20 +141,29 @@ impl CardReporter {
 
     /// The ✕: hides the card (one still working stays closed until it ends).
     pub fn close(&self, id: &str) {
-        let cards = self.hub.lock().unwrap().close(id);
-        self.show(cards);
+        let mut hub = self.hub.lock().unwrap();
+        let cards = hub.close(id);
+        self.show(&hub, cards);
     }
 
     /// The card faded out.
     pub fn expire(&self, id: &str) {
-        let cards = self.hub.lock().unwrap().expire(id);
-        self.show(cards);
+        let mut hub = self.hub.lock().unwrap();
+        let cards = hub.expire(id);
+        self.show(&hub, cards);
     }
 
     /// The setting was turned off: every card goes, and the window hides.
     pub fn clear(&self) {
-        self.hub.lock().unwrap().clear();
-        self.show(Vec::new());
+        let mut hub = self.hub.lock().unwrap();
+        hub.clear();
+        self.show(&hub, Vec::new());
+    }
+
+    /// Shows the hub's cards again, after the window was kept hidden.
+    fn reshow(&self) {
+        let hub = self.hub.lock().unwrap();
+        self.show(&hub, hub.cards());
     }
 
     /// Runs a card's button through the first handler that takes it.
@@ -159,15 +173,26 @@ impl CardReporter {
     }
 
     /// Sends `cards` to the page, and shows, moves or hides the window to fit them.
-    fn show(&self, cards: Vec<Card>) {
+    ///
+    /// Called with the hub locked (`_hub`), so two threads' snapshots reach the page and the
+    /// main thread in the order they were taken: the emit doesn't wait, and the main thread
+    /// runs its queue in order (or `apply` now, on the main thread). Neither takes the hub.
+    /// Whether the window is held hidden is read when `apply` runs, so a show queued before
+    /// [`hide_for_capture`] doesn't bring it back during the capture.
+    fn show(&self, _hub: &MutexGuard<'_, CardHub>, cards: Vec<Card>) {
         let _ = self
             .app
             .emit_to(EventTarget::webview_window(CARD_LABEL), CARDS_EVENT, &cards);
-        let hidden = self.capturing.load(Ordering::SeqCst);
         let app = self.app.clone();
-        let _ = self
-            .app
-            .run_on_main_thread(move || apply(&app, &cards, hidden));
+        let (capturing, recording) = (self.capturing.clone(), self.recording.clone());
+        let _ = self.app.run_on_main_thread(move || {
+            let hidden = window_hidden(
+                capturing.load(Ordering::SeqCst),
+                recording.load(Ordering::SeqCst),
+                RECORDING_HIDES,
+            );
+            apply(&app, &cards, hidden)
+        });
         self.follow_pointer();
     }
 
@@ -193,11 +218,14 @@ impl Reporter for CardReporter {
         if card.file.is_some() && card.hint.is_none() {
             card.hint = Some(show_in_folder_hint());
         }
-        let on = self.delivery.get().card;
-        let effect = with_note(self.hub.lock().unwrap().report(card, on), note);
-        match effect {
-            Effect::Show(cards) => self.show(cards),
-            Effect::Notify { title, body } => self.notifier.notify(&title, &body),
+        let on = cards_on(self.delivery.get().card);
+        let mut hub = self.hub.lock().unwrap();
+        match with_note(hub.report(card, on), note) {
+            Effect::Show(cards) => self.show(&hub, cards),
+            Effect::Notify { title, body } => {
+                drop(hub);
+                self.notifier.notify(&title, &body);
+            }
             Effect::None => {}
         }
     }
@@ -205,6 +233,27 @@ impl Reporter for CardReporter {
     fn expire(&self, id: &str) {
         CardReporter::expire(self, id);
     }
+}
+
+/// Linux: the ScreenCast portal can't leave the card window out of a recording, so the window
+/// hides while one is set up or running. macOS and Windows leave it out by its title.
+const RECORDING_HIDES: bool = cfg!(target_os = "linux");
+
+/// Whether the window is held hidden: while the picker is open (`capturing`), or while a
+/// recording is set up or running (`recording`) where it would be in the video.
+fn window_hidden(capturing: bool, recording: bool, recording_hides: bool) -> bool {
+    capturing || (recording && recording_hides)
+}
+
+/// Whether cards show, with the setting `setting`. Not on Wayland, which ignores where a window
+/// asks to be, so the card can't sit in the corner: notifications instead, as with it off.
+fn effective_on(setting: bool, wayland: bool) -> bool {
+    setting && !wayland
+}
+
+/// Whether cards show here, with the setting `setting` ([`effective_on`]).
+pub fn cards_on(setting: bool) -> bool {
+    effective_on(setting, crate::recording::events::on_wayland())
 }
 
 /// `effect`, with a notification's words replaced by `note` when given.
@@ -314,6 +363,22 @@ fn apply(app: &AppHandle, cards: &[Card], hidden: bool) {
         return;
     };
     place(&w, card_frame(work, cards.len()));
+    show_window(&w);
+}
+
+/// Shows the window without making it the active one. Windows: with Win32, as tao's show
+/// (`SW_SHOW`) may activate it. Main thread only.
+fn show_window(w: &tauri::WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+        if let Ok(h) = w.hwnd() {
+            // SAFETY: the HWND of a live window.
+            let _ = unsafe { ShowWindow(HWND(h.0 as _), SW_SHOWNOACTIVATE) };
+            return;
+        }
+    }
     let _ = w.show();
 }
 
@@ -366,8 +431,40 @@ fn place(w: &tauri::WebviewWindow, frame: Rect) {
     }
     #[cfg(not(target_os = "macos"))]
     crate::hidden::before_show(w);
+    // Windows: tao still thinks the window hidden (it is shown with Win32, see [`show_window`])
+    // and hides it again as it moves it, so a window on screen is moved with Win32.
+    #[cfg(target_os = "windows")]
+    if w.is_visible().unwrap_or(false) && move_shown(w, frame) {
+        return;
+    }
     let _ = w.set_position(tauri::LogicalPosition::new(frame.x, frame.y));
     let _ = w.set_size(tauri::LogicalSize::new(frame.w, frame.h));
+}
+
+/// Windows: moves the shown window over `frame` (global points) with Win32, scaled as tao
+/// scales a logical position and size (by the window's current scale factor; the window has
+/// no frame, so its outer size is its inner size). Returns whether it moved.
+#[cfg(target_os = "windows")]
+fn move_shown(w: &tauri::WebviewWindow, frame: Rect) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+    let (Ok(h), Ok(scale)) = (w.hwnd(), w.scale_factor()) else {
+        return false;
+    };
+    let px = |v: f64| (v * scale).round() as i32;
+    // SAFETY: the HWND of a live window.
+    unsafe {
+        SetWindowPos(
+            HWND(h.0 as _),
+            None,
+            px(frame.x),
+            px(frame.y),
+            px(frame.w),
+            px(frame.h),
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        )
+    }
+    .is_ok()
 }
 
 /// macOS: the card stays on screen when the app hides to hand the keyboard back (after a
@@ -545,8 +642,28 @@ pub fn after_capture(app: &AppHandle) {
     let Some(r) = reporter(app) else {
         return;
     };
+    // Linux: the Video picker set a recording up as it closed; the cards stay hidden for it
+    // even before the phase follower hears of it.
+    if RECORDING_HIDES && crate::recording::ui::holds_paste(app) {
+        r.recording.store(true, Ordering::SeqCst);
+    }
     if r.capturing.swap(false, Ordering::SeqCst) {
-        r.show(r.cards());
+        r.reshow();
+    }
+}
+
+/// The recording phase changed: on Linux, the cards hide while `busy` (a recording set up,
+/// counting down, running or paused; see `recording::ui::holds_paste`) and come back after.
+/// Nothing elsewhere: macOS and Windows leave the window out of the video.
+pub fn recording_busy(app: &AppHandle, busy: bool) {
+    if !RECORDING_HIDES {
+        return;
+    }
+    let Some(r) = reporter(app) else {
+        return;
+    };
+    if r.recording.swap(busy, Ordering::SeqCst) != busy {
+        r.reshow();
     }
 }
 
@@ -721,6 +838,29 @@ mod tests {
             with_note(Effect::Show(Vec::new()), note()),
             Effect::Show(Vec::new())
         );
+    }
+
+    #[test]
+    fn the_window_hides_while_picking_and_on_linux_while_recording() {
+        // Not capturing, nothing recording: shown wherever.
+        assert!(!window_hidden(false, false, false));
+        assert!(!window_hidden(false, false, true));
+        // The picker is open: hidden everywhere.
+        assert!(window_hidden(true, false, false));
+        assert!(window_hidden(true, true, true));
+        // A recording is set up or running: hidden only where it would be in the video.
+        assert!(window_hidden(false, true, true));
+        assert!(!window_hidden(false, true, false));
+        assert_eq!(RECORDING_HIDES, cfg!(target_os = "linux"));
+    }
+
+    #[test]
+    fn on_wayland_the_card_is_off_whatever_the_setting() {
+        // Wayland can't place the window in the corner: notifications instead.
+        assert!(effective_on(true, false));
+        assert!(!effective_on(false, false));
+        assert!(!effective_on(true, true));
+        assert!(!effective_on(false, true));
     }
 
     #[test]

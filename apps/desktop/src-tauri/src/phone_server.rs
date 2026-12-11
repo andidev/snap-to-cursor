@@ -1141,7 +1141,7 @@ async fn free_capture(
                     capture: record.path.clone(),
                     agent_jpeg: None,
                     held,
-                    card_on: cfg.card,
+                    card_on: crate::card::ui::cards_on(cfg.card),
                 };
                 let why = delivery.message.clone().unwrap_or_default();
                 if let Some(card) = phone_card(&c, &delivery, Err(why)) {
@@ -1167,7 +1167,7 @@ async fn free_capture(
         capture: record.path.clone(),
         agent_jpeg: input.agent_jpeg.clone(),
         held,
-        card_on: cfg.card,
+        card_on: crate::card::ui::cards_on(cfg.card),
     };
     let reporter = state.reporter.clone();
     let held_store = state.held.clone();

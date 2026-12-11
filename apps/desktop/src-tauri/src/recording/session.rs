@@ -2768,6 +2768,18 @@ mod tests {
         assert!(r.s.exports().is_empty());
     }
 
+    /// Waits until `done`, polling every 5 ms; fails after 5 s, naming `what`.
+    fn wait_for(what: &str, done: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !done() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out after 5 s waiting for {what}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     /// A cancel doesn't push a newer take aside: B ended Ready, then A (older) is cancelled.
     #[test]
     fn cancelling_an_older_job_leaves_the_newer_take_the_latest() {
@@ -2776,14 +2788,12 @@ mod tests {
         let (dir_a, _) = take(&r, 5_000);
         let a = r.s.done(Format::Mp4).unwrap();
         // A's export has taken the gate, so B's runs free.
-        while !r.rec.gates.lock().unwrap().is_empty() {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        wait_for("A's export to take the gate", || {
+            r.rec.gates.lock().unwrap().is_empty()
+        });
         let (dir_b, _) = take(&r, 5_000);
         r.s.done(Format::Mp4).unwrap();
-        while r.s.exports().len() > 1 {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        wait_for("B's export to end", || r.s.exports().len() <= 1);
         assert_eq!(r.latest.get().unwrap().path.parent(), Some(dir_b.as_path()));
         r.s.cancel_export(a);
         let latest = r.latest.get().unwrap();
