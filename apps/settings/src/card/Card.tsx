@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useT } from "../i18n";
-import { FADE_MS, fadeDeadline, shouldExpire, type CardStatus } from "./fade";
+import { FADE_MS, cardOpacity, fadeDeadline, shouldExpire, type CardStatus } from "./fade";
 
 /** A card's button as Rust sends it: its tagged fields (sent back as they are) and its words. */
 interface CardAction {
@@ -86,6 +86,7 @@ function Placeholder({ video }: { video: boolean }) {
 function CardView({
   card,
   remaining,
+  opacity,
   closeLit,
   error,
   onAction,
@@ -93,6 +94,8 @@ function CardView({
   card: CardData;
   /** The fade left, 1 to 0; `null` for a card that doesn't fade. */
   remaining: number | null;
+  /** 1, or less while the card fades out after its countdown. */
+  opacity: number;
   /** The pointer is over the ✕ (macOS gives the page no hover of its own). */
   closeLit: boolean;
   error: string | undefined;
@@ -105,7 +108,8 @@ function CardView({
     <div
       data-card={card.id}
       onClick={() => void invoke("card_open", { id: card.id }).catch(() => {})}
-      className={`relative flex h-24 shrink-0 flex-col overflow-hidden rounded-xl bg-card px-3 pt-2.5 pb-3 text-ink shadow-[0_0_0_0.5px_var(--color-edge),0_4px_16px_rgba(0,0,0,.16)] select-none ${card.file ? "cursor-pointer" : "cursor-default"}`}
+      className={`relative flex h-24 shrink-0 flex-col overflow-hidden rounded-xl bg-card px-3 pt-2.5 pb-3 text-ink shadow-[0_0_0_0.5px_var(--color-edge),0_4px_16px_rgba(0,0,0,.16)] select-none transition-opacity duration-100 ease-linear ${card.file ? "cursor-pointer" : "cursor-default"}`}
+      style={{ opacity }}
     >
       <div className="flex min-w-0 gap-2.5 pr-5">
         <div className="flex h-[38px] w-14 shrink-0 items-center justify-center overflow-hidden rounded-[5px] bg-haze">
@@ -165,7 +169,7 @@ function CardView({
 
 /**
  * The capture cards (`#card`), newest at the bottom, nearest the corner. A finished card fades
- * after 4 s, kept while the pointer is over it and a second after it leaves; a click shows its file; the ✕ closes it.
+ * after 4 s, then fades out over a second; the pointer over it keeps it; a click shows its file; the ✕ closes it.
  */
 export default function CardStack() {
   const cards = useCards();
@@ -205,8 +209,8 @@ export default function CardStack() {
 
   const deadline = (f: Fade) => fadeDeadline(f.state, f.shownAt);
 
-  // The countdown runs on under the pointer; a card whose time is up goes a second after the
-  // pointer leaves it.
+  // The countdown runs on under the pointer; a card whose time is up fades out over a second once
+  // the pointer is off it, and goes.
   useEffect(() => {
     for (const [id, f] of fades.current) {
       if (id === hovered) f.hoveredAt = now;
@@ -239,6 +243,7 @@ export default function CardStack() {
             key={c.id}
             card={c}
             remaining={remaining}
+            opacity={f ? cardOpacity(d, now, c.id === hovered, f.hoveredAt) : 1}
             closeLit={closeLit === c.id}
             error={errors[c.id]}
             onAction={(a) => act(c, a)}

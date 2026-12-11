@@ -14,15 +14,31 @@ export function fadeDeadline(status: CardStatus, shownAt: number): number | null
   return shownAt + FADE_MS;
 }
 
-/** How long a card whose time is up stays after the pointer leaves it. */
+/** How long a card fades out once its time is up and the pointer is off it. */
 export const LEAVE_MS = 1000;
 
 /**
- * Whether a card goes now: its countdown is up, the pointer isn't over it, and the pointer left it
- * (`hoveredAt`, when it was last over it) at least `LEAVE_MS` ago. A card whose time ran out under
- * the pointer stays until the pointer has been off it for a second.
+ * When a card whose countdown is up starts fading: at the deadline, or when the pointer last left
+ * it (`hoveredAt`) if that was later. `null` while it has no deadline.
  */
+function fadeFrom(deadline: number | null, hoveredAt: number | null): number | null {
+  if (deadline === null) return null;
+  return hoveredAt === null ? deadline : Math.max(deadline, hoveredAt);
+}
+
+/**
+ * How opaque a card is: fully until its countdown is up, then fading out over `LEAVE_MS` while the
+ * pointer is off it. The pointer back on it makes it opaque again, and the fade starts over when it
+ * leaves.
+ */
+export function cardOpacity(deadline: number | null, now: number, hovered: boolean, hoveredAt: number | null): number {
+  const from = fadeFrom(deadline, hoveredAt);
+  if (from === null || hovered || now < from) return 1;
+  return Math.max(0, 1 - (now - from) / LEAVE_MS);
+}
+
+/** Whether a card goes now: it has faded out (see `cardOpacity`). */
 export function shouldExpire(deadline: number | null, now: number, hovered: boolean, hoveredAt: number | null): boolean {
-  if (deadline === null || now < deadline || hovered) return false;
-  return hoveredAt === null || now >= hoveredAt + LEAVE_MS;
+  const from = fadeFrom(deadline, hoveredAt);
+  return from !== null && !hovered && now >= from + LEAVE_MS;
 }
