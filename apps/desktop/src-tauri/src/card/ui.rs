@@ -102,6 +102,9 @@ pub struct CardReporter {
     recording: Arc<AtomicBool>,
     /// The pointer follower has started (with the window).
     following: AtomicBool,
+    /// The pointer is over something clickable on the card, so it shows a hand (see
+    /// [`card_cursor`]).
+    hand: AtomicBool,
 }
 
 impl CardReporter {
@@ -121,6 +124,7 @@ impl CardReporter {
             capturing: Arc::new(AtomicBool::new(false)),
             recording: Arc::new(AtomicBool::new(false)),
             following: AtomicBool::new(false),
+            hand: AtomicBool::new(false),
         })
     }
 
@@ -530,6 +534,13 @@ fn follow(app: AppHandle) {
         };
         if now != last {
             let _ = app.emit_to(EventTarget::webview_window(CARD_LABEL), POINTER_EVENT, now);
+            // The app under the pointer may have put its own cursor back as the pointer moved.
+            let hand = app
+                .try_state::<Arc<CardReporter>>()
+                .is_some_and(|r| r.hand.load(Ordering::SeqCst));
+            if hand && now.is_some() {
+                set_cursor(&app, true);
+            }
             last = now;
         }
     }
@@ -691,6 +702,40 @@ pub fn card_close(app: AppHandle, state: State<'_, Arc<CardReporter>>, id: Strin
 #[tauri::command]
 pub fn card_expire(state: State<'_, Arc<CardReporter>>, id: String) {
     state.expire(&id);
+}
+
+/// The pointer went onto (`hand`) or off something clickable on the card. The card never
+/// takes the keyboard, so macOS and Windows don't apply the page's own cursor: the app sets it.
+#[tauri::command]
+pub fn card_cursor(app: AppHandle, state: State<'_, Arc<CardReporter>>, hand: bool) {
+    if state.hand.swap(hand, Ordering::SeqCst) != hand {
+        set_cursor(&app, hand);
+    }
+}
+
+/// Shows the pointing hand, or the arrow again. Linux needs nothing: there the page sees the
+/// mouse itself, and its CSS cursor applies.
+fn set_cursor(app: &AppHandle, hand: bool) {
+    #[cfg(target_os = "macos")]
+    let _ = app.run_on_main_thread(move || {
+        use objc2_app_kit::NSCursor;
+        if hand {
+            NSCursor::pointingHandCursor().set();
+        } else {
+            NSCursor::arrowCursor().set();
+        }
+    });
+    #[cfg(target_os = "windows")]
+    if let Some(w) = app.get_webview_window(CARD_LABEL) {
+        let icon = if hand {
+            tauri::CursorIcon::Hand
+        } else {
+            tauri::CursorIcon::Default
+        };
+        let _ = w.set_cursor_icon(icon);
+    }
+    #[cfg(target_os = "linux")]
+    let _ = (app, hand);
 }
 
 /// A click on the card: shows its file in Finder, File Explorer or the file manager. A card

@@ -134,7 +134,7 @@ function CardView({
                     e.stopPropagation();
                     onAction(a);
                   }}
-                  className={`h-[22px] rounded-md px-2 text-[12px] whitespace-nowrap ${primary ? "bg-cursor text-white" : "bg-haze text-ink"}`}
+                  className={`h-[22px] cursor-pointer rounded-md px-2 text-[12px] whitespace-nowrap ${primary ? "bg-cursor text-white" : "bg-haze text-ink"}`}
                 >
                   {a.label}
                 </button>
@@ -151,7 +151,7 @@ function CardView({
           e.stopPropagation();
           void invoke("card_close", { id: card.id }).catch(() => {});
         }}
-        className={`absolute top-1.5 right-1.5 flex h-[22px] w-[22px] items-center justify-center rounded-md text-[12px] text-muted hover:bg-haze ${closeLit ? "bg-haze" : ""}`}
+        className={`absolute top-1.5 right-1.5 flex h-[22px] w-[22px] cursor-pointer items-center justify-center rounded-md text-[12px] text-muted hover:bg-haze ${closeLit ? "bg-haze" : ""}`}
       >
         ✕
       </button>
@@ -176,6 +176,13 @@ export default function CardStack() {
   const over = pointer ? document.elementFromPoint(pointer.x, pointer.y) : null;
   const hovered = over?.closest("[data-card]")?.getAttribute("data-card") ?? null;
   const closeLit = over?.closest("[data-close]") ? hovered : null;
+  // Over the card's body (with a file), its ✕ or a button. The card never takes the keyboard, so
+  // macOS and Windows don't apply the CSS cursor: Rust sets the hand (`card_cursor`).
+  const hand = !!over?.closest(".cursor-pointer");
+
+  useEffect(() => {
+    void invoke("card_cursor", { hand }).catch(() => {});
+  }, [hand]);
 
   // A card's fade starts when it shows, and again when its state changes (progress to done).
   const t0 = Date.now();

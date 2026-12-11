@@ -480,6 +480,7 @@ pub fn run() {
             crate::card::ui::card_list,
             crate::card::ui::card_close,
             crate::card::ui::card_expire,
+            crate::card::ui::card_cursor,
             crate::card::ui::card_open,
             crate::card::ui::card_act,
         ])
