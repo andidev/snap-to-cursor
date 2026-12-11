@@ -195,3 +195,8 @@ notify-agent-asks-recording = 有智能体在请求一段录屏
 card-show-in-folder = 点击在 { $fileManager } 中显示
 # A saved file's folder and name, like "Pictures · Screenshot 2026-12-11.png".
 card-place = { $folder } · { $file }
+# A recording's export on its card. $format is GIF, MP4 or WEBM; $folder a folder name.
+rec-card-making = 正在生成 { $format }…
+rec-card-then = 随后复制并保存到 { $folder }
+rec-card-copied = 已复制 { $format }
+rec-card-save-as-mp4 = 保存为 MP4

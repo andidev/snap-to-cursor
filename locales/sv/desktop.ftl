@@ -195,3 +195,8 @@ notify-agent-asks-recording = En agent ber om en skärminspelning
 card-show-in-folder = Klicka för att visa i { $fileManager }
 # A saved file's folder and name, like "Pictures · Screenshot 2026-12-11.png".
 card-place = { $folder } · { $file }
+# A recording's export on its card. $format is GIF, MP4 or WEBM; $folder a folder name.
+rec-card-making = Gör { $format }…
+rec-card-then = Kopieras sedan och sparas i { $folder }
+rec-card-copied = { $format } kopierad
+rec-card-save-as-mp4 = Spara som MP4

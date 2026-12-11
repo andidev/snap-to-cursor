@@ -727,12 +727,16 @@ pub fn run() {
             let mac_delivery = Arc::new(PlatformDelivery::new(paths.paste_keys_file.clone()));
             // The corner card after each capture (or a notification, with it turned off). Its
             // window is built hidden now, so a recording started later leaves it out.
-            app.manage(crate::card::ui::CardReporter::new(
+            let cards = crate::card::ui::CardReporter::new(
                 app.handle().clone(),
                 delivery.clone(),
                 Arc::new(TauriNotifier(app.handle().clone())),
                 mac_delivery.clone(),
-            ));
+            );
+            if let Some(actions) = crate::recording::ui::card_actions(app.handle()) {
+                cards.add_actions(actions);
+            }
+            app.manage(cards);
             crate::card::ui::build_window(app.handle());
             let delivery_deps = DeliveryDeps {
                 delivery: delivery.clone(),

@@ -24,7 +24,9 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::Shortcut;
 
-use crate::delivery::{DeliverySettings, LatestCapture};
+use crate::card::ui::{CardActions, CardReporter, Reporter};
+use crate::card::{Card, CardAction, CardKind, CardStatus};
+use crate::delivery::{folder_display_name, DeliverySettings, LatestCapture};
 use crate::notify::{Notifier, TauriNotifier};
 use crate::recording::deliver::platform_deliver;
 use crate::recording::keys::{self, Key};
@@ -216,6 +218,11 @@ pub struct Recording {
     esc_until: Mutex<Option<Instant>>,
     /// The side of the pill's window kept for its tooltip, while it is placed.
     pill_tip: Mutex<Option<TipSide>>,
+    /// Where exports are saved, for the progress card ("Then copied, and saved to Pictures").
+    delivery: Option<Arc<DeliverySettings>>,
+    /// Exports that ended lately: the ticker reports no more progress for them, and holds the
+    /// lock while it reports, so an end's card always lands after the job's last progress.
+    ended: Mutex<EndedJobs>,
 }
 
 impl Recording {
@@ -244,7 +251,24 @@ impl Recording {
             keys: Mutex::new(Vec::new()),
             esc_until: Mutex::new(None),
             pill_tip: Mutex::new(None),
+            delivery: None,
+            ended: Mutex::new(EndedJobs::default()),
         }
+    }
+
+    /// Reads the save folder from `delivery`, for the progress card.
+    pub fn with_delivery(mut self, delivery: Arc<DeliverySettings>) -> Self {
+        self.delivery = Some(delivery);
+        self
+    }
+
+    /// The save folder's name, as the progress card says it.
+    fn save_folder(&self) -> String {
+        let folder = self.delivery.as_ref().and_then(|d| d.get().folder);
+        save_folder_name(
+            folder.as_deref(),
+            crate::platform::downloads_dir().as_deref(),
+        )
     }
 
     pub fn supported(&self) -> bool {
@@ -458,19 +482,35 @@ impl Recording {
         }
     }
 
-    /// Try again (`retry`) or Open in editor for the export that failed. The tray's failure
-    /// clears, and comes back if this fails too, so Try again stays on offer.
-    fn after_failure(&self, retry: bool) -> anyhow::Result<()> {
-        let Some(dir) = self.failed.lock().unwrap().take() else {
+    /// The tray's Try again or Open in editor, for the export that failed last. Returns its
+    /// take's folder.
+    fn after_failure(&self, how: Redo) -> anyhow::Result<PathBuf> {
+        let Some(dir) = self.failed.lock().unwrap().clone() else {
             anyhow::bail!("There's no recording to reopen");
         };
-        let result = if retry {
-            self.session.retry_export(&dir).map(|_| ())
-        } else {
-            self.session.reopen(&dir).map(|_| ())
+        self.redo(&dir, how).map(|()| dir)
+    }
+
+    /// Try again, Save as MP4 or Open in editor for the take in `dir`, from the tray or its
+    /// card; the editor opens on the phase change, as Edit Last does. When the tray offers this
+    /// take, its failure clears, and comes back if this fails too, so Try again stays on offer.
+    fn redo(&self, dir: &Path, how: Redo) -> anyhow::Result<()> {
+        let was = {
+            let mut failed = self.failed.lock().unwrap();
+            if failed.as_deref() == Some(dir) {
+                failed.take()
+            } else {
+                None
+            }
         };
-        if result.is_err() {
-            *self.failed.lock().unwrap() = Some(dir);
+        let result = match how {
+            Redo::Retry => self.session.retry_export(dir).map(|_| ()),
+            Redo::AsMp4 => self.session.retry_as_mp4(dir).map(|_| ()),
+            Redo::Open => self.session.reopen(dir).map(|_| ()),
+        };
+        if let (Err(_), Some(dir)) = (&result, was) {
+            // Unless a later failure took its place.
+            self.failed.lock().unwrap().get_or_insert(dir);
         }
         result
     }
@@ -789,9 +829,9 @@ pub fn setup(
         Arc::new(DiskSpace),
         latest.clone(),
         Arc::new(TauriNotifier(app.clone())),
-        platform_deliver(delivery),
+        platform_deliver(delivery.clone()),
     );
-    let rec = Arc::new(Recording::new(session, settings, recorder, latest));
+    let rec = Arc::new(Recording::new(session, settings, recorder, latest).with_delivery(delivery));
     app.manage(rec.clone());
     if !rec.supported() {
         #[cfg(target_os = "linux")]
@@ -1277,9 +1317,18 @@ pub fn on_menu(app: &AppHandle, id: &str) {
                 }
             }
             tray::RETRY_EXPORT | tray::OPEN_FAILED => {
-                if let Err(e) = rec.after_failure(id == tray::RETRY_EXPORT) {
-                    TauriNotifier(app.clone()).notify(&reopen_failed_title(), &format!("{e:#}"));
-                    rec.refresh_tray(&app, s.current_phase(), s.elapsed_ms());
+                let how = if id == tray::RETRY_EXPORT {
+                    Redo::Retry
+                } else {
+                    Redo::Open
+                };
+                match rec.after_failure(how) {
+                    Ok(dir) => expire_failed_cards(&app, &dir),
+                    Err(e) => {
+                        let body = format!("{e:#}");
+                        TauriNotifier(app.clone()).notify(&reopen_failed_title(), &body);
+                        rec.refresh_tray(&app, s.current_phase(), s.elapsed_ms());
+                    }
                 }
             }
             _ => {}
@@ -1468,8 +1517,9 @@ fn export_payload(end: &ExportEnd) -> Option<ExportPayload> {
     }
 }
 
-/// Every export's end, from the session itself: tell the pages, show the end's toast, and
-/// offer Try again and Open in editor for an export that failed.
+/// Every export's end, from the session itself: tell the pages, show the end's card (or with
+/// cards off, today's notification), and offer Try again and Open in editor for an export that
+/// failed.
 fn follow_exports(app: AppHandle, rec: Arc<Recording>) {
     let rx = rec.session.export_ends();
     let _ = std::thread::Builder::new()
@@ -1480,14 +1530,235 @@ fn follow_exports(app: AppHandle, rec: Arc<Recording>) {
                     continue;
                 };
                 rec.note_export_end(&job);
-                if let Some((title, body)) = &job.note {
-                    TauriNotifier(app.clone()).notify(title, body);
-                }
+                report_end(&app, &rec, &job);
                 let _ = app.emit(EXPORT_EVENT, payload);
                 let s = &rec.session;
                 rec.refresh_tray(&app, s.current_phase(), s.elapsed_ms());
             }
         });
+}
+
+/// How many ended jobs [`EndedJobs`] remembers.
+const ENDED_KEPT: usize = 32;
+
+/// The jobs that ended lately, newest last (see [`Recording::ended`]).
+#[derive(Debug, Default)]
+struct EndedJobs(std::collections::VecDeque<JobId>);
+
+impl EndedJobs {
+    fn add(&mut self, id: JobId) {
+        self.0.push_back(id);
+        if self.0.len() > ENDED_KEPT {
+            self.0.pop_front();
+        }
+    }
+
+    fn contains(&self, id: JobId) -> bool {
+        self.0.contains(&id)
+    }
+}
+
+/// The card's id for export job `id`.
+fn export_card_id(id: JobId) -> String {
+    format!("rec-{id}")
+}
+
+/// What an export of `format` is called on its card: the tray's name, or `WEBM` where the
+/// recorder's video is a WebM (`video_ext`).
+fn card_format_name(format: Format, video_ext: &str) -> &'static str {
+    if format == Format::Mp4 && video_ext == "webm" {
+        "WEBM"
+    } else {
+        tray::format_name(format)
+    }
+}
+
+/// The save folder's name: the custom folder's, else Downloads'.
+fn save_folder_name(folder: Option<&Path>, downloads: Option<&Path>) -> String {
+    folder
+        .or(downloads)
+        .map_or_else(|| "Downloads".into(), folder_display_name)
+}
+
+/// A running export's card: "Making GIF…", where it goes, and Cancel Export.
+fn export_card(status: &ExportStatus, video_ext: &str, folder: &str) -> Card {
+    let format = card_format_name(status.format, video_ext);
+    Card {
+        id: export_card_id(status.id),
+        kind: CardKind::Recording,
+        status: CardStatus::Progress { pct: status.pct },
+        title: t("rec-card-making", &[("format", format.into())]),
+        detail: t("rec-card-then", &[("folder", folder.into())]),
+        file: None,
+        thumb: None,
+        actions: vec![CardAction::CancelExport { job: status.id }],
+        hint: None,
+        display: None,
+    }
+}
+
+/// An ended export's card, or `None` for a cancel (its card just goes). Done says
+/// "GIF copied" and where it was saved, unless half of it failed: then the end's note, which
+/// names the missing half. Failed offers Try again, Open in editor, and for a GIF Save as MP4.
+fn end_card(end: &JobEnd, video_ext: &str) -> Option<Card> {
+    let format = card_format_name(end.format, video_ext);
+    let (status, title, detail, actions) = match &end.export {
+        Export::Failed { reason } if reason == "cancelled" => return None,
+        Export::Failed { reason } => {
+            let dir = end.dir.clone();
+            let mut actions = vec![
+                CardAction::TryAgain { dir: dir.clone() },
+                CardAction::OpenInEditor { dir: dir.clone() },
+            ];
+            if end.format == Format::Gif {
+                actions.push(CardAction::SaveAsMp4 { dir });
+            }
+            let title = t("rec-save-failed-title", &[]);
+            (CardStatus::Failed, title, reason.clone(), actions)
+        }
+        Export::Ready | Export::Pending => {
+            let whole = end
+                .note
+                .as_ref()
+                .is_none_or(|(title, _)| *title == t("rec-copied-and-saved", &[]));
+            let (title, detail) = match (&end.file, &end.note) {
+                (Some(file), _) if whole => {
+                    let folder = folder_display_name(file.parent().unwrap_or(Path::new("")));
+                    let name = file.file_name().unwrap_or_default().to_string_lossy();
+                    let title = t("rec-card-copied", &[("format", format.into())]);
+                    (title, crate::card::place(&folder, &name))
+                }
+                (_, Some((title, body))) => (title.clone(), body.clone()),
+                (_, None) => (
+                    t("rec-card-copied", &[("format", format.into())]),
+                    String::new(),
+                ),
+            };
+            (CardStatus::Done, title, detail, Vec::new())
+        }
+    };
+    Some(Card {
+        id: export_card_id(end.id),
+        kind: CardKind::Recording,
+        status,
+        title,
+        detail,
+        file: end.file.clone(),
+        thumb: crate::card::thumb_data_url(&end.dir.join("contact.jpg")),
+        actions,
+        hint: None,
+        display: None,
+    })
+}
+
+fn card_reporter(app: &AppHandle) -> Option<Arc<CardReporter>> {
+    app.try_state::<Arc<CardReporter>>()
+        .map(|s| s.inner().clone())
+}
+
+/// A progress card for each running export whose percentage changed since `carded`.
+fn report_progress(
+    app: &AppHandle,
+    rec: &Recording,
+    exports: &[ExportStatus],
+    carded: &mut HashMap<JobId, u8>,
+) {
+    carded.retain(|id, _| exports.iter().any(|e| e.id == *id));
+    let changed: Vec<&ExportStatus> = exports
+        .iter()
+        .filter(|e| carded.insert(e.id, e.pct) != Some(e.pct))
+        .collect();
+    let Some(cards) = card_reporter(app).filter(|_| !changed.is_empty()) else {
+        return;
+    };
+    let (folder, ext) = (rec.save_folder(), rec.recorder.video_ext());
+    let ended = rec.ended.lock().unwrap();
+    for e in changed.into_iter().filter(|e| !ended.contains(e.id)) {
+        cards.report(export_card(e, ext, &folder));
+    }
+}
+
+/// An export ended: its card ends too (a cancel's goes). With cards off, the notification says
+/// what the toast said before cards.
+fn report_end(app: &AppHandle, rec: &Recording, job: &JobEnd) {
+    let mut ended = rec.ended.lock().unwrap();
+    ended.add(job.id);
+    let Some(cards) = card_reporter(app) else {
+        return;
+    };
+    match end_card(job, rec.recorder.video_ext()) {
+        Some(card) => cards.report_with_note(card, job.note.clone()),
+        None => cards.expire(&export_card_id(job.id)),
+    }
+}
+
+/// The ids of the failed cards that offer the take in `dir` again.
+fn failed_card_ids(cards: &[Card], dir: &Path) -> Vec<String> {
+    cards
+        .iter()
+        .filter(|c| c.status == CardStatus::Failed)
+        .filter(|c| {
+            c.actions
+                .iter()
+                .any(|a| matches!(a, CardAction::TryAgain { dir: d } if d == dir))
+        })
+        .map(|c| c.id.clone())
+        .collect()
+}
+
+/// The take in `dir` is exporting again or open: its failed cards go.
+fn expire_failed_cards(app: &AppHandle, dir: &Path) {
+    let Some(cards) = card_reporter(app) else {
+        return;
+    };
+    for id in failed_card_ids(&cards.cards(), dir) {
+        cards.expire(&id);
+    }
+}
+
+/// How to act on a take whose export failed.
+#[derive(Debug, Clone, Copy)]
+enum Redo {
+    Retry,
+    AsMp4,
+    Open,
+}
+
+/// The recording cards' buttons: Cancel Export, Try again, Save as MP4 and Open in editor.
+struct RecordingActions {
+    rec: Arc<Recording>,
+    /// A take was exported again or opened, from its folder.
+    on_redone: Box<dyn Fn(&Path) + Send + Sync>,
+}
+
+impl CardActions for RecordingActions {
+    fn act(&self, action: &CardAction) -> Option<Result<(), String>> {
+        let (dir, how) = match action {
+            CardAction::CancelExport { job } => {
+                self.rec.session.cancel_export(*job);
+                return Some(Ok(()));
+            }
+            CardAction::TryAgain { dir } => (dir, Redo::Retry),
+            CardAction::SaveAsMp4 { dir } => (dir, Redo::AsMp4),
+            CardAction::OpenInEditor { dir } => (dir, Redo::Open),
+            CardAction::Paste { .. } => return None,
+        };
+        let done = self.rec.redo(dir, how).map_err(|e| format!("{e:#}"));
+        if done.is_ok() {
+            (self.on_redone)(dir);
+        }
+        Some(done)
+    }
+}
+
+/// The recording cards' buttons, for the card window; `None` before recording's [`setup`].
+pub fn card_actions(app: &AppHandle) -> Option<Arc<dyn CardActions>> {
+    let rec = state(app)?;
+    let handle = app.clone();
+    Some(Arc::new(RecordingActions {
+        rec,
+        on_redone: Box::new(move |dir| expire_failed_cards(&handle, dir)),
+    }))
 }
 
 fn take_size(init: &EditorInit) -> Option<(u32, u32)> {
@@ -1505,6 +1776,7 @@ fn tick(app: AppHandle, rec: Arc<Recording>) {
         .spawn(move || {
             let mut last_pct = None;
             let mut last_exports: Vec<(JobId, u8)> = Vec::new();
+            let mut carded: HashMap<JobId, u8> = HashMap::new();
             loop {
                 std::thread::sleep(TICK);
                 if let phase @ (Phase::Recording | Phase::Paused | Phase::Countdown) =
@@ -1521,6 +1793,7 @@ fn tick(app: AppHandle, rec: Arc<Recording>) {
                     rec.refresh_tray(&app, s.current_phase(), s.elapsed_ms());
                 }
                 last_exports = now;
+                report_progress(&app, &rec, &exports, &mut carded);
                 let pct = exports.last().map(|e| e.pct);
                 if pct != last_pct {
                     if let Some(pct) = pct {
@@ -2695,9 +2968,9 @@ mod tests {
         let gone = d.path().join("rec_gone");
         *rec.failed.lock().unwrap() = Some(gone.clone());
         // Nothing to reopen: both fail, and the tray still says it failed.
-        assert!(rec.after_failure(true).is_err());
+        assert!(rec.after_failure(Redo::Retry).is_err());
         assert_eq!(*rec.failed.lock().unwrap(), Some(gone.clone()));
-        assert!(rec.after_failure(false).is_err());
+        assert!(rec.after_failure(Redo::Open).is_err());
         assert_eq!(*rec.failed.lock().unwrap(), Some(gone));
     }
 
@@ -2978,6 +3251,178 @@ mod tests {
         rec.note_export_end(&end("/takes/a", failed_with("disk full")));
         rec.note_export_end(&end("/takes/c", Export::Ready));
         assert!(!rec.has_failed(&[]));
+    }
+
+    /// A GIF of job 7 that ended `export`, in `dir`.
+    fn gif_end(dir: &Path, export: Export) -> JobEnd {
+        JobEnd {
+            id: 7,
+            dir: dir.to_path_buf(),
+            format: Format::Gif,
+            export,
+            note: None,
+            file: None,
+        }
+    }
+
+    #[test]
+    fn end_card_for_a_gif() {
+        let d = tempfile::tempdir().unwrap();
+        image::RgbImage::from_pixel(320, 90, image::Rgb([1, 2, 3]))
+            .save(d.path().join("contact.jpg"))
+            .unwrap();
+        let mut e = gif_end(d.path(), Export::Ready);
+        e.file = Some(PathBuf::from("/Users/me/Pictures/Recording 1.gif"));
+        e.note = Some((t("rec-copied-and-saved", &[]), "Ready to paste".into()));
+        let card = end_card(&e, "mp4").unwrap();
+        assert_eq!(card.id, "rec-7");
+        assert_eq!(card.kind, CardKind::Recording);
+        assert_eq!(card.status, CardStatus::Done);
+        assert_eq!(card.title, "GIF copied");
+        assert_eq!(card.file, e.file);
+        assert!(card.detail.contains(" · "), "{}", card.detail);
+        assert_eq!(card.detail, "Pictures · Recording 1.gif");
+        assert!(card.actions.is_empty());
+        assert!(card.thumb.is_some());
+        // Half of it failed: the note's own words, which name the missing half.
+        e.note = Some((
+            t("rec-copied-not-saved", &[]),
+            "Couldn't save it: full".into(),
+        ));
+        e.file = None;
+        let card = end_card(&e, "mp4").unwrap();
+        assert_eq!(card.status, CardStatus::Done);
+        assert_eq!(card.title, "Recording copied, not saved");
+        assert_eq!(card.detail, "Couldn't save it: full");
+    }
+
+    #[test]
+    fn failed_gif_offers_mp4() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().to_path_buf();
+        let card = end_card(&gif_end(&dir, failed_with("disk full")), "mp4").unwrap();
+        assert_eq!(card.id, "rec-7");
+        assert_eq!(card.status, CardStatus::Failed);
+        assert_eq!(card.title, t("rec-save-failed-title", &[]));
+        assert_eq!(card.detail, "disk full");
+        assert_eq!(card.file, None);
+        // No contact sheet in the folder: no thumbnail.
+        assert_eq!(card.thumb, None);
+        assert_eq!(
+            card.actions,
+            [
+                CardAction::TryAgain { dir: dir.clone() },
+                CardAction::OpenInEditor { dir: dir.clone() },
+                CardAction::SaveAsMp4 { dir: dir.clone() },
+            ]
+        );
+        let mut mp4 = gif_end(&dir, failed_with("disk full"));
+        mp4.format = Format::Mp4;
+        let card = end_card(&mp4, "mp4").unwrap();
+        assert_eq!(
+            card.actions,
+            [
+                CardAction::TryAgain { dir: dir.clone() },
+                CardAction::OpenInEditor { dir },
+            ]
+        );
+    }
+
+    #[test]
+    fn cancelled_end_gives_no_card() {
+        let e = gif_end(Path::new("/takes/a"), failed_with("cancelled"));
+        assert_eq!(end_card(&e, "mp4"), None);
+        assert_eq!(export_card_id(e.id), "rec-7");
+    }
+
+    #[test]
+    fn export_card_shows_progress_and_cancel() {
+        let card = export_card(&status(3, Format::Gif, 42), "mp4", "Pictures");
+        assert_eq!(card.id, "rec-3");
+        assert_eq!(card.kind, CardKind::Recording);
+        assert_eq!(card.status, CardStatus::Progress { pct: 42 });
+        assert_eq!(card.title, "Making GIF…");
+        assert_eq!(card.detail, "Then copied, and saved to Pictures");
+        assert_eq!(card.actions, [CardAction::CancelExport { job: 3 }]);
+        assert_eq!((card.file, card.thumb), (None, None));
+        // Where the platform has no H.264 encoder, the video is a WebM.
+        let card = export_card(&status(4, Format::Mp4, 0), "webm", "Downloads");
+        assert_eq!(card.title, "Making WEBM…");
+        let card = export_card(&status(4, Format::Mp4, 0), "mp4", "Downloads");
+        assert_eq!(card.title, "Making MP4…");
+    }
+
+    #[test]
+    fn the_save_folder_is_the_custom_one_else_downloads() {
+        let dl = PathBuf::from("/Users/me/Downloads");
+        assert_eq!(
+            save_folder_name(Some(Path::new("/Users/me/Pictures")), Some(&dl)),
+            "Pictures"
+        );
+        assert_eq!(save_folder_name(None, Some(&dl)), "Downloads");
+    }
+
+    #[test]
+    fn card_actions_take_only_the_recording_ones() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = Arc::new(recording_for(d.path()));
+        let redone = Arc::new(Mutex::new(Vec::new()));
+        let seen = redone.clone();
+        let actions = RecordingActions {
+            rec: rec.clone(),
+            on_redone: Box::new(move |dir: &Path| seen.lock().unwrap().push(dir.to_path_buf())),
+        };
+        let paste = CardAction::Paste {
+            capture: "/c.png".into(),
+        };
+        assert_eq!(actions.act(&paste), None);
+        // Cancelling a job that already ended is no error.
+        assert_eq!(
+            actions.act(&CardAction::CancelExport { job: 99 }),
+            Some(Ok(()))
+        );
+        // A take that's gone: the session's own words, and the tray keeps the failure.
+        let gone = d.path().join("rec_gone");
+        *rec.failed.lock().unwrap() = Some(gone.clone());
+        for a in [
+            CardAction::TryAgain { dir: gone.clone() },
+            CardAction::SaveAsMp4 { dir: gone.clone() },
+            CardAction::OpenInEditor { dir: gone.clone() },
+        ] {
+            assert!(matches!(actions.act(&a), Some(Err(_))), "{a:?}");
+            assert_eq!(*rec.failed.lock().unwrap(), Some(gone.clone()));
+        }
+        assert!(redone.lock().unwrap().is_empty());
+        // Another take open: the session says so.
+        recording(&rec.session);
+        let other = d.path().join("rec_other");
+        let err = actions
+            .act(&CardAction::OpenInEditor { dir: other })
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err, "A recording is already open");
+    }
+
+    #[test]
+    fn a_redone_take_takes_its_failed_cards_away() {
+        let dir = PathBuf::from("/takes/a");
+        let mut failed = end_card(&gif_end(&dir, failed_with("full")), "mp4").unwrap();
+        failed.id = "rec-1".into();
+        let other = end_card(&gif_end(Path::new("/takes/b"), failed_with("full")), "mp4").unwrap();
+        let progress = export_card(&status(2, Format::Gif, 5), "mp4", "Pictures");
+        assert_eq!(failed_card_ids(&[failed, other, progress], &dir), ["rec-1"]);
+    }
+
+    #[test]
+    fn an_ended_job_gets_no_more_progress() {
+        let mut ended = EndedJobs::default();
+        assert!(!ended.contains(1));
+        for id in 0..(ENDED_KEPT as u64 + 1) {
+            ended.add(id);
+        }
+        assert!(ended.contains(ENDED_KEPT as u64));
+        // The oldest is forgotten.
+        assert!(!ended.contains(0));
     }
 
     fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {

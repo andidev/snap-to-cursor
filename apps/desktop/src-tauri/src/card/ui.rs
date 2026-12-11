@@ -144,18 +144,34 @@ impl CardReporter {
     }
 }
 
-impl Reporter for CardReporter {
-    fn report(&self, mut card: Card) {
+impl CardReporter {
+    /// [`Reporter::report`], with `note` (title, body) as the words of a notification sent
+    /// instead of the card: an export's end says what its toast said before cards.
+    pub fn report_with_note(&self, mut card: Card, note: Option<(String, String)>) {
         if card.file.is_some() && card.hint.is_none() {
             card.hint = Some(show_in_folder_hint());
         }
         let on = self.delivery.get().card;
-        let effect = self.hub.lock().unwrap().report(card, on);
+        let effect = with_note(self.hub.lock().unwrap().report(card, on), note);
         match effect {
             Effect::Show(cards) => self.show(cards),
             Effect::Notify { title, body } => self.notifier.notify(&title, &body),
             Effect::None => {}
         }
+    }
+}
+
+impl Reporter for CardReporter {
+    fn report(&self, card: Card) {
+        self.report_with_note(card, None);
+    }
+}
+
+/// `effect`, with a notification's words replaced by `note` when given.
+fn with_note(effect: Effect, note: Option<(String, String)>) -> Effect {
+    match (effect, note) {
+        (Effect::Notify { .. }, Some((title, body))) => Effect::Notify { title, body },
+        (effect, _) => effect,
     }
 }
 
@@ -608,6 +624,28 @@ mod tests {
         assert!(
             windows.iter().any(|w| w.as_str() == Some(CARD_LABEL)),
             "{CARD_LABEL} has no capability in {windows:?}"
+        );
+    }
+
+    #[test]
+    fn a_note_words_the_notification_only() {
+        let note = || Some(("Recording copied and saved".into(), "Ready to paste".into()));
+        let notify = |t: &str, b: &str| Effect::Notify {
+            title: t.into(),
+            body: b.into(),
+        };
+        assert_eq!(
+            with_note(notify("GIF copied", "Pictures · a.gif"), note()),
+            notify("Recording copied and saved", "Ready to paste")
+        );
+        assert_eq!(
+            with_note(notify("GIF copied", "Pictures · a.gif"), None),
+            notify("GIF copied", "Pictures · a.gif")
+        );
+        assert_eq!(with_note(Effect::None, note()), Effect::None);
+        assert_eq!(
+            with_note(Effect::Show(Vec::new()), note()),
+            Effect::Show(Vec::new())
         );
     }
 
