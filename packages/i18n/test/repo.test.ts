@@ -1,9 +1,14 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import path, { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { checkFtl, checkIdsUsed, lintLiterals } from "../src/check";
 
 const root = resolve(__dirname, "../../..");
+
+/** `full` relative to `root`, with `/` between parts on every OS. */
+export function repoPath(root: string, full: string, p: typeof path = path): string {
+  return p.relative(root, full).split(p.sep).join("/");
+}
 
 /** Files under `dir` (relative to the repo root) whose names match `pattern`, read. */
 function read(dir: string, pattern: RegExp): Record<string, string> {
@@ -12,7 +17,7 @@ function read(dir: string, pattern: RegExp): Record<string, string> {
     for (const name of readdirSync(path)) {
       const full = join(path, name);
       if (statSync(full).isDirectory()) visit(full);
-      else if (pattern.test(name)) out[relative(root, full)] = readFileSync(full, "utf8");
+      else if (pattern.test(name)) out[repoPath(root, full)] = readFileSync(full, "utf8");
     }
   };
   visit(join(root, dir));
@@ -29,6 +34,14 @@ const code = {
   ...read("apps/settings/src", /\.tsx?$/),
   ...read("apps/desktop/src-tauri/src", /\.rs$/),
 };
+
+describe("repoPath", () => {
+  it("names files with / on Windows too", () => {
+    expect(repoPath("D:\\a\\repo", "D:\\a\\repo\\locales\\en\\desktop.ftl", path.win32)).toBe(
+      "locales/en/desktop.ftl",
+    );
+  });
+});
 
 // Turned on by Task 9 of docs/superpowers/plans/2026-12-11-translations-infrastructure.md, once
 // every string has moved to locales/.

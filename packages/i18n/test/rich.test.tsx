@@ -23,3 +23,12 @@ describe("rich under the pseudo-locale", () => {
     expect(container.textContent).not.toContain("<");
   });
 });
+
+describe("rich on hostile text", () => {
+  it("stays fast on many unclosed tags", () => {
+    const text = "<a>" + "<a>a".repeat(20000);
+    const start = performance.now();
+    rich(text, {});
+    expect(performance.now() - start).toBeLessThan(200);
+  });
+});
