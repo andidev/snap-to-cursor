@@ -110,6 +110,8 @@ system notifications.
   - `export_end_names_job_dir_and_note`: an ended job has `JobEnd.dir == take dir`,
     `note.0 == "Recording copied and saved"`, and `file.is_some()`.
   - `retry_export_by_dir`: a failed job's dir can be retried, and the new end is `Ready`.
+  - `retry_as_mp4_exports_mp4`: a failed GIF job's dir retried with `retry_as_mp4` ends `Ready`,
+    with `JobEnd.format == Format::Mp4`.
 - [ ] **Step 2: Run the tests and see them fail**
   Run: `export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"; perl -e 'alarm 900; exec @ARGV' cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml recording::session`
   Expected: compile errors (`exports`, `JobEnd` and `JobId` are missing).
@@ -192,7 +194,8 @@ system notifications.
   - `pub enum CardStatus { Progress { pct: u8 }, Done, Held, Failed }`. `Held` means "copied,
     not pasted while you record".
   - `pub enum CardAction { CancelExport { job: u64 }, TryAgain { dir: PathBuf }, SaveAsMp4 { dir: PathBuf }, OpenInEditor { dir: PathBuf }, Paste { capture: PathBuf } }`
-  - `pub struct Card { pub id: String, pub kind: CardKind, pub status: CardStatus, pub title: String, pub detail: String, pub file: Option<PathBuf>, pub thumb: Option<PathBuf>, pub actions: Vec<CardAction>, pub display: Option<u32> }`.
+  - `pub struct Card { pub id: String, pub kind: CardKind, pub status: CardStatus, pub title: String, pub detail: String, pub file: Option<PathBuf>, pub thumb: Option<PathBuf>, pub actions: Vec<CardAction>, pub hint: Option<String>, pub display: Option<u32> }`.
+    `hint` is the localized click hint ("Click to show in Finder"), set only when `file` is.
     Ids: `rec-{job}` for exports, and the capture's file stem for the others.
   - `pub enum Effect { Show(Vec<Card>), Notify { title: String, body: String }, None }`
   - `pub struct CardHub { cards: Vec<Card>, closed: BTreeSet<String> }` with:
@@ -268,6 +271,9 @@ system notifications.
       bar, action buttons, and a ✕ that calls `card_close`.
     - Clicking the card body calls `card_open`. It expires a card when its deadline passes, and
       pauses the fade on hover.
+    - The ✕ is a plain glyph inside the card's top-right corner, 22 px square, with no border,
+      circle or shadow of its own. It's muted at rest and gets a faint background on hover. It
+      needs an `aria-label` from `card-close`.
 - Window: built like `build_control` in `recording/ui.rs`:
   - label `card`, title `CARD_TITLE`;
   - decorations off, transparent, always on top, skip taskbar, `focused(false)`, visible on all
@@ -284,8 +290,9 @@ system notifications.
   - `settings-capture-card-detail = Instead of a notification. Click it to find the file.` (sv:
     `I stället för en notis. Klicka på det för att hitta filen.`).
 
-  `$fileManager` is `Finder`, `File Explorer` or `Files`, chosen per OS in Rust and passed in the
-  card's `detail` hint field. These names stay in English: they are product names.
+  `$fileManager` is `Finder`, `File Explorer` or `Files`, chosen per OS in Rust by
+  `card::ui::show_in_folder_hint() -> String`. Every reporter sets the card's `hint` with it when
+  `file` is set. These names stay in English: they are product names.
 - Settings UI: in `App.tsx`, a switch row under "Paste at cursor" (same markup as lines
   668-685), id `capture-card`, bound through a new command `set_capture_card(on: bool)` in
   `commands.rs` that saves `DeliveryConfig.card`.
