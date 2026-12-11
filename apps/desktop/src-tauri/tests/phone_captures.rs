@@ -51,6 +51,8 @@ struct Pasted {
 struct FakeDelivery {
     calls: Mutex<Vec<Pasted>>,
     copies: Mutex<Vec<std::path::PathBuf>>,
+    /// Paste posts the keystroke (`Pasted`); otherwise it only copies (`Copied`, no target).
+    pastes: AtomicBool,
 }
 
 impl Delivery for FakeDelivery {
@@ -60,6 +62,17 @@ impl Delivery for FakeDelivery {
             original: cap.original.clone(),
             agent_jpeg: cap.agent_jpeg.clone(),
         });
+        if self.pastes.load(Ordering::SeqCst) {
+            return DeliveryResult {
+                mode: DeliveryMode::Paste,
+                result: DeliveryOutcome::Pasted,
+                app: Some("Notes".into()),
+                folder: None,
+                message: None,
+                reason: None,
+                kind: None,
+            };
+        }
         DeliveryResult {
             mode: DeliveryMode::Paste,
             result: DeliveryOutcome::Copied,
@@ -99,6 +112,8 @@ struct Env {
     reporter: Arc<FakeReporter>,
     recording: Arc<AtomicBool>,
     actions: Arc<dyn snaptocursor::card::ui::CardActions>,
+    /// Times the keyboard was handed back before a card's Paste.
+    handed_back: Arc<Mutex<u32>>,
     token: String,
     queue: Arc<Queue>,
     delivery: Arc<DeliverySettings>,
@@ -180,6 +195,9 @@ async fn serve_with(media: Arc<dyn MediaBackend>, has_downloads: bool) -> Env {
     let recording = Arc::new(AtomicBool::new(false));
     let busy = recording.clone();
     state.recording_busy = Arc::new(move || busy.load(Ordering::SeqCst));
+    let handed_back = Arc::new(Mutex::new(0));
+    let count = handed_back.clone();
+    state.before_paste = Arc::new(move || *count.lock().unwrap() += 1);
     let actions = state.card_actions();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -189,6 +207,7 @@ async fn serve_with(media: Arc<dyn MediaBackend>, has_downloads: bool) -> Env {
         reporter,
         recording,
         actions,
+        handed_back,
         token,
         queue,
         delivery,
@@ -813,15 +832,26 @@ async fn paste_on_a_held_card_pastes_it_and_the_card_goes() {
     json(send(&e, "image/jpeg", "IMG_0001.JPG").await).await;
     let card = cards(&e).remove(0);
     let paste = card.actions[0].clone();
+    // Nothing took the keystroke: not pasted, and still held.
+    let actions = e.actions.clone();
+    let p = paste.clone();
+    let done = tokio::task::spawn_blocking(move || actions.act(&p))
+        .await
+        .unwrap();
+    assert!(matches!(done, Some(Err(_))), "{done:?}");
+    assert!(e.reporter.expired.lock().unwrap().is_empty());
+    // Now it pastes.
+    e.deliverer.pastes.store(true, Ordering::SeqCst);
     let actions = e.actions.clone();
     let done = tokio::task::spawn_blocking(move || actions.act(&paste))
         .await
         .unwrap();
     assert_eq!(done, Some(Ok(())));
+    assert_eq!(*e.handed_back.lock().unwrap(), 2);
     let calls = e.deliverer.calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].kind, CaptureKind::Photo);
-    assert!(calls[0].agent_jpeg.is_some());
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].kind, CaptureKind::Photo);
+    assert!(calls[1].agent_jpeg.is_some());
     assert_eq!(*e.reporter.expired.lock().unwrap(), vec![card.id.clone()]);
     // Pasted once: it is no longer held.
     assert!(matches!(e.actions.act(&card.actions[0]), Some(Err(_))));
@@ -831,4 +861,52 @@ async fn paste_on_a_held_card_pastes_it_and_the_card_goes() {
     };
     assert!(matches!(e.actions.act(&unknown), Some(Err(_))));
     assert_eq!(e.actions.act(&CardAction::CancelExport { job: 1 }), None);
+}
+
+#[tokio::test]
+async fn a_capture_copied_but_not_saved_is_a_failed_card() {
+    let e = serve_with(Arc::new(FakeMedia), false).await;
+    // Shown even with the setting off: a failure notifies.
+    e.delivery.set_card(false).unwrap();
+    json(send(&e, "video/quicktime", "IMG_0002.MOV").await).await;
+    let cards = cards(&e);
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(cards[0].status, CardStatus::Failed);
+    assert_eq!(cards[0].title, "Video from phone copied, not saved");
+    assert_eq!(
+        cards[0].detail,
+        "No Downloads folder found. Choose a folder in SnapToCursor's Settings."
+    );
+    assert_eq!(cards[0].file, None);
+}
+
+#[tokio::test]
+async fn a_held_capture_not_saved_says_so_and_can_still_paste() {
+    let e = serve_with(Arc::new(FakeMedia), false).await;
+    e.recording.store(true, Ordering::SeqCst);
+    json(send(&e, "image/jpeg", "IMG_0001.JPG").await).await;
+    let cards = cards(&e);
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(cards[0].status, CardStatus::Failed);
+    assert_eq!(cards[0].title, "Photo from phone copied, not saved");
+    assert!(matches!(
+        cards[0].actions.as_slice(),
+        [CardAction::Paste { .. }]
+    ));
+}
+
+#[tokio::test]
+async fn a_file_gets_a_card_only_when_held() {
+    let e = serve().await;
+    json(send(&e, "text/plain", "notes.txt").await).await;
+    assert!(cards(&e).is_empty(), "{:?}", cards(&e));
+    e.recording.store(true, Ordering::SeqCst);
+    json(send(&e, "text/plain", "notes.txt").await).await;
+    let cards = cards(&e);
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(cards[0].kind, CardKind::File);
+    assert_eq!(cards[0].status, CardStatus::Held);
+    assert_eq!(cards[0].title, "File from phone copied");
+    // Only the first, sent when no recording was on, was pasted.
+    assert_eq!(e.deliverer.calls.lock().unwrap().len(), 1);
 }

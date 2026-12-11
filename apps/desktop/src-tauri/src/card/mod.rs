@@ -59,6 +59,8 @@ pub enum CardKind {
     Photo,
     /// A video from the phone.
     Video,
+    /// Another file from the phone.
+    File,
     /// A screen recording export.
     Recording,
 }

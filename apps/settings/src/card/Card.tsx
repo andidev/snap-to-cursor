@@ -14,7 +14,7 @@ interface CardAction {
 /** Rust's `Card`. */
 export interface CardData {
   id: string;
-  kind: "screenshot" | "photo" | "video" | "recording";
+  kind: "screenshot" | "photo" | "video" | "recording" | "file";
   status: { state: CardStatus; pct?: number };
   title: string;
   detail: string;

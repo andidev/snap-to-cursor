@@ -193,6 +193,9 @@ pub struct PhoneState {
     /// A recording is in Ready, Countdown, Recording or Paused: captures are copied and saved
     /// then, not pasted.
     pub recording_busy: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Before a card's Paste: hands the keyboard back to the app that was in front (a click on
+    /// the card made SnapToCursor active).
+    pub before_paste: Arc<dyn Fn() + Send + Sync>,
     /// Captures copied but not pasted while recording, for their card's Paste.
     held: Arc<Held>,
 }
@@ -226,6 +229,7 @@ impl PhoneState {
             phone_name: Arc::new(PhoneName::in_memory(crate::phone_name::FALLBACK_NAME)),
             reporter: Arc::new(NoReporter),
             recording_busy: Arc::new(|| false),
+            before_paste: Arc::new(|| {}),
             held: Arc::default(),
         }
     }
@@ -237,6 +241,7 @@ impl PhoneState {
             deliverer: self.deliverer.clone(),
             reporter: self.reporter.clone(),
             held: self.held.clone(),
+            before_paste: self.before_paste.clone(),
         })
     }
 }
@@ -279,6 +284,7 @@ struct PhoneActions {
     deliverer: Arc<dyn Delivery>,
     reporter: Arc<dyn Reporter>,
     held: Arc<Held>,
+    before_paste: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl CardActions for PhoneActions {
@@ -291,6 +297,8 @@ impl CardActions for PhoneActions {
 }
 
 impl PhoneActions {
+    /// Pastes the held `capture`. Only a paste that went in counts: otherwise it stays held,
+    /// and the reason comes back for the card.
     fn paste(&self, capture: &FsPath) -> Result<(), String> {
         let gone = || "This capture is no longer available.".to_string();
         let held = self.held.take(capture).ok_or_else(gone)?;
@@ -303,16 +311,35 @@ impl PhoneActions {
             agent_jpeg: held.agent_jpeg.clone(),
             file_name: held.file_name.clone(),
         };
+        (self.before_paste)();
         let r = self.deliverer.paste(&input);
-        if r.result == DeliveryOutcome::Failed {
-            let message = r.message.unwrap_or_else(|| "Couldn't paste it.".into());
+        if r.result != DeliveryOutcome::Pasted {
             // Still on the clipboard: Paste can be tried again.
             self.held.add(held);
-            return Err(message);
+            return Err(not_pasted(&r));
         }
         self.reporter.expire(&held.card);
         Ok(())
     }
+}
+
+/// Why a card's Paste didn't paste, in a few words.
+fn not_pasted(r: &DeliveryResult) -> String {
+    use crate::delivery::CopyReason;
+    if let Some(m) = &r.message {
+        return m.clone();
+    }
+    match r.reason {
+        Some(CopyReason::NotTrusted) => "SnapToCursor needs Accessibility access to paste.",
+        Some(CopyReason::NoTarget) => "No app to paste into. It's on the clipboard.",
+        Some(CopyReason::Locked) => "The screen is locked. It's on the clipboard.",
+        Some(CopyReason::Elevated) => {
+            "The app in front runs as administrator. It's on the clipboard."
+        }
+        Some(CopyReason::NoKeyboard) => "Keyboard access for pasting isn't granted.",
+        None => "Not pasted. It's on the clipboard.",
+    }
+    .to_string()
 }
 
 /// What a phone capture's card says, and whether it shows at all.
@@ -327,47 +354,69 @@ struct PhoneCard {
     card_on: bool,
 }
 
-/// The card for a phone capture delivered as `r`, saved as `file`. `None`: nothing to say (a
-/// file other than a photo or video has no card).
-fn phone_card(c: &PhoneCard, r: &DeliveryResult, file: Option<PathBuf>) -> Option<Card> {
+/// The card for a phone capture delivered as `r`, saved as `saved` (or why it wasn't). `None`:
+/// nothing to say. A file other than a photo or video has a card only when held.
+fn phone_card(c: &PhoneCard, r: &DeliveryResult, saved: Result<PathBuf, String>) -> Option<Card> {
     use crate::i18n::t;
+    // Saved only: the copy failed, so nothing is on the clipboard.
+    let copy_failed = matches!(r.result, DeliveryOutcome::Failed | DeliveryOutcome::Saved);
+    // On the clipboard and not pasted: the card offers Paste.
+    let can_paste = c.held && !copy_failed;
     let kind = match c.kind {
         CaptureKind::Photo => CardKind::Photo,
         CaptureKind::Video => CardKind::Video,
+        _ if can_paste => CardKind::File,
         _ => return None,
     };
     let device = t("card-device-fallback", &[]);
     let device = [("device", device.as_str().into())];
-    // Saved only: the copy failed, so nothing is on the clipboard.
-    let failed = matches!(r.result, DeliveryOutcome::Failed | DeliveryOutcome::Saved);
-    let status = match (failed, c.held) {
-        (true, _) => CardStatus::Failed,
-        (false, true) => CardStatus::Held,
-        (false, false) => CardStatus::Done,
+    let title = |photo: &str, video: &str, file: &str| {
+        let id = match kind {
+            CardKind::Video => video,
+            CardKind::File => file,
+            _ => photo,
+        };
+        t(id, &device)
     };
-    if status == CardStatus::Done && !c.card_on {
-        return None;
-    }
-    let title = match (kind == CardKind::Video, failed) {
-        (false, false) => t("card-photo-copied", &device),
-        (true, false) => t("card-video-copied", &device),
-        (false, true) => t("card-photo-failed", &device),
-        (true, true) => t("card-video-failed", &device),
+    let copied = || title("card-photo-copied", "card-video-copied", "card-file-copied");
+    let (status, title, detail) = match &saved {
+        _ if copy_failed => (
+            CardStatus::Failed,
+            title("card-photo-failed", "card-video-failed", "card-file-copied"),
+            r.message.clone().unwrap_or_default(),
+        ),
+        Err(why) => (
+            CardStatus::Failed,
+            title(
+                "card-photo-copied-not-saved",
+                "card-video-copied-not-saved",
+                "card-file-copied",
+            ),
+            why.clone(),
+        ),
+        Ok(_) if c.held => (CardStatus::Held, copied(), t("card-held", &[])),
+        Ok(file) => {
+            if !c.card_on {
+                return None;
+            }
+            let name = file
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let folder = r.folder.clone().unwrap_or_default();
+            (
+                CardStatus::Done,
+                copied(),
+                crate::card::place(&folder, &name),
+            )
+        }
     };
-    let name = file
-        .as_deref()
-        .and_then(FsPath::file_name)
-        .map(|n| n.to_string_lossy().into_owned());
-    let detail = match (&status, &r.folder, &name) {
-        (CardStatus::Held, _, _) => t("card-held", &[]),
-        (CardStatus::Done, Some(folder), Some(name)) => crate::card::place(folder, name),
-        _ => r.message.clone().unwrap_or_default(),
-    };
+    let file = saved.ok();
     let id = match file.as_deref().and_then(FsPath::file_stem) {
         Some(stem) => format!("phone-{}", stem.to_string_lossy()),
         None => format!("phone-{}", chrono::Local::now().format("%Y%m%d-%H%M%S%.3f")),
     };
-    let actions = if status == CardStatus::Held {
+    let actions = if can_paste {
         vec![CardAction::Paste {
             capture: c.capture.clone(),
         }]
@@ -1096,7 +1145,8 @@ async fn free_capture(
                     held,
                     card_on: cfg.card,
                 };
-                if let Some(card) = phone_card(&c, &delivery, None) {
+                let why = delivery.message.clone().unwrap_or_default();
+                if let Some(card) = phone_card(&c, &delivery, Err(why)) {
                     state.reporter.report(card);
                 }
                 return Json(
@@ -1132,7 +1182,7 @@ async fn free_capture(
             chrono::Local::now(),
         );
         if let Some(card) = phone_card(&phone, &r, file) {
-            if card.status == CardStatus::Held {
+            if !card.actions.is_empty() {
                 held_store.add(HeldCapture {
                     capture: input.original,
                     kind: input.kind,

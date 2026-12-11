@@ -762,6 +762,9 @@ pub fn run() {
             let handle = app.handle().clone();
             phone_state.recording_busy =
                 Arc::new(move || crate::recording::ui::holds_paste(&handle));
+            let handle = app.handle().clone();
+            phone_state.before_paste =
+                Arc::new(move || crate::card::ui::hand_back_for_paste(&handle));
             cards.add_actions(phone_state.card_actions());
             // Started with the phone server (the first bind), not at launch.
             let on_first_start: Box<dyn FnOnce() + Send> = Box::new(|| {

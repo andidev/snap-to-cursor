@@ -6,9 +6,10 @@ export type CardStatus = "progress" | "done" | "held" | "failed";
 
 /**
  * When a card shown at `shownAt` goes, the time the pointer spent over it (`hoveredMs`) added:
- * `null` for one still working or failed, which stays until it ends or is closed.
+ * `null` for one still working, failed or held (waiting for its Paste), which stays until it
+ * ends or is closed.
  */
 export function fadeDeadline(status: CardStatus, shownAt: number, hoveredMs: number): number | null {
-  if (status === "progress" || status === "failed") return null;
+  if (status === "progress" || status === "failed" || status === "held") return null;
   return shownAt + FADE_MS + hoveredMs;
 }

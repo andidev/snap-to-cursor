@@ -500,15 +500,16 @@ pub fn deliver(
     deliver_with_path(cfg, input, backend, downloads_dir, now).0
 }
 
-/// [`deliver`], and the file it saved (`None` when nothing was saved).
+/// [`deliver`], and the file it saved, or why nothing was saved.
 pub fn deliver_with_path(
     cfg: &DeliveryConfig,
     input: &PasteInput,
     backend: &dyn Delivery,
     downloads_dir: Option<&Path>,
     now: DateTime<Local>,
-) -> (DeliveryResult, Option<PathBuf>) {
+) -> (DeliveryResult, Result<PathBuf, String>) {
     let (saved, file) = save_with_path(cfg, input, downloads_dir, now);
+    let file = file.ok_or_else(|| saved.message.clone().unwrap_or_default());
     let clip = match cfg.mode {
         DeliveryMode::Paste => backend.paste(input),
         DeliveryMode::Folder => match backend.copy(input) {

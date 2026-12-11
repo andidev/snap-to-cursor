@@ -458,13 +458,47 @@ fn pointer_over(w: &tauri::WebviewWindow) -> Option<(i32, i32)> {
 fn let_go(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     let _ = app.run_on_main_thread(|| {
-        if let Some(mtm) = objc2::MainThreadMarker::new() {
-            let ns = objc2_app_kit::NSApplication::sharedApplication(mtm);
-            if ns.isActive() && ns.keyWindow().is_none() {
-                ns.deactivate();
-            }
-        }
+        give_up_active();
     });
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
+/// macOS: stops being the active app unless one of our windows has the keyboard. Main thread
+/// only. Returns whether the app is still active.
+#[cfg(target_os = "macos")]
+fn give_up_active() -> bool {
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return false;
+    };
+    let ns = objc2_app_kit::NSApplication::sharedApplication(mtm);
+    if ns.isActive() && ns.keyWindow().is_none() {
+        ns.deactivate();
+    }
+    ns.isActive()
+}
+
+/// How long a card's Paste waits for the app that was in front to be in front again.
+#[cfg(target_os = "macos")]
+const HAND_BACK_WAIT: Duration = Duration::from_millis(500);
+
+/// Before a card's Paste: the click on the card made the app active, so the keystroke would go
+/// nowhere. Hands the keyboard back ([`let_go`]) and waits, up to [`HAND_BACK_WAIT`], until the
+/// app is no longer active. Off the main thread.
+pub fn hand_back_for_paste(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let start = std::time::Instant::now();
+        loop {
+            let active = Arc::new(AtomicBool::new(true));
+            let seen = active.clone();
+            on_main_and_wait(app, move || seen.store(give_up_active(), Ordering::SeqCst));
+            if !active.load(Ordering::SeqCst) || start.elapsed() >= HAND_BACK_WAIT {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
     #[cfg(not(target_os = "macos"))]
     let _ = app;
 }
