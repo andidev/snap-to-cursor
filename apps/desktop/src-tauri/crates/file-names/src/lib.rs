@@ -83,25 +83,28 @@ pub fn sanitize_file_name(name: &str) -> String {
     if cleaned.is_empty() {
         return "file.bin".to_string();
     }
-    let prefixed;
-    let cleaned = if is_windows_reserved(cleaned) {
-        prefixed = format!("_{cleaned}");
-        prefixed.as_str()
-    } else {
-        cleaned
-    };
-    if cleaned.chars().count() <= MAX_CHARS && cleaned.len() <= MAX_BYTES {
+    let saved = cap_length(cleaned, MAX_CHARS, MAX_BYTES);
+    // Checked on the final name, since the cut can leave a device name behind. The `_` keeps
+    // the start, so a second pass can't cut back to a device name.
+    if is_windows_reserved(&saved) {
+        return sanitize_file_name(&format!("_{saved}"));
+    }
+    saved
+}
+
+/// Cuts the stem so the whole name fits both caps, keeping a 1-10 character extension.
+fn cap_length(cleaned: &str, max_chars: usize, max_bytes: usize) -> String {
+    if cleaned.chars().count() <= max_chars && cleaned.len() <= max_bytes {
         return cleaned.to_string();
     }
-    // Cut the stem so the whole name fits both caps, keeping a 1-10 character extension.
     let (stem, ext) = match cleaned.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() && (1..=10).contains(&ext.chars().count()) => {
             (stem, format!(".{ext}"))
         }
         _ => (cleaned, String::new()),
     };
-    let max_chars = MAX_CHARS - ext.chars().count();
-    let max_bytes = MAX_BYTES - ext.len();
+    let max_chars = max_chars - ext.chars().count();
+    let max_bytes = max_bytes - ext.len();
     let mut bytes = 0;
     let cut: String = stem
         .chars()
@@ -188,6 +191,12 @@ mod tests {
         assert_eq!(sanitize_file_name("aux .txt"), "_aux .txt");
         assert_eq!(sanitize_file_name("CONSOLE.txt"), "CONSOLE.txt");
         assert_eq!(sanitize_file_name("COM10.txt"), "COM10.txt");
+        // Found by the fuzzer: the cut can leave a device name behind.
+        let s = sanitize_file_name(&format!("LPT1{}x", " ".repeat(150)));
+        assert_eq!(s, "_LPT1");
+        let s = sanitize_file_name(&format!("NUL.{}", "a".repeat(150)));
+        assert!(s.starts_with("_NUL."), "{s}");
+        assert!(s.chars().count() <= 100, "{s}");
     }
 
     #[test]
