@@ -56,6 +56,13 @@ settings-no-network = Nenhum endereço de rede encontrado. Conecte este { $compu
     } ao Wi-Fi.
 settings-phone-connected = Celular conectado
 settings-no-phone-connected = Nenhum celular conectado
+settings-phone-off = Envie fotos e vídeos do seu celular para este { $computer ->
+        [mac] Mac
+       *[pc] PC
+    }.
+settings-connect-phone = Conectar um celular…
+settings-phone-firewall = O Windows vai pedir permissão para o SnapToCursor usar sua rede. Deixe Redes privadas marcado e clique em Permitir acesso.
+settings-try-again = Tentar novamente
 settings-pasting-allowed = Colar permitido
 settings-allow-pasting = Permitir colar
 settings-allow-pasting-detail = Ative o SnapToCursor em Acessibilidade para que as fotos sejam coladas onde está o cursor.

@@ -6,6 +6,8 @@
 //! - `POST /debug/capture-stall?secs=N`: capture uploads stop reading their body for N seconds
 //!   (max 120; 0 ends a stall), as a slow network would look to the phone (e2e cancel check).
 //! - `POST /debug/revoke`: unpair, through the same code path as the settings window's command.
+//! - `POST /debug/phone-start`: start the phone server, as Settings does before showing the QR code
+//!   (200, or 500 with the message).
 //! - `GET /debug/status`: `{"phone_connected": bool, "pair_code": string|null}`, as the
 //!   settings window's status reports them.
 //! - `POST /debug/pair-answer` `{"code", "allow"}`: Settings' Allow/Deny on a phone's pair request.
@@ -89,6 +91,13 @@ async fn revoke(State(s): State<Arc<SettingsState>>) -> Response {
     // The settings window's `revoke_pairing` path; the new URLs are not returned (they hold the token).
     match crate::commands::revoke_with_lan_urls(&s) {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
+}
+
+async fn phone_start(State(s): State<Arc<SettingsState>>) -> Response {
+    match crate::commands::start_phone(&s) {
+        Ok(()) => StatusCode::OK.into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     }
 }
@@ -188,6 +197,7 @@ pub fn router(
         .route("/debug/sse-pause", post(sse_pause))
         .route("/debug/capture-stall", post(capture_stall))
         .route("/debug/revoke", post(revoke))
+        .route("/debug/phone-start", post(phone_start))
         .route("/debug/status", get(status))
         .route("/debug/pair-answer", post(pair_answer))
         .with_state(settings)

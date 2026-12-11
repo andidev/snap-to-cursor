@@ -56,6 +56,13 @@ settings-no-network = Keine Netzwerkadresse gefunden. Verbinde diesen { $compute
     } mit dem WLAN.
 settings-phone-connected = Handy verbunden
 settings-no-phone-connected = Kein Handy verbunden
+settings-phone-off = Sende Fotos und Videos von deinem Handy an diesen { $computer ->
+        [mac] Mac
+       *[pc] PC
+    }.
+settings-connect-phone = Handy verbinden…
+settings-phone-firewall = Windows fragt, ob SnapToCursor dein Netzwerk nutzen darf. Lass „Private Netzwerke“ angehakt und klicke auf „Zugriff zulassen“.
+settings-try-again = Erneut versuchen
 settings-pasting-allowed = Einfügen erlaubt
 settings-allow-pasting = Einfügen erlauben
 settings-allow-pasting-detail = Aktiviere SnapToCursor unter „Bedienungshilfen“, damit Fotos dort eingefügt werden, wo dein Cursor ist.

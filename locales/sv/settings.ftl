@@ -56,6 +56,13 @@ settings-no-network = Ingen nätverksadress hittades. Anslut { $computer ->
     } till wifi.
 settings-phone-connected = Telefon ansluten
 settings-no-phone-connected = Ingen telefon ansluten
+settings-phone-off = Skicka foton och videor från telefonen till { $computer ->
+        [mac] den här Macen
+       *[pc] den här datorn
+    }.
+settings-connect-phone = Anslut en telefon…
+settings-phone-firewall = Windows frågar om SnapToCursor får använda nätverket. Låt Privata nätverk vara markerat och klicka på Tillåt åtkomst.
+settings-try-again = Försök igen
 settings-pasting-allowed = Inklistring tillåten
 settings-allow-pasting = Tillåt inklistring
 settings-allow-pasting-detail = Slå på SnapToCursor under Hjälpmedel så klistras foton in där markören står.

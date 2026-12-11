@@ -15,6 +15,10 @@ All notable changes to SnapToCursor are listed here. The format follows
 - **Request a feature…** in the SnapToCursor menu, and **Request a feature** at the bottom of
   Settings, open a feature request on GitHub. Ideas decide what gets built next.
 
+### Changed
+
+- SnapToCursor opens no network port until you connect a phone, so Windows no longer asks about the firewall at first launch.
+
 ### Fixed
 
 - A file sent from the phone with a name like `. .zshrc` kept a leading dot in its saved name;

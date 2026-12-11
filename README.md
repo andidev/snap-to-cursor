@@ -140,7 +140,7 @@ xattr -dr com.apple.quarantine /Applications/SnapToCursor.app
 1. Download `SnapToCursor_…_x64-setup.exe` from the [latest release](https://github.com/andidev/snap-to-cursor/releases/latest) and open it. Windows stops it the first time (see below).
 2. The installer sets SnapToCursor up for your user account. It needs no administrator rights, and starts SnapToCursor when it's done.
 3. SnapToCursor lives in the **system tray**, next to the clock. If you don't see it, click **^** to show hidden icons.
-4. Windows Firewall asks whether SnapToCursor may use your networks. Leave **Private networks** ticked and click **Allow**, so your phone can reach it.
+4. The first time you connect a phone (**Connect a phone…** in the tray menu), Windows Firewall asks whether SnapToCursor may use your networks. Leave **Private networks** ticked and click **Allow**, so your phone can reach it.
 
 ### "Windows protected your PC"
 
@@ -275,7 +275,7 @@ macOS sometimes forgets the Accessibility permission when an app that isn't nota
 
 * Both devices must be on the same network. Guest networks and some office Wi-Fi block devices from talking to each other.
 * Allow incoming connections if macOS asks.
-* On Windows, allow SnapToCursor when Windows Firewall asks, with **Private networks** ticked. If your Wi-Fi is set to **Public**, the firewall still keeps phones out: Settings warns about it, and **Settings → Network & internet** switches it to **Private**. Missed the prompt? Allow SnapToCursor under **Windows Security → Firewall & network protection → Allow an app through firewall**.
+* On Windows, allow SnapToCursor when Windows Firewall asks the first time you connect a phone, with **Private networks** ticked. If your Wi-Fi is set to **Public**, the firewall still keeps phones out: Settings warns about it, and **Settings → Network & internet** switches it to **Private**. Missed the prompt? Allow SnapToCursor under **Windows Security → Firewall & network protection → Allow an app through firewall**.
 * On Linux, a firewall can keep phones out. Ubuntu's `ufw` is off by default; if you turned it on: `sudo ufw allow 47800/tcp`. On Fedora: `sudo firewall-cmd --add-port=47800/tcp --permanent && sudo firewall-cmd --reload`. Without Avahi, the `.local` name also needs UDP 5353 (`sudo ufw allow 5353/udp`). Port 47801 is for agents on this computer only and needs no rule.
 * The `.local` name works when Avahi runs (most desktops). Otherwise SnapToCursor answers mDNS itself. The IP address link always works.
 * SnapToCursor uses ports **47800** (phone) and **47801** (agents). If another program holds one, Settings says which.

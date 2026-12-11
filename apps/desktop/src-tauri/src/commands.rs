@@ -20,6 +20,7 @@ use crate::pair_requests::{PairRequestView, PairRequests};
 use crate::pairing::{pairing_urls, Pairing};
 use crate::phone_name::{PhoneName, FALLBACK_NAME, MAX_NAME_CHARS};
 use crate::phone_server::Presence;
+use crate::phone_service::{PhoneService, PhoneServiceView};
 use crate::queue::Queue;
 use crate::screenshot::settings::{GoesTo, ScreenshotConfig, ScreenshotSettings};
 use crate::screenshot::{CapturePermission, ScreenGrabber};
@@ -46,6 +47,8 @@ pub struct SettingsState {
     pub tray_missing: AtomicBool,
     /// The screenshot shortcut and settings; the app sets it (on every OS).
     pub screenshots: Option<Arc<Screenshots>>,
+    /// The phone server, bound on demand; the app sets it.
+    pub phone_service: Option<Arc<PhoneService>>,
     problems: Mutex<Vec<Problem>>,
 }
 
@@ -78,6 +81,7 @@ impl SettingsState {
             updates,
             tray_missing: AtomicBool::new(false),
             screenshots: None,
+            phone_service: None,
             problems: Mutex::new(Vec::new()),
         }
     }
@@ -85,6 +89,15 @@ impl SettingsState {
     /// Record a startup failure (e.g. a port that could not be bound) for display in the window.
     pub fn add_problem(&self, problem: Problem) {
         self.problems.lock().unwrap().push(problem);
+    }
+}
+
+/// Make sure the phone server is listening (a QR code is about to show). Failures are not
+/// recorded as problems: a later retry may succeed, and the status shows the outcome.
+pub(crate) fn start_phone(s: &SettingsState) -> Result<(), String> {
+    match &s.phone_service {
+        Some(service) => service.ensure_started(),
+        None => Ok(()),
     }
 }
 
@@ -403,6 +416,9 @@ pub struct Status {
     /// Screen recording's settings and microphone permission; `get_status` fills it in
     /// (`None` before recording is set up).
     pub recording: Option<crate::recording::ui::RecordingView>,
+    /// Whether the LAN phone server is listening yet (it starts when a phone is paired or the
+    /// QR code is about to show).
+    pub phone_server: PhoneServiceView,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -475,6 +491,10 @@ pub(crate) fn build_status(
             .as_ref()
             .map_or_else(ScreenshotsView::unsupported, |shots| shots.view()),
         recording: None,
+        phone_server: s
+            .phone_service
+            .as_ref()
+            .map_or(PhoneServiceView::Off, |p| p.view()),
     }
 }
 
@@ -571,6 +591,12 @@ pub fn answer_pair_request(
     } else {
         Err(t("error-pair-request-closed", &[]))
     }
+}
+
+/// Start the phone server: Settings calls it when the QR code is about to show.
+#[tauri::command]
+pub fn start_phone_server(state: State<'_, Arc<SettingsState>>) -> Result<(), String> {
+    start_phone(&state)
 }
 
 #[tauri::command]
@@ -908,6 +934,59 @@ mod tests {
             Arc::new(FakePermissions),
             Arc::new(PairRequests::default()),
         )
+    }
+
+    #[test]
+    fn status_says_off_until_started() {
+        use crate::phone_service::PhoneServiceView;
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = state(dir.path());
+        assert_eq!(
+            build_status(&s, None, None, false, "x").phone_server,
+            PhoneServiceView::Off
+        );
+        s.phone_service = Some(crate::phone_service::tests::service_on_free_port());
+        assert_eq!(
+            build_status(&s, None, None, false, "x").phone_server,
+            PhoneServiceView::Off
+        );
+        start_phone(&s).unwrap();
+        assert_eq!(
+            build_status(&s, None, None, false, "x").phone_server,
+            PhoneServiceView::On
+        );
+    }
+
+    #[test]
+    fn unpairing_leaves_the_server_running() {
+        use crate::phone_service::PhoneServiceView;
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = state(dir.path());
+        s.phone_service = Some(crate::phone_service::tests::service_on_free_port());
+        start_phone(&s).unwrap();
+        revoke_urls(&s, Some("Mac"), None).unwrap();
+        assert_eq!(
+            build_status(&s, None, None, false, "x").phone_server,
+            PhoneServiceView::On
+        );
+    }
+
+    #[test]
+    fn start_phone_without_a_service_is_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = state(dir.path());
+        assert!(start_phone(&s).is_ok());
+    }
+
+    #[test]
+    fn start_phone_starts_the_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = state(dir.path());
+        let svc = crate::phone_service::tests::service_on_free_port();
+        s.phone_service = Some(svc.clone());
+        assert_eq!(svc.view(), crate::phone_service::PhoneServiceView::Off);
+        start_phone(&s).unwrap();
+        assert_eq!(svc.view(), crate::phone_service::PhoneServiceView::On);
     }
 
     #[test]

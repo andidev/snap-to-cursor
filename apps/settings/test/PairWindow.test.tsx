@@ -14,6 +14,7 @@ const URL2 = "http://192.168.1.5:47800/?t=s3cretTok3n";
 const base = {
   pairing_urls: [URL1, URL2],
   phone_connected: false,
+  phone_server: { state: "on" } as { state: "off" | "on" | "failed"; message?: string },
   phone_seen: false,
   pair_request: null as { code: string; device: string } | null,
   agent_request: null as { kind: string; prompt: string } | null,
@@ -48,6 +49,18 @@ async function renderWindow() {
 }
 
 describe("pair window", () => {
+  it("shows the port error and Try Again instead of the QR code", async () => {
+    const message = "Port 47800 is in use — change it in settings.json";
+    current = { ...base, phone_server: { state: "failed", message } };
+    await renderWindow();
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.queryByAltText("Pairing QR code")).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+    });
+    expect(invoke).toHaveBeenCalledWith("start_phone_server");
+  });
+
   it("shows a large QR of the first URL and never the token as text", async () => {
     await renderWindow();
     const img = screen.getByAltText("Pairing QR code") as HTMLImageElement;

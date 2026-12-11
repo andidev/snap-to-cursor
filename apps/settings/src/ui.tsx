@@ -171,3 +171,6 @@ export function checkedAgo(checkedAt: number | null, nowSeconds: number, t: TFn 
   if (ago < 86400) return t("settings-checked-hours-ago", { count: Math.floor(ago / 3600) });
   return t("settings-checked-days-ago", { count: Math.floor(ago / 86400) });
 }
+
+/** Whether the phone server is listening; it starts on demand, so a failure carries the reason. */
+export type PhoneServer = { state: "off" } | { state: "on" } | { state: "failed"; message: string };

@@ -23,6 +23,9 @@ const MASKED_NEW = "http://Mac.local:47800/?t=••••••";
 const status = {
   pairing_urls: [URL1, URL2],
   phone_connected: false,
+  phone_server: { state: "on" } as { state: "off" | "on" | "failed"; message?: string },
+  platform: undefined as "mac" | "windows" | "linux" | undefined,
+  network_public: false,
   mcp_url: "http://127.0.0.1:47801/mcp",
   stdio_command: "/Apps/SnapToCursor.app/Contents/MacOS/snaptocursor",
   launch_at_login: true,
@@ -79,6 +82,100 @@ async function renderApp() {
 }
 
 describe("settings App", () => {
+  describe("phone server", () => {
+    const off = { ...status, phone_server: { state: "off" as const }, pairing_urls: [] as string[] };
+
+    it("shows a Connect a Phone button instead of the QR code while the phone server is off", async () => {
+      current = off;
+      await renderApp();
+      expect(screen.getByRole("button", { name: "Connect a Phone…" })).toBeTruthy();
+      expect(screen.queryByAltText("Pairing QR code")).toBeNull();
+      expect(document.body.textContent).not.toContain("Mac.local");
+      expect(document.body.textContent).toContain("to this Mac.");
+    });
+
+    it("starts the phone server from the button", async () => {
+      current = off;
+      vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+        if (cmd === "get_status") return current;
+        if (cmd === "start_phone_server") current = { ...status, phone_server: { state: "on" } };
+        return undefined;
+      });
+      await renderApp();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Connect a Phone…" }));
+      });
+      expect(invoke).toHaveBeenCalledWith("start_phone_server");
+      expect(screen.getByAltText("Pairing QR code")).toBeTruthy();
+    });
+
+    it("shows the QR code once another window started the server", async () => {
+      current = off;
+      await renderApp();
+      expect(screen.getByRole("button", { name: "Connect a Phone…" })).toBeTruthy();
+      expect(screen.queryByAltText("Pairing QR code")).toBeNull();
+      current = status;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(screen.getByAltText("Pairing QR code")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Connect a Phone…" })).toBeNull();
+      expect(invoke).not.toHaveBeenCalledWith("start_phone_server");
+    });
+
+    it("shows the port error with Try Again when starting failed", async () => {
+      const message = "Port 47800 is in use — change it in settings.json";
+      current = { ...off, phone_server: { state: "failed", message } };
+      await renderApp();
+      expect(screen.getByText(message)).toBeTruthy();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+      });
+      expect(invoke).toHaveBeenCalledWith("start_phone_server");
+    });
+
+    it("shows a failed start once, not again as an action error", async () => {
+      const message = "Port 47800 is in use — change it in settings.json";
+      current = off;
+      vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+        if (cmd === "get_status") return current;
+        if (cmd === "start_phone_server") {
+          current = { ...off, phone_server: { state: "failed", message } };
+          throw message;
+        }
+        return undefined;
+      });
+      await renderApp();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Connect a Phone…" }));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(screen.getAllByText(message)).toHaveLength(1);
+    });
+
+    it("shows the firewall note on Windows only", async () => {
+      current = { ...off, platform: "windows" };
+      await renderApp();
+      expect(screen.getByText(/Windows will ask to let SnapToCursor use your network/)).toBeTruthy();
+      cleanup();
+      current = { ...off, platform: "mac" };
+      await renderApp();
+      expect(screen.queryByText(/Windows will ask to let SnapToCursor/)).toBeNull();
+    });
+
+    it("hides the Public network warning while the server is off", async () => {
+      current = { ...off, platform: "windows", network_public: true };
+      await renderApp();
+      expect(screen.queryByText(/Windows Firewall keeps phones out/)).toBeNull();
+      cleanup();
+      current = { ...status, platform: "windows", network_public: true };
+      await renderApp();
+      expect(screen.getByText(/Windows Firewall keeps phones out/)).toBeTruthy();
+    });
+  });
+
   it("Settings renders in en-XA", async () => {
     render(
       <Provider translator={new Translator("en-XA", enSettings)}>
