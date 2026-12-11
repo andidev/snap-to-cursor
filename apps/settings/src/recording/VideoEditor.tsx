@@ -285,7 +285,6 @@ export default function VideoEditor() {
       await saving.current.catch(() => {});
       await invoke("recording_done", {
         format: gifOff ? "mp4" : format,
-        goesTo: "clipboard",
         ...(thenPick ? { thenPick: true } : {}),
       });
       // The app closes the window.

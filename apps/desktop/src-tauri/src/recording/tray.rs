@@ -61,7 +61,7 @@ pub fn menu_model(
     phase: Phase,
     supported: bool,
     elapsed_ms: u64,
-    exporting_pct: u8,
+    _exporting_pct: u8,
     failed: bool,
     mic: Option<bool>,
 ) -> Vec<MenuItem> {
@@ -74,7 +74,7 @@ pub fn menu_model(
     };
     let separator = item(SEPARATOR, "", false);
     let take_screenshot = item(TAKE_SCREENSHOT, &t("tray-take-screenshot", &[]), true);
-    // Greyed while a recording, its editor or its export is open.
+    // Greyed while a recording or its editor is open.
     let idle = phase == Phase::Idle;
     let record_screen = MenuItem {
         // Shown on Record Screen below macOS 15.
@@ -124,18 +124,6 @@ pub fn menu_model(
             take_screenshot,
         ])
         .collect(),
-        Phase::Exporting => vec![
-            item(
-                HEADER,
-                &t("rec-menu-exporting", &[("percent", exporting_pct.to_string().into())]),
-                false,
-            ),
-            item(CANCEL_EXPORT, &t("dialog-cancel", &[]), true),
-            separator,
-            take_screenshot,
-            record_screen,
-            edit_last,
-        ],
         Phase::Idle if failed => vec![
             item(FAILED_HEADER, &t("rec-menu-save-failed", &[]), false),
             item(RETRY_EXPORT, &t("rec-menu-try-again", &[]), true),
@@ -382,27 +370,6 @@ mod tests {
         assert_eq!(find(&paused, PAUSE_RESUME).text, "Resume");
         assert_eq!(find(&paused, HEADER).text, "Recording · 1:01");
 
-        // Exporting: the header with the percentage and Cancel; Record Screen and Edit Last
-        // Capture greyed.
-        let exp = menu_model(Phase::Exporting, true, 0, 62, false, None);
-        assert_eq!(
-            ids(&exp),
-            [
-                HEADER,
-                CANCEL_EXPORT,
-                SEPARATOR,
-                TAKE_SCREENSHOT,
-                RECORD_SCREEN,
-                EDIT_LAST
-            ]
-        );
-        assert_eq!(find(&exp, HEADER).text, "Exporting recording… 62%");
-        assert!(!find(&exp, HEADER).enabled);
-        assert_eq!(find(&exp, CANCEL_EXPORT).text, "Cancel");
-        assert!(find(&exp, CANCEL_EXPORT).enabled);
-        assert!(!find(&exp, RECORD_SCREEN).enabled);
-        assert!(!find(&exp, EDIT_LAST).enabled);
-
         // Ready, countdown and the editor: a recording is open, so both are greyed.
         for phase in [Phase::Ready, Phase::Countdown, Phase::Editing] {
             let m = menu_model(phase, true, 0, 0, false, None);
@@ -438,12 +405,7 @@ mod tests {
         assert_eq!(find(&m, OPEN_FAILED).text, "Open in editor");
         assert!(find(&m, RETRY_EXPORT).enabled && find(&m, OPEN_FAILED).enabled);
         // Gone once anything opens or exports.
-        for phase in [
-            Phase::Ready,
-            Phase::Recording,
-            Phase::Editing,
-            Phase::Exporting,
-        ] {
+        for phase in [Phase::Ready, Phase::Recording, Phase::Editing] {
             let m = menu_model(phase, true, 0, 0, true, None);
             assert!(!ids(&m).contains(&RETRY_EXPORT), "{phase:?}");
         }

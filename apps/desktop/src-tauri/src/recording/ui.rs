@@ -12,7 +12,7 @@
 
 use crate::i18n::t;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -198,8 +198,9 @@ pub struct Recording {
     menu: Mutex<Option<TrayMenu>>,
     /// What the tray last showed, so the ticker only changes what changed.
     title: Mutex<Option<String>>,
-    /// The last export failed: the tray says so until the next recording opens.
-    failed: AtomicBool,
+    /// The take folder of the last export that failed: the tray says so, and offers Try again
+    /// and Open in editor for it, until the next recording opens.
+    failed: Mutex<Option<PathBuf>>,
     /// Windows and Linux: the tray shows the recording icon.
     #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
     tray_red: AtomicBool,
@@ -234,7 +235,7 @@ impl Recording {
             shown: Mutex::new(Phase::Idle),
             menu: Mutex::new(None),
             title: Mutex::new(None),
-            failed: AtomicBool::new(false),
+            failed: Mutex::new(None),
             tray_red: AtomicBool::new(false),
             pill_shown: AtomicBool::new(false),
             keys: Mutex::new(Vec::new()),
@@ -336,8 +337,18 @@ impl Recording {
         self.docks.lock().unwrap().get(&id).copied().unwrap_or(0.)
     }
 
+    /// Whether the tray says the last export failed.
+    fn has_failed(&self) -> bool {
+        self.failed.lock().unwrap().is_some()
+    }
+
+    /// The newest export's progress, 0–100 (0 with none running).
+    fn export_pct(&self) -> u8 {
+        self.session.exports().last().map_or(0, |e| e.pct)
+    }
+
     fn model(&self, phase: Phase, elapsed_ms: u64, pct: u8) -> Vec<tray::MenuItem> {
-        let failed = self.failed.load(Ordering::Relaxed);
+        let failed = self.has_failed();
         let mic = self
             .session
             .recording_mic()
@@ -358,7 +369,7 @@ impl Recording {
         if self.session.current_phase() != phase {
             return None;
         }
-        let failed = self.failed.load(Ordering::Relaxed);
+        let failed = self.has_failed();
         Some((
             self.model(phase, elapsed_ms, pct),
             tray_title(phase, elapsed_ms, pct, failed),
@@ -425,17 +436,19 @@ impl Recording {
         }
     }
 
-    /// Try again (`retry`) or Open in editor after a failed export. The tray's failure clears,
-    /// and comes back if this fails too, so Try again stays on offer.
+    /// Try again (`retry`) or Open in editor for the export that failed. The tray's failure
+    /// clears, and comes back if this fails too, so Try again stays on offer.
     fn after_failure(&self, retry: bool) -> anyhow::Result<()> {
-        self.failed.store(false, Ordering::Relaxed);
+        let Some(dir) = self.failed.lock().unwrap().take() else {
+            anyhow::bail!("There's no recording to reopen");
+        };
         let result = if retry {
-            self.session.retry_export()
+            self.session.retry_export(&dir).map(|_| ())
         } else {
-            self.session.reopen_last().map(|_| ())
+            self.session.reopen(&dir).map(|_| ())
         };
         if result.is_err() {
-            self.failed.store(true, Ordering::Relaxed);
+            *self.failed.lock().unwrap() = Some(dir);
         }
         result
     }
@@ -541,12 +554,11 @@ fn tray_icon(recording: bool) -> tauri::image::Image<'static> {
     if recording { red } else { normal }.clone()
 }
 
-/// The tray's title (macOS): `● m:ss` while recording, the export's percentage while
-/// exporting, `⚠︎` after a failed export (there is no ring or red icon art yet).
-pub fn tray_title(phase: Phase, elapsed_ms: u64, pct: u8, failed: bool) -> Option<String> {
+/// The tray's title (macOS): `● m:ss` while recording, `⚠︎` after a failed export (there is
+/// no ring or red icon art yet).
+pub fn tray_title(phase: Phase, elapsed_ms: u64, _pct: u8, failed: bool) -> Option<String> {
     match phase {
         Phase::Recording | Phase::Paused => Some(format!("● {}", tray::fmt_elapsed(elapsed_ms))),
-        Phase::Exporting => Some(format!("{pct}%")),
         Phase::Idle if failed => Some("\u{26A0}\u{FE0E}".into()),
         _ => None,
     }
@@ -1184,7 +1196,7 @@ pub fn relabel(app: &AppHandle) {
         return;
     };
     let s = &rec.session;
-    rec.refresh_tray(app, s.current_phase(), s.elapsed_ms(), s.export_progress());
+    rec.refresh_tray(app, s.current_phase(), s.elapsed_ms(), rec.export_pct());
 }
 
 /// Whether a tray menu id is one of the recording lines.
@@ -1231,7 +1243,12 @@ pub fn on_menu(app: &AppHandle, id: &str) {
             tray::DISCARD => ask_from_tray(&app, &rec, s.discard()),
             tray::MIC => on_key(&app, &rec, Key::Mic),
             tray::BACK => on_key(&app, &rec, Key::Back),
-            tray::CANCEL_EXPORT => s.cancel_export(),
+            tray::CANCEL_EXPORT => {
+                // The newest export.
+                if let Some(e) = s.exports().last() {
+                    s.cancel_export(e.id);
+                }
+            }
             tray::RETRY_EXPORT | tray::OPEN_FAILED => {
                 if let Err(e) = rec.after_failure(id == tray::RETRY_EXPORT) {
                     TauriNotifier(app.clone()).notify(&reopen_failed_title(), &format!("{e:#}"));
@@ -1292,7 +1309,7 @@ fn edit_last_capture(app: &AppHandle, rec: &Recording) {
         crate::screenshot::ui::edit_last_screenshot(app);
         return;
     }
-    rec.failed.store(false, Ordering::Relaxed);
+    *rec.failed.lock().unwrap() = None;
     // The editor opens on the phase change.
     if let Err(e) = rec.session.reopen_last() {
         TauriNotifier(app.clone()).notify(&reopen_failed_title(), &format!("{e:#}"));
@@ -1381,13 +1398,12 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
                 }
                 // The meter follows the take: on while it records the mic, off when paused.
                 crate::recording::meter::kick();
-                // A new export or recording clears a failure, unless the session has moved
-                // on (to the Idle that the failure came with).
+                // A new recording clears a failure, unless the session has moved on since.
                 if phase != Phase::Idle && rec.session.current_phase() == phase {
-                    rec.failed.store(false, Ordering::Relaxed);
+                    *rec.failed.lock().unwrap() = None;
                 }
                 let _ = app.emit(STATE_EVENT, &st);
-                rec.refresh_tray(&app, phase, st.elapsed_ms, rec.session.export_progress());
+                rec.refresh_tray(&app, phase, st.elapsed_ms, rec.export_pct());
                 sync_keys(&app, &rec, phase);
                 let take_px = (phase == Phase::Editing)
                     .then(|| rec.session.editor_init())
@@ -1429,7 +1445,7 @@ impl ExportFollower {
             return None;
         }
         self.seen = end.gen;
-        match end.export.as_ref()? {
+        match &end.job.as_ref()?.export {
             Export::Ready => Some(ExportPayload::Done { done: true }),
             Export::Failed { reason } => Some(ExportPayload::Failed {
                 failed: reason.clone(),
@@ -1439,8 +1455,8 @@ impl ExportFollower {
     }
 }
 
-/// Every export's end, from the session itself (a fast export may never be seen as a phase):
-/// tell the pages, and offer Try again and Open in editor after a failure.
+/// Every export's end, from the session itself: tell the pages, show the end's toast, and
+/// offer Try again and Open in editor for an export that failed.
 fn follow_exports(app: AppHandle, rec: Arc<Recording>) {
     let mut rx = rec.session.export_ends();
     let mut follower = ExportFollower {
@@ -1451,15 +1467,18 @@ fn follow_exports(app: AppHandle, rec: Arc<Recording>) {
         .spawn(move || {
             while tauri::async_runtime::block_on(rx.changed()).is_ok() {
                 let end = rx.borrow_and_update().clone();
-                let Some(payload) = follower.payload(&end) else {
+                let (Some(payload), Some(job)) = (follower.payload(&end), end.job) else {
                     continue;
                 };
                 if matches!(&payload, ExportPayload::Failed { failed } if failed != "cancelled") {
-                    rec.failed.store(true, Ordering::Relaxed);
+                    *rec.failed.lock().unwrap() = Some(job.dir);
+                }
+                if let Some((title, body)) = &job.note {
+                    TauriNotifier(app.clone()).notify(title, body);
                 }
                 let _ = app.emit(EXPORT_EVENT, payload);
                 let phase = rec.session.current_phase();
-                rec.refresh_tray(&app, phase, 0, 0);
+                rec.refresh_tray(&app, phase, 0, rec.export_pct());
             }
         });
 }
@@ -1471,8 +1490,8 @@ fn take_size(init: &EditorInit) -> Option<(u32, u32)> {
     (m.width > 0 && m.height > 0).then_some((m.width, m.height))
 }
 
-/// Every 250 ms: the state while recording or counting down, the progress while exporting,
-/// and the tray.
+/// Every 250 ms: the state while recording or counting down, the newest export's progress
+/// while one runs, and the tray.
 fn tick(app: AppHandle, rec: Arc<Recording>) {
     let _ = std::thread::Builder::new()
         .name("rec-tick".into())
@@ -1480,21 +1499,19 @@ fn tick(app: AppHandle, rec: Arc<Recording>) {
             let mut last_pct = None;
             loop {
                 std::thread::sleep(TICK);
-                match rec.session.phase() {
-                    phase @ (Phase::Recording | Phase::Paused | Phase::Countdown) => {
-                        let st = rec.state(&crate::screenshot::display_frames());
-                        let _ = app.emit(STATE_EVENT, &st);
-                        rec.refresh_tray(&app, phase, st.elapsed_ms, 0);
+                if let phase @ (Phase::Recording | Phase::Paused | Phase::Countdown) =
+                    rec.session.phase()
+                {
+                    let st = rec.state(&crate::screenshot::display_frames());
+                    let _ = app.emit(STATE_EVENT, &st);
+                    rec.refresh_tray(&app, phase, st.elapsed_ms, 0);
+                }
+                let pct = rec.session.exports().last().map(|e| e.pct);
+                if pct != last_pct {
+                    if let Some(pct) = pct {
+                        let _ = app.emit(EXPORT_EVENT, ExportPayload::Pct { pct });
                     }
-                    Phase::Exporting => {
-                        let pct = rec.session.export_progress();
-                        if last_pct != Some(pct) {
-                            let _ = app.emit(EXPORT_EVENT, ExportPayload::Pct { pct });
-                            rec.refresh_tray(&app, Phase::Exporting, 0, pct);
-                            last_pct = Some(pct);
-                        }
-                    }
-                    _ => last_pct = None,
+                    last_pct = pct;
                 }
             }
         });
@@ -2071,55 +2088,30 @@ pub async fn recording_esc(app: AppHandle) -> Result<Ask, String> {
     blocking(&app, |r| r.session.esc()).await
 }
 
-/// Done in the editor: the export starts in the background, and the format and Goes to
-/// become the saved setting.
+/// Done in the editor: the export starts in the background, the session is Idle at once,
+/// and the format becomes the saved setting.
 #[tauri::command]
 pub async fn recording_done(
     app: AppHandle,
     format: Format,
-    goes_to: GoesTo,
     then_pick: Option<bool>,
 ) -> Result<(), String> {
     let picker = app.clone();
-    let rx = blocking(&app, move |r| {
-        r.session
-            .done(format, goes_to)
-            .map_err(|e| format!("{e:#}"))?;
+    blocking(&app, move |r| {
+        r.session.done(format).map_err(|e| format!("{e:#}"))?;
         // Only an accepted Done changes the setting (a refused GIF doesn't).
-        if let Err(e) = r.settings.update(|c| {
-            c.format = format;
-            c.goes_to = goes_to;
-        }) {
-            eprintln!("recording: saving the format and Goes to failed: {e}");
+        if let Err(e) = r.settings.update(|c| c.format = format) {
+            eprintln!("recording: saving the format failed: {e}");
         }
-        Ok::<_, String>(r.session.subscribe())
+        Ok::<_, String>(())
     })
     .await??;
     if then_pick == Some(true) {
-        // The record shortcut asked for Done: the Video picker opens once the export is over
-        // (Video is only offered with no recording open).
-        tauri::async_runtime::spawn(pick_after_export(picker, rx));
+        // The record shortcut asked for Done: the Video picker opens next, with no wait for
+        // the export.
+        tauri::async_runtime::spawn(async move { crate::screenshot::ui::record_screen(&picker) });
     }
     Ok(())
-}
-
-async fn pick_after_export(app: AppHandle, mut rx: tokio::sync::watch::Receiver<Phase>) {
-    if wait_out_export(&mut rx).await == Phase::Idle {
-        crate::screenshot::ui::record_screen(&app);
-    }
-}
-
-/// Waits while `rx` says Exporting; the phase after it (Idle, unless something else began).
-async fn wait_out_export(rx: &mut tokio::sync::watch::Receiver<Phase>) -> Phase {
-    loop {
-        let phase = *rx.borrow_and_update();
-        if phase != Phase::Exporting {
-            return phase;
-        }
-        if rx.changed().await.is_err() {
-            return phase;
-        }
-    }
 }
 
 /// The ready control's Mic: off, or the last device. The first turn-on asks for permission.
@@ -2497,19 +2489,6 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_waits_out_the_export() {
-        let (tx, mut rx) = tokio::sync::watch::channel(Phase::Exporting);
-        let t = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            tx.send_replace(Phase::Idle);
-            tx
-        });
-        let phase = tauri::async_runtime::block_on(wait_out_export(&mut rx));
-        assert_eq!(phase, Phase::Idle);
-        let _ = t.join();
-    }
-
-    #[test]
     fn shortcut_stops_while_recording() {
         let d = tempfile::tempdir().unwrap();
         let recorder = Arc::new(FakeRecorder::default());
@@ -2548,10 +2527,10 @@ mod tests {
         let mut follower = ExportFollower {
             seen: rx.borrow_and_update().gen,
         };
-        // Editing → Exporting → Idle, all before the follower runs.
+        // Done (Editing → Idle) and the export's end, all before the follower runs.
         recording(&s);
         s.stop().unwrap();
-        s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        s.done(Format::Mp4).unwrap();
         s.wait_export();
         assert_eq!(s.current_phase(), Phase::Idle);
         let end = rx.borrow_and_update().clone();
@@ -2564,7 +2543,7 @@ mod tests {
         recorder.fail_export.store(true, Ordering::SeqCst);
         recording(&s);
         s.stop().unwrap();
-        s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        s.done(Format::Mp4).unwrap();
         s.wait_export();
         let end = rx.borrow_and_update().clone();
         assert_eq!(
@@ -2595,10 +2574,10 @@ mod tests {
         let (model, title) = rec.tray_update(Phase::Editing, 0, 0).unwrap();
         assert!(!model.iter().any(|i| i.id == tray::STOP));
         assert_eq!(title, None);
-        // An export's 100% after its Idle is dropped as well.
-        s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        // An editor render after Done is dropped as well.
+        s.done(Format::Mp4).unwrap();
         s.wait_export();
-        assert!(rec.tray_update(Phase::Exporting, 0, 100).is_none());
+        assert!(rec.tray_update(Phase::Editing, 0, 0).is_none());
         assert!(rec.tray_update(Phase::Idle, 0, 0).is_some());
     }
 
@@ -2680,7 +2659,6 @@ mod tests {
             Phase::Recording,
             Phase::Paused,
             Phase::Editing,
-            Phase::Exporting,
         ] {
             assert!(!offers_video(true, p), "{p:?}");
         }
@@ -2694,7 +2672,7 @@ mod tests {
         assert!(crate::recording::session::unsupported().contains("Windows 10 version 2004"));
         #[cfg(target_os = "macos")]
         assert!(crate::recording::session::unsupported().contains("macOS 15"));
-        for p in [Phase::Recording, Phase::Paused, Phase::Editing, Phase::Exporting] {
+        for p in [Phase::Recording, Phase::Paused, Phase::Editing] {
             assert!(can_take_pick(true, p).is_err(), "{p:?}");
         }
     }
@@ -2703,12 +2681,13 @@ mod tests {
     fn a_failed_try_again_keeps_the_failure_on_offer() {
         let d = tempfile::tempdir().unwrap();
         let rec = recording_for(d.path());
-        rec.failed.store(true, Ordering::Relaxed);
+        let gone = d.path().join("rec_gone");
+        *rec.failed.lock().unwrap() = Some(gone.clone());
         // Nothing to reopen: both fail, and the tray still says it failed.
         assert!(rec.after_failure(true).is_err());
-        assert!(rec.failed.load(Ordering::Relaxed));
+        assert_eq!(*rec.failed.lock().unwrap(), Some(gone.clone()));
         assert!(rec.after_failure(false).is_err());
-        assert!(rec.failed.load(Ordering::Relaxed));
+        assert_eq!(*rec.failed.lock().unwrap(), Some(gone));
     }
 
     #[test]
@@ -2915,10 +2894,6 @@ mod tests {
         assert_eq!(
             tray_title(Phase::Paused, 61_000, 0, false).as_deref(),
             Some("● 1:01")
-        );
-        assert_eq!(
-            tray_title(Phase::Exporting, 0, 62, false).as_deref(),
-            Some("62%")
         );
         assert_eq!(tray_title(Phase::Idle, 0, 0, false), None);
         assert!(tray_title(Phase::Idle, 0, 0, true).is_some());
@@ -3351,7 +3326,7 @@ mod tests {
         s.stop().unwrap();
         let dir = recorder.dir.lock().unwrap().clone().unwrap();
         std::fs::write(dir.join("take.mov"), b"mov").unwrap();
-        s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        s.done(Format::Mp4).unwrap();
         s.wait_export();
         let init = s.reopen_last().unwrap();
         let v = editor_view(init, &RecordingConfig::default(), None, "MP4");

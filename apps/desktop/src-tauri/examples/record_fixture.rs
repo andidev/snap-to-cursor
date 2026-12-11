@@ -47,7 +47,6 @@ mod mac {
     use snaptocursor::recording::recorder::DiskSpace;
     use snaptocursor::recording::session::RecSession;
     use snaptocursor::recording::settings::RecordingSettings;
-    use snaptocursor::screenshot::settings::GoesTo;
     use snaptocursor::store::Store;
 
     /// Delivery that does nothing: the eval only needs the store folder.
@@ -174,7 +173,7 @@ mod mac {
         std::thread::sleep(end.saturating_duration_since(Instant::now()));
         let init = session.stop()?;
         eprintln!("stopped: {} ms, exporting", init.duration_ms);
-        session.done(Format::Mp4, GoesTo::Clipboard)?;
+        session.done(Format::Mp4)?;
         session.wait_export();
         let rec = session
             .last_recording()
