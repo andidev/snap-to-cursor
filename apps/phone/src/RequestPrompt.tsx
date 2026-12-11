@@ -102,6 +102,8 @@ export function RequestPrompt({
           aria-label={t("phone-reason")}
           placeholder={t("phone-reason")}
           enterKeyHint="send"
+          // The computer takes at most 4 KiB for a decline; 500 characters fits with room to spare.
+          maxLength={500}
           value={reason}
           onChange={(e) => setReason(e.target.value)}
           className="h-11 rounded-xl border border-line px-3 text-base outline-none focus:border-cursor"

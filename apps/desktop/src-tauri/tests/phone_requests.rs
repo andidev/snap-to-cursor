@@ -227,6 +227,23 @@ async fn decline_resolves_with_reason() {
 }
 
 #[tokio::test]
+async fn decline_body_over_4_kib_is_413_and_request_stays_pending() {
+    // The upload cap is for files; a decline reason is a few words and must not be buffered
+    // up to it.
+    let e = serve_with_cap(1 << 20).await;
+    let req = e.queue.create(CaptureKind::Photo, "x".into(), None, 1);
+    let res = reqwest::Client::new()
+        .post(format!("{}/api/requests/{}/decline", e.base, req.id))
+        .bearer_auth(&e.token)
+        .json(&serde_json::json!({ "reason": "a".repeat(64 * 1024) }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 413);
+    assert_eq!(e.queue.pending().len(), 1);
+}
+
+#[tokio::test]
 async fn state_lists_pending() {
     let e = serve().await;
     let req = e
