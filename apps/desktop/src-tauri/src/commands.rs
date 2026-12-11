@@ -46,7 +46,7 @@ pub struct SettingsState {
     pub tray_missing: AtomicBool,
     /// The screenshot shortcut and settings; the app sets it (on every OS).
     pub screenshots: Option<Arc<Screenshots>>,
-    problems: Mutex<Vec<String>>,
+    problems: Mutex<Vec<Problem>>,
 }
 
 impl SettingsState {
@@ -83,8 +83,8 @@ impl SettingsState {
     }
 
     /// Record a startup failure (e.g. a port that could not be bound) for display in the window.
-    pub fn add_problem(&self, message: String) {
-        self.problems.lock().unwrap().push(message);
+    pub fn add_problem(&self, problem: Problem) {
+        self.problems.lock().unwrap().push(problem);
     }
 }
 
@@ -156,9 +156,46 @@ pub fn shortcut_text(accelerator: &str) -> String {
     }
 }
 
+/// Something that went wrong at launch, for the menu and Settings. Kept as what happened, not
+/// as text, so it is worded in the language in use whenever it is shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    /// The phone server's port was taken.
+    PhonePortInUse(u16),
+    /// The agent (MCP) server's port was taken.
+    AgentPortInUse(u16),
+    /// Another app held this screenshot shortcut.
+    ShortcutInUse(String),
+}
+
+impl Problem {
+    /// The line, in the language in use.
+    pub fn text(&self) -> String {
+        self.text_in(&crate::i18n::current())
+    }
+
+    /// The line in language `tag`.
+    pub fn text_in(&self, tag: &str) -> String {
+        use crate::i18n::format_in;
+        match self {
+            Problem::PhonePortInUse(port) => {
+                format_in(tag, "tray-port-in-use", &[("port", port.to_string().into())])
+            }
+            Problem::AgentPortInUse(port) => {
+                format_in(tag, "tray-agent-port-in-use", &[("port", port.to_string().into())])
+            }
+            Problem::ShortcutInUse(accelerator) => format_in(
+                tag,
+                "problem-shortcut-in-use",
+                &[("shortcut", shortcut_text(accelerator).into())],
+            ),
+        }
+    }
+}
+
 /// The menu and Settings line for a shortcut another app held at launch.
 pub fn shortcut_problem(accelerator: &str) -> String {
-    t("problem-shortcut-in-use", &[("shortcut", shortcut_text(accelerator).into())])
+    Problem::ShortcutInUse(accelerator.into()).text()
 }
 
 /// Whether `accelerator` can be the screenshot shortcut: the global-shortcut plugin parses it,
@@ -410,7 +447,7 @@ pub(crate) fn build_status(
         launch_at_login,
         cleanup_days: s.delivery.get().cleanup_days,
         saved_days: s.delivery.get().saved_days,
-        problems: s.problems.lock().unwrap().clone(),
+        problems: s.problems.lock().unwrap().iter().map(Problem::text).collect(),
         delivery: DeliveryView::from(&s.delivery.get()),
         permissions: PermissionsView {
             accessibility: s.permissions.accessibility(),
@@ -726,10 +763,11 @@ pub(crate) fn apply_screenshot_shortcut(
         .screenshots
         .as_ref()
         .ok_or_else(|| t("error-screenshots-unavailable", &[]))?;
-    // The launch's "in use" line names the shortcut saved then.
-    let launch_problem = shortcut_problem(&shots.settings.get().shortcut);
     let cfg = shots.change_shortcut(shortcut)?;
-    s.problems.lock().unwrap().retain(|p| *p != launch_problem);
+    s.problems
+        .lock()
+        .unwrap()
+        .retain(|p| !matches!(p, Problem::ShortcutInUse(_)));
     Ok(cfg)
 }
 
@@ -1014,12 +1052,23 @@ mod tests {
     }
 
     #[test]
+    fn problems_are_worded_in_the_language_asked() {
+        let p = Problem::AgentPortInUse(47801);
+        assert_eq!(p.text_in("en"), "Agent port 47801 is in use — change it in settings.json");
+        assert!(p.text_in(crate::i18n::PSEUDO).starts_with('⟦'));
+        assert_eq!(
+            Problem::ShortcutInUse(DEFAULT_SHORTCUT.into()).text_in("en"),
+            format!("Screenshot shortcut {DEFAULT_SHORTCUT_TEXT} is in use by another app")
+        );
+    }
+
+    #[test]
     fn status_reports_problems() {
         let dir = tempfile::tempdir().unwrap();
         let s = state(dir.path());
-        s.add_problem("Agent port 47801 is in use".into());
+        s.add_problem(Problem::AgentPortInUse(47801));
         let st = build_status(&s, None, None, false, "x");
-        assert_eq!(st.problems, vec!["Agent port 47801 is in use"]);
+        assert_eq!(st.problems, vec!["Agent port 47801 is in use — change it in settings.json"]);
     }
 
     #[test]
@@ -1370,7 +1419,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (s, shots, reg) = with_screenshots(dir.path(), &[DEFAULT_SHORTCUT]);
         assert!(shots.register_saved().is_err());
-        s.add_problem(shortcut_problem(DEFAULT_SHORTCUT));
+        s.add_problem(Problem::ShortcutInUse(DEFAULT_SHORTCUT.into()));
         let st = build_status(&s, None, None, false, "x");
         assert_eq!(
             st.screenshots.shortcut_error.as_deref(),

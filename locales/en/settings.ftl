@@ -337,12 +337,16 @@ rec-gif-limit = GIFs are kept under 30 s; trim to enable
 rec-gif-hint = GIF: plays everywhere, no sound
 # $format is MP4 or WebM.
 rec-video-hint = { $format }: small, with sound
-# The file size estimate. $kb and $mb are numbers.
-rec-estimate-kb = ≈ { NUMBER($kb, useGrouping: "false") } KB
+# The file size estimate. $kb (under 1000), $mb (under 1000) and $gb are numbers.
+rec-estimate-kb = ≈ { $kb } KB
 rec-estimate-mb = ≈ { NUMBER($mb, minimumFractionDigits: 1, maximumFractionDigits: 1) } MB
-rec-estimate-mb-whole = ≈ { NUMBER($mb, useGrouping: "false") } MB
-# The kept length. $seconds has one decimal.
+rec-estimate-mb-whole = ≈ { $mb } MB
+rec-estimate-gb = ≈ { NUMBER($gb, minimumFractionDigits: 1, maximumFractionDigits: 1) } GB
+# The kept length: "15.5 s", "1 min 23.5 s", "1 h 23 min 1.3 s". $seconds has one decimal and
+# is under 60; $minutes is under 60.
 rec-kept-seconds = { NUMBER($seconds, minimumFractionDigits: 1, maximumFractionDigits: 1) } s
+rec-kept-minutes = { $minutes } min { NUMBER($seconds, minimumFractionDigits: 1, maximumFractionDigits: 1) } s
+rec-kept-hours = { $hours } h { $minutes } min { NUMBER($seconds, minimumFractionDigits: 1, maximumFractionDigits: 1) } s
 # $total is the whole recording's length, like 0:21.4.
 rec-of-total = of { $total }
 rec-trim-start = Trim start

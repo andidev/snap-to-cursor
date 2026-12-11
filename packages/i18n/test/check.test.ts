@@ -10,6 +10,10 @@ describe("checkFtl", () => {
   it("flags an id English lacks", () => {
     expect(checkFtl({ "en/a.ftl": "x = X", "de/a.ftl": "y = Y" })).toHaveLength(1);
   });
+  it("flags an id defined in two files of one language", () => {
+    const problems = checkFtl({ "en/a.ftl": "x = One", "en/b.ftl": "x = Two" });
+    expect(problems).toEqual([{ file: "en/b.ftl", message: "x is also in en/a.ftl" }]);
+  });
   it("flags a variable English lacks", () => {
     expect(checkFtl({ "en/a.ftl": "x = Hi { $a }", "de/a.ftl": "x = Hallo { $b }" })).toHaveLength(1);
   });

@@ -525,7 +525,11 @@ pub fn run() {
                 .build(app)?;
             let connect = tray_item(app, "connect-phone", "tray-connect-phone")?;
             let settings = tray_item(app, "settings", "tray-settings")?;
-            let check_updates = tray_item(app, "check-updates", "tray-check-updates")?;
+            // Relabelled to "Checking…" while a check runs.
+            let check_updates = labelled(
+                MenuItemBuilder::with_id("check-updates", crate::updates::check_item_text()).build(app)?,
+                crate::updates::check_item_text,
+            );
             let save_folder = tray_item(app, "save-folder", "tray-open-save-folder")?;
             let test_request = tray_item(app, "test-request", "tray-send-test-request")?;
             let report_issue = tray_item(app, "report-issue", "tray-report-issue")?;
@@ -732,12 +736,13 @@ pub fn run() {
                 // another app holding it: Settings says why, and the menu has Take Screenshot.
                 if !screenshots.is_registered() && screenshots.shortcut_unavailable().is_none() {
                     let shortcut = screenshot_settings.get().shortcut;
-                    let label = commands::shortcut_problem(&shortcut);
-                    settings_state.add_problem(label.clone());
+                    let problem = commands::Problem::ShortcutInUse(shortcut);
+                    settings_state.add_problem(problem.clone());
                     let separator = PredefinedMenuItem::separator(app)?;
-                    let warning = MenuItemBuilder::with_id("shortcut-in-use", label)
+                    let warning = MenuItemBuilder::with_id("shortcut-in-use", problem.text())
                         .enabled(false)
                         .build(app)?;
+                    let warning = labelled(warning, move || problem.text());
                     menu = menu.item(&separator).item(&warning);
                     shortcut_warning = Some((separator, warning));
                 }
@@ -789,7 +794,7 @@ pub fn run() {
                 eprintln!("phone server could not bind port {}: {e}", ports.phone);
                 let port = ports.phone;
                 let label = t("tray-port-in-use", &[("port", port.to_string().into())]);
-                settings_state.add_problem(label.clone());
+                settings_state.add_problem(commands::Problem::PhonePortInUse(port));
                 let warning = MenuItemBuilder::with_id("port-in-use", label)
                     .enabled(false)
                     .build(app)?;
@@ -807,7 +812,7 @@ pub fn run() {
                 eprintln!("MCP server could not bind port {}: {e}", ports.mcp);
                 let port = ports.mcp;
                 let label = t("tray-agent-port-in-use", &[("port", port.to_string().into())]);
-                settings_state.add_problem(label.clone());
+                settings_state.add_problem(commands::Problem::AgentPortInUse(port));
                 let warning = MenuItemBuilder::with_id("mcp-port-in-use", label)
                     .enabled(false)
                     .build(app)?;
@@ -955,9 +960,8 @@ pub fn run() {
 
 const SHOW_EDITOR_ID: &str = "show-screenshot-editor";
 
-/// The menu's "Show Screenshot Editor", which is in the menu only while an editor is open.
-/// Sets every menu item's text again, in the language now in use. Off the main thread: the
-/// item setters marshal to it and wait.
+/// Sets every menu item's text and every open window's title again, in the language now in
+/// use. Off the main thread: the setters marshal to it and wait.
 pub fn relabel_tray(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
@@ -965,9 +969,27 @@ pub fn relabel_tray(app: &AppHandle) {
             let _ = item.set_text(text());
         }
         crate::recording::ui::relabel(&app);
+        for (label, window) in app.webview_windows() {
+            if let Some(id) = window_title_id(&label) {
+                let _ = window.set_title(&t(id, &[]));
+            }
+        }
     });
 }
 
+/// The message for a window's title, by the window's label; `None` for windows whose title
+/// isn't translated (or isn't shown).
+fn window_title_id(label: &str) -> Option<&'static str> {
+    match label {
+        SETTINGS_LABEL => Some("window-settings"),
+        PAIR_LABEL => Some("window-connect-phone"),
+        l if l.starts_with("screenshot-editor-") => Some("window-screenshot-editor"),
+        l if l.starts_with("recording-editor-") => Some("window-recording-editor"),
+        _ => None,
+    }
+}
+
+/// The menu's "Show Screenshot Editor", which is in the menu only while an editor is open.
 struct EditorMenuItem {
     menu: Menu<tauri::Wry>,
     item: MenuItem<tauri::Wry>,
@@ -1090,6 +1112,34 @@ fn keep_update_item_in_step(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn open_windows_get_their_title_again() {
+        assert_eq!(super::window_title_id("settings"), Some("window-settings"));
+        assert_eq!(super::window_title_id("pair"), Some("window-connect-phone"));
+        assert_eq!(super::window_title_id("screenshot-editor-3"), Some("window-screenshot-editor"));
+        assert_eq!(super::window_title_id("recording-editor-1"), Some("window-recording-editor"));
+        assert_eq!(super::window_title_id("recording-pill"), None);
+    }
+
+    #[test]
+    fn every_translated_window_title_is_relabelled() {
+        let sources = [
+            include_str!("app.rs"),
+            include_str!("screenshot/ui.rs"),
+            include_str!("recording/ui.rs"),
+        ];
+        let mapping = include_str!("app.rs")
+            .split("fn window_title_id")
+            .nth(1)
+            .unwrap_or("");
+        for src in sources {
+            for part in src.split(".title(t(\"").skip(1) {
+                let id = part.split('"').next().unwrap();
+                assert!(mapping.contains(&format!("\"{id}\"")), "{id} is not in window_title_id");
+            }
+        }
+    }
+
 
     #[test]
     fn in_the_dock_while_any_window_is_open() {

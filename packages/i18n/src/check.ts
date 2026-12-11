@@ -45,7 +45,15 @@ function messages(source: string): Map<string, Set<string>> {
 /** `files` maps `<tag>/<name>.ftl` to its source. */
 export function checkFtl(files: Record<string, string>): Problem[] {
   const problems: Problem[] = [];
+  // Where each `<tag>:<id>` is first defined: an id is one message per language.
+  const seen = new Map<string, string>();
   for (const [file, source] of Object.entries(files)) {
+    for (const id of messages(source).keys()) {
+      const key = `${file.split("/")[0]}:${id}`;
+      const first = seen.get(key);
+      if (first) problems.push({ file, message: `${id} is also in ${first}` });
+      else seen.set(key, file);
+    }
     for (const entry of parseFtl(source, {}).body) {
       if (entry instanceof Junk) {
         problems.push({ file, message: `does not parse: ${entry.content.trim()}` });
