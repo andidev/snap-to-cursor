@@ -1,5 +1,8 @@
 # OpenSSF Best Practices badge: answers
 
+**Earned 2026-12-11:** passing, at https://www.bestpractices.dev/projects/18008. Keep that entry
+in step when anything below changes (anyone with commit access can edit it).
+
 Answers for the **passing** level of the [OpenSSF Best Practices badge](https://www.bestpractices.dev/),
 ready to paste into the form. Drafted 2026-12-10 from the repository as it was then; both items
 under **Before submitting** are done once #91 and #92 are merged. Sign in at bestpractices.dev with GitHub, add
@@ -86,8 +89,8 @@ Repository: `https://github.com/andidev/snap-to-cursor` (shortened to `REPO` bel
 
 | Criterion | Answer | Justification |
 |---|---|---|
-| know_secure_design | **Your call** | Suggested: "The maintainer designed the threat model in SECURITY.md: least exposure (MCP server on 127.0.0.1 only, phone API behind a pairing token compared in constant time, IPv6 limited to the local network), untrusted file names sanitized and fuzzed, received files quarantined." |
-| know_common_errors | **Your call** | Suggested: "Known risks for this kind of software are addressed: path traversal and disguised extensions in uploaded names (sanitize_file_name, fuzzed), token leaks (never in issue URLs or logs), supply chain (pinned actions, cargo-deny, CodeQL, zizmor)." |
+| know_secure_design | Met | The maintainer is an experienced professional developer. SnapToCursor is built with Claude Code: Claude proposes the security designs, and the maintainer reviews and approves them. Minimal exposure, per SECURITY.md: MCP server on 127.0.0.1 only; phone API behind a pairing token compared in constant time, local-network addresses only; upload size limits; received files quarantined; signed updates. |
+| know_common_errors | Met | Common attacks on an app that receives files over the network, and the counter for each: path traversal and disguised extensions in file names (cleaned, and fuzzed); unpaired network access (pairing token, local-only addresses); oversized uploads (size limits); leaked tokens (never in logs or issue links); supply chain (pinned actions, cargo-deny, CodeQL, zizmor). Claude Code writes the code, and the maintainer reviews it. |
 | crypto_published | Met | Only published algorithms: Ed25519 (minisign) for update signatures, TLS from the OS for downloads. |
 | crypto_call | Met | No cryptography of its own; it calls Tauri's updater (minisign) and the OS TLS stack. |
 | crypto_floss | Met | The updater's signature checking is open source (Tauri). |
