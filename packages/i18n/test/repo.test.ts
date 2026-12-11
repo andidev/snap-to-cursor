@@ -114,3 +114,25 @@ describe("the shipped languages", () => {
     expect(conf.bundle.windows.nsis.languages).toEqual(shipped.map((tag) => nsis[tag] ?? `no NSIS name for ${tag}`));
   });
 });
+
+/** The Linux launcher (the .desktop entry Tauri writes for the deb and the AppImage). */
+describe("the Linux launcher", () => {
+  // Desktop Entry locale keys are POSIX (lang_COUNTRY), not BCP 47.
+  const keys: Record<string, string[]> = {
+    es: ["es"],
+    "pt-BR": ["pt_BR"],
+    de: ["de"],
+    fr: ["fr"],
+    ja: ["ja"],
+    "zh-Hans": ["zh_CN", "zh_SG"],
+    sv: ["sv"],
+  };
+  it("describes the app in each shipped language", () => {
+    const conf = JSON.parse(readFileSync(join(root, "apps/desktop/src-tauri/tauri.linux.conf.json"), "utf8"));
+    const template = conf.bundle.linux.deb.desktopTemplate as string;
+    const desktop = readFileSync(join(root, "apps/desktop/src-tauri", template), "utf8");
+    const listed = [...desktop.matchAll(/^Comment\[([^\]]+)\]=.+$/gm)].map((m) => m[1]);
+    expect(listed).toEqual(shipped.filter((t) => t !== "en").flatMap((t) => keys[t] ?? [`no .desktop key for ${t}`]));
+    expect(desktop).toMatch(/^Comment=\{\{comment\}\}$/m);
+  });
+});

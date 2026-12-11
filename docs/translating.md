@@ -57,7 +57,7 @@ The core words, as each language uses them throughout. Keep to them when you cha
 1. Copy `locales/en/*.ftl` to `locales/<tag>/` and translate every message.
 2. Add `locales/macos/<tag>.lproj/InfoPlist.strings` (the microphone prompt). macOS uses the same tag for the folder (`pt-BR.lproj`, `zh-Hans.lproj`).
 3. Add the language to `locales/languages.json` with `"status": "shipped"`.
-4. Run `pnpm test`. It names everything else to update: the bundle files in `apps/desktop/src-tauri/tauri.conf.json`, `CFBundleLocalizations` in `Info.plist`, the NSIS `languages` in `tauri.windows.conf.json`, the README's Languages list and the website's FAQ answer.
+4. Run `pnpm test`. It names everything else to update: the bundle files in `apps/desktop/src-tauri/tauri.conf.json`, `CFBundleLocalizations` in `Info.plist`, the NSIS `languages` in `tauri.windows.conf.json`, a `Comment[<lang_COUNTRY>]` line in the Linux launcher (`apps/desktop/src-tauri/linux/snaptocursor.desktop`), the README's Languages list and the website's FAQ answer.
 
 ### Trying a language
 
