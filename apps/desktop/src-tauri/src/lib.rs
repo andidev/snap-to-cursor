@@ -20,6 +20,7 @@ pub mod pairing;
 pub mod perf_pids;
 pub mod phone_name;
 pub mod phone_server;
+pub mod phone_service;
 pub mod platform;
 pub mod queue;
 pub mod recording;

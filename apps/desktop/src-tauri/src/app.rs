@@ -18,7 +18,8 @@ use crate::notify::TauriNotifier;
 use crate::pair_requests::PairRequests;
 use crate::pairing::Pairing;
 use crate::phone_name::PhoneName;
-use crate::phone_server::{self, DeliveryDeps, PhoneState, Presence};
+use crate::phone_server::{DeliveryDeps, PhoneState, Presence};
+use crate::phone_service::PhoneService;
 use crate::queue::Queue;
 use crate::store::{CaptureKind, Store};
 use crate::updates::{self, Phase, Updates};
@@ -325,44 +326,6 @@ fn enable_autostart_on_first_run(app: &AppHandle, paths: &Paths) {
     }
 }
 
-/// Bind the phone server on all interfaces, IPv4 and IPv6, and serve it in the background.
-fn start_phone_server(
-    paths: &Paths,
-    port: u16,
-    pairing: Arc<Pairing>,
-    queue: Arc<Queue>,
-    presence: Arc<Presence>,
-    deps: DeliveryDeps,
-    configure: impl FnOnce(&mut PhoneState),
-) -> std::io::Result<()> {
-    let listeners = phone_server::bind_phone_listeners(port)?;
-    for l in &listeners {
-        l.set_nonblocking(true)?;
-    }
-    let mut state = PhoneState::new(
-        Arc::new(Store::new(paths.captures_dir.clone())),
-        pairing,
-        queue,
-        presence,
-        deps,
-    );
-    configure(&mut state);
-    for listener in listeners {
-        let state = state.clone();
-        tauri::async_runtime::spawn(async move {
-            match tokio::net::TcpListener::from_std(listener) {
-                Ok(l) => {
-                    if let Err(e) = phone_server::serve(l, state).await {
-                        eprintln!("phone server stopped: {e}");
-                    }
-                }
-                Err(e) => eprintln!("phone server failed to start: {e}"),
-            }
-        });
-    }
-    Ok(())
-}
-
 /// Bind the MCP server on loopback only and serve it in the background. Debug builds also
 /// serve the e2e hooks (`debug_hooks`) on this loopback listener.
 fn start_mcp_server(
@@ -607,26 +570,6 @@ pub fn run() {
                 eprintln!("recording: the editor's video server did not start: {e}");
             }
             let pair_requests = Arc::new(PairRequests::default());
-            // Android can't resolve a Windows PC's `.local` name through Windows' own mDNS
-            // responder (see `crate::mdns`), so SnapToCursor answers those lookups itself.
-            #[cfg(target_os = "windows")]
-            if let Some(host) = crate::hostname::local_host_name() {
-                crate::platform::start_mdns_responder(
-                    host,
-                    crate::platform::ResponderScope::OneShotOnly,
-                );
-            }
-            // Linux: Avahi answers for the name where it runs (the default on most desktops);
-            // without it SnapToCursor answers every lookup itself.
-            #[cfg(target_os = "linux")]
-            if !crate::platform::avahi_running() {
-                if let Some(host) = crate::hostname::local_host_name() {
-                    crate::platform::start_mdns_responder(
-                        host,
-                        crate::platform::ResponderScope::All,
-                    );
-                }
-            }
             // One name for the phone page and Settings; the Mac's own name until the owner sets one.
             let phone_name = Arc::new(PhoneName::load(
                 &paths.phone_name_file,
@@ -777,21 +720,43 @@ pub fn run() {
                 media: Arc::new(PlatformMedia),
                 downloads_dir: downloads_dir(),
             };
-            if let Err(e) = start_phone_server(
-                &paths,
-                ports.phone,
+            let mut phone_state = PhoneState::new(
+                Arc::new(Store::new(paths.captures_dir.clone())),
                 pairing,
                 queue,
                 presence,
                 delivery_deps,
-                |state| {
-                    state.pair_requests = pair_requests;
-                    state.phone_name = phone_name;
-                    // A phone asking to pair: bring the window that shows the request forward.
-                    state.on_pair_request = show_pairing_hook(app.handle());
-                },
-            ) {
-                eprintln!("phone server could not bind port {}: {e}", ports.phone);
+            );
+            phone_state.pair_requests = pair_requests;
+            phone_state.phone_name = phone_name;
+            // A phone asking to pair: bring the window that shows the request forward.
+            phone_state.on_pair_request = show_pairing_hook(app.handle());
+            // Started with the phone server (the first bind), not at launch.
+            let on_first_start: Box<dyn FnOnce() + Send> = Box::new(|| {
+                // Android can't resolve a Windows PC's `.local` name through Windows' own mDNS
+                // responder (see `crate::mdns`), so SnapToCursor answers those lookups itself.
+                #[cfg(target_os = "windows")]
+                if let Some(host) = crate::hostname::local_host_name() {
+                    crate::platform::start_mdns_responder(
+                        host,
+                        crate::platform::ResponderScope::OneShotOnly,
+                    );
+                }
+                // Linux: Avahi answers for the name where it runs (the default on most desktops);
+                // without it SnapToCursor answers every lookup itself.
+                #[cfg(target_os = "linux")]
+                if !crate::platform::avahi_running() {
+                    if let Some(host) = crate::hostname::local_host_name() {
+                        crate::platform::start_mdns_responder(
+                            host,
+                            crate::platform::ResponderScope::All,
+                        );
+                    }
+                }
+            });
+            let phone_service = PhoneService::new(phone_state, ports.phone, on_first_start);
+            // Task 2 makes this conditional; for now the server starts at launch as before.
+            if phone_service.ensure_started().is_err() {
                 let port = ports.phone;
                 let label = t("tray-port-in-use", &[("port", port.to_string().into())]);
                 settings_state.add_problem(commands::Problem::PhonePortInUse(port));
@@ -825,6 +790,7 @@ pub fn run() {
             let tray_updates = app_updates.clone();
             let install_queue = settings_state.queue.clone();
             app.manage(settings_state);
+            app.manage(phone_service);
             let menu = menu.separator().item(&quit).build()?;
             keep_update_item_in_step(app.handle(), &menu, &app_updates)?;
             if let Some(item) = take_screenshot {
