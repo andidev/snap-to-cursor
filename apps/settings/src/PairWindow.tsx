@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   AgentWaiting,
@@ -10,6 +10,7 @@ import {
   type AgentRequest,
   type Computer,
   type PairRequest,
+  type PhoneServer,
 } from "./ui";
 import { useT } from "./i18n";
 
@@ -17,6 +18,7 @@ import { useT } from "./i18n";
 interface PairStatus {
   pairing_urls: string[];
   phone_connected: boolean;
+  phone_server: PhoneServer;
   phone_seen: boolean;
   pair_request: PairRequest | null;
   agent_request: AgentRequest | null;
@@ -50,6 +52,24 @@ export default function PairWindow() {
       setError(t("settings-error-read-status", { error: String(e) }));
     }
   }, [t]);
+
+  // Rust starts the server before showing this window, so "off" is a race at most: start it once.
+  const startedRef = useRef(false);
+  const startPhoneServer = useCallback(async () => {
+    try {
+      await invoke("start_phone_server");
+    } catch (e) {
+      setError(String(e));
+    }
+    await refresh();
+  }, [refresh]);
+  const serverOff = status?.phone_server.state === "off";
+  useEffect(() => {
+    if (serverOff && !startedRef.current) {
+      startedRef.current = true;
+      startPhoneServer();
+    }
+  }, [serverOff, startPhoneServer]);
 
   useEffect(() => {
     let live = true;
@@ -112,6 +132,13 @@ export default function PairWindow() {
         <div className="w-full">
           <PairRequestBox request={status.pair_request} computer={pc} onAnswer={answer} />
         </div>
+      ) : status.phone_server.state === "failed" ? (
+        <>
+          <p className="mt-6 text-danger">{status.phone_server.message}</p>
+          <div className="mt-3">
+            <MacButton onClick={startPhoneServer}>{t("settings-try-again")}</MacButton>
+          </div>
+        </>
       ) : url ? (
         <>
           <div className="rounded-[10px] bg-card p-3 shadow-[0_0_0_0.5px_var(--color-edge)]">

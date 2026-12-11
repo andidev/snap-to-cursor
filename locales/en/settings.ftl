@@ -56,6 +56,10 @@ settings-no-network = No network address found. Connect this { $computer ->
     } to Wi-Fi.
 settings-phone-connected = Phone connected
 settings-no-phone-connected = No phone connected
+settings-phone-off = Send photos and videos from your phone to this { $computer }.
+settings-connect-phone = Connect a Phone…
+settings-phone-firewall = Windows will ask to let SnapToCursor use your network. Leave Private networks ticked and click Allow.
+settings-try-again = Try Again
 settings-pasting-allowed = Pasting allowed
 settings-allow-pasting = Allow pasting
 settings-allow-pasting-detail = Turn on SnapToCursor under Accessibility, so photos paste where your cursor is.
