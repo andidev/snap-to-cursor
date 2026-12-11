@@ -7,6 +7,7 @@
 //!
 //! Free of Tauri, so it is tested with fakes; `ui.rs` is the glue.
 
+use crate::i18n::t;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -56,7 +57,9 @@ pub const CAPTURE_URL: &str = "http://frozen.localhost/capture";
 const FROZEN_WAIT: Duration = Duration::from_secs(7);
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// The title of the notification a failed screenshot shows; its body is the reason.
-pub const FAILURE_TITLE: &str = "Couldn't take the screenshot";
+pub fn failure_title() -> String {
+    t("shot-failed-title", &[])
+}
 /// A failure's reason is cut to this many characters in its notification.
 const REASON_MAX: usize = 120;
 /// The editor window never gets smaller than this (points), so its bar fits on one line
@@ -534,7 +537,7 @@ impl Session {
     /// Tells the owner a screenshot failed (the grab, saving the pick, or opening the editor):
     /// one notification with a short reason.
     pub fn notify_failure(&self, reason: &str) {
-        self.notifier.notify(FAILURE_TITLE, &short_reason(reason));
+        self.notifier.notify(&failure_title(), &short_reason(reason));
     }
 
     /// Crops the pick, saves it and (Clipboard mode) copies it, keeping what the clipboard held.
@@ -650,15 +653,15 @@ impl Session {
     pub fn done(&self, annotated_png: &[u8]) -> FinishOutcome {
         let mut st = self.lock();
         let Phase::Editing(ed) = &mut st.phase else {
-            return FinishOutcome::Failed("No screenshot is being edited.".into());
+            return FinishOutcome::Failed(t("shot-not-editing", &[]));
         };
         // Only a Done that succeeds runs what waits for it.
         let after_done = ed.after_done.take();
         if !annotated_png.starts_with(PNG_SIGNATURE) {
-            return FinishOutcome::Failed("The marked-up screenshot is not a PNG.".into());
+            return FinishOutcome::Failed(t("shot-markup-not-png", &[]));
         }
         if let Err(e) = replace_file(&ed.record.path, annotated_png) {
-            return FinishOutcome::Failed(format!("Couldn't save the screenshot: {e}."));
+            return FinishOutcome::Failed(t("shot-save-failed-because", &[("error", e.to_string().into())]));
         }
         ed.record.bytes = annotated_png.len() as u64;
         // Both: copied, ready to paste, and saved, ready to use as a file. What to put back if
@@ -682,16 +685,21 @@ impl Session {
         };
         let outcome = match (copied, saved) {
             (Err(c), FinishOutcome::Failed(s)) => {
-                return FinishOutcome::Failed(format!("Couldn't copy the screenshot ({c}) or save it: {s}"));
+                return FinishOutcome::Failed(t(
+                    "shot-copy-and-save-failed",
+                    &[("copy_error", c.to_string().into()), ("save_error", s.into())],
+                ));
             }
             // Copied: ready to paste, though not saved; the notification says why.
             (Ok(_), FinishOutcome::Failed(s)) => {
-                self.notifier.notify("Screenshot copied, not saved", &s);
+                self.notifier.notify(&t("shot-copied-not-saved", &[]), &s);
                 FinishOutcome::Copied
             }
             (Err(c), saved) => {
-                self.notifier
-                    .notify("Screenshot saved, not copied", &format!("Couldn't copy it: {c}"));
+                self.notifier.notify(
+                    &t("shot-saved-not-copied", &[]),
+                    &t("shot-copy-failed-because", &[("error", c.to_string().into())]),
+                );
                 saved
             }
             (Ok(_), saved) => saved,
@@ -728,11 +736,12 @@ impl Session {
                 // `deliver` doesn't say which name it took; a clash within the same second gets
                 // " (2)", which this line leaves out.
                 let file = delivery::capture_name(CaptureKind::Screenshot, now, "png");
+                let saved_in = t("shot-file-in-folder", &[("file", file.into()), ("folder", folder.as_str().into())]);
                 let body = match &r.message {
-                    Some(m) => format!("{file} is in {folder}. {m}"),
-                    None => format!("{file} is in {folder}."),
+                    Some(m) => format!("{saved_in} {m}"),
+                    None => saved_in,
                 };
-                self.notifier.notify("Screenshot copied and saved", &body);
+                self.notifier.notify(&t("shot-copied-and-saved", &[]), &body);
                 FinishOutcome::Saved {
                     folder,
                     message: r.message,
@@ -740,7 +749,7 @@ impl Session {
             }
             _ => FinishOutcome::Failed(
                 r.message
-                    .unwrap_or_else(|| "Couldn't save the screenshot.".into()),
+                    .unwrap_or_else(|| t("shot-save-failed", &[])),
             ),
         }
     }
@@ -756,8 +765,10 @@ impl Session {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                self.notifier
-                    .notify("Image saved", &format!("{file} is in {folder}."));
+                self.notifier.notify(
+                    &t("shot-image-saved", &[]),
+                    &t("shot-file-in-folder", &[("file", file.into()), ("folder", folder.as_str().into())]),
+                );
                 FinishOutcome::Saved {
                     folder,
                     message: None,
@@ -774,8 +785,10 @@ impl Session {
                     .unwrap_or_default();
                 match self.save_to_folder(path) {
                     FinishOutcome::Saved { folder, message } => {
-                        let why =
-                            format!("Couldn't save next to {name}; saved to {folder} instead.");
+                        let why = t(
+                            "shot-saved-elsewhere",
+                            &[("name", name.into()), ("folder", folder.as_str().into())],
+                        );
                         FinishOutcome::Saved {
                             message: Some(match message {
                                 Some(m) => format!("{why} {m}"),
@@ -839,7 +852,7 @@ impl Session {
             &loaded.png,
         ) {
             Ok(r) => r,
-            Err(e) => return OpenOutcome::Failed(format!("Couldn't copy the image: {e:?}")),
+            Err(e) => return OpenOutcome::Failed(t("shot-copy-image-failed", &[("error", format!("{e:?}").into())])),
         };
         let mut st = self.lock();
         if !matches!(st.phase, Phase::Idle) {
@@ -952,7 +965,7 @@ fn short_reason(reason: &str) -> String {
     let mut chars = out.chars();
     match chars.next() {
         Some(c) => c.to_uppercase().chain(chars).collect(),
-        None => "Something went wrong.".into(),
+        None => t("error-something-went-wrong", &[]),
     }
 }
 

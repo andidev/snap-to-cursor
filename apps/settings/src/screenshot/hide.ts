@@ -10,11 +10,8 @@
 import type { Box } from "./marks";
 
 export type HideLook = "blur" | "erase" | "box";
-export const HIDE_LOOKS: { look: HideLook; label: string; title: string }[] = [
-  { look: "blur", label: "Blur", title: "Blur: fake blurred text, made from nothing under it, so it can't be unblurred" },
-  { look: "erase", label: "Erase", title: "Erase: filled with the colour around it, as if nothing was there" },
-  { look: "box", label: "Box", title: "Box: a solid box, hidden on purpose" },
-];
+/** Hide's looks, in menu order; their names are the `editor-hide-*` messages. */
+export const HIDE_LOOKS: HideLook[] = ["blur", "erase", "box"];
 
 /** The Box look's colour: the app's ink. */
 export const HIDE_BOX = "#1f2328";

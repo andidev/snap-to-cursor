@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { adoptToken, askToPair, authHeader, awaitPairAnswer, getToken, NOT_PAIRED_MESSAGE, tokenWasPresented } from "../src/api";
+import { adoptToken, askToPair, authHeader, awaitPairAnswer, getToken, notPairedMessage, tokenWasPresented } from "../src/api";
 
 describe("getToken", () => {
   beforeEach(() => {
@@ -59,7 +59,7 @@ describe("getToken", () => {
   it("builds a bearer header", () => {
     window.history.replaceState(null, "", "/?t=xyz");
     expect(authHeader()).toBe("Bearer xyz");
-    expect(NOT_PAIRED_MESSAGE).toContain("isn't paired");
+    expect(notPairedMessage()).toContain("isn't paired");
   });
 });
 

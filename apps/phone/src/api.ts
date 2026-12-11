@@ -2,7 +2,8 @@ import { ApiError, describeFailure, type DeliveryMode, type DeliveryResult, type
 
 const STORAGE_KEY = "stc.token";
 
-export const NOT_PAIRED_MESSAGE = describeFailure({ status: 401 });
+/** What the page says when this phone isn't paired. */
+export const notPairedMessage = () => describeFailure({ status: 401 });
 
 export interface PendingRequest {
   id: string;

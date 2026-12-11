@@ -1,5 +1,6 @@
 import { useId, type ReactNode } from "react";
 import { ClipboardIcon, FolderIcon } from "../ui";
+import { useT } from "../i18n";
 
 export type GoesTo = "clipboard" | "folder";
 
@@ -12,7 +13,7 @@ export function GoesToToggle({
   goesTo,
   folderName,
   onChange,
-  label = "Goes to",
+  label,
   variant = "pill",
   hints,
 }: {
@@ -25,6 +26,7 @@ export function GoesToToggle({
   /** Each choice's tooltip. */
   hints?: Record<GoesTo, string>;
 }) {
+  const t = useT();
   const group = useId();
   const bar = variant === "bar";
   const option = (value: GoesTo, icon: ReactNode, text: string) => (
@@ -51,10 +53,10 @@ export function GoesToToggle({
   return (
     <div
       role="radiogroup"
-      aria-label={label}
+      aria-label={label ?? t("editor-goes-to")}
       className={bar ? "flex items-center gap-0.5" : "flex h-7 rounded-full bg-[#eceef1] p-[3px]"}
     >
-      {option("clipboard", <ClipboardIcon />, "Clipboard")}
+      {option("clipboard", <ClipboardIcon />, t("editor-clipboard"))}
       {option("folder", <FolderIcon />, folderName)}
     </div>
   );

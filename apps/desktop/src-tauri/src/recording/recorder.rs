@@ -72,7 +72,7 @@ pub trait Recorder: Send + Sync {
     fn mic_permission(&self) -> Permission;
     fn request_mic(&self);
     /// Why recording is off here, when there's more to say than the platform's
-    /// `session::UNSUPPORTED` (Linux: KDE Plasma on X11).
+    /// `session::unsupported` (Linux: KDE Plasma on X11).
     fn unsupported_reason(&self) -> Option<&'static str> {
         None
     }

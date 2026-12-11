@@ -8,6 +8,10 @@ vi.mock("../src/screenshot/draw", async (importOriginal) => ({
   drawDoc: vi.fn(),
   flatten: vi.fn(),
 }));
+import type { ReactElement } from "react";
+import { Translator } from "@snaptocursor/i18n";
+import enSettings from "../../../locales/en/settings.ftl?raw";
+import { Provider } from "../src/i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { drawDoc, flatten } from "../src/screenshot/draw";
@@ -70,7 +74,7 @@ async function flush() {
   });
 }
 
-async function renderEditor(init: Partial<typeof INIT> = {}) {
+async function renderEditor(init: Partial<typeof INIT> = {}, wrap: (e: ReactElement) => ReactElement = (e) => e) {
   vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
     if (cmd === "screenshot_current") return { ...INIT, ...init };
     if (cmd === "screenshot_done") return doneResult;
@@ -79,7 +83,7 @@ async function renderEditor(init: Partial<typeof INIT> = {}) {
     }
     return null;
   });
-  render(<Editor />);
+  render(wrap(<Editor />));
   await flush();
   return screen.getByTestId("editor-stage");
 }
@@ -118,6 +122,12 @@ function calls(cmd: string) {
 const menu = () => screen.queryByRole("toolbar", { name: "Mark" });
 
 describe("screenshot editor", () => {
+  it("Editor toolbar renders in en-XA", async () => {
+    await renderEditor({}, (e) => <Provider translator={new Translator("en-XA", enSettings)}>{e}</Provider>);
+    expect(screen.queryByRole("button", { name: "Pencil" })).toBeNull();
+    expect(screen.getAllByRole("button").some((b) => b.getAttribute("aria-label")?.startsWith("⟦"))).toBe(true);
+  });
+
   it("drag_draws_an_arrow_and_opens_its_menu", async () => {
     const stage = await renderEditor();
     expect(menu()).toBeNull();

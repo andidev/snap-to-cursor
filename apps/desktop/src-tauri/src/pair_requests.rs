@@ -200,15 +200,15 @@ impl PairRequests {
 pub fn device_label(user_agent: &str) -> String {
     let ua = user_agent;
     let device = if ua.contains("iPhone") {
-        "iPhone"
+        "iPhone".to_string()
     } else if ua.contains("iPad") {
-        "iPad"
+        "iPad".to_string()
     } else if ua.contains("Android") {
-        "Android phone"
+        crate::i18n::t("pair-device-android", &[])
     } else if ua.contains("Macintosh") {
-        "Mac"
+        "Mac".to_string()
     } else {
-        "Phone"
+        crate::i18n::t("pair-device-phone", &[])
     };
     let browser = if ua.contains("CriOS") {
         Some("Chrome")
@@ -225,7 +225,7 @@ pub fn device_label(user_agent: &str) -> String {
     };
     match browser {
         Some(b) => format!("{device} \u{b7} {b}"),
-        None => device.to_string(),
+        None => device,
     }
 }
 

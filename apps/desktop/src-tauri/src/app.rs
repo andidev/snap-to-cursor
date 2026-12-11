@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use crate::commands::{self, SettingsState};
 use crate::config::{Paths, Ports, APP_NAME};
+use crate::i18n::t;
 use crate::delivery::{DeliverySettings, LatestCapture, PlatformDelivery, PlatformPermissions};
 use crate::mcp_server::{self, McpDeps};
 use crate::media::PlatformMedia;
@@ -29,18 +30,38 @@ const PAIR_LABEL: &str = "pair";
 const STATUS_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The menu's status line: the menu cannot show the dot Settings has, so it says it in words.
-fn phone_status_label(connected: bool) -> &'static str {
+fn phone_status_label(connected: bool) -> String {
     if connected {
-        "Phone connected"
+        t("tray-phone-connected", &[])
     } else {
-        "No phone connected"
+        t("tray-no-phone", &[])
     }
+}
+
+/// Each menu item with text that comes from `desktop.ftl`, and how to work that text out again.
+type Relabel = Box<dyn Fn() -> String + Send + Sync>;
+static TRAY_LABELS: std::sync::Mutex<Vec<(MenuItem<tauri::Wry>, Relabel)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Remembers how `item` gets its text, for [`relabel_tray`]; returns it.
+fn labelled(
+    item: MenuItem<tauri::Wry>,
+    text: impl Fn() -> String + Send + Sync + 'static,
+) -> MenuItem<tauri::Wry> {
+    TRAY_LABELS.lock().unwrap().push((item.clone(), Box::new(text)));
+    item
+}
+
+/// A menu item whose text is the message `id`.
+fn tray_item(app: &tauri::App, id: &str, message: &'static str) -> tauri::Result<MenuItem<tauri::Wry>> {
+    let item = MenuItemBuilder::with_id(id, t(message, &[])).build(app)?;
+    Ok(labelled(item, move || t(message, &[])))
 }
 
 /// Build the settings window, hidden until `show_window` shows it.
 fn build_settings(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     WebviewWindowBuilder::new(app, SETTINGS_LABEL, WebviewUrl::App("index.html".into()))
-        .title(format!("{APP_NAME} Settings"))
+        .title(t("window-settings", &[]))
         .inner_size(520.0, 760.0)
         .visible(false)
         .on_page_load(|w, p| {
@@ -54,7 +75,7 @@ fn build_settings(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
 /// The small "Connect a phone" window: only the pairing QR code, from the same page as Settings.
 fn build_pair(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     WebviewWindowBuilder::new(app, PAIR_LABEL, WebviewUrl::App("index.html#pair".into()))
-        .title("Connect a Phone")
+        .title(t("window-connect-phone", &[]))
         .inner_size(340.0, 540.0)
         .resizable(false)
         .minimizable(false)
@@ -427,6 +448,8 @@ pub fn run() {
             commands::set_launch_at_login,
             commands::get_appearance,
             commands::set_appearance,
+            commands::get_language,
+            commands::set_language,
             commands::open_save_folder,
             commands::set_cleanup_days,
             commands::set_saved_days,
@@ -490,24 +513,24 @@ pub fn run() {
             // Before anything writes there: no data folder means a new install.
             let new_install = !paths.data_dir.exists();
             enable_autostart_on_first_run(app.handle(), &paths);
+            // The owner's language, before the menu or any window has text.
+            let language = Arc::new(crate::i18n::setting::LanguageSetting::load(
+                &paths.data_dir.join("language.json"),
+            ));
+            crate::i18n::set_current(&crate::i18n::resolve_now(&language.get()));
+            app.manage(language);
 
             let phone_status = MenuItemBuilder::with_id("phone-status", phone_status_label(false))
                 .enabled(false)
                 .build(app)?;
-            let connect =
-                MenuItemBuilder::with_id("connect-phone", "Connect a phone…").build(app)?;
-            let settings = MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
-            let check_updates =
-                MenuItemBuilder::with_id("check-updates", updates::CHECK_MENU_TEXT).build(app)?;
-            let save_folder =
-                MenuItemBuilder::with_id("save-folder", "Open save folder").build(app)?;
-            let test_request =
-                MenuItemBuilder::with_id("test-request", "Send test request").build(app)?;
-            let report_issue =
-                MenuItemBuilder::with_id("report-issue", "Report an issue…").build(app)?;
-            let request_feature =
-                MenuItemBuilder::with_id("request-feature", "Request a feature…").build(app)?;
-            let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
+            let connect = tray_item(app, "connect-phone", "tray-connect-phone")?;
+            let settings = tray_item(app, "settings", "tray-settings")?;
+            let check_updates = tray_item(app, "check-updates", "tray-check-updates")?;
+            let save_folder = tray_item(app, "save-folder", "tray-open-save-folder")?;
+            let test_request = tray_item(app, "test-request", "tray-send-test-request")?;
+            let report_issue = tray_item(app, "report-issue", "tray-report-issue")?;
+            let request_feature = tray_item(app, "request-feature", "tray-request-feature")?;
+            let quit = tray_item(app, "quit", "tray-quit")?;
             let ports = Ports::load(&paths.settings_file);
             // The screenshot and record shortcuts' defaults swapped: move old ones, once.
             crate::recording::settings::swap_old_default_shortcuts(&paths.data_dir);
@@ -542,6 +565,8 @@ pub fn run() {
             // Keep the menu's status line current. Presence goes stale on a timer, so it is
             // polled; the text only changes when the state does.
             let status_presence = presence.clone();
+            let label_presence = presence.clone();
+            labelled(phone_status.clone(), move || phone_status_label(label_presence.connected()));
             tauri::async_runtime::spawn(async move {
                 let mut shown = false;
                 let mut tick = tokio::time::interval(STATUS_POLL);
@@ -762,14 +787,14 @@ pub fn run() {
                 },
             ) {
                 eprintln!("phone server could not bind port {}: {e}", ports.phone);
-                let label = format!(
-                    "Port {} is in use \u{2014} change it in settings.json",
-                    ports.phone
-                );
+                let port = ports.phone;
+                let label = t("tray-port-in-use", &[("port", port.to_string().into())]);
                 settings_state.add_problem(label.clone());
                 let warning = MenuItemBuilder::with_id("port-in-use", label)
                     .enabled(false)
                     .build(app)?;
+                let warning =
+                    labelled(warning, move || t("tray-port-in-use", &[("port", port.to_string().into())]));
                 menu = menu.separator().item(&warning);
             }
             if let Err(e) = start_mcp_server(
@@ -780,14 +805,15 @@ pub fn run() {
                 mac_delivery,
             ) {
                 eprintln!("MCP server could not bind port {}: {e}", ports.mcp);
-                let label = format!(
-                    "Agent port {} is in use \u{2014} change it in settings.json",
-                    ports.mcp
-                );
+                let port = ports.mcp;
+                let label = t("tray-agent-port-in-use", &[("port", port.to_string().into())]);
                 settings_state.add_problem(label.clone());
                 let warning = MenuItemBuilder::with_id("mcp-port-in-use", label)
                     .enabled(false)
                     .build(app)?;
+                let warning = labelled(warning, move || {
+                    t("tray-agent-port-in-use", &[("port", port.to_string().into())])
+                });
                 menu = menu.separator().item(&warning);
             }
             let tray_delivery = settings_state.delivery.clone();
@@ -801,8 +827,11 @@ pub fn run() {
                 keep_screenshot_item_in_step(&menu, item, shortcut_warning, &screenshots);
                 app.manage(EditorMenuItem {
                     menu: menu.clone(),
-                    item: MenuItemBuilder::with_id(SHOW_EDITOR_ID, "Show Screenshot Editor")
-                        .build(app)?,
+                    item: labelled(
+                        MenuItemBuilder::with_id(SHOW_EDITOR_ID, t("tray-show-screenshot-editor", &[]))
+                            .build(app)?,
+                        || t("tray-show-screenshot-editor", &[]),
+                    ),
                     shown: AtomicBool::new(false),
                 });
             }
@@ -827,7 +856,7 @@ pub fn run() {
                     "test-request" => {
                         tray_queue.create(
                             CaptureKind::Photo,
-                            "Test: take any photo".into(),
+                            t("tray-test-request-text", &[]),
                             None,
                             1,
                         );
@@ -927,6 +956,18 @@ pub fn run() {
 const SHOW_EDITOR_ID: &str = "show-screenshot-editor";
 
 /// The menu's "Show Screenshot Editor", which is in the menu only while an editor is open.
+/// Sets every menu item's text again, in the language now in use. Off the main thread: the
+/// item setters marshal to it and wait.
+pub fn relabel_tray(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for (item, text) in TRAY_LABELS.lock().unwrap().iter() {
+            let _ = item.set_text(text());
+        }
+        crate::recording::ui::relabel(&app);
+    });
+}
+
 struct EditorMenuItem {
     menu: Menu<tauri::Wry>,
     item: MenuItem<tauri::Wry>,
@@ -959,11 +1000,12 @@ pub fn show_editor_menu_item(app: &AppHandle, show: bool) {
 /// can't show leaves the item without one.
 fn take_screenshot_item(app: &AppHandle, shortcut: &str) -> tauri::Result<MenuItem<tauri::Wry>> {
     const ID: &str = "take-screenshot";
-    const TEXT: &str = "Take Screenshot";
-    MenuItemBuilder::with_id(ID, TEXT)
+    let text = t("tray-take-screenshot", &[]);
+    let item = MenuItemBuilder::with_id(ID, &text)
         .accelerator(shortcut)
         .build(app)
-        .or_else(|_| MenuItemBuilder::with_id(ID, TEXT).build(app))
+        .or_else(|_| MenuItemBuilder::with_id(ID, &text).build(app))?;
+    Ok(labelled(item, || t("tray-take-screenshot", &[])))
 }
 
 /// A shortcut changed in Settings: show it on "Take Screenshot", and drop the launch's "in
@@ -1007,7 +1049,14 @@ fn keep_update_item_in_step(
     menu: &Menu<tauri::Wry>,
     updates: &Arc<Updates>,
 ) -> tauri::Result<()> {
-    let item: MenuItem<tauri::Wry> = MenuItemBuilder::with_id("update", "Update").build(app)?;
+    let item: MenuItem<tauri::Wry> = MenuItemBuilder::with_id("update", "update").build(app)?;
+    let label_phases = updates.subscribe();
+    let label_self_update = updates.self_update();
+    let item = labelled(item, move || {
+        updates::menu_label(&label_phases.borrow(), label_self_update)
+            .map(|(text, _)| text)
+            .unwrap_or_default()
+    });
     let separator = PredefinedMenuItem::separator(app)?;
     let menu = menu.clone();
     let mut phases = updates.subscribe();

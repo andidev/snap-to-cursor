@@ -1,5 +1,12 @@
 import { useEffect, useState, type ReactNode } from "react";
 import QRCode from "qrcode";
+import { rich, type TFn } from "@snaptocursor/i18n";
+import { english, useT } from "./i18n";
+
+const englishT: TFn = (id, args) => english.t(id, args);
+
+/** Which the messages call the computer: `mac` ("Mac") or `pc` ("PC"), the `$computer` argument. */
+export type Computer = "mac" | "pc";
 
 /** A macOS-style button: small, white, hairline edge. */
 export function MacButton({
@@ -27,6 +34,7 @@ export function Dot({ color }: { color: string }) {
 
 /** The pairing URL as a QR code, drawn at twice `size` for Retina screens. */
 export function PairingQr({ url, size = 132 }: { url: string; size?: number }) {
+  const t = useT();
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
@@ -35,7 +43,7 @@ export function PairingQr({ url, size = 132 }: { url: string; size?: number }) {
       live = false;
     };
   }, [url, size]);
-  return src ? <img src={src} alt="Pairing QR code" width={size} height={size} className="shrink-0" /> : null;
+  return src ? <img src={src} alt={t("settings-pairing-qr")} width={size} height={size} className="shrink-0" /> : null;
 }
 
 export function Group({
@@ -77,42 +85,42 @@ export interface AgentRequest {
 }
 
 /** What to tell the owner under the QR code: a phone that connected before has a Home Screen icon. */
-export function scanHint(phoneSeen: boolean): { title: string; detail: string } {
+export function scanHint(phoneSeen: boolean, t: TFn = englishT): { title: string; detail: string } {
   return {
-    title: "Scan with your phone's camera",
-    detail: phoneSeen
-      ? "Or open SnapToCursor from your phone's Home Screen."
-      : "Then add the page to your Home Screen to open it in one tap.",
+    title: t("settings-scan-title"),
+    detail: phoneSeen ? t("settings-scan-open-from-home") : t("settings-scan-add-to-home"),
   };
 }
 
 /** "Pair a phone?": the code both screens show, and Allow or Deny. */
 export function PairRequestBox({
   request,
-  computer = "Mac",
+  computer = "mac",
   onAnswer,
 }: {
   request: PairRequest;
-  /** "Mac" or "PC". */
-  computer?: string;
+  /** Which the messages call this computer: Mac or PC. */
+  computer?: Computer;
   onAnswer: (allow: boolean) => void;
 }) {
+  const t = useT();
   return (
-    <div role="alertdialog" aria-label="Pair a phone?">
+    <div role="alertdialog" aria-label={t("settings-pair-request-label")}>
       <Group tone="warn">
         <div className="space-y-2.5 px-3.5 py-3 text-left">
           <p className="leading-[1.45]">
-            <b className="font-semibold">Pair a phone?</b> {request.device} is asking to send captures to this {computer}. Allow
-            it only if your phone shows this code:
+            {rich(t("settings-pair-request", { device: request.device, computer }), {
+              b: (c) => <b className="font-semibold">{c}</b>,
+            })}
           </p>
-          <p aria-label="Pairing code" className="font-mono text-[22px] font-semibold tracking-[0.3em]">
+          <p aria-label={t("settings-pairing-code")} className="font-mono text-[22px] font-semibold tracking-[0.3em]">
             {request.code}
           </p>
           <div className="flex gap-2">
             <MacButton primary onClick={() => onAnswer(true)}>
-              Allow
+              {t("settings-allow")}
             </MacButton>
-            <MacButton onClick={() => onAnswer(false)}>Deny</MacButton>
+            <MacButton onClick={() => onAnswer(false)}>{t("settings-deny")}</MacButton>
           </div>
         </div>
       </Group>
@@ -120,15 +128,14 @@ export function PairRequestBox({
   );
 }
 
-const KIND_NOUN: Record<AgentRequest["kind"], string> = { photo: "a photo", video: "a video", file: "a file" };
-
 /** An agent is waiting and no phone is connected: say what it wants, above the way to connect one. */
 export function AgentWaiting({ request }: { request: AgentRequest }) {
+  const t = useT();
   return (
-    <div role="status" aria-label="An agent is waiting">
+    <div role="status" aria-label={t("settings-agent-waiting-label")}>
       <Group tone="warn">
         <div className="px-3.5 py-2.5 text-left leading-[1.45]">
-          <b className="font-semibold">An agent wants {KIND_NOUN[request.kind]}</b>
+          <b className="font-semibold">{t("settings-agent-wants", { kind: request.kind })}</b>
           <p className="line-clamp-2 text-muted">“{request.prompt}”</p>
         </div>
       </Group>
@@ -156,12 +163,11 @@ export function FolderIcon() {
 }
 
 /** How long ago the last update check ran, from unix seconds. */
-export function checkedAgo(checkedAt: number | null, nowSeconds: number): string {
-  if (checkedAt == null) return "Not checked yet";
+export function checkedAgo(checkedAt: number | null, nowSeconds: number, t: TFn = englishT): string {
+  if (checkedAt == null) return t("settings-not-checked");
   const ago = Math.max(0, nowSeconds - checkedAt);
-  const say = (n: number, unit: string) => `Checked ${n} ${unit}${n === 1 ? "" : "s"} ago`;
-  if (ago < 60) return "Checked just now";
-  if (ago < 3600) return say(Math.floor(ago / 60), "minute");
-  if (ago < 86400) return say(Math.floor(ago / 3600), "hour");
-  return say(Math.floor(ago / 86400), "day");
+  if (ago < 60) return t("settings-checked-just-now");
+  if (ago < 3600) return t("settings-checked-minutes-ago", { count: Math.floor(ago / 60) });
+  if (ago < 86400) return t("settings-checked-hours-ago", { count: Math.floor(ago / 3600) });
+  return t("settings-checked-days-ago", { count: Math.floor(ago / 86400) });
 }

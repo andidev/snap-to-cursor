@@ -31,7 +31,10 @@
     ],
     "macOS": {
       "signingIdentity": "-",
-      "entitlements": "Entitlements.plist"
+      "entitlements": "Entitlements.plist",
+      "files": {
+        "Resources/en.lproj/InfoPlist.strings": "../../../locales/macos/en.lproj/InfoPlist.strings"
+      }
     },
     "createUpdaterArtifacts": true,
     "fileAssociations": [

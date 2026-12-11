@@ -32,3 +32,36 @@ pub struct NoNotifier;
 impl Notifier for NoNotifier {
     fn notify(&self, _title: &str, _body: &str) {}
 }
+
+/// The owner's notification title when an agent asks for a capture and no phone is connected,
+/// in the app's language. (Owner text: the agent's own messages stay English in `mcp_server`.)
+pub fn agent_waiting_title(kind: crate::store::CaptureKind) -> String {
+    agent_waiting_title_in(&crate::i18n::current(), kind)
+}
+
+fn agent_waiting_title_in(tag: &str, kind: crate::store::CaptureKind) -> String {
+    use crate::store::CaptureKind;
+    let id = match kind {
+        CaptureKind::Photo => "notify-agent-asks-photo",
+        CaptureKind::Video => "notify-agent-asks-video",
+        CaptureKind::File => "notify-agent-asks-file",
+        // Agents never request screenshots or screen recordings.
+        CaptureKind::Screenshot => "notify-agent-asks-screenshot",
+        CaptureKind::Recording => "notify-agent-asks-recording",
+    };
+    crate::i18n::format_in(tag, id, &[])
+}
+
+#[cfg(test)]
+mod agent_waiting_tests {
+    use super::*;
+    use crate::store::CaptureKind;
+
+    #[test]
+    fn agent_waiting_title_is_in_the_owners_language() {
+        assert_eq!(agent_waiting_title_in("en", CaptureKind::Photo), "An agent is asking for a photo");
+        assert_eq!(agent_waiting_title_in("en", CaptureKind::Recording), "An agent is asking for a screen recording");
+        let pseudo = agent_waiting_title_in(crate::i18n::PSEUDO, CaptureKind::Video);
+        assert!(pseudo.starts_with('⟦') && !pseudo.contains("video"), "{pseudo}");
+    }
+}

@@ -1,3 +1,4 @@
+import { useT } from "./i18n";
 import { useRef, type KeyboardEvent } from "react";
 import { CameraIcon, CloseIcon, PaperclipIcon, ProgressRing } from "./icons";
 
@@ -30,8 +31,9 @@ export function Shutter({
   onPick: (file: File) => void;
   onCancel: () => void;
 }) {
+  const t = useT();
   const input = useRef<HTMLInputElement>(null);
-  const name = { photo: "Take photo", video: "Record video", file: "Choose file" }[kind];
+  const name = { photo: t("phone-take-photo"), video: t("phone-record-video"), file: t("phone-choose-file") }[kind];
   const face = {
     photo: "bg-ink",
     video: "bg-paper shadow-[inset_0_0_0_3px_var(--color-ink)]",
@@ -44,12 +46,12 @@ export function Shutter({
   if (sending !== null) {
     return (
       <div className="flex flex-col items-center gap-3">
-        <button type="button" aria-label="Cancel" onClick={onCancel} className={base}>
+        <button type="button" aria-label={t("phone-cancel")} onClick={onCancel} className={base}>
           <ProgressRing percent={sending} />
           <CloseIcon color={kind === "photo" ? "#fff" : "var(--color-ink)"} />
         </button>
         <span className="text-[13px] text-muted" aria-hidden="true">
-          Cancel
+          {t("phone-cancel")}
         </span>
       </div>
     );

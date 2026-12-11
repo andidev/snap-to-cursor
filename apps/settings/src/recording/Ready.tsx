@@ -16,6 +16,8 @@ import {
   useRecordingState,
   type Rect,
 } from "./state";
+import { rich } from "@snaptocursor/i18n";
+import { useT } from "../i18n";
 
 type Corner = "nw" | "ne" | "sw" | "se";
 const CORNERS: Corner[] = ["nw", "ne", "sw", "se"];
@@ -48,6 +50,7 @@ const norm = (a: { x: number; y: number }, b: { x: number; y: number }): Rect =>
  * when the start failed, to try again.
  */
 export default function Ready() {
+  const t = useT();
   const s = useRecordingState();
   const phase = s?.phase;
   const [draft, setDraft] = useState<Rect | null>(null);
@@ -317,12 +320,12 @@ export default function Ready() {
 
   const label = area || resizing ? (
     <>
-      {`${Math.round(r.w)} × ${Math.round(r.h)}`} <span className="font-sans text-white/70">· drag to move, a corner to resize</span>
+      {`${Math.round(r.w)} × ${Math.round(r.h)}`} <span className="font-sans text-white/70">{t("rec-area-hint")}</span>
     </>
   ) : (
     <span className="font-sans">
-      {isWindowSource(s.source) ? s.source.window.title || "Window" : "Whole screen"}
-      {win && <span className="text-white/70"> · follows the window{handles && " · drag it or a corner for an area"}</span>}
+      {isWindowSource(s.source) ? s.source.window.title || t("rec-window") : t("rec-whole-screen")}
+      {win && <span className="text-white/70"> {handles ? t("rec-follows-window-area") : t("rec-follows-window")}</span>}
     </span>
   );
   // The countdown just above a small area takes the label's place: the label goes under it.
@@ -395,7 +398,7 @@ export default function Ready() {
               type="button"
               tabIndex={-1}
               data-testid="count"
-              aria-label="Start recording"
+              aria-label={t("rec-start-recording")}
               // Held and dragged, it moves the area like the rest of it; clicked, it starts.
               onMouseDown={handles ? startMove : undefined}
               onClick={() => {
@@ -415,7 +418,7 @@ export default function Ready() {
             </div>
           )}
           <div className="whitespace-nowrap rounded-md bg-black/75 px-2 py-1 text-[11px] text-white/85">
-            {!onKey ? "Any key cancels" : focused ? "Any key starts · Esc cancels" : "Keys go to another app · click here"}
+            {!onKey ? t("rec-any-key-cancels") : focused ? t("rec-any-key-starts") : t("rec-keys-elsewhere")}
           </div>
         </div>
       )}
@@ -423,26 +426,28 @@ export default function Ready() {
       {!countdown && (
         <div className={`${DARK} absolute -translate-x-1/2`} style={{ left: cx, top: barTop }}>
           {denied ? (
-            <button type="button" className={`${DARK_BTN} bg-hud-lit text-hud-warn`} title="Microphone" onClick={toggleMic}>
-              {I.micOff}Mic
+            <button type="button" className={`${DARK_BTN} bg-hud-lit text-hud-warn`} title={t("rec-microphone")} onClick={toggleMic}>
+              {I.micOff}
+              {t("rec-mic")}
             </button>
           ) : (
             <button
               type="button"
               aria-pressed={micOn}
-              title={micOn ? "Microphone on (click for Off)" : "Microphone off (click to turn on)"}
+              title={micOn ? t("rec-mic-on") : t("rec-mic-off")}
               className={`${DARK_BTN} ${micOn ? "bg-hud-lit" : ""}`}
               onClick={toggleMic}
             >
-              {micOn ? I.mic : I.micOff}Mic
+              {micOn ? I.mic : I.micOff}
+              {t("rec-mic")}
               <OffTag off={!micOn} />
             </button>
           )}
           {s.computer_audio && (
             <span
               role="img"
-              aria-label="Records computer audio"
-              title="Records computer audio (change in Settings)"
+              aria-label={t("rec-computer-audio")}
+              title={t("rec-computer-audio-hint")}
               className="flex h-[26px] min-w-[26px] items-center justify-center text-hud-dim"
             >
               {I.speaker}
@@ -452,29 +457,30 @@ export default function Ready() {
             <button
               type="button"
               aria-pressed={showClicks}
-              title="Show clicks: draws a ring where you click into the video. Agents always get the clicks as text."
+              title={t("picker-show-clicks-hint")}
               className={`${DARK_BTN} ${showClicks ? "bg-hud-lit" : ""}`}
               onClick={toggleClicks}
             >
               {/* On has the hover's colour: under the mouse, only "off" shows that it changed. */}
-              {I.clicks}Show clicks
+              {I.clicks}
+              {t("picker-show-clicks")}
               <OffTag off={!showClicks} />
             </button>
           )}
           <span className="mx-0.5 h-4 w-px bg-hud-sep" />
           <button
             type="button"
-            title="Record (Enter)"
+            title={t("rec-record-hint")}
             className={`${DARK_BTN} bg-danger px-2.5 font-semibold hover:!bg-[#c02418]`}
             onClick={record}
           >
             <span className="h-[9px] w-[9px] rounded-full bg-white" />
-            Record <span className="text-[10px] font-medium text-white/65">↵</span>
+            {t("rec-record")} <span className="text-[10px] font-medium text-white/65">↵</span>
           </button>
           <button
             type="button"
-            aria-label="Cancel"
-            title="Cancel (Esc)"
+            aria-label={t("settings-cancel")}
+            title={t("picker-cancel-hint")}
             className={DARK_BTN}
             onClick={() => void invoke("recording_discard").catch(() => {})}
           >
@@ -488,7 +494,7 @@ export default function Ready() {
           className="absolute max-w-[420px] -translate-x-1/2 rounded-[10px] bg-hud px-3 py-2 text-[12px] leading-[1.45] text-hud-warn shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,0.25)]"
           style={{ left: cx, top: barTop + 44 > bottom - 40 ? Math.max(8, barTop - 44) : barTop + 44 }}
         >
-          Couldn't start the recording: {error}
+          {t("rec-start-failed", { error })}
         </div>
       )}
       {!countdown && denied && (
@@ -496,22 +502,23 @@ export default function Ready() {
           className="absolute w-[270px] rounded-[10px] bg-hud px-3 py-2.5 text-[12px] leading-[1.45] text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,0.25)]"
           style={{ left: Math.min(cx + 200, W - 280), top: Math.max(8, barTop - 30) }}
         >
-          <b className="font-semibold">Microphone is off for SnapToCursor.</b> Turn it on in {isPc() ? "Settings" : "System Settings"} to
-          record your voice. The recording still works without it.
+          {rich(t("rec-mic-denied", { platform: isPc() ? "pc" : "mac" }), {
+            b: (c) => <b className="font-semibold">{c}</b>,
+          })}
           <div className="mt-2 flex gap-1.5">
             <button
               type="button"
               className="h-6 cursor-pointer rounded-md bg-hud-on px-2.5 text-[12px] font-semibold text-hud-on-fg"
               onClick={() => void invoke("recording_open_mic_settings").catch(() => {})}
             >
-              {isPc() ? "Open Settings" : "Open System Settings"}
+              {isPc() ? t("settings-open-settings") : t("rec-open-system-settings")}
             </button>
             <button
               type="button"
               className="h-6 cursor-pointer rounded-md bg-transparent px-2.5 text-[12px] text-hud-fg shadow-[inset_0_0_0_0.5px_var(--color-hud-sep)]"
               onClick={() => setPopDismissed(true)}
             >
-              Not now
+              {t("rec-not-now")}
             </button>
           </div>
         </div>
@@ -526,11 +533,14 @@ export default function Ready() {
  * and its buttons don't move under the mouse.
  */
 function OffTag({ off }: { off: boolean }) {
+  const t = useT();
   return off ? (
     <span data-testid="off-tag" className="text-hud-dim">
-      {" off"}
+      {" "}
+      {t("rec-off")}
     </span>
   ) : (
-    <span data-testid="off-tag" aria-hidden="true" className="invisible after:content-['off']" />
+    // The word is drawn by CSS, so it holds its width without joining the button's name.
+    <span data-testid="off-tag" data-off={` ${t("rec-off")}`} aria-hidden="true" className="invisible after:content-[attr(data-off)]" />
   );
 }

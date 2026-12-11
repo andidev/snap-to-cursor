@@ -1,4 +1,5 @@
 import { useRef, useState, type PointerEvent } from "react";
+import { useT } from "./i18n";
 import { decline, type PendingRequest } from "./api";
 import { ApiError, describeFailure } from "./errors";
 
@@ -34,13 +35,16 @@ export function RequestPrompt({
   onDeclined: () => void;
   onDismiss: () => void;
 }) {
+  const t = useT();
   const [declining, setDeclining] = useState(false);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
   const isVideo = request.kind === "video";
   const ask = isVideo
-    ? `An agent asks for a video${request.max_seconds ? `, about ${request.max_seconds} s` : ""}`
-    : "An agent asks for a photo";
+    ? request.max_seconds
+      ? t("phone-asks-video-seconds", { seconds: request.max_seconds })
+      : t("phone-asks-video")
+    : t("phone-asks-photo");
 
   const send = () => {
     setError(null);
@@ -70,17 +74,17 @@ export function RequestPrompt({
 
   let footer;
   if (outcome === "sent") {
-    footer = <p className="mt-4 text-[15px] font-semibold text-ok">Sent to the agent</p>;
+    footer = <p className="mt-4 text-[15px] font-semibold text-ok">{t("phone-sent-to-agent")}</p>;
   } else if (outcome === "declined") {
-    footer = <p className="mt-4 text-[15px] font-semibold text-muted">Declined</p>;
+    footer = <p className="mt-4 text-[15px] font-semibold text-muted">{t("phone-declined")}</p>;
   } else if (gone) {
     footer = (
       <div className="mt-4">
         <p role="alert" className="text-[15px] text-danger">
-          {describeFailure({ status: 404 })}
+          {describeFailure({ status: 404 }, t)}
         </p>
         <button type="button" onClick={onDismiss} className="mt-3 h-11 rounded-full bg-haze px-5 text-[15px] font-semibold">
-          Dismiss
+          {t("phone-dismiss")}
         </button>
       </div>
     );
@@ -95,8 +99,8 @@ export function RequestPrompt({
       >
         <input
           type="text"
-          aria-label="Reason (optional)"
-          placeholder="Reason (optional)"
+          aria-label={t("phone-reason")}
+          placeholder={t("phone-reason")}
           enterKeyHint="send"
           value={reason}
           onChange={(e) => setReason(e.target.value)}
@@ -104,10 +108,10 @@ export function RequestPrompt({
         />
         <div className="flex gap-2">
           <button type="button" {...onTap(send)} className="h-11 rounded-full bg-ink px-5 text-[15px] font-semibold text-paper">
-            Decline
+            {t("phone-decline")}
           </button>
           <button type="button" {...onTap(() => setDeclining(false))} className="h-11 rounded-full bg-haze px-5 text-[15px] font-semibold">
-            Keep
+            {t("phone-keep")}
           </button>
         </div>
       </form>
@@ -125,7 +129,7 @@ export function RequestPrompt({
           }}
           className="underline underline-offset-[3px] disabled:opacity-40"
         >
-          Decline
+          {t("phone-decline")}
         </button>
       </div>
     );

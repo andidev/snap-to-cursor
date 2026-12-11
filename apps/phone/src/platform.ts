@@ -9,9 +9,9 @@ export function hostPlatform(doc: Document = document): HostPlatform {
   return value === "windows" || value === "linux" ? value : "mac";
 }
 
-/** What the page calls the computer: "Mac" or "PC". */
-export function computer(doc: Document = document): string {
-  return hostPlatform(doc) === "mac" ? "Mac" : "PC";
+/** Which computer the messages name: `mac` ("Mac") or `pc` ("PC"), the `$computer` argument. */
+export function computerKind(doc: Document = document): "mac" | "pc" {
+  return hostPlatform(doc) === "mac" ? "mac" : "pc";
 }
 
 /** The paste keys on that computer: "⌘V" or "Ctrl+V". */

@@ -428,16 +428,9 @@ impl SnapServer {
             .queue
             .create(kind, prompt.clone(), max_seconds, frames);
         if !self.deps.presence.connected() {
-            let title = match kind {
-                CaptureKind::Photo => "An agent is asking for a photo",
-                CaptureKind::Video => "An agent is asking for a video",
-                CaptureKind::File => "An agent is asking for a file",
-                // Agents never request screenshots.
-                CaptureKind::Screenshot => "An agent is asking for a screenshot",
-                // Nor screen recordings.
-                CaptureKind::Recording => "An agent is asking for a screen recording",
-            };
-            self.deps.notifier.notify(title, &prompt);
+            // The owner's notification, in the owner's language (built in `notify`).
+            let title = crate::notify::agent_waiting_title(kind);
+            self.deps.notifier.notify(&title, &prompt);
             (self.deps.on_no_phone)();
         }
         self.wait_and_render(&request.id, kind, frames, timeout(timeout_seconds), waiter)

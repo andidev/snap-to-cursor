@@ -8,6 +8,7 @@ pub mod debug_hooks;
 pub mod delivery;
 pub mod hidden;
 pub mod hostname;
+pub mod i18n;
 #[cfg(target_os = "macos")]
 pub mod macos_prompts;
 pub mod mcp_server;

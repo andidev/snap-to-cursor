@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { describeDelivery, describeFailure, describePairFailure } from "../src/errors";
-import { computer, hostPlatform, pasteKeys } from "../src/platform";
+import { computerKind, hostPlatform, pasteKeys } from "../src/platform";
 
 function servedBy(platform: string | null) {
   document.head.querySelector('meta[name="snaptocursor-platform"]')?.remove();
@@ -16,21 +16,21 @@ afterEach(() => servedBy(null));
 describe("hostPlatform", () => {
   it("is a Mac without the tag, as from an app before Windows support", () => {
     expect(hostPlatform()).toBe("mac");
-    expect(computer()).toBe("Mac");
+    expect(computerKind()).toBe("mac");
     expect(pasteKeys()).toBe("⌘V");
   });
 
   it("reads Windows from the tag", () => {
     servedBy("windows");
     expect(hostPlatform()).toBe("windows");
-    expect(computer()).toBe("PC");
+    expect(computerKind()).toBe("pc");
     expect(pasteKeys()).toBe("Ctrl+V");
   });
 
   it("reads Linux from the tag", () => {
     servedBy("linux");
     expect(hostPlatform()).toBe("linux");
-    expect(computer()).toBe("PC");
+    expect(computerKind()).toBe("pc");
     expect(pasteKeys()).toBe("Ctrl+V");
   });
 

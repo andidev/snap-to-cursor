@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use tauri::menu::{Menu, MenuItem as TauriItem, MenuItemBuilder, PredefinedMenuItem};
 use tauri::{AppHandle, Wry};
 
+use crate::i18n::t;
 use crate::recording::keys::Key;
 use crate::recording::session::Phase;
 
@@ -28,8 +29,6 @@ pub const SEPARATOR: &str = "rec-separator";
 pub const FAILED_HEADER: &str = "rec-failed-header";
 pub const RETRY_EXPORT: &str = "rec-retry-export";
 pub const OPEN_FAILED: &str = "rec-open-failed";
-/// Shown on Record Screen below macOS 15.
-pub const NEEDS_MACOS_15: &str = "Needs macOS 15";
 /// The menu shows the Show Screenshot Editor item right after Take Screenshot.
 const SHOW_SCREENSHOT_EDITOR: &str = "show-screenshot-editor";
 
@@ -40,7 +39,7 @@ pub struct MenuItem {
     pub text: String,
     pub enabled: bool,
     /// Extra words after the text (the menu can't right-align them).
-    pub accessory: Option<&'static str>,
+    pub accessory: Option<String>,
     /// Shows the record shortcut as its accelerator.
     pub record_accel: bool,
 }
@@ -74,32 +73,33 @@ pub fn menu_model(
         record_accel: false,
     };
     let separator = item(SEPARATOR, "", false);
-    let take_screenshot = item(TAKE_SCREENSHOT, "Take Screenshot", true);
+    let take_screenshot = item(TAKE_SCREENSHOT, &t("tray-take-screenshot", &[]), true);
     // Greyed while a recording, its editor or its export is open.
     let idle = phase == Phase::Idle;
     let record_screen = MenuItem {
-        accessory: (!supported).then_some(NEEDS_MACOS_15),
+        // Shown on Record Screen below macOS 15.
+        accessory: (!supported).then(|| t("rec-menu-needs-macos-15", &[])),
         record_accel: supported,
-        ..item(RECORD_SCREEN, "Record Screen", supported && idle)
+        ..item(RECORD_SCREEN, &t("rec-menu-record-screen", &[]), supported && idle)
     };
-    let edit_last = item(EDIT_LAST, "Edit Last Capture", idle);
+    let edit_last = item(EDIT_LAST, &t("rec-menu-edit-last", &[]), idle);
     match phase {
         Phase::Recording | Phase::Paused => vec![
             item(
                 HEADER,
-                &format!("Recording · {}", fmt_elapsed(elapsed_ms)),
+                &t("rec-menu-recording", &[("elapsed", fmt_elapsed(elapsed_ms).into())]),
                 false,
             ),
             MenuItem {
                 record_accel: true,
-                ..item(STOP, "Stop Recording", true)
+                ..item(STOP, &t("rec-menu-stop", &[]), true)
             },
             item(
                 PAUSE_RESUME,
-                if phase == Phase::Paused {
-                    "Resume"
+                &if phase == Phase::Paused {
+                    t("rec-menu-resume", &[])
                 } else {
-                    "Pause"
+                    t("rec-menu-pause", &[])
                 },
                 true,
             ),
@@ -108,18 +108,18 @@ pub fn menu_model(
         .chain(mic.map(|muted| {
             item(
                 MIC,
-                if muted {
-                    "Unmute Microphone"
+                &if muted {
+                    t("rec-menu-unmute", &[])
                 } else {
-                    "Mute Microphone"
+                    t("rec-menu-mute", &[])
                 },
                 true,
             )
         }))
         .chain([
-            item(RESTART, "Restart", true),
-            item(DISCARD, "Discard", true),
-            item(BACK, "Back to Area", true),
+            item(RESTART, &t("rec-menu-restart", &[]), true),
+            item(DISCARD, &t("rec-menu-discard", &[]), true),
+            item(BACK, &t("rec-menu-back", &[]), true),
             separator,
             take_screenshot,
         ])
@@ -127,19 +127,19 @@ pub fn menu_model(
         Phase::Exporting => vec![
             item(
                 HEADER,
-                &format!("Exporting recording… {exporting_pct}%"),
+                &t("rec-menu-exporting", &[("percent", exporting_pct.to_string().into())]),
                 false,
             ),
-            item(CANCEL_EXPORT, "Cancel", true),
+            item(CANCEL_EXPORT, &t("dialog-cancel", &[]), true),
             separator,
             take_screenshot,
             record_screen,
             edit_last,
         ],
         Phase::Idle if failed => vec![
-            item(FAILED_HEADER, "Couldn't save the recording", false),
-            item(RETRY_EXPORT, "Try again", true),
-            item(OPEN_FAILED, "Open in editor", true),
+            item(FAILED_HEADER, &t("rec-menu-save-failed", &[]), false),
+            item(RETRY_EXPORT, &t("rec-menu-try-again", &[]), true),
+            item(OPEN_FAILED, &t("rec-menu-open-in-editor", &[]), true),
             separator,
             take_screenshot,
             record_screen,
@@ -151,7 +151,7 @@ pub fn menu_model(
 
 /// The text a menu line shows.
 fn label(item: &MenuItem) -> String {
-    match item.accessory {
+    match &item.accessory {
         Some(a) => format!("{} \u{2014} {a}", item.text),
         None => item.text.clone(),
     }
@@ -342,7 +342,7 @@ mod tests {
         let old = menu_model(Phase::Idle, false, 0, 0, false, None);
         let record = find(&old, RECORD_SCREEN);
         assert!(!record.enabled);
-        assert_eq!(record.accessory, Some("Needs macOS 15"));
+        assert_eq!(record.accessory.as_deref(), Some("Needs macOS 15"));
         assert_eq!(label(record), "Record Screen \u{2014} Needs macOS 15");
 
         // Recording: the header with the time, Stop, Pause, Restart, Discard, Back to Area; Take
