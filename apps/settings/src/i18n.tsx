@@ -12,10 +12,14 @@ import enSource from "../../../locales/en/settings.ftl?raw";
 export const english = new Translator("en", enSource);
 export const { Provider, useT, useTranslator, T } = createI18n(english);
 
-/** What `get_language` returns: the saved choice, what it resolved to, and the offered languages. */
+/**
+ * What `get_language` returns: the saved choice, what it resolved to, what System would
+ * resolve to (the OS's language, named in the System choice), and the offered languages.
+ */
 export type LanguageInfo = {
   setting: string;
   resolved: string;
+  system: string;
   available: { tag: string; name: string }[];
 };
 

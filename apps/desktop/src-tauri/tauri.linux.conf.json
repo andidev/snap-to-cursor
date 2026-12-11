@@ -8,6 +8,7 @@
     "longDescription": "SnapToCursor sends photos, videos and files from your phone to your computer over your own Wi-Fi, and pastes them where you're typing or saves them to a folder. No cloud, no account, no phone app.",
     "linux": {
       "deb": {
+        "desktopTemplate": "linux/snaptocursor.desktop",
         "depends": ["gstreamer1.0-pipewire", "gstreamer1.0-plugins-good"],
         "recommends": ["ffmpeg", "libheif-examples", "gstreamer1.0-plugins-bad"]
       }

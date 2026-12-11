@@ -4,6 +4,7 @@
  */
 import { PSEUDO, Translator, createI18n, negotiate, type Args, type TFn } from "@snaptocursor/i18n";
 import enSource from "../../../locales/en/phone.ftl?raw";
+import languages from "../../../locales/languages.json";
 
 export const english = new Translator("en", enSource);
 export const { Provider, useT, T } = createI18n(english);
@@ -14,7 +15,9 @@ const sources = import.meta.glob<string>(["../../../locales/*/phone.ftl", "!../.
   import: "default",
 });
 const tagOf = (path: string) => path.split("/").at(-2)!;
-const available = ["en", ...Object.keys(sources).map(tagOf), PSEUDO];
+// The shipped languages (locales/languages.json); a folder that isn't shipped yet is never offered.
+const shipped = languages.filter((l) => l.status === "shipped").map((l) => l.tag);
+const available = [...shipped.filter((tag) => tag === "en" || Object.keys(sources).some((p) => tagOf(p) === tag)), PSEUDO];
 
 /** The language this page uses, loaded. */
 export async function loadTranslator(requested: readonly string[], search: string): Promise<Translator> {

@@ -21,6 +21,20 @@ describe("clampTrim (the same rule as Rust's RecSession::set_trim)", () => {
   });
 });
 
+describe("long takes", () => {
+  it("give the kept length in minutes and hours", () => {
+    expect(formatRange(0, 83_500, 83_500).range).toBe("0:00.0 – 1:23.5 · 1 min 23.5 s");
+    expect(formatRange(0, 4_981_300, 4_981_300)).toEqual({
+      range: "0:00.0 – 1:23:01.3 · 1 h 23 min 1.3 s",
+      of: "of 1:23:01.3",
+    });
+  });
+  it("give big sizes in GB, without digit grouping", () => {
+    expect(formatEstimate(1_234_000_000)).toBe("≈ 1.2 GB");
+    expect(formatEstimate(999_000_000)).toBe("≈ 999 MB");
+  });
+});
+
 describe("formatRange", () => {
   it("gives the kept range with its length, and the take's length", () => {
     expect(formatRange(3_100, 18_600, 21_400)).toEqual({ range: "0:03.1 – 0:18.6 · 15.5 s", of: "of 0:21.4" });
@@ -30,7 +44,7 @@ describe("formatRange", () => {
     expect(fmtTenths(2_400)).toBe("0:02.4");
     expect(fmtTenths(65_000)).toBe("1:05.0");
     expect(fmtTenths(65_049)).toBe("1:05.0");
-    expect(formatRange(0, 65_000, 65_000)).toEqual({ range: "0:00.0 – 1:05.0 · 65.0 s", of: "of 1:05.0" });
+    expect(formatRange(0, 65_000, 65_000)).toEqual({ range: "0:00.0 – 1:05.0 · 1 min 5.0 s", of: "of 1:05.0" });
   });
 
   it("gives the length as the shown end minus the shown start", () => {

@@ -1,5 +1,5 @@
 {
-  "available": ["en", "es", "pt-BR", "de", "fr", "ja", "zh-Hans"],
+  "available": ["en", "es", "pt-BR", "de", "fr", "ja", "zh-Hans", "sv"],
   "cases": [
     [["es-MX"], "es"],
     [["pt-PT"], "pt-BR"],
@@ -7,7 +7,8 @@
     [["zh-CN"], "zh-Hans"],
     [["zh-TW"], "en"],
     [["de-AT", "en-US"], "de"],
-    [["sv-SE"], "en"],
+    [["sv-SE"], "sv"],
+    [["nb-NO"], "en"],
     [[], "en"]
   ]
 }

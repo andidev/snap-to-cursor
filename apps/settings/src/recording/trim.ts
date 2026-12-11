@@ -73,9 +73,11 @@ export function estimateBytes(format: Format, e: EstimateInput): number {
   return frames * w * h * GIF_BYTES_PER_PX;
 }
 
-/** "≈ 4.2 MB"; under 1 MB in KB ("≈ 170 KB"), as a still screen's take is often tiny. */
+/** "≈ 4.2 MB"; under 1 MB in KB ("≈ 170 KB"), as a still screen's take is often tiny; from
+ * 1 GB on in GB ("≈ 1.2 GB"). */
 export function formatEstimate(bytes: number, t: TFn = englishT): string {
   const mb = bytes / 1_000_000;
+  if (mb >= 999.5) return t("rec-estimate-gb", { gb: Math.round(mb / 100) / 10 });
   if (mb < 0.95) return t("rec-estimate-kb", { kb: Math.max(1, Math.round(bytes / 1000)) });
   return mb >= 100 ? t("rec-estimate-mb-whole", { mb: Math.round(mb) }) : t("rec-estimate-mb", { mb: Math.round(mb * 10) / 10 });
 }
@@ -85,12 +87,25 @@ function tenthsOf(ms: number): number {
   return Math.floor(Math.max(0, ms) / 100);
 }
 
-/** `m:ss.s`, cut to tenths, like Rust's `fmt_time`: 2400 → "0:02.4". */
+/** `m:ss.s`, cut to tenths, like Rust's `fmt_time`: 2400 → "0:02.4". From an hour on,
+ * `h:mm:ss.s`. */
 export function fmtTenths(ms: number): string {
   const tenths = tenthsOf(ms);
-  const m = Math.floor(tenths / 600);
+  const h = Math.floor(tenths / 36_000);
+  const m = Math.floor(tenths / 600) % 60;
   const s = Math.floor(tenths / 10) % 60;
-  return `${m}:${String(s).padStart(2, "0")}.${tenths % 10}`;
+  const ss = `${String(s).padStart(2, "0")}.${tenths % 10}`;
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
+/** A length of `tenths` tenths of a second: "15.5 s", "1 min 23.5 s", "1 h 23 min 1.3 s". */
+function keptLength(tenths: number, t: TFn): string {
+  const seconds = (tenths % 600) / 10;
+  const minutes = Math.floor(tenths / 600) % 60;
+  const hours = Math.floor(tenths / 36_000);
+  if (hours > 0) return t("rec-kept-hours", { hours, minutes, seconds });
+  if (minutes > 0) return t("rec-kept-minutes", { minutes, seconds });
+  return t("rec-kept-seconds", { seconds });
 }
 
 /**
@@ -101,7 +116,7 @@ export function formatRange(start: number, end: number, total: number, t: TFn = 
   const kept = Math.max(0, tenthsOf(end) - tenthsOf(start));
   // The times are clock times, the same in every language; " · " splits them from the length.
   return {
-    range: `${fmtTenths(start)} – ${fmtTenths(end)} · ${t("rec-kept-seconds", { seconds: kept / 10 })}`,
+    range: `${fmtTenths(start)} – ${fmtTenths(end)} · ${keptLength(kept, t)}`,
     of: t("rec-of-total", { total: fmtTenths(total) }),
   };
 }

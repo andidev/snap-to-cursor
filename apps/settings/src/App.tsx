@@ -13,6 +13,7 @@ import {
   type AgentRequest,
   type Computer,
   type PairRequest,
+  type PhoneServer,
 } from "./ui";
 import type { GoesTo } from "./screenshot/GoesToToggle";
 import { ShortcutRecorder } from "./screenshot/ShortcutRecorder";
@@ -22,6 +23,8 @@ import { rich, type TFn } from "@snaptocursor/i18n";
 interface Status {
   pairing_urls: string[];
   phone_connected: boolean;
+  /** The phone server starts when a phone is paired or being connected, not at launch. */
+  phone_server: PhoneServer;
   mcp_url: string;
   stdio_command: string;
   launch_at_login: boolean;
@@ -382,6 +385,16 @@ export default function App() {
     }
   };
 
+  // A failed start shows as the phone server's "failed" state on the refresh, so don't also show the error.
+  const startPhoneServer = async () => {
+    try {
+      await invoke("start_phone_server");
+    } catch {
+      // reported by the status below
+    }
+    await refresh(true);
+  };
+
   if (!status) {
     return <main className="min-h-screen p-6 text-[13px]">{error ?? t("settings-loading")}</main>;
   }
@@ -442,7 +455,7 @@ export default function App() {
   const keyboard = status.session === "wayland" ? (status.permissions.keyboard ?? null) : null;
   const keyboardButton = keyboard === "refused" ? t("settings-ask-again") : t("settings-allow");
   const warnings: { which: PermissionPane; text: string; button?: string }[] = [];
-  if (windows && status.network_public) {
+  if (windows && status.network_public && status.phone_server.state === "on") {
     warnings.push({
       which: "network",
       text: t("settings-warn-network-public"),
@@ -596,7 +609,20 @@ export default function App() {
       )}
 
       <Group title={t("settings-group-phone")}>
-        {status.pairing_urls.length > 0 ? (
+        {status.phone_server.state === "off" ? (
+          <Row>
+            <div className="flex-1">
+              <div>{t("settings-phone-off", { computer: pc })}</div>
+              {windows && <div className="mt-0.5 text-xs text-muted">{t("settings-phone-firewall")}</div>}
+            </div>
+            <MacButton onClick={startPhoneServer}>{t("settings-connect-phone")}</MacButton>
+          </Row>
+        ) : status.phone_server.state === "failed" ? (
+          <Row>
+            <span className="flex-1 text-danger">{status.phone_server.message}</span>
+            <MacButton onClick={startPhoneServer}>{t("settings-try-again")}</MacButton>
+          </Row>
+        ) : status.pairing_urls.length > 0 ? (
           <div className="flex items-center gap-[18px] p-4">
             <PairingQr url={status.pairing_urls[0]} />
             <div className="min-w-0">
@@ -987,7 +1013,7 @@ export default function App() {
             >
               <option value="system">
                 {t("settings-language-system", {
-                  name: language.available.find((l) => l.tag === language.resolved)?.name ?? language.resolved,
+                  name: language.available.find((l) => l.tag === language.system)?.name ?? language.system,
                 })}
               </option>
               {[...language.available]

@@ -175,6 +175,9 @@ locales/
 
 ### Translation platform
 
+- **Deferred (owner, 2026-12-11):** the first languages are machine-translated straight into the
+  `.ftl` files, with no translation platform. Weblate is added later, once people offer
+  corrections or ask for languages. The rest of this section is the plan for then.
 - **Platform:** Hosted Weblate (free for libre projects; Apache-2.0 qualifies), connected to the
   GitHub repo. Weblate opens pull requests with translations.
   - Rejected Crowdin: also free for open source, but proprietary, and its `.ftl` support is weaker.
@@ -186,7 +189,9 @@ locales/
 ### Shipping a language
 
 - **The bar:** a language is shipped (listed in Settings, `CFBundleLocalizations`, the README)
-  when it is at least 90% translated and a native speaker has reviewed it.
+  when it is 100% translated. A human review is not required (owner, 2026-12-11): a wrong
+  translation is not the end of the world, and users report it as a bug. A separate review
+  session may check each language after it ships.
 - **Dropping below the bar:** a shipped language that falls under 80% for two releases is hidden
   again.
 - **Where the list lives:** in one file, `locales/languages.json` (tag, native name, status). The
@@ -219,7 +224,7 @@ locales/
     arguments.
   - What stays English: agent-facing text, logs, error codes.
   - How to test with `en-XA`.
-- **README:** a "Languages" section listing the shipped languages, with a Weblate status badge and
+- **README:** a "Languages" section listing the shipped languages, a Weblate status badge once Weblate is set up, and
   a link to `docs/translating.md`.
 - **Website (`site/index.html`):** added at the owner's request on 2026-12-11.
   - A FAQ entry, "Which languages does SnapToCursor speak?". It lists the shipped languages by
@@ -239,11 +244,10 @@ locales/
    strings as whole messages. The UI should look exactly the same.
 2. **Checks.** Add `en-XA`, the CI check script, the JSX literal lint, and
    `SNAPTOCURSOR_LANG` in e2e.
-3. **Platform and docs.** Set up Weblate (the owner's manual step), `docs/translating.md`,
-   `languages.json`, the README section, the website FAQ entry, and the test that keeps both
-   lists in step with `languages.json`.
-4. **First languages.** Each ships when it meets the bar. Machine-drafted languages wait for a
-   reviewer.
+3. **Languages and docs.** `languages.json`, the README section, the website FAQ entry and the
+   test that keeps both lists in step with `languages.json`; the first languages (es, pt-BR, de,
+   fr, ja, zh-Hans), machine-translated and complete, shipped without waiting for a reviewer.
+4. **Later: Weblate**, the owner's manual setup, once people offer corrections.
 
 Steps 1 and 2 are one implementation plan. Steps 3 and 4 are mostly setup and outside
 contributions.

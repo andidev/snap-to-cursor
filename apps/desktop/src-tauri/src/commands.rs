@@ -20,6 +20,7 @@ use crate::pair_requests::{PairRequestView, PairRequests};
 use crate::pairing::{pairing_urls, Pairing};
 use crate::phone_name::{PhoneName, FALLBACK_NAME, MAX_NAME_CHARS};
 use crate::phone_server::Presence;
+use crate::phone_service::{PhoneService, PhoneServiceView};
 use crate::queue::Queue;
 use crate::screenshot::settings::{GoesTo, ScreenshotConfig, ScreenshotSettings};
 use crate::screenshot::{CapturePermission, ScreenGrabber};
@@ -46,7 +47,9 @@ pub struct SettingsState {
     pub tray_missing: AtomicBool,
     /// The screenshot shortcut and settings; the app sets it (on every OS).
     pub screenshots: Option<Arc<Screenshots>>,
-    problems: Mutex<Vec<String>>,
+    /// The phone server, bound on demand; the app sets it.
+    pub phone_service: Option<Arc<PhoneService>>,
+    problems: Mutex<Vec<Problem>>,
 }
 
 impl SettingsState {
@@ -78,13 +81,23 @@ impl SettingsState {
             updates,
             tray_missing: AtomicBool::new(false),
             screenshots: None,
+            phone_service: None,
             problems: Mutex::new(Vec::new()),
         }
     }
 
     /// Record a startup failure (e.g. a port that could not be bound) for display in the window.
-    pub fn add_problem(&self, message: String) {
-        self.problems.lock().unwrap().push(message);
+    pub fn add_problem(&self, problem: Problem) {
+        self.problems.lock().unwrap().push(problem);
+    }
+}
+
+/// Make sure the phone server is listening (a QR code is about to show). Failures are not
+/// recorded as problems: a later retry may succeed, and the status shows the outcome.
+pub(crate) fn start_phone(s: &SettingsState) -> Result<(), String> {
+    match &s.phone_service {
+        Some(service) => service.ensure_started(),
+        None => Ok(()),
     }
 }
 
@@ -156,9 +169,46 @@ pub fn shortcut_text(accelerator: &str) -> String {
     }
 }
 
+/// Something that went wrong at launch, for the menu and Settings. Kept as what happened, not
+/// as text, so it is worded in the language in use whenever it is shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    /// The phone server's port was taken.
+    PhonePortInUse(u16),
+    /// The agent (MCP) server's port was taken.
+    AgentPortInUse(u16),
+    /// Another app held this screenshot shortcut.
+    ShortcutInUse(String),
+}
+
+impl Problem {
+    /// The line, in the language in use.
+    pub fn text(&self) -> String {
+        self.text_in(&crate::i18n::current())
+    }
+
+    /// The line in language `tag`.
+    pub fn text_in(&self, tag: &str) -> String {
+        use crate::i18n::format_in;
+        match self {
+            Problem::PhonePortInUse(port) => {
+                format_in(tag, "tray-port-in-use", &[("port", port.to_string().into())])
+            }
+            Problem::AgentPortInUse(port) => {
+                format_in(tag, "tray-agent-port-in-use", &[("port", port.to_string().into())])
+            }
+            Problem::ShortcutInUse(accelerator) => format_in(
+                tag,
+                "problem-shortcut-in-use",
+                &[("shortcut", shortcut_text(accelerator).into())],
+            ),
+        }
+    }
+}
+
 /// The menu and Settings line for a shortcut another app held at launch.
 pub fn shortcut_problem(accelerator: &str) -> String {
-    t("problem-shortcut-in-use", &[("shortcut", shortcut_text(accelerator).into())])
+    Problem::ShortcutInUse(accelerator.into()).text()
 }
 
 /// Whether `accelerator` can be the screenshot shortcut: the global-shortcut plugin parses it,
@@ -366,6 +416,9 @@ pub struct Status {
     /// Screen recording's settings and microphone permission; `get_status` fills it in
     /// (`None` before recording is set up).
     pub recording: Option<crate::recording::ui::RecordingView>,
+    /// Whether the LAN phone server is listening yet (it starts when a phone is paired or the
+    /// QR code is about to show).
+    pub phone_server: PhoneServiceView,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -410,7 +463,7 @@ pub(crate) fn build_status(
         launch_at_login,
         cleanup_days: s.delivery.get().cleanup_days,
         saved_days: s.delivery.get().saved_days,
-        problems: s.problems.lock().unwrap().clone(),
+        problems: s.problems.lock().unwrap().iter().map(Problem::text).collect(),
         delivery: DeliveryView::from(&s.delivery.get()),
         permissions: PermissionsView {
             accessibility: s.permissions.accessibility(),
@@ -438,6 +491,10 @@ pub(crate) fn build_status(
             .as_ref()
             .map_or_else(ScreenshotsView::unsupported, |shots| shots.view()),
         recording: None,
+        phone_server: s
+            .phone_service
+            .as_ref()
+            .map_or(PhoneServiceView::Off, |p| p.view()),
     }
 }
 
@@ -536,6 +593,12 @@ pub fn answer_pair_request(
     }
 }
 
+/// Start the phone server: Settings calls it when the QR code is about to show.
+#[tauri::command]
+pub fn start_phone_server(state: State<'_, Arc<SettingsState>>) -> Result<(), String> {
+    start_phone(&state)
+}
+
 #[tauri::command]
 pub fn revoke_pairing(state: State<'_, Arc<SettingsState>>) -> Result<Vec<String>, String> {
     revoke_with_lan_urls(&state)
@@ -562,17 +625,20 @@ pub fn set_appearance(
     Ok(())
 }
 
-/// The Language setting, the language in use, and the choices.
+/// The Language setting, the language in use, what System would pick (the OS's language,
+/// which the System choice names whatever is chosen), and the choices.
 #[derive(serde::Serialize)]
 pub struct LanguageInfo {
     setting: String,
     resolved: String,
+    system: String,
     available: Vec<crate::i18n::LanguageName>,
 }
 
 fn language_info(setting: String) -> LanguageInfo {
     LanguageInfo {
         resolved: crate::i18n::resolve_now(&setting),
+        system: crate::i18n::resolve_now(crate::i18n::setting::SYSTEM),
         available: crate::i18n::available(cfg!(debug_assertions)),
         setting,
     }
@@ -726,10 +792,11 @@ pub(crate) fn apply_screenshot_shortcut(
         .screenshots
         .as_ref()
         .ok_or_else(|| t("error-screenshots-unavailable", &[]))?;
-    // The launch's "in use" line names the shortcut saved then.
-    let launch_problem = shortcut_problem(&shots.settings.get().shortcut);
     let cfg = shots.change_shortcut(shortcut)?;
-    s.problems.lock().unwrap().retain(|p| *p != launch_problem);
+    s.problems
+        .lock()
+        .unwrap()
+        .retain(|p| !matches!(p, Problem::ShortcutInUse(_)));
     Ok(cfg)
 }
 
@@ -867,6 +934,59 @@ mod tests {
             Arc::new(FakePermissions),
             Arc::new(PairRequests::default()),
         )
+    }
+
+    #[test]
+    fn status_says_off_until_started() {
+        use crate::phone_service::PhoneServiceView;
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = state(dir.path());
+        assert_eq!(
+            build_status(&s, None, None, false, "x").phone_server,
+            PhoneServiceView::Off
+        );
+        s.phone_service = Some(crate::phone_service::tests::service_on_free_port());
+        assert_eq!(
+            build_status(&s, None, None, false, "x").phone_server,
+            PhoneServiceView::Off
+        );
+        start_phone(&s).unwrap();
+        assert_eq!(
+            build_status(&s, None, None, false, "x").phone_server,
+            PhoneServiceView::On
+        );
+    }
+
+    #[test]
+    fn unpairing_leaves_the_server_running() {
+        use crate::phone_service::PhoneServiceView;
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = state(dir.path());
+        s.phone_service = Some(crate::phone_service::tests::service_on_free_port());
+        start_phone(&s).unwrap();
+        revoke_urls(&s, Some("Mac"), None).unwrap();
+        assert_eq!(
+            build_status(&s, None, None, false, "x").phone_server,
+            PhoneServiceView::On
+        );
+    }
+
+    #[test]
+    fn start_phone_without_a_service_is_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = state(dir.path());
+        assert!(start_phone(&s).is_ok());
+    }
+
+    #[test]
+    fn start_phone_starts_the_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = state(dir.path());
+        let svc = crate::phone_service::tests::service_on_free_port();
+        s.phone_service = Some(svc.clone());
+        assert_eq!(svc.view(), crate::phone_service::PhoneServiceView::Off);
+        start_phone(&s).unwrap();
+        assert_eq!(svc.view(), crate::phone_service::PhoneServiceView::On);
     }
 
     #[test]
@@ -1014,12 +1134,23 @@ mod tests {
     }
 
     #[test]
+    fn problems_are_worded_in_the_language_asked() {
+        let p = Problem::AgentPortInUse(47801);
+        assert_eq!(p.text_in("en"), "Agent port 47801 is in use — change it in settings.json");
+        assert!(p.text_in(crate::i18n::PSEUDO).starts_with('⟦'));
+        assert_eq!(
+            Problem::ShortcutInUse(DEFAULT_SHORTCUT.into()).text_in("en"),
+            format!("Screenshot shortcut {DEFAULT_SHORTCUT_TEXT} is in use by another app")
+        );
+    }
+
+    #[test]
     fn status_reports_problems() {
         let dir = tempfile::tempdir().unwrap();
         let s = state(dir.path());
-        s.add_problem("Agent port 47801 is in use".into());
+        s.add_problem(Problem::AgentPortInUse(47801));
         let st = build_status(&s, None, None, false, "x");
-        assert_eq!(st.problems, vec!["Agent port 47801 is in use"]);
+        assert_eq!(st.problems, vec!["Agent port 47801 is in use — change it in settings.json"]);
     }
 
     #[test]
@@ -1370,7 +1501,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (s, shots, reg) = with_screenshots(dir.path(), &[DEFAULT_SHORTCUT]);
         assert!(shots.register_saved().is_err());
-        s.add_problem(shortcut_problem(DEFAULT_SHORTCUT));
+        s.add_problem(Problem::ShortcutInUse(DEFAULT_SHORTCUT.into()));
         let st = build_status(&s, None, None, false, "x");
         assert_eq!(
             st.screenshots.shortcut_error.as_deref(),

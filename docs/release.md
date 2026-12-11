@@ -55,25 +55,26 @@ is expected:
 security find-identity -p codesigning | grep andidev
 ```
 
-Add the GitHub secrets the release workflow reads. Run these in this folder, before deleting
-anything:
+Add the GitHub secrets the release workflow reads. They go in the `release` environment (see
+[The release environment](#the-release-environment)), never in the repository's own secrets.
+Run these in this folder, before deleting anything:
 
 ```sh
-base64 -i andidev.p12 | gh secret set APPLE_CERTIFICATE --repo andidev/snap-to-cursor
+base64 -i andidev.p12 | gh secret set APPLE_CERTIFICATE --env release --repo andidev/snap-to-cursor
 ```
 
 ```sh
-gh secret set APPLE_CERTIFICATE_PASSWORD --repo andidev/snap-to-cursor
+gh secret set APPLE_CERTIFICATE_PASSWORD --env release --repo andidev/snap-to-cursor
 ```
 
 (paste the `.p12` password when asked)
 
 ```sh
-gh secret set APPLE_SIGNING_IDENTITY --repo andidev/snap-to-cursor --body andidev
+gh secret set APPLE_SIGNING_IDENTITY --env release --repo andidev/snap-to-cursor --body andidev
 ```
 
 ```sh
-/opt/homebrew/bin/openssl rand -base64 24 | gh secret set KEYCHAIN_PASSWORD --repo andidev/snap-to-cursor
+/opt/homebrew/bin/openssl rand -base64 24 | gh secret set KEYCHAIN_PASSWORD --env release --repo andidev/snap-to-cursor
 ```
 
 Save `andidev.p12` itself in your password manager (as an attached file), next to its password.
@@ -112,11 +113,11 @@ Save the contents of `~/.tauri/snaptocursor-updater.key` and its password in you
 manager. Then add both GitHub secrets:
 
 ```sh
-gh secret set TAURI_SIGNING_PRIVATE_KEY --repo andidev/snap-to-cursor < ~/.tauri/snaptocursor-updater.key
+gh secret set TAURI_SIGNING_PRIVATE_KEY --env release --repo andidev/snap-to-cursor < ~/.tauri/snaptocursor-updater.key
 ```
 
 ```sh
-gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo andidev/snap-to-cursor
+gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --env release --repo andidev/snap-to-cursor
 ```
 
 (paste the password when asked)
@@ -171,7 +172,11 @@ locally; only testing the macOS app in the draft needs a Mac.
    the draft before publishing; a broken published release is fixed with a new version.
 
 Pull requests that change the app or the release setup run the same workflow as a dry run:
-built and signature-checked, nothing released. To spare GitHub's scarce macOS runners (a job
+built and signed with throwaway keys (ad hoc on the Mac, a fresh updater key), nothing
+released. Dry runs never see the real keys: they build whatever dependency versions the pull
+request brings, Renovate's included, and those dependencies' build scripts run with the job's
+environment. The check that the app is signed with the andidev certificate runs on the tag
+build, before the draft can be published. To spare GitHub's scarce macOS runners (a job
 that waits too long for one is cancelled before it starts), a pull request's dry run builds the
 Mac app only when the pull request changes the release setup: `release.yml`, the release
 scripts, the signing certificate, `tauri.conf.json`, `Info.plist`, `Entitlements.plist` or
@@ -181,3 +186,21 @@ from the Actions tab.
 
 If a macOS job is cancelled with "The job was not acquired by Runner of type hosted", GitHub
 had no Mac free: re-run the failed jobs.
+
+## The release environment
+
+The signing secrets (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`,
+`KEYCHAIN_PASSWORD`, `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) live in a
+GitHub environment named `release` that only `v*` tags may use. The release workflow's build job
+uses that environment for a tag and none otherwise, so pull requests, the weekly run and manual dry runs
+can't read them, even from a branch in this repository.
+
+To set it up, in the repository's **Settings → Environments**:
+
+1. **New environment**, named `release`.
+2. Under **Deployment branches and tags**, choose **Selected branches and tags** and add a
+   **tag** rule `v*` (no branches).
+3. Add the six secrets to it (the `gh secret set … --env release` commands above).
+4. Delete the same six from **Settings → Secrets and variables → Actions → Repository
+   secrets**. Until they're gone, a dry run's job could still be given them.
+

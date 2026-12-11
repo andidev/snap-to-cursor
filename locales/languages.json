@@ -1,1 +1,10 @@
-[{ "tag": "en", "name": "English", "status": "shipped" }]
+[
+  { "tag": "en", "name": "English", "status": "shipped" },
+  { "tag": "es", "name": "Español", "status": "shipped" },
+  { "tag": "pt-BR", "name": "Português (Brasil)", "status": "shipped" },
+  { "tag": "de", "name": "Deutsch", "status": "shipped" },
+  { "tag": "fr", "name": "Français", "status": "shipped" },
+  { "tag": "ja", "name": "日本語", "status": "shipped" },
+  { "tag": "zh-Hans", "name": "简体中文", "status": "shipped" },
+  { "tag": "sv", "name": "Svenska", "status": "shipped" }
+]

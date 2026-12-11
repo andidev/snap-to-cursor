@@ -6,6 +6,8 @@
 //! - `POST /debug/capture-stall?secs=N`: capture uploads stop reading their body for N seconds
 //!   (max 120; 0 ends a stall), as a slow network would look to the phone (e2e cancel check).
 //! - `POST /debug/revoke`: unpair, through the same code path as the settings window's command.
+//! - `POST /debug/phone-start`: start the phone server, as Settings does before showing the QR code
+//!   (200, or 500 with the message).
 //! - `GET /debug/status`: `{"phone_connected": bool, "pair_code": string|null}`, as the
 //!   settings window's status reports them.
 //! - `POST /debug/pair-answer` `{"code", "allow"}`: Settings' Allow/Deny on a phone's pair request.
@@ -93,6 +95,13 @@ async fn revoke(State(s): State<Arc<SettingsState>>) -> Response {
     }
 }
 
+async fn phone_start(State(s): State<Arc<SettingsState>>) -> Response {
+    match crate::commands::start_phone(&s) {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
+}
+
 async fn status(State(s): State<Arc<SettingsState>>) -> Json<serde_json::Value> {
     let st = crate::commands::build_status(&s, None, None, false, "");
     Json(serde_json::json!({
@@ -119,12 +128,29 @@ async fn pair_answer(
     }
 }
 
-/// No browser page may call these: any `Origin` header is refused.
+/// No browser page may call these: any `Origin` header is refused, and so is a `Host` other than
+/// loopback, which a DNS-rebinding page's same-origin GET (sent with no `Origin`) still carries.
 async fn no_origin(req: Request, next: Next) -> Response {
     if req.headers().contains_key(header::ORIGIN) {
         return (StatusCode::FORBIDDEN, "Origin not allowed").into_response();
     }
+    if !req
+        .headers()
+        .get(header::HOST)
+        .is_some_and(|h| loopback_host(h.as_bytes()))
+    {
+        return (StatusCode::FORBIDDEN, "Host not allowed").into_response();
+    }
     next.run(req).await
+}
+
+/// `127.0.0.1`, `localhost` or `[::1]`, with or without a port.
+fn loopback_host(host: &[u8]) -> bool {
+    let name = match host.strip_prefix(b"[") {
+        Some(v6) => v6.split(|&b| b == b']').next().unwrap_or_default(),
+        None => host.split(|&b| b == b':').next().unwrap_or_default(),
+    };
+    name == b"127.0.0.1" || name.eq_ignore_ascii_case(b"localhost") || name == b"::1"
 }
 
 #[derive(Clone)]
@@ -171,6 +197,7 @@ pub fn router(
         .route("/debug/sse-pause", post(sse_pause))
         .route("/debug/capture-stall", post(capture_stall))
         .route("/debug/revoke", post(revoke))
+        .route("/debug/phone-start", post(phone_start))
         .route("/debug/status", get(status))
         .route("/debug/pair-answer", post(pair_answer))
         .with_state(settings)
@@ -242,6 +269,37 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(res.status(), 204);
+    }
+
+    #[tokio::test]
+    async fn hooks_refuse_a_rebound_host() {
+        // A page on evil.example whose name re-resolves to 127.0.0.1 sends a same-origin GET with
+        // no Origin header, but its Host is still evil.example.
+        let (base, _settings, _dir) = serve_delivery_hooks().await;
+        let send = |host: &'static str| {
+            reqwest::Client::new()
+                .post(format!("{base}/debug/delivery-dry-run"))
+                .header("Host", host)
+                .json(&serde_json::json!({ "on": true }))
+                .send()
+        };
+        let res = tokio::time::timeout(Duration::from_secs(5), send("evil.example:47801"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(res.status(), 403);
+        for host in [
+            "127.0.0.1:47801",
+            "localhost:47801",
+            "localhost",
+            "[::1]:47801",
+        ] {
+            let res = tokio::time::timeout(Duration::from_secs(5), send(host))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(res.status(), 204, "{host}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
