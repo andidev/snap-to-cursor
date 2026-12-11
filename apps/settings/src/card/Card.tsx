@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useT } from "../i18n";
-import { FADE_MS, fadeDeadline, type CardStatus } from "./fade";
+import { FADE_MS, fadeDeadline, shouldExpire, type CardStatus } from "./fade";
 
 /** A card's button as Rust sends it: its tagged fields (sent back as they are) and its words. */
 interface CardAction {
@@ -27,13 +27,10 @@ export interface CardData {
   display: number | null;
 }
 
-/** How a card's fade stands: since when it counts, and the time the pointer held it. */
+/** How a card's fade stands: since when it counts. */
 interface Fade {
   state: CardStatus;
   shownAt: number;
-  hoveredMs: number;
-  /** The pointer is over it since then. */
-  hoverFrom: number | null;
   expiring: boolean;
 }
 
@@ -167,7 +164,7 @@ function CardView({
 
 /**
  * The capture cards (`#card`), newest at the bottom, nearest the corner. A finished card fades
- * after 4 s, held while the pointer is over it; a click shows its file; the ✕ closes it.
+ * after 4 s, kept while the pointer is over it once the time is up; a click shows its file; the ✕ closes it.
  */
 export default function CardStack() {
   const cards = useCards();
@@ -185,24 +182,12 @@ export default function CardStack() {
   for (const c of cards) {
     const f = fades.current.get(c.id);
     if (!f || f.state !== c.status.state) {
-      fades.current.set(c.id, { state: c.status.state, shownAt: t0, hoveredMs: 0, hoverFrom: null, expiring: false });
+      fades.current.set(c.id, { state: c.status.state, shownAt: t0, expiring: false });
     }
   }
   for (const id of [...fades.current.keys()]) {
     if (!cards.some((c) => c.id === id)) fades.current.delete(id);
   }
-
-  // The pointer over a card holds its fade.
-  useEffect(() => {
-    const at = Date.now();
-    for (const [id, f] of fades.current) {
-      if (id === hovered && f.hoverFrom === null) f.hoverFrom = at;
-      if (id !== hovered && f.hoverFrom !== null) {
-        f.hoveredMs += at - f.hoverFrom;
-        f.hoverFrom = null;
-      }
-    }
-  }, [hovered, cards]);
 
   useEffect(() => {
     if (cards.length === 0) return;
@@ -210,13 +195,12 @@ export default function CardStack() {
     return () => clearInterval(id);
   }, [cards.length]);
 
-  const deadline = (f: Fade) =>
-    fadeDeadline(f.state, f.shownAt, f.hoveredMs + (f.hoverFrom !== null ? now - f.hoverFrom : 0));
+  const deadline = (f: Fade) => fadeDeadline(f.state, f.shownAt);
 
+  // The countdown runs on under the pointer; a card whose time is up goes once the pointer leaves.
   useEffect(() => {
     for (const [id, f] of fades.current) {
-      const d = deadline(f);
-      if (d !== null && now >= d && !f.expiring) {
+      if (shouldExpire(deadline(f), now, id === hovered) && !f.expiring) {
         f.expiring = true;
         void invoke("card_expire", { id }).catch(() => {});
       }

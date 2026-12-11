@@ -1,15 +1,23 @@
-/** How long a finished card stays before it fades, while the pointer isn't over it. */
+/** How long a finished card stays before it fades. */
 export const FADE_MS = 4000;
 
 /** Where a card's job stands, as Rust's `CardStatus` names it (`state`). */
 export type CardStatus = "progress" | "done" | "held" | "failed";
 
 /**
- * When a card shown at `shownAt` goes, the time the pointer spent over it (`hoveredMs`) added:
- * `null` for one still working, failed or held (waiting for its Paste), which stays until it
- * ends or is closed.
+ * When a card shown at `shownAt` is due to go: `null` for one still working, failed or held
+ * (waiting for its Paste), which stays until it ends or is closed. The countdown runs on while
+ * the pointer is over the card; see `shouldExpire`.
  */
-export function fadeDeadline(status: CardStatus, shownAt: number, hoveredMs: number): number | null {
+export function fadeDeadline(status: CardStatus, shownAt: number): number | null {
   if (status === "progress" || status === "failed" || status === "held") return null;
-  return shownAt + FADE_MS + hoveredMs;
+  return shownAt + FADE_MS;
+}
+
+/**
+ * Whether a card goes now: its countdown is up and the pointer isn't over it. A card whose time
+ * ran out under the pointer stays until the pointer leaves, then goes at once.
+ */
+export function shouldExpire(deadline: number | null, now: number, hovered: boolean): boolean {
+  return deadline !== null && now >= deadline && !hovered;
 }
