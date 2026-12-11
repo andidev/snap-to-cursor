@@ -96,7 +96,7 @@ impl PhoneService {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::delivery::{Delivery, DeliveryResult, DeliverySettings, PasteInput};
     use crate::pairing::Pairing;
@@ -124,6 +124,10 @@ mod tests {
 
     fn counter() -> Arc<AtomicUsize> {
         Arc::new(AtomicUsize::new(0))
+    }
+
+    pub(crate) fn service_on_free_port() -> Arc<PhoneService> {
+        service(free_port(), counter())
     }
 
     fn service(port: u16, calls: Arc<AtomicUsize>) -> Arc<PhoneService> {

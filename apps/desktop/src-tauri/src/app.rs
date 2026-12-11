@@ -274,7 +274,16 @@ fn watch_tray_host(app: AppHandle, state: Arc<SettingsState>) {
     });
 }
 
+/// A QR code is about to show: the phone server has to be listening for it. The window shows
+/// the outcome.
+fn start_phone(app: &AppHandle) {
+    if let Some(s) = app.try_state::<Arc<commands::SettingsState>>() {
+        let _ = commands::start_phone(&s);
+    }
+}
+
 fn show_pair(app: &AppHandle) {
+    start_phone(app);
     show_window(app, PAIR_LABEL, build_pair);
 }
 
@@ -282,6 +291,7 @@ fn show_pair(app: &AppHandle) {
 /// with no phone connected): bring Settings forward if it is already on screen, since it shows
 /// the same thing, and the small Connect a Phone window otherwise.
 fn show_pairing(app: &AppHandle) {
+    start_phone(app);
     let settings_on_screen = app
         .get_webview_window(SETTINGS_LABEL)
         .and_then(|w| w.is_visible().ok())
@@ -691,10 +701,6 @@ pub fn run() {
                 }
             }
             settings_state.screenshots = Some(screenshots.clone());
-            let settings_state = Arc::new(settings_state);
-            // Stock GNOME shows no tray icons: Settings says so, and opens (watched below).
-            #[cfg(target_os = "linux")]
-            let tray_state = settings_state.clone();
             let mut mcp_deps = McpDeps::new(
                 queue.clone(),
                 Arc::new(PlatformMedia),
@@ -755,8 +761,14 @@ pub fn run() {
                 }
             });
             let phone_service = PhoneService::new(phone_state, ports.phone, on_first_start);
-            // Task 2 makes this conditional; for now the server starts at launch as before.
-            if phone_service.ensure_started().is_err() {
+            settings_state.phone_service = Some(phone_service.clone());
+            let settings_state = Arc::new(settings_state);
+            // Stock GNOME shows no tray icons: Settings says so, and opens (watched below).
+            #[cfg(target_os = "linux")]
+            let tray_state = settings_state.clone();
+            // Bound at launch only for a phone that has connected before; everyone else binds
+            // when a QR code opens (`commands::start_phone`).
+            if settings_state.presence.seen_before() && phone_service.ensure_started().is_err() {
                 let port = ports.phone;
                 let label = t("tray-port-in-use", &[("port", port.to_string().into())]);
                 settings_state.add_problem(commands::Problem::PhonePortInUse(port));
@@ -790,7 +802,6 @@ pub fn run() {
             let tray_updates = app_updates.clone();
             let install_queue = settings_state.queue.clone();
             app.manage(settings_state);
-            app.manage(phone_service);
             let menu = menu.separator().item(&quit).build()?;
             keep_update_item_in_step(app.handle(), &menu, &app_updates)?;
             if let Some(item) = take_screenshot {

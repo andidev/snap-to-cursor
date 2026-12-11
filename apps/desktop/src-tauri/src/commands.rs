@@ -20,6 +20,7 @@ use crate::pair_requests::{PairRequestView, PairRequests};
 use crate::pairing::{pairing_urls, Pairing};
 use crate::phone_name::{PhoneName, FALLBACK_NAME, MAX_NAME_CHARS};
 use crate::phone_server::Presence;
+use crate::phone_service::PhoneService;
 use crate::queue::Queue;
 use crate::screenshot::settings::{GoesTo, ScreenshotConfig, ScreenshotSettings};
 use crate::screenshot::{CapturePermission, ScreenGrabber};
@@ -46,6 +47,8 @@ pub struct SettingsState {
     pub tray_missing: AtomicBool,
     /// The screenshot shortcut and settings; the app sets it (on every OS).
     pub screenshots: Option<Arc<Screenshots>>,
+    /// The phone server, bound on demand; the app sets it.
+    pub phone_service: Option<Arc<PhoneService>>,
     problems: Mutex<Vec<Problem>>,
 }
 
@@ -78,6 +81,7 @@ impl SettingsState {
             updates,
             tray_missing: AtomicBool::new(false),
             screenshots: None,
+            phone_service: None,
             problems: Mutex::new(Vec::new()),
         }
     }
@@ -85,6 +89,15 @@ impl SettingsState {
     /// Record a startup failure (e.g. a port that could not be bound) for display in the window.
     pub fn add_problem(&self, problem: Problem) {
         self.problems.lock().unwrap().push(problem);
+    }
+}
+
+/// Make sure the phone server is listening (a QR code is about to show). Failures are not
+/// recorded as problems: a later retry may succeed, and the status shows the outcome.
+pub(crate) fn start_phone(s: &SettingsState) -> Result<(), String> {
+    match &s.phone_service {
+        Some(service) => service.ensure_started(),
+        None => Ok(()),
     }
 }
 
@@ -908,6 +921,24 @@ mod tests {
             Arc::new(FakePermissions),
             Arc::new(PairRequests::default()),
         )
+    }
+
+    #[test]
+    fn start_phone_without_a_service_is_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = state(dir.path());
+        assert!(start_phone(&s).is_ok());
+    }
+
+    #[test]
+    fn start_phone_starts_the_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = state(dir.path());
+        let svc = crate::phone_service::tests::service_on_free_port();
+        s.phone_service = Some(svc.clone());
+        assert_eq!(svc.view(), crate::phone_service::PhoneServiceView::Off);
+        start_phone(&s).unwrap();
+        assert_eq!(svc.view(), crate::phone_service::PhoneServiceView::On);
     }
 
     #[test]
