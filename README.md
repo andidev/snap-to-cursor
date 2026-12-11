@@ -24,6 +24,7 @@
   <a href="https://github.com/andidev/snap-to-cursor/actions/workflows/security.yml"><img src="https://github.com/andidev/snap-to-cursor/actions/workflows/security.yml/badge.svg?branch=main" alt="Security checks"></a>
   <a href="https://github.com/andidev/snap-to-cursor/actions/workflows/codeql.yml"><img src="https://github.com/andidev/snap-to-cursor/actions/workflows/codeql.yml/badge.svg?branch=main" alt="CodeQL"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/andidev/snap-to-cursor"><img src="https://api.scorecard.dev/projects/github.com/andidev/snap-to-cursor/badge" alt="OpenSSF Scorecard"></a>
+  <a href="https://www.bestpractices.dev/projects/18008"><img src="https://www.bestpractices.dev/projects/18008/badge" alt="OpenSSF Best Practices"></a>
 </p>
 
 <p align="center">
