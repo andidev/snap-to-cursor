@@ -7,6 +7,9 @@ vi.mock("qrcode", () => ({
 }));
 import { invoke } from "@tauri-apps/api/core";
 import App from "../src/App";
+import { Provider } from "../src/i18n";
+import { Translator } from "@snaptocursor/i18n";
+import enSettings from "../../../locales/en/settings.ftl?raw";
 import { shortcutFromKey, shortcutSymbols } from "../src/screenshot/shortcut";
 
 const TOKEN = "s3cretTok3n";
@@ -76,6 +79,19 @@ async function renderApp() {
 }
 
 describe("settings App", () => {
+  it("Settings renders in en-XA", async () => {
+    render(
+      <Provider translator={new Translator("en-XA", enSettings)}>
+        <App />
+      </Provider>,
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.queryByText("Phone")).toBeNull();
+    expect(screen.getAllByText(/^⟦.*⟧$/).length).toBeGreaterThan(20);
+  });
+
   it("renders the QR for the first URL and the URLs as text", async () => {
     await renderApp();
     expect(screen.getByText("Phone")).toBeTruthy();
@@ -792,6 +808,23 @@ describe("settings App, screenshots", () => {
     });
     expect(radio("System").checked).toBe(true);
     expect(vi.mocked(invoke).mock.calls).toContainEqual(["set_appearance", { appearance: "system" }]);
+  });
+
+  it("Language row lists System first and saves the choice", async () => {
+    const base = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
+      cmd === "get_language"
+        ? { setting: "system", resolved: "en", available: [{ tag: "en", name: "English" }] }
+        : base(cmd, args as never),
+    );
+    await renderApp();
+    const select = screen.getByRole("combobox", { name: "Language" }) as HTMLSelectElement;
+    expect([...select.options].map((o) => o.textContent)).toEqual(["System (English)", "English"]);
+    expect(select.value).toBe("system");
+    await act(async () => {
+      fireEvent.change(select, { target: { value: "en" } });
+    });
+    expect(vi.mocked(invoke).mock.calls).toContainEqual(["set_language", { language: "en" }]);
   });
 
   it("unsupported_mac_shows_the_one_line", async () => {

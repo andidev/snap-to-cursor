@@ -255,7 +255,7 @@ impl Recorder for WinRecorder {
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
             os_supported(),
-            crate::recording::session::UNSUPPORTED
+            crate::recording::session::unsupported()
         );
         let mut active = self.lock();
         anyhow::ensure!(active.is_none(), "A recording is already running");

@@ -10,7 +10,7 @@ e2e/run.sh photo video                      # some scenarios (pair always runs f
 
 `run.sh` does the following:
 1. Builds the phone page and `cargo build`.
-2. Starts `target/debug/snaptocursor`, unless a debug app already answers on `127.0.0.1:47801/debug/status`.
+2. Starts `target/debug/snaptocursor` with `SNAPTOCURSOR_LANG=en`, unless a debug app already answers on `127.0.0.1:47801/debug/status`. The checks match English text, so an app you start yourself needs `SNAPTOCURSOR_LANG=en` too, and the phone's own language should be English.
 3. Builds the UI tests with `xcodebuild build-for-testing -allowProvisioningUpdates`.
 4. Runs the scenarios, prints a summary, and stops the app.
 

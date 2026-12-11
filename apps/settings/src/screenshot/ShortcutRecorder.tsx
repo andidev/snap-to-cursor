@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { shortcutFromKey, shortcutSymbols } from "./shortcut";
+import { useT } from "../i18n";
 
 /**
  * The screenshot shortcut, shown as `⌘⇧1`. Click it, then press the new shortcut; Escape or
@@ -15,12 +16,13 @@ export function ShortcutRecorder({
   onRecord: (accelerator: string) => void;
   retry?: boolean;
 }) {
+  const t = useT();
   const [recording, setRecording] = useState(false);
   const symbols = shortcutSymbols(shortcut);
   return (
     <button
       type="button"
-      aria-label={`Shortcut ${symbols}`}
+      aria-label={t("editor-shortcut-label", { keys: symbols })}
       aria-pressed={recording}
       onClick={(e) => {
         // WebKit doesn't focus a clicked button, and the keys arrive only while it has focus.
@@ -44,7 +46,7 @@ export function ShortcutRecorder({
         recording ? "bg-haze text-muted" : "bg-white font-medium tracking-[0.08em]"
       }`}
     >
-      {recording ? "Type a shortcut…" : symbols}
+      {recording ? t("editor-type-shortcut") : symbols}
     </button>
   );
 }

@@ -25,7 +25,8 @@ import {
 } from "./errors";
 import { useCaptureUpload } from "./useCaptureUpload";
 import { useNewestTab } from "./newestTab";
-import { computer } from "./platform";
+import { computerKind } from "./platform";
+import { useT } from "./i18n";
 import { needsReload, reloadFor } from "./build";
 
 /** How long an answered request, or a delivered capture, stays on screen. A result that asks
@@ -37,12 +38,13 @@ type Target = { kind: "request"; request: PendingRequest } | { kind: "free" };
 type Outcome = { kind: "request"; id: string } | { kind: "free"; delivery: DeliveryResult };
 
 function Preview({ url, file, sent }: { url: string; file: File; sent?: boolean }) {
+  const t = useT();
   return (
     <div className="relative overflow-hidden rounded-[18px] bg-haze">
       {file.type.startsWith("video/") ? (
         <video src={url} playsInline muted className="block max-h-[34dvh] w-full object-cover" />
       ) : file.type.startsWith("image/") ? (
-        <img src={url} alt="Preview of your capture" className="block max-h-[34dvh] w-full object-cover" />
+        <img src={url} alt={t("phone-preview-alt")} className="block max-h-[34dvh] w-full object-cover" />
       ) : (
         <div className="flex h-[120px] flex-col items-center justify-center gap-2 px-4">
           <FileIcon />
@@ -65,6 +67,7 @@ export function macNameFromPage(doc: Document = document): string | null {
 }
 
 export default function App() {
+  const t = useT();
   // Read once: the page is fetched fresh each time the Home Screen app opens.
   const [macName] = useState(macNameFromPage);
   const [pending, setPending] = useState<PendingRequest[]>([]);
@@ -94,22 +97,22 @@ export default function App() {
 
   const upload = useCaptureUpload<Outcome>(
     async (file, onProgress, signal) => {
-      const t = target.current;
-      if (t.kind === "request") {
-        await uploadCapture(t.request.id, file, onProgress, signal);
-        return { kind: "request", id: t.request.id };
+      const to = target.current;
+      if (to.kind === "request") {
+        await uploadCapture(to.request.id, file, onProgress, signal);
+        return { kind: "request", id: to.request.id };
       }
       const res = await uploadFreeCapture(file, onProgress, signal);
       // The Mac has it, but couldn't paste or save it: show it like a failed send, with
       // Try again, rather than pointing at a folder the owner never sees.
-      if (res.delivery.result === "failed") throw new Error(describeDelivery(res.delivery));
+      if (res.delivery.result === "failed") throw new Error(describeDelivery(res.delivery, t));
       return { kind: "free", delivery: res.delivery };
     },
     {
-      describe: (f) => (target.current.kind === "free" ? describeFreeFailure(f) : describeFailure(f)),
+      describe: (f) => (target.current.kind === "free" ? describeFreeFailure(f, t) : describeFailure(f, t)),
       onTouched: () => {
-        const t = target.current;
-        if (t.kind === "request") touch(t.request);
+        const to = target.current;
+        if (to.kind === "request") touch(to.request);
       },
       onSent: (out) => {
         if (out.kind === "request") {
@@ -160,8 +163,8 @@ export default function App() {
   const sending = phase.kind === "uploading";
   const failed = phase.kind === "failed";
   const busyKind = phase.kind === "idle" ? null : picked;
-  const t = target.current;
-  const failedRequestGone = failed && t.kind === "request" && !pendingIds.has(t.request.id);
+  const to = target.current;
+  const failedRequestGone = failed && to.kind === "request" && !pendingIds.has(to.request.id);
 
   /** The request a capture is being sent for, above its preview; it can still be declined. */
   const answering = (request: PendingRequest, busy: boolean) => (
@@ -186,14 +189,14 @@ export default function App() {
     stage = (
       <div className="flex flex-col items-center gap-3.5 text-center">
         <p className="max-w-[18rem] text-[15px] leading-[1.45] text-muted">
-          SnapToCursor is open in another tab. You can close this one.
+          {t("phone-other-tab")}
         </p>
         <button
           type="button"
           onClick={takeOver}
           className="h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-paper"
         >
-          Use this tab
+          {t("phone-use-this-tab")}
         </button>
       </div>
     );
@@ -203,15 +206,15 @@ export default function App() {
   } else if (sending) {
     stage = (
       <>
-        {t.kind === "request" && answering(t.request, true)}
+        {to.kind === "request" && answering(to.request, true)}
         <Preview url={phase.url} file={phase.file} />
-        <p className="text-center text-[15px]">Sending… {phase.percent}%</p>
+        <p className="text-center text-[15px]">{t("phone-sending", { percent: phase.percent })}</p>
       </>
     );
-  } else if (failedRequestGone && t.kind === "request") {
+  } else if (failedRequestGone && to.kind === "request") {
     stage = (
       <RequestPrompt
-        request={t.request}
+        request={to.request}
         position={null}
         outcome={null}
         gone
@@ -220,14 +223,14 @@ export default function App() {
         onDeclined={() => {}}
         onDismiss={() => {
           upload.cancel();
-          drop(t.request.id);
+          drop(to.request.id);
         }}
       />
     );
   } else if (failed) {
     stage = (
       <>
-        {t.kind === "request" && answering(t.request, false)}
+        {to.kind === "request" && answering(to.request, false)}
         <Preview url={phase.url} file={phase.file} />
         {upload.error && (
           <p role="alert" className="text-center text-[15px] leading-[1.4] text-danger">
@@ -247,7 +250,7 @@ export default function App() {
       <>
         <Preview url={phase.url} file={phase.file} sent />
         <p role="status" className="text-center text-[15px] leading-[1.4] font-semibold text-ok">
-          {describeDelivery(d)}
+          {describeDelivery(d, t)}
         </p>
         {canPasteAgain(d) ? (
           <div className="mx-auto flex gap-3">
@@ -257,14 +260,14 @@ export default function App() {
               onClick={upload.resend}
               disabled={conn !== "connected"}
             >
-              Paste again
+              {t("phone-paste-again")}
             </button>
             <button
               type="button"
               className="h-[42px] rounded-full px-6 text-[15px] font-semibold text-ink shadow-[inset_0_0_0_1px_var(--color-line)]"
               onClick={upload.reset}
             >
-              OK
+              {t("phone-ok")}
             </button>
           </div>
         ) : (
@@ -274,7 +277,7 @@ export default function App() {
               className="mx-auto h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-paper"
               onClick={upload.reset}
             >
-              OK
+              {t("phone-ok")}
             </button>
           )
         )}
@@ -285,7 +288,7 @@ export default function App() {
       <RequestPrompt
         key={active.id}
         request={active}
-        position={cards.length > 1 ? `1 of ${cards.length}` : null}
+        position={cards.length > 1 ? t("phone-request-position", { count: cards.length }) : null}
         outcome={outcomes[active.id] ?? null}
         gone={!pendingIds.has(active.id)}
         busy={false}
@@ -298,8 +301,7 @@ export default function App() {
     stage = (
       <>
         <p className="mx-auto max-w-[18rem] text-center text-[15px] leading-[1.45] text-muted">
-          Send a photo, video or file to your {computer()}. When an agent asks for one, it shows up
-          here.
+          {t("phone-idle-hint", { computer: computerKind() })}
         </p>
         {conn === "connected" && <InstallHint />}
       </>
@@ -310,7 +312,11 @@ export default function App() {
   const shutter = (kind: ShutterKind) => {
     const asked = !sending && !failed && activeOpen?.kind === kind;
     const mine = busyKind === kind;
-    const caption = asked ? "Answer" : failed && mine ? "Retake" : { photo: "Photo", video: "Video", file: "File" }[kind];
+    const caption = asked
+      ? t("phone-shutter-answer")
+      : failed && mine
+        ? t("phone-shutter-retake")
+        : { photo: t("phone-shutter-photo"), video: t("phone-shutter-video"), file: t("phone-shutter-file") }[kind];
     return (
       <Shutter
         kind={kind}
@@ -338,7 +344,7 @@ export default function App() {
             <IBeamCaret height={18} />
           </h1>
           {macName && (
-            <p aria-label={`${computer()}: ${macName}`} className="truncate text-[13px] text-muted">
+            <p aria-label={t("phone-computer-name-label", { computer: computerKind(), name: macName })} className="truncate text-[13px] text-muted">
               {macName}
             </p>
           )}
@@ -365,7 +371,7 @@ export default function App() {
               disabled={offline}
               className="h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-paper disabled:opacity-40"
             >
-              Try again
+              {t("phone-try-again")}
             </button>
           ) : (
             <DestinationPicker

@@ -10,6 +10,7 @@
 //! from the video's first frame, with paused stretches left out. The recorder stamps each
 //! click on that clock when it happens; the session's own clock only runs the pill's timer.
 
+use crate::i18n::t;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -44,15 +45,22 @@ pub const MIN_KEPT_MS: u64 = 1_000;
 pub const MAX_GIF_MS: u64 = 30_000;
 /// The take's frame rate.
 const FPS: u32 = 30;
-pub const FAILURE_TITLE: &str = "Couldn't save the recording";
+/// The title of the notification a failed export shows.
+pub fn failure_title() -> String {
+    t("rec-save-failed-title", &[])
+}
 
 /// Why recording isn't available here, in Settings and from the record shortcut.
-#[cfg(target_os = "macos")]
-pub const UNSUPPORTED: &str = "Screen recordings need macOS 15 Sequoia or later.";
-#[cfg(target_os = "windows")]
-pub const UNSUPPORTED: &str = "Screen recordings need Windows 10 version 2004 or later.";
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub const UNSUPPORTED: &str = "Screen recordings need the ScreenCast portal and GStreamer's PipeWire and VP8 plugins (gstreamer1.0-pipewire, gstreamer1.0-plugins-good).";
+pub fn unsupported() -> String {
+    let id = if cfg!(target_os = "macos") {
+        "rec-unsupported-macos"
+    } else if cfg!(target_os = "windows") {
+        "rec-unsupported-windows"
+    } else {
+        "rec-unsupported-linux"
+    };
+    t(id, &[])
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -465,7 +473,7 @@ impl RecSession {
 
     /// A pick in Video mode: shows the ready state for `source`.
     pub fn ready(&self, source: Source) -> anyhow::Result<()> {
-        anyhow::ensure!(self.recorder.supported(), UNSUPPORTED);
+        anyhow::ensure!(self.recorder.supported(), unsupported());
         let mut st = self.lock();
         anyhow::ensure!(st.phase == Phase::Idle, "A recording is already open");
         st.source = Some(source);
@@ -672,7 +680,7 @@ impl RecSession {
                 self.set_phase(st, Phase::Idle);
                 self.export_ended(failed);
                 self.notifier
-                    .notify(FAILURE_TITLE, &format!("{FAILURE_TITLE}: {reason}."));
+                    .notify(&failure_title(), &t("rec-save-failed-because", &[("reason", reason.as_str().into())]));
                 return Err(e);
             }
         };
@@ -1095,8 +1103,8 @@ impl RecSession {
                 self.write_record(&dir, &rec);
                 self.latest.set(rec.clone());
                 (
-                    FAILURE_TITLE.to_string(),
-                    format!("{FAILURE_TITLE}: {reason}."),
+                    failure_title(),
+                    t("rec-save-failed-because", &[("reason", reason.as_str().into())]),
                 )
             }
         };
@@ -1118,7 +1126,7 @@ impl RecSession {
         dir: &Path,
         rec: &mut CaptureRecord,
         goes_to: GoesTo,
-    ) -> anyhow::Result<(&'static str, String)> {
+    ) -> anyhow::Result<(String, String)> {
         let media = rec.media.as_mut().expect("media");
         let (trim, format) = (media.trim, media.format);
         let video_ext = self.recorder.video_ext();
@@ -1178,12 +1186,21 @@ impl RecSession {
             (Ok(()), Ok(saved)) => {
                 let folder = folder_display_name(saved.parent().unwrap_or(Path::new("")));
                 let file = saved.file_name().unwrap_or_default().to_string_lossy();
-                ("Recording copied and saved", format!("Ready to paste, and saved to {folder}: {file}"))
+                (
+                    t("rec-copied-and-saved", &[]),
+                    t("rec-copied-and-saved-text", &[("folder", folder.as_str().into()), ("file", file.as_ref().into())]),
+                )
             }
-            (Ok(()), Err(e)) => ("Recording copied, not saved", format!("Couldn't save it: {e:#}")),
+            (Ok(()), Err(e)) => (
+                t("rec-copied-not-saved", &[]),
+                t("rec-save-it-failed", &[("error", format!("{e:#}").into())]),
+            ),
             (Err(e), Ok(saved)) => {
                 let folder = folder_display_name(saved.parent().unwrap_or(Path::new("")));
-                ("Recording saved, not copied", format!("Saved to {folder}. Couldn't copy it: {e:#}"))
+                (
+                    t("rec-saved-not-copied", &[]),
+                    t("rec-saved-not-copied-text", &[("folder", folder.as_str().into()), ("error", format!("{e:#}").into())]),
+                )
             }
             (Err(c), Err(_)) => return Err(c),
         };
@@ -1983,7 +2000,7 @@ mod tests {
         assert_eq!(r.s.phase(), Phase::Idle);
         let notes = r.notifier.0.lock().unwrap().clone();
         assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].0, FAILURE_TITLE);
+        assert_eq!(notes[0].0, failure_title());
         assert!(notes[0].1.contains("joining failed"), "{}", notes[0].1);
         assert!(ends.has_changed().unwrap());
         assert!(matches!(

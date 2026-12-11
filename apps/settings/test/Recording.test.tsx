@@ -494,7 +494,8 @@ describe("ready control", () => {
     const tag = (name: RegExp) => screen.getByRole("button", { name }).querySelector('[data-testid="off-tag"]');
     // On: the room is there, invisible, drawn by CSS rather than text.
     expect(tag(/Show clicks/)?.className).toMatch(/\binvisible\b/);
-    expect(tag(/Show clicks/)?.className).toContain("after:content-['off']");
+    expect(tag(/Show clicks/)?.className).toContain("after:content-[attr(data-off)]");
+    expect(tag(/Show clicks/)?.getAttribute("data-off")).toBe(" off");
     expect(tag(/Show clicks/)?.textContent).toBe("");
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /Show clicks/ }));
@@ -586,7 +587,7 @@ describe("recording pill", () => {
     const note = screen.getByTestId("esc-note");
     expect(note.getAttribute("role")).toBe("tooltip");
     expect(note.querySelector("kbd")?.textContent).toBe("Esc");
-    expect(note.textContent).toBe("Escgoes back");
+    expect(note.textContent).toBe("Esc goes back");
     // A button's tip takes its place while the pointer is on it.
     fireEvent.mouseOver(screen.getByRole("button", { name: "Pause" }));
     expect(screen.queryByTestId("esc-note")).toBeNull();

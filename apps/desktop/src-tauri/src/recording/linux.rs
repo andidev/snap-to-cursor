@@ -1052,7 +1052,7 @@ impl Recorder for LinuxRecorder {
         }
         // The portal is asked in the background: a start soon after launch waits for it.
         if wait_supported(PORTAL_WAIT) != Some(true) {
-            bail!(refused_here().unwrap_or(crate::recording::session::UNSUPPORTED));
+            bail!("{}", refused_here().map(str::to_string).unwrap_or_else(crate::recording::session::unsupported));
         }
         let mut active = self.lock();
         anyhow::ensure!(active.is_none(), "A recording is already running");

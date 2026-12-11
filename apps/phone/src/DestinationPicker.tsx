@@ -2,7 +2,8 @@ import { useState } from "react";
 import { getDelivery, putDelivery } from "./api";
 import { CursorIcon } from "./icons";
 import type { DeliveryMode, DeliverySettings } from "./errors";
-import { computer } from "./platform";
+import { useT } from "./i18n";
+import { computerKind } from "./platform";
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -27,12 +28,13 @@ export function DestinationPicker({
   agentAsking: boolean;
 }) {
   const [pickedMode, setPickedMode] = useState<DeliveryMode | null>(null);
+  const t = useT();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const mode = pickedMode ?? delivery?.mode ?? "paste";
   // No custom folder means the Mac saves to Downloads.
-  const folder = delivery?.folder_name ?? "Downloads";
+  const folder = delivery?.folder_name ?? t("phone-downloads");
   const off = disabled || saving;
 
   const change = (next: DeliveryMode) => {
@@ -57,7 +59,7 @@ export function DestinationPicker({
   if (agentAsking) {
     return (
       <p className="flex h-[38px] max-w-full items-center rounded-full bg-haze px-4 text-sm">
-        Sends to the agent
+        {t("phone-sends-to-agent")}
       </p>
     );
   }
@@ -74,7 +76,7 @@ export function DestinationPicker({
         type="button"
         role="switch"
         aria-checked={pasteOn}
-        aria-label="Paste at cursor"
+        aria-label={t("phone-paste-at-cursor")}
         disabled={off}
         onClick={() => change(pasteOn ? "folder" : "paste")}
         className={`flex h-[38px] max-w-[300px] items-center gap-2.5 rounded-full bg-haze pr-1.5 pl-4 text-sm focus-visible:outline-2 focus-visible:outline-cursor ${off ? "opacity-40" : ""}`}
@@ -82,7 +84,7 @@ export function DestinationPicker({
         <span className="shrink-0 text-muted">
           <CursorIcon />
         </span>
-        <span className="font-medium">Paste at cursor</span>
+        <span className="font-medium">{t("phone-paste-at-cursor")}</span>
         <span
           aria-hidden="true"
           className={`relative h-[26px] w-[44px] shrink-0 rounded-full transition-colors ${pasteOn ? "bg-[#34c759]" : "bg-switch-off"}`}
@@ -94,8 +96,8 @@ export function DestinationPicker({
       </button>
       <p className="text-center text-xs text-muted">
         {pasteOn
-          ? `Pasted where your ${computer()}'s cursor is, and saved to ${folder}`
-          : `Saved to ${folder} on your ${computer()} and copied, ready to paste`}
+          ? t("phone-paste-on-hint", { computer: computerKind(), folder })
+          : t("phone-paste-off-hint", { computer: computerKind(), folder })}
       </p>
     </div>
   );

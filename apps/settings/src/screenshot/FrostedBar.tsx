@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { isPc } from "./platform";
+import { useT } from "../i18n";
 
 /**
  * The editors' look, light or dark with the system (`--color-backdrop-*` in index.css). On the
@@ -82,15 +83,16 @@ export function FrostedBar({ error, above, children }: { error: string | null; a
 /** The bar's blue Done ↵. */
 /** Done: copies it, ready to paste, and saves it to `folder`. */
 export function DoneButton({ busy, onDone, folder }: { busy: boolean; onDone: () => void; folder?: string }) {
+  const t = useT();
   return (
     <button
       type="button"
       disabled={busy}
       onClick={onDone}
-      title={folder ? `Done (Enter): copies it and saves it to ${folder}` : "Done (Enter)"}
+      title={folder ? t("editor-done-saves-to", { folder }) : t("editor-done-hint")}
       className="ml-1 flex h-[26px] cursor-default items-center gap-1 rounded-md bg-cursor px-3 text-[12px] font-semibold text-white hover:brightness-110 disabled:opacity-60"
     >
-      Done
+      {t("editor-done")}
       <span aria-hidden="true">↵</span>
     </button>
   );

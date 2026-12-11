@@ -4,6 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { isPc } from "../screenshot/platform";
 import { shortcutSymbols } from "../screenshot/shortcut";
 import { DARK, DARK_BTN, ESC_WINDOW_MS, I, MicLevel, fmtTime, takeKey, useRecordingState, type Ask } from "./state";
+import { rich, type TFn } from "@snaptocursor/i18n";
+import { useT } from "../i18n";
 
 type Question = "discard" | "restart" | "back";
 
@@ -18,11 +20,11 @@ function questionOf(ask: Ask): Question | null {
 }
 
 /** The question's words and its yes. */
-const ASKED: Record<Question, { text: (time: string) => string; yes: string }> = {
-  discard: { text: (t) => `Discard ${t}?`, yes: "Discard" },
-  restart: { text: (t) => `Restart ${t}?`, yes: "Restart" },
-  back: { text: (t) => `Throw away ${t}?`, yes: "Go back" },
-};
+function asked(q: Question, time: string, t: TFn): { text: string; yes: string } {
+  if (q === "discard") return { text: t("rec-ask-discard", { time }), yes: t("rec-discard") };
+  if (q === "restart") return { text: t("rec-ask-restart", { time }), yes: t("rec-restart") };
+  return { text: t("rec-ask-back", { time }), yes: t("rec-go-back") };
+}
 
 /**
  * The floating control while recording (its own 320×52 window, never in the recording, and
@@ -113,6 +115,7 @@ function usePillDrag(on: boolean, onStart: () => void) {
 }
 
 export default function RecPill() {
+  const t = useT();
   const s = useRecordingState();
   const [asking, setAsking] = useState<Question | null>(null);
   const phase = s?.phase;
@@ -187,8 +190,13 @@ export default function RecPill() {
               </>
             ) : (
               <>
-                <kbd className="mr-1.5 inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-[4px] bg-white/15 px-1 font-sans text-[10px] font-semibold leading-none text-white/80">Esc</kbd>
-                goes back
+                {rich(t("rec-esc-goes-back"), {
+                  key: (c) => (
+                    <kbd className="mr-1 inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-[4px] bg-white/15 px-1 font-sans text-[10px] font-semibold leading-none text-white/80">
+                      {c}
+                    </kbd>
+                  ),
+                })}
               </>
             )}
           </span>
@@ -196,11 +204,11 @@ export default function RecPill() {
         {asking ? (
           <>
             <span className="pointer-events-none flex h-[26px] items-center px-[7px] font-semibold tabular-nums">
-              {ASKED[asking].text(time)}
+              {asked(asking, time, t).text}
             </span>
             <button
               type="button"
-              aria-label={ASKED[asking].yes}
+              aria-label={asked(asking, time, t).yes}
               className={`${DARK_BTN} !bg-danger px-2.5 font-semibold hover:!bg-[#c02418]`}
               onClick={() => {
                 setAsking(null);
@@ -208,15 +216,15 @@ export default function RecPill() {
               }}
             >
               {I.check}
-              {ASKED[asking].yes}
+              {asked(asking, time, t).yes}
             </button>
             <button type="button" className={DARK_BTN} onClick={() => setAsking(null)}>
-              Keep recording
+              {t("rec-keep-recording")}
             </button>
           </>
         ) : (
           <>
-            <button type="button" aria-label="Stop" data-tip="Stop" data-keys={s.shortcut ? shortcutSymbols(s.shortcut) : undefined} className={DARK_BTN} onClick={() => run("recording_stop")}>
+            <button type="button" aria-label={t("rec-stop")} data-tip={t("rec-stop")} data-keys={s.shortcut ? shortcutSymbols(s.shortcut) : undefined} className={DARK_BTN} onClick={() => run("recording_stop")}>
               <span className="h-2.5 w-2.5 rounded-[2px] bg-[#ff453a]" />
               <span
                
@@ -227,19 +235,19 @@ export default function RecPill() {
             </button>
             {s.disk_warning && (
               <span
-                data-tip="Low disk space: stops on its own below 500 MB"
+                data-tip={t("rec-low-disk-hint")}
                 className="flex h-[26px] items-center px-[7px] text-hud-warn"
               >
-                Low disk
+                {t("rec-low-disk")}
               </span>
             )}
             {s.mic && (
               // Mute while recording: the live level fills the icon until it is muted.
               <button
                 type="button"
-                aria-label={s.mic_muted ? "Unmute microphone" : "Mute microphone"}
+                aria-label={s.mic_muted ? t("rec-unmute") : t("rec-mute")}
                 aria-pressed={!!s.mic_muted}
-                {...tip(s.mic_muted ? "Unmute microphone" : "Mute microphone", "mic")}
+                {...tip(s.mic_muted ? t("rec-unmute") : t("rec-mute"), "mic")}
                 className={`${DARK_BTN} ${s.mic_muted ? "!text-hud-warn" : ""}`}
                 onClick={() => run("recording_toggle_mic_mute")}
               >
@@ -247,24 +255,24 @@ export default function RecPill() {
               </button>
             )}
             {s.computer_audio && (
-              <span data-tip="Recording computer audio" className="flex h-[26px] min-w-[26px] items-center justify-center text-hud-dim">
+              <span data-tip={t("rec-recording-computer-audio")} className="flex h-[26px] min-w-[26px] items-center justify-center text-hud-dim">
                 {I.speaker}
               </span>
             )}
             <span className="mx-0.5 h-4 w-px bg-hud-sep" />
             <button
               type="button"
-              aria-label={paused ? "Resume" : "Pause"}
-              {...tip(paused ? "Resume" : "Pause", "pause")}
+              aria-label={paused ? t("rec-resume") : t("rec-pause")}
+              {...tip(paused ? t("rec-resume") : t("rec-pause"), "pause")}
               className={DARK_BTN}
               onClick={() => run(paused ? "recording_resume" : "recording_pause")}
             >
               {paused ? I.play : I.pause}
             </button>
-            <button type="button" aria-label="Restart" {...tip("Restart", "restart")} className={DARK_BTN} onClick={() => ask("recording_restart")}>
+            <button type="button" aria-label={t("rec-restart")} {...tip(t("rec-restart"), "restart")} className={DARK_BTN} onClick={() => ask("recording_restart")}>
               {I.restart}
             </button>
-            <button type="button" aria-label="Discard" {...tip("Discard", "discard")} className={DARK_BTN} onClick={() => ask("recording_discard")}>
+            <button type="button" aria-label={t("rec-discard")} {...tip(t("rec-discard"), "discard")} className={DARK_BTN} onClick={() => ask("recording_discard")}>
               {I.trash}
             </button>
           </>

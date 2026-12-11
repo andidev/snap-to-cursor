@@ -5,6 +5,8 @@ import { listen } from "@tauri-apps/api/event";
 import { PickerHighlight } from "./PickerHighlight";
 import { I, MIN_RECORD_PT, MicLevel, nextStart, useRecordingState, type Source, type StatePayload } from "../recording/state";
 import { shortcutSymbols } from "./shortcut";
+import { rich, type TFn } from "@snaptocursor/i18n";
+import { useT } from "../i18n";
 
 /** A rect in overlay-local points (this display's top-left is 0, 0). */
 export interface Rect {
@@ -507,9 +509,9 @@ function toSource(
 
 /** What a click and a drag take, next to the mouse. */
 function Hint({ at, window: overWindow, video }: { at: Pt; window: boolean; video: boolean }) {
+  const t = useT();
   const flipX = at.x + 16 + HINT_ROOM.w > pickerSize().w;
   const flipY = at.y + 20 + HINT_ROOM.h > pickerSize().h;
-  const k = (key: string) => <b className="font-semibold text-white">{key}</b>;
   return (
     <div
       data-testid="hint"
@@ -520,8 +522,10 @@ function Hint({ at, window: overWindow, video }: { at: Pt; window: boolean; vide
         transform: `translate(${flipX ? "-100%" : "0"}, ${flipY ? "-100%" : "0"})`,
       }}
     >
-      {k("Click:")} {overWindow ? "this window" : "full screen"} · {k("Drag:")} an area
-      {video && " · then it records"}
+      {rich(
+        t("picker-hint", { target: overWindow ? "window" : "screen", then: video ? "records" : "nothing" }),
+        { b: (c) => <b className="font-semibold text-white">{c}</b> },
+      )}
     </div>
   );
 }
@@ -541,16 +545,16 @@ function cycleStart(s: StatePayload | null) {
 }
 
 /** The start button's label and tooltip, by the start and the countdown's length. */
-const START_LABEL: Record<StatePayload["start"], (n: number) => string> = {
-  now: () => "Now",
-  countdown: (n) => `${n} s`,
-  key: () => "On key",
-};
-const START_TITLE: Record<StatePayload["start"], (n: number) => string> = {
-  now: () => "Records as soon as you pick (click: count down first)",
-  countdown: (n) => `Counts down ${n} s before recording; any key cancels (the length is in Settings; click: start on a key)`,
-  key: () => "Waits after the pick: any key starts, Esc cancels (click: record right away)",
-};
+function startLabel(start: StatePayload["start"], n: number, t: TFn): string {
+  if (start === "now") return t("picker-start-now");
+  if (start === "countdown") return t("picker-start-countdown", { seconds: String(n) });
+  return t("picker-start-key");
+}
+function startTitle(start: StatePayload["start"], n: number, t: TFn): string {
+  if (start === "now") return t("picker-start-now-hint");
+  if (start === "countdown") return t("picker-start-countdown-hint", { seconds: String(n) });
+  return t("picker-start-key-hint");
+}
 
 /** How far the toolbar sits above the display's bottom edge, or above the Dock. */
 const TOOLBAR_BOTTOM = 28;
@@ -599,6 +603,7 @@ function Toolbar({
   onCancel: () => void;
   onOver: (over: boolean) => void;
 }) {
+  const t = useT();
   const action = (key: string, label: string, title: string, onClick: () => void) => (
     <button
       type="button"
@@ -627,7 +632,7 @@ function Toolbar({
       tabIndex={-1}
       aria-pressed={on}
       aria-label={name}
-      title={`${title} (${key})`}
+      title={t("picker-with-key", { text: title, key })}
       onClick={onClick}
       className={`flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] hover:bg-hud-hover ${
         warn ? "text-hud-warn" : on ? "bg-hud-lit text-hud-fg" : "text-hud-dim"
@@ -647,12 +652,12 @@ function Toolbar({
           s.mic_wanted,
           // On and allowed: the live input level fills the icon.
           s.mic ? <MicLevel /> : s.mic_wanted && !micDenied ? I.mic : I.micOff,
-          "Mic",
+          t("picker-mic"),
           micDenied
-            ? "Microphone not allowed: allow SnapToCursor in System Settings, or turn Mic off"
+            ? t("picker-mic-denied")
             : s.mic_wanted
-              ? "Microphone on (click for off)"
-              : "Microphone off (click to turn on)",
+              ? t("picker-mic-on")
+              : t("picker-mic-off"),
           toggleMic,
           micDenied,
         )}
@@ -661,19 +666,19 @@ function Toolbar({
             "C",
             s.show_clicks,
             I.clicks,
-            "Show clicks",
-            "Show clicks: draws a ring where you click into the video. Agents always get the clicks as text.",
+            t("picker-show-clicks"),
+            t("picker-show-clicks-hint"),
             toggleClicks,
           )}
         {toggle(
           "T",
           s.start !== "now",
           I.timer,
-          START_LABEL[s.start](s.countdown_s),
-          START_TITLE[s.start](s.countdown_s),
+          startLabel(s.start, s.countdown_s, t),
+          startTitle(s.start, s.countdown_s, t),
           () => cycleStart(s),
           false,
-          `Start: ${START_LABEL[s.start](s.countdown_s)}`,
+          t("picker-start-label", { start: startLabel(s.start, s.countdown_s, t) }),
         )}
       </>
     );
@@ -687,7 +692,7 @@ function Toolbar({
         aria-pressed={mode === name}
         // Without the key symbols, which a screen reader would read out.
         aria-label={label}
-        title={keys ? `${label} (${keys}; P or V switches)` : `${label} (P or V switches)`}
+        title={keys ? t("picker-mode-hint-keys", { mode: label, keys }) : t("picker-mode-hint", { mode: label })}
         onClick={() => onMode(name)}
         className={`flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] ${
           mode === name ? "bg-hud-on font-semibold text-hud-on-fg" : "text-hud-fg hover:bg-hud-hover"
@@ -720,15 +725,15 @@ function Toolbar({
         <>
           {video && (
             <>
-              <span role="radiogroup" aria-label="Take" className="flex items-center gap-0.5">
-                {seg("photo", "Photo", shortcuts?.photo, I.camera)}
-                {seg("video", "Video", shortcuts?.video, I.video)}
+              <span role="radiogroup" aria-label={t("picker-take")} className="flex items-center gap-0.5">
+                {seg("photo", t("picker-photo"), shortcuts?.photo, I.camera)}
+                {seg("video", t("picker-video"), shortcuts?.video, I.video)}
               </span>
               <span className="mx-1 h-4 w-px bg-hud-sep" />
             </>
           )}
-          {action("F", "Full screen", "Take the full screen (F)", onWhole)}
-          {action("Esc", "cancel", "Cancel (Esc)", onCancel)}
+          {action("F", t("picker-full-screen"), t("picker-full-screen-hint"), onWhole)}
+          {action("Esc", t("picker-cancel"), t("picker-cancel-hint"), onCancel)}
         </>,
       )}
       {video && mode === "video" && rec && bar("toolbar-options", TOOLBAR_BOTTOM + dock, recToggles(rec))}

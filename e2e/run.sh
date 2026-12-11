@@ -70,7 +70,8 @@ else
   echo "building the debug app…"
   (cd "$TAURI" && bounded 1200 cargo build >"$OUT/cargo-build.log" 2>&1)
   echo "starting the debug app…"
-  "$TAURI/target/debug/snaptocursor" >"$OUT/app.log" 2>&1 &
+  # English whatever the Mac is set to: the checks match English text.
+  SNAPTOCURSOR_LANG=en "$TAURI/target/debug/snaptocursor" >"$OUT/app.log" 2>&1 &
   APP_PID=$!
   for _ in $(seq 1 30); do debug_app_up && break; sleep 1; done
   debug_app_up || { echo "the debug app did not come up; see $OUT/app.log" >&2; exit 2; }

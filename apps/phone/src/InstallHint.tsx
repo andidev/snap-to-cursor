@@ -1,5 +1,8 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
+import type { TFn } from "@snaptocursor/i18n";
+import { useT } from "./i18n";
 import { AddToPhoneIcon, PlusSquareIcon, ShareIcon, SmallCloseIcon } from "./icons";
+import { rich } from "@snaptocursor/i18n";
 
 const DISMISSED_KEY = "stc.installHint";
 
@@ -39,43 +42,28 @@ function Key({ icon, children }: { icon?: ReactNode; children: ReactNode }) {
   );
 }
 
-const STEPS: Record<Platform, ReactNode[]> = {
-  ios: [
-    <>
-      Tap <Key icon={<ShareIcon />}>Share</Key> in Safari. If you don't see it, it's under <Key>···</Key>
-    </>,
-    <>
-      Tap <Key icon={<PlusSquareIcon />}>Add to Home Screen</Key>
-    </>,
-    <>
-      Tap <Key>Add</Key>, then open SnapToCursor from its new icon
-    </>,
-  ],
-  // Chrome 158's wording. Over HTTP its Install option is greyed out; Create shortcut works.
-  android: [
-    <>
-      Open the browser menu <Key>⋮</Key>
-    </>,
-    <>
-      Tap <Key icon={<PlusSquareIcon />}>Install and create shortcut</Key>
-    </>,
-    <>
-      Tap <Key>Create shortcut</Key>, then <Key>Add</Key>
-    </>,
-    // The launcher's own confirmation (Moto App Launcher asks; not every launcher does).
-    <>
-      If your phone asks, tap <Key>Add to Home screen</Key>
-    </>,
-  ],
-};
-
-/** What the person gets once it's added. Android's shortcut opens in Chrome, not full screen. */
-const NOTES: Record<Platform, string> = {
-  ios: "It opens full screen and stays paired.",
-  android: "Its icon opens SnapToCursor in Chrome, still paired.",
-};
+/** The steps, as the browser names its buttons, and what the person gets once it's added. */
+function guide(os: Platform, t: TFn): { steps: ReactNode[]; note: string } {
+  const tags = {
+    key: (c: string) => <Key>{c}</Key>,
+    share: (c: string) => <Key icon={<ShareIcon />}>{c}</Key>,
+    add: (c: string) => <Key icon={<PlusSquareIcon />}>{c}</Key>,
+  };
+  const steps =
+    os === "ios"
+      ? [t("phone-install-ios-1"), t("phone-install-ios-2"), t("phone-install-ios-3")]
+      : // Chrome 158's wording. Over HTTP its Install option is greyed out; Create shortcut works.
+        // The last is the launcher's own confirmation (Moto App Launcher asks; not every one does).
+        [t("phone-install-android-1"), t("phone-install-android-2"), t("phone-install-android-3"), t("phone-install-android-4")];
+  return {
+    steps: steps.map((text) => rich(text, tags)),
+    // Android's shortcut opens in Chrome, not full screen.
+    note: os === "ios" ? t("phone-install-ios-note") : t("phone-install-android-note"),
+  };
+}
 
 function StepsSheet({ steps, note, onClose }: { steps: ReactNode[]; note: string; onClose: () => void }) {
+  const t = useT();
   const title = useId();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -94,7 +82,7 @@ function StepsSheet({ steps, note, onClose }: { steps: ReactNode[]; note: string
       >
         <span className="mx-auto mb-3.5 block h-[5px] w-9 rounded-full bg-line" aria-hidden="true" />
         <h2 id={title} className="mb-1 text-[17px] font-semibold">
-          Add to Home Screen
+          {t("phone-install-title")}
         </h2>
         <p className="mb-4 text-[14px] leading-[1.45] text-muted">{note}</p>
         <ol className="flex flex-col gap-3.5">
@@ -113,7 +101,7 @@ function StepsSheet({ steps, note, onClose }: { steps: ReactNode[]; note: string
           autoFocus
           className="mt-5 h-[44px] w-full rounded-full bg-ink text-[15px] font-semibold text-paper"
         >
-          Done
+          {t("phone-done")}
         </button>
       </div>
     </div>
@@ -126,6 +114,7 @@ function StepsSheet({ steps, note, onClose }: { steps: ReactNode[]; note: string
  * keeps the command. Hidden once installed or dismissed.
  */
 export function InstallHint() {
+  const t = useT();
   const [os] = useState(platform);
   const [shown, setShown] = useState(() => os !== null && !installed() && !dismissed());
   const [open, setOpen] = useState(false);
@@ -145,24 +134,26 @@ export function InstallHint() {
       <div className="mx-auto inline-flex items-center rounded-full bg-haze text-[14px]">
         <button
           type="button"
-          aria-label="How to add to Home Screen"
+          aria-label={t("phone-install-how-label")}
           onClick={() => setOpen(true)}
           className="inline-flex h-9 items-center gap-2 rounded-full pr-1 pl-3.5 font-medium"
         >
           <AddToPhoneIcon />
-          Add to Home Screen
-          <span className="rounded-full bg-ink px-2.5 py-[3px] text-[12px] font-semibold text-paper">How</span>
+          {t("phone-install-title")}
+          <span className="rounded-full bg-ink px-2.5 py-[3px] text-[12px] font-semibold text-paper">
+            {t("phone-install-how")}
+          </span>
         </button>
         <button
           type="button"
-          aria-label="Hide this tip"
+          aria-label={t("phone-install-hide")}
           onClick={dismiss}
           className="grid h-9 w-9 place-items-center rounded-full text-muted"
         >
           <SmallCloseIcon />
         </button>
       </div>
-      {open && <StepsSheet steps={STEPS[os]} note={NOTES[os]} onClose={() => setOpen(false)} />}
+      {open && <StepsSheet {...guide(os, t)} onClose={() => setOpen(false)} />}
     </>
   );
 }

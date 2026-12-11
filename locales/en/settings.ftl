@@ -1,0 +1,359 @@
+# SnapToCursor: settings text. English is the source; see docs/translating.md.
+
+## General
+
+settings-language = Language
+# The first choice: follow the computer's language. $name is that language's own name, like English or Deutsch.
+settings-language-system = System ({ $name })
+
+## Shared pieces. $computer is "mac" or "pc": the computer SnapToCursor runs on, named Mac or PC.
+
+settings-scan-title = Scan with your phone's camera
+settings-scan-open-from-home = Or open SnapToCursor from your phone's Home Screen.
+settings-scan-add-to-home = Then add the page to your Home Screen to open it in one tap.
+settings-pair-request-label = Pair a phone?
+# Keep <b> and </b>: the question shows in bold. $device is the phone's kind, like "Android phone".
+settings-pair-request = <b>Pair a phone?</b> { $device } is asking to send captures to this { $computer ->
+        [mac] Mac
+       *[pc] PC
+    }. Allow it only if your phone shows this code:
+settings-pairing-code = Pairing code
+settings-pairing-qr = Pairing QR code
+settings-allow = Allow
+settings-deny = Deny
+settings-agent-waiting-label = An agent is waiting
+# $kind is what the agent asked for.
+settings-agent-wants = An agent wants { $kind ->
+        [photo] a photo
+        [video] a video
+       *[file] a file
+    }
+settings-not-checked = Not checked yet
+settings-checked-just-now = Checked just now
+settings-checked-minutes-ago = { $count ->
+        [one] Checked { $count } minute ago
+       *[other] Checked { $count } minutes ago
+    }
+settings-checked-hours-ago = { $count ->
+        [one] Checked { $count } hour ago
+       *[other] Checked { $count } hours ago
+    }
+settings-checked-days-ago = { $count ->
+        [one] Checked { $count } day ago
+       *[other] Checked { $count } days ago
+    }
+
+## Connect a phone window (and the Phone section of Settings)
+
+# $error is the system's own error text, in English.
+settings-error-read-status = Could not read status: { $error }
+settings-loading = Loading…
+settings-copied = Copied
+settings-copy-link = Copy link
+settings-no-network = No network address found. Connect this { $computer ->
+        [mac] Mac
+       *[pc] PC
+    } to Wi-Fi.
+settings-phone-connected = Phone connected
+settings-no-phone-connected = No phone connected
+settings-pasting-allowed = Pasting allowed
+settings-allow-pasting = Allow pasting
+settings-allow-pasting-detail = Turn on SnapToCursor under Accessibility, so photos paste where your cursor is.
+# A button that opens System Settings.
+settings-allow-ellipsis = Allow…
+
+## Settings window
+
+settings-group-update = Update
+settings-group-phone = Phone
+settings-group-saving = Saving
+settings-group-screenshots = Screenshots
+settings-group-recordings = Screen recordings
+settings-group-agents = Agents
+settings-group-permissions = Permissions
+settings-group-general = General
+settings-open-settings = Open Settings
+settings-ask-again = Ask again
+settings-warn-network-public = This Wi-Fi is set to Public, so Windows Firewall keeps phones out. Set it to Private.
+settings-warn-keyboard-off = Keyboard access is off, so SnapToCursor can't paste into your apps.
+settings-warn-accessibility-off = Accessibility is off, so SnapToCursor can't paste into your apps.
+settings-warn-screen-recording-off = Screen Recording is off, so SnapToCursor can't take screenshots.
+settings-warn-notifications-off = Notifications are off, so you won't be told when an agent asks for a capture.
+settings-tray-missing = Your desktop can't show SnapToCursor's icon in the top bar. On GNOME, turn on the AppIndicator extension. Everything in the menu is also here.
+
+# $version is a version number, like 0.5.0.
+settings-version = Version { $version }
+settings-checking = Checking…
+settings-check-failed = Couldn't reach GitHub. Try again.
+# $checked is one of the settings-checked-* or settings-not-checked messages.
+settings-update-schedule = { $checked } · checks every 6 hours
+settings-check-now = Check now
+settings-downloading-update = Downloading update…
+settings-update-available = SnapToCursor { $version } is available
+settings-update-opens-download-page = Opens the download page.
+settings-update-restarts = Installing restarts SnapToCursor.
+settings-update-get = Get { $version }
+settings-update-to = Update to { $version }
+settings-footer-version = SnapToCursor { $version }
+
+settings-hide = Hide
+settings-show = Show
+settings-name-on-phone = Name on phone
+settings-name-on-phone-detail = Tells this { $computer ->
+        [mac] Mac
+       *[pc] PC
+    } apart on your Home Screen. Short names fit best; re-add the icon to rename it.
+settings-paste-at-cursor = Paste at cursor
+settings-paste-at-cursor-detail = Also pastes what you send from the phone where your cursor is.
+settings-paste-at-cursor-detail-windows = Also pastes what you send from the phone where your cursor is. Apps running as administrator don't take it: press Ctrl+V there yourself.
+
+settings-save-folder = Save folder
+settings-save-folder-detail = Screenshots, recordings and what you send from the phone. Each is also copied, ready to paste.
+# The default save folder's name, when no folder is chosen.
+settings-downloads = Downloads
+settings-show-in-finder = Show in Finder
+settings-show-in-explorer = Show in File Explorer
+settings-show-in-file-manager = Show in your file manager
+settings-change-folder = Change…
+settings-cleanup = Delete old captures
+settings-cleanup-detail = Only the ones SnapToCursor saved; nothing else in the folder is touched.
+# <field></field> is where the number box goes. $count is the number in it.
+settings-cleanup-after = { $count ->
+        [one] after <field></field> day
+       *[other] after <field></field> days
+    }
+settings-cleanup-days-label = Days to keep captures
+
+settings-shortcut = Shortcut
+settings-screenshots-need-macos-14 = Screenshots need macOS 14 Sonoma or later.
+settings-screenshots-need-desktop = Screenshots need a desktop session.
+settings-format = Format
+settings-start-recording = Start recording
+# "T" is the key that switches the choice in the area picker; keep it as T.
+settings-start-recording-detail = Once the area is picked; T in the picker switches
+settings-start-now = Right away
+settings-start-countdown = After countdown
+settings-start-key = On a key
+settings-count-down-from = Count down from
+# $seconds is a whole number.
+settings-countdown-seconds = { $seconds } s
+settings-computer-audio = Record computer audio
+settings-computer-audio-detail = Sound from apps, not the microphone
+settings-microphone = Microphone
+settings-microphone-denied = Microphone access is off; recordings have no voice.
+settings-off = Off
+settings-default-microphone = Default microphone
+settings-show-clicks = Show clicks
+settings-show-clicks-detail = Draws a ring where you click into the video. Agents always get the clicks as text.
+settings-recordings-need-windows = Screen recordings need Windows 10 version 2004 or later.
+settings-recordings-need-macos-15 = Screen recordings need macOS 15 Sequoia or later.
+# Package names in parentheses stay as they are.
+settings-recordings-need-linux = Screen recordings need the ScreenCast portal and GStreamer's PipeWire and VP8 plugins (gstreamer1.0-pipewire, gstreamer1.0-plugins-good).
+
+# Claude Code is a product name: don't translate it.
+settings-claude-code = Claude Code
+settings-claude-code-detail = Adds SnapToCursor with one Terminal command
+settings-copy-command = Copy command
+# Cursor is a product name: don't translate it.
+settings-other-apps = Cursor and other apps
+settings-show-config = Show config ›
+settings-hide-config = Hide config
+settings-http-config = HTTP config
+settings-copy-http-config = Copy HTTP config
+settings-stdio-config = stdio config
+settings-copy-stdio-config = Copy stdio config
+settings-stdio-detail = Tools that only start a command use the stdio form; they launch SnapToCursor if it isn't running.
+
+settings-keyboard-access = Keyboard access
+settings-keyboard-refused = Your desktop didn't allow it. Ask again, or press Ctrl+V yourself after each capture.
+settings-allowed = Allowed
+settings-not-allowed = Not allowed
+settings-not-asked = Not asked yet
+settings-accessibility = Accessibility
+settings-accessibility-after-update = After updating SnapToCursor you may need to allow it again.
+settings-notifications = Notifications
+settings-screen-recording = Screen Recording
+# "Mic" is the microphone button in the recording controls.
+settings-microphone-not-asked = Asked the first time you turn on Mic
+
+settings-appearance = Appearance
+settings-appearance-detail = Settings and the editors; toolbars stay black
+settings-appearance-system = System
+settings-appearance-light = Light
+settings-appearance-dark = Dark
+settings-open-at-login = Open at login
+settings-unpair-confirm = Unpair phone? This makes a new code; the paired phone stops working.
+settings-confirm = Confirm
+settings-cancel = Cancel
+settings-unpair = Unpair phone…
+settings-report-issue = Report an issue
+settings-request-feature = Request a feature
+
+## Screenshot editor and picker. Key names (⌘, ⇧, Esc, Enter, Space, Tab) stay as they are.
+
+# $keys is the shortcut, like ⌘⇧1.
+editor-shortcut-label = Shortcut { $keys }
+editor-type-shortcut = Type a shortcut…
+editor-goes-to = Goes to
+editor-clipboard = Clipboard
+editor-done = Done
+editor-done-hint = Done (Enter)
+editor-done-saves-to = Done (Enter): copies it and saves it to { $folder }
+# $status is an HTTP status number.
+editor-load-failed = The screenshot didn't load ({ $status }).
+# Keep <b> and </b> around the gestures: they show in bold.
+editor-start-hint = <b>Drag:</b> an arrow · <b>Double-click:</b> text
+editor-esc-again = Press <b>Esc</b> again to discard this screenshot and your marks
+editor-drag-to-bend = Drag to bend
+editor-color-red = Red
+editor-color-yellow = Yellow
+editor-color-blue = Blue
+editor-color-green = Green
+editor-color-black = Black
+editor-color-white = White
+editor-size-small = Small
+editor-size-medium = Medium
+editor-size-large = Large
+# $size is a size's name; $keys is the modifier keys, like ⌘⇧. > and < are keys too.
+editor-size-hint = { $size } ({ $keys }> bigger, { $keys }< smaller)
+editor-hide-blur = Blur
+editor-hide-blur-hint = Blur: fake blurred text, made from nothing under it, so it can't be unblurred
+editor-hide-erase = Erase
+editor-hide-erase-hint = Erase: filled with the colour around it, as if nothing was there
+editor-hide-box = Box
+editor-hide-box-hint = Box: a solid box, hidden on purpose
+editor-heads-end = Arrowhead at the end
+editor-heads-both = Arrowheads on both ends
+editor-heads-none = No arrowheads (a line)
+editor-flip = Flip direction
+editor-mark = Mark
+# $count is how many marks are selected (always 2 or more).
+editor-marks = { $count } marks
+editor-delete = Delete
+editor-delete-all = Delete all
+editor-tool-arrow = Arrow
+editor-tool-rectangle = Rectangle
+editor-tool-text = Text
+editor-tool-pencil = Pencil
+editor-tool-hide = Hide
+# (H) is the tool's key: keep it.
+editor-tool-hide-hint = Hide (H): covers it for good. Nothing under it is kept, so it can't be unblurred
+# $tool is a tool's name, $key its key, like A.
+editor-tool-hint = { $tool } ({ $key })
+
+## Area picker (screenshots and recordings)
+
+# Next to the mouse. Keep <b> and </b> around the gestures. $target: "window" when over a window, else "screen".
+# $then: "records" when the pick starts a recording, else "nothing".
+picker-hint = <b>Click:</b> { $target ->
+        [window] this window
+       *[screen] full screen
+    } · <b>Drag:</b> an area{ $then ->
+        [records] {" "}· then it records
+       *[nothing] {""}
+    }
+picker-start-now = Now
+# $seconds is a whole number.
+picker-start-countdown = { $seconds } s
+picker-start-key = On key
+picker-start-now-hint = Records as soon as you pick (click: count down first)
+picker-start-countdown-hint = Counts down { $seconds } s before recording; any key cancels (the length is in Settings; click: start on a key)
+picker-start-key-hint = Waits after the pick: any key starts, Esc cancels (click: record right away)
+# $start is one of the picker-start-* labels.
+picker-start-label = Start: { $start }
+# A tooltip with its key. $text is the tooltip, $key the key, like M.
+picker-with-key = { $text } ({ $key })
+picker-mic = Mic
+picker-mic-denied = Microphone not allowed: allow SnapToCursor in System Settings, or turn Mic off
+picker-mic-on = Microphone on (click for off)
+picker-mic-off = Microphone off (click to turn on)
+picker-show-clicks = Show clicks
+picker-show-clicks-hint = Show clicks: draws a ring where you click into the video. Agents always get the clicks as text.
+# $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
+picker-mode-hint-keys = { $mode } ({ $keys }; P or V switches)
+picker-mode-hint = { $mode } (P or V switches)
+picker-take = Take
+picker-photo = Photo
+picker-video = Video
+picker-full-screen = Full screen
+picker-full-screen-hint = Take the full screen (F)
+picker-cancel = cancel
+picker-cancel-hint = Cancel (Esc)
+
+## Recording: the area before it starts, the pill while it records, and the video editor
+
+rec-area-hint = · drag to move, a corner to resize
+# A window with no title.
+rec-window = Window
+rec-whole-screen = Whole screen
+rec-follows-window = · follows the window
+rec-follows-window-area = · follows the window · drag it or a corner for an area
+rec-start-recording = Start recording
+rec-any-key-cancels = Any key cancels
+rec-any-key-starts = Any key starts · Esc cancels
+rec-keys-elsewhere = Keys go to another app · click here
+rec-microphone = Microphone
+# Short for microphone, on a small button.
+rec-mic = Mic
+rec-mic-on = Microphone on (click for Off)
+rec-mic-off = Microphone off (click to turn on)
+# After a button's name when the setting is off, like "Mic off".
+rec-off = off
+rec-computer-audio = Records computer audio
+rec-computer-audio-hint = Records computer audio (change in Settings)
+rec-record = Record
+rec-record-hint = Record (Enter)
+# $error is the system's own error text, in English.
+rec-start-failed = Couldn't start the recording: { $error }
+# Keep <b> and </b>. $platform is "mac" (System Settings) or "pc" (Settings).
+rec-mic-denied = <b>Microphone is off for SnapToCursor.</b> Turn it on in { $platform ->
+        [mac] System Settings
+       *[pc] Settings
+    } to record your voice. The recording still works without it.
+rec-open-system-settings = Open System Settings
+rec-not-now = Not now
+# $time is the recording's length, like 0:42.
+rec-ask-discard = Discard { $time }?
+rec-ask-restart = Restart { $time }?
+rec-ask-back = Throw away { $time }?
+rec-discard = Discard
+rec-restart = Restart
+rec-go-back = Go back
+rec-keep-recording = Keep recording
+# Keep <key> and </key> around the key's name.
+rec-esc-goes-back = <key>Esc</key> goes back
+rec-stop = Stop
+rec-low-disk = Low disk
+rec-low-disk-hint = Low disk space: stops on its own below 500 MB
+rec-mute = Mute microphone
+rec-unmute = Unmute microphone
+rec-recording-computer-audio = Recording computer audio
+rec-pause = Pause
+rec-resume = Resume
+# $error is the system's own error text, in English.
+rec-save-failed = Couldn't save the recording: { $error }.
+rec-esc-again = Press <b>Esc</b> again to discard this recording
+rec-gif-limit = GIFs are kept under 30 s; trim to enable
+rec-gif-hint = GIF: plays everywhere, no sound
+# $format is MP4 or WebM.
+rec-video-hint = { $format }: small, with sound
+# The file size estimate. $kb and $mb are numbers.
+rec-estimate-kb = ≈ { NUMBER($kb, useGrouping: "false") } KB
+rec-estimate-mb = ≈ { NUMBER($mb, minimumFractionDigits: 1, maximumFractionDigits: 1) } MB
+rec-estimate-mb-whole = ≈ { NUMBER($mb, useGrouping: "false") } MB
+# The kept length. $seconds has one decimal.
+rec-kept-seconds = { NUMBER($seconds, minimumFractionDigits: 1, maximumFractionDigits: 1) } s
+# $total is the whole recording's length, like 0:21.4.
+rec-of-total = of { $total }
+rec-trim-start = Trim start
+rec-trim-end = Trim end
+# I, S, O and E are keys.
+rec-trim-start-hint = Drag to trim the start (I or S: at the play head)
+rec-trim-end-hint = Drag to trim the end (O or E: at the play head)
+rec-trim-hint = Drag the ends or select a range to trim
+# Short forms of Small, Medium and Large, on small buttons: one or two letters.
+editor-size-s = S
+editor-size-m = M
+editor-size-l = L
+# A sample letter drawn at each text size: one capital letter of your script.
+editor-size-sample = A

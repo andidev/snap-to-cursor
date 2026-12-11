@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./index.css";
 import App from "./App";
+import { LanguageRoot } from "./i18n";
 import PairWindow from "./PairWindow";
 import Editor from "./screenshot/Editor";
 import Picker from "./screenshot/Picker";
@@ -34,4 +35,8 @@ function page() {
   return <App />;
 }
 
-createRoot(document.getElementById("root")!).render(<StrictMode>{page()}</StrictMode>);
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <LanguageRoot>{page()}</LanguageRoot>
+  </StrictMode>,
+);
