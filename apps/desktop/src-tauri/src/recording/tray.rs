@@ -518,7 +518,8 @@ mod tests {
             ]
         );
         assert_eq!(m[0].text, "Making GIF · 37%");
-        assert_eq!(m[2].text, "Making MP4 · 12%");
+        // MP4 is WEBM where the platform has no H.264 encoder.
+        assert_eq!(m[2].text, format!("Making {} · 12%", format_name(Format::Mp4)));
         assert!(!m[0].enabled && !m[2].enabled);
         for (n, id) in [(1, 1), (3, 2)] {
             assert_eq!(m[n].id, cancel_export_id(id));

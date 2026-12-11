@@ -1561,10 +1561,10 @@ fn export_card_id(id: JobId) -> String {
 /// What an export of `format` is called on its card: the tray's name, or `WEBM` where the
 /// recorder's video is a WebM (`video_ext`).
 fn card_format_name(format: Format, video_ext: &str) -> &'static str {
-    if format == Format::Mp4 && video_ext == "webm" {
-        "WEBM"
-    } else {
-        tray::format_name(format)
+    match format {
+        Format::Gif => "GIF",
+        Format::Mp4 if video_ext == "webm" => "WEBM",
+        Format::Mp4 => "MP4",
     }
 }
 
@@ -3173,8 +3173,8 @@ mod tests {
         // Two exports: the newest wins.
         let mp4 = status(2, Format::Mp4, 12);
         assert_eq!(
-            tray_title(Phase::Idle, 0, &[gif37.clone(), mp4], false).as_deref(),
-            Some("MP4 12%")
+            tray_title(Phase::Idle, 0, &[gif37.clone(), mp4], false),
+            Some(format!("{} 12%", tray::format_name(Format::Mp4)))
         );
         // Progress beats a failure; a failure alone shows only when idle.
         assert_eq!(
