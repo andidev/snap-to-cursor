@@ -111,12 +111,15 @@ describe("settings App", () => {
     it("shows the QR code once another window started the server", async () => {
       current = off;
       await renderApp();
+      expect(screen.getByRole("button", { name: "Connect a Phone…" })).toBeTruthy();
       expect(screen.queryByAltText("Pairing QR code")).toBeNull();
       current = status;
       await act(async () => {
         await vi.advanceTimersByTimeAsync(3000);
       });
       expect(screen.getByAltText("Pairing QR code")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Connect a Phone…" })).toBeNull();
+      expect(invoke).not.toHaveBeenCalledWith("start_phone_server");
     });
 
     it("shows the port error with Try Again when starting failed", async () => {
