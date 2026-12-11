@@ -15,6 +15,27 @@ fuzz_target!(|name: &str| {
             '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')),
         "{saved:?}"
     );
+    assert!(
+        !saved.contains([
+            '$', '(', ')', ';', '|', '&', '`', '<', '>', '\'', '"', '!', '*', '?', '{', '}', '[',
+            ']'
+        ]),
+        "{saved:?}"
+    );
+    assert!(
+        !saved.ends_with(|c: char| c == '.' || c.is_whitespace()),
+        "{saved:?}"
+    );
+    let device = saved
+        .split('.')
+        .next()
+        .unwrap()
+        .trim_end()
+        .to_ascii_uppercase();
+    assert!(
+        !["CON", "PRN", "AUX", "NUL", "COM1", "LPT1"].contains(&device.as_str()),
+        "{saved:?}"
+    );
     assert!(saved.chars().count() <= 100, "{saved:?}");
     assert!(saved.len() <= 150, "{saved:?}");
 });

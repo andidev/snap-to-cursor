@@ -444,6 +444,12 @@ pub(crate) mod tests {
         // Found by the fuzzer (crates/file-names/fuzz).
         assert_eq!(sanitize_file_name(". .zshrc"), "zshrc");
         assert_eq!(sanitize_file_name(" . . .%"), "%");
+        // Nothing a shell would act on if the path is pasted at a prompt.
+        assert_eq!(sanitize_file_name("Invoice (final).pdf"), "Invoice -final-.pdf");
+        assert_eq!(sanitize_file_name("a$(b);c|d&e`f`.pdf"), "a--b--c-d-e-f-.pdf");
+        assert_eq!(sanitize_file_name("Résumé 🎉.pdf"), "Résumé 🎉.pdf");
+        assert_eq!(sanitize_file_name("report.pdf. "), "report.pdf");
+        assert_eq!(sanitize_file_name("NUL.txt"), "_NUL.txt");
     }
 
     #[test]

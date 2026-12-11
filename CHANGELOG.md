@@ -16,6 +16,14 @@ All notable changes to SnapToCursor are listed here. The format follows
 - A file sent from the phone with a name like `. .zshrc` kept a leading dot in its saved name;
   leading dots and spaces are now all removed.
 
+### Security
+
+- A file sent from the phone is saved under a name a terminal reads as plain text: `$ ( ) ; | &`,
+  backticks, `< >`, quotes, `! * ?` and brackets become `-` (so `Invoice (final).pdf` is saved as
+  `Invoice -final-.pdf`). Letters in any script, accents, emoji and spaces are kept. Trailing
+  dots and spaces are removed, and Windows device names such as `CON` or `NUL.txt` get a `_` in
+  front.
+
 ## [0.5.0] - 2026-12-10
 
 ### Added
