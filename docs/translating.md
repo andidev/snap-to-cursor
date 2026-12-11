@@ -17,6 +17,7 @@ The first half of this page is about the languages and how to translate. The sec
 | `fr` | Français | *vous* |
 | `ja` | 日本語 | Polite です/ます; buttons and labels as short forms |
 | `zh-Hans` | 简体中文 | Neutral, full-width punctuation |
+| `sv` | Svenska | Informal *du* |
 
 Every language other than English is machine-translated and was shipped without a native speaker's review (owner's decision, 2026-12-11). A wrong line is a bug: report it, or fix it in a pull request.
 
@@ -36,18 +37,19 @@ A language ships when it is complete: every English message, with English's vari
 
 The core words, as each language uses them throughout. Keep to them when you change a line.
 
-| English | es | pt-BR | de | fr | ja | zh-Hans |
-|---|---|---|---|---|---|---|
-| capture | captura | captura | Aufnahme | capture | キャプチャ | 捕获内容 |
-| screenshot | captura de pantalla | captura de tela | Screenshot | capture d’écran | スクリーンショット | 截图 |
-| pair, pairing | vincular, vinculación | parear, pareamento | koppeln, Kopplung | jumeler, jumelage | ペアリング | 配对 |
-| request (from an agent) | solicitud | pedido | Anfrage | demande | リクエスト | 请求 |
-| recording | grabación | gravação | Aufzeichnung | enregistrement | 録画 | 录屏 |
-| editor | editor | editor | Editor | éditeur | エディタ | 编辑器 |
-| paste | pegar | colar | einfügen | coller | ペースト | 粘贴 |
+| English | es | pt-BR | de | fr | ja | zh-Hans | sv |
+|---|---|---|---|---|---|---|---|
+| capture | captura | captura | Aufnahme | capture | キャプチャ | 捕获内容 | bild eller video |
+| screenshot | captura de pantalla | captura de tela | Screenshot | capture d’écran | スクリーンショット | 截图 | skärmbild |
+| pair, pairing | vincular, vinculación | parear, pareamento | koppeln, Kopplung | jumeler, jumelage | ペアリング | 配对 | parkoppla, parkoppling |
+| request (from an agent) | solicitud | pedido | Anfrage | demande | リクエスト | 请求 | förfrågan |
+| recording | grabación | gravação | Aufzeichnung | enregistrement | 録画 | 录屏 | inspelning |
+| editor | editor | editor | Editor | éditeur | エディタ | 编辑器 | redigerare |
+| paste | pegar | colar | einfügen | coller | ペースト | 粘贴 | klistra in |
 
 - German keeps *Aufnahme* (capture) and *Aufzeichnung* (recording) apart; the macOS permission keeps Apple's name, *Bildschirmaufnahme*. Wi-Fi is *WLAN*.
 - French uses *sauvegarder* for saving a recording, so it doesn't clash with *enregistrement*, and a narrow no-break space (U+202F) before `: ; ? !`.
+- Swedish has no single noun for a capture: it says *bild eller video*.
 - Japanese uses 画面収録 only for the macOS permission, and 録画 for SnapToCursor's own recordings.
 
 ### Adding a language

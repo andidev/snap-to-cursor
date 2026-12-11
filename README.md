@@ -217,6 +217,7 @@ SnapToCursor follows your computer's language, and the phone page follows your p
 * Français
 * 日本語
 * 简体中文
+* Svenska
 
 The translations other than English are machine-made. If a line reads wrong, [report it as a bug](https://github.com/andidev/snap-to-cursor/issues/new?template=bug_report.yml). To help translate, see [docs/translating.md](docs/translating.md).
 

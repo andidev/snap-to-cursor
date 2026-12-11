@@ -39,7 +39,8 @@
         "Resources/de.lproj/InfoPlist.strings": "../../../locales/macos/de.lproj/InfoPlist.strings",
         "Resources/fr.lproj/InfoPlist.strings": "../../../locales/macos/fr.lproj/InfoPlist.strings",
         "Resources/ja.lproj/InfoPlist.strings": "../../../locales/macos/ja.lproj/InfoPlist.strings",
-        "Resources/zh-Hans.lproj/InfoPlist.strings": "../../../locales/macos/zh-Hans.lproj/InfoPlist.strings"
+        "Resources/zh-Hans.lproj/InfoPlist.strings": "../../../locales/macos/zh-Hans.lproj/InfoPlist.strings",
+        "Resources/sv.lproj/InfoPlist.strings": "../../../locales/macos/sv.lproj/InfoPlist.strings"
       }
     },
     "createUpdaterArtifacts": true,

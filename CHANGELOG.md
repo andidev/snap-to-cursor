@@ -8,7 +8,7 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ### Added
 
-- **SnapToCursor speaks Español, Português (Brasil), Deutsch, Français, 日本語 and 简体中文.** The
+- **SnapToCursor speaks Español, Português (Brasil), Deutsch, Français, 日本語, 简体中文 and Svenska.** The
   app follows your computer's language and the phone page your phone's; Settings → General →
   Language picks another. The translations are machine-made: report a line that reads wrong as a
   bug.

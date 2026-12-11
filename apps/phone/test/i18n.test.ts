@@ -6,7 +6,7 @@ describe("loadTranslator", () => {
     expect((await loadTranslator(["de-DE"], "?lang=en-XA")).locale).toBe("en-XA");
   });
   it("falls back to English", async () => {
-    expect((await loadTranslator(["sv-SE"], "")).locale).toBe("en");
+    expect((await loadTranslator(["fi-FI"], "")).locale).toBe("en");
   });
   it("follows the phone's language", async () => {
     const t = await loadTranslator(["de-DE", "en"], "");

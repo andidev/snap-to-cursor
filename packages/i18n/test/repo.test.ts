@@ -108,6 +108,7 @@ describe("the shipped languages", () => {
       fr: "French",
       ja: "Japanese",
       "zh-Hans": "SimpChinese",
+      sv: "Swedish",
     };
     const conf = JSON.parse(text("apps/desktop/src-tauri/tauri.windows.conf.json"));
     expect(conf.bundle.windows.nsis.languages).toEqual(shipped.map((tag) => nsis[tag] ?? `no NSIS name for ${tag}`));

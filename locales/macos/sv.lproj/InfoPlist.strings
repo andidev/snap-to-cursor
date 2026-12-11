@@ -1,0 +1,2 @@
+/* The macOS microphone prompt (also in Info.plist as the fallback). */
+"NSMicrophoneUsageDescription" = "SnapToCursor spelar in din röst tillsammans med en skärminspelning när du slår på Mick.";
