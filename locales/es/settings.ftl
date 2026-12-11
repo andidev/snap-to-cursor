@@ -114,6 +114,9 @@ settings-paste-at-cursor = Pegar en el cursor
 settings-paste-at-cursor-detail = También pega lo que envías desde el teléfono donde está tu cursor.
 settings-paste-at-cursor-detail-windows = También pega lo que envías desde el teléfono donde está tu cursor. Las apps que se ejecutan como administrador no lo aceptan: pulsa Ctrl+V tú mismo allí.
 
+settings-capture-card = Mostrar una tarjeta después de cada captura
+settings-capture-card-detail = En lugar de una notificación. Haz clic en ella para encontrar el archivo.
+
 settings-save-folder = Carpeta de guardado
 settings-save-folder-detail = Capturas de pantalla, grabaciones y lo que envías desde el teléfono. Cada una también se copia, lista para pegar.
 # The default save folder's name, when no folder is chosen.
@@ -368,3 +371,7 @@ editor-size-m = M
 editor-size-l = G
 # A sample letter drawn at each text size: one capital letter of your script.
 editor-size-sample = A
+
+## The card in the corner after a capture
+
+card-close = Cerrar

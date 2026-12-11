@@ -68,6 +68,9 @@ pub struct DeliveryConfig {
     /// "Delete old captures": the files SnapToCursor saved into the save folder go after this
     /// many days too (and its own copies, if sooner). `None`, the default, keeps them.
     pub saved_days: Option<u32>,
+    /// "Show a card after each capture": a corner card instead of a notification. On unless
+    /// turned off (older settings files have no such field).
+    pub card: bool,
 }
 
 impl Default for DeliveryConfig {
@@ -77,6 +80,7 @@ impl Default for DeliveryConfig {
             folder: None,
             cleanup_days: Some(DEFAULT_CLEANUP_DAYS),
             saved_days: None,
+            card: true,
         }
     }
 }
@@ -155,6 +159,11 @@ impl DeliverySettings {
             ));
         }
         self.update(|c| c.cleanup_days = days)
+    }
+
+    /// "Show a card after each capture" on or off.
+    pub fn set_card(&self, on: bool) -> io::Result<DeliveryConfig> {
+        self.update(|c| c.card = on)
     }
 
     /// `None` keeps saved captures; otherwise 1 to `MAX_CLEANUP_DAYS` days.
@@ -582,6 +591,15 @@ mod tests {
 
     fn at() -> DateTime<Local> {
         Local.with_ymd_and_hms(2026, 12, 1, 23, 20, 3).unwrap()
+    }
+
+    #[test]
+    fn old_delivery_json_turns_the_card_on() {
+        let old = br#"{"mode":"paste","folder":null,"cleanup_days":7,"saved_days":null}"#;
+        assert!(parse_config(old).unwrap().card);
+        assert!(DeliveryConfig::default().card);
+        let off = br#"{"mode":"paste","card":false}"#;
+        assert!(!parse_config(off).unwrap().card);
     }
 
     fn input(src: PathBuf) -> PasteInput {

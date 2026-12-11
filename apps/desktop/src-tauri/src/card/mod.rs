@@ -1,16 +1,53 @@
 //! Capture cards: which small corner cards show, and when a system
-//! notification stands in. Pure state, no windows.
+//! notification stands in. Pure state here; the window is in [`ui`].
+
+pub mod ui;
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 /// The window title of the card window.
 pub const CARD_TITLE: &str = "SnapToCursor Card";
 
 /// The most cards shown at once.
-const MAX_CARDS: usize = 3;
+pub const MAX_CARDS: usize = 3;
+
+/// The widest a card's thumbnail is made, in pixels (it shows at 56 points, twice on Retina).
+const THUMB_WIDTH: u32 = 160;
+
+/// A small JPEG of the image at `path` as a `data:image/jpeg;base64,…` URL, for a card's
+/// thumbnail: at most [`THUMB_WIDTH`] pixels wide. `None` for a file that isn't an image this
+/// app reads (a video) or can't be read.
+pub fn thumb_data_url(path: &Path) -> Option<String> {
+    let img = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    let img = if img.width() > THUMB_WIDTH {
+        img.thumbnail(THUMB_WIDTH, u32::MAX)
+    } else {
+        img
+    };
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80)
+        .encode_image(&img.to_rgb8())
+        .ok()?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
+    Some(format!("data:image/jpeg;base64,{b64}"))
+}
+
+/// A card's detail line for a saved file: where it went and its name.
+pub fn place(folder: &str, file: &str) -> String {
+    crate::i18n::t(
+        "card-place",
+        &[("folder", folder.into()), ("file", file.into())],
+    )
+}
 
 /// What a card reports on.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -26,9 +63,9 @@ pub enum CardKind {
     Recording,
 }
 
-/// Where a card's job stands.
+/// Where a card's job stands: `{"state":"progress","pct":5}`, `{"state":"done"}`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "state", rename_all = "snake_case")]
 pub enum CardStatus {
     /// Still working, `pct` percent done.
     Progress { pct: u8 },
@@ -40,9 +77,9 @@ pub enum CardStatus {
     Failed,
 }
 
-/// A button on a card.
+/// A button on a card: `{"kind":"cancel_export","job":3}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CardAction {
     /// Cancel the export job.
     CancelExport { job: u64 },
@@ -54,6 +91,35 @@ pub enum CardAction {
     OpenInEditor { dir: PathBuf },
     /// Paste the capture now.
     Paste { capture: PathBuf },
+}
+
+impl CardAction {
+    /// The button's words, in the app's language.
+    pub fn label(&self) -> String {
+        let id = match self {
+            CardAction::CancelExport { .. } => "rec-menu-cancel-export",
+            CardAction::TryAgain { .. } => "rec-menu-try-again",
+            CardAction::SaveAsMp4 { .. } => "rec-card-save-as-mp4",
+            CardAction::OpenInEditor { .. } => "rec-menu-open-in-editor",
+            CardAction::Paste { .. } => "card-paste",
+        };
+        crate::i18n::t(id, &[])
+    }
+}
+
+/// A card's actions for the page: each as its tagged fields plus its `label`. The page sends
+/// one back as it got it; the label is ignored then.
+fn labelled<S: serde::Serializer>(actions: &[CardAction], s: S) -> Result<S::Ok, S::Error> {
+    use serde::ser::{Error, SerializeSeq};
+    let mut seq = s.serialize_seq(Some(actions.len()))?;
+    for a in actions {
+        let mut v = serde_json::to_value(a).map_err(S::Error::custom)?;
+        if let Some(map) = v.as_object_mut() {
+            map.insert("label".into(), a.label().into());
+        }
+        seq.serialize_element(&v)?;
+    }
+    seq.end()
 }
 
 /// One card.
@@ -73,7 +139,8 @@ pub struct Card {
     pub file: Option<PathBuf>,
     /// A `data:image/jpeg;base64,…` preview.
     pub thumb: Option<String>,
-    /// The buttons.
+    /// The buttons, each with its label (see [`labelled`]).
+    #[serde(serialize_with = "labelled")]
     pub actions: Vec<CardAction>,
     /// The localized click hint; set only when `file` is.
     pub hint: Option<String>,
@@ -138,10 +205,23 @@ impl CardHub {
         Effect::Show(self.cards.clone())
     }
 
-    /// Hide a card and remember the user closed it.
+    /// Hide a card; one closed while still working is remembered, so its end doesn't bring it
+    /// back (see [`CardHub::report`]).
     pub fn close(&mut self, id: &str) -> Vec<Card> {
-        self.closed.insert(id.to_string());
+        let working = self
+            .cards
+            .iter()
+            .any(|c| c.id == id && matches!(c.status, CardStatus::Progress { .. }));
+        if working {
+            self.closed.insert(id.to_string());
+        }
         self.expire(id)
+    }
+
+    /// Drop every card and every remembered close: the setting was turned off.
+    pub fn clear(&mut self) {
+        self.cards.clear();
+        self.closed.clear();
     }
 
     /// Hide a card without remembering it.
@@ -161,6 +241,11 @@ impl CardHub {
     /// The cards now shown, oldest first.
     pub fn cards(&self) -> Vec<Card> {
         self.cards.clone()
+    }
+
+    /// Whether no card shows.
+    pub fn is_empty(&self) -> bool {
+        self.cards.is_empty()
     }
 }
 
@@ -264,6 +349,134 @@ mod tests {
         // Forgotten: progress shows again too.
         let cards = shown(hub.report(card("a", CardStatus::Progress { pct: 1 }), true));
         assert_eq!(ids(&cards), ["a"]);
+    }
+
+    #[test]
+    fn statuses_and_actions_serialize_tagged() {
+        assert_eq!(
+            json(&CardStatus::Progress { pct: 5 }),
+            serde_json::json!({"state": "progress", "pct": 5})
+        );
+        assert_eq!(
+            json(&CardStatus::Done),
+            serde_json::json!({"state": "done"})
+        );
+        assert_eq!(
+            json(&CardStatus::Held),
+            serde_json::json!({"state": "held"})
+        );
+        assert_eq!(
+            json(&CardStatus::Failed),
+            serde_json::json!({"state": "failed"})
+        );
+        assert_eq!(
+            json(&CardAction::CancelExport { job: 3 }),
+            serde_json::json!({"kind": "cancel_export", "job": 3})
+        );
+        assert_eq!(
+            json(&CardAction::SaveAsMp4 { dir: "/r".into() }),
+            serde_json::json!({"kind": "save_as_mp4", "dir": "/r"})
+        );
+        // The page sends an action back as it got it.
+        let back: CardAction =
+            serde_json::from_value(serde_json::json!({"kind": "paste", "capture": "/c.png"}))
+                .unwrap();
+        assert_eq!(
+            back,
+            CardAction::Paste {
+                capture: "/c.png".into()
+            }
+        );
+    }
+
+    fn json<T: Serialize>(v: &T) -> serde_json::Value {
+        serde_json::to_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_cards_actions_carry_their_labels() {
+        let mut c = card("a", CardStatus::Failed);
+        c.actions = vec![CardAction::TryAgain { dir: "/r".into() }];
+        let v = json(&c);
+        assert_eq!(v["status"], serde_json::json!({"state": "failed"}));
+        assert_eq!(v["actions"][0]["kind"], "try_again");
+        assert_eq!(v["actions"][0]["dir"], "/r");
+        assert!(v["actions"][0]["label"].is_string());
+        // Sent back with its label, it reads as the same action.
+        let back: CardAction = serde_json::from_value(v["actions"][0].clone()).unwrap();
+        assert_eq!(back, c.actions[0]);
+    }
+
+    #[test]
+    fn held_with_the_setting_off_notifies() {
+        let mut hub = CardHub::new();
+        assert_eq!(
+            hub.report(card("a", CardStatus::Held), false),
+            Effect::Notify {
+                title: "title a".into(),
+                body: "detail a".into()
+            }
+        );
+    }
+
+    #[test]
+    fn closing_a_done_card_leaves_a_later_one_alone() {
+        let mut hub = CardHub::new();
+        hub.report(card("a", CardStatus::Done), true);
+        hub.close("a");
+        let cards = shown(hub.report(card("a", CardStatus::Progress { pct: 1 }), true));
+        assert_eq!(ids(&cards), ["a"]);
+    }
+
+    #[test]
+    fn clear_drops_every_card() {
+        let mut hub = CardHub::new();
+        hub.report(card("a", CardStatus::Done), true);
+        hub.report(card("b", CardStatus::Progress { pct: 1 }), true);
+        hub.close("b");
+        hub.clear();
+        assert!(hub.cards().is_empty());
+        let cards = shown(hub.report(card("b", CardStatus::Progress { pct: 2 }), true));
+        assert_eq!(ids(&cards), ["b"]);
+    }
+
+    #[test]
+    fn place_joins_folder_and_file() {
+        assert_eq!(place("Pictures", "Shot.png"), "Pictures · Shot.png");
+    }
+
+    #[test]
+    fn a_png_gets_a_small_jpeg_data_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("shot.png");
+        image::RgbaImage::from_pixel(400, 200, image::Rgba([10, 20, 30, 255]))
+            .save(&png)
+            .unwrap();
+        let url = thumb_data_url(&png).unwrap();
+        let b64 = url.strip_prefix("data:image/jpeg;base64,").unwrap();
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap();
+        let img = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((img.width(), img.height()), (160, 80));
+        // A small one keeps its size.
+        image::RgbaImage::from_pixel(40, 30, image::Rgba([0, 0, 0, 255]))
+            .save(&png)
+            .unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&thumb_data_url(&png).unwrap()["data:image/jpeg;base64,".len()..])
+            .unwrap();
+        assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 40);
+    }
+
+    #[test]
+    fn video_and_missing_files_get_no_thumb() {
+        let dir = tempfile::tempdir().unwrap();
+        let mov = dir.path().join("take.mov");
+        std::fs::write(&mov, b"not an image").unwrap();
+        assert_eq!(thumb_data_url(&mov), None);
+        assert_eq!(thumb_data_url(&dir.path().join("gone.png")), None);
     }
 
     #[test]

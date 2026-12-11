@@ -188,3 +188,10 @@ notify-agent-asks-video = En agent ber om en video
 notify-agent-asks-file = En agent ber om en fil
 notify-agent-asks-screenshot = En agent ber om en skärmbild
 notify-agent-asks-recording = En agent ber om en skärminspelning
+
+## The card in the corner after a capture
+
+# $fileManager is Finder, File Explorer or Files: product names, not translated.
+card-show-in-folder = Klicka för att visa i { $fileManager }
+# A saved file's folder and name, like "Pictures · Screenshot 2026-12-11.png".
+card-place = { $folder } · { $file }

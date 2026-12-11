@@ -31,6 +31,11 @@ pub fn reveal(dir: &Path) {
     let _ = Command::new("open").arg(dir).spawn();
 }
 
+/// Show `file` selected in its Finder window.
+pub fn show_in_folder(file: &Path) {
+    let _ = Command::new("open").arg("-R").arg(file).spawn();
+}
+
 /// Open a web page in the default browser.
 pub fn open_url(url: &str) {
     let _ = Command::new("open").arg(url).spawn();

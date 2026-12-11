@@ -723,6 +723,7 @@ impl Session {
             folder: self.delivery.get().folder,
             cleanup_days: None,
             saved_days: None,
+            card: true,
         };
         let input = PasteInput {
             kind: CaptureKind::Screenshot,

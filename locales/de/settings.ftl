@@ -114,6 +114,9 @@ settings-paste-at-cursor = Am Cursor einfügen
 settings-paste-at-cursor-detail = Fügt auch das, was du vom Handy sendest, dort ein, wo dein Cursor ist.
 settings-paste-at-cursor-detail-windows = Fügt auch das, was du vom Handy sendest, dort ein, wo dein Cursor ist. Apps, die als Administrator laufen, nehmen es nicht an: Drück dort selbst Ctrl+V.
 
+settings-capture-card = Nach jeder Aufnahme eine Karte zeigen
+settings-capture-card-detail = Statt einer Mitteilung. Klick darauf, um die Datei zu finden.
+
 settings-save-folder = Speicherordner
 settings-save-folder-detail = Screenshots, Aufzeichnungen und was du vom Handy sendest. Alles wird auch kopiert, bereit zum Einfügen.
 # The default save folder's name, when no folder is chosen.
@@ -368,3 +371,7 @@ editor-size-m = M
 editor-size-l = L
 # A sample letter drawn at each text size: one capital letter of your script.
 editor-size-sample = A
+
+## The card in the corner after a capture
+
+card-close = Schließen

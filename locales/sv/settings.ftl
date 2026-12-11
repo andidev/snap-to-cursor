@@ -114,6 +114,9 @@ settings-paste-at-cursor = Klistra in vid markören
 settings-paste-at-cursor-detail = Det du skickar från telefonen klistras också in där markören står.
 settings-paste-at-cursor-detail-windows = Det du skickar från telefonen klistras också in där markören står. Appar som körs som administratör tar inte emot det: tryck på Ctrl+V där själv.
 
+settings-capture-card = Visa ett kort efter varje skärmdump och inspelning
+settings-capture-card-detail = I stället för en notis. Klicka på det för att hitta filen.
+
 settings-save-folder = Mapp för sparade filer
 settings-save-folder-detail = Skärmbilder, inspelningar och det du skickar från telefonen. Allt kopieras också, klart att klistra in.
 # The default save folder's name, when no folder is chosen.
@@ -368,3 +371,7 @@ editor-size-m = M
 editor-size-l = L
 # A sample letter drawn at each text size: one capital letter of your script.
 editor-size-sample = A
+
+## The card in the corner after a capture
+
+card-close = Stäng

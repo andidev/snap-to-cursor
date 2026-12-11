@@ -390,6 +390,8 @@ pub struct Status {
     pub cleanup_days: Option<u32>,
     /// "Delete old captures after N days" in the save folder; `None` is off.
     pub saved_days: Option<u32>,
+    /// "Show a card after each capture".
+    pub capture_card: bool,
     pub problems: Vec<String>,
     pub delivery: DeliveryView,
     pub permissions: PermissionsView,
@@ -463,6 +465,7 @@ pub(crate) fn build_status(
         launch_at_login,
         cleanup_days: s.delivery.get().cleanup_days,
         saved_days: s.delivery.get().saved_days,
+        capture_card: s.delivery.get().card,
         problems: s.problems.lock().unwrap().iter().map(Problem::text).collect(),
         delivery: DeliveryView::from(&s.delivery.get()),
         permissions: PermissionsView {
@@ -711,6 +714,24 @@ pub fn set_cleanup_days(
         .set_cleanup_days(days)
         .map(|c| c.cleanup_days)
         .map_err(|e| t("error-save-cleanup", &[("error", e.to_string().into())]))
+}
+
+/// "Show a card after each capture". Off, the cards on screen go, and notifications come back.
+#[tauri::command]
+pub fn set_capture_card(
+    app: AppHandle,
+    state: State<'_, Arc<SettingsState>>,
+    on: bool,
+) -> Result<bool, String> {
+    let on = state
+        .delivery
+        .set_card(on)
+        .map(|c| c.card)
+        .map_err(|e| t("error-save-setting", &[("error", e.to_string().into())]))?;
+    if !on {
+        crate::card::ui::turned_off(&app);
+    }
+    Ok(on)
 }
 
 /// "Delete old captures" from the save folder: `None` turns it off, otherwise 1 to 365 days.

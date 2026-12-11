@@ -1643,7 +1643,9 @@ fn hide_soon(app: &AppHandle, labels: &[&str], keyboard: bool) {
     // shrunk controls stay ordered in until they have drawn.
     if keyboard
         && !app.webview_windows().iter().any(|(l, w)| {
-            !labels.contains(&l.as_str()) && w.is_visible().unwrap_or(false)
+            !labels.contains(&l.as_str())
+                && !crate::card::ui::is_card(l)
+                && w.is_visible().unwrap_or(false)
         })
     {
         crate::screenshot::macos_overlay::hide_app();
@@ -1739,8 +1741,8 @@ fn give_keyboard_back(app: &AppHandle, hide: bool) {
     {
         let visible = app
             .webview_windows()
-            .values()
-            .any(|w| w.is_visible().unwrap_or(false));
+            .iter()
+            .any(|(l, w)| !crate::card::ui::is_card(l) && w.is_visible().unwrap_or(false));
         if hide && !visible {
             crate::screenshot::macos_overlay::hide_app();
         } else if !hide {

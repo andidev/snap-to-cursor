@@ -427,6 +427,7 @@ pub fn run() {
             commands::open_save_folder,
             commands::set_cleanup_days,
             commands::set_saved_days,
+            commands::set_capture_card,
             commands::set_phone_name,
             commands::set_delivery_mode,
             commands::choose_delivery_folder,
@@ -478,6 +479,11 @@ pub fn run() {
             crate::recording::ui::recording_pill_drag,
             crate::recording::ui::recording_toggle_clicks,
             crate::recording::ui::recording_open_mic_settings,
+            crate::card::ui::card_list,
+            crate::card::ui::card_close,
+            crate::card::ui::card_expire,
+            crate::card::ui::card_open,
+            crate::card::ui::card_act,
         ])
         .setup(|app| {
             crate::perf_pids::start(app.handle());
@@ -648,10 +654,9 @@ pub fn run() {
             {
                 let handle = app.handle().clone();
                 crate::macos_prompts::watch(move || {
-                    handle
-                        .webview_windows()
-                        .values()
-                        .any(|w| w.is_visible().unwrap_or(false))
+                    handle.webview_windows().iter().any(|(l, w)| {
+                        !crate::card::ui::is_card(l) && w.is_visible().unwrap_or(false)
+                    })
                 });
             }
             // ⌘⇧2 (macOS 15+): record the screen. After screenshots, whose shortcut plugin it
@@ -720,6 +725,13 @@ pub fn run() {
             );
             #[cfg(not(target_os = "linux"))]
             let mac_delivery = Arc::new(PlatformDelivery::new(paths.paste_keys_file.clone()));
+            // The corner card after each capture (or a notification, with it turned off).
+            app.manage(crate::card::ui::CardReporter::new(
+                app.handle().clone(),
+                delivery.clone(),
+                Arc::new(TauriNotifier(app.handle().clone())),
+                mac_delivery.clone(),
+            ));
             let delivery_deps = DeliveryDeps {
                 delivery: delivery.clone(),
                 deliverer: mac_delivery.clone(),

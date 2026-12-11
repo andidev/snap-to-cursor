@@ -114,6 +114,9 @@ settings-paste-at-cursor = カーソル位置にペースト
 settings-paste-at-cursor-detail = スマートフォンから送ったものもカーソルの位置にペーストします。
 settings-paste-at-cursor-detail-windows = スマートフォンから送ったものもカーソルの位置にペーストします。管理者として実行中のアプリには届かないため、そのアプリでは自分で Ctrl+V を押してください。
 
+settings-capture-card = キャプチャのたびにカードを表示
+settings-capture-card-detail = 通知の代わりに表示します。クリックするとファイルが見つかります。
+
 settings-save-folder = 保存フォルダ
 settings-save-folder-detail = スクリーンショット、録画、スマートフォンから送ったもの。どれもコピーもされるので、すぐにペーストできます。
 # The default save folder's name, when no folder is chosen.
@@ -368,3 +371,7 @@ editor-size-m = 中
 editor-size-l = 大
 # A sample letter drawn at each text size: one capital letter of your script.
 editor-size-sample = あ
+
+## The card in the corner after a capture
+
+card-close = 閉じる

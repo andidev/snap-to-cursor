@@ -188,3 +188,10 @@ notify-agent-asks-video = 有智能体在请求一段视频
 notify-agent-asks-file = 有智能体在请求一个文件
 notify-agent-asks-screenshot = 有智能体在请求一张截图
 notify-agent-asks-recording = 有智能体在请求一段录屏
+
+## The card in the corner after a capture
+
+# $fileManager is Finder, File Explorer or Files: product names, not translated.
+card-show-in-folder = 点击在 { $fileManager } 中显示
+# A saved file's folder and name, like "Pictures · Screenshot 2026-12-11.png".
+card-place = { $folder } · { $file }
