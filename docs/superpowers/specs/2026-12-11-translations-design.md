@@ -224,7 +224,7 @@ locales/
     arguments.
   - What stays English: agent-facing text, logs, error codes.
   - How to test with `en-XA`.
-- **README:** a "Languages" section listing the shipped languages, with a Weblate status badge and
+- **README:** a "Languages" section listing the shipped languages, a Weblate status badge once Weblate is set up, and
   a link to `docs/translating.md`.
 - **Website (`site/index.html`):** added at the owner's request on 2026-12-11.
   - A FAQ entry, "Which languages does SnapToCursor speak?". It lists the shipped languages by
