@@ -646,7 +646,8 @@ pub fn run() {
                     latest.clone(),
                     downloads_dir(),
                 )
-                .with_notifier(Arc::new(TauriNotifier(app.handle().clone()))),
+                .with_notifier(Arc::new(TauriNotifier(app.handle().clone())))
+                .with_reporter(Arc::new(crate::card::ui::AppReporter(app.handle().clone()))),
             );
             // A system prompt (screen capture's Allow, Microphone) closing over one of our
             // windows gives the keyboard back to it, not to the app from before.

@@ -195,6 +195,7 @@ notify-agent-asks-recording = Ein Agent möchte eine Bildschirmaufzeichnung
 card-show-in-folder = Klick, um es im { $fileManager } zu zeigen
 # A saved file's folder and name, like "Pictures · Screenshot 2026-12-11.png".
 card-place = { $folder } · { $file }
+card-shot-copied = Screenshot kopiert
 # A recording's export on its card. $format is GIF, MP4 or WEBM; $folder a folder name.
 rec-card-making = { $format } wird erstellt …
 rec-card-then = Danach kopiert und in { $folder } gespeichert

@@ -550,6 +550,17 @@ pub fn save(
     input: &PasteInput,
     downloads_dir: Option<&Path>,
     now: DateTime<Local>) -> DeliveryResult {
+    save_with_path(cfg, input, downloads_dir, now).0
+}
+
+/// [`save`], and the file it wrote (`None` when nothing was saved): the name can differ from
+/// [`capture_name`] when one already exists.
+pub fn save_with_path(
+    cfg: &DeliveryConfig,
+    input: &PasteInput,
+    downloads_dir: Option<&Path>,
+    now: DateTime<Local>,
+) -> (DeliveryResult, Option<PathBuf>) {
     let mode = DeliveryMode::Folder;
     let copy = |dir: &Path| {
         let dest = match input.file_name.as_deref() {
@@ -564,17 +575,20 @@ pub fn save(
         Ok::<PathBuf, io::Error>(dest)
     };
     match (cfg.folder.as_deref(), downloads_dir) {
-        (None, None) => DeliveryResult::failed_config(mode, NO_DOWNLOADS_MESSAGE.to_string()),
+        (None, None) => (
+            DeliveryResult::failed_config(mode, NO_DOWNLOADS_MESSAGE.to_string()),
+            None,
+        ),
         (None, Some(dl)) => match copy(dl) {
-            Ok(_) => saved(dl, None),
-            Err(e) => io_failure(mode, dl, &e),
+            Ok(file) => (saved(dl, None), Some(file)),
+            Err(e) => (io_failure(mode, dl, &e), None),
         },
         (Some(dir), dl) => match copy(dir) {
-            Ok(_) => saved(dir, None),
+            Ok(file) => (saved(dir, None), Some(file)),
             Err(e) => match dl.map(|dl| (dl, copy(dl))) {
-                Some((dl, Ok(_))) => saved(dl, Some(fallback_message(dir, &e))),
+                Some((dl, Ok(file))) => (saved(dl, Some(fallback_message(dir, &e))), Some(file)),
                 // Report the custom folder's problem: that's the one to fix.
-                _ => io_failure(mode, dir, &e),
+                _ => (io_failure(mode, dir, &e), None),
             },
         },
     }
@@ -732,6 +746,32 @@ mod tests {
             "Phone Photo 2026-12-01 at 23.20.03 (2).jpg"
         );
         assert_eq!(std::fs::read(&p1).unwrap(), std::fs::read(&p2).unwrap());
+    }
+
+    #[test]
+    fn save_with_path_names_the_file_it_wrote() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("a.jpg");
+        std::fs::write(&src, b"x").unwrap();
+        let out = d.path().join("Out");
+        std::fs::create_dir(&out).unwrap();
+        let cfg = DeliveryConfig {
+            mode: DeliveryMode::Folder,
+            folder: Some(out.clone()),
+            ..Default::default()
+        };
+        let (r, p1) = save_with_path(&cfg, &input(src.clone()), None, at());
+        assert_eq!(r.result, DeliveryOutcome::Saved);
+        let (_, p2) = save_with_path(&cfg, &input(src.clone()), None, at());
+        let (p1, p2) = (p1.unwrap(), p2.unwrap());
+        assert_ne!(p1, p2);
+        assert!(p1.is_file() && p2.is_file());
+        assert_eq!(p2.file_name().unwrap().to_string_lossy(), "Phone Photo 2026-12-01 at 23.20.03 (2).jpg");
+        let gone = DeliveryConfig {
+            folder: Some(d.path().join("gone")),
+            ..cfg
+        };
+        assert_eq!(save_with_path(&gone, &input(src), None, at()).1, None);
     }
 
     #[test]

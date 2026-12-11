@@ -37,6 +37,36 @@ const INSET: f64 = 14.;
 /// Takes a card report: the screenshot, recording and phone code report here.
 pub trait Reporter: Send + Sync {
     fn report(&self, card: Card);
+
+    /// [`Reporter::report`], with `note` (title, body) as the words of a notification sent
+    /// instead of the card, when the card setting is off: a capture's end says what its toast
+    /// said before cards. A reporter with no notifications ignores the note.
+    fn report_with_note(&self, card: Card, _note: Option<(String, String)>) {
+        self.report(card);
+    }
+}
+
+/// Reports nowhere: the placeholder until a session is given the app's reporter.
+pub struct NoReporter;
+
+impl Reporter for NoReporter {
+    fn report(&self, _card: Card) {}
+}
+
+/// Reports to the app's [`CardReporter`], found in Tauri state when a card is reported (it is
+/// managed after the sessions that report to it are built).
+pub struct AppReporter(pub AppHandle);
+
+impl Reporter for AppReporter {
+    fn report(&self, card: Card) {
+        self.report_with_note(card, None);
+    }
+
+    fn report_with_note(&self, card: Card, note: Option<(String, String)>) {
+        if let Some(cards) = self.0.try_state::<Arc<CardReporter>>() {
+            Reporter::report_with_note(&**cards.inner(), card, note);
+        }
+    }
 }
 
 /// Runs a card's buttons. Each part of the app handles its own actions.
@@ -144,10 +174,12 @@ impl CardReporter {
     }
 }
 
-impl CardReporter {
-    /// [`Reporter::report`], with `note` (title, body) as the words of a notification sent
-    /// instead of the card: an export's end says what its toast said before cards.
-    pub fn report_with_note(&self, mut card: Card, note: Option<(String, String)>) {
+impl Reporter for CardReporter {
+    fn report(&self, card: Card) {
+        self.report_with_note(card, None);
+    }
+
+    fn report_with_note(&self, mut card: Card, note: Option<(String, String)>) {
         if card.file.is_some() && card.hint.is_none() {
             card.hint = Some(show_in_folder_hint());
         }
@@ -158,12 +190,6 @@ impl CardReporter {
             Effect::Notify { title, body } => self.notifier.notify(&title, &body),
             Effect::None => {}
         }
-    }
-}
-
-impl Reporter for CardReporter {
-    fn report(&self, card: Card) {
-        self.report_with_note(card, None);
     }
 }
 
