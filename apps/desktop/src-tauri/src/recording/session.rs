@@ -217,12 +217,19 @@ pub struct ExportStatus {
     pub dir: PathBuf,
 }
 
-/// How the latest export ended. `gen` counts the ends, so a follower that looks late still
-/// sees each one once (the latest, if several ended meanwhile).
+/// One export's end, as sent to each subscriber of [`RecSession::export_ends`]. `gen` counts
+/// the ends from 1, in the order they were sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportEnd {
     pub gen: u64,
     pub job: Option<JobEnd>,
+}
+
+/// The subscribers to export ends, and how many ends were sent so far.
+#[derive(Default)]
+struct EndSubscribers {
+    gen: u64,
+    subs: Vec<mpsc::Sender<ExportEnd>>,
 }
 
 /// One export's end: done, failed or cancelled.
@@ -254,7 +261,8 @@ pub struct RecSession {
     state: Mutex<State>,
     starting: Mutex<Starting>,
     phase_tx: watch::Sender<Phase>,
-    export_tx: watch::Sender<ExportEnd>,
+    /// Every end goes to every subscriber, none dropped (two jobs can end close together).
+    export_subs: Mutex<EndSubscribers>,
 }
 
 impl RecSession {
@@ -319,7 +327,7 @@ impl RecSession {
             }),
             starting: Mutex::new(Starting::default()),
             phase_tx: watch::channel(Phase::Idle).0,
-            export_tx: watch::channel(ExportEnd { gen: 0, job: None }).0,
+            export_subs: Mutex::new(EndSubscribers::default()),
         })
     }
 
@@ -361,17 +369,28 @@ impl RecSession {
         *self.phase_tx.borrow()
     }
 
-    /// Every export's end (done, failed or cancelled), sent once its job has left
-    /// [`Self::exports`]. The phase is whatever the session is doing meanwhile.
-    pub fn export_ends(&self) -> watch::Receiver<ExportEnd> {
-        self.export_tx.subscribe()
+    /// Every export's end (done, failed or cancelled) from now on, each exactly once, sent
+    /// once its job has left [`Self::exports`]. The phase is whatever the session is doing
+    /// meanwhile.
+    pub fn export_ends(&self) -> Receiver<ExportEnd> {
+        let (tx, rx) = mpsc::channel();
+        self.export_subs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .subs
+            .push(tx);
+        rx
     }
 
+    /// Sends `job`'s end to every subscriber; one that has gone is forgotten.
     fn export_ended(&self, job: JobEnd) {
-        self.export_tx.send_modify(|e| {
-            e.gen += 1;
-            e.job = Some(job);
-        });
+        let mut ends = self.export_subs.lock().unwrap_or_else(|e| e.into_inner());
+        ends.gen += 1;
+        let end = ExportEnd {
+            gen: ends.gen,
+            job: Some(job),
+        };
+        ends.subs.retain(|tx| tx.send(end.clone()).is_ok());
     }
 
     /// A new export's id.
@@ -2096,8 +2115,7 @@ mod tests {
     #[test]
     fn a_failed_stop_is_never_silent() {
         let r = rig();
-        let mut ends = r.s.export_ends();
-        ends.borrow_and_update();
+        let ends = r.s.export_ends();
         let dir = start(&r);
         *r.rec.fail_stop.lock().unwrap() = Some("joining failed".into());
         r.clock.advance(5_000);
@@ -2107,8 +2125,7 @@ mod tests {
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].0, failure_title());
         assert!(notes[0].1.contains("joining failed"), "{}", notes[0].1);
-        assert!(ends.has_changed().unwrap());
-        let job = ends.borrow_and_update().clone().job.unwrap();
+        let job = ends.try_recv().unwrap().job.unwrap();
         assert!(matches!(job.export, Export::Failed { .. }));
         assert_eq!(job.dir, dir);
         assert!(matches!(
@@ -2398,13 +2415,12 @@ mod tests {
     #[test]
     fn every_export_end_is_published_once_idle() {
         let r = rig();
-        let mut ends = r.s.export_ends();
-        assert_eq!(ends.borrow_and_update().gen, 0);
+        let ends = r.s.export_ends();
+        assert!(ends.try_recv().is_err());
         take(&r, 2_000);
         r.s.done(Format::Mp4).unwrap();
         r.s.wait_export();
-        assert!(ends.has_changed().unwrap());
-        let end = ends.borrow_and_update().clone();
+        let end = ends.try_recv().unwrap();
         assert_eq!(end.gen, 1);
         assert_eq!(end.job.unwrap().export, Export::Ready);
         assert_eq!(r.s.current_phase(), Phase::Idle);
@@ -2414,7 +2430,7 @@ mod tests {
         take(&r, 2_000);
         let id = r.s.done(Format::Mp4).unwrap();
         r.s.cancel_export(id);
-        let end = ends.borrow_and_update().clone();
+        let end = ends.try_recv().unwrap();
         assert_eq!(end.gen, 2);
         assert_eq!(
             end.job.unwrap().export,
@@ -2425,7 +2441,7 @@ mod tests {
         tx.send(()).unwrap();
         r.s.wait_export();
         // The cancelled export finishing late publishes nothing.
-        assert!(!ends.has_changed().unwrap());
+        assert!(ends.try_recv().is_err());
     }
 
     #[test]
@@ -2662,16 +2678,14 @@ mod tests {
     #[test]
     fn an_export_ending_mid_recording_leaves_the_phase() {
         let r = rig();
-        let mut ends = r.s.export_ends();
-        ends.borrow_and_update();
+        let ends = r.s.export_ends();
         let open = hold(&r);
         take(&r, 5_000);
         r.s.done(Format::Mp4).unwrap();
         start(&r);
         open.send(()).unwrap();
         r.s.wait_export();
-        assert!(ends.has_changed().unwrap());
-        let end = ends.borrow_and_update().clone();
+        let end = ends.try_recv().unwrap();
         assert_eq!(end.job.unwrap().export, Export::Ready);
         assert_eq!(r.s.phase(), Phase::Recording);
         assert_eq!(r.s.current_phase(), Phase::Recording);
@@ -2680,7 +2694,7 @@ mod tests {
     #[test]
     fn cancel_stops_only_that_job() {
         let r = rig();
-        let mut ends = r.s.export_ends();
+        let ends = r.s.export_ends();
         let (open_1, open_2) = (hold(&r), hold(&r));
         let (dir_a, _) = take(&r, 5_000);
         let a = r.s.done(Format::Mp4).unwrap();
@@ -2688,7 +2702,7 @@ mod tests {
         let b = r.s.done(Format::Mp4).unwrap();
         assert_eq!(r.s.exports().len(), 2);
         r.s.cancel_export(a);
-        let end = ends.borrow_and_update().clone().job.unwrap();
+        let end = ends.try_recv().unwrap().job.unwrap();
         assert_eq!((end.id, end.dir.clone()), (a, dir_a.clone()));
         assert_eq!(end.export, cancelled());
         assert_eq!(end.note, None);
@@ -2697,7 +2711,7 @@ mod tests {
         open_1.send(()).unwrap();
         open_2.send(()).unwrap();
         r.s.wait_export();
-        let end = ends.borrow_and_update().clone().job.unwrap();
+        let end = ends.try_recv().unwrap().job.unwrap();
         assert_eq!((end.id, end.dir.clone()), (b, dir_b.clone()));
         assert_eq!(end.export, Export::Ready);
         assert_eq!(record(&dir_a).media.unwrap().export, cancelled());
@@ -2710,13 +2724,42 @@ mod tests {
     }
 
     #[test]
+    fn two_ends_close_together_both_arrive() {
+        let r = rig();
+        let ends = r.s.export_ends();
+        let (open_1, open_2) = (hold(&r), hold(&r));
+        take(&r, 5_000);
+        let a = r.s.done(Format::Mp4).unwrap();
+        take(&r, 5_000);
+        let b = r.s.done(Format::Mp4).unwrap();
+        open_1.send(()).unwrap();
+        open_2.send(()).unwrap();
+        r.s.wait_export();
+        let got: Vec<ExportEnd> = ends.try_iter().collect();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got.iter().map(|e| e.gen).collect::<Vec<_>>(), vec![1, 2]);
+        let mut ids: Vec<JobId> = got
+            .iter()
+            .map(|e| {
+                let job = e.job.as_ref().unwrap();
+                assert_eq!(job.export, Export::Ready);
+                job.id
+            })
+            .collect();
+        ids.sort();
+        assert_eq!(ids, vec![a, b]);
+        // A subscriber that joins later gets only what ends after.
+        assert!(r.s.export_ends().try_recv().is_err());
+    }
+
+    #[test]
     fn export_end_names_job_dir_and_note() {
         let r = rig();
-        let mut ends = r.s.export_ends();
+        let ends = r.s.export_ends();
         let (dir, _) = take(&r, 5_000);
         let id = r.s.done(Format::Mp4).unwrap();
         r.s.wait_export();
-        let end = ends.borrow_and_update().clone();
+        let end = ends.try_recv().unwrap();
         assert_eq!(end.gen, 1);
         let job = end.job.unwrap();
         assert_eq!(
@@ -2738,12 +2781,12 @@ mod tests {
     #[test]
     fn retry_export_by_dir() {
         let r = rig();
-        let mut ends = r.s.export_ends();
+        let ends = r.s.export_ends();
         *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
         let (dir, _) = take(&r, 5_000);
         r.s.done(Format::Mp4).unwrap();
         r.s.wait_export();
-        let failed = ends.borrow_and_update().clone().job.unwrap();
+        let failed = ends.try_recv().unwrap().job.unwrap();
         assert_eq!(
             failed.export,
             Export::Failed {
@@ -2761,7 +2804,7 @@ mod tests {
         assert_ne!(id, failed.id);
         assert_eq!(r.s.phase(), Phase::Idle);
         r.s.wait_export();
-        let end = ends.borrow_and_update().clone().job.unwrap();
+        let end = ends.try_recv().unwrap().job.unwrap();
         assert_eq!(
             (end.id, end.dir, end.export),
             (id, dir.clone(), Export::Ready)
@@ -2772,17 +2815,17 @@ mod tests {
     #[test]
     fn retry_as_mp4_exports_mp4() {
         let r = rig();
-        let mut ends = r.s.export_ends();
+        let ends = r.s.export_ends();
         // No frames: the GIF fails.
         let (dir, _) = take(&r, 5_000);
         r.s.done(Format::Gif).unwrap();
         r.s.wait_export();
-        let failed = ends.borrow_and_update().clone().job.unwrap();
+        let failed = ends.try_recv().unwrap().job.unwrap();
         assert_eq!(failed.format, Format::Gif);
         assert!(matches!(failed.export, Export::Failed { .. }));
         r.s.retry_as_mp4(&dir).unwrap();
         r.s.wait_export();
-        let end = ends.borrow_and_update().clone().job.unwrap();
+        let end = ends.try_recv().unwrap().job.unwrap();
         assert_eq!((end.format, end.export), (Format::Mp4, Export::Ready));
         assert_eq!(record(&dir).media.unwrap().format, Format::Mp4);
         assert!(dir.join("video.mp4").exists());

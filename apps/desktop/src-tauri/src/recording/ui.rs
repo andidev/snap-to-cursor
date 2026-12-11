@@ -1434,40 +1434,26 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
         });
 }
 
-/// Turns the session's export ends into `recording://export` payloads, each end once.
-struct ExportFollower {
-    seen: u64,
-}
-
-impl ExportFollower {
-    fn payload(&mut self, end: &ExportEnd) -> Option<ExportPayload> {
-        if end.gen <= self.seen {
-            return None;
-        }
-        self.seen = end.gen;
-        match &end.job.as_ref()?.export {
-            Export::Ready => Some(ExportPayload::Done { done: true }),
-            Export::Failed { reason } => Some(ExportPayload::Failed {
-                failed: reason.clone(),
-            }),
-            Export::Pending => None,
-        }
+/// An export end's `recording://export` payload.
+fn export_payload(end: &ExportEnd) -> Option<ExportPayload> {
+    match &end.job.as_ref()?.export {
+        Export::Ready => Some(ExportPayload::Done { done: true }),
+        Export::Failed { reason } => Some(ExportPayload::Failed {
+            failed: reason.clone(),
+        }),
+        Export::Pending => None,
     }
 }
 
 /// Every export's end, from the session itself: tell the pages, show the end's toast, and
 /// offer Try again and Open in editor for an export that failed.
 fn follow_exports(app: AppHandle, rec: Arc<Recording>) {
-    let mut rx = rec.session.export_ends();
-    let mut follower = ExportFollower {
-        seen: rx.borrow_and_update().gen,
-    };
+    let rx = rec.session.export_ends();
     let _ = std::thread::Builder::new()
         .name("rec-export-ui".into())
         .spawn(move || {
-            while tauri::async_runtime::block_on(rx.changed()).is_ok() {
-                let end = rx.borrow_and_update().clone();
-                let (Some(payload), Some(job)) = (follower.payload(&end), end.job) else {
+            for end in rx {
+                let (Some(payload), Some(job)) = (export_payload(&end), end.job) else {
                     continue;
                 };
                 if matches!(&payload, ExportPayload::Failed { failed } if failed != "cancelled") {
@@ -2523,36 +2509,30 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let recorder = Arc::new(FakeRecorder::default());
         let s = session(d.path(), recorder.clone());
-        let mut rx = s.export_ends();
-        let mut follower = ExportFollower {
-            seen: rx.borrow_and_update().gen,
-        };
-        // Done (Editing → Idle) and the export's end, all before the follower runs.
+        let rx = s.export_ends();
+        // Done (Editing → Idle) and the export's end, all before the follower looks.
         recording(&s);
         s.stop().unwrap();
         s.done(Format::Mp4).unwrap();
         s.wait_export();
         assert_eq!(s.current_phase(), Phase::Idle);
-        let end = rx.borrow_and_update().clone();
-        assert_eq!(
-            follower.payload(&end),
-            Some(ExportPayload::Done { done: true })
-        );
-        assert_eq!(follower.payload(&end), None);
         // A failure, likewise.
         recorder.fail_export.store(true, Ordering::SeqCst);
         recording(&s);
         s.stop().unwrap();
         s.done(Format::Mp4).unwrap();
         s.wait_export();
-        let end = rx.borrow_and_update().clone();
+        // Both ends wait for the follower, each once.
+        let payloads: Vec<_> = rx.try_iter().map(|e| export_payload(&e)).collect();
         assert_eq!(
-            follower.payload(&end),
-            Some(ExportPayload::Failed {
-                failed: "disk full".into()
-            })
+            payloads,
+            vec![
+                Some(ExportPayload::Done { done: true }),
+                Some(ExportPayload::Failed {
+                    failed: "disk full".into()
+                }),
+            ]
         );
-        assert_eq!(follower.payload(&end), None);
     }
 
     #[test]
