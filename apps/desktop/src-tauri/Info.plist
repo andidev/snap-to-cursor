@@ -11,6 +11,12 @@
 	<key>CFBundleLocalizations</key>
 	<array>
 		<string>en</string>
+		<string>es</string>
+		<string>pt-BR</string>
+		<string>de</string>
+		<string>fr</string>
+		<string>ja</string>
+		<string>zh-Hans</string>
 	</array>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>SnapToCursor records your voice with a screen recording when you turn on Mic.</string>

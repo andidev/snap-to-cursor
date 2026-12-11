@@ -206,6 +206,20 @@ Clients that can only launch a command can run the app binary with `--mcp-stdio`
 
 If you ignore or decline a request, the agent is told so. It never hangs.
 
+## Languages
+
+SnapToCursor follows your computer's language, and the phone page follows your phone's. You can pick another one in Settings → General → Language.
+
+* English
+* Español
+* Português (Brasil)
+* Deutsch
+* Français
+* 日本語
+* 简体中文
+
+The translations other than English are machine-made. If a line reads wrong, [report it as a bug](https://github.com/andidev/snap-to-cursor/issues/new?template=bug_report.yml). To help translate, see [docs/translating.md](docs/translating.md).
+
 ## Privacy
 
 * **Local only.** Your phone talks straight to your computer over your own network. Nothing goes through a server, and there's no account.

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path, { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { checkFtl, checkIdsUsed, lintLiterals } from "../src/check";
+import { checkComplete, checkFtl, checkIdsUsed, lintLiterals } from "../src/check";
 
 const root = resolve(__dirname, "../../..");
 
@@ -27,6 +27,10 @@ function read(dir: string, pattern: RegExp): Record<string, string> {
 const ftl = Object.fromEntries(
   Object.entries(read("locales", /\.ftl$/)).map(([path, text]) => [path.replace(/^locales\//, ""), text]),
 );
+const languages: { tag: string; name: string; status: string }[] = JSON.parse(
+  readFileSync(join(root, "locales/languages.json"), "utf8"),
+);
+const shipped = languages.filter((l) => l.status === "shipped").map((l) => l.tag);
 const english = Object.fromEntries(Object.entries(ftl).filter(([path]) => path.startsWith("en/")));
 const tsx = { ...read("apps/phone/src", /\.tsx$/), ...read("apps/settings/src", /\.tsx$/) };
 const code = {
@@ -49,10 +53,63 @@ describe("the repo", () => {
   it("has valid .ftl files that agree with English", () => {
     expect(checkFtl(ftl)).toEqual([]);
   });
+  it("ships only complete languages", () => {
+    expect(checkComplete(ftl, shipped)).toEqual([]);
+  });
+  it("lists every language folder in locales/languages.json", () => {
+    const folders = [...new Set(Object.keys(ftl).map((f) => f.split("/")[0]))].sort();
+    expect(folders).toEqual(languages.map((l) => l.tag).sort());
+  });
   it("uses every English message, and only those", () => {
     expect(checkIdsUsed(english, code)).toEqual([]);
   });
   it("has no hard-coded text in JSX", () => {
     expect(lintLiterals(tsx)).toEqual([]);
+  });
+});
+
+/** Everything outside the apps that lists the shipped languages agrees with locales/languages.json. */
+describe("the shipped languages", () => {
+  const text = (p: string) => readFileSync(join(root, p), "utf8");
+  const names = languages.filter((l) => l.status === "shipped").map((l) => l.name);
+
+  it("are the README's Languages list", () => {
+    const section = text("README.md").split(/^## Languages$/m)[1].split(/^## /m)[0];
+    expect([...section.matchAll(/^\* (.+)$/gm)].map((m) => m[1])).toEqual(names);
+  });
+  it("are the website's FAQ answer", () => {
+    const html = text("site/index.html");
+    const entry = html.slice(html.indexOf("Which languages does SnapToCursor speak?"));
+    const answer = entry.slice(0, entry.indexOf("</details>"));
+    expect([...answer.matchAll(/<span lang="([^"]+)">([^<]+)<\/span>/g)].map((m) => [m[1], m[2]])).toEqual(
+      languages.filter((l) => l.status === "shipped").map((l) => [l.tag, l.name]),
+    );
+  });
+  it("each have a macOS mic prompt, bundled and listed in CFBundleLocalizations", () => {
+    const conf = JSON.parse(text("apps/desktop/src-tauri/tauri.conf.json"));
+    const plist = text("apps/desktop/src-tauri/Info.plist");
+    const listed = [...plist.split("<key>CFBundleLocalizations</key>")[1].split("</array>")[0].matchAll(/<string>(.+)<\/string>/g)];
+    expect(listed.map((m) => m[1])).toEqual(shipped);
+    expect(conf.bundle.macOS.files).toEqual(
+      Object.fromEntries(
+        shipped.map((tag) => [`Resources/${tag}.lproj/InfoPlist.strings`, `../../../locales/macos/${tag}.lproj/InfoPlist.strings`]),
+      ),
+    );
+    for (const tag of shipped) {
+      expect(text(`locales/macos/${tag}.lproj/InfoPlist.strings`)).toMatch(/^"NSMicrophoneUsageDescription" = ".+";$/m);
+    }
+  });
+  it("are the Windows installer's languages", () => {
+    const nsis: Record<string, string> = {
+      en: "English",
+      es: "Spanish",
+      "pt-BR": "PortugueseBR",
+      de: "German",
+      fr: "French",
+      ja: "Japanese",
+      "zh-Hans": "SimpChinese",
+    };
+    const conf = JSON.parse(text("apps/desktop/src-tauri/tauri.windows.conf.json"));
+    expect(conf.bundle.windows.nsis.languages).toEqual(shipped.map((tag) => nsis[tag] ?? `no NSIS name for ${tag}`));
   });
 });

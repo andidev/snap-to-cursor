@@ -13,6 +13,7 @@
       "webviewInstallMode": { "type": "downloadBootstrapper" },
       "nsis": {
         "installMode": "currentUser",
+        "languages": ["English", "Spanish", "PortugueseBR", "German", "French", "Japanese", "SimpChinese"],
         "installerIcon": "icons/icon.ico"
       }
     }

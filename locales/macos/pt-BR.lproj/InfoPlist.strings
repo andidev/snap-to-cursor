@@ -1,0 +1,2 @@
+/* The macOS microphone prompt (also in Info.plist as the fallback). */
+"NSMicrophoneUsageDescription" = "O SnapToCursor grava sua voz junto com a gravação de tela quando você ativa o Mic.";

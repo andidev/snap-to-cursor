@@ -1,0 +1,2 @@
+/* The macOS microphone prompt (also in Info.plist as the fallback). */
+"NSMicrophoneUsageDescription" = "マイクをオンにすると、SnapToCursorは画面録画と一緒にあなたの声を録音します。";
