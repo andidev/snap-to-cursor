@@ -178,3 +178,12 @@ rec-ask-discard = Discard { $time }?
 rec-ask-restart = Restart { $time }?
 rec-ask-back = Throw away { $time } and go back to the area?
 rec-ask-go-back = Go back
+
+## Notifications
+
+# When an agent asks for a capture and no phone is connected. The agent's prompt shows under it.
+notify-agent-asks-photo = An agent is asking for a photo
+notify-agent-asks-video = An agent is asking for a video
+notify-agent-asks-file = An agent is asking for a file
+notify-agent-asks-screenshot = An agent is asking for a screenshot
+notify-agent-asks-recording = An agent is asking for a screen recording

@@ -12,3 +12,14 @@ describe("rich", () => {
     expect(container.textContent).toBe("a b c");
   });
 });
+
+describe("rich under the pseudo-locale", () => {
+  it("still draws the tagged parts", async () => {
+    const { Translator } = await import("../src");
+    const t = new Translator("en-XA", "m = after <field></field> days, <b>Esc</b>\n");
+    const { container } = render(<p>{rich(t.t("m"), { field: () => <input />, b: (c) => <b>{c}</b> })}</p>);
+    expect(container.querySelector("input")).not.toBeNull();
+    expect(container.querySelector("b")?.textContent).toBe("Éšç");
+    expect(container.textContent).not.toContain("<");
+  });
+});
