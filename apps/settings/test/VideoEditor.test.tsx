@@ -212,7 +212,7 @@ describe("video editor", () => {
       fireEvent.click(screen.getByRole("button", { name: "GIF" }));
     });
     await key("Enter");
-    expect(calls("recording_done")).toEqual([["recording_done", { format: "gif", goesTo: "clipboard" }]]);
+    expect(calls("recording_done")).toEqual([["recording_done", { format: "gif" }]]);
     // Rust closes the window; the page goes quiet at once.
     expect(screen.queryByRole("button", { name: /Done/ })).toBeNull();
     await key("Enter");
@@ -226,7 +226,7 @@ describe("video editor", () => {
     });
     await settle();
     expect(calls("recording_done")).toEqual([
-      ["recording_done", { format: "mp4", goesTo: "clipboard", thenPick: true }],
+      ["recording_done", { format: "mp4", thenPick: true }],
     ]);
     expect(screen.queryByRole("button", { name: /Done/ })).toBeNull();
   });
