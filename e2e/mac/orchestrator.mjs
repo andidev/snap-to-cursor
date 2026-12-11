@@ -676,6 +676,9 @@ async function main() {
   await debugStatus().catch(() => {
     throw new Error(`the debug SnapToCursor app is not reachable at ${DEBUG_URL} (start target/debug/snaptocursor)`);
   });
+  // The phone server binds on demand; Settings starts it when the QR code shows, so do the same.
+  const started = await fetch(`${DEBUG_URL}/phone-start`, { method: "POST", signal: AbortSignal.timeout(5000) });
+  if (!started.ok) throw new Error(`POST /debug/phone-start failed (${started.status}): ${await started.text()}`);
   log(`phone=${PHONE} browser=${BROWSER} device=${PHONE === "android" ? ANDROID_SERIAL : UDID} pairing URL=${pairingUrl()}`);
   if (doBuild) {
     log(PHONE === "android" ? "checking the Android phone…" : "building UI tests…");

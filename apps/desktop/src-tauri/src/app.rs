@@ -417,6 +417,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_status,
             commands::revoke_pairing,
+            commands::start_phone_server,
             commands::answer_pair_request,
             commands::set_launch_at_login,
             commands::get_appearance,

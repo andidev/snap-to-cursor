@@ -58,6 +58,7 @@ Each scenario is its own UI test, `E2EUITests/test<Name>`, so it can run alone. 
   - `POST /debug/sse-pause?secs=N`
   - `POST /debug/capture-stall?secs=N` (0 ends it)
   - `POST /debug/revoke`
+  - `POST /debug/phone-start`: start the phone server (it no longer binds at launch until a phone is paired); the orchestrator calls it first
   - `GET /debug/status`: `phone_connected`, and `pair_code` while a phone asks to pair
   - `POST /debug/pair-answer` `{"code": string, "allow": bool}`: Settings' Allow/Deny
   - `POST /debug/delivery-folder` `{"path": string|null}`: set or clear the custom folder
