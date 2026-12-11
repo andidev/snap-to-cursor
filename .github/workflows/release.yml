@@ -97,6 +97,11 @@ jobs:
       max-parallel: 1
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.platform }}
+    # The signing secrets live in the "release" environment, which only v* tags may use. A dry
+    # run (a pull request, Renovate's included, the weekly run or a manual one) has no
+    # environment, so the dependencies it builds never see the real keys; it signs with
+    # throwaway ones instead (docs/release.md, "The release environment").
+    environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || '' }}
     permissions:
       # Create the draft release and upload to it.
       contents: write
@@ -144,6 +149,15 @@ jobs:
       - name: Tests
         run: pnpm test
 
+      # The update bundle needs a signature, so a dry run makes one with a key of its own. It
+      # proves the bundle is made and signed; only the tag build signs with the real key.
+      - name: A throwaway updater key for a dry run
+        if: env.IS_TAG != 'true'
+        working-directory: apps/desktop
+        run: |
+          pnpm tauri signer generate --ci -p dry-run -w "$RUNNER_TEMP/dry-run.key"
+          echo "DRY_RUN_UPDATER_KEY=$(cat "$RUNNER_TEMP/dry-run.key")" >> "$GITHUB_ENV"
+
       - name: Release notes from CHANGELOG.md
         id: notes
         if: env.IS_TAG == 'true'
@@ -157,8 +171,9 @@ jobs:
       # Tauri's own certificate import only finds identities macOS trusts, and the andidev
       # certificate is self-made. So import it here, trust it on this runner, and let Tauri
       # sign with it by name (as scripts/build-mac.sh does locally).
+      # A tag build only: a dry run signs ad hoc.
       - name: Import the andidev certificate
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && env.IS_TAG == 'true'
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -182,9 +197,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # No APPLE_CERTIFICATE: the step above imported it.
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # A dry run signs ad hoc ("-") and with its throwaway updater key; the real ones are
+          # read for a tag only.
+          APPLE_SIGNING_IDENTITY: ${{ env.IS_TAG == 'true' && secrets.APPLE_SIGNING_IDENTITY || '-' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ env.IS_TAG == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || env.DRY_RUN_UPDATER_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ env.IS_TAG == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || 'dry-run' }}
         with:
           projectPath: apps/desktop
           tauriScript: pnpm tauri
@@ -196,8 +213,10 @@ jobs:
           releaseDraft: true
           uploadUpdaterJson: true
 
+      # A tag build only: a dry run has no andidev certificate. The tag build checks it before
+      # the draft can be published, and deletes the draft if it fails.
       - name: Signed with the andidev certificate
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && env.IS_TAG == 'true'
         env:
           APP: ${{ matrix.app }}
         run: |

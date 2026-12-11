@@ -367,7 +367,10 @@ pub fn router(state: PhoneState) -> Router {
                 .layer(DefaultBodyLimit::max(DELIVERY_BODY_LIMIT)),
         )
         .route("/api/requests/{id}/capture", post(capture))
-        .route("/api/requests/{id}/decline", post(decline))
+        .route(
+            "/api/requests/{id}/decline",
+            post(decline).layer(DefaultBodyLimit::max(DECLINE_BODY_LIMIT)),
+        )
         // Outside /api: an unpaired phone uses these to ask the owner for the token.
         .route("/pair", post(open_pair_request))
         .route("/pair/{id}", get(poll_pair_request))
@@ -480,6 +483,8 @@ fn escape_html(s: &str) -> String {
 
 /// `PUT /api/delivery` carries a few bytes of JSON.
 const DELIVERY_BODY_LIMIT: usize = 4096;
+/// A decline carries at most a short reason; never buffer it up to the upload cap.
+const DECLINE_BODY_LIMIT: usize = 4096;
 
 const TOO_LARGE_MSG: &str = "File is larger than the upload limit";
 

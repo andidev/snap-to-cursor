@@ -119,12 +119,29 @@ async fn pair_answer(
     }
 }
 
-/// No browser page may call these: any `Origin` header is refused.
+/// No browser page may call these: any `Origin` header is refused, and so is a `Host` other than
+/// loopback, which a DNS-rebinding page's same-origin GET (sent with no `Origin`) still carries.
 async fn no_origin(req: Request, next: Next) -> Response {
     if req.headers().contains_key(header::ORIGIN) {
         return (StatusCode::FORBIDDEN, "Origin not allowed").into_response();
     }
+    if !req
+        .headers()
+        .get(header::HOST)
+        .is_some_and(|h| loopback_host(h.as_bytes()))
+    {
+        return (StatusCode::FORBIDDEN, "Host not allowed").into_response();
+    }
     next.run(req).await
+}
+
+/// `127.0.0.1`, `localhost` or `[::1]`, with or without a port.
+fn loopback_host(host: &[u8]) -> bool {
+    let name = match host.strip_prefix(b"[") {
+        Some(v6) => v6.split(|&b| b == b']').next().unwrap_or_default(),
+        None => host.split(|&b| b == b':').next().unwrap_or_default(),
+    };
+    name == b"127.0.0.1" || name.eq_ignore_ascii_case(b"localhost") || name == b"::1"
 }
 
 #[derive(Clone)]
@@ -242,6 +259,37 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(res.status(), 204);
+    }
+
+    #[tokio::test]
+    async fn hooks_refuse_a_rebound_host() {
+        // A page on evil.example whose name re-resolves to 127.0.0.1 sends a same-origin GET with
+        // no Origin header, but its Host is still evil.example.
+        let (base, _settings, _dir) = serve_delivery_hooks().await;
+        let send = |host: &'static str| {
+            reqwest::Client::new()
+                .post(format!("{base}/debug/delivery-dry-run"))
+                .header("Host", host)
+                .json(&serde_json::json!({ "on": true }))
+                .send()
+        };
+        let res = tokio::time::timeout(Duration::from_secs(5), send("evil.example:47801"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(res.status(), 403);
+        for host in [
+            "127.0.0.1:47801",
+            "localhost:47801",
+            "localhost",
+            "[::1]:47801",
+        ] {
+            let res = tokio::time::timeout(Duration::from_secs(5), send(host))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(res.status(), 204, "{host}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

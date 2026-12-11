@@ -12,7 +12,7 @@ use block2::RcBlock;
 use image::{DynamicImage, RgbImage};
 use objc2_av_foundation::{AVAssetImageGenerator, AVURLAsset};
 use objc2_core_foundation::{
-    CFBoolean, CFDictionary, CFRetained, CFString, CGPoint, CGRect, CGSize, CFURL,
+    CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize, CFURL,
 };
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo,
@@ -21,10 +21,11 @@ use objc2_core_media::{kCMTimeZero, CMTime};
 use objc2_foundation::{NSError, NSURL};
 use objc2_image_io::{
     kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
-    CGImageSource,
+    kCGImageSourceThumbnailMaxPixelSize, CGImageSource,
 };
 
 use super::MediaBackend;
+use crate::config::IMAGE_LONG_EDGE;
 
 /// How long to wait for AVFoundation to deliver one frame.
 const FRAME_TIMEOUT: Duration = Duration::from_secs(30);
@@ -34,20 +35,24 @@ pub struct MacMedia;
 impl MediaBackend for MacMedia {
     fn decode(&self, path: &Path) -> anyhow::Result<DynamicImage> {
         let url = CFURL::from_file_path(path).context("invalid image path")?;
-        // A full-size "thumbnail" with the transform applied is ImageIO's way of
-        // returning the image already rotated per its EXIF orientation.
-        let keys: [&CFString; 2] = unsafe {
+        // A "thumbnail" with the transform applied is ImageIO's way of returning the image
+        // already rotated per its EXIF orientation. Capped at the agent image's long edge: every
+        // caller shrinks to that anyway, and ImageIO can then decode at a reduced size instead
+        // of holding a full-size bitmap that a sender could declare at 40000×40000.
+        let keys: [&CFString; 3] = unsafe {
             // SAFETY: ImageIO's exported constant CFStrings, valid for the process lifetime.
             [
                 kCGImageSourceCreateThumbnailFromImageAlways,
                 kCGImageSourceCreateThumbnailWithTransform,
+                kCGImageSourceThumbnailMaxPixelSize,
             ]
         };
-        let options = CFDictionary::<CFString, CFBoolean>::from_slices(
-            &keys,
-            &[CFBoolean::new(true), CFBoolean::new(true)],
-        );
-        // SAFETY: the options dictionary has CFString keys and CFBoolean values, as ImageIO expects.
+        let yes = CFBoolean::new(true);
+        let max_edge = CFNumber::new_i32(IMAGE_LONG_EDGE as i32);
+        let values: [&CFType; 3] = [yes.as_ref(), yes.as_ref(), max_edge.as_ref()];
+        let options = CFDictionary::<CFString, CFType>::from_slices(&keys, &values);
+        // SAFETY: the options dictionary has CFString keys and CFBoolean/CFNumber values, as
+        // ImageIO expects.
         let image = unsafe {
             let source = CGImageSource::with_url(&url, None)
                 .with_context(|| format!("cannot open image {}", path.display()))?;

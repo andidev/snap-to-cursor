@@ -124,10 +124,16 @@ pub struct Store {
     captures_dir: PathBuf,
 }
 
-/// Owner captures never use the client's filename; agent captures keep phase 1's rule.
+/// Owner captures never use the client's filename. Agent photos and videos don't either: they
+/// aren't quarantined, so a claimed name must not give them an extension like `.hta` or `.pkg`.
+/// Agent files keep phase 1's rule (their extension, and quarantine).
 fn saved_extension(meta: &SaveMeta) -> String {
+    let media = matches!(meta.kind, CaptureKind::Photo | CaptureKind::Video);
     match meta.origin {
         Origin::Owner => owner_extension(&meta.mime).unwrap_or("bin").to_string(),
+        Origin::Agent if media => owner_extension(&meta.mime)
+            .map(str::to_string)
+            .unwrap_or_else(|| extension(&meta.mime, "")),
         Origin::Agent => extension(&meta.mime, &meta.original_name),
     }
 }
@@ -765,6 +771,33 @@ pub(crate) mod tests {
         assert_eq!(owner_extension("video/x-m4v"), Some("m4v"));
         assert_eq!(owner_extension("image/svg+xml"), None);
         assert_eq!(owner_extension("application/x-apple-diskimage"), None);
+    }
+
+    #[test]
+    fn agent_media_extension_ignores_the_claimed_name() {
+        // Photos and videos aren't quarantined, so their extension must never come from the
+        // sender: an "image/gif" named x.hta would otherwise be saved as an unflagged .hta.
+        let gif = SaveMeta {
+            mime: "image/gif".into(),
+            original_name: "x.hta".into(),
+            ..meta()
+        };
+        assert_eq!(saved_extension(&gif), "gif");
+        let m4v = SaveMeta {
+            kind: CaptureKind::Video,
+            mime: "video/x-m4v".into(),
+            original_name: "x.pkg".into(),
+            ..meta()
+        };
+        assert_eq!(saved_extension(&m4v), "m4v");
+        // Files keep their own extension; they are quarantined.
+        let file = SaveMeta {
+            kind: CaptureKind::File,
+            mime: "application/octet-stream".into(),
+            original_name: "notes.zip".into(),
+            ..meta()
+        };
+        assert_eq!(saved_extension(&file), "zip");
     }
 
     #[test]
