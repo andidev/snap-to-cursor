@@ -14,10 +14,15 @@ export function fadeDeadline(status: CardStatus, shownAt: number): number | null
   return shownAt + FADE_MS;
 }
 
+/** How long a card whose time is up stays after the pointer leaves it. */
+export const LEAVE_MS = 1000;
+
 /**
- * Whether a card goes now: its countdown is up and the pointer isn't over it. A card whose time
- * ran out under the pointer stays until the pointer leaves, then goes at once.
+ * Whether a card goes now: its countdown is up, the pointer isn't over it, and the pointer left it
+ * (`hoveredAt`, when it was last over it) at least `LEAVE_MS` ago. A card whose time ran out under
+ * the pointer stays until the pointer has been off it for a second.
  */
-export function shouldExpire(deadline: number | null, now: number, hovered: boolean): boolean {
-  return deadline !== null && now >= deadline && !hovered;
+export function shouldExpire(deadline: number | null, now: number, hovered: boolean, hoveredAt: number | null): boolean {
+  if (deadline === null || now < deadline || hovered) return false;
+  return hoveredAt === null || now >= hoveredAt + LEAVE_MS;
 }

@@ -27,10 +27,11 @@ export interface CardData {
   display: number | null;
 }
 
-/** How a card's fade stands: since when it counts. */
+/** How a card's fade stands: since when it counts, and when the pointer was last over it. */
 interface Fade {
   state: CardStatus;
   shownAt: number;
+  hoveredAt: number | null;
   expiring: boolean;
 }
 
@@ -164,7 +165,7 @@ function CardView({
 
 /**
  * The capture cards (`#card`), newest at the bottom, nearest the corner. A finished card fades
- * after 4 s, kept while the pointer is over it once the time is up; a click shows its file; the ✕ closes it.
+ * after 4 s, kept while the pointer is over it and a second after it leaves; a click shows its file; the ✕ closes it.
  */
 export default function CardStack() {
   const cards = useCards();
@@ -189,7 +190,7 @@ export default function CardStack() {
   for (const c of cards) {
     const f = fades.current.get(c.id);
     if (!f || f.state !== c.status.state) {
-      fades.current.set(c.id, { state: c.status.state, shownAt: t0, expiring: false });
+      fades.current.set(c.id, { state: c.status.state, shownAt: t0, hoveredAt: null, expiring: false });
     }
   }
   for (const id of [...fades.current.keys()]) {
@@ -204,10 +205,12 @@ export default function CardStack() {
 
   const deadline = (f: Fade) => fadeDeadline(f.state, f.shownAt);
 
-  // The countdown runs on under the pointer; a card whose time is up goes once the pointer leaves.
+  // The countdown runs on under the pointer; a card whose time is up goes a second after the
+  // pointer leaves it.
   useEffect(() => {
     for (const [id, f] of fades.current) {
-      if (shouldExpire(deadline(f), now, id === hovered) && !f.expiring) {
+      if (id === hovered) f.hoveredAt = now;
+      if (shouldExpire(deadline(f), now, id === hovered, f.hoveredAt) && !f.expiring) {
         f.expiring = true;
         void invoke("card_expire", { id }).catch(() => {});
       }
