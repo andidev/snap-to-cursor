@@ -554,6 +554,18 @@ impl InstallHost for TauriInstallHost {
 }
 
 /// The menu's "Check for Updates…" item, and its text while a check runs.
+/// Whether a check started from the menu is running, so a relabel keeps "Checking…".
+static CHECKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The "Check for Updates…" item's text now: "Checking…" while a menu check runs.
+pub fn check_item_text() -> String {
+    if CHECKING.load(std::sync::atomic::Ordering::SeqCst) {
+        checking_menu_text()
+    } else {
+        check_menu_text()
+    }
+}
+
 pub fn check_menu_text() -> String {
     t("tray-check-updates", &[])
 }
@@ -602,6 +614,7 @@ pub fn check_from_menu(
     item: tauri::menu::MenuItem<tauri::Wry>,
 ) {
     tauri::async_runtime::spawn(async move {
+        CHECKING.store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = item.set_text(checking_menu_text());
         let _ = item.set_enabled(false);
         let outcome = if should_check(cfg!(debug_assertions)) {
@@ -609,6 +622,7 @@ pub fn check_from_menu(
         } else {
             CheckOutcome::Failed(t("update-checks-off-dev", &[]))
         };
+        CHECKING.store(false, std::sync::atomic::Ordering::SeqCst);
         let _ = item.set_text(check_menu_text());
         let _ = item.set_enabled(true);
         let (title, text, action) = result_dialog(&outcome, updates.current(), updates.self_update());
@@ -663,6 +677,14 @@ pub async fn install(app: AppHandle, updates: Arc<Updates>, queue: Arc<Queue>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_check_item_keeps_saying_checking_while_a_check_runs() {
+        CHECKING.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(check_item_text(), checking_menu_text());
+        CHECKING.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(check_item_text(), check_menu_text());
+    }
+
     use super::*;
     use crate::notify::Notifier;
     use std::sync::{Arc, Mutex};

@@ -174,9 +174,9 @@ error-recording-open = A recording is already open
 error-recording-unavailable = Screen recording isn't available
 error-save-setting = Could not save the setting: { $error }
 # Dialogs from the tray menu while recording. $time is like 0:42.
-rec-ask-discard = Discard { $time }?
-rec-ask-restart = Restart { $time }?
-rec-ask-back = Throw away { $time } and go back to the area?
+rec-menu-ask-discard = Discard { $time }?
+rec-menu-ask-restart = Restart { $time }?
+rec-menu-ask-back = Throw away { $time } and go back to the area?
 rec-ask-go-back = Go back
 
 ## Notifications

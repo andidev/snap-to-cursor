@@ -1255,9 +1255,9 @@ fn ask_from_tray(app: &AppHandle, rec: &Recording, ask: Ask) {
         return emit_ask(app, ask);
     }
     let (verb, question) = match ask {
-        Ask::ConfirmDiscard => ("rec-menu-discard", "rec-ask-discard"),
-        Ask::ConfirmRestart => ("rec-menu-restart", "rec-ask-restart"),
-        Ask::ConfirmBack => ("rec-ask-go-back", "rec-ask-back"),
+        Ask::ConfirmDiscard => ("rec-menu-discard", "rec-menu-ask-discard"),
+        Ask::ConfirmRestart => ("rec-menu-restart", "rec-menu-ask-restart"),
+        Ask::ConfirmBack => ("rec-ask-go-back", "rec-menu-ask-back"),
         _ => return,
     };
     if TRAY_DIALOG.swap(true, Ordering::SeqCst) {
