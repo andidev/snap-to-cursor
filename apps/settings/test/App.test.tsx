@@ -91,6 +91,7 @@ describe("settings App", () => {
       expect(screen.getByRole("button", { name: "Connect a Phone…" })).toBeTruthy();
       expect(screen.queryByAltText("Pairing QR code")).toBeNull();
       expect(document.body.textContent).not.toContain("Mac.local");
+      expect(document.body.textContent).toContain("to this Mac.");
     });
 
     it("starts the phone server from the button", async () => {
@@ -131,6 +132,27 @@ describe("settings App", () => {
         fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
       });
       expect(invoke).toHaveBeenCalledWith("start_phone_server");
+    });
+
+    it("shows a failed start once, not again as an action error", async () => {
+      const message = "Port 47800 is in use — change it in settings.json";
+      current = off;
+      vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+        if (cmd === "get_status") return current;
+        if (cmd === "start_phone_server") {
+          current = { ...off, phone_server: { state: "failed", message } };
+          throw message;
+        }
+        return undefined;
+      });
+      await renderApp();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Connect a Phone…" }));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(screen.getAllByText(message)).toHaveLength(1);
     });
 
     it("shows the firewall note on Windows only", async () => {

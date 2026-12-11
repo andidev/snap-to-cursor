@@ -58,8 +58,8 @@ export default function PairWindow() {
   const startPhoneServer = useCallback(async () => {
     try {
       await invoke("start_phone_server");
-    } catch (e) {
-      setError(String(e));
+    } catch {
+      // a failed start shows as the phone server's "failed" state after the refresh
     }
     await refresh();
   }, [refresh]);

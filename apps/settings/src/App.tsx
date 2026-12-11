@@ -385,10 +385,15 @@ export default function App() {
     }
   };
 
-  const startPhoneServer = () =>
-    act(async () => {
+  // A failed start shows as the phone server's "failed" state on the refresh, so don't also show the error.
+  const startPhoneServer = async () => {
+    try {
       await invoke("start_phone_server");
-    });
+    } catch {
+      // reported by the status below
+    }
+    await refresh(true);
+  };
 
   if (!status) {
     return <main className="min-h-screen p-6 text-[13px]">{error ?? t("settings-loading")}</main>;
