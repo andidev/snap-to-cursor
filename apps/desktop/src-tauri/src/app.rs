@@ -737,7 +737,7 @@ pub fn run() {
             if let Some(actions) = crate::recording::ui::card_actions(app.handle()) {
                 cards.add_actions(actions);
             }
-            app.manage(cards);
+            app.manage(cards.clone());
             crate::card::ui::build_window(app.handle());
             let delivery_deps = DeliveryDeps {
                 delivery: delivery.clone(),
@@ -757,6 +757,12 @@ pub fn run() {
             phone_state.phone_name = phone_name;
             // A phone asking to pair: bring the window that shows the request forward.
             phone_state.on_pair_request = show_pairing_hook(app.handle());
+            // Phone captures report to the card, and aren't pasted while a recording is on.
+            phone_state.reporter = Arc::new(crate::card::ui::AppReporter(app.handle().clone()));
+            let handle = app.handle().clone();
+            phone_state.recording_busy =
+                Arc::new(move || crate::recording::ui::holds_paste(&handle));
+            cards.add_actions(phone_state.card_actions());
             // Started with the phone server (the first bind), not at launch.
             let on_first_start: Box<dyn FnOnce() + Send> = Box::new(|| {
                 // Android can't resolve a Windows PC's `.local` name through Windows' own mDNS

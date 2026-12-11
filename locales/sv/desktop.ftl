@@ -196,6 +196,13 @@ card-show-in-folder = Klicka för att visa i { $fileManager }
 # A saved file's folder and name, like "Pictures · Screenshot 2026-12-11.png".
 card-place = { $folder } · { $file }
 card-shot-copied = Skärmdump kopierad
+card-device-fallback = telefon
+card-photo-copied = Foto från { $device } kopierat
+card-video-copied = Video från { $device } kopierad
+card-photo-failed = Kunde inte kopiera fotot från { $device }
+card-video-failed = Kunde inte kopiera videon från { $device }
+card-held = Klistras inte in medan du spelar in. Den ligger i urklipp.
+card-paste = Klistra in
 # A recording's export on its card. $format is GIF, MP4 or WEBM; $folder a folder name.
 rec-card-making = Gör { $format }…
 rec-card-then = Kopieras sedan och sparas i { $folder }

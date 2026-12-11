@@ -196,6 +196,13 @@ card-show-in-folder = 点击在 { $fileManager } 中显示
 # A saved file's folder and name, like "Pictures · Screenshot 2026-12-11.png".
 card-place = { $folder } · { $file }
 card-shot-copied = 截图已复制
+card-device-fallback = 手机
+card-photo-copied = 已复制来自{ $device }的照片
+card-video-copied = 已复制来自{ $device }的视频
+card-photo-failed = 无法复制来自{ $device }的照片
+card-video-failed = 无法复制来自{ $device }的视频
+card-held = 录制期间未粘贴，已在剪贴板中。
+card-paste = 粘贴
 # A recording's export on its card. $format is GIF, MP4 or WEBM; $folder a folder name.
 rec-card-making = 正在生成 { $format }…
 rec-card-then = 随后复制并保存到 { $folder }

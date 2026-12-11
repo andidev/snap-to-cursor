@@ -196,6 +196,13 @@ card-show-in-folder = クリックして { $fileManager } で表示
 # A saved file's folder and name, like "Pictures · Screenshot 2026-12-11.png".
 card-place = { $folder } · { $file }
 card-shot-copied = スクリーンショットをコピーしました
+card-device-fallback = スマートフォン
+card-photo-copied = { $device } の写真をコピーしました
+card-video-copied = { $device } のビデオをコピーしました
+card-photo-failed = { $device } の写真をコピーできませんでした
+card-video-failed = { $device } のビデオをコピーできませんでした
+card-held = 録画中のため貼り付けていません。クリップボードにあります。
+card-paste = 貼り付け
 # A recording's export on its card. $format is GIF, MP4 or WEBM; $folder a folder name.
 rec-card-making = { $format } を作成中…
 rec-card-then = 完了後にコピーして { $folder } に保存します

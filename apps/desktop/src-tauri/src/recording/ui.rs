@@ -774,6 +774,17 @@ fn state(app: &AppHandle) -> Option<Arc<Recording>> {
     app.try_state::<Arc<Recording>>().map(|s| s.inner().clone())
 }
 
+/// A recording is set up, counting down, running or paused: a phone capture is not pasted
+/// then. Reads the phase as last published, so it never waits on the session.
+pub fn holds_paste(app: &AppHandle) -> bool {
+    state(app).is_some_and(|r| {
+        matches!(
+            r.session.current_phase(),
+            Phase::Ready | Phase::Countdown | Phase::Recording | Phase::Paused
+        )
+    })
+}
+
 /// The record shortcut as Settings has it (an accelerator); `None` before setup.
 pub fn shortcut_accelerator(app: &AppHandle) -> Option<String> {
     state(app).map(|r| r.settings.get().shortcut)

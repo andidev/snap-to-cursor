@@ -196,6 +196,13 @@ card-show-in-folder = Haz clic para mostrarlo en { $fileManager }
 # A saved file's folder and name, like "Pictures · Screenshot 2026-12-11.png".
 card-place = { $folder } · { $file }
 card-shot-copied = Captura copiada
+card-device-fallback = teléfono
+card-photo-copied = Foto de { $device } copiada
+card-video-copied = Video de { $device } copiado
+card-photo-failed = No se pudo copiar la foto de { $device }
+card-video-failed = No se pudo copiar el video de { $device }
+card-held = No se pegó mientras grabas. Está en el portapapeles.
+card-paste = Pegar
 # A recording's export on its card. $format is GIF, MP4 or WEBM; $folder a folder name.
 rec-card-making = Creando { $format }…
 rec-card-then = Después se copiará y se guardará en { $folder }

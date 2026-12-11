@@ -44,6 +44,10 @@ pub trait Reporter: Send + Sync {
     fn report_with_note(&self, card: Card, _note: Option<(String, String)>) {
         self.report(card);
     }
+
+    /// Takes the card `id` away (its job is done another way). A reporter that shows no cards
+    /// ignores it.
+    fn expire(&self, _id: &str) {}
 }
 
 /// Reports nowhere: the placeholder until a session is given the app's reporter.
@@ -65,6 +69,12 @@ impl Reporter for AppReporter {
     fn report_with_note(&self, card: Card, note: Option<(String, String)>) {
         if let Some(cards) = self.0.try_state::<Arc<CardReporter>>() {
             Reporter::report_with_note(&**cards.inner(), card, note);
+        }
+    }
+
+    fn expire(&self, id: &str) {
+        if let Some(cards) = self.0.try_state::<Arc<CardReporter>>() {
+            CardReporter::expire(cards.inner(), id);
         }
     }
 }
@@ -190,6 +200,10 @@ impl Reporter for CardReporter {
             Effect::Notify { title, body } => self.notifier.notify(&title, &body),
             Effect::None => {}
         }
+    }
+
+    fn expire(&self, id: &str) {
+        CardReporter::expire(self, id);
     }
 }
 

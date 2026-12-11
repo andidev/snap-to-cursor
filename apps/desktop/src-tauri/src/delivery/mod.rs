@@ -497,7 +497,18 @@ pub fn deliver(
     downloads_dir: Option<&Path>,
     now: DateTime<Local>,
 ) -> DeliveryResult {
-    let saved = save(cfg, input, downloads_dir, now);
+    deliver_with_path(cfg, input, backend, downloads_dir, now).0
+}
+
+/// [`deliver`], and the file it saved (`None` when nothing was saved).
+pub fn deliver_with_path(
+    cfg: &DeliveryConfig,
+    input: &PasteInput,
+    backend: &dyn Delivery,
+    downloads_dir: Option<&Path>,
+    now: DateTime<Local>,
+) -> (DeliveryResult, Option<PathBuf>) {
+    let (saved, file) = save_with_path(cfg, input, downloads_dir, now);
     let clip = match cfg.mode {
         DeliveryMode::Paste => backend.paste(input),
         DeliveryMode::Folder => match backend.copy(input) {
@@ -514,7 +525,7 @@ pub fn deliver(
         },
     };
     let clip = DeliveryResult { mode: cfg.mode, ..clip };
-    match (clip.result, saved.result) {
+    let result = match (clip.result, saved.result) {
         (DeliveryOutcome::Failed, DeliveryOutcome::Failed) => DeliveryResult { mode: cfg.mode, ..saved },
         // Saved, though not copied: say why it isn't on the clipboard.
         (DeliveryOutcome::Failed, _) => DeliveryResult {
@@ -540,7 +551,8 @@ pub fn deliver(
             message: clip.message.or(saved.message),
             ..clip
         },
-    }
+    };
+    (result, file)
 }
 
 /// Save a copy into the save folder, or Downloads when none is set. When the save folder
