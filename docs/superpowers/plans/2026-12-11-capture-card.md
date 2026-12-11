@@ -459,7 +459,7 @@ system notifications.
     compatibility), marked `/// Ignored since 0.6: everything is copied and saved.`;
   - `locales/*/settings.ftl`: delete keys that are no longer used (`editor-goes-to`,
     `editor-clipboard` and any Goes to hints) in all 8 languages.
-- Create: `docs/checklist-results-2026-12-1x-capture-card.md` with the manual run's results.
+- Create: `docs/checklist-results-2026-12-11-capture-card.md` with the manual run's results.
 
 - [ ] **Step 1: Remove the leftovers.** Then run `rg -n "goes_?to|GoesTo|editor-goes-to|editor-clipboard" apps locales`.
   Expected: only the two ignored settings fields and their compatibility tests.
