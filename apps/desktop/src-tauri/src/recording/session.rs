@@ -22,7 +22,6 @@ use serde::Serialize;
 use tokio::sync::watch;
 
 use crate::delivery::{folder_display_name, LatestCapture};
-use crate::notify::Notifier;
 use crate::recording::deliver::Deliver;
 use crate::recording::model::{Audio, Click, Export, Format, Media, Source, Trim};
 use crate::recording::recorder::{
@@ -47,6 +46,14 @@ const FPS: u32 = 30;
 /// The title of the notification a failed export shows.
 pub fn failure_title() -> String {
     t("rec-save-failed-title", &[])
+}
+
+/// What a failed export's end says: the title, and why.
+fn failure_note(reason: &str) -> (String, String) {
+    (
+        failure_title(),
+        t("rec-save-failed-because", &[("reason", reason.into())]),
+    )
 }
 
 /// Why recording isn't available here, in Settings and from the record shortcut.
@@ -204,6 +211,8 @@ struct Job {
     format: Format,
     /// 0–100.
     pct: u8,
+    /// The display the take was on ([`source_display`]).
+    display: Option<u32>,
 }
 
 /// An export still running, for the UI.
@@ -215,6 +224,18 @@ pub struct ExportStatus {
     pub pct: u8,
     /// The take's folder.
     pub dir: PathBuf,
+    /// The display the take was on, when its source names one ([`source_display`]).
+    pub display: Option<u32>,
+}
+
+/// The display a take of `source` was on: a display's own, or an area's. A window's isn't
+/// known here (`None`).
+pub fn source_display(source: &Source) -> Option<u32> {
+    match source {
+        Source::Display { id } => Some(*id),
+        Source::Area { display, .. } => Some(*display),
+        Source::Window { .. } => None,
+    }
 }
 
 /// One export's end, as sent to each subscriber of [`RecSession::export_ends`]. `gen` counts
@@ -240,10 +261,16 @@ pub struct JobEnd {
     pub dir: PathBuf,
     pub format: Format,
     pub export: Export,
-    /// What to tell the owner (title, body); `None` for a cancel, which says nothing.
+    /// What to tell the owner (title, body); `None` for a cancel, which says nothing. The
+    /// session never shows it itself: the UI reports every end.
     pub note: Option<(String, String)>,
     /// The saved copy, which the user can reveal; `None` when it wasn't saved.
     pub file: Option<PathBuf>,
+    /// Ready, but only half delivered: copied and not saved, or saved and not copied (the note
+    /// says which).
+    pub partial: bool,
+    /// The display the take was on ([`source_display`]).
+    pub display: Option<u32>,
 }
 
 pub struct RecSession {
@@ -253,7 +280,6 @@ pub struct RecSession {
     recorder: Arc<dyn Recorder>,
     disk: Arc<dyn FreeSpace>,
     latest: Arc<LatestCapture>,
-    notifier: Arc<dyn Notifier>,
     deliver: Arc<dyn Deliver>,
     clock: Arc<dyn Clock>,
     /// How often the disk check runs while recording; `None` runs no ticker thread.
@@ -272,7 +298,6 @@ impl RecSession {
         recorder: Arc<dyn Recorder>,
         disk: Arc<dyn FreeSpace>,
         latest: Arc<LatestCapture>,
-        notifier: Arc<dyn Notifier>,
         deliver: Arc<dyn Deliver>,
     ) -> Arc<Self> {
         Self::with_hooks(
@@ -281,7 +306,6 @@ impl RecSession {
             recorder,
             disk,
             latest,
-            notifier,
             deliver,
             Arc::new(SystemClock(Instant::now())),
             Some(Duration::from_secs(1)),
@@ -295,7 +319,6 @@ impl RecSession {
         recorder: Arc<dyn Recorder>,
         disk: Arc<dyn FreeSpace>,
         latest: Arc<LatestCapture>,
-        notifier: Arc<dyn Notifier>,
         deliver: Arc<dyn Deliver>,
         clock: Arc<dyn Clock>,
         ticker: Option<Duration>,
@@ -307,7 +330,6 @@ impl RecSession {
             recorder,
             disk,
             latest,
-            notifier,
             deliver,
             clock,
             ticker,
@@ -451,6 +473,7 @@ impl RecSession {
                 format: j.format,
                 pct: j.pct,
                 dir: j.dir.clone(),
+                display: j.display,
             })
             .collect()
     }
@@ -746,19 +769,20 @@ impl RecSession {
                 st.last = Some(take.dir.clone());
                 st.disk_warning = false;
                 self.set_phase(st, Phase::Idle);
-                // An end of its own, so the tray offers Try again; the toast is shown here.
+                // An end of its own, so the tray offers Try again and the UI says it failed.
                 let id = Self::new_job_id(st);
                 let format = take.media().format;
+                let display = source_display(&take.media().source);
                 self.export_ended(JobEnd {
                     id,
                     dir: take.dir.clone(),
                     format,
                     export: failed,
-                    note: None,
+                    note: Some(failure_note(&reason)),
                     file: None,
+                    partial: false,
+                    display,
                 });
-                self.notifier
-                    .notify(&failure_title(), &t("rec-save-failed-because", &[("reason", reason.as_str().into())]));
                 return Err(e);
             }
         };
@@ -1113,11 +1137,13 @@ impl RecSession {
         // Agents see it at once, as still being saved (the record on disk says how it ends).
         self.latest.set(take.record.clone());
         let id = Self::new_job_id(st);
+        let display = source_display(&take.media().source);
         st.jobs.push(Job {
             id,
             dir: take.dir.clone(),
             format,
             pct: 0,
+            display,
         });
         st.last = Some(take.dir.clone());
         self.set_phase(st, Phase::Idle);
@@ -1142,8 +1168,9 @@ impl RecSession {
             Err(e) => {
                 // No export runs: the record says so and the job is gone.
                 let mut record = record;
+                let reason = format!("{e}");
                 let failed = Export::Failed {
-                    reason: format!("{e}"),
+                    reason: reason.clone(),
                 };
                 if let Some(m) = record.media.as_mut() {
                     m.export = failed.clone();
@@ -1156,8 +1183,10 @@ impl RecSession {
                     dir,
                     format,
                     export: failed,
-                    note: None,
+                    note: Some(failure_note(&reason)),
                     file: None,
+                    partial: false,
+                    display,
                 });
                 Err(e.into())
             }
@@ -1190,14 +1219,14 @@ impl RecSession {
             return; // cancelled; Cancel wrote the record
         };
         let job = st.jobs.remove(i);
-        let (note, file) = match result {
-            Ok((title, body, file)) => {
+        let (note, file, partial) = match result {
+            Ok((title, body, file, partial)) => {
                 rec.media.as_mut().expect("media").export = Export::Ready;
                 // Ready now: a long recording or a slow export still counts as just captured.
                 rec.captured_at = Utc::now();
                 self.write_record(&dir, &rec);
                 self.latest.set(rec.clone());
-                ((title, body), file)
+                ((title, body), file, partial)
             }
             Err(e) => {
                 let reason = format!("{e:#}");
@@ -1206,13 +1235,7 @@ impl RecSession {
                 };
                 self.write_record(&dir, &rec);
                 self.set_latest_unless_newer(&dir, &rec);
-                (
-                    (
-                        failure_title(),
-                        t("rec-save-failed-because", &[("reason", reason.as_str().into())]),
-                    ),
-                    None,
-                )
+                (failure_note(&reason), None, false)
             }
         };
         drop(st);
@@ -1224,11 +1247,13 @@ impl RecSession {
             export,
             note: Some(note),
             file,
+            partial,
+            display: job.display,
         });
     }
 
-    /// Export, then motion and the contact sheet, then delivery. Returns the toast and the
-    /// saved copy, if saved. Files are written under this job's own part names and renamed to
+    /// Export, then motion and the contact sheet, then delivery. Returns the toast, the saved
+    /// copy if saved, and whether only half of the delivery worked. Files are written under this job's own part names and renamed to
     /// `video.<ext>` and `contact.jpg` only while the job still runs, so a cancelled export
     /// that finishes late never touches a newer one's files.
     fn produce(
@@ -1236,7 +1261,7 @@ impl RecSession {
         id: JobId,
         dir: &Path,
         rec: &mut CaptureRecord,
-    ) -> anyhow::Result<(String, String, Option<PathBuf>)> {
+    ) -> anyhow::Result<(String, String, Option<PathBuf>, bool)> {
         let media = rec.media.as_mut().expect("media");
         let (trim, format) = (media.trim, media.format);
         let video_ext = self.recorder.video_ext();
@@ -1290,6 +1315,7 @@ impl RecSession {
         // in the note; only both failing fails the export.
         let copied = self.deliver.clipboard_file(&out);
         let saved = self.deliver.to_folder(&out);
+        let partial = copied.is_ok() != saved.is_ok();
         let (title, body, file) = match (copied, saved) {
             (Ok(()), Ok(saved)) => {
                 let folder = folder_display_name(saved.parent().unwrap_or(Path::new("")));
@@ -1318,7 +1344,7 @@ impl RecSession {
         rec.bytes = std::fs::metadata(&out).map_or(0, |m| m.len());
         rec.path = out;
         rec.mime = mime.into();
-        Ok((title, body, file))
+        Ok((title, body, file, partial))
     }
 
     /// Whether job `id` still runs (listed: not ended, not cancelled).
@@ -1354,6 +1380,8 @@ impl RecSession {
             export: cancelled,
             note: None,
             file: None,
+            partial: false,
+            display: job.display,
         });
     }
 
@@ -1685,24 +1713,20 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct FakeNotifier(Mutex<Vec<(String, String)>>);
-    impl Notifier for FakeNotifier {
-        fn notify(&self, title: &str, body: &str) {
-            self.0.lock().unwrap().push((title.into(), body.into()));
-        }
-    }
-
-    #[derive(Default)]
     struct FakeDeliver {
         clipboard: Mutex<Vec<PathBuf>>,
         folder: Mutex<Vec<PathBuf>>,
+        fail_copy: std::sync::atomic::AtomicBool,
+        fail_save: std::sync::atomic::AtomicBool,
     }
     impl Deliver for FakeDeliver {
         fn clipboard_file(&self, path: &Path) -> anyhow::Result<()> {
+            anyhow::ensure!(!self.fail_copy.load(Ordering::SeqCst), "no clipboard");
             self.clipboard.lock().unwrap().push(path.to_path_buf());
             Ok(())
         }
         fn to_folder(&self, path: &Path) -> anyhow::Result<PathBuf> {
+            anyhow::ensure!(!self.fail_save.load(Ordering::SeqCst), "disk full");
             self.folder.lock().unwrap().push(path.to_path_buf());
             Ok(path.to_path_buf())
         }
@@ -1714,7 +1738,6 @@ mod tests {
         rec: Arc<FakeRecorder>,
         disk: Arc<FakeDisk>,
         clock: Arc<FakeClock>,
-        notifier: Arc<FakeNotifier>,
         deliver: Arc<FakeDeliver>,
         latest: Arc<LatestCapture>,
         settings: Arc<RecordingSettings>,
@@ -1729,7 +1752,6 @@ mod tests {
         let rec = Arc::new(FakeRecorder::default());
         let disk = Arc::new(FakeDisk(AtomicU64::new(100_000_000_000)));
         let clock = Arc::new(FakeClock::default());
-        let notifier = Arc::new(FakeNotifier::default());
         let deliver = Arc::new(FakeDeliver::default());
         let latest = Arc::new(LatestCapture::default());
         let s = RecSession::with_hooks(
@@ -1738,7 +1760,6 @@ mod tests {
             rec.clone(),
             disk.clone(),
             latest.clone(),
-            notifier.clone(),
             deliver.clone(),
             clock.clone(),
             None,
@@ -1749,7 +1770,6 @@ mod tests {
             rec,
             disk,
             clock,
-            notifier,
             deliver,
             latest,
             settings,
@@ -2146,13 +2166,14 @@ mod tests {
         r.clock.advance(5_000);
         r.s.on_event(RecorderEvent::SourceLost);
         assert_eq!(r.s.phase(), Phase::Idle);
-        let notes = r.notifier.0.lock().unwrap().clone();
-        assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].0, failure_title());
-        assert!(notes[0].1.contains("joining failed"), "{}", notes[0].1);
+        // The end carries the toast (the session has no notifier): the UI shows it once.
         let job = ends.try_recv().unwrap().job.unwrap();
+        let note = job.note.clone().unwrap();
+        assert_eq!(note.0, failure_title());
+        assert!(note.1.contains("joining failed"), "{}", note.1);
         assert!(matches!(job.export, Export::Failed { .. }));
         assert_eq!(job.dir, dir);
+        assert_eq!(job.display, Some(1));
         assert!(matches!(
             record(&dir).media.unwrap().export,
             Export::Failed { .. }
@@ -2543,7 +2564,6 @@ mod tests {
         // Only the stop's copy of the take: no export reached the clipboard.
         assert_eq!(*r.deliver.clipboard.lock().unwrap(), vec![dir.join("take.mov")]);
         assert!(outputs(&dir).is_empty(), "{:?}", outputs(&dir));
-        assert!(r.notifier.0.lock().unwrap().is_empty());
         assert!(dir.join("take.mov").exists());
     }
 
@@ -2855,8 +2875,61 @@ mod tests {
             "{note:?}"
         );
         assert_eq!(job.file, Some(dir.join("video.mp4")));
-        // The UI reports ends: the session itself shows nothing.
-        assert!(r.notifier.0.lock().unwrap().is_empty());
+        assert!(!job.partial);
+        assert_eq!(job.display, Some(1));
+    }
+
+    #[test]
+    fn half_a_delivery_is_partial() {
+        let r = rig();
+        let ends = r.s.export_ends();
+        // Copied, not saved.
+        r.deliver.fail_save.store(true, Ordering::SeqCst);
+        take(&r, 5_000);
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        let job = ends.try_recv().unwrap().job.unwrap();
+        assert_eq!(job.export, Export::Ready);
+        assert!(job.partial);
+        assert_eq!(job.note.unwrap().0, "Recording copied, not saved");
+        assert_eq!(job.file, None);
+        // Saved, not copied.
+        r.deliver.fail_save.store(false, Ordering::SeqCst);
+        r.deliver.fail_copy.store(true, Ordering::SeqCst);
+        let (dir, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        let job = ends.try_recv().unwrap().job.unwrap();
+        assert!(job.partial);
+        assert_eq!(job.note.unwrap().0, "Recording saved, not copied");
+        assert_eq!(job.file, Some(dir.join("video.mp4")));
+    }
+
+    #[test]
+    fn running_exports_and_ends_name_the_takes_display() {
+        assert_eq!(source_display(&Source::Display { id: 4 }), Some(4));
+        let area = Source::Area {
+            display: 2,
+            rect: Rect {
+                x: 0.,
+                y: 0.,
+                w: 10.,
+                h: 10.,
+            },
+        };
+        assert_eq!(source_display(&area), Some(2));
+        let window = Source::Window {
+            id: 9,
+            title: "Notes".into(),
+        };
+        assert_eq!(source_display(&window), None);
+        let r = rig();
+        let open = hold(&r);
+        take(&r, 5_000);
+        r.s.done(Format::Mp4).unwrap();
+        assert_eq!(r.s.exports()[0].display, Some(1));
+        open.send(()).unwrap();
+        r.s.wait_export();
     }
 
     #[test]

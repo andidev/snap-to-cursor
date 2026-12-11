@@ -168,7 +168,7 @@ impl Reporter for CardReporter {
 }
 
 /// `effect`, with a notification's words replaced by `note` when given.
-fn with_note(effect: Effect, note: Option<(String, String)>) -> Effect {
+pub(crate) fn with_note(effect: Effect, note: Option<(String, String)>) -> Effect {
     match (effect, note) {
         (Effect::Notify { .. }, Some((title, body))) => Effect::Notify { title, body },
         (effect, _) => effect,

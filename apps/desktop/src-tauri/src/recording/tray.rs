@@ -492,6 +492,7 @@ mod tests {
             format,
             pct,
             dir: format!("/takes/{id}").into(),
+            display: None,
         }
     }
 

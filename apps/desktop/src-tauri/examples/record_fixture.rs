@@ -40,7 +40,6 @@ mod mac {
     };
 
     use snaptocursor::delivery::LatestCapture;
-    use snaptocursor::notify::NoNotifier;
     use snaptocursor::recording::deliver::Deliver;
     use snaptocursor::recording::macos::{os_supported, MacRecorder};
     use snaptocursor::recording::model::{Format, Source};
@@ -144,7 +143,6 @@ mod mac {
             Arc::new(MacRecorder::new()),
             Arc::new(DiskSpace),
             Arc::new(LatestCapture::default()),
-            Arc::new(NoNotifier),
             Arc::new(NoDeliver),
         );
         anyhow::ensure!(activate(args.pid), "could not activate pid {}", args.pid);

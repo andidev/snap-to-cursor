@@ -828,7 +828,6 @@ pub fn setup(
         recorder.clone(),
         Arc::new(DiskSpace),
         latest.clone(),
-        Arc::new(TauriNotifier(app.clone())),
         platform_deliver(delivery.clone()),
     );
     let rec = Arc::new(Recording::new(session, settings, recorder, latest).with_delivery(delivery));
@@ -1593,16 +1592,21 @@ fn export_card(status: &ExportStatus, video_ext: &str, folder: &str) -> Card {
         thumb: None,
         actions: vec![CardAction::CancelExport { job: status.id }],
         hint: None,
-        display: None,
+        display: status.display,
     }
 }
 
 /// An ended export's card, or `None` for a cancel (its card just goes). Done says
-/// "GIF copied" and where it was saved, unless half of it failed: then the end's note, which
-/// names the missing half. Failed offers Try again, Open in editor, and for a GIF Save as MP4.
+/// "GIF copied" and where it was saved. Half a delivery is a failure with no buttons, in the
+/// end's note, which names the missing half. Failed offers Try again, Open in editor, and for a
+/// GIF Save as MP4.
 fn end_card(end: &JobEnd, video_ext: &str) -> Option<Card> {
     let format = card_format_name(end.format, video_ext);
     let (status, title, detail, actions) = match &end.export {
+        Export::Ready if end.partial => {
+            let (title, body) = end.note.clone().unwrap_or_default();
+            (CardStatus::Failed, title, body, Vec::new())
+        }
         Export::Failed { reason } if reason == "cancelled" => return None,
         Export::Failed { reason } => {
             let dir = end.dir.clone();
@@ -1617,23 +1621,12 @@ fn end_card(end: &JobEnd, video_ext: &str) -> Option<Card> {
             (CardStatus::Failed, title, reason.clone(), actions)
         }
         Export::Ready | Export::Pending => {
-            let whole = end
-                .note
-                .as_ref()
-                .is_none_or(|(title, _)| *title == t("rec-copied-and-saved", &[]));
-            let (title, detail) = match (&end.file, &end.note) {
-                (Some(file), _) if whole => {
-                    let folder = folder_display_name(file.parent().unwrap_or(Path::new("")));
-                    let name = file.file_name().unwrap_or_default().to_string_lossy();
-                    let title = t("rec-card-copied", &[("format", format.into())]);
-                    (title, crate::card::place(&folder, &name))
-                }
-                (_, Some((title, body))) => (title.clone(), body.clone()),
-                (_, None) => (
-                    t("rec-card-copied", &[("format", format.into())]),
-                    String::new(),
-                ),
-            };
+            let detail = end.file.as_ref().map_or_else(String::new, |file| {
+                let folder = folder_display_name(file.parent().unwrap_or(Path::new("")));
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
+                crate::card::place(&folder, &name)
+            });
+            let title = t("rec-card-copied", &[("format", format.into())]);
             (CardStatus::Done, title, detail, Vec::new())
         }
     };
@@ -1647,7 +1640,7 @@ fn end_card(end: &JobEnd, video_ext: &str) -> Option<Card> {
         thumb: crate::card::thumb_data_url(&end.dir.join("contact.jpg")),
         actions,
         hint: None,
-        display: None,
+        display: end.display,
     })
 }
 
@@ -2616,7 +2609,6 @@ pub fn recording_open_mic_settings() {
 mod tests {
     use super::*;
 
-    use crate::notify::NoNotifier;
     use crate::recording::deliver::Deliver;
     use crate::recording::model::Audio;
     use crate::recording::recorder::{FreeSpace, RecorderEvent, StartOptions, TakeInfo};
@@ -2757,7 +2749,6 @@ mod tests {
             recorder,
             Arc::new(Plenty),
             Arc::new(LatestCapture::default()),
-            Arc::new(NoNotifier),
             Arc::new(NoDeliver),
         )
     }
@@ -2890,7 +2881,6 @@ mod tests {
             recorder.clone(),
             Arc::new(Plenty),
             Arc::new(LatestCapture::default()),
-            Arc::new(NoNotifier),
             Arc::new(NoDeliver),
         );
         let rec = Recording::new(
@@ -3175,6 +3165,7 @@ mod tests {
             format,
             pct,
             dir: PathBuf::from(format!("/takes/{id}")),
+            display: None,
         }
     }
 
@@ -3217,6 +3208,8 @@ mod tests {
             export,
             note: None,
             file: None,
+            partial: false,
+            display: None,
         }
     }
 
@@ -3262,6 +3255,8 @@ mod tests {
             export,
             note: None,
             file: None,
+            partial: false,
+            display: None,
         }
     }
 
@@ -3284,16 +3279,67 @@ mod tests {
         assert_eq!(card.detail, "Pictures · Recording 1.gif");
         assert!(card.actions.is_empty());
         assert!(card.thumb.is_some());
-        // Half of it failed: the note's own words, which name the missing half.
+        assert_eq!(card.display, None);
+        e.display = Some(2);
+        assert_eq!(end_card(&e, "mp4").unwrap().display, Some(2));
+    }
+
+    /// A failed stop, or an export thread that never started: with cards off, one
+    /// notification, in the toast's words (the session shows none of its own).
+    #[test]
+    fn a_failed_end_with_cards_off_notifies_once_in_the_toasts_words() {
+        let mut e = gif_end(Path::new("/takes/a"), failed_with("joining failed"));
+        let toast = (
+            t("rec-save-failed-title", &[]),
+            t(
+                "rec-save-failed-because",
+                &[("reason", "joining failed".into())],
+            ),
+        );
+        e.note = Some(toast.clone());
+        let mut hub = crate::card::CardHub::new();
+        let effect = crate::card::ui::with_note(
+            hub.report(end_card(&e, "mp4").unwrap(), false),
+            e.note.clone(),
+        );
+        assert_eq!(
+            effect,
+            crate::card::Effect::Notify {
+                title: toast.0,
+                body: toast.1
+            }
+        );
+        assert!(hub.is_empty());
+    }
+
+    #[test]
+    fn half_a_delivery_is_a_failure_in_the_notes_words() {
+        let d = tempfile::tempdir().unwrap();
+        // Copied, not saved.
+        let mut e = gif_end(d.path(), Export::Ready);
+        e.partial = true;
         e.note = Some((
             t("rec-copied-not-saved", &[]),
             "Couldn't save it: full".into(),
         ));
-        e.file = None;
         let card = end_card(&e, "mp4").unwrap();
-        assert_eq!(card.status, CardStatus::Done);
+        assert_eq!(card.status, CardStatus::Failed);
         assert_eq!(card.title, "Recording copied, not saved");
         assert_eq!(card.detail, "Couldn't save it: full");
+        assert_eq!(card.file, None);
+        assert!(card.actions.is_empty());
+        // Saved, not copied: the saved file stays revealable.
+        e.note = Some((
+            t("rec-saved-not-copied", &[]),
+            "Saved to Pictures. Couldn't copy it: busy".into(),
+        ));
+        e.file = Some(PathBuf::from("/Users/me/Pictures/Recording 1.gif"));
+        let card = end_card(&e, "mp4").unwrap();
+        assert_eq!(card.status, CardStatus::Failed);
+        assert_eq!(card.title, "Recording saved, not copied");
+        assert_eq!(card.detail, "Saved to Pictures. Couldn't copy it: busy");
+        assert_eq!(card.file, e.file);
+        assert!(card.actions.is_empty());
     }
 
     #[test]
@@ -3337,8 +3383,11 @@ mod tests {
 
     #[test]
     fn export_card_shows_progress_and_cancel() {
-        let card = export_card(&status(3, Format::Gif, 42), "mp4", "Pictures");
+        let mut gif = status(3, Format::Gif, 42);
+        gif.display = Some(5);
+        let card = export_card(&gif, "mp4", "Pictures");
         assert_eq!(card.id, "rec-3");
+        assert_eq!(card.display, Some(5));
         assert_eq!(card.kind, CardKind::Recording);
         assert_eq!(card.status, CardStatus::Progress { pct: 42 });
         assert_eq!(card.title, "Making GIF…");
