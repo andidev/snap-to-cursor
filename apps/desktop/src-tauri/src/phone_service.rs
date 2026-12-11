@@ -175,7 +175,8 @@ pub(crate) mod tests {
 
     #[test]
     fn concurrent_callers_bind_once() {
-        let svc = service(free_port(), counter());
+        let calls = counter();
+        let svc = service(free_port(), calls.clone());
         let a = {
             let s = svc.clone();
             std::thread::spawn(move || s.ensure_started())
@@ -185,6 +186,21 @@ pub(crate) mod tests {
             std::thread::spawn(move || s.ensure_started())
         };
         assert!(a.join().unwrap().is_ok() && b.join().unwrap().is_ok());
+        assert_eq!(calls.load(SeqCst), 1);
+        assert_eq!(svc.view(), PhoneServiceView::On);
+    }
+
+    #[test]
+    fn the_view_serializes_for_settings() {
+        let json = |v: PhoneServiceView| serde_json::to_string(&v).unwrap();
+        assert_eq!(json(PhoneServiceView::Off), r#"{"state":"off"}"#);
+        assert_eq!(json(PhoneServiceView::On), r#"{"state":"on"}"#);
+        assert_eq!(
+            json(PhoneServiceView::Failed {
+                message: "x".into()
+            }),
+            r#"{"state":"failed","message":"x"}"#
+        );
     }
 
     #[test]
