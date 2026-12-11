@@ -204,8 +204,6 @@ settings-request-feature = Funktion vorschlagen
 # $keys is the shortcut, like ⌘⇧1.
 editor-shortcut-label = Kürzel { $keys }
 editor-type-shortcut = Kürzel drücken…
-editor-goes-to = Ziel
-editor-clipboard = Zwischenablage
 editor-done = Fertig
 editor-done-hint = Fertig (Enter)
 editor-done-saves-to = Fertig (Enter): kopiert es und speichert es in { $folder }

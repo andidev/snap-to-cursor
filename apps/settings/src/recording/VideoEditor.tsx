@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { GoesTo } from "../screenshot/GoesToToggle";
 import { BarDivider, DARK_PILL, DoneButton, EDITOR_BACKDROP, EditorChrome, FrostedBar, TITLE_PT, TOOL_GROUP, toolButton } from "../screenshot/FrostedBar";
 import { modPrefix } from "../screenshot/platform";
 import { useSeparateSound } from "./sound";
@@ -27,7 +26,6 @@ export interface EditorView {
   /** take.mov's size on disk (0 when unknown), for the MP4 estimate. */
   take_bytes: number;
   format: Format;
-  goes_to: GoesTo;
   folder_name: string;
   /** Reopened after a failed export: its cause, for the red pill. */
   failed: string | null;

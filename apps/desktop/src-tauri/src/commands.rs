@@ -22,7 +22,7 @@ use crate::phone_name::{PhoneName, FALLBACK_NAME, MAX_NAME_CHARS};
 use crate::phone_server::Presence;
 use crate::phone_service::{PhoneService, PhoneServiceView};
 use crate::queue::Queue;
-use crate::screenshot::settings::{GoesTo, ScreenshotConfig, ScreenshotSettings};
+use crate::screenshot::settings::{ScreenshotConfig, ScreenshotSettings};
 use crate::screenshot::{CapturePermission, ScreenGrabber};
 use crate::store::CaptureKind;
 use crate::updates::{UpdateView, Updates};
@@ -340,7 +340,6 @@ impl Screenshots {
                 CapturePermission::Unsupported
             },
             shortcut: cfg.shortcut,
-            goes_to: cfg.goes_to,
             shortcut_error,
         }
     }
@@ -353,7 +352,6 @@ pub struct ScreenshotsView {
     pub permission: CapturePermission,
     /// The accelerator, e.g. `CmdOrCtrl+Shift+1`.
     pub shortcut: String,
-    pub goes_to: GoesTo,
     /// The saved shortcut is not registered (another app holds it).
     pub shortcut_error: Option<String>,
 }
@@ -365,7 +363,6 @@ impl ScreenshotsView {
             supported: false,
             permission: CapturePermission::Unsupported,
             shortcut: cfg.shortcut,
-            goes_to: cfg.goes_to,
             shortcut_error: None,
         }
     }
@@ -844,11 +841,6 @@ pub async fn set_recording_shortcut(app: AppHandle, shortcut: String) -> Result<
 }
 
 #[tauri::command]
-pub fn set_recording_goes_to(app: AppHandle, goes_to: GoesTo) -> Result<(), String> {
-    crate::recording::ui::update_settings(&app, |c| c.goes_to = goes_to).map(|_| ())
-}
-
-#[tauri::command]
 pub fn set_recording_format(
     app: AppHandle,
     format: crate::recording::model::Format,
@@ -924,7 +916,7 @@ mod tests {
     use crate::config::Paths;
     use crate::delivery::DeliverySettings;
     use crate::phone_server::Presence;
-    use crate::screenshot::settings::{GoesTo, DEFAULT_SHORTCUT};
+    use crate::screenshot::settings::DEFAULT_SHORTCUT;
     use crate::screenshot::CapturePermission;
     use std::sync::Arc;
 
@@ -1314,16 +1306,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (s, shots, _) = with_screenshots(dir.path(), &[]);
         shots.register_saved().unwrap();
-        shots.settings.set_goes_to(GoesTo::Folder).unwrap();
         let v = build_status(&s, None, None, false, "x").screenshots;
         assert!(v.supported);
         assert_eq!(v.permission, CapturePermission::Denied);
         assert_eq!(v.shortcut, DEFAULT_SHORTCUT);
-        assert_eq!(v.goes_to, GoesTo::Folder);
         assert_eq!(v.shortcut_error, None);
         let json = serde_json::to_value(&v).unwrap();
         assert_eq!(json["permission"], "denied");
-        assert_eq!(json["goes_to"], "folder");
     }
 
     /// Logs what a permission button does, in order.

@@ -35,7 +35,6 @@ import {
   type Size,
 } from "./marks";
 
-import type { GoesTo } from "./GoesToToggle";
 import { HIDE_LOOKS, type HideLook } from "./hide";
 import { BarDivider, DoneButton, EDITOR_BACKDROP, EditorChrome, FrostedBar, keyCap, TOOL_GROUP, toolButton } from "./FrostedBar";
 import VideoEditor from "../recording/VideoEditor";
@@ -50,7 +49,6 @@ interface EditorInit {
   height: number;
   /** The display's pixels per point (2 on Retina). */
   scale: number;
-  goes_to: GoesTo;
   /** The colour and size the last screenshot's marks had; null the first time. */
   mark_color?: string | null;
   mark_size?: string | null;

@@ -15,7 +15,6 @@ import {
   type PairRequest,
   type PhoneServer,
 } from "./ui";
-import type { GoesTo } from "./screenshot/GoesToToggle";
 import { ShortcutRecorder } from "./screenshot/ShortcutRecorder";
 import { useT, type LanguageInfo } from "./i18n";
 import { rich, type TFn } from "@snaptocursor/i18n";
@@ -82,7 +81,6 @@ interface RecordingStatus {
   supported: boolean;
   config: {
     shortcut: string;
-    goes_to: GoesTo;
     format: "mp4" | "gif";
     /** When the recording starts after the pick; `countdown_s` is the countdown's length (3, 5
      * or 10). */
@@ -127,7 +125,6 @@ interface Screenshots {
   permission: "granted" | "denied" | "unsupported";
   /** The accelerator, e.g. `CmdOrCtrl+Shift+1`. */
   shortcut: string;
-  goes_to: GoesTo;
   /** The saved shortcut couldn't be registered (another app holds it). */
   shortcut_error: string | null;
 }

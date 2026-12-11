@@ -204,8 +204,6 @@ settings-request-feature = Request a feature
 # $keys is the shortcut, like ⌘⇧1.
 editor-shortcut-label = Shortcut { $keys }
 editor-type-shortcut = Type a shortcut…
-editor-goes-to = Goes to
-editor-clipboard = Clipboard
 editor-done = Done
 editor-done-hint = Done (Enter)
 editor-done-saves-to = Done (Enter): copies it and saves it to { $folder }

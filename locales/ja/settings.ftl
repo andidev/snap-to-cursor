@@ -204,8 +204,6 @@ settings-request-feature = 機能をリクエスト
 # $keys is the shortcut, like ⌘⇧1.
 editor-shortcut-label = ショートカット { $keys }
 editor-type-shortcut = ショートカットを入力…
-editor-goes-to = 送り先
-editor-clipboard = クリップボード
 editor-done = 完了
 editor-done-hint = 完了（Enter）
 editor-done-saves-to = 完了（Enter）：コピーして { $folder } に保存します

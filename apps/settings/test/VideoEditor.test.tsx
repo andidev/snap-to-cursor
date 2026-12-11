@@ -22,7 +22,6 @@ const INIT = {
   height: 840,
   take_bytes: 4_280_000,
   format: "mp4",
-  goes_to: "clipboard",
   folder_name: "Downloads",
   failed: null as string | null,
 };

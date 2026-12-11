@@ -22,7 +22,6 @@ use tauri::{
 use super::picker::GestureDto;
 pub use super::session::PickerMode;
 use super::session::{EditorInit, FinishOutcome, OpenOutcome, Pending, Session, StartOutcome};
-use super::settings::{GoesTo, ScreenshotConfig};
 use super::Rect;
 use crate::commands::ShortcutRegistrar;
 #[cfg(not(target_os = "linux"))]
@@ -1476,19 +1475,6 @@ pub async fn screenshot_done(
 #[tauri::command]
 pub fn screenshot_discard(app: AppHandle) {
     discard_editor(&app);
-}
-
-/// The editor's Clipboard | Folder toggle. Never changes the phone's delivery setting.
-#[tauri::command]
-pub async fn set_screenshot_goes_to(
-    app: AppHandle,
-    goes_to: GoesTo,
-) -> Result<ScreenshotConfig, String> {
-    let session = session_state(&app).ok_or_else(|| t("error-screenshots-unavailable", &[]))?;
-    session
-        .settings()
-        .set_goes_to(goes_to)
-        .map_err(|e| e.to_string())
 }
 
 /// The colour and size the editor's marks last had: the next screenshot starts with them.

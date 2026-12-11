@@ -18,16 +18,16 @@ use serde::{Deserialize, Serialize};
 
 use super::encode::encode_png;
 use super::picker::{self, Gesture, GestureDto, GestureKind, Selection};
-use super::settings::{GoesTo, ScreenshotSettings};
+use super::settings::ScreenshotSettings;
 use super::{
     CapturePermission, ClipboardSnapshot, Frozen, Point, Rect, ScreenGrabber, ScreenshotClipboard,
 };
-use crate::delivery::{
-    self, folder_display_name, DeliveryConfig, DeliveryMode, DeliveryOutcome,
-    DeliverySettings, LatestCapture, PasteInput,
-};
 use crate::card::ui::{NoReporter, Reporter};
 use crate::card::{Card, CardKind, CardStatus};
+use crate::delivery::{
+    self, folder_display_name, DeliveryConfig, DeliveryMode, DeliveryOutcome, DeliverySettings,
+    LatestCapture, PasteInput,
+};
 use crate::notify::{NoNotifier, Notifier};
 use crate::store::{CaptureKind, CaptureRecord, Origin, SaveMeta, Store};
 
@@ -159,7 +159,6 @@ pub struct EditorInit {
     pub height: u32,
     /// Its display's pixels per point (2 on Retina): marks are sized in points.
     pub scale: f64,
-    pub goes_to: GoesTo,
     /// The colour and size the last screenshot's marks had (see [`super::settings::ScreenshotConfig`]).
     pub mark_color: Option<String>,
     pub mark_size: Option<String>,
@@ -721,7 +720,10 @@ impl Session {
             (Err(c), saved) => {
                 self.report_failed(
                     &t("shot-saved-not-copied", &[]),
-                    t("shot-copy-failed-because", &[("error", c.to_string().into())]),
+                    t(
+                        "shot-copy-failed-because",
+                        &[("error", c.to_string().into())],
+                    ),
                     file,
                     ed.display_id,
                 );
@@ -793,11 +795,18 @@ impl Session {
             hint: None,
             display,
         };
-        self.reporter.report_with_note(card, Some((note_title, note_body)));
+        self.reporter
+            .report_with_note(card, Some((note_title, note_body)));
     }
 
     /// A failed card: the capture is only half delivered. `file` is where it was saved, if it was.
-    fn report_failed(&self, title: &str, reason: String, file: Option<PathBuf>, display: Option<u32>) {
+    fn report_failed(
+        &self,
+        title: &str,
+        reason: String,
+        file: Option<PathBuf>,
+        display: Option<u32>,
+    ) {
         let card = Card {
             id: card_id(file.as_deref(), (self.now)()),
             kind: CardKind::Screenshot,
@@ -841,10 +850,7 @@ impl Session {
                 file,
             ),
             _ => (
-                FinishOutcome::Failed(
-                    r.message
-                        .unwrap_or_else(|| t("shot-save-failed", &[])),
-                ),
+                FinishOutcome::Failed(r.message.unwrap_or_else(|| t("shot-save-failed", &[]))),
                 None,
             ),
         }
@@ -1008,7 +1014,6 @@ impl Session {
             width: ed.width,
             height: ed.height,
             scale: ed.scale,
-            goes_to: cfg.goes_to,
             mark_color: cfg.mark_color,
             mark_size: cfg.mark_size,
             folder_name: match &ed.source {
@@ -1097,6 +1102,7 @@ fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screenshot::settings::GoesTo;
     use crate::screenshot::{DisplayShot, WindowInfo};
     use chrono::TimeZone;
     use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
@@ -1381,7 +1387,6 @@ mod tests {
                 width: 200,
                 height: 100,
                 scale: 2.,
-                goes_to: GoesTo::Clipboard,
                 mark_color: None,
                 mark_size: None,
                 folder_name: "Downloads".into(),
@@ -1428,9 +1433,16 @@ mod tests {
         assert_eq!(card.kind, CardKind::Screenshot);
         assert_eq!(card.status, CardStatus::Done);
         assert_eq!(card.title, "Screenshot copied");
-        assert_eq!(card.detail, "Downloads \u{b7} Screenshot 2026-12-01 at 23.20.03.png");
+        assert_eq!(
+            card.detail,
+            "Downloads \u{b7} Screenshot 2026-12-01 at 23.20.03.png"
+        );
         assert_eq!(card.file.as_deref(), Some(saved.as_path()));
-        assert!(card.thumb.as_deref().unwrap().starts_with("data:image/jpeg;base64,"));
+        assert!(card
+            .thumb
+            .as_deref()
+            .unwrap()
+            .starts_with("data:image/jpeg;base64,"));
         assert_eq!(card.display, Some(1));
         assert_eq!(card.id, "shot-Screenshot 2026-12-01 at 23.20.03");
         assert_eq!(
@@ -1698,7 +1710,6 @@ mod tests {
             width: 2,
             height: 1,
             scale: 2.,
-            goes_to: GoesTo::Folder,
             mark_color: Some("blue".into()),
             mark_size: None,
             folder_name: "Downloads".into(),
@@ -1707,7 +1718,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(init).unwrap(),
             serde_json::json!({ "image": CAPTURE_URL, "width": 2, "height": 1, "scale": 2.0,
-                "goes_to": "folder", "mark_color": "blue", "mark_size": null,
+                "mark_color": "blue", "mark_size": null,
                 "folder_name": "Downloads", "finish_requested": true })
         );
     }

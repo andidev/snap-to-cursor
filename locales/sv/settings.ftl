@@ -204,8 +204,6 @@ settings-request-feature = Föreslå en funktion
 # $keys is the shortcut, like ⌘⇧1.
 editor-shortcut-label = Kortkommando { $keys }
 editor-type-shortcut = Tryck på ett kortkommando…
-editor-goes-to = Hamnar i
-editor-clipboard = Urklipp
 editor-done = Klar
 editor-done-hint = Klar (Enter)
 editor-done-saves-to = Klar (Enter): kopierar den och sparar den i { $folder }

@@ -779,7 +779,10 @@ mod tests {
         let (p1, p2) = (p1.unwrap(), p2.unwrap());
         assert_ne!(p1, p2);
         assert!(p1.is_file() && p2.is_file());
-        assert_eq!(p2.file_name().unwrap().to_string_lossy(), "Phone Photo 2026-12-01 at 23.20.03 (2).jpg");
+        assert_eq!(
+            p2.file_name().unwrap().to_string_lossy(),
+            "Phone Photo 2026-12-01 at 23.20.03 (2).jpg"
+        );
         let gone = DeliveryConfig {
             folder: Some(d.path().join("gone")),
             ..cfg

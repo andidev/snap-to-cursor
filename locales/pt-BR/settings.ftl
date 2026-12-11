@@ -204,8 +204,6 @@ settings-request-feature = Sugerir um recurso
 # $keys is the shortcut, like ⌘⇧1.
 editor-shortcut-label = Atalho { $keys }
 editor-type-shortcut = Digite um atalho…
-editor-goes-to = Vai para
-editor-clipboard = Área de transferência
 editor-done = OK
 editor-done-hint = OK (Enter)
 editor-done-saves-to = OK (Enter): copia e salva em { $folder }

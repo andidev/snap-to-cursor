@@ -128,7 +128,11 @@ pub fn menu_model(
                     ),
                     false,
                 ),
-                item(&cancel_export_id(e.id), &t("rec-menu-cancel-export", &[]), true),
+                item(
+                    &cancel_export_id(e.id),
+                    &t("rec-menu-cancel-export", &[]),
+                    true,
+                ),
             ]
         })
     };

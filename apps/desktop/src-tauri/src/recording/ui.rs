@@ -40,7 +40,6 @@ use crate::recording::session::{
 };
 use crate::recording::settings::{RecordingConfig, RecordingSettings, StartMode};
 use crate::recording::tray::{self, menu_model, TrayMenu};
-use crate::screenshot::settings::GoesTo;
 use crate::screenshot::Rect;
 use crate::store::{CaptureKind, CaptureRecord, Store};
 
@@ -2256,7 +2255,6 @@ pub struct EditorView {
     /// range, so its size is about this times the kept fraction.
     pub take_bytes: u64,
     pub format: Format,
-    pub goes_to: GoesTo,
     pub folder_name: String,
     /// What the export container is called: `WebM` when the recorder exports WebM, else `MP4`.
     pub video_label: &'static str,
@@ -2313,7 +2311,6 @@ pub fn editor_view(
         height,
         take_bytes,
         format: cfg.format,
-        goes_to: cfg.goes_to,
         folder_name: folder
             .map(crate::delivery::folder_display_name)
             .unwrap_or_else(|| "Downloads".into()),
@@ -3207,7 +3204,10 @@ mod tests {
             Some("GIF 37%")
         );
         assert_eq!(tray_title(Phase::Idle, 0, &[], false), None);
-        assert_eq!(tray_title(Phase::Idle, 0, &[], true).as_deref(), Some("\u{26A0}\u{FE0E}"));
+        assert_eq!(
+            tray_title(Phase::Idle, 0, &[], true).as_deref(),
+            Some("\u{26A0}\u{FE0E}")
+        );
         assert_eq!(tray_title(Phase::Editing, 0, &[], true), None);
     }
 
@@ -3855,7 +3855,6 @@ mod tests {
         };
         let cfg = RecordingConfig {
             format: Format::Gif,
-            goes_to: GoesTo::Folder,
             ..RecordingConfig::default()
         };
         let v = editor_view(init.clone(), &cfg, Some(Path::new("/Users/x/Receipts")), "MP4");
@@ -3870,7 +3869,6 @@ mod tests {
         assert_eq!(json["id"], "abc");
         assert_eq!(json["duration_ms"], 21_400);
         assert_eq!(json["format"], "gif");
-        assert_eq!(json["goes_to"], "folder");
         assert_eq!(json["trim"]["end_ms"], 21_400);
         assert_eq!(json["failed"], serde_json::Value::Null);
         // No take on disk here: its size is unknown.

@@ -20,6 +20,7 @@ pub const DEFAULT_SHORTCUT: &str = "Alt+Shift+2";
 #[serde(default)]
 pub struct RecordingConfig {
     pub shortcut: String,
+    /// Ignored since 0.6: everything is copied and saved.
     pub goes_to: GoesTo,
     pub format: Format,
     /// When the recording starts after the pick (the picker's toolbar cycles it).

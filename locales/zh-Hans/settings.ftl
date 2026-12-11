@@ -204,8 +204,6 @@ settings-request-feature = 请求新功能
 # $keys is the shortcut, like ⌘⇧1.
 editor-shortcut-label = 快捷键 { $keys }
 editor-type-shortcut = 输入快捷键…
-editor-goes-to = 发送到
-editor-clipboard = 剪贴板
 editor-done = 完成
 editor-done-hint = 完成（Enter）
 editor-done-saves-to = 完成（Enter）：复制并保存到 { $folder }
