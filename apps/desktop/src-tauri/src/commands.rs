@@ -599,17 +599,20 @@ pub fn set_appearance(
     Ok(())
 }
 
-/// The Language setting, the language in use, and the choices.
+/// The Language setting, the language in use, what System would pick (the OS's language,
+/// which the System choice names whatever is chosen), and the choices.
 #[derive(serde::Serialize)]
 pub struct LanguageInfo {
     setting: String,
     resolved: String,
+    system: String,
     available: Vec<crate::i18n::LanguageName>,
 }
 
 fn language_info(setting: String) -> LanguageInfo {
     LanguageInfo {
         resolved: crate::i18n::resolve_now(&setting),
+        system: crate::i18n::resolve_now(crate::i18n::setting::SYSTEM),
         available: crate::i18n::available(cfg!(debug_assertions)),
         setting,
     }

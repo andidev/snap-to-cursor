@@ -1,0 +1,22 @@
+[Desktop Entry]
+Categories={{categories}}
+{{#if comment}}
+Comment={{comment}}
+{{/if}}
+Comment[es]=Fotos, videos y archivos de tu teléfono, pegados en tu cursor.
+Comment[pt_BR]=Fotos, vídeos e arquivos do seu celular, colados no seu cursor.
+Comment[de]=Fotos, Videos und Dateien vom Handy, direkt am Cursor eingefügt.
+Comment[fr]=Photos, vidéos et fichiers de votre téléphone, collés au curseur.
+Comment[ja]=スマートフォンの写真・動画・ファイルをカーソル位置にペーストします。
+Comment[zh_CN]=手机上的照片、视频和文件，直接粘贴到光标处。
+Comment[zh_SG]=手机上的照片、视频和文件，直接粘贴到光标处。
+Comment[sv]=Bilder, videor och filer från telefonen, inklistrade vid markören.
+Exec={{exec}}{{exec_arg}}
+StartupWMClass={{exec}}
+Icon={{icon}}
+Name={{name}}
+Terminal=false
+Type=Application
+{{#if mime_type}}
+MimeType={{mime_type}}
+{{/if}}

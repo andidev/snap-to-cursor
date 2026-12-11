@@ -1,0 +1,2 @@
+/* The macOS microphone prompt (also in Info.plist as the fallback). */
+"NSMicrophoneUsageDescription" = "打开“麦克风”后，SnapToCursor 会在录屏时录下你的声音。";

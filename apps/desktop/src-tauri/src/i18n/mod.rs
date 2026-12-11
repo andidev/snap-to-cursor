@@ -290,6 +290,20 @@ mod tests {
         assert!(available(true).iter().any(|l| l.tag == PSEUDO));
     }
 
+    /// Each shipped language has its own desktop.ftl in the binary, and the OS's language picks it.
+    #[test]
+    fn shipped_languages_are_embedded_and_negotiated() {
+        let shipped: Vec<String> = available(false).into_iter().map(|l| l.tag).collect();
+        assert!(shipped.len() > 1, "{shipped:?}");
+        for tag in shipped.iter().filter(|t| *t != "en") {
+            assert!(embedded(tag).is_some(), "no locales/{tag}/desktop.ftl");
+            assert_ne!(format_in(tag, "tray-quit", &[]), format_in("en", "tray-quit", &[]), "{tag}");
+            assert_eq!(resolve(None, "system", &[tag.clone()], &shipped), *tag);
+        }
+        assert_eq!(resolve(None, "system", &tags(&["de-CH"]), &shipped), "de");
+        assert_eq!(resolve(None, "system", &tags(&["zh-Hans-CN"]), &shipped), "zh-Hans");
+    }
+
     #[test]
     fn choices_are_system_or_an_offered_language() {
         assert!(is_choice("system", false));

@@ -987,7 +987,7 @@ export default function App() {
             >
               <option value="system">
                 {t("settings-language-system", {
-                  name: language.available.find((l) => l.tag === language.resolved)?.name ?? language.resolved,
+                  name: language.available.find((l) => l.tag === language.system)?.name ?? language.system,
                 })}
               </option>
               {[...language.available]

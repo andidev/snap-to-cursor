@@ -78,6 +78,68 @@ export function checkFtl(files: Record<string, string>): Problem[] {
 
 const USE = /\b(?:t|en)\(\s*"([a-z][a-z0-9-]*)"|<T\s+id="([a-z][a-z0-9-]*)"/g;
 
+/** What a translation must keep from English: its variables, markup tags and select keys. */
+function shape(entry: Message): { vars: string[]; tags: string[]; selects: string[] } {
+  const vars = new Set<string>();
+  const tags: string[] = [];
+  const selects: string[] = [];
+  for (const n of walk(entry)) {
+    if (n.type === "VariableReference") vars.add((n.id as { name: string }).name);
+    if (n.type === "TextElement") tags.push(...((n.value as string).match(/<\/?[a-z]+>/g) ?? []));
+    if (n.type === "SelectExpression") {
+      const keys = (n.variants as { key: { name?: string; value?: string }; default: boolean }[]).map(
+        (v) => `${v.default ? "*" : ""}${v.key.name ?? v.key.value}`,
+      );
+      selects.push(keys.join(","));
+    }
+  }
+  return { vars: [...vars].sort(), tags: tags.sort(), selects: selects.sort() };
+}
+
+function shapes(source: string): Map<string, { vars: string[]; tags: string[]; selects: string[]; attrs: string[] }> {
+  const out = new Map();
+  for (const entry of parseFtl(source, {}).body) {
+    if (entry instanceof Message) {
+      out.set(entry.id.name, { ...shape(entry), attrs: entry.attributes.map((a) => a.id.name).sort() });
+    }
+  }
+  return out;
+}
+
+/**
+ * A shipped language is complete: every English message, each with English's variables, markup
+ * tags, select keys and attributes. `files` maps `<tag>/<name>.ftl` to its source.
+ */
+export function checkComplete(files: Record<string, string>, shipped: readonly string[]): Problem[] {
+  const problems: Problem[] = [];
+  const names = Object.keys(files)
+    .filter((f) => f.startsWith("en/"))
+    .map((f) => f.slice(3));
+  for (const tag of shipped.filter((t) => t !== "en")) {
+    for (const name of names) {
+      const file = `${tag}/${name}`;
+      if (files[file] === undefined) {
+        problems.push({ file, message: "is missing" });
+        continue;
+      }
+      const mine = shapes(files[file]);
+      for (const [id, en] of shapes(files[`en/${name}`])) {
+        const got = mine.get(id);
+        if (!got) {
+          problems.push({ file, message: `${id} is not translated` });
+          continue;
+        }
+        for (const k of ["vars", "tags", "selects", "attrs"] as const) {
+          if (got[k].join("|") !== en[k].join("|")) {
+            problems.push({ file, message: `${id} has ${k} [${got[k]}], English has [${en[k]}]` });
+          }
+        }
+      }
+    }
+  }
+  return problems;
+}
+
 /** `enFiles` are the English .ftl files; `code` maps source paths to their text. */
 export function checkIdsUsed(
   enFiles: Record<string, string>,

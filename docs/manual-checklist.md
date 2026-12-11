@@ -421,3 +421,16 @@ Steps:
 7. **`SNAPTOCURSOR_LANG`.** Quit, start the app with `SNAPTOCURSOR_LANG=en-XA`: it starts in Pseudo whatever Settings says.
 
 - [ ] switch  - [ ] Settings  - [ ] Connect a phone  - [ ] picker  - [ ] screenshot editor  - [ ] ready control  - [ ] pill  - [ ] recording editor  - [ ] tray  - [ ] notifications and dialogs  - [ ] agent English  - [ ] phone `?lang=en-XA`  - [ ] back to System  - [ ] `SNAPTOCURSOR_LANG`
+
+## 19. German pass, and the shipped languages
+
+German is the longest of the shipped languages: it finds real text that doesn't fit, where Pseudo finds padding. Results go in `checklist-results-<date>-translations.md`.
+
+Steps:
+1. **German.** Settings → General → Language: Deutsch. Repeat step 2 of section 18 (every window), then the tray menu and a notification. Look for text that is cut off, overlaps, or pushes a button out of its bar. Prefer a shorter German line to a layout change.
+2. **The OS's language.** Set Language back to System. Move Deutsch (macOS: System Settings → General → Language & Region; Windows: Settings → Time & language → Language & region) to the top and restart SnapToCursor: it starts in German, and Language reads "System (Deutsch)".
+3. **The mic prompt (Mac).** With macOS in German, reset the mic permission (`tccutil reset Microphone dev.andidev.snaptocursor`) and turn on Mic for a recording: the prompt's text is German.
+4. **The phone.** On a phone set to Swedish (or `?lang=sv`), the phone page is in Swedish.
+5. **Each language once.** Switch through Español, Português (Brasil), Français, 日本語, 简体中文 and Svenska with Settings open: each one changes Settings and the tray menu at once, and Japanese and Chinese show no missing-glyph boxes.
+
+- [ ] German windows  - [ ] German tray and notification  - [ ] System (Deutsch) from the OS  - [ ] German mic prompt  - [ ] phone in Swedish  - [ ] every language switches
