@@ -66,6 +66,11 @@ Every pull request and every push to `main`, and once a week regardless:
 - **Updates:** [Renovate](https://docs.renovatebot.com) proposes dependency updates every
   week, and security fixes as soon as they're out. A new version reaches users only when a
   release is published by hand, after testing.
+- **New releases wait 3 days:** pnpm installs no npm version published less than 3 days ago,
+  direct or indirect (`minimumReleaseAge` in `pnpm-workspace.yaml`), and Renovate waits as long
+  before proposing a new version of a direct dependency. Most hijacked or broken releases are
+  pulled within hours. An urgent security fix younger than that can be let through by adding
+  its package to `minimumReleaseAgeExclude`.
 - **Practices:** [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/andidev/snap-to-cursor)
   rates the project's security setup weekly.
 

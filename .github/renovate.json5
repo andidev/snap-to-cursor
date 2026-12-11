@@ -18,6 +18,10 @@
   lockFileMaintenance: {
     enabled: true,
     schedule: ["before 6am on monday"], // UTC
+    // No 3-day wait here: a rebuilt lock file always has some indirect dependency from the last
+    // day or two, so the wait restarted with every rebuild and the PR never merged. For npm,
+    // pnpm itself refuses versions under 3 days old (minimumReleaseAge in pnpm-workspace.yaml).
+    minimumReleaseAge: null,
   },
   // Security fixes don't wait for Monday or for the 3 days.
   vulnerabilityAlerts: {

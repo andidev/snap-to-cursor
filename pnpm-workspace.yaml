@@ -1,3 +1,8 @@
 packages:
   - "apps/*"
   - "packages/*"
+
+# Supply-chain safety: pnpm takes no npm version published less than 3 days ago (in minutes),
+# for direct and indirect dependencies alike, in every install and lockfile update (Renovate's
+# included). Most hijacked or broken releases are pulled within hours.
+minimumReleaseAge: 4320
