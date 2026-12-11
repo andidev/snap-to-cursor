@@ -814,7 +814,7 @@ describe("settings App, screenshots", () => {
     const base = vi.mocked(invoke).getMockImplementation()!;
     vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
       cmd === "get_language"
-        ? { setting: "system", resolved: "en", available: [{ tag: "en", name: "English" }] }
+        ? { setting: "system", resolved: "en", system: "en", available: [{ tag: "en", name: "English" }] }
         : base(cmd, args as never),
     );
     await renderApp();
@@ -825,6 +825,21 @@ describe("settings App, screenshots", () => {
       fireEvent.change(select, { target: { value: "en" } });
     });
     expect(vi.mocked(invoke).mock.calls).toContainEqual(["set_language", { language: "en" }]);
+  });
+
+  it("Language row names the OS's language for System, not the one chosen", async () => {
+    const base = vi.mocked(invoke).getMockImplementation()!;
+    const available = [
+      { tag: "en", name: "English" },
+      { tag: "sv", name: "Svenska" },
+    ];
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
+      cmd === "get_language" ? { setting: "sv", resolved: "sv", system: "en", available } : base(cmd, args as never),
+    );
+    await renderApp();
+    const select = screen.getByRole("combobox", { name: /Language|Språk/ }) as HTMLSelectElement;
+    expect(select.options[0].textContent).toBe("System (English)");
+    expect(select.value).toBe("sv");
   });
 
   it("unsupported_mac_shows_the_one_line", async () => {

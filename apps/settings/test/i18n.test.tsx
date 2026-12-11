@@ -9,7 +9,7 @@ import { listen } from "@tauri-apps/api/event";
 import { LanguageRoot, useT } from "../src/i18n";
 
 let changed: ((e: { payload: string }) => void) | null = null;
-const info = { setting: "system", resolved: "en", available: [{ tag: "en", name: "English" }] };
+const info = { setting: "system", resolved: "en", system: "en", available: [{ tag: "en", name: "English" }] };
 
 beforeEach(() => {
   changed = null;
