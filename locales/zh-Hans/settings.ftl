@@ -56,6 +56,13 @@ settings-no-network = 未找到网络地址。请将这台{ $computer ->
     }连接到 Wi-Fi。
 settings-phone-connected = 手机已连接
 settings-no-phone-connected = 未连接手机
+settings-phone-off = 从手机向这台{ $computer ->
+        [mac] Mac
+       *[pc] PC
+    }发送照片和视频。
+settings-connect-phone = 连接手机…
+settings-phone-firewall = Windows 会询问是否允许 SnapToCursor 使用你的网络。保持勾选“专用网络”，然后点击“允许访问”。
+settings-try-again = 重试
 settings-pasting-allowed = 已允许粘贴
 settings-allow-pasting = 允许粘贴
 settings-allow-pasting-detail = 在“辅助功能”中打开 SnapToCursor，照片就会粘贴到光标所在位置。

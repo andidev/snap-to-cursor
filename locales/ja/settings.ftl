@@ -56,6 +56,13 @@ settings-no-network = ネットワークアドレスが見つかりません。�
     }をWi-Fiに接続してください。
 settings-phone-connected = スマートフォン接続済み
 settings-no-phone-connected = スマートフォン未接続
+settings-phone-off = スマートフォンからこの{ $computer ->
+        [mac] Mac
+       *[pc] PC
+    }に写真やビデオを送信します。
+settings-connect-phone = スマートフォンを接続…
+settings-phone-firewall = SnapToCursor によるネットワークの使用を許可するか Windows が尋ねます。「プライベート ネットワーク」にチェックを入れたまま「アクセスを許可する」をクリックしてください。
+settings-try-again = もう一度試す
 settings-pasting-allowed = ペースト許可済み
 settings-allow-pasting = ペーストを許可
 settings-allow-pasting-detail = アクセシビリティでSnapToCursorをオンにすると、写真がカーソルの位置にペーストされます。
