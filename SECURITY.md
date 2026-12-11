@@ -6,10 +6,12 @@ problem.
 
 ## What SnapToCursor exposes
 
-- **The phone server**, on your local network, port **47800**, over plain HTTP. On Windows,
-  Windows Firewall lets it through on Private networks only, once you allow it. On Linux, a
+- **The phone server**, on your local network, port **47800**, over plain HTTP. It listens
+  only after you first connect a phone, then at every launch until you unpair; until then
+  SnapToCursor opens no network port for phones. On Windows, Windows Firewall lets it through
+  on Private networks only, once you allow it (it asks when you first connect a phone). On Linux, a
   firewall you turned on has to allow port 47800 (and UDP 5353 for the `.local` name when
-  Avahi isn't running, since SnapToCursor then answers mDNS itself). The page and
+  Avahi isn't running, since SnapToCursor then answers mDNS itself, started the same way). The page and
   its assets load for anyone who can reach that port; everything that sends, receives or reads
   captures (`/api/*`) needs the pairing token from the QR code. A phone without the token can
   only ask to pair, and the request has to be allowed on the computer. Over IPv6, only
