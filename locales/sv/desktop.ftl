@@ -87,8 +87,9 @@ rec-menu-unmute = Slå på mikrofonen
 rec-menu-restart = Börja om
 rec-menu-discard = Släng
 rec-menu-back = Tillbaka till området
-# $percent is a whole number.
-rec-menu-exporting = Exporterar inspelningen… { $percent } %
+# $format is GIF, MP4 or WEBM; $percent is a whole number.
+rec-menu-making = Gör { $format } · { $percent } %
+rec-menu-cancel-export = Avbryt export
 rec-menu-save-failed = Det gick inte att spara inspelningen
 rec-menu-try-again = Försök igen
 rec-menu-open-in-editor = Öppna i redigeraren

@@ -87,8 +87,9 @@ rec-menu-unmute = 取消麦克风静音
 rec-menu-restart = 重新开始
 rec-menu-discard = 丢弃
 rec-menu-back = 返回区域选择
-# $percent is a whole number.
-rec-menu-exporting = 正在导出录屏… { $percent }%
+# $format is GIF, MP4 or WEBM; $percent is a whole number.
+rec-menu-making = 正在生成 { $format } · { $percent }%
+rec-menu-cancel-export = 取消导出
 rec-menu-save-failed = 无法保存录屏
 rec-menu-try-again = 重试
 rec-menu-open-in-editor = 在编辑器中打开

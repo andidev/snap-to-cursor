@@ -1162,6 +1162,18 @@ impl RecSession {
         }
     }
 
+    /// Makes `rec` the latest capture after a cancel or failure, unless a take of another
+    /// folder has become the latest meanwhile (it must not be pushed aside by an older one).
+    fn set_latest_unless_newer(&self, dir: &Path, rec: &CaptureRecord) {
+        let own = self
+            .latest
+            .get()
+            .map_or(true, |l| l.path.parent() == Some(dir));
+        if own {
+            self.latest.set(rec.clone());
+        }
+    }
+
     /// One job's export, on its own thread: the record says how it ended, the job leaves the
     /// list and its end is sent. A cancelled job's late result is dropped (Cancel did all that).
     fn run_export(&self, id: JobId, dir: PathBuf, mut rec: CaptureRecord) {
@@ -1191,7 +1203,7 @@ impl RecSession {
                     reason: reason.clone(),
                 };
                 self.write_record(&dir, &rec);
-                self.latest.set(rec.clone());
+                self.set_latest_unless_newer(&dir, &rec);
                 (
                     (
                         failure_title(),
@@ -1330,7 +1342,7 @@ impl RecSession {
                 m.export = cancelled.clone();
             }
             self.write_record(&job.dir, &rec);
-            self.latest.set(rec);
+            self.set_latest_unless_newer(&job.dir, &rec);
         }
         drop(st);
         self.export_ended(JobEnd {
@@ -2721,6 +2733,62 @@ mod tests {
         assert!(parts(&dir_a).is_empty(), "{:?}", outputs(&dir_a));
         assert!(parts(&dir_b).is_empty(), "{:?}", outputs(&dir_b));
         assert!(r.s.exports().is_empty());
+    }
+
+    /// A cancel doesn't push a newer take aside: B ended Ready, then A (older) is cancelled.
+    #[test]
+    fn cancelling_an_older_job_leaves_the_newer_take_the_latest() {
+        let r = rig();
+        let open_a = hold(&r);
+        let (dir_a, _) = take(&r, 5_000);
+        let a = r.s.done(Format::Mp4).unwrap();
+        // A's export has taken the gate, so B's runs free.
+        while !r.rec.gates.lock().unwrap().is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (dir_b, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4).unwrap();
+        while r.s.exports().len() > 1 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(r.latest.get().unwrap().path.parent(), Some(dir_b.as_path()));
+        r.s.cancel_export(a);
+        let latest = r.latest.get().unwrap();
+        assert_eq!(latest.path.parent(), Some(dir_b.as_path()));
+        assert_eq!(latest.media.unwrap().export, Export::Ready);
+        assert_eq!(record(&dir_a).media.unwrap().export, cancelled());
+        open_a.send(()).unwrap();
+        r.s.wait_export();
+    }
+
+    /// Cancelling the newest job still makes its (cancelled) take the latest.
+    #[test]
+    fn cancelling_the_latest_job_keeps_it_the_latest() {
+        let r = rig();
+        let open = hold(&r);
+        let (dir, _) = take(&r, 5_000);
+        let id = r.s.done(Format::Mp4).unwrap();
+        r.s.cancel_export(id);
+        let latest = r.latest.get().unwrap();
+        assert_eq!(latest.path.parent(), Some(dir.as_path()));
+        assert_eq!(latest.media.unwrap().export, cancelled());
+        open.send(()).unwrap();
+        r.s.wait_export();
+    }
+
+    /// Try again (as it was or as MP4) waits for the folder's own job to end.
+    #[test]
+    fn retry_refuses_while_that_folders_job_runs() {
+        let r = rig();
+        let open = hold(&r);
+        let (dir, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4).unwrap();
+        assert!(r.s.retry_export(&dir).is_err());
+        assert!(r.s.retry_as_mp4(&dir).is_err());
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert_eq!(r.s.exports().len(), 1);
+        open.send(()).unwrap();
+        r.s.wait_export();
     }
 
     #[test]

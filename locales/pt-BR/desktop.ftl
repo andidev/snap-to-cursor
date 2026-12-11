@@ -87,8 +87,9 @@ rec-menu-unmute = Ativar microfone
 rec-menu-restart = Recomeçar
 rec-menu-discard = Descartar
 rec-menu-back = Voltar à área
-# $percent is a whole number.
-rec-menu-exporting = Exportando gravação… { $percent }%
+# $format is GIF, MP4 or WEBM; $percent is a whole number.
+rec-menu-making = Criando { $format } · { $percent }%
+rec-menu-cancel-export = Cancelar exportação
 rec-menu-save-failed = Não foi possível salvar a gravação
 rec-menu-try-again = Tentar novamente
 rec-menu-open-in-editor = Abrir no editor

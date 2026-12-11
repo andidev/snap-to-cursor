@@ -87,8 +87,9 @@ rec-menu-unmute = マイクのミュートを解除
 rec-menu-restart = やり直す
 rec-menu-discard = 破棄
 rec-menu-back = 範囲選択に戻る
-# $percent is a whole number.
-rec-menu-exporting = 録画を書き出し中… { $percent }%
+# $format is GIF, MP4 or WEBM; $percent is a whole number.
+rec-menu-making = { $format } を作成中 · { $percent }%
+rec-menu-cancel-export = 書き出しをキャンセル
 rec-menu-save-failed = 録画を保存できませんでした
 rec-menu-try-again = もう一度試す
 rec-menu-open-in-editor = エディタで開く

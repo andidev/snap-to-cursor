@@ -8,7 +8,8 @@ use tauri::{AppHandle, Wry};
 
 use crate::i18n::t;
 use crate::recording::keys::Key;
-use crate::recording::session::Phase;
+use crate::recording::model::Format;
+use crate::recording::session::{ExportStatus, JobId, Phase};
 
 pub const TAKE_SCREENSHOT: &str = "take-screenshot";
 pub const RECORD_SCREEN: &str = "record-screen";
@@ -23,7 +24,10 @@ pub const DISCARD: &str = "rec-discard";
 pub const MIC: &str = "rec-mic";
 /// Throws the take away and goes back to the waiting screen.
 pub const BACK: &str = "rec-back";
-pub const CANCEL_EXPORT: &str = "rec-cancel-export";
+/// Each running export has a header line and a Cancel Export line of its own: this prefix
+/// and the job's id.
+pub const CANCEL_EXPORT: &str = "rec-cancel-export:";
+const EXPORT_HEADER: &str = "rec-export:";
 pub const SEPARATOR: &str = "rec-separator";
 /// After a failed export: a header, Try again and Open in editor.
 pub const FAILED_HEADER: &str = "rec-failed-header";
@@ -35,13 +39,38 @@ const SHOW_SCREENSHOT_EDITOR: &str = "show-screenshot-editor";
 /// One line of the menu's recording part.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuItem {
-    pub id: &'static str,
+    pub id: String,
     pub text: String,
     pub enabled: bool,
     /// Extra words after the text (the menu can't right-align them).
     pub accessory: Option<String>,
     /// Shows the record shortcut as its accelerator.
     pub record_accel: bool,
+}
+
+/// The menu id of job `id`'s Cancel Export line.
+pub fn cancel_export_id(id: JobId) -> String {
+    format!("{CANCEL_EXPORT}{id}")
+}
+
+/// The job a Cancel Export menu id belongs to.
+pub fn parse_cancel_export(id: &str) -> Option<JobId> {
+    id.strip_prefix(CANCEL_EXPORT)?.parse().ok()
+}
+
+fn export_header_id(id: JobId) -> String {
+    format!("{EXPORT_HEADER}{id}")
+}
+
+/// What an export is called in the tray: `GIF`, or the video's container (`MP4`; `WEBM` where
+/// the platform has no H.264 encoder).
+pub fn format_name(format: Format) -> &'static str {
+    match format {
+        Format::Gif => "GIF",
+        #[cfg(target_os = "linux")]
+        Format::Mp4 if crate::recording::linux_gst::video_ext() == "webm" => "WEBM",
+        Format::Mp4 => "MP4",
+    }
 }
 
 /// `m:ss` (and `h:mm:ss` past an hour).
@@ -55,18 +84,20 @@ pub fn fmt_elapsed(ms: u64) -> String {
 }
 
 /// The recording part of the menu, Take Screenshot included (it stays where it is).
-/// `failed`: the last export failed, and nothing has been opened or exported since. `mic`:
-/// while recording, whether the take's mic is muted (`None`: the take has no mic).
+/// `exports`: the exports running, oldest first, each with a header and its own Cancel Export
+/// after the recording lines. `failed`: the last export failed, and nothing has been opened or
+/// exported since. `mic`: while recording, whether the take's mic is muted (`None`: the take
+/// has no mic).
 pub fn menu_model(
     phase: Phase,
     supported: bool,
     elapsed_ms: u64,
-    _exporting_pct: u8,
+    exports: &[ExportStatus],
     failed: bool,
     mic: Option<bool>,
 ) -> Vec<MenuItem> {
-    let item = |id, text: &str, enabled| MenuItem {
-        id,
+    let item = |id: &str, text: &str, enabled| MenuItem {
+        id: id.to_string(),
         text: text.to_string(),
         enabled,
         accessory: None,
@@ -83,6 +114,28 @@ pub fn menu_model(
         ..item(RECORD_SCREEN, &t("rec-menu-record-screen", &[]), supported && idle)
     };
     let edit_last = item(EDIT_LAST, &t("rec-menu-edit-last", &[]), idle);
+    let export_lines = || {
+        exports.iter().flat_map(|e| {
+            [
+                item(
+                    &export_header_id(e.id),
+                    &t(
+                        "rec-menu-making",
+                        &[
+                            ("format", format_name(e.format).into()),
+                            ("percent", i64::from(e.pct).into()),
+                        ],
+                    ),
+                    false,
+                ),
+                item(&cancel_export_id(e.id), &t("rec-menu-cancel-export", &[]), true),
+            ]
+        })
+    };
+    let with_exports = |mut lines: Vec<MenuItem>| {
+        lines.extend(export_lines());
+        lines
+    };
     match phase {
         Phase::Recording | Phase::Paused => vec![
             item(
@@ -120,19 +173,21 @@ pub fn menu_model(
             item(RESTART, &t("rec-menu-restart", &[]), true),
             item(DISCARD, &t("rec-menu-discard", &[]), true),
             item(BACK, &t("rec-menu-back", &[]), true),
-            separator,
-            take_screenshot,
         ])
+        .chain(export_lines())
+        .chain([separator, take_screenshot])
         .collect(),
-        Phase::Idle if failed => vec![
+        Phase::Idle if failed => with_exports(vec![
             item(FAILED_HEADER, &t("rec-menu-save-failed", &[]), false),
             item(RETRY_EXPORT, &t("rec-menu-try-again", &[]), true),
             item(OPEN_FAILED, &t("rec-menu-open-in-editor", &[]), true),
-            separator,
-            take_screenshot,
-            record_screen,
-            edit_last,
-        ],
+        ])
+        .into_iter()
+        .chain([separator, take_screenshot, record_screen, edit_last])
+        .collect(),
+        _ if !exports.is_empty() => export_lines()
+            .chain([separator, take_screenshot, record_screen, edit_last])
+            .collect(),
         _ => vec![take_screenshot, record_screen, edit_last],
     }
 }
@@ -148,11 +203,13 @@ fn label(item: &MenuItem) -> String {
 /// The real menu's recording part. Take Screenshot belongs to the app's menu; the other lines
 /// are made here once and moved in and out as the phase changes.
 pub struct TrayMenu {
+    app: AppHandle,
     menu: Menu<Wry>,
-    items: HashMap<&'static str, TauriItem<Wry>>,
+    /// The fixed lines, and the export lines made as jobs come (dropped when they leave).
+    items: HashMap<String, TauriItem<Wry>>,
     separator: PredefinedMenuItem<Wry>,
     /// The ids in the menu now, Take Screenshot left out.
-    shown: Vec<&'static str>,
+    shown: Vec<String>,
     /// The model last rendered: the ticker renders four times a second.
     last: Vec<MenuItem>,
 }
@@ -170,7 +227,6 @@ impl TrayMenu {
             DISCARD,
             MIC,
             BACK,
-            CANCEL_EXPORT,
             FAILED_HEADER,
             RETRY_EXPORT,
             OPEN_FAILED,
@@ -199,9 +255,10 @@ impl TrayMenu {
             } else {
                 b.build(app)?
             };
-            items.insert(id, item);
+            items.insert(id.to_string(), item);
         }
         Ok(TrayMenu {
+            app: app.clone(),
             menu,
             items,
             separator: PredefinedMenuItem::separator(app)?,
@@ -231,17 +288,31 @@ impl TrayMenu {
         if self.last == model {
             return;
         }
-        let ids: Vec<&'static str> = model
+        let ids: Vec<String> = model
             .iter()
-            .map(|i| i.id)
-            .filter(|id| *id != TAKE_SCREENSHOT)
+            .map(|i| i.id.clone())
+            .filter(|id| id != TAKE_SCREENSHOT)
             .collect();
         if ids != self.shown {
             for id in std::mem::take(&mut self.shown) {
                 if id == SEPARATOR {
                     let _ = self.menu.remove(&self.separator);
-                } else if let Some(item) = self.items.get(id) {
+                } else if let Some(item) = self.items.get(&id) {
                     let _ = self.menu.remove(item);
+                }
+                // An export's lines go with its job.
+                if id.starts_with(EXPORT_HEADER) || id.starts_with(CANCEL_EXPORT) {
+                    self.items.remove(&id);
+                }
+            }
+            for m in model {
+                if !self.items.contains_key(&m.id) && self.is_export_line(&m.id) {
+                    match MenuItemBuilder::with_id(m.id.clone(), label(m)).build(&self.app) {
+                        Ok(item) => {
+                            self.items.insert(m.id.clone(), item);
+                        }
+                        Err(e) => eprintln!("recording: the menu can't make {}: {e}", m.id),
+                    }
                 }
             }
             self.insert(model);
@@ -251,12 +322,16 @@ impl TrayMenu {
             if self.last.contains(m) {
                 continue;
             }
-            if let Some(item) = self.items.get(m.id) {
+            if let Some(item) = self.items.get(&m.id) {
                 let _ = item.set_text(label(m));
                 let _ = item.set_enabled(m.enabled);
             }
         }
         self.last = model.to_vec();
+    }
+
+    fn is_export_line(&self, id: &str) -> bool {
+        id.starts_with(EXPORT_HEADER) || id.starts_with(CANCEL_EXPORT)
     }
 
     /// Lines before Take Screenshot go just above it, the rest just below it (after Show
@@ -275,7 +350,7 @@ impl TrayMenu {
             return;
         };
         for m in &model[..split] {
-            self.insert_at(m.id, at);
+            self.insert_at(&m.id, at);
             at += 1;
         }
         at += 1;
@@ -283,7 +358,7 @@ impl TrayMenu {
             at += 1;
         }
         for m in &model[split + 1..] {
-            self.insert_at(m.id, at);
+            self.insert_at(&m.id, at);
             at += 1;
         }
     }
@@ -306,8 +381,8 @@ impl TrayMenu {
 mod tests {
     use super::*;
 
-    fn ids(model: &[MenuItem]) -> Vec<&'static str> {
-        model.iter().map(|i| i.id).collect()
+    fn ids(model: &[MenuItem]) -> Vec<&str> {
+        model.iter().map(|i| i.id.as_str()).collect()
     }
 
     fn find<'a>(model: &'a [MenuItem], id: &str) -> &'a MenuItem {
@@ -317,7 +392,7 @@ mod tests {
     #[test]
     fn menu_items_for_phase() {
         // Idle on macOS 15: Record Screen enabled, with the shortcut.
-        let idle = menu_model(Phase::Idle, true, 0, 0, false, None);
+        let idle = menu_model(Phase::Idle, true, 0, &[], false, None);
         assert_eq!(ids(&idle), [TAKE_SCREENSHOT, RECORD_SCREEN, EDIT_LAST]);
         let record = find(&idle, RECORD_SCREEN);
         assert_eq!(record.text, "Record Screen");
@@ -327,7 +402,7 @@ mod tests {
         assert!(find(&idle, EDIT_LAST).enabled);
 
         // Idle on macOS 14: greyed, saying why.
-        let old = menu_model(Phase::Idle, false, 0, 0, false, None);
+        let old = menu_model(Phase::Idle, false, 0, &[], false, None);
         let record = find(&old, RECORD_SCREEN);
         assert!(!record.enabled);
         assert_eq!(record.accessory.as_deref(), Some("Needs macOS 15"));
@@ -335,7 +410,7 @@ mod tests {
 
         // Recording: the header with the time, Stop, Pause, Restart, Discard, Back to Area; Take
         // Screenshot still works.
-        let rec = menu_model(Phase::Recording, true, 42_900, 0, false, None);
+        let rec = menu_model(Phase::Recording, true, 42_900, &[], false, None);
         assert_eq!(
             ids(&rec),
             [
@@ -351,10 +426,10 @@ mod tests {
         );
         assert_eq!(find(&rec, BACK).text, "Back to Area");
         // A take with the mic: Mute Microphone after Pause, Unmute while muted.
-        let with_mic = menu_model(Phase::Recording, true, 0, 0, false, Some(false));
+        let with_mic = menu_model(Phase::Recording, true, 0, &[], false, Some(false));
         assert_eq!(ids(&with_mic)[3], MIC);
         assert_eq!(find(&with_mic, MIC).text, "Mute Microphone");
-        let muted = menu_model(Phase::Paused, true, 0, 0, false, Some(true));
+        let muted = menu_model(Phase::Paused, true, 0, &[], false, Some(true));
         assert_eq!(find(&muted, MIC).text, "Unmute Microphone");
         let header = find(&rec, HEADER);
         assert_eq!(header.text, "Recording · 0:42");
@@ -366,13 +441,13 @@ mod tests {
         assert_eq!(find(&rec, RESTART).text, "Restart");
         assert_eq!(find(&rec, DISCARD).text, "Discard");
         assert!(find(&rec, TAKE_SCREENSHOT).enabled);
-        let paused = menu_model(Phase::Paused, true, 61_000, 0, false, None);
+        let paused = menu_model(Phase::Paused, true, 61_000, &[], false, None);
         assert_eq!(find(&paused, PAUSE_RESUME).text, "Resume");
         assert_eq!(find(&paused, HEADER).text, "Recording · 1:01");
 
         // Ready, countdown and the editor: a recording is open, so both are greyed.
         for phase in [Phase::Ready, Phase::Countdown, Phase::Editing] {
-            let m = menu_model(phase, true, 0, 0, false, None);
+            let m = menu_model(phase, true, 0, &[], false, None);
             assert_eq!(
                 ids(&m),
                 [TAKE_SCREENSHOT, RECORD_SCREEN, EDIT_LAST],
@@ -386,7 +461,7 @@ mod tests {
 
     #[test]
     fn a_failed_export_offers_try_again_and_the_editor() {
-        let m = menu_model(Phase::Idle, true, 0, 100, true, None);
+        let m = menu_model(Phase::Idle, true, 0, &[], true, None);
         assert_eq!(
             ids(&m),
             [
@@ -406,9 +481,73 @@ mod tests {
         assert!(find(&m, RETRY_EXPORT).enabled && find(&m, OPEN_FAILED).enabled);
         // Gone once anything opens or exports.
         for phase in [Phase::Ready, Phase::Recording, Phase::Editing] {
-            let m = menu_model(phase, true, 0, 0, true, None);
+            let m = menu_model(phase, true, 0, &[], true, None);
             assert!(!ids(&m).contains(&RETRY_EXPORT), "{phase:?}");
         }
+    }
+
+    fn export(id: JobId, format: Format, pct: u8) -> ExportStatus {
+        ExportStatus {
+            id,
+            format,
+            pct,
+            dir: format!("/takes/{id}").into(),
+        }
+    }
+
+    #[test]
+    fn exports_get_a_header_and_cancel_each() {
+        let jobs = [export(1, Format::Gif, 37), export(2, Format::Mp4, 12)];
+        let m = menu_model(Phase::Idle, true, 0, &jobs, false, None);
+        assert_eq!(
+            ids(&m),
+            [
+                "rec-export:1",
+                "rec-cancel-export:1",
+                "rec-export:2",
+                "rec-cancel-export:2",
+                SEPARATOR,
+                TAKE_SCREENSHOT,
+                RECORD_SCREEN,
+                EDIT_LAST
+            ]
+        );
+        assert_eq!(m[0].text, "Making GIF · 37%");
+        assert_eq!(m[2].text, "Making MP4 · 12%");
+        assert!(!m[0].enabled && !m[2].enabled);
+        for (n, id) in [(1, 1), (3, 2)] {
+            assert_eq!(m[n].id, cancel_export_id(id));
+            assert_eq!(m[n].text, "Cancel Export");
+            assert!(m[n].enabled);
+        }
+        assert!(find(&m, RECORD_SCREEN).enabled);
+    }
+
+    #[test]
+    fn recording_menu_keeps_exports() {
+        let jobs = [export(3, Format::Gif, 50)];
+        let m = menu_model(Phase::Recording, true, 5_000, &jobs, false, None);
+        assert_eq!(m[0].id, HEADER);
+        assert_eq!(m[1].id, STOP);
+        let back = m.iter().position(|i| i.id == BACK).unwrap();
+        assert_eq!(m[back + 1].text, "Making GIF · 50%");
+        assert_eq!(m[back + 2].id, cancel_export_id(3));
+        assert_eq!(m.last().unwrap().id, TAKE_SCREENSHOT);
+    }
+
+    #[test]
+    fn exports_sit_beside_a_failure() {
+        let jobs = [export(4, Format::Mp4, 1)];
+        let m = menu_model(Phase::Idle, true, 0, &jobs, true, None);
+        assert!(ids(&m).contains(&RETRY_EXPORT));
+        assert!(ids(&m).contains(&"rec-cancel-export:4"));
+    }
+
+    #[test]
+    fn cancel_id_round_trips() {
+        assert_eq!(parse_cancel_export(&cancel_export_id(7)), Some(7));
+        assert_eq!(parse_cancel_export("rec-cancel-export:x"), None);
+        assert_eq!(parse_cancel_export(RETRY_EXPORT), None);
     }
 
     #[test]
