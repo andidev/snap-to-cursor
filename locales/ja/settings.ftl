@@ -230,6 +230,8 @@ editor-hide-erase = 消去
 editor-hide-erase-hint = 消去：周囲の色で塗りつぶし、何もなかったように見せます
 editor-hide-box = ボックス
 editor-hide-box-hint = ボックス：塗りつぶしの四角形で、意図的に隠したことがわかります
+editor-step-numbers = 数字: 1, 2, 3
+editor-step-letters = 文字: A, B, C
 editor-heads-end = 終点に矢印
 editor-heads-both = 両端に矢印
 editor-heads-none = 矢印なし（線）
@@ -242,6 +244,9 @@ editor-delete-all = すべて削除
 editor-tool-arrow = 矢印
 editor-tool-rectangle = 四角形
 editor-tool-text = テキスト
+editor-tool-step = ステップ
+# (N) is the tool's key: keep it.
+editor-tool-step-hint = ステップ（N）: クリックするたびに次の番号を追加します。選択したステップで 1 か A を選べます
 editor-tool-pencil = 鉛筆
 editor-tool-hide = 隠す
 # (H) is the tool's key: keep it.

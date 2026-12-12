@@ -230,6 +230,8 @@ editor-hide-erase = Radieren
 editor-hide-erase-hint = Radieren: mit der umgebenden Farbe gefüllt, als wäre dort nichts
 editor-hide-box = Kasten
 editor-hide-box-hint = Kasten: ein fester Kasten, bewusst verdeckt
+editor-step-numbers = Zahlen: 1, 2, 3
+editor-step-letters = Buchstaben: A, B, C
 editor-heads-end = Pfeilspitze am Ende
 editor-heads-both = Pfeilspitzen an beiden Enden
 editor-heads-none = Keine Pfeilspitzen (eine Linie)
@@ -242,6 +244,9 @@ editor-delete-all = Alle löschen
 editor-tool-arrow = Pfeil
 editor-tool-rectangle = Rechteck
 editor-tool-text = Text
+editor-tool-step = Schritt
+# (N) is the tool's key: keep it.
+editor-tool-step-hint = Schritt (N): Jeder Klick fügt die nächste Nummer hinzu. Bei einem markierten Schritt 1 oder A wählen
 editor-tool-pencil = Stift
 editor-tool-hide = Verdecken
 # (H) is the tool's key: keep it.

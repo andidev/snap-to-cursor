@@ -230,6 +230,8 @@ editor-hide-erase = 擦除
 editor-hide-erase-hint = 擦除：用周围的颜色填充，就像那里什么都没有
 editor-hide-box = 色块
 editor-hide-box-hint = 色块：一个实心方块，明确表示有意隐藏
+editor-step-numbers = 数字：1、2、3
+editor-step-letters = 字母：A、B、C
 editor-heads-end = 终点箭头
 editor-heads-both = 两端箭头
 editor-heads-none = 无箭头（直线）
@@ -242,6 +244,9 @@ editor-delete-all = 全部删除
 editor-tool-arrow = 箭头
 editor-tool-rectangle = 矩形
 editor-tool-text = 文字
+editor-tool-step = 步骤
+# (N) is the tool's key: keep it.
+editor-tool-step-hint = 步骤（N）：每次点击添加下一个编号。选中步骤后可选择 1 或 A
 editor-tool-pencil = 铅笔
 editor-tool-hide = 隐藏
 # (H) is the tool's key: keep it.

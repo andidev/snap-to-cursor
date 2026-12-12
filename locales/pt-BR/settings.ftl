@@ -230,6 +230,8 @@ editor-hide-erase = Apagar
 editor-hide-erase-hint = Apagar: preenchido com a cor ao redor, como se nada estivesse ali
 editor-hide-box = Caixa
 editor-hide-box-hint = Caixa: uma caixa sólida, ocultação proposital
+editor-step-numbers = Números: 1, 2, 3
+editor-step-letters = Letras: A, B, C
 editor-heads-end = Ponta de seta no final
 editor-heads-both = Pontas de seta nas duas extremidades
 editor-heads-none = Sem pontas de seta (uma linha)
@@ -242,6 +244,9 @@ editor-delete-all = Excluir tudo
 editor-tool-arrow = Seta
 editor-tool-rectangle = Retângulo
 editor-tool-text = Texto
+editor-tool-step = Passo
+# (N) is the tool's key: keep it.
+editor-tool-step-hint = Passo (N): cada clique adiciona o próximo número. Escolha 1 ou A em um passo selecionado
 editor-tool-pencil = Lápis
 editor-tool-hide = Ocultar
 # (H) is the tool's key: keep it.

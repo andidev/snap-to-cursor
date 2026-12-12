@@ -230,6 +230,8 @@ editor-hide-erase = Borrar
 editor-hide-erase-hint = Borrar: se rellena con el color de alrededor, como si no hubiera nada
 editor-hide-box = Recuadro
 editor-hide-box-hint = Recuadro: un recuadro sólido, oculto a propósito
+editor-step-numbers = Números: 1, 2, 3
+editor-step-letters = Letras: A, B, C
 editor-heads-end = Punta de flecha al final
 editor-heads-both = Puntas de flecha en ambos extremos
 editor-heads-none = Sin puntas de flecha (una línea)
@@ -242,6 +244,9 @@ editor-delete-all = Eliminar todo
 editor-tool-arrow = Flecha
 editor-tool-rectangle = Rectángulo
 editor-tool-text = Texto
+editor-tool-step = Paso
+# (N) is the tool's key: keep it.
+editor-tool-step-hint = Paso (N): cada clic añade el siguiente número. Elige 1 o A en un paso seleccionado
 editor-tool-pencil = Lápiz
 editor-tool-hide = Ocultar
 # (H) is the tool's key: keep it.

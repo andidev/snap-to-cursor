@@ -230,6 +230,8 @@ editor-hide-erase = Sudda
 editor-hide-erase-hint = Sudda: fylls med färgen runt omkring, som om inget fanns där
 editor-hide-box = Ruta
 editor-hide-box-hint = Ruta: en heltäckande ruta, synligt dold
+editor-step-numbers = Siffror: 1, 2, 3
+editor-step-letters = Bokstäver: A, B, C
 editor-heads-end = Pilspets i slutet
 editor-heads-both = Pilspetsar i båda ändar
 editor-heads-none = Inga pilspetsar (en linje)
@@ -242,6 +244,9 @@ editor-delete-all = Radera alla
 editor-tool-arrow = Pil
 editor-tool-rectangle = Rektangel
 editor-tool-text = Text
+editor-tool-step = Steg
+# (N) is the tool's key: keep it.
+editor-tool-step-hint = Steg (N): varje klick lägger till nästa nummer. Välj 1 eller A på ett markerat steg
 editor-tool-pencil = Penna
 editor-tool-hide = Dölj
 # (H) is the tool's key: keep it.

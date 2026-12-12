@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { arrowGeometry, clampToCanvas, drawDoc, exportRect, fontSize, strokeWidth, textFont } from "../src/screenshot/draw";
+import { arrowGeometry, clampToCanvas, drawDoc, exportRect, fontSize, stepBox, stepFont, strokeWidth, textFont } from "../src/screenshot/draw";
 import { HIDE_BOX } from "../src/screenshot/hide";
-import type { Mark } from "../src/screenshot/marks";
+import type { Mark, StepMark } from "../src/screenshot/marks";
 
 /**
  * `filter`: "supported" has a real canvas filter (on the context's prototype); "ignored" has none
@@ -12,6 +12,8 @@ function fakeCtx(width = 3000, filter: "supported" | "ignored" | "sticky" = "sup
   const filterSupported = filter === "supported";
   const log: string[] = [];
   const calls: { k: string; args: unknown[] }[] = [];
+  // The paint state at each call, parallel to `calls`.
+  const states: { fill: unknown; stroke: unknown; alpha: unknown }[] = [];
   const styles: string[] = [];
   const target: Record<string, unknown> = Object.create(filterSupported ? { filter: "none" } : {});
   target.canvas = { width, height: 2000 };
@@ -23,6 +25,7 @@ function fakeCtx(width = 3000, filter: "supported" | "ignored" | "sticky" = "sup
       return (...args: unknown[]) => {
         log.push(k === "drawImage" ? "image" : k);
         calls.push({ k, args });
+        states.push({ fill: t.fillStyle, stroke: t.strokeStyle, alpha: t.globalAlpha });
         if (k === "stroke" || k === "strokeRect" || k === "strokeText") styles.push(String(t.strokeStyle));
       };
     },
@@ -33,7 +36,7 @@ function fakeCtx(width = 3000, filter: "supported" | "ignored" | "sticky" = "sup
       return true;
     },
   });
-  return { ctx: ctx as unknown as CanvasRenderingContext2D, log, styles, calls };
+  return { ctx: ctx as unknown as CanvasRenderingContext2D, log, styles, calls, states };
 }
 
 const img = {} as CanvasImageSource;
@@ -216,5 +219,70 @@ describe("drawing outside the image", () => {
     const ks = calls.map((c) => c.k);
     expect(ks.indexOf("clearRect")).toBeLessThan(ks.indexOf("drawImage"));
     expect(calls.find((c) => c.k === "translate")?.args).toEqual([230, 0]);
+  });
+});
+
+describe("step badges", () => {
+  const step = (id: string, style: "number" | "letter" = "number", color: StepMark["color"] = "red"): StepMark => ({
+    id,
+    kind: "step",
+    at: { x: 100, y: 100 },
+    style,
+    color,
+  });
+  const glyphs = (calls: { k: string; args: unknown[] }[]) => calls.filter((c) => c.k === "fillText").map((c) => c.args[0]);
+
+  it("a_step_is_a_filled_circle_with_a_ring_and_its_number", () => {
+    const { ctx, log, calls } = fakeCtx();
+    drawDoc(ctx, img, [step("s")]);
+    expect(log).toEqual(expect.arrayContaining(["arc", "fill", "stroke", "fillText"]));
+    expect(glyphs(calls)).toEqual(["1"]);
+  });
+
+  it("steps_are_labelled_by_their_order_per_style", () => {
+    const { ctx, calls } = fakeCtx();
+    drawDoc(ctx, img, [step("a"), step("b", "letter"), step("c")]);
+    expect(glyphs(calls)).toEqual(["1", "A", "2"]);
+  });
+
+  it("a_white_step_gets_a_dark_ring_and_glyph", () => {
+    const { ctx, calls, states } = fakeCtx();
+    drawDoc(ctx, img, [step("w", "number", "white")]);
+    expect(states[calls.findIndex((c) => c.k === "stroke")].stroke).toBe("#15171c");
+    expect(states[calls.findIndex((c) => c.k === "fillText")].fill).toBe("#15171c");
+  });
+
+  it("a_coloured_step_gets_a_white_ring_and_glyph", () => {
+    const { ctx, calls, states } = fakeCtx();
+    drawDoc(ctx, img, [step("r")]);
+    expect(states[calls.findIndex((c) => c.k === "stroke")].stroke).toBe("#ffffff");
+    expect(states[calls.findIndex((c) => c.k === "fillText")].fill).toBe("#ffffff");
+  });
+
+  it("two_characters_shrink_the_font_not_the_circle", () => {
+    const m = step("s");
+    expect(stepBox(m, 1).w).toBe(40);
+    const px = (f: string) => Number(/(\d+(?:\.\d+)?)px/.exec(f)![1]);
+    expect(px(stepFont(1, m, "10"))).toBeLessThan(px(stepFont(1, m, "9")));
+    expect(px(stepFont(1, m, "9"))).toBeCloseTo(22);
+    expect(px(stepFont(1, m, "10"))).toBeCloseTo(16.8);
+    expect(px(stepFont(1, m, "100"))).toBeCloseTo(13.2);
+  });
+
+  it("the_preview_is_drawn_faint_with_the_next_number", () => {
+    const { ctx, calls, states } = fakeCtx();
+    drawDoc(ctx, img, [step("a"), step("b")], undefined, 1, step("p"));
+    const at = calls.flatMap((c, i) => (c.k === "fillText" ? [i] : []));
+    expect(calls[at.at(-1)!].args[0]).toBe("3");
+    expect(states[at.at(-1)!].alpha).toBe(0.45);
+    expect(states[at[0]].alpha).not.toBe(0.45);
+  });
+
+  it("export_grows_to_take_in_a_step_past_the_edge", () => {
+    const measure = (m: Extract<Mark, { kind: "text" } | { kind: "step" }>) =>
+      m.kind === "step" ? stepBox(m, 1) : { x: m.at.x, y: m.at.y, w: 100, h: 50 };
+    const r = exportRect([{ ...step("s"), at: { x: 0, y: 0 } }], 100, 100, measure, 1);
+    expect(r.x).toBeLessThanOrEqual(-20);
+    expect(r.y).toBeLessThanOrEqual(-20);
   });
 });

@@ -10,7 +10,7 @@ import {
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { drawDoc, flatten, fontSize, strokeWidth, textFont } from "./draw";
+import { drawDoc, flatten, fontSize, stepBox, strokeWidth, textFont } from "./draw";
 import { layoutText, LINE_HEIGHT } from "./text";
 import { gestureMark, gestureMarks, handleAt, handleCursor, handles, markBounds, moveBy, withoutBend, type Gesture, type Mods, type Tool } from "./gesture";
 import { bendSpots } from "./curve";
@@ -31,8 +31,12 @@ import {
   type Doc,
   type Heads,
   type Mark,
+  type Measure,
   type Pt,
   type Size,
+  STEP_STYLES,
+  type StepMark,
+  type StepStyle,
 } from "./marks";
 
 import { HIDE_LOOKS, type HideLook } from "./hide";
@@ -177,6 +181,24 @@ function rememberHide(look: HideLook) {
   }
 }
 
+/** The step badges' last style, kept like Hide's look; numbers until one is picked. */
+const STEP_KEY = "snaptocursor.editor.step-style";
+function rememberedStep(): StepStyle {
+  try {
+    const v = localStorage.getItem(STEP_KEY);
+    return STEP_STYLES.includes(v as StepStyle) ? (v as StepStyle) : "number";
+  } catch {
+    return "number";
+  }
+}
+function rememberStep(style: StepStyle) {
+  try {
+    localStorage.setItem(STEP_KEY, style);
+  } catch {
+    // Only the next screenshot's default.
+  }
+}
+
 let lastId = 0;
 const newId = () => `mark-${++lastId}`;
 
@@ -215,9 +237,11 @@ function ScreenshotEditor() {
   const [init, setInit] = useState<EditorInit | null>(null);
   const [bitmap, setBitmap] = useState<ImageBitmap | null>(null);
   const [ready] = useState(() => deferred<ImageBitmap>());
-  const history = useRef(new History({ marks: [], selected: [], lastColor: "red", lastSize: "m", lastHide: rememberedHide() }));
+  const history = useRef(new History({ marks: [], selected: [], lastColor: "red", lastSize: "m", lastHide: rememberedHide(), lastStep: rememberedStep() }));
   const [doc, setDoc] = useState<Doc>(history.current.doc);
   const [tool, setTool] = useState<Tool>("arrow");
+  /** Where the pointer rests over empty image with the Step tool: the preview badge goes there. */
+  const [hover, setHover] = useState<Pt | null>(null);
   /** `select`: the unselected mark a draw started on, selected instead if the press stays a click. */
   /** The gesture in progress; `last` is where the pointer last was, to redraw when ⇧ or ⌥ change. */
   const gesture = useRef<(Gesture & { moved?: boolean; select?: string; last?: Pt }) | null>(null);
@@ -299,6 +323,11 @@ function ScreenshotEditor() {
     if (doc.lastHide) rememberHide(doc.lastHide);
   }, [doc.lastHide]);
 
+  // The step style, for the next screenshot too.
+  useEffect(() => {
+    if (doc.lastStep) rememberStep(doc.lastStep);
+  }, [doc.lastStep]);
+
   /** The colour and size the app has on file; a change is saved for the next screenshot. */
   const savedStyle = useRef<{ lastColor: Color; lastSize: Size } | null>(null);
   useEffect(() => {
@@ -316,7 +345,8 @@ function ScreenshotEditor() {
 
   /** The box a text mark fills, laid out with the font it is drawn in. */
   const measure = useCallback(
-    (m: TextMark): Box => {
+    (m: TextMark | StepMark): Box => {
+      if (m.kind === "step") return stepBox(m, density);
       const ctx = canvas.current?.getContext("2d");
       const px = fontSize(density, m.size);
       if (ctx) ctx.font = textFont(density, m.size);
@@ -336,10 +366,15 @@ function ScreenshotEditor() {
 
   useLayoutEffect(() => {
     const ctx = canvas.current?.getContext("2d");
-    if (ctx && bitmap) drawDoc(ctx, bitmap, shown, frame, density);
+    // With the Step tool, a faint copy of the next badge follows the pointer.
+    const preview: StepMark | undefined =
+      tool === "step" && hover
+        ? { id: "preview", kind: "step", at: hover, style: doc.lastStep ?? "number", color: doc.lastColor, size: doc.lastSize }
+        : undefined;
+    if (ctx && bitmap) drawDoc(ctx, bitmap, shown, frame, density, preview);
     // The frame follows the window's size, which `canvasW`/`canvasH` carry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bitmap, shown, canvasW, canvasH, frame.x, frame.y, density]);
+  }, [bitmap, shown, canvasW, canvasH, frame.x, frame.y, density, hover, tool]);
 
   // ---- Text ---------------------------------------------------------------------------------
 
@@ -438,7 +473,7 @@ function ScreenshotEditor() {
         if (!live || !i) return;
         // Marks start in the colour and size the last screenshot's had.
         const remembered = rememberedStyle(i);
-        history.current = new History({ marks: [], selected: [], ...remembered, lastHide: rememberedHide() });
+        history.current = new History({ marks: [], selected: [], ...remembered, lastHide: rememberedHide(), lastStep: rememberedStep() });
         setDoc(history.current.doc);
         savedStyle.current = remembered;
         // A new screenshot: its pick's copy is the clipboard's.
@@ -496,6 +531,7 @@ function ScreenshotEditor() {
     if (e.button !== 0 || !init || finishing.current || onTitleBar(e)) return;
     // Keeps the focus (and the text field's) where it is, and stops text selection.
     e.preventDefault();
+    setHover(null);
     if (editRef.current) {
       // The press ends the typing and, with Arrow, Rectangle or Hide, goes on as any press:
       // a drag from empty space draws without a click elsewhere first.
@@ -556,6 +592,7 @@ function ScreenshotEditor() {
       size: d.lastSize,
       select: hit ?? undefined,
       look: tool === "blur" ? d.lastHide : undefined,
+      style: tool === "step" ? (d.lastStep ?? "number") : undefined,
     };
   };
 
@@ -580,7 +617,8 @@ function ScreenshotEditor() {
     const id = hitAt(p);
     const m = id ? history.current.doc.marks.find((x) => x.id === id) : undefined;
     if (m?.kind === "text") setEdit({ mark: m, isNew: false });
-    else startText(p);
+    // The Step tool's first click already placed a badge: no text field on top of it.
+    else if (tool !== "step") startText(p);
   };
 
   const pointer = useRef({ move: (_e: MouseEvent) => {}, up: (_e: MouseEvent) => {} });
@@ -595,6 +633,10 @@ function ScreenshotEditor() {
       if (sel && h >= 0) setCursor(handleCursor(sel, h));
       else if (bendAt(sel, p) >= 0) setCursor("crosshair");
       else setCursor(over && d.selected.includes(over) ? "move" : tool === "text" ? "text" : "crosshair");
+      // Not over the bar, the mark menu or the title strip, and not while text is edited: the
+      // preview stays on the image.
+      const onUi = !!(e.target as Element | null)?.closest?.("[data-editor-ui], [data-tauri-drag-region]");
+      setHover(tool === "step" && !onUi && !editRef.current && !over && !(sel && h >= 0) && bendAt(sel, p) < 0 ? p : null);
       return;
     }
     // Resizing keeps its pointer, even once the mouse is off the handle.
@@ -632,6 +674,11 @@ function ScreenshotEditor() {
       // A click: select the mark it was on, or nothing. On a selected mark, just that one;
       // with ⇧, it toggles (a mark the press just added stays).
       let ids: string[];
+      if (g.kind === "draw" && g.tool === "step" && !g.select) {
+        // A click on empty image with the Step tool adds the next badge.
+        apply({ type: "add", mark: gestureMark(g, g.down) });
+        return;
+      }
       if (g.kind === "draw") ids = g.select ? [g.select] : [];
       else if (g.kind === "move") ids = !g.shift ? [g.hit] : g.added ? now : now.filter((id) => id !== g.hit);
       else ids = now;
@@ -773,6 +820,7 @@ function ScreenshotEditor() {
       className={`fixed inset-0 flex select-none items-center justify-center overflow-hidden ${EDITOR_BACKDROP}`}
       style={{ cursor }}
       onMouseDown={onMouseDown}
+      onMouseLeave={() => setHover(null)}
       onDoubleClick={onDoubleClick}
     >
       <EditorChrome />
@@ -885,9 +933,10 @@ function DashedOutline({ box, scale }: { box: Box; scale: number }) {
 }
 
 /** The selected mark's handles (or, for text, a dashed outline). Drawn over, never in, the image. */
-function Selection({ mark, scale, bounds, measure }: { mark: Mark; scale: number; bounds: Box; measure: (m: TextMark) => Box }) {
+function Selection({ mark, scale, bounds, measure }: { mark: Mark; scale: number; bounds: Box; measure: Measure }) {
   const t = useT();
-  if (mark.kind === "pencil") return <DashedOutline box={bounds} scale={scale} />;
+  // A pencil line and a badge have no handles, so the outline alone shows them selected.
+  if (mark.kind === "pencil" || mark.kind === "step") return <DashedOutline box={bounds} scale={scale} />;
   if (mark.kind === "text") {
     // A dashed outline, with a handle on each side for its width.
     return (
@@ -1062,7 +1111,13 @@ function MarkMenu({
   const hides = marks.filter((m): m is Extract<Mark, { kind: "blur" }> => m.kind === "blur");
   const hideLook = shared(hides.map((m) => m.look ?? "blur"));
   // Sizes as lines for lines, letters for text; S, M and L when both are selected.
-  const look: SizeLook = styled.every((m) => m.kind === "text") ? "letter" : styled.some((m) => m.kind === "text") ? "label" : "line";
+  const steps = marks.filter((m): m is StepMark => m.kind === "step");
+  const stepStyle = shared(steps.map((m) => m.style));
+  const look: SizeLook = styled.every((m) => m.kind === "text")
+    ? "letter"
+    : styled.some((m) => m.kind === "text" || m.kind === "step")
+      ? "label"
+      : "line";
   const item = (label: string, glyph: ReactNode, as: Action[]) => (
     <button
       type="button"
@@ -1077,6 +1132,7 @@ function MarkMenu({
   return (
     <div
       role="toolbar"
+      data-editor-ui
       aria-label={marks.length > 1 ? t("editor-marks", { count: marks.length }) : t("editor-mark")}
       className="absolute flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-hud p-1 text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
       style={{ left: place.left, top: place.top, cursor: "default" }}
@@ -1128,6 +1184,29 @@ function MarkMenu({
               <SizeIcon size={sz} look={look} />
             </button>
           ))}
+          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-hud-sep" />
+        </>
+      )}
+      {steps.length > 0 && (
+        <>
+          {STEP_STYLES.map((style) => {
+            const name = style === "number" ? t("editor-step-numbers") : t("editor-step-letters");
+            return (
+              <button
+                key={style}
+                type="button"
+                aria-label={name}
+                aria-pressed={stepStyle === style}
+                title={name}
+                onClick={() => onActions(steps.map((m): Action => ({ type: "style", id: m.id, style })))}
+                className={`flex h-[26px] min-w-[26px] items-center justify-center rounded-md px-1.5 text-[13px] font-semibold ${
+                  stepStyle === style ? "bg-hud-lit" : "hover:bg-hud-hover"
+                }`}
+              >
+                {style === "number" ? "1" : "A"}
+              </button>
+            );
+          })}
           <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-hud-sep" />
         </>
       )}
@@ -1198,6 +1277,7 @@ const tools = (t: TFn): { tool: Tool; glyph: string; label: string; key: string;
   { tool: "arrow", glyph: "↗", label: t("editor-tool-arrow"), key: "A", alias: "L" },
   { tool: "box", glyph: "▢", label: t("editor-tool-rectangle"), key: "R" },
   { tool: "text", glyph: "T", label: t("editor-tool-text"), key: "T" },
+  { tool: "step", glyph: "①", label: t("editor-tool-step"), key: "N", title: t("editor-tool-step-hint") },
   { tool: "pencil", glyph: "✎", label: t("editor-tool-pencil"), key: "P" },
   { tool: "blur", glyph: "▦", label: t("editor-tool-hide"), key: "H", title: t("editor-tool-hide-hint") },
 ];

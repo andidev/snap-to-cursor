@@ -15,7 +15,7 @@ import { Provider } from "../src/i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { drawDoc, flatten } from "../src/screenshot/draw";
-import type { Mark } from "../src/screenshot/marks";
+import { stepLabels, type Mark } from "../src/screenshot/marks";
 import Editor from "../src/screenshot/Editor";
 
 type Handler = (e: { payload: unknown }) => void;
@@ -257,6 +257,139 @@ describe("screenshot editor", () => {
     // Selected, it moves when dragged by its line.
     drag(stage, [130, 120], [130, 220]);
     expect((painted()[0] as Extract<Mark, { kind: "pencil" }>).points[0]).toEqual({ x: 100, y: 200 });
+  });
+
+  it("n_picks_the_step_tool_and_its_button_sits_after_text", async () => {
+    await renderEditor();
+    key("n");
+    expect(screen.getByRole("button", { name: "Step" }).getAttribute("aria-pressed")).toBe("true");
+    const names = screen.getAllByRole("button").map((b) => b.getAttribute("aria-label"));
+    const order = ["Arrow", "Rectangle", "Text", "Step", "Pencil", "Hide"];
+    expect(names.filter((n) => order.includes(n ?? ""))).toEqual(order);
+  });
+
+  it("each_click_with_the_step_tool_adds_the_next_badge", async () => {
+    const stage = await renderEditor({ mark_color: "blue", mark_size: "l" });
+    key("n");
+    click(stage, 100, 100);
+    click(stage, 300, 100);
+    click(stage, 500, 100);
+    const marks = painted();
+    expect(marks).toMatchObject([
+      { kind: "step", at: { x: 100, y: 100 }, color: "blue", size: "l" },
+      { kind: "step", at: { x: 300, y: 100 } },
+      { kind: "step", at: { x: 500, y: 100 } },
+    ]);
+    expect([...stepLabels(marks).values()]).toEqual(["1", "2", "3"]);
+  });
+
+  it("a_click_on_a_mark_with_the_step_tool_selects_it", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]);
+    click(stage, 700, 500); // deselect
+    expect(menu()).toBeNull();
+    key("n");
+    click(stage, 150, 100);
+    expect(painted()).toHaveLength(1);
+    expect(menu()).not.toBeNull();
+  });
+
+  it("alt_drag_copy_of_step_one_takes_the_next_number", async () => {
+    const stage = await renderEditor();
+    key("n");
+    click(stage, 100, 100);
+    click(stage, 300, 100);
+    click(stage, 100, 100); // selects step 1
+    drag(stage, [100, 100], [100, 300], { altKey: true });
+    const marks = painted();
+    expect(marks).toHaveLength(3);
+    expect(marks[2]).toMatchObject({ kind: "step", at: { x: 100, y: 300 } });
+    expect(stepLabels(marks).get(marks[2].id)).toBe("3");
+  });
+
+  it("the_preview_follows_the_pointer_only_with_the_step_tool", async () => {
+    const stage = await renderEditor();
+    const preview = () => {
+      const c = vi.mocked(drawDoc).mock.calls;
+      return c[c.length - 1][5];
+    };
+    fireEvent.mouseMove(window, { clientX: 200, clientY: 200 });
+    expect(preview()).toBeUndefined();
+    key("n");
+    fireEvent.mouseMove(window, { clientX: 220, clientY: 240 });
+    expect(preview()).toMatchObject({ kind: "step", at: { x: 220, y: 240 }, style: "number" });
+    fireEvent.mouseLeave(stage);
+    expect(preview()).toBeUndefined();
+    fireEvent.mouseMove(window, { clientX: 220, clientY: 240 });
+    key("a");
+    expect(preview()).toBeUndefined();
+  });
+
+  it("the_step_preview_stays_off_the_bar_and_the_mark_menu", async () => {
+    const stage = await renderEditor();
+    const preview = () => {
+      const c = vi.mocked(drawDoc).mock.calls;
+      return c[c.length - 1][5];
+    };
+    key("n");
+    fireEvent.mouseMove(screen.getByRole("button", { name: "Step" }), { clientX: 400, clientY: 570 });
+    expect(preview()).toBeUndefined();
+    click(stage, 100, 100); // a badge, selected: its menu opens
+    fireEvent.mouseMove(menu()!, { clientX: 300, clientY: 300 });
+    expect(preview()).toBeUndefined();
+    fireEvent.mouseMove(stage, { clientX: 500, clientY: 400 });
+    expect(preview()).toMatchObject({ kind: "step", at: { x: 500, y: 400 } });
+  });
+
+  it("the_step_preview_stays_off_the_title_bar_strip", async () => {
+    await renderEditor();
+    const preview = () => {
+      const c = vi.mocked(drawDoc).mock.calls;
+      return c[c.length - 1][5];
+    };
+    key("n");
+    const strip = document.createElement("div");
+    strip.setAttribute("data-tauri-drag-region", "");
+    document.body.appendChild(strip);
+    fireEvent.mouseMove(strip, { clientX: 300, clientY: 5 });
+    strip.remove();
+    expect(preview()).toBeUndefined();
+  });
+
+  it("the_step_preview_stays_hidden_while_a_text_is_edited", async () => {
+    const stage = await renderEditor();
+    const preview = () => {
+      const c = vi.mocked(drawDoc).mock.calls;
+      return c[c.length - 1][5];
+    };
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "Hi" } });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Text" }), { key: "Escape" });
+    key("n");
+    const at = (painted()[0] as Extract<Mark, { kind: "text" }>).at;
+    fireEvent.doubleClick(stage, { clientX: at.x + 5, clientY: at.y + 5 }); // edits the text again
+    expect(screen.queryByRole("textbox", { name: "Text" })).not.toBeNull();
+    fireEvent.mouseMove(stage, { clientX: 600, clientY: 500 });
+    expect(preview()).toBeUndefined();
+  });
+
+  it("a_double_click_with_the_step_tool_places_a_badge_and_opens_no_text_field", async () => {
+    const stage = await renderEditor();
+    key("n");
+    fireEvent.doubleClick(stage, { clientX: 300, clientY: 300 });
+    expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
+  });
+
+  it("a_single_selected_step_shows_the_dashed_outline_a_selected_pencil_mark_does", async () => {
+    const stage = await renderEditor();
+    key("p");
+    drag(stage, [100, 200], [200, 260]);
+    expect(document.querySelector(".border-dashed")).not.toBeNull();
+    click(stage, 600, 500); // deselect
+    expect(document.querySelector(".border-dashed")).toBeNull();
+    key("n");
+    click(stage, 400, 100); // a badge, selected
+    expect(document.querySelector(".border-dashed")).not.toBeNull();
   });
 
   it("l_picks_the_arrow_tool_like_figma", async () => {
@@ -731,6 +864,84 @@ describe("screenshot editor", () => {
     fireEvent.click(screen.getByRole("button", { name: "Blur" }));
     expect(painted()[1]).not.toHaveProperty("look");
     localStorage.removeItem("snaptocursor.editor.hide-look");
+  });
+
+  it("a_selected_step_shows_1_and_a_and_a_switches_it", async () => {
+    localStorage.removeItem("snaptocursor.editor.step-style");
+    const stage = await renderEditor();
+    key("n");
+    click(stage, 100, 100);
+    const numbers = screen.getByRole("button", { name: "Numbers: 1, 2, 3" });
+    expect(numbers.getAttribute("aria-pressed")).toBe("true");
+    expect(numbers.textContent).toBe("1");
+    expect(screen.getByRole("button", { name: "Letters: A, B, C" }).textContent).toBe("A");
+    fireEvent.click(screen.getByRole("button", { name: "Letters: A, B, C" }));
+    expect(stepLabels(painted()).get(painted()[0].id)).toBe("A");
+    expect(screen.getByRole("button", { name: "Letters: A, B, C" }).getAttribute("aria-pressed")).toBe("true");
+    click(stage, 300, 100);
+    const marks = painted();
+    expect([...stepLabels(marks).values()]).toEqual(["A", "B"]);
+    localStorage.removeItem("snaptocursor.editor.step-style");
+  });
+
+  it("the_style_switch_applies_only_to_the_selected_steps", async () => {
+    localStorage.removeItem("snaptocursor.editor.step-style");
+    const stage = await renderEditor();
+    drag(stage, [100, 400], [300, 400]);
+    expect(screen.queryByRole("button", { name: "Letters: A, B, C" })).toBeNull();
+    key("n");
+    click(stage, 100, 100);
+    click(stage, 300, 100);
+    key("a", { metaKey: true });
+    fireEvent.click(screen.getByRole("button", { name: "Letters: A, B, C" }));
+    expect(painted()).toMatchObject([{ kind: "arrow" }, { style: "letter" }, { style: "letter" }]);
+    expect(painted()[0]).not.toHaveProperty("style");
+    localStorage.removeItem("snaptocursor.editor.step-style");
+  });
+
+  it("mixed_number_and_letter_steps_show_no_style_pressed", async () => {
+    localStorage.removeItem("snaptocursor.editor.step-style");
+    const stage = await renderEditor();
+    key("n");
+    click(stage, 100, 100);
+    fireEvent.click(screen.getByRole("button", { name: "Letters: A, B, C" }));
+    // The next one starts in the style just picked; make it a number again.
+    click(stage, 300, 100);
+    fireEvent.click(screen.getByRole("button", { name: "Numbers: 1, 2, 3" }));
+    key("a", { metaKey: true });
+    expect(screen.getByRole("button", { name: "Numbers: 1, 2, 3" }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("button", { name: "Letters: A, B, C" }).getAttribute("aria-pressed")).toBe("false");
+    localStorage.removeItem("snaptocursor.editor.step-style");
+  });
+
+  it("a_new_screenshot_starts_steps_in_the_last_style_picked", async () => {
+    localStorage.removeItem("snaptocursor.editor.step-style");
+    let stage = await renderEditor();
+    key("n");
+    click(stage, 100, 100);
+    fireEvent.click(screen.getByRole("button", { name: "Letters: A, B, C" }));
+    expect(localStorage.getItem("snaptocursor.editor.step-style")).toBe("letter");
+    cleanup();
+    stage = await renderEditor();
+    key("n");
+    click(stage, 100, 100);
+    expect(stepLabels(painted()).get(painted()[0].id)).toBe("A");
+    // Something unknown in storage starts at numbers.
+    cleanup();
+    localStorage.setItem("snaptocursor.editor.step-style", "roman");
+    stage = await renderEditor();
+    key("n");
+    click(stage, 100, 100);
+    expect(stepLabels(painted()).get(painted()[0].id)).toBe("1");
+    localStorage.removeItem("snaptocursor.editor.step-style");
+  });
+
+  it("steps_show_sizes_as_s_m_l", async () => {
+    const stage = await renderEditor();
+    key("n");
+    click(stage, 100, 100);
+    expect(screen.getByRole("button", { name: "Small" }).textContent).toBe("S");
+    expect(screen.getByRole("button", { name: "Large" }).textContent).toBe("L");
   });
 
   it("backspace_deletes_the_selected_mark", async () => {

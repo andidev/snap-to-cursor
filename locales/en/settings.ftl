@@ -230,6 +230,8 @@ editor-hide-erase = Erase
 editor-hide-erase-hint = Erase: filled with the colour around it, as if nothing was there
 editor-hide-box = Box
 editor-hide-box-hint = Box: a solid box, hidden on purpose
+editor-step-numbers = Numbers: 1, 2, 3
+editor-step-letters = Letters: A, B, C
 editor-heads-end = Arrowhead at the end
 editor-heads-both = Arrowheads on both ends
 editor-heads-none = No arrowheads (a line)
@@ -242,6 +244,9 @@ editor-delete-all = Delete all
 editor-tool-arrow = Arrow
 editor-tool-rectangle = Rectangle
 editor-tool-text = Text
+editor-tool-step = Step
+# (N) is the tool's key: keep it.
+editor-tool-step-hint = Step (N): each click adds the next number. Pick 1 or A on a selected step
 editor-tool-pencil = Pencil
 editor-tool-hide = Hide
 # (H) is the tool's key: keep it.
