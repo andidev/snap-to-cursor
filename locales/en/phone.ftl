@@ -23,6 +23,7 @@ phone-error-pair-too-old = Your { $computer ->
         [mac] Mac's
        *[pc] PC's
     } SnapToCursor is too old to pair this way. Update it, or scan the QR code in its Settings.
+phone-error-pair-busy = Another phone is asking to pair right now, or this one was just turned down. Try again in a couple of minutes, or scan the QR code in SnapToCursor's Settings.
 phone-error-pair-failed = Your { $computer ->
         [mac] Mac
        *[pc] PC

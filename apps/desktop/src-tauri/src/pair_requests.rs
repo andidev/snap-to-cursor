@@ -2,9 +2,14 @@
 //! Settings, and the phone that asked (and only it: it holds the request's secret id) collects
 //! the pairing token.
 //!
-//! One request is open at a time; a newer one replaces it. The phone and the Mac both show the
-//! request's short code, so the owner can tell their phone's request from someone else's.
+//! One request is open at a time. The phone that made it may ask again (replacing it); another
+//! phone waits until it is answered or lapses, so nobody on the network can keep pushing the
+//! owner's request out. A phone the owner denied waits [`DENIED_WAIT`] before asking again. The
+//! phone and the Mac both show the request's short code, so the owner can tell their phone's
+//! request from someone else's.
 
+use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -15,6 +20,10 @@ use serde::Serialize;
 
 /// An unanswered request lapses after this long.
 pub const REQUEST_TTL: Duration = Duration::from_secs(120);
+/// How long a phone the owner denied waits before it may ask again.
+pub const DENIED_WAIT: Duration = Duration::from_secs(120);
+/// Denied phones remembered at most; the oldest is forgotten first.
+const DENIED_MAX: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Answer {
@@ -24,6 +33,7 @@ enum Answer {
 }
 
 struct Entry {
+    peer: IpAddr,
     id: String,
     code: String,
     device: String,
@@ -43,9 +53,15 @@ pub struct PairRequestView {
 pub struct NewRequest {
     pub id: String,
     pub code: String,
-    /// False when it replaced a request that was still open (Settings is already showing one).
+    /// False when it replaced this phone's own open request (Settings is already showing it).
     #[serde(skip)]
     pub first: bool,
+}
+
+/// Another phone's request is open, or this phone was just denied: ask again after `retry_after`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Busy {
+    pub retry_after: Duration,
 }
 
 /// Where a request stands, as the phone that made it sees it.
@@ -60,7 +76,10 @@ pub enum Poll {
 
 pub struct PairRequests {
     ttl: Duration,
+    denied_wait: Duration,
     entry: Mutex<Option<Entry>>,
+    /// Phones the owner denied, and when.
+    denied: Mutex<HashMap<IpAddr, Instant>>,
     changes: tokio::sync::watch::Sender<u64>,
 }
 
@@ -78,9 +97,15 @@ fn secret_id() -> String {
 
 impl PairRequests {
     pub fn with_ttl(ttl: Duration) -> PairRequests {
+        PairRequests::with_limits(ttl, DENIED_WAIT)
+    }
+
+    pub fn with_limits(ttl: Duration, denied_wait: Duration) -> PairRequests {
         PairRequests {
             ttl,
+            denied_wait,
             entry: Mutex::new(None),
+            denied: Mutex::new(HashMap::new()),
             changes: tokio::sync::watch::Sender::new(0),
         }
     }
@@ -100,15 +125,35 @@ impl PairRequests {
         slot.as_mut()
     }
 
-    /// Open a request from `device` (a short label such as "iPhone · Safari"), replacing any other.
-    pub fn create(&self, device: String) -> NewRequest {
+    /// Open a request from `device` (a short label such as "iPhone · Safari") at `peer`. It
+    /// replaces `peer`'s own open request; while another phone's is open, or soon after the
+    /// owner denied `peer`, it is refused.
+    pub fn create(&self, device: String, peer: IpAddr) -> Result<NewRequest, Busy> {
+        {
+            let mut denied = self.denied.lock().unwrap();
+            denied.retain(|_, at| at.elapsed() < self.denied_wait);
+            if let Some(at) = denied.get(&peer) {
+                return Err(Busy {
+                    retry_after: self.denied_wait.saturating_sub(at.elapsed()),
+                });
+            }
+        }
         let mut slot = self.entry.lock().unwrap();
-        let first = !self
+        let open = self
             .live(&mut slot)
-            .is_some_and(|e| e.answer == Answer::Pending);
+            .filter(|e| e.answer == Answer::Pending)
+            .map(|e| (e.peer, e.created));
+        if let Some((owner, created)) = open {
+            if owner != peer {
+                return Err(Busy {
+                    retry_after: self.ttl.saturating_sub(created.elapsed()),
+                });
+            }
+        }
         let id = secret_id();
         let code = format!("{:04}", rand::rng().random_range(0..10_000));
         *slot = Some(Entry {
+            peer,
             id: id.clone(),
             code: code.clone(),
             device,
@@ -117,7 +162,11 @@ impl PairRequests {
         });
         drop(slot);
         self.notify();
-        NewRequest { id, code, first }
+        Ok(NewRequest {
+            id,
+            code,
+            first: open.is_none(),
+        })
     }
 
     /// The request waiting for the owner, if any.
@@ -146,7 +195,17 @@ impl PairRequests {
         } else {
             Answer::Denied
         };
+        let peer = e.peer;
         drop(slot);
+        if !allow {
+            let mut denied = self.denied.lock().unwrap();
+            if denied.len() >= DENIED_MAX {
+                if let Some(oldest) = denied.iter().min_by_key(|(_, at)| **at).map(|(p, _)| *p) {
+                    denied.remove(&oldest);
+                }
+            }
+            denied.insert(peer, Instant::now());
+        }
         self.notify();
         true
     }
@@ -233,10 +292,51 @@ pub fn device_label(user_agent: &str) -> String {
 mod tests {
     use super::*;
 
+    const P1: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 20));
+    const P2: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 21));
+
+    #[test]
+    fn another_phone_waits_while_a_request_is_open() {
+        let r = PairRequests::default();
+        let a = r.create("iPhone".into(), P1).unwrap();
+        let busy = r.create("iPad".into(), P2).unwrap_err();
+        assert!(busy.retry_after > Duration::ZERO && busy.retry_after <= REQUEST_TTL);
+        assert_eq!(r.poll(&a.id), Poll::Pending, "the first request stays open");
+        assert_eq!(r.pending().unwrap().device, "iPhone");
+    }
+
+    #[test]
+    fn another_phone_may_ask_once_the_request_is_answered() {
+        let r = PairRequests::default();
+        let a = r.create("iPhone".into(), P1).unwrap();
+        assert!(r.answer(&a.code, true));
+        assert!(r.create("iPad".into(), P2).unwrap().first);
+    }
+
+    #[test]
+    fn denied_phone_waits_before_asking_again() {
+        let r = PairRequests::default();
+        let a = r.create("iPhone".into(), P1).unwrap();
+        assert!(r.answer(&a.code, false));
+        let busy = r.create("iPhone".into(), P1).unwrap_err();
+        assert!(busy.retry_after > Duration::ZERO && busy.retry_after <= DENIED_WAIT);
+        assert!(r.create("iPad".into(), P2).is_ok(), "other phones aren't held up");
+    }
+
+    #[test]
+    fn denied_phone_may_ask_again_later() {
+        let r = PairRequests::with_limits(REQUEST_TTL, Duration::from_millis(1));
+        let a = r.create("iPhone".into(), P1).unwrap();
+        assert!(r.answer(&a.code, false));
+        assert_eq!(r.poll(&a.id), Poll::Denied);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(r.create("iPhone".into(), P1).is_ok());
+    }
+
     #[test]
     fn allowed_request_is_collected_once() {
         let r = PairRequests::default();
-        let req = r.create("iPhone".into());
+        let req = r.create("iPhone".into(), P1).unwrap();
         assert!(req.first);
         assert_eq!(req.code.len(), 4);
         assert_eq!(
@@ -256,7 +356,7 @@ mod tests {
     #[test]
     fn denied_request_reports_denied() {
         let r = PairRequests::default();
-        let req = r.create("iPhone".into());
+        let req = r.create("iPhone".into(), P1).unwrap();
         assert!(r.answer(&req.code, false));
         assert_eq!(r.poll(&req.id), Poll::Denied);
         assert!(
@@ -268,15 +368,15 @@ mod tests {
     #[test]
     fn unknown_id_is_gone() {
         let r = PairRequests::default();
-        r.create("iPhone".into());
+        r.create("iPhone".into(), P1).unwrap();
         assert_eq!(r.poll("guess"), Poll::Gone);
     }
 
     #[test]
-    fn newer_request_replaces_older() {
+    fn same_phone_asking_again_replaces_its_request() {
         let r = PairRequests::default();
-        let a = r.create("iPhone".into());
-        let b = r.create("iPad".into());
+        let a = r.create("iPhone".into(), P1).unwrap();
+        let b = r.create("iPad".into(), P1).unwrap();
         assert!(!b.first);
         assert_eq!(r.poll(&a.id), Poll::Gone);
         assert_eq!(r.pending().unwrap().device, "iPad");
@@ -285,8 +385,8 @@ mod tests {
     #[test]
     fn answer_must_name_the_open_request() {
         let r = PairRequests::default();
-        let a = r.create("iPhone".into());
-        let b = r.create("iPad".into());
+        let a = r.create("iPhone".into(), P1).unwrap();
+        let b = r.create("iPad".into(), P1).unwrap();
         if a.code != b.code {
             assert!(
                 !r.answer(&a.code, true),
@@ -299,18 +399,18 @@ mod tests {
     #[test]
     fn unanswered_request_lapses() {
         let r = PairRequests::with_ttl(Duration::from_millis(1));
-        let req = r.create("iPhone".into());
+        let req = r.create("iPhone".into(), P1).unwrap();
         std::thread::sleep(Duration::from_millis(5));
         assert_eq!(r.pending(), None);
         assert!(!r.answer(&req.code, true));
         assert_eq!(r.poll(&req.id), Poll::Gone);
-        assert!(r.create("iPhone".into()).first);
+        assert!(r.create("iPhone".into(), P1).unwrap().first);
     }
 
     #[tokio::test]
     async fn wait_returns_when_answered() {
         let r = std::sync::Arc::new(PairRequests::default());
-        let req = r.create("iPhone".into());
+        let req = r.create("iPhone".into(), P1).unwrap();
         let r2 = r.clone();
         let code = req.code.clone();
         tokio::spawn(async move {
@@ -323,7 +423,7 @@ mod tests {
     #[tokio::test]
     async fn wait_times_out_while_pending() {
         let r = PairRequests::default();
-        let req = r.create("iPhone".into());
+        let req = r.create("iPhone".into(), P1).unwrap();
         assert_eq!(
             r.wait(&req.id, Duration::from_millis(30)).await,
             Poll::Pending

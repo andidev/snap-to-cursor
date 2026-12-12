@@ -38,6 +38,8 @@ export function describePairFailure(f: Failure, t: TFn = tNow): string {
   const computer = computerKind();
   // A Mac app from before this flow has no /pair route.
   if (f.status === 404 || f.status === 405) return t("phone-error-pair-too-old", { computer });
+  // One request at a time: another phone's is open, or the owner just denied this one.
+  if (f.status === 429) return t("phone-error-pair-busy");
   return t("phone-error-pair-failed", { computer, status: String(f.status) });
 }
 

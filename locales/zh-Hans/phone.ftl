@@ -23,6 +23,7 @@ phone-error-pair-too-old = 你{ $computer ->
         [mac] Mac
        *[pc] PC
     }上的 SnapToCursor 版本太旧，无法以这种方式配对。请更新它，或扫描其设置中的二维码。
+phone-error-pair-busy = 另一部手机正在请求配对，或这部手机刚被拒绝。请过几分钟再试，或扫描 SnapToCursor 设置中的二维码。
 phone-error-pair-failed = 你的{ $computer ->
         [mac] Mac
        *[pc] PC

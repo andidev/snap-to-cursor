@@ -52,6 +52,10 @@ describe("describePairFailure", () => {
     expect(describePairFailure({ status: 500 }, t)).toBe("Your Mac couldn't take the request (error 500). Try again.");
     expect(describePairFailure({ network: true }, t)).toMatch(/Can't reach your Mac/);
   });
+
+  it("asks a phone that has to wait its turn to try again later", () => {
+    expect(describePairFailure({ status: 429 }, t)).toMatch(/^Another phone is asking to pair right now/);
+  });
 });
 
 describe("the computer's name", () => {

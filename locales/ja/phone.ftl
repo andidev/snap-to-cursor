@@ -23,6 +23,7 @@ phone-error-pair-too-old = { $computer ->
         [mac] Mac
        *[pc] PC
     }のSnapToCursorが古いため、この方法ではペアリングできません。アップデートするか、その設定にあるQRコードをスキャンしてください。
+phone-error-pair-busy = 別のスマートフォンが現在ペアリングを求めているか、このスマートフォンが拒否されたところです。数分後にもう一度お試しいただくか、SnapToCursor の設定にある QR コードを読み取ってください。
 phone-error-pair-failed = { $computer ->
         [mac] Mac
        *[pc] PC

@@ -39,7 +39,14 @@ async fn serve() -> Served {
     let requests = state.pair_requests.clone();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
     Served {
         base: format!("http://{addr}"),
         pairing,
@@ -139,4 +146,23 @@ async fn a_second_request_does_not_raise_settings_again() {
     assert_eq!(s.hook_calls.load(Ordering::SeqCst), 1);
     let (st, _) = poll(&s, &first).await;
     assert_eq!(st, 404, "the replaced request is gone");
+}
+
+#[tokio::test]
+async fn denied_phone_is_told_to_wait_before_asking_again() {
+    let s = serve().await;
+    let (_, code) = open(&s).await;
+    assert!(s.requests.answer(&code, false));
+    let res = reqwest::Client::new()
+        .post(format!("{}/pair", s.base))
+        .header("User-Agent", SAFARI)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 429);
+    assert_eq!(res.headers()["cache-control"], "no-store");
+    let wait: u64 = res.headers()["retry-after"].to_str().unwrap().parse().unwrap();
+    assert!((1..=120).contains(&wait), "{wait}");
+    let v: Value = res.json().await.unwrap();
+    assert_eq!(v["status"], "busy");
 }

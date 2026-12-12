@@ -566,7 +566,7 @@ pub async fn serve(listener: tokio::net::TcpListener, state: PhoneState) -> std:
     use axum::serve::ListenerExt;
     axum::serve(
         LocalPeers(listener).tap_io(drop_dead_connections),
-        router(state),
+        router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .await
 }
@@ -730,16 +730,36 @@ fn delivery_event(cfg: &DeliveryConfig) -> Event {
 
 /// `POST /pair`: open a request for the owner to allow in Settings; returns its secret id and
 /// the code both screens show.
-async fn open_pair_request(State(state): State<PhoneState>, headers: HeaderMap) -> Response {
-    let ua = headers
+async fn open_pair_request(State(state): State<PhoneState>, req: Request) -> Response {
+    let ua = req
+        .headers()
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let req = state.pair_requests.create(device_label(ua));
-    if req.first {
-        (state.on_pair_request)();
+    let peer = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|c| c.0.ip())
+        .unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into());
+    match state.pair_requests.create(device_label(ua), peer) {
+        Ok(req) => {
+            if req.first {
+                (state.on_pair_request)();
+            }
+            no_store(Json(serde_json::json!({ "id": req.id, "code": req.code })).into_response())
+        }
+        Err(busy) => {
+            let secs = busy.retry_after.as_secs().max(1);
+            let mut res = (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({ "status": "busy", "retry_after": secs })),
+            )
+                .into_response();
+            res.headers_mut()
+                .insert(header::RETRY_AFTER, header::HeaderValue::from(secs));
+            no_store(res)
+        }
     }
-    no_store(Json(serde_json::json!({ "id": req.id, "code": req.code })).into_response())
 }
 
 /// `GET /pair/{id}`: waits up to `pair_wait` for the owner, then says where the request stands.

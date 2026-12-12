@@ -1028,7 +1028,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = state(dir.path());
         assert_eq!(build_status(&s, None, None, false, "x").pair_request, None);
-        let req = s.pair_requests.create("iPhone".into());
+        let req = s.pair_requests
+            .create("iPhone".into(), std::net::Ipv4Addr::LOCALHOST.into())
+            .unwrap();
         let shown = build_status(&s, None, None, false, "x")
             .pair_request
             .unwrap();
