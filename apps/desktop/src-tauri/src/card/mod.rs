@@ -226,6 +226,14 @@ impl CardHub {
         self.closed.clear();
     }
 
+    /// A new capture is starting: drop the finished cards ("Screenshot copied" and the like), so
+    /// an earlier result doesn't show over the new one. Failed and held cards, which wait for the
+    /// user, and exports still running stay. Returns the cards left.
+    pub fn drop_finished(&mut self) -> Vec<Card> {
+        self.cards.retain(|c| c.status != CardStatus::Done);
+        self.cards.clone()
+    }
+
     /// Hide a card without remembering it.
     pub fn expire(&mut self, id: &str) -> Vec<Card> {
         self.cards.retain(|c| c.id != id);
@@ -488,5 +496,23 @@ mod tests {
         assert!(hub.expire("a").is_empty());
         let cards = shown(hub.report(card("a", CardStatus::Progress { pct: 1 }), true));
         assert_eq!(ids(&cards), ["a"]);
+    }
+
+    #[test]
+    fn a_new_capture_drops_finished_cards_and_keeps_the_rest() {
+        let mut hub = CardHub::new();
+        hub.report(card("done", CardStatus::Done), true);
+        hub.report(card("failed", CardStatus::Failed), true);
+        hub.report(card("held", CardStatus::Held), true);
+        hub.report(card("export", CardStatus::Progress { pct: 40 }), true);
+        // MAX_CARDS is 3, so "done" went first; report it again as the newest.
+        hub.report(card("done", CardStatus::Done), true);
+        assert_eq!(ids(&hub.cards()), ["held", "export", "done"]);
+        assert_eq!(ids(&hub.drop_finished()), ["held", "export"]);
+        let mut hub = CardHub::new();
+        hub.report(card("failed", CardStatus::Failed), true);
+        hub.report(card("done", CardStatus::Done), true);
+        assert_eq!(ids(&hub.drop_finished()), ["failed"]);
+        assert_eq!(ids(&hub.cards()), ["failed"]);
     }
 }

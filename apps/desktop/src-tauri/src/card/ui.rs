@@ -634,12 +634,20 @@ fn reporter(app: &AppHandle) -> Option<Arc<CardReporter>> {
 }
 
 /// The picker is opening: the cards hide until [`after_capture`], so they're never in the
-/// screenshot (Linux grabs before its overlays show). Returns once hidden.
+/// screenshot (Linux grabs before its overlays show). Finished cards go for good, so an earlier
+/// "Screenshot copied" doesn't show over the new capture; failed and held cards and running
+/// exports come back after. Returns once hidden.
 pub fn hide_for_capture(app: &AppHandle) {
     let Some(r) = reporter(app) else {
         return;
     };
     r.capturing.store(true, Ordering::SeqCst);
+    {
+        let mut hub = r.hub.lock().unwrap();
+        let left = hub.drop_finished();
+        // The window is held hidden (`capturing`), so this only tells the page.
+        r.show(&hub, left);
+    }
     let handle = app.clone();
     on_main_and_wait(app, move || {
         if let Some(w) = handle.get_webview_window(CARD_LABEL) {
