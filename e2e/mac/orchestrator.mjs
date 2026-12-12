@@ -63,12 +63,12 @@ function redact(s) {
 }
 const log = (...a) => console.log(redact(a.join(" ")));
 
-/** Pairing URL the way the app builds it (`http://<LocalHostName>.local:<port>/#p=<secret>`), or E2E_PAIRING_HOST. */
+/** Pairing URL the way the app builds it (`http://<LocalHostName>.local:<port>/#p=<secret>`), or E2E_PAIRING_HOST, with `?lang=en`: the checks match English text whatever the phone is set to. */
 function pairingUrl() {
   const host =
     process.env.E2E_PAIRING_HOST ??
     `${execFileSync("scutil", ["--get", "LocalHostName"], { timeout: 5000 }).toString().trim()}.local`;
-  return `http://${host}:${PHONE_PORT}/#p=${secret()}`;
+  return `http://${host}:${PHONE_PORT}/?lang=en#p=${secret()}`;
 }
 
 // ---------- small helpers ----------

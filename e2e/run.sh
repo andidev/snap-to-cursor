@@ -66,7 +66,7 @@ else
     exit 2
   fi
   echo "building the phone page…"
-  (cd "$ROOT" && bounded 600 npx -y pnpm@10.29.3 --filter @snaptocursor/phone build >"$OUT/phone-build.log" 2>&1)
+  (cd "$ROOT" && bounded 600 npx -y pnpm@12.26.0 --filter @snaptocursor/phone build >"$OUT/phone-build.log" 2>&1)
   echo "building the debug app…"
   (cd "$TAURI" && bounded 1200 cargo build >"$OUT/cargo-build.log" 2>&1)
   echo "starting the debug app…"
