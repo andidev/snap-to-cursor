@@ -204,10 +204,20 @@ impl Phones {
         let stored = match std::fs::read(&paths.phones_file) {
             Ok(bytes) => {
                 make_owner_only(&paths.phones_file);
-                serde_json::from_slice::<Stored>(&bytes).unwrap_or_else(|e| {
-                    eprintln!("could not read {}: {e}", paths.phones_file.display());
-                    Stored::default()
-                })
+                match serde_json::from_slice::<Stored>(&bytes) {
+                    Ok(stored) => stored,
+                    Err(e) => {
+                        // Kept aside (still owner-only), never overwritten by the next write.
+                        let bad = paths.phones_file.with_extension("json.bad");
+                        eprintln!(
+                            "could not read {}: {e}; kept as {} and starting with no phones",
+                            paths.phones_file.display(),
+                            bad.display()
+                        );
+                        std::fs::rename(&paths.phones_file, &bad)?;
+                        Stored::default()
+                    }
+                }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Stored::default(),
             Err(e) => return Err(e),
@@ -221,7 +231,16 @@ impl Phones {
                 phones: stored
                     .phones
                     .iter()
-                    .filter_map(StoredPhone::entry)
+                    .filter_map(|p| {
+                        let entry = p.entry();
+                        if entry.is_none() {
+                            eprintln!(
+                                "dropped phone {} from phones.json: its key is not 32 bytes",
+                                p.id
+                            );
+                        }
+                        entry
+                    })
                     .collect(),
                 removed: stored.removed,
                 legacy,
@@ -334,29 +353,42 @@ impl Phones {
     /// Removes one phone and makes a new pairing secret, so the removed phone's saved link
     /// can't pair it again. Other phones keep their keys. False when `id` isn't paired.
     pub fn remove(&self, id: &str) -> io::Result<bool> {
-        let mut inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock().unwrap();
         let Some(at) = inner.phones.iter().position(|p| p.id == id) else {
             return Ok(false);
         };
-        self.rotate_secret(&mut inner)?;
-        let gone = inner.phones.remove(at);
-        inner.removed.insert(gone.id);
-        let written = self.write_phones(&mut inner);
-        drop(inner);
-        self.revocations.send_modify(|n| *n += 1);
-        written.map(|()| true)
+        let mut phones = inner.phones.clone();
+        let gone = phones.remove(at);
+        let mut removed = inner.removed.clone();
+        removed.insert(gone.id);
+        self.save_removal(inner, phones, removed)?;
+        Ok(true)
     }
 
     /// Unpair all: a new pairing secret and no phones.
     pub fn unpair_all(&self) -> io::Result<()> {
-        let mut inner = self.inner.lock().unwrap();
-        self.rotate_secret(&mut inner)?;
-        let gone: Vec<String> = inner.phones.drain(..).map(|p| p.id).collect();
-        inner.removed.extend(gone);
-        let written = self.write_phones(&mut inner);
+        let inner = self.inner.lock().unwrap();
+        let mut removed = inner.removed.clone();
+        removed.extend(inner.phones.iter().map(|p| p.id.clone()));
+        self.save_removal(inner, Vec::new(), removed)
+    }
+
+    /// Writes the phones left after a removal first, then a new secret: a phone is gone from
+    /// `phones.json` before the secret changes, so a failure in between never brings it back
+    /// after a restart. Memory follows what reached disk; open streams end once a phone is gone.
+    fn save_removal(
+        &self,
+        mut inner: std::sync::MutexGuard<'_, Inner>,
+        phones: Vec<PhoneEntry>,
+        removed: BTreeSet<String>,
+    ) -> io::Result<()> {
+        self.write_stored(&mut inner.written, &phones, &removed)?;
+        inner.phones = phones;
+        inner.removed = removed;
+        let rotated = self.rotate_secret(&mut inner);
         drop(inner);
         self.revocations.send_modify(|n| *n += 1);
-        written
+        rotated
     }
 
     /// Notes that a phone was just seen. Kept in memory; `phones.json` is written at most once a
@@ -397,13 +429,23 @@ impl Phones {
     }
 
     fn write_phones(&self, inner: &mut Inner) -> io::Result<()> {
+        self.write_stored(&mut inner.written, &inner.phones, &inner.removed)
+    }
+
+    /// Writes `phones.json`; `written` records when, for `touch`.
+    fn write_stored(
+        &self,
+        written: &mut Option<Instant>,
+        phones: &[PhoneEntry],
+        removed: &BTreeSet<String>,
+    ) -> io::Result<()> {
         let stored = Stored {
-            phones: inner.phones.iter().map(StoredPhone::from).collect(),
-            removed: inner.removed.clone(),
+            phones: phones.iter().map(StoredPhone::from).collect(),
+            removed: removed.clone(),
         };
         let json = serde_json::to_vec_pretty(&stored).map_err(io::Error::other)?;
         write_owner_only(&self.phones_file, &json)?;
-        inner.written = Some(Instant::now());
+        *written = Some(Instant::now());
         Ok(())
     }
 }
@@ -607,6 +649,74 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), written, "not written again");
         p.touch("unknown");
         assert_eq!(p.list().len(), 1);
+    }
+
+    #[test]
+    fn a_corrupt_phones_file_is_kept_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("phones.json");
+        std::fs::write(&file, "{not json").unwrap();
+        let p = Phones::load_or_create(dir.path()).unwrap();
+        assert!(p.list().is_empty());
+        let bad = dir.path().join("phones.json.bad");
+        assert_eq!(std::fs::read_to_string(&bad).unwrap(), "{not json");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&bad).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{mode:o}");
+        }
+        // Later writes leave the kept copy alone.
+        let a = p.add([1; 32], "iPhone · Safari".into(), false).unwrap();
+        p.touch(&a.id);
+        assert_eq!(std::fs::read_to_string(&bad).unwrap(), "{not json");
+        assert_eq!(p.list().len(), 1);
+    }
+
+    /// A directory where `pairing-secret` was makes every later secret write fail.
+    fn break_secret_file(dir: &Path) {
+        let f = dir.join("pairing-secret");
+        std::fs::remove_file(&f).unwrap();
+        std::fs::create_dir(&f).unwrap();
+        std::fs::write(f.join("x"), "").unwrap();
+    }
+
+    fn on_disk(dir: &Path) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(dir.join("phones.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_removal_reaches_disk_before_the_secret_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phones::load_or_create(dir.path()).unwrap();
+        let a = p.add([1; 32], "iPhone · Safari".into(), false).unwrap();
+        let b = p.add([2; 32], "Android · Chrome".into(), false).unwrap();
+        let secret = p.secret();
+        let rx = p.revocations();
+        break_secret_file(dir.path());
+        assert!(
+            p.remove(&a.id).is_err(),
+            "the failed secret write is reported"
+        );
+        // The removal stands, in memory and on disk; the phone's streams end.
+        assert!(p.get(&a.id).is_none());
+        assert!(p.removed(&a.id));
+        assert!(rx.has_changed().unwrap());
+        let stored = on_disk(dir.path());
+        assert_eq!(stored["phones"].as_array().unwrap().len(), 1);
+        assert_eq!(stored["phones"][0]["id"], b.id.as_str());
+        assert!(stored["removed"]
+            .as_array()
+            .unwrap()
+            .contains(&a.id.as_str().into()));
+        // The secret on record is the one still in use.
+        assert_eq!(p.secret(), secret);
+
+        assert!(p.unpair_all().is_err());
+        assert!(p.list().is_empty());
+        assert!(p.removed(&b.id));
+        assert_eq!(on_disk(dir.path())["phones"].as_array().unwrap().len(), 0);
+        assert_eq!(p.secret(), secret);
     }
 
     #[test]
