@@ -10,9 +10,12 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@noble/ciphers": "2.5.0",
+    "@noble/curves": "2.5.0",
+    "@noble/hashes": "2.5.0",
+    "@snaptocursor/i18n": "workspace:*",
     "react": "19.3.1",
-    "react-dom": "19.3.1",
-    "@snaptocursor/i18n": "workspace:*"
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",
