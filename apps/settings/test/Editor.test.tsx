@@ -815,6 +815,84 @@ describe("screenshot editor", () => {
     localStorage.removeItem("snaptocursor.editor.hide-look");
   });
 
+  it("a_selected_step_shows_1_and_a_and_a_switches_it", async () => {
+    localStorage.removeItem("snaptocursor.editor.step-style");
+    const stage = await renderEditor();
+    key("n");
+    click(stage, 100, 100);
+    const numbers = screen.getByRole("button", { name: "Numbers: 1, 2, 3" });
+    expect(numbers.getAttribute("aria-pressed")).toBe("true");
+    expect(numbers.textContent).toBe("1");
+    expect(screen.getByRole("button", { name: "Letters: A, B, C" }).textContent).toBe("A");
+    fireEvent.click(screen.getByRole("button", { name: "Letters: A, B, C" }));
+    expect(stepLabels(painted()).get(painted()[0].id)).toBe("A");
+    expect(screen.getByRole("button", { name: "Letters: A, B, C" }).getAttribute("aria-pressed")).toBe("true");
+    click(stage, 300, 100);
+    const marks = painted();
+    expect([...stepLabels(marks).values()]).toEqual(["A", "B"]);
+    localStorage.removeItem("snaptocursor.editor.step-style");
+  });
+
+  it("the_style_switch_applies_only_to_the_selected_steps", async () => {
+    localStorage.removeItem("snaptocursor.editor.step-style");
+    const stage = await renderEditor();
+    drag(stage, [100, 400], [300, 400]);
+    expect(screen.queryByRole("button", { name: "Letters: A, B, C" })).toBeNull();
+    key("n");
+    click(stage, 100, 100);
+    click(stage, 300, 100);
+    key("a", { metaKey: true });
+    fireEvent.click(screen.getByRole("button", { name: "Letters: A, B, C" }));
+    expect(painted()).toMatchObject([{ kind: "arrow" }, { style: "letter" }, { style: "letter" }]);
+    expect(painted()[0]).not.toHaveProperty("style");
+    localStorage.removeItem("snaptocursor.editor.step-style");
+  });
+
+  it("mixed_number_and_letter_steps_show_no_style_pressed", async () => {
+    localStorage.removeItem("snaptocursor.editor.step-style");
+    const stage = await renderEditor();
+    key("n");
+    click(stage, 100, 100);
+    fireEvent.click(screen.getByRole("button", { name: "Letters: A, B, C" }));
+    // The next one starts in the style just picked; make it a number again.
+    click(stage, 300, 100);
+    fireEvent.click(screen.getByRole("button", { name: "Numbers: 1, 2, 3" }));
+    key("a", { metaKey: true });
+    expect(screen.getByRole("button", { name: "Numbers: 1, 2, 3" }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("button", { name: "Letters: A, B, C" }).getAttribute("aria-pressed")).toBe("false");
+    localStorage.removeItem("snaptocursor.editor.step-style");
+  });
+
+  it("a_new_screenshot_starts_steps_in_the_last_style_picked", async () => {
+    localStorage.removeItem("snaptocursor.editor.step-style");
+    let stage = await renderEditor();
+    key("n");
+    click(stage, 100, 100);
+    fireEvent.click(screen.getByRole("button", { name: "Letters: A, B, C" }));
+    expect(localStorage.getItem("snaptocursor.editor.step-style")).toBe("letter");
+    cleanup();
+    stage = await renderEditor();
+    key("n");
+    click(stage, 100, 100);
+    expect(stepLabels(painted()).get(painted()[0].id)).toBe("A");
+    // Something unknown in storage starts at numbers.
+    cleanup();
+    localStorage.setItem("snaptocursor.editor.step-style", "roman");
+    stage = await renderEditor();
+    key("n");
+    click(stage, 100, 100);
+    expect(stepLabels(painted()).get(painted()[0].id)).toBe("1");
+    localStorage.removeItem("snaptocursor.editor.step-style");
+  });
+
+  it("steps_show_sizes_as_s_m_l", async () => {
+    const stage = await renderEditor();
+    key("n");
+    click(stage, 100, 100);
+    expect(screen.getByRole("button", { name: "Small" }).textContent).toBe("S");
+    expect(screen.getByRole("button", { name: "Large" }).textContent).toBe("L");
+  });
+
   it("backspace_deletes_the_selected_mark", async () => {
     const stage = await renderEditor();
     drag(stage, [100, 100], [300, 100]);

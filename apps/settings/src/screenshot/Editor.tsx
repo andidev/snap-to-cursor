@@ -34,7 +34,9 @@ import {
   type Measure,
   type Pt,
   type Size,
+  STEP_STYLES,
   type StepMark,
+  type StepStyle,
 } from "./marks";
 
 import { HIDE_LOOKS, type HideLook } from "./hide";
@@ -179,6 +181,24 @@ function rememberHide(look: HideLook) {
   }
 }
 
+/** The step badges' last style, kept like Hide's look; numbers until one is picked. */
+const STEP_KEY = "snaptocursor.editor.step-style";
+function rememberedStep(): StepStyle {
+  try {
+    const v = localStorage.getItem(STEP_KEY);
+    return STEP_STYLES.includes(v as StepStyle) ? (v as StepStyle) : "number";
+  } catch {
+    return "number";
+  }
+}
+function rememberStep(style: StepStyle) {
+  try {
+    localStorage.setItem(STEP_KEY, style);
+  } catch {
+    // Only the next screenshot's default.
+  }
+}
+
 let lastId = 0;
 const newId = () => `mark-${++lastId}`;
 
@@ -217,7 +237,7 @@ function ScreenshotEditor() {
   const [init, setInit] = useState<EditorInit | null>(null);
   const [bitmap, setBitmap] = useState<ImageBitmap | null>(null);
   const [ready] = useState(() => deferred<ImageBitmap>());
-  const history = useRef(new History({ marks: [], selected: [], lastColor: "red", lastSize: "m", lastHide: rememberedHide() }));
+  const history = useRef(new History({ marks: [], selected: [], lastColor: "red", lastSize: "m", lastHide: rememberedHide(), lastStep: rememberedStep() }));
   const [doc, setDoc] = useState<Doc>(history.current.doc);
   const [tool, setTool] = useState<Tool>("arrow");
   /** Where the pointer rests over empty image with the Step tool: the preview badge goes there. */
@@ -302,6 +322,11 @@ function ScreenshotEditor() {
   useEffect(() => {
     if (doc.lastHide) rememberHide(doc.lastHide);
   }, [doc.lastHide]);
+
+  // The step style, for the next screenshot too.
+  useEffect(() => {
+    if (doc.lastStep) rememberStep(doc.lastStep);
+  }, [doc.lastStep]);
 
   /** The colour and size the app has on file; a change is saved for the next screenshot. */
   const savedStyle = useRef<{ lastColor: Color; lastSize: Size } | null>(null);
@@ -448,7 +473,7 @@ function ScreenshotEditor() {
         if (!live || !i) return;
         // Marks start in the colour and size the last screenshot's had.
         const remembered = rememberedStyle(i);
-        history.current = new History({ marks: [], selected: [], ...remembered, lastHide: rememberedHide() });
+        history.current = new History({ marks: [], selected: [], ...remembered, lastHide: rememberedHide(), lastStep: rememberedStep() });
         setDoc(history.current.doc);
         savedStyle.current = remembered;
         // A new screenshot: its pick's copy is the clipboard's.
@@ -1083,7 +1108,13 @@ function MarkMenu({
   const hides = marks.filter((m): m is Extract<Mark, { kind: "blur" }> => m.kind === "blur");
   const hideLook = shared(hides.map((m) => m.look ?? "blur"));
   // Sizes as lines for lines, letters for text; S, M and L when both are selected.
-  const look: SizeLook = styled.every((m) => m.kind === "text") ? "letter" : styled.some((m) => m.kind === "text") ? "label" : "line";
+  const steps = marks.filter((m): m is StepMark => m.kind === "step");
+  const stepStyle = shared(steps.map((m) => m.style));
+  const look: SizeLook = styled.every((m) => m.kind === "text")
+    ? "letter"
+    : styled.some((m) => m.kind === "text" || m.kind === "step")
+      ? "label"
+      : "line";
   const item = (label: string, glyph: ReactNode, as: Action[]) => (
     <button
       type="button"
@@ -1150,6 +1181,29 @@ function MarkMenu({
               <SizeIcon size={sz} look={look} />
             </button>
           ))}
+          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-hud-sep" />
+        </>
+      )}
+      {steps.length > 0 && (
+        <>
+          {STEP_STYLES.map((style) => {
+            const name = style === "number" ? t("editor-step-numbers") : t("editor-step-letters");
+            return (
+              <button
+                key={style}
+                type="button"
+                aria-label={name}
+                aria-pressed={stepStyle === style}
+                title={name}
+                onClick={() => onActions(steps.map((m): Action => ({ type: "style", id: m.id, style })))}
+                className={`flex h-[26px] min-w-[26px] items-center justify-center rounded-md px-1.5 text-[13px] font-semibold ${
+                  stepStyle === style ? "bg-hud-lit" : "hover:bg-hud-hover"
+                }`}
+              >
+                {style === "number" ? "1" : "A"}
+              </button>
+            );
+          })}
           <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-hud-sep" />
         </>
       )}
