@@ -90,13 +90,13 @@ export default function App() {
   };
 
   const upload = useCaptureUpload<Outcome>(
-    async (file, onProgress, signal) => {
+    async (file, onProgress, signal, onWaiting) => {
       const to = target.current;
       if (to.kind === "request") {
-        await uploadCapture(to.request.id, file, onProgress, signal);
+        await uploadCapture(to.request.id, file, onProgress, signal, onWaiting);
         return { kind: "request", id: to.request.id };
       }
-      const res = await uploadFreeCapture(file, onProgress, signal);
+      const res = await uploadFreeCapture(file, onProgress, signal, onWaiting);
       // The Mac has it, but couldn't paste or save it: show it like a failed send, with
       // Try again, rather than pointing at a folder the owner never sees.
       if (res.delivery.result === "failed") throw new Error(describeDelivery(res.delivery, t));
@@ -202,7 +202,16 @@ export default function App() {
       <>
         {to.kind === "request" && answering(to.request, true)}
         <Preview url={phase.url} file={phase.file} />
-        <p className="text-center text-[15px]">{t("phone-sending", { percent: phase.percent })}</p>
+        {phase.waiting ? (
+          <div role="status" className="text-center text-[15px] leading-[1.4]">
+            <p className="font-semibold">{t("phone-sending-waiting")}</p>
+            <p className="text-muted">
+              {t("phone-sending-waiting-detail", { pct: phase.percent, computer: computerKind() })}
+            </p>
+          </div>
+        ) : (
+          <p className="text-center text-[15px]">{t("phone-sending", { percent: phase.percent })}</p>
+        )}
       </>
     );
   } else if (failedRequestGone && to.kind === "request") {
@@ -229,6 +238,11 @@ export default function App() {
         {upload.error && (
           <p role="alert" className="text-center text-[15px] leading-[1.4] text-danger">
             {upload.error}
+          </p>
+        )}
+        {phase.expired && (
+          <p className="text-center text-[15px] leading-[1.4] text-muted">
+            {t("phone-sending-expired-detail", { computer: computerKind() })}
           </p>
         )}
       </>
@@ -365,7 +379,7 @@ export default function App() {
               disabled={offline}
               className="h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-paper disabled:opacity-40"
             >
-              {t("phone-try-again")}
+              {phase.kind === "failed" && phase.expired ? t("phone-send-again") : t("phone-try-again")}
             </button>
           ) : (
             <DestinationPicker

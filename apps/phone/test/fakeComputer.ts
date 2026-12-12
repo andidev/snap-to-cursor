@@ -17,6 +17,18 @@ export interface Seen {
 
 type Route = (body: unknown) => { status: number; body?: unknown };
 
+/** As in phone_uploads.rs: pieces of 4 MiB of plaintext, the last one shorter. */
+export const PIECE_BYTES = 4_194_304;
+
+interface FakeUpload {
+  phone: string;
+  name: string;
+  type: string;
+  size: number;
+  requestId?: string;
+  pieces: Map<number, Uint8Array>;
+}
+
 export class FakeComputer {
   secret = "pairing-secret";
   oldToken: string | null = "old-token";
@@ -33,6 +45,12 @@ export class FakeComputer {
     "GET /api/delivery": () => ({ status: 200, body: { mode: "paste", folder_name: null } }),
     "PUT /api/delivery": (b) => ({ status: 200, body: { mode: (b as { mode: string }).mode, folder_name: null } }),
   };
+  /** Open uploads, by id, with the pieces received (opened). */
+  uploads = new Map<string, FakeUpload>();
+  /** Every upload finished, put together. */
+  finished: { name: string; type: string; requestId?: string; bytes: Uint8Array }[] = [];
+  /** Where a finished free capture went, as the computer answers it. */
+  delivery: unknown = { mode: "paste", result: "pasted", app: "Cursor" };
   private nonces = new Set<string>();
   private nextId = 1;
   private asked: { phone_pub: string; label?: string } | null = null;
@@ -80,6 +98,7 @@ export class FakeComputer {
       this.asked = null;
       return json(200, { status: "allowed", ...answer });
     }
+    if (method === "PUT" && /^\/api\/uploads\/[^/]+\/\d+$/.test(path)) return this.piece(path, headers, body);
     if (path.startsWith("/api/")) return this.api(method, path, headers, body);
     return new Response("Not found", { status: 404 });
   };
@@ -113,12 +132,70 @@ export class FakeComputer {
       if (plain && plain.length) plain = null;
     }
     if (!plain) return this.refuse(401, "bad_seal");
-    const route = this.routes[`${method} ${path}`];
+    const phone = h["X-Phone"];
+    const route =
+      this.routes[`${method} ${path}`] ?? (path.startsWith("/api/uploads") ? (b: unknown) => this.uploadRoute(phone, method, path, b) : null);
     if (!route) return new Response("Not found", { status: 404 });
     const out = route(plain.length ? JSON.parse(new TextDecoder().decode(plain)) : undefined);
     if (out.body === undefined) return new Response(null, { status: out.status });
     const env = seal(key, aad(["resp", method, path, h["X-Nonce"]]), utf8(JSON.stringify(out.body)));
     return json(out.status, env);
+  }
+
+  /** `PUT /api/uploads/{id}/{n}`: headers checked as for any request, no `X-Seal`, the body
+   * sealed on its own with the piece's documented associated data. Answers are never sealed. */
+  private piece(path: string, h: Record<string, string>, body: Uint8Array | string | undefined): Response {
+    const [, , , id, nText] = path.split("/");
+    const key = this.check(h["X-Phone"], h["X-Time"], h["X-Nonce"]);
+    if (key instanceof Response) return key;
+    const upload = this.uploads.get(id);
+    if (!upload || upload.phone !== h["X-Phone"]) return new Response("This upload is gone", { status: 404 });
+    const n = Number(nText);
+    const count = Math.ceil(upload.size / PIECE_BYTES);
+    if (!(n < count)) return new Response("Past the end", { status: 400 });
+    const last = n === count - 1 ? "1" : "0";
+    if (h["X-Seal"] || !(body instanceof Uint8Array)) return json(400, { reason: "bad_piece" });
+    const plain = openRaw(key, aad(["piece", id, String(n), last, h["X-Time"], h["X-Nonce"]]), body);
+    if (!plain) return json(400, { reason: "bad_piece" });
+    if (plain.length !== Math.min(PIECE_BYTES, upload.size - n * PIECE_BYTES)) {
+      return new Response("Wrong length", { status: 400 });
+    }
+    upload.pieces.set(n, plain);
+    return new Response(null, { status: 204 });
+  }
+
+  /** The sealed upload routes: create, status, finish and cancel. */
+  private uploadRoute(phone: string, method: string, path: string, body: unknown): { status: number; body?: unknown } {
+    const gone = { status: 404, body: "This upload is gone" };
+    if (method === "POST" && path === "/api/uploads") {
+      const b = body as { name: string; type: string; size: number; request_id?: string };
+      if (!b?.size) return { status: 400, body: "size" };
+      const id = `upload-${this.nextId++}`;
+      this.uploads.set(id, { phone, name: b.name, type: b.type, size: b.size, requestId: b.request_id, pieces: new Map() });
+      return { status: 200, body: { upload_id: id, piece_bytes: PIECE_BYTES } };
+    }
+    const [, , , id, action] = path.split("/");
+    const upload = this.uploads.get(id);
+    if (!upload || upload.phone !== phone) return gone;
+    if (method === "GET" && action === undefined) {
+      return { status: 200, body: { received: [...upload.pieces.keys()].sort((a, b) => a - b), size: upload.size } };
+    }
+    if (method === "DELETE" && action === undefined) {
+      this.uploads.delete(id);
+      return { status: 204 };
+    }
+    if (method === "POST" && action === "finish") {
+      const count = Math.ceil(upload.size / PIECE_BYTES);
+      const missing = [...Array(count).keys()].filter((n) => !upload.pieces.has(n));
+      if (missing.length) return { status: 409, body: { missing } };
+      this.uploads.delete(id);
+      const bytes = new Uint8Array(upload.size);
+      for (const [n, piece] of upload.pieces) bytes.set(piece, n * PIECE_BYTES);
+      this.finished.push({ name: upload.name, type: upload.type, requestId: upload.requestId, bytes });
+      if (upload.requestId) return { status: 201, body: { ok: true } };
+      return { status: 200, body: { id: `capture-${this.finished.length}`, kind: "photo", delivery: this.delivery } };
+    }
+    return { status: 404, body: "Not found" };
   }
 
   /** The phone id an event-stream URL opens, or the refusal it gets. */

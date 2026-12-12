@@ -79,6 +79,19 @@ phone-other-tab = SnapToCursor 已在另一个标签页中打开。你可以关�
 phone-use-this-tab = 使用此标签页
 # $percent is a whole number.
 phone-sending = 正在发送… { $percent }%
+# While sending waits for the computer to answer again. $pct is a whole number.
+phone-sending-waiting = 正在等待网络…
+phone-sending-waiting-detail = 已有 { $pct }% 在你的{ $computer ->
+        [mac] Mac
+       *[pc] PC
+    }上。发送会自动继续。
+# When the computer couldn't be reached for 10 minutes and the upload was dropped.
+phone-sending-expired = 未能完成发送
+phone-sending-expired-detail = 你的{ $computer ->
+        [mac] Mac
+       *[pc] PC
+    }已超过 10 分钟无法连接。
+phone-send-again = 重新发送
 phone-paste-again = 再次粘贴
 phone-ok = 好
 # Above a request when several wait. $count is how many.

@@ -5,11 +5,14 @@ import { computerKind, pasteKeys } from "./platform";
 export interface Failure {
   status?: number;
   network?: boolean;
+  /** An upload the computer couldn't be reached for 10 minutes, or that it dropped. */
+  expired?: boolean;
 }
 
 /** On-screen wording for every way talking to the computer can fail. */
 export function describeFailure(f: Failure, t: TFn = tNow): string {
   const computer = computerKind();
+  if (f.expired) return t("phone-sending-expired");
   if (f.network) return t("phone-error-unreachable", { computer });
   switch (f.status) {
     case 401:

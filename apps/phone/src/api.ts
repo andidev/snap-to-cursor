@@ -1,5 +1,6 @@
 import { ApiError, describeFailure, type DeliveryMode, type DeliveryResult, type DeliverySettings } from "./errors";
 import { eventsUrl, openEvent, pairFromUrl, sealedFetch } from "./session";
+import { sendInPieces } from "./uploads";
 
 /** What the page says when this phone isn't paired. */
 export const notPairedMessage = () => describeFailure({ status: 401 });
@@ -158,83 +159,36 @@ export async function decline(id: string, reason?: string): Promise<void> {
   if (!res.ok) throw new ApiError({ status: res.status });
 }
 
-/** The old shared token, which uploads still send until they move to sealed pieces. */
-function oldAuthHeader(): string | null {
-  try {
-    const token = localStorage.getItem("stc.token");
-    return token ? `Bearer ${token}` : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * POSTs `file` as multipart field `file` with progress. Aborting `signal` aborts the XHR and rejects
- * with an `AbortError` (the Mac discards the partial file).
- */
-function upload<T>(
-  path: string,
-  file: File,
-  onProgress: (pct: number) => void,
-  signal: AbortSignal | undefined,
-  parse: (xhr: XMLHttpRequest) => T,
-): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const auth = oldAuthHeader();
-    if (!auth) {
-      reject(new ApiError({ status: 401 }));
-      return;
-    }
-    const cancelled = () => new DOMException("Upload cancelled", "AbortError");
-    if (signal?.aborted) {
-      reject(cancelled());
-      return;
-    }
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", path);
-    xhr.setRequestHeader("Authorization", auth);
-    xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
-    };
-    xhr.onload = () => {
-      if (xhr.status < 200 || xhr.status >= 300) {
-        reject(new ApiError({ status: xhr.status }));
-        return;
-      }
-      try {
-        resolve(parse(xhr));
-      } catch {
-        reject(new ApiError({ status: xhr.status }));
-      }
-    };
-    const network = () => reject(signal?.aborted ? cancelled() : new ApiError({ network: true }));
-    xhr.onerror = network;
-    xhr.ontimeout = network;
-    xhr.onabort = network;
-    signal?.addEventListener("abort", () => xhr.abort(), { once: true });
-    const body = new FormData();
-    body.append("file", file, file.name);
-    xhr.send(body);
-  });
-}
-
-/** Uploads the answer to a pending request. */
-export function uploadCapture(
+/** Uploads the answer to a pending request, in sealed pieces (`uploads.ts`). `onWaiting` is
+ * true while the computer can't be reached and sending waits to go on by itself. */
+export async function uploadCapture(
   id: string,
   file: File,
   onProgress: (pct: number) => void,
   signal?: AbortSignal,
+  onWaiting?: (waiting: boolean) => void,
 ): Promise<void> {
-  return upload(`/api/requests/${encodeURIComponent(id)}/capture`, file, onProgress, signal, () => undefined);
+  const res = await sendInPieces(file, id, { onProgress, onWaiting, signal });
+  // null: the answer to finish was lost, but the computer took the file.
+  if (res && !res.ok) throw new ApiError({ status: res.status });
 }
 
-/** Uploads a capture the owner started; resolves with where the Mac delivered it. */
-export function uploadFreeCapture(
+/** Uploads a capture the owner started; resolves with where the computer delivered it. */
+export async function uploadFreeCapture(
   file: File,
   onProgress: (pct: number) => void,
   signal?: AbortSignal,
+  onWaiting?: (waiting: boolean) => void,
 ): Promise<FreeCaptureResponse> {
-  return upload("/api/captures", file, onProgress, signal, (xhr) => JSON.parse(xhr.responseText) as FreeCaptureResponse);
+  const res = await sendInPieces(file, undefined, { onProgress, onWaiting, signal });
+  if (!res) {
+    // The answer to finish was lost after the computer took the file, so where it went is
+    // unknown; every capture is saved to the save folder, so that much is true, and saying
+    // "failed" would invite sending it twice.
+    return { id: "", kind: "file", delivery: { mode: "folder", result: "saved" } };
+  }
+  if (!res.ok) throw new ApiError({ status: res.status });
+  return (await res.json()) as FreeCaptureResponse;
 }
 
 async function deliveryCall(method: string, body?: { mode: DeliveryMode }): Promise<DeliverySettings> {

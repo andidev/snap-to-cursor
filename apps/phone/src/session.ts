@@ -284,26 +284,18 @@ function isEnvelope(v: unknown): v is Envelope {
   return !!e && typeof e === "object" && typeof e.v === "number" && typeof e.n === "string" && typeof e.c === "string";
 }
 
-/** One sealed request, as `phone_auth.rs` documents it. Throws on a network error. */
-async function sendSealed(
+/** Sends `body` (sealed by the caller) and reads the answer: the computer's plain refusals, or
+ * an answer sealed for this request's `method`, `path` and `nonce`. Throws on a network error. */
+async function exchange(
   s: Session,
   method: string,
   path: string,
-  body: unknown,
+  nonce: string,
+  headers: Record<string, string>,
+  body: Uint8Array<ArrayBuffer> | undefined,
   signal: AbortSignal | undefined,
 ): Promise<SealedResponse> {
-  const time = String(computerTime());
-  const nonce = randomNonce();
-  const reqAad = aad(["req", method, path, time, nonce]);
-  const headers: Record<string, string> = { "X-Phone": s.id, "X-Time": time, "X-Nonce": nonce };
-  let sealed: Uint8Array<ArrayBuffer> | undefined;
-  if (body === undefined) {
-    headers["X-Seal"] = b64u(sealRaw(s.key, reqAad, new Uint8Array()));
-  } else {
-    sealed = sealRaw(s.key, reqAad, utf8(JSON.stringify(body))) as Uint8Array<ArrayBuffer>;
-    headers["Content-Type"] = "application/octet-stream";
-  }
-  const res = await fetch(path, { method, headers, body: sealed, cache: "no-store", signal });
+  const res = await fetch(path, { method, headers, body, cache: "no-store", signal });
   const text = await res.text();
   let parsed: unknown = null;
   try {
@@ -330,19 +322,58 @@ async function sendSealed(
   return { status: res.status, ok: res.ok, reason, json };
 }
 
-/**
- * A sealed `/api` call under this phone's key; `body` is the JSON the route takes. Retried once,
- * freshly sealed, after a refusal for its time (400 `stale_time`) or seal (401 with `time_ms`),
- * now on the computer's clock; never after 401 `unknown_phone`, which forgets the key. After a
- * network error it is tried again after 1, 2 and 5 s (`retry: false`: not at all), then throws
- * `ApiError({network: true})`. Throws `ApiError({status: 401})` when this copy isn't paired.
- */
-export async function sealedFetch(
+/** The headers every sealed call carries, with a fresh time and nonce. */
+function freshHeaders(s: Session) {
+  const time = String(computerTime());
+  const nonce = randomNonce();
+  return { time, nonce, headers: { "X-Phone": s.id, "X-Time": time, "X-Nonce": nonce } as Record<string, string> };
+}
+
+/** One sealed request, as `phone_auth.rs` documents it. Throws on a network error. */
+function sendSealed(
+  s: Session,
   method: string,
   path: string,
-  body?: unknown,
-  opts: { retry?: boolean; signal?: AbortSignal } = {},
+  body: unknown,
+  signal: AbortSignal | undefined,
 ): Promise<SealedResponse> {
+  const { time, nonce, headers } = freshHeaders(s);
+  const reqAad = aad(["req", method, path, time, nonce]);
+  let sealed: Uint8Array<ArrayBuffer> | undefined;
+  if (body === undefined) {
+    headers["X-Seal"] = b64u(sealRaw(s.key, reqAad, new Uint8Array()));
+  } else {
+    sealed = sealRaw(s.key, reqAad, utf8(JSON.stringify(body))) as Uint8Array<ArrayBuffer>;
+    headers["Content-Type"] = "application/octet-stream";
+  }
+  return exchange(s, method, path, nonce, headers, sealed, signal);
+}
+
+/** One upload piece: no `X-Seal`, the piece sealed with its own associated data. */
+function sendPiece(
+  s: Session,
+  uploadId: string,
+  n: number,
+  last: boolean,
+  piece: Uint8Array,
+  signal: AbortSignal | undefined,
+): Promise<SealedResponse> {
+  const { time, nonce, headers } = freshHeaders(s);
+  headers["Content-Type"] = "application/octet-stream";
+  const pieceAad = aad(["piece", uploadId, String(n), last ? "1" : "0", time, nonce]);
+  const sealed = sealRaw(s.key, pieceAad, piece) as Uint8Array<ArrayBuffer>;
+  const path = `/api/uploads/${encodeURIComponent(uploadId)}/${n}`;
+  return exchange(s, "PUT", path, nonce, headers, sealed, signal);
+}
+
+interface SealedOpts {
+  /** False: a network error throws at once, for calls that mustn't be repeated blindly. */
+  retry?: boolean;
+  signal?: AbortSignal;
+}
+
+/** Sends with this phone's key until an answer counts; see `sealedFetch`. */
+async function withKey(send: (s: Session) => Promise<SealedResponse>, opts: SealedOpts): Promise<SealedResponse> {
   let networkTries = 0;
   let refusedOnce = false;
   for (;;) {
@@ -350,7 +381,7 @@ export async function sealedFetch(
     if (!s) throw new ApiError({ status: 401 });
     let res: SealedResponse;
     try {
-      res = await sendSealed(s, method, path, body, opts.signal);
+      res = await send(s);
     } catch {
       if (opts.signal?.aborted || opts.retry === false || networkTries >= NETWORK_RETRY_MS.length) {
         throw new ApiError({ network: true });
@@ -369,6 +400,33 @@ export async function sealedFetch(
     }
     return res;
   }
+}
+
+/**
+ * A sealed `/api` call under this phone's key; `body` is the JSON the route takes. Retried once,
+ * freshly sealed, after a refusal for its time (400 `stale_time`) or seal (401 with `time_ms`),
+ * now on the computer's clock; never after 401 `unknown_phone`, which forgets the key. After a
+ * network error it is tried again after 1, 2 and 5 s (`retry: false`: not at all), then throws
+ * `ApiError({network: true})`. Throws `ApiError({status: 401})` when this copy isn't paired.
+ */
+export function sealedFetch(method: string, path: string, body?: unknown, opts: SealedOpts = {}): Promise<SealedResponse> {
+  return withKey((s) => sendSealed(s, method, path, body, opts.signal), opts);
+}
+
+/**
+ * `PUT /api/uploads/{uploadId}/{n}`: piece `n` of an upload, `last` for the final one, sealed
+ * afresh for every attempt. Refusals as for `sealedFetch`; a network error throws at once
+ * (`ApiError({network: true})`): the caller retries pieces on its own schedule. The answers
+ * are never sealed: only `status` and `reason` count.
+ */
+export function sealedPiece(
+  uploadId: string,
+  n: number,
+  last: boolean,
+  piece: Uint8Array,
+  signal?: AbortSignal,
+): Promise<SealedResponse> {
+  return withKey((s) => sendPiece(s, uploadId, n, last, piece, signal), { retry: false, signal });
 }
 
 /** The event stream's URL for this phone, MAC'd with a fresh time and nonce; null if unpaired. */

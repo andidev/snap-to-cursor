@@ -133,7 +133,7 @@ describe("an agent's request", () => {
     setup([photoReq]);
     const file = pickPhoto();
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
-    expect(uploadCapture).toHaveBeenCalledWith("abc12345", file, expect.any(Function), expect.any(AbortSignal));
+    expect(uploadCapture).toHaveBeenCalledWith("abc12345", file, expect.any(Function), expect.any(AbortSignal), expect.any(Function));
     expect(uploadFreeCapture).not.toHaveBeenCalled();
     expect(screen.getByRole("img").getAttribute("src")).toBe("blob:preview");
     expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
@@ -147,7 +147,7 @@ describe("an agent's request", () => {
   it("the other buttons answer it too", async () => {
     setup([photoReq]);
     const file = pickVideo();
-    expect(uploadCapture).toHaveBeenCalledWith("abc12345", file, expect.any(Function), expect.any(AbortSignal));
+    expect(uploadCapture).toHaveBeenCalledWith("abc12345", file, expect.any(Function), expect.any(AbortSignal), expect.any(Function));
     expect(uploadFreeCapture).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.getByText("Sent to the agent")).toBeTruthy());
   });
@@ -197,6 +197,45 @@ describe("an agent's request", () => {
     expect(screen.getByText("Retake")).toBeTruthy();
     expect(screen.getByText("the whiteboard")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.getByText("Sent to the agent")).toBeTruthy());
+    expect(uploadCapture).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(uploadCapture).mock.calls[1][1]).toBe(file);
+  });
+
+  it("while the computer is out of reach it says sending waits, and goes on", async () => {
+    let report: (pct: number) => void = () => {};
+    let wait: (waiting: boolean) => void = () => {};
+    let finish: () => void = () => {};
+    vi.mocked(uploadCapture).mockImplementation(
+      (_id, _file, onProgress, _signal, onWaiting) =>
+        new Promise<void>((resolve) => {
+          report = onProgress;
+          wait = onWaiting!;
+          finish = resolve;
+        }),
+    );
+    setup([photoReq]);
+    pickPhoto();
+    act(() => report(40));
+    act(() => wait(true));
+    expect(screen.getByText("Waiting for the network…")).toBeTruthy();
+    expect(screen.getByText("40% is already on your Mac. Sending continues on its own.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+    act(() => wait(false));
+    expect(screen.queryByText("Waiting for the network…")).toBeNull();
+    expect(screen.getByText("Sending… 40%")).toBeTruthy();
+    act(() => finish());
+    await waitFor(() => expect(screen.getByText("Sent to the agent")).toBeTruthy());
+  });
+
+  it("after 10 minutes out of reach it offers Send again, from the same file", async () => {
+    vi.mocked(uploadCapture).mockRejectedValueOnce(new ApiError({ expired: true })).mockResolvedValueOnce();
+    setup([photoReq]);
+    const file = pickPhoto();
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Couldn't finish sending"));
+    expect(screen.getByText("Your Mac was out of reach for more than 10 minutes.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Send again" }));
     await waitFor(() => expect(screen.getByText("Sent to the agent")).toBeTruthy());
     expect(uploadCapture).toHaveBeenCalledTimes(2);
     expect(vi.mocked(uploadCapture).mock.calls[1][1]).toBe(file);
@@ -489,7 +528,7 @@ describe("the File button", () => {
     setup([photoReq]);
     const shot = new File(["x"], "shot.png", { type: "image/png" });
     fireEvent.change(fileInput(), { target: { files: [shot] } });
-    expect(uploadCapture).toHaveBeenCalledWith("abc12345", shot, expect.any(Function), expect.any(AbortSignal));
+    expect(uploadCapture).toHaveBeenCalledWith("abc12345", shot, expect.any(Function), expect.any(AbortSignal), expect.any(Function));
     expect(uploadFreeCapture).not.toHaveBeenCalled();
   });
 });

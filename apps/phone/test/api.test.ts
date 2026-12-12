@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { connectEvents, decline, getDelivery, notPairedMessage, putDelivery, uploadCapture, uploadFreeCapture } from "../src/api";
+import { connectEvents, decline, getDelivery, notPairedMessage, putDelivery } from "../src/api";
 import { computerTime, pairFromUrl, wasRevoked } from "../src/session";
 import { FakeComputer } from "./fakeComputer";
 
@@ -284,111 +284,7 @@ describe("decline", () => {
   });
 });
 
-class FakeXhr {
-  static last: FakeXhr;
-  status = 0;
-  headers: Record<string, string> = {};
-  upload: { onprogress: ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null } = {
-    onprogress: null,
-  };
-  onload: (() => void) | null = null;
-  onerror: (() => void) | null = null;
-  ontimeout: (() => void) | null = null;
-  onabort: (() => void) | null = null;
-  method = "";
-  url = "";
-  sent: unknown;
-  aborted = false;
-  constructor() {
-    FakeXhr.last = this;
-  }
-  open(m: string, u: string) {
-    this.method = m;
-    this.url = u;
-  }
-  setRequestHeader(k: string, v: string) {
-    this.headers[k] = v;
-  }
-  send(b: unknown) {
-    this.sent = b;
-  }
-  abort() {
-    this.aborted = true;
-    this.onabort?.();
-  }
-}
-
-// Uploads still go the old way until they move to sealed pieces.
-describe("uploadCapture", () => {
-  beforeEach(() => {
-    vi.stubGlobal("XMLHttpRequest", FakeXhr);
-    localStorage.setItem("stc.token", "tok");
-  });
-  afterEach(() => vi.unstubAllGlobals());
-
-  it("posts to the capture route, reports progress, resolves on 201", async () => {
-    const onProgress = vi.fn();
-    const p = uploadCapture("abc", new File(["x"], "a.jpg"), onProgress);
-    const x = FakeXhr.last;
-    expect(x.method).toBe("POST");
-    expect(x.url).toBe("/api/requests/abc/capture");
-    expect(x.headers.Authorization).toBe("Bearer tok");
-    x.upload.onprogress?.({ lengthComputable: true, loaded: 1, total: 4 });
-    expect(onProgress).toHaveBeenCalledWith(25);
-    x.status = 201;
-    x.onload?.();
-    await expect(p).resolves.toBeUndefined();
-  });
-
-  it("rejects with the status copy", async () => {
-    const p = uploadCapture("abc", new File(["x"], "a.jpg"), vi.fn());
-    FakeXhr.last.status = 415;
-    FakeXhr.last.onload?.();
-    await expect(p).rejects.toThrow("That's the wrong kind of file for this request.");
-  });
-
-  it("rejects with the network copy", async () => {
-    const p = uploadCapture("abc", new File(["x"], "a.jpg"), vi.fn());
-    FakeXhr.last.onerror?.();
-    await expect(p).rejects.toThrow("Can't reach your Mac");
-  });
-
-  it("aborting the signal aborts the upload and rejects with an AbortError", async () => {
-    const controller = new AbortController();
-    const p = uploadCapture("abc", new File(["x"], "a.jpg"), vi.fn(), controller.signal);
-    controller.abort();
-    expect(FakeXhr.last.aborted).toBe(true);
-    await expect(p).rejects.toMatchObject({ name: "AbortError" });
-  });
-});
-
-describe("uploadFreeCapture", () => {
-  beforeEach(() => {
-    vi.stubGlobal("XMLHttpRequest", FakeXhr);
-    localStorage.setItem("stc.token", "tok");
-  });
-  afterEach(() => vi.unstubAllGlobals());
-
-  it("posts to /api/captures and resolves with the parsed delivery", async () => {
-    const p = uploadFreeCapture(new File(["x"], "a.jpg"), vi.fn());
-    const x = FakeXhr.last;
-    expect(x.method).toBe("POST");
-    expect(x.url).toBe("/api/captures");
-    expect(x.headers.Authorization).toBe("Bearer tok");
-    x.status = 200;
-    (x as unknown as { responseText: string }).responseText =
-      '{"id":"c1","kind":"photo","delivery":{"mode":"paste","result":"pasted","app":"Cursor"}}';
-    x.onload?.();
-    await expect(p).resolves.toMatchObject({ id: "c1", delivery: { result: "pasted", app: "Cursor" } });
-  });
-
-  it("rejects with the status copy", async () => {
-    const p = uploadFreeCapture(new File(["x"], "a.jpg"), vi.fn());
-    FakeXhr.last.status = 415;
-    FakeXhr.last.onload?.();
-    await expect(p).rejects.toThrow("wrong kind of file");
-  });
-});
+// Uploads: see uploads.test.ts.
 
 describe("delivery settings calls", () => {
   beforeEach(paired);

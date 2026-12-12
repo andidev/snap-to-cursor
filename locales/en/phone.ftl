@@ -79,6 +79,19 @@ phone-other-tab = SnapToCursor is open in another tab. You can close this one.
 phone-use-this-tab = Use this tab
 # $percent is a whole number.
 phone-sending = Sending… { $percent }%
+# While sending waits for the computer to answer again. $pct is a whole number.
+phone-sending-waiting = Waiting for the network…
+phone-sending-waiting-detail = { $pct }% is already on your { $computer ->
+        [mac] Mac
+       *[pc] PC
+    }. Sending continues on its own.
+# When the computer couldn't be reached for 10 minutes and the upload was dropped.
+phone-sending-expired = Couldn't finish sending
+phone-sending-expired-detail = Your { $computer ->
+        [mac] Mac
+       *[pc] PC
+    } was out of reach for more than 10 minutes.
+phone-send-again = Send again
 phone-paste-again = Paste again
 phone-ok = OK
 # Above a request when several wait. $count is how many.
