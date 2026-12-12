@@ -220,6 +220,8 @@ function ScreenshotEditor() {
   const history = useRef(new History({ marks: [], selected: [], lastColor: "red", lastSize: "m", lastHide: rememberedHide() }));
   const [doc, setDoc] = useState<Doc>(history.current.doc);
   const [tool, setTool] = useState<Tool>("arrow");
+  /** Where the pointer rests over empty image with the Step tool: the preview badge goes there. */
+  const [hover, setHover] = useState<Pt | null>(null);
   /** `select`: the unselected mark a draw started on, selected instead if the press stays a click. */
   /** The gesture in progress; `last` is where the pointer last was, to redraw when ⇧ or ⌥ change. */
   const gesture = useRef<(Gesture & { moved?: boolean; select?: string; last?: Pt }) | null>(null);
@@ -339,10 +341,15 @@ function ScreenshotEditor() {
 
   useLayoutEffect(() => {
     const ctx = canvas.current?.getContext("2d");
-    if (ctx && bitmap) drawDoc(ctx, bitmap, shown, frame, density);
+    // With the Step tool, a faint copy of the next badge follows the pointer.
+    const preview: StepMark | undefined =
+      tool === "step" && hover
+        ? { id: "preview", kind: "step", at: hover, style: doc.lastStep ?? "number", color: doc.lastColor, size: doc.lastSize }
+        : undefined;
+    if (ctx && bitmap) drawDoc(ctx, bitmap, shown, frame, density, preview);
     // The frame follows the window's size, which `canvasW`/`canvasH` carry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bitmap, shown, canvasW, canvasH, frame.x, frame.y, density]);
+  }, [bitmap, shown, canvasW, canvasH, frame.x, frame.y, density, hover, tool]);
 
   // ---- Text ---------------------------------------------------------------------------------
 
@@ -499,6 +506,7 @@ function ScreenshotEditor() {
     if (e.button !== 0 || !init || finishing.current || onTitleBar(e)) return;
     // Keeps the focus (and the text field's) where it is, and stops text selection.
     e.preventDefault();
+    setHover(null);
     if (editRef.current) {
       // The press ends the typing and, with Arrow, Rectangle or Hide, goes on as any press:
       // a drag from empty space draws without a click elsewhere first.
@@ -559,6 +567,7 @@ function ScreenshotEditor() {
       size: d.lastSize,
       select: hit ?? undefined,
       look: tool === "blur" ? d.lastHide : undefined,
+      style: tool === "step" ? (d.lastStep ?? "number") : undefined,
     };
   };
 
@@ -598,6 +607,7 @@ function ScreenshotEditor() {
       if (sel && h >= 0) setCursor(handleCursor(sel, h));
       else if (bendAt(sel, p) >= 0) setCursor("crosshair");
       else setCursor(over && d.selected.includes(over) ? "move" : tool === "text" ? "text" : "crosshair");
+      setHover(tool === "step" && !over && !(sel && h >= 0) && bendAt(sel, p) < 0 ? p : null);
       return;
     }
     // Resizing keeps its pointer, even once the mouse is off the handle.
@@ -635,6 +645,11 @@ function ScreenshotEditor() {
       // A click: select the mark it was on, or nothing. On a selected mark, just that one;
       // with ⇧, it toggles (a mark the press just added stays).
       let ids: string[];
+      if (g.kind === "draw" && g.tool === "step" && !g.select) {
+        // A click on empty image with the Step tool adds the next badge.
+        apply({ type: "add", mark: gestureMark(g, g.down) });
+        return;
+      }
       if (g.kind === "draw") ids = g.select ? [g.select] : [];
       else if (g.kind === "move") ids = !g.shift ? [g.hit] : g.added ? now : now.filter((id) => id !== g.hit);
       else ids = now;
@@ -776,6 +791,7 @@ function ScreenshotEditor() {
       className={`fixed inset-0 flex select-none items-center justify-center overflow-hidden ${EDITOR_BACKDROP}`}
       style={{ cursor }}
       onMouseDown={onMouseDown}
+      onMouseLeave={() => setHover(null)}
       onDoubleClick={onDoubleClick}
     >
       <EditorChrome />
@@ -1201,6 +1217,7 @@ const tools = (t: TFn): { tool: Tool; glyph: string; label: string; key: string;
   { tool: "arrow", glyph: "↗", label: t("editor-tool-arrow"), key: "A", alias: "L" },
   { tool: "box", glyph: "▢", label: t("editor-tool-rectangle"), key: "R" },
   { tool: "text", glyph: "T", label: t("editor-tool-text"), key: "T" },
+  { tool: "step", glyph: "①", label: t("editor-tool-step"), key: "N", title: t("editor-tool-step-hint") },
   { tool: "pencil", glyph: "✎", label: t("editor-tool-pencil"), key: "P" },
   { tool: "blur", glyph: "▦", label: t("editor-tool-hide"), key: "H", title: t("editor-tool-hide-hint") },
 ];

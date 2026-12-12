@@ -15,7 +15,7 @@ import { Provider } from "../src/i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { drawDoc, flatten } from "../src/screenshot/draw";
-import type { Mark } from "../src/screenshot/marks";
+import { stepLabels, type Mark } from "../src/screenshot/marks";
 import Editor from "../src/screenshot/Editor";
 
 type Handler = (e: { payload: unknown }) => void;
@@ -257,6 +257,72 @@ describe("screenshot editor", () => {
     // Selected, it moves when dragged by its line.
     drag(stage, [130, 120], [130, 220]);
     expect((painted()[0] as Extract<Mark, { kind: "pencil" }>).points[0]).toEqual({ x: 100, y: 200 });
+  });
+
+  it("n_picks_the_step_tool_and_its_button_sits_after_text", async () => {
+    await renderEditor();
+    key("n");
+    expect(screen.getByRole("button", { name: "Step" }).getAttribute("aria-pressed")).toBe("true");
+    const names = screen.getAllByRole("button").map((b) => b.getAttribute("aria-label"));
+    const order = ["Arrow", "Rectangle", "Text", "Step", "Pencil", "Hide"];
+    expect(names.filter((n) => order.includes(n ?? ""))).toEqual(order);
+  });
+
+  it("each_click_with_the_step_tool_adds_the_next_badge", async () => {
+    const stage = await renderEditor({ mark_color: "blue", mark_size: "l" });
+    key("n");
+    click(stage, 100, 100);
+    click(stage, 300, 100);
+    click(stage, 500, 100);
+    const marks = painted();
+    expect(marks).toMatchObject([
+      { kind: "step", at: { x: 100, y: 100 }, color: "blue", size: "l" },
+      { kind: "step", at: { x: 300, y: 100 } },
+      { kind: "step", at: { x: 500, y: 100 } },
+    ]);
+    expect([...stepLabels(marks).values()]).toEqual(["1", "2", "3"]);
+  });
+
+  it("a_click_on_a_mark_with_the_step_tool_selects_it", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 100]);
+    click(stage, 700, 500); // deselect
+    expect(menu()).toBeNull();
+    key("n");
+    click(stage, 150, 100);
+    expect(painted()).toHaveLength(1);
+    expect(menu()).not.toBeNull();
+  });
+
+  it("alt_drag_copy_of_step_one_takes_the_next_number", async () => {
+    const stage = await renderEditor();
+    key("n");
+    click(stage, 100, 100);
+    click(stage, 300, 100);
+    click(stage, 100, 100); // selects step 1
+    drag(stage, [100, 100], [100, 300], { altKey: true });
+    const marks = painted();
+    expect(marks).toHaveLength(3);
+    expect(marks[2]).toMatchObject({ kind: "step", at: { x: 100, y: 300 } });
+    expect(stepLabels(marks).get(marks[2].id)).toBe("3");
+  });
+
+  it("the_preview_follows_the_pointer_only_with_the_step_tool", async () => {
+    const stage = await renderEditor();
+    const preview = () => {
+      const c = vi.mocked(drawDoc).mock.calls;
+      return c[c.length - 1][5];
+    };
+    fireEvent.mouseMove(window, { clientX: 200, clientY: 200 });
+    expect(preview()).toBeUndefined();
+    key("n");
+    fireEvent.mouseMove(window, { clientX: 220, clientY: 240 });
+    expect(preview()).toMatchObject({ kind: "step", at: { x: 220, y: 240 }, style: "number" });
+    fireEvent.mouseLeave(stage);
+    expect(preview()).toBeUndefined();
+    fireEvent.mouseMove(window, { clientX: 220, clientY: 240 });
+    key("a");
+    expect(preview()).toBeUndefined();
   });
 
   it("l_picks_the_arrow_tool_like_figma", async () => {

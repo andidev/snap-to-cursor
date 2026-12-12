@@ -242,6 +242,9 @@ editor-delete-all = Radera alla
 editor-tool-arrow = Pil
 editor-tool-rectangle = Rektangel
 editor-tool-text = Text
+editor-tool-step = Steg
+# (N) is the tool's key: keep it.
+editor-tool-step-hint = Steg (N): varje klick lägger till nästa nummer. Välj 1 eller A på ett markerat steg
 editor-tool-pencil = Penna
 editor-tool-hide = Dölj
 # (H) is the tool's key: keep it.

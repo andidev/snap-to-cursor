@@ -242,6 +242,9 @@ editor-delete-all = Delete all
 editor-tool-arrow = Arrow
 editor-tool-rectangle = Rectangle
 editor-tool-text = Text
+editor-tool-step = Step
+# (N) is the tool's key: keep it.
+editor-tool-step-hint = Step (N): each click adds the next number. Pick 1 or A on a selected step
 editor-tool-pencil = Pencil
 editor-tool-hide = Hide
 # (H) is the tool's key: keep it.
