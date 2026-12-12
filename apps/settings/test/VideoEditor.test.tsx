@@ -427,6 +427,67 @@ describe("video editor", () => {
       expect(calls("recording_set_trim")[0][1]).toEqual({ startMs: 20_400, endMs: 21_400 });
     });
 
+    it("a_dragged_range_follows_the_pointer_and_the_play_head_stays_where_it_was_let_go", async () => {
+      await mount();
+      const track = screen.getByTestId("track");
+      // Left to right, 0:10.0 to 0:10.3: under a second, shown as dragged, no jump.
+      await act(async () => {
+        fireEvent.pointerDown(track, { clientX: 300, button: 0 });
+        fireEvent.pointerMove(window, { clientX: 310 });
+      });
+      expect(screen.getByTestId("kept").textContent).toBe("0.3 s");
+      // The play head is the dragged end (on its handle, so the handle's time says it), and the
+      // player shows it.
+      expect(screen.queryByTestId("playhead-time")).toBeNull();
+      expect(video().currentTime).toBeCloseTo(10.366, 2);
+      await act(async () => {
+        fireEvent.pointerMove(window, { clientX: 480 });
+        fireEvent.pointerUp(window, { clientX: 480 });
+      });
+      await settle();
+      expect(calls("recording_set_trim")).toHaveLength(1);
+      expect(calls("recording_set_trim")[0][1]).toEqual({ startMs: 10_031, endMs: 16_050 });
+      // It stays at the end let go, not back at the start.
+      expect(video().currentTime).toBeCloseTo(16.05, 2);
+    });
+
+    it("a_range_let_go_under_a_second_grows_to_one_and_the_play_head_goes_with_its_end", async () => {
+      await mount();
+      const track = screen.getByTestId("track");
+      await act(async () => {
+        fireEvent.pointerDown(track, { clientX: 300, button: 0 });
+        fireEvent.pointerMove(window, { clientX: 310 });
+        fireEvent.pointerUp(window, { clientX: 310 });
+      });
+      await settle();
+      expect(calls("recording_set_trim")[0][1]).toEqual({ startMs: 10_031, endMs: 11_031 });
+      expect(video().currentTime).toBeCloseTo(11.031, 2);
+    });
+
+    it("a_double_click_outside_the_kept_range_keeps_the_whole_take_as_one_undo", async () => {
+      await mount();
+      const track = screen.getByTestId("track");
+      // Inside the kept range (0:10.7): only the play head moves.
+      await act(async () => {
+        fireEvent.doubleClick(track, { clientX: 320 });
+      });
+      expect(calls("recording_set_trim")).toHaveLength(0);
+      // Outside it (0:00.6): the whole take.
+      await act(async () => {
+        fireEvent.pointerDown(track, { clientX: 20, button: 0 });
+        fireEvent.pointerUp(window, { clientX: 20 });
+        fireEvent.doubleClick(track, { clientX: 20 });
+      });
+      await settle();
+      expect(calls("recording_set_trim")).toHaveLength(1);
+      expect(calls("recording_set_trim")[0][1]).toEqual({ startMs: 0, endMs: 21_400 });
+      // The play head stays where the click put it.
+      expect(video().currentTime).toBeCloseTo(0.669, 2);
+      await key("z", window, { metaKey: true });
+      expect(screen.getByTestId("start-time").textContent).toBe("0:03.1");
+      expect(screen.getByTestId("end-time").textContent).toBe("0:18.6");
+    });
+
     it("the_play_head_time_hides_on_a_handle_and_hovering_shows_where_a_click_goes", async () => {
       await mount();
       // Opened at the kept start: the handle's own time says it.

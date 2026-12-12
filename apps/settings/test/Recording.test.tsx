@@ -580,6 +580,37 @@ describe("recording pill", () => {
     expect(calls("recording_confirm")).toHaveLength(1);
   });
 
+  it("pill_counts_each_second_itself_between_the_apps_updates", async () => {
+    vi.useFakeTimers();
+    try {
+      current = state({ phase: "recording", elapsed_ms: 1_900 });
+      await mount(<RecPill />);
+      const time = () => screen.getByTestId("rec-time").textContent;
+      expect(time()).toBe("0:01");
+      // On the second, with no update from the app.
+      await act(async () => vi.advanceTimersByTime(100));
+      expect(time()).toBe("0:02");
+      await act(async () => vi.advanceTimersByTime(999));
+      expect(time()).toBe("0:02");
+      await act(async () => vi.advanceTimersByTime(1));
+      expect(time()).toBe("0:03");
+      // An update a little behind (it was on its way) doesn't step the time back.
+      await push(state({ phase: "recording", elapsed_ms: 2_950 }));
+      expect(time()).toBe("0:03");
+      // Paused, it stands still.
+      await push(state({ phase: "paused", elapsed_ms: 3_100 }));
+      await act(async () => vi.advanceTimersByTime(5_000));
+      expect(time()).toBe("0:03");
+      // Restarted: back to 0.
+      await push(state({ phase: "recording", elapsed_ms: 0 }));
+      expect(time()).toBe("0:00");
+      await act(async () => vi.advanceTimersByTime(1_000));
+      expect(time()).toBe("0:01");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("pill_says_esc_goes_back_only_in_the_first_seconds", async () => {
     current = state({ phase: "recording", elapsed_ms: 1_200, pill_tip: "below" });
     await mount(<RecPill />);

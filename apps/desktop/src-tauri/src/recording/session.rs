@@ -130,7 +130,9 @@ struct Take {
     mic_device: Option<String>,
     /// The mic is muted (the pill's Mic button): the take goes on with silence.
     mic_muted: bool,
-    tap: Option<TapWriter>,
+    /// The tap's writer, under its own lock: a frame is converted and written without the
+    /// session's, so the pill's ticker never waits on one. Emptied when the take stops.
+    tap: Option<Arc<Mutex<Option<TapWriter>>>>,
     reopened: bool,
     /// The mic's level while it recorded, one byte (0–255) per [`LEVEL_SLOT_MS`] of take time;
     /// saved as [`LEVELS_FILE`] when the take stops, for the editor's waveform.
@@ -786,7 +788,12 @@ impl RecSession {
                 return Err(e);
             }
         };
-        if let Some(w) = take.tap.take() {
+        // Waits for a frame being written, then no more go in.
+        let writer = take
+            .tap
+            .take()
+            .and_then(|t| t.lock().unwrap_or_else(|e| e.into_inner()).take());
+        if let Some(w) = writer {
             if let Err(e) = w.finish() {
                 eprintln!("writing the tap index failed: {e}");
             }
@@ -987,26 +994,17 @@ impl RecSession {
     }
 
     fn event(&self, gen: u64, ev: RecorderEvent) {
+        let ev = match ev {
+            RecorderEvent::Frame(f) => return self.tap_frame(gen, &f),
+            ev => ev,
+        };
         let mut st = self.lock();
         if st.gen != gen || !matches!(st.phase, Phase::Recording | Phase::Paused) {
             return;
         }
         let take = st.take.as_mut().expect("a take while recording");
         match ev {
-            RecorderEvent::Frame(f) => {
-                if take.tap.is_none() {
-                    let size = take.bounds.map_or((f.width, f.height), |(r, s)| {
-                        ((r.w * s).round() as u32, (r.h * s).round() as u32)
-                    });
-                    match TapWriter::new(&take.dir, size) {
-                        Ok(w) => take.tap = Some(w),
-                        Err(e) => eprintln!("starting the tap failed: {e}"),
-                    }
-                }
-                if let Some(Err(e)) = take.tap.as_mut().map(|w| w.push(&f)) {
-                    eprintln!("writing a tap frame failed: {e}");
-                }
-            }
+            RecorderEvent::Frame(_) => unreachable!("frames go to tap_frame"),
             RecorderEvent::Click { at, t_ms } => {
                 // The recorder stamped it while recording (it sends none while paused), so
                 // a click handled just after a pause still counts.
@@ -1042,6 +1040,34 @@ impl RecSession {
                     eprintln!("stopping after a lost source failed: {e:#}");
                 }
             }
+        }
+    }
+
+    /// A frame for the tap: the session is held only to find the writer (the first frame makes
+    /// it), not while the frame is converted and written.
+    fn tap_frame(&self, gen: u64, f: &crate::recording::tap::TapFrame) {
+        let tap = {
+            let mut st = self.lock();
+            if st.gen != gen || !matches!(st.phase, Phase::Recording | Phase::Paused) {
+                return;
+            }
+            let take = st.take.as_mut().expect("a take while recording");
+            if take.tap.is_none() {
+                let size = take.bounds.map_or((f.width, f.height), |(r, s)| {
+                    ((r.w * s).round() as u32, (r.h * s).round() as u32)
+                });
+                match TapWriter::new(&take.dir, size) {
+                    Ok(w) => take.tap = Some(Arc::new(Mutex::new(Some(w)))),
+                    Err(e) => eprintln!("starting the tap failed: {e}"),
+                }
+            }
+            take.tap.clone()
+        };
+        let Some(tap) = tap else { return };
+        let mut writer = tap.lock().unwrap_or_else(|e| e.into_inner());
+        // None: the take stopped meanwhile.
+        if let Some(Err(e)) = writer.as_mut().map(|w| w.push(f)) {
+            eprintln!("writing a tap frame failed: {e}");
         }
     }
 
@@ -2194,6 +2220,37 @@ mod tests {
         r.s.tick();
         assert_eq!(r.s.phase(), Phase::Editing);
         assert!(dir.join("take.mov").exists());
+    }
+
+    /// The pill's time froze for seconds: each tap frame was converted and written with the
+    /// session held, so the ticker waited on it.
+    #[test]
+    fn a_tap_frame_is_written_without_holding_the_session() {
+        let r = rig();
+        let dir = start(&r);
+        // A big frame: converting and writing it takes a while.
+        let big = frame(0, 2400, 1600, &[]);
+        let s = r.s.clone();
+        let writing = std::thread::spawn(move || {
+            let t = Instant::now();
+            s.on_event(RecorderEvent::Frame(big));
+            t.elapsed()
+        });
+        let mut worst = Duration::ZERO;
+        while !writing.is_finished() {
+            let t = Instant::now();
+            let _ = r.s.elapsed_ms();
+            worst = worst.max(t.elapsed());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let took = writing.join().unwrap();
+        assert!(took > Duration::from_millis(40), "the frame was too quick to tell: {took:?}");
+        assert!(worst < took / 4, "the session waited {worst:?} on a frame that took {took:?}");
+        let jpgs = std::fs::read_dir(dir.join("tap"))
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "jpg"))
+            .count();
+        assert_eq!(jpgs, 1);
     }
 
     #[test]

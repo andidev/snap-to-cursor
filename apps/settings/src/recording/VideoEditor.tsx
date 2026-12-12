@@ -255,11 +255,15 @@ export default function VideoEditor() {
       ? { start: Math.max(0, Math.min(ms, cur.end - MIN_KEPT_MS)), end: cur.end }
       : { start: cur.start, end: Math.min(total, Math.max(ms, cur.start + MIN_KEPT_MS)) };
 
-  /** A range dragged out on the strip, from `a` to `b` in either order; at least 1 s long. */
-  const ranged = (a: number, b: number): Trim => {
+  /**
+   * A range dragged out on the strip, from `a` to `b` in either order. Let go (`final`), it is
+   * at least 1 s long; mid-drag it is just what was dragged, so it doesn't jump ahead of the
+   * pointer.
+   */
+  const ranged = (a: number, b: number, final: boolean): Trim => {
     let start = Math.min(a, b);
     let end = Math.max(a, b);
-    if (end - start < MIN_KEPT_MS) {
+    if (final && end - start < MIN_KEPT_MS) {
       // Grows the way it was dragged, then the other way at the take's ends.
       if (b >= a) end = Math.min(total, start + MIN_KEPT_MS);
       else start = Math.max(0, end - MIN_KEPT_MS);
@@ -451,18 +455,24 @@ export default function VideoEditor() {
         onSelect={(a, b, final) => {
           trimSeq.current += 1;
           dragFrom.current ??= trimRef.current;
-          const next = ranged(a, b);
+          const next = ranged(a, b, final);
+          // The play head is the end being dragged, as with a handle, and stays there.
+          const end = b >= a ? next.end : next.start;
           if (final) {
             const from = dragFrom.current;
             dragFrom.current = null;
             commitTrim(from, next);
-            seek(next.start);
           } else {
             setTrimState(next);
             setEscArmed(false);
-            // The player follows the end being dragged.
-            skim(b);
           }
+          seek(end);
+        }}
+        onWhole={(ms) => {
+          // A double-click on a cut-off part keeps the whole take again (one undo).
+          const cur = trimRef.current;
+          if (ms >= cur.start && ms <= cur.end) return;
+          commitTrim(cur, { start: 0, end: total });
         }}
         onDrag={(which, ms) => {
           // An answer to an earlier trim must not move the handle back mid-drag.
@@ -531,7 +541,8 @@ export default function VideoEditor() {
  * Under the take: its frames (and the mic's waveform when it has one), the cut-off parts
  * dimmed, two blue handles with their times under them, the kept length on the top edge, and
  * the play head with its time. Hovering shows that moment in the player, a click moves the
- * play head there, and press-and-drag picks a new kept range.
+ * play head there, press-and-drag picks a new kept range, and a double-click on a cut-off part
+ * keeps the whole take again.
  */
 function Filmstrip(p: {
   url: string | null;
@@ -548,6 +559,8 @@ function Filmstrip(p: {
   onSkim: (ms: number | null) => void;
   /** Press and drag on the strip: the range from `a` to `b` is the kept range (`final` on release). */
   onSelect: (a: number, b: number, final: boolean) => void;
+  /** A double-click at `ms`: outside the kept range, the whole take is kept again. */
+  onWhole: (ms: number) => void;
   onDrag: (which: "start" | "end", ms: number) => void;
   onDrop: (which: "start" | "end", ms: number) => void;
   onKey: (which: "start" | "end", e: ReactKeyboardEvent) => void;
@@ -647,6 +660,7 @@ function Filmstrip(p: {
             },
           );
         }}
+        onDoubleClick={(e) => p.onWhole(msAt(e, e.currentTarget.parentElement!))}
         onPointerMove={(e) => {
           if (scrubbing) return;
           const ms = msAt(e, e.currentTarget.parentElement!);

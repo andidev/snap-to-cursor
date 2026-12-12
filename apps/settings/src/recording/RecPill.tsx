@@ -73,6 +73,33 @@ function usePillTips() {
 const DRAG_SLOP = 4;
 
 /**
+ * The recorded time to show: the app's `elapsed_ms`, counted on here between its updates (a
+ * few a second, and late when it is busy), so each second turns on time. An update a little
+ * behind the count (it was on its way) doesn't step it back; a restart does.
+ */
+function useElapsed(s: { elapsed_ms: number } | null, running: boolean): number {
+  const base = useRef({ ms: 0, at: 0, running: false, from: null as object | null });
+  const now = Date.now();
+  const b = base.current;
+  const counted = b.ms + (b.running ? now - b.at : 0);
+  if (s && s !== b.from) {
+    const behind = counted - s.elapsed_ms;
+    const keep = b.running && running && behind > 0 && behind < 1000;
+    base.current = { ms: keep ? counted : s.elapsed_ms, at: now, running, from: s };
+  }
+  const c = base.current;
+  const ms = c.ms + (c.running ? now - c.at : 0);
+  // Renders again on the next whole second while running.
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!running) return;
+    const id = setTimeout(() => setTick((n) => n + 1), 1000 - (ms % 1000));
+    return () => clearTimeout(id);
+  });
+  return ms;
+}
+
+/**
  * Press anywhere on the pill and move: it follows (Rust moves its window, and on release keeps
  * it on the display and saves the spot for the next takes there). A press that doesn't move
  * stays a click. Not on Linux, where the pill stays outside the recorded area.
@@ -125,6 +152,7 @@ export default function RecPill() {
     const un = listen<Ask>("recording://ask", (e) => setAsking(questionOf(e.payload)));
     return () => void un.then((f) => f());
   }, []);
+  const elapsed = useElapsed(s, phase === "recording");
   const tips = usePillTips();
   const drag = usePillDrag(!s?.pill, () => tips.hover(null));
   // The question goes with the recording.
@@ -140,7 +168,7 @@ export default function RecPill() {
     tips.hover(e.target as Element);
   };
   const paused = phase === "paused";
-  const time = fmtTime(s.elapsed_ms);
+  const time = fmtTime(elapsed);
   const ask = (cmd: "recording_discard" | "recording_restart") => {
     invoke<Ask>(cmd)
       .then((a) => setAsking(questionOf(a)))
@@ -227,7 +255,7 @@ export default function RecPill() {
             <button type="button" aria-label={t("rec-stop")} data-tip={t("rec-stop")} data-keys={s.shortcut ? shortcutSymbols(s.shortcut) : undefined} className={DARK_BTN} onClick={() => run("recording_stop")}>
               <span className="h-2.5 w-2.5 rounded-[2px] bg-[#ff453a]" />
               <span
-               
+                data-testid="rec-time"
                 className={`min-w-[34px] text-left font-semibold tabular-nums ${paused ? "animate-pulse" : ""}`}
               >
                 {time}
