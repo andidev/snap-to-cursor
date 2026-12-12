@@ -72,8 +72,12 @@
 //!    - The header refusals below (401 `unknown_phone`, 400 `stale_time`, 401 `bad_seal` for a
 //!      malformed nonce, 409 `replayed`).
 //! 3. `GET /api/uploads/{upload_id}`, sealed: `{"received": [n, …] (ascending), "size"}`, so a
-//!    phone back from a lost connection or a locked screen sends only the missing pieces. 404
-//!    when the upload is gone.
+//!    phone back from a lost connection or a locked screen sends only the missing pieces. For
+//!    an upload that finished in the last 30 minutes (`FINISHED_KEEP`, at most the newest 256):
+//!    `{"finished": true, "status": <finish's HTTP status>, "answer": <finish's JSON body, or its
+//!    text as a JSON string>}`, so a phone whose answer to finish was lost learns it instead of
+//!    finishing again. 404 when the upload is gone (swept, cancelled, forgotten, or the
+//!    computer restarted): the phone never takes a 404 for a finished upload.
 //! 4. `POST /api/uploads/{upload_id}/finish`, sealed, no body. With every piece in: what sending
 //!    the file whole gave: for a free capture 200 `{"id", "kind", "delivery"}`, for a request
 //!    201 `{"ok": true}` (or 404/409 when the request was answered or went away meanwhile; the

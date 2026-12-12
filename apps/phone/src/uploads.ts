@@ -12,8 +12,11 @@ export const IN_FLIGHT = 2;
 export const RETRY_MS = [1000, 2000, 5000];
 export const RETRY_EVERY_MS = 5000;
 /** The computer drops an upload untouched this long; the phone gives up after as long without
- * hearing from it. */
+ * hearing from it, by the wall clock (timers stop while the phone is locked). */
 export const GIVE_UP_MS = 10 * 60_000;
+/** One attempt at a piece, status or finish that hasn't answered in this long is a network
+ * error: a connection left stalled by a Wi-Fi change or a locked screen never would. */
+export const ATTEMPT_TIMEOUT_MS = 60_000;
 
 export interface UploadHooks {
   /** Percent of the file the computer confirmed, piece by piece. */
@@ -26,19 +29,23 @@ export interface UploadHooks {
 
 /**
  * Sends `file` (answering `requestId`, if given) and finishes it. Resolves with the finish
- * answer, or null when the answer to finish was lost and the computer no longer knows the
- * upload: it took it (an upload can only be swept after GIVE_UP_MS without a word, and this
- * gives up first). Rejects with `ApiError({expired: true})` after GIVE_UP_MS without hearing
- * from the computer or when it dropped the upload, `ApiError({status: 401})` when this phone isn't
- * paired, another `ApiError` for other refusals, and an `AbortError` when cancelled.
+ * answer, also when that answer was lost and the status route told it. Rejects with
+ * `ApiError({expired: true})` after GIVE_UP_MS without hearing from the computer or when it no
+ * longer has the upload, `ApiError({status: 401})` when this phone isn't paired, another
+ * `ApiError` for other refusals, and an `AbortError` when cancelled.
  */
-export function sendInPieces(file: File, requestId: string | undefined, hooks: UploadHooks): Promise<SealedResponse | null> {
+export function sendInPieces(file: File, requestId: string | undefined, hooks: UploadHooks): Promise<SealedResponse> {
   return new Upload(file, requestId, hooks).run();
 }
 
 const cancelled = () => new DOMException("Upload cancelled", "AbortError");
 const expired = () => new ApiError({ expired: true });
 const isNetwork = (e: unknown) => e instanceof ApiError && e.failure.network === true;
+
+/** A finish answer the status route kept for a phone whose own copy was lost. */
+function keptAnswer(status: number, answer: unknown): SealedResponse {
+  return { status, ok: status >= 200 && status < 300, reason: null, json: () => Promise.resolve(answer) };
+}
 
 class Upload {
   /** Stops every call in flight when the upload fails, expires or is cancelled. */
@@ -52,6 +59,12 @@ class Upload {
   private waiting = false;
   private percent = 0;
   private watchdog: ReturnType<typeof setTimeout> | undefined;
+  /** `Date.now()` when the computer last answered. */
+  private lastHeard = 0;
+  /** Calls in flight, with the `hidden` count when each started. */
+  private readonly attempts = new Set<{ stop: () => void; hidden: number }>();
+  /** How many times the page was hidden: an attempt from before that may be stalled. */
+  private hidden = 0;
   /** Retries waiting for their time; woken early when the page is shown again. */
   private readonly sleepers = new Set<() => void>();
   /** The page was shown again while waiting: ask the computer what it has before going on. */
@@ -66,15 +79,23 @@ class Upload {
     this.count = Math.ceil(file.size / PIECE_BYTES);
   }
 
-  async run(): Promise<SealedResponse | null> {
+  async run(): Promise<SealedResponse> {
     const { signal } = this.hooks;
     if (signal?.aborted) throw cancelled();
     const onAbort = () => this.fail(cancelled());
     signal?.addEventListener("abort", onAbort, { once: true });
-    // Back from a locked screen or another app: don't wait out the retry.
+    // Back from a locked screen or another app: don't wait out the retry, and don't trust a
+    // connection from before.
     const onVisible = () => {
-      if (document.visibilityState !== "visible" || !this.waiting) return;
+      if (document.visibilityState === "hidden") {
+        this.hidden++;
+        return;
+      }
+      if (this.gaveUp()) return;
+      const stale = [...this.attempts].filter((a) => a.hidden < this.hidden);
+      if (!this.waiting && stale.length === 0) return;
       this.resync = true;
+      for (const a of stale) a.stop();
       for (const wake of [...this.sleepers]) wake();
     };
     document.addEventListener("visibilitychange", onVisible);
@@ -103,8 +124,9 @@ class Upload {
     return `/api/uploads/${encodeURIComponent(this.id)}`;
   }
 
-  private opts() {
-    return { retry: false, signal: this.inner.signal };
+  /** A sealed call through `attempt`, never retried by `sealedFetch` itself. */
+  private call(method: string, path: string, body?: unknown): Promise<SealedResponse> {
+    return this.attempt((signal) => sealedFetch(method, path, body, { retry: false, signal }));
   }
 
   /** The first failure wins; it stops everything else. */
@@ -121,9 +143,42 @@ class Upload {
 
   /** The computer answered: it keeps the upload another GIVE_UP_MS, and so does the phone. */
   private heard() {
-    clearTimeout(this.watchdog);
-    this.watchdog = setTimeout(() => this.fail(expired()), GIVE_UP_MS);
+    this.lastHeard = Date.now();
+    this.arm(GIVE_UP_MS);
     this.setWaiting(false);
+  }
+
+  private arm(ms: number) {
+    clearTimeout(this.watchdog);
+    this.watchdog = setTimeout(() => {
+      if (!this.gaveUp()) this.arm(this.lastHeard + GIVE_UP_MS - Date.now());
+    }, ms);
+  }
+
+  /** Fails the upload when GIVE_UP_MS of wall-clock time passed since the computer answered. */
+  private gaveUp(): boolean {
+    if (Date.now() - this.lastHeard < GIVE_UP_MS) return false;
+    this.fail(expired());
+    return true;
+  }
+
+  /** One call, stopped by a cancel or failure, after ATTEMPT_TIMEOUT_MS, or when the page comes
+   * back after being hidden; a stopped call fails as a network error. */
+  private async attempt<T>(call: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    const entry = { stop, hidden: this.hidden };
+    if (this.inner.signal.aborted) stop();
+    this.inner.signal.addEventListener("abort", stop);
+    const timer = setTimeout(stop, ATTEMPT_TIMEOUT_MS);
+    this.attempts.add(entry);
+    try {
+      return await call(controller.signal);
+    } finally {
+      clearTimeout(timer);
+      this.inner.signal.removeEventListener("abort", stop);
+      this.attempts.delete(entry);
+    }
   }
 
   private setWaiting(waiting: boolean) {
@@ -144,18 +199,27 @@ class Upload {
   /** Waits before retry `attempt + 1` of a failed call: 1 s, 2 s, 5 s, then every 5 s. */
   private async pause(attempt: number) {
     this.check();
-    this.setWaiting(true);
-    await new Promise<void>((resolve) => {
-      const wake = () => {
-        clearTimeout(timer);
-        this.sleepers.delete(wake);
-        resolve();
-      };
-      const timer = setTimeout(wake, RETRY_MS[attempt] ?? RETRY_EVERY_MS);
-      this.sleepers.add(wake);
-    });
+    this.gaveUp();
     this.check();
-    if (this.sendingPieces && (this.resync || this.syncing)) await this.sync();
+    this.setWaiting(true);
+    // Just back from being hidden: retry at once.
+    if (!this.resync && !this.syncing) {
+      await new Promise<void>((resolve) => {
+        const wake = () => {
+          clearTimeout(timer);
+          this.sleepers.delete(wake);
+          resolve();
+        };
+        const timer = setTimeout(wake, RETRY_MS[attempt] ?? RETRY_EVERY_MS);
+        this.sleepers.add(wake);
+      });
+    }
+    this.check();
+    if (this.sendingPieces) {
+      if (this.resync || this.syncing) await this.sync();
+    } else {
+      this.resync = false;
+    }
   }
 
   /** Asks which pieces the computer has, so only the missing ones are sent. */
@@ -163,7 +227,7 @@ class Upload {
     this.resync = false;
     this.syncing ??= (async () => {
       try {
-        const res = await sealedFetch("GET", this.path(), undefined, this.opts());
+        const res = await this.call("GET", this.path());
         this.refusedPhone(res);
         if (res.status === 404) throw expired();
         if (!res.ok) return;
@@ -198,7 +262,7 @@ class Upload {
     for (let attempt = 0; ; attempt++) {
       let res: SealedResponse;
       try {
-        res = await sealedFetch("POST", "/api/uploads", body, this.opts());
+        res = await this.call("POST", "/api/uploads", body);
       } catch (e) {
         this.check();
         if (!isNetwork(e)) throw e;
@@ -256,7 +320,7 @@ class Upload {
       if (this.confirmed.has(n)) return;
       let res: SealedResponse;
       try {
-        res = await sealedPiece(this.id, n, n === this.count - 1, bytes, this.inner.signal);
+        res = await this.attempt((signal) => sealedPiece(this.id, n, n === this.count - 1, bytes, signal));
       } catch (e) {
         this.check();
         if (!isNetwork(e)) throw e;
@@ -275,17 +339,17 @@ class Upload {
   }
 
   /**
-   * `POST …/finish`: its answer, "missing" when pieces must be sent first, or null when the
-   * answer was lost but the computer took the upload. Never sent again blindly: after a network
-   * error the status route says whether the upload is still open (finish again) or gone (taken).
+   * `POST …/finish`: its answer, or "missing" when pieces must be sent first. Never sent again
+   * blindly: after a network error the status route says whether the upload finished (and what
+   * it answered), is still open (finish again), or is gone (expired: never taken for success).
    */
-  private async finish(): Promise<SealedResponse | null | "missing"> {
+  private async finish(): Promise<SealedResponse | "missing"> {
     let lost = false;
     for (let attempt = 0; ; ) {
       if (lost) {
         let status: SealedResponse;
         try {
-          status = await sealedFetch("GET", this.path(), undefined, this.opts());
+          status = await this.call("GET", this.path());
         } catch (e) {
           this.check();
           if (!isNetwork(e)) throw e;
@@ -293,10 +357,12 @@ class Upload {
           continue;
         }
         this.refusedPhone(status);
-        if (status.status === 404) return null;
+        if (status.status === 404) throw expired();
         if (!status.ok) throw new ApiError({ status: status.status });
         this.heard();
-        const { received } = (await status.json()) as { received?: unknown };
+        const kept = (await status.json()) as { finished?: unknown; status?: unknown; answer?: unknown; received?: unknown };
+        if (kept.finished === true && typeof kept.status === "number") return keptAnswer(kept.status, kept.answer);
+        const { received } = kept;
         const has = new Set(Array.isArray(received) ? received.filter((n): n is number => typeof n === "number") : []);
         if (has.size < this.count) {
           this.confirmed = has;
@@ -307,7 +373,7 @@ class Upload {
       }
       let res: SealedResponse;
       try {
-        res = await sealedFetch("POST", `${this.path()}/finish`, undefined, this.opts());
+        res = await this.call("POST", `${this.path()}/finish`);
       } catch (e) {
         this.check();
         if (!isNetwork(e)) throw e;

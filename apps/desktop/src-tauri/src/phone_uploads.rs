@@ -2,7 +2,7 @@
 //! written at its offset in `<captures>/<upload_id>.part`, so a dropped connection resends only
 //! the piece in flight. The wire format is in [`crate::phone_auth`].
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::SeekFrom;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,6 +35,13 @@ pub const UPLOAD_IDLE: Duration = Duration::from_secs(600);
 /// How often idle uploads are looked for.
 pub const SWEEP_EVERY: Duration = Duration::from_secs(60);
 
+/// How long a finished upload's answer is kept, for a phone whose answer to finish was lost.
+pub const FINISHED_KEEP: Duration = Duration::from_secs(30 * 60);
+/// The most finished answers kept; the oldest go first.
+pub const FINISHED_CAP: usize = 256;
+/// The most of a finish answer kept (a delivery result is a few hundred bytes).
+const FINISH_ANSWER_LIMIT: usize = 64 * 1024;
+
 /// An upload id: 16 random bytes, base64url.
 const ID_LEN: usize = 22;
 
@@ -58,6 +65,33 @@ struct Upload {
     touched: Instant,
 }
 
+/// What finishing an upload answered, kept for the phone that sent it.
+struct Finished {
+    phone: String,
+    status: u16,
+    answer: serde_json::Value,
+    at: Instant,
+}
+
+/// Finished answers by id, and the ids in the order they finished (also the order they expire).
+#[derive(Default)]
+struct FinishedList {
+    by_id: HashMap<String, Finished>,
+    order: VecDeque<String>,
+}
+
+impl FinishedList {
+    fn forget_expired(&mut self, keep: Duration) {
+        while let Some(id) = self.order.front() {
+            if self.by_id.get(id).is_some_and(|f| f.at.elapsed() < keep) {
+                break;
+            }
+            let id = self.order.pop_front().expect("just seen");
+            self.by_id.remove(&id);
+        }
+    }
+}
+
 /// Why an upload can't finish.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unfinished {
@@ -72,6 +106,8 @@ pub struct Uploads {
     idle: Duration,
     sweep_every: Duration,
     open: Mutex<HashMap<String, Upload>>,
+    finished: Mutex<FinishedList>,
+    finished_keep: Duration,
     sweeping: AtomicBool,
 }
 
@@ -88,8 +124,47 @@ impl Uploads {
             idle,
             sweep_every,
             open: Mutex::default(),
+            finished: Mutex::default(),
+            finished_keep: FINISHED_KEEP,
             sweeping: AtomicBool::new(false),
         }
+    }
+
+    /// `FINISHED_KEEP` in the app; tests shorten it.
+    pub fn keep_finished_for(mut self, keep: Duration) -> Uploads {
+        self.finished_keep = keep;
+        self
+    }
+
+    /// Keeps what finishing `phone`'s upload `id` answered, for [`FINISHED_KEEP`].
+    fn remember_finished(&self, id: &str, phone: &str, status: u16, answer: serde_json::Value) {
+        let mut list = self.finished.lock().unwrap();
+        list.forget_expired(self.finished_keep);
+        while list.order.len() >= FINISHED_CAP {
+            if let Some(oldest) = list.order.pop_front() {
+                list.by_id.remove(&oldest);
+            }
+        }
+        list.order.push_back(id.to_string());
+        list.by_id.insert(
+            id.to_string(),
+            Finished {
+                phone: phone.to_string(),
+                status,
+                answer,
+                at: Instant::now(),
+            },
+        );
+    }
+
+    /// What finishing `phone`'s upload `id` answered, while it is kept.
+    fn finished_answer(&self, id: &str, phone: &str) -> Option<(u16, serde_json::Value)> {
+        let mut list = self.finished.lock().unwrap();
+        list.forget_expired(self.finished_keep);
+        list.by_id
+            .get(id)
+            .filter(|f| f.phone == phone)
+            .map(|f| (f.status, f.answer.clone()))
     }
 
     fn part(&self, id: &str) -> PathBuf {
@@ -397,9 +472,13 @@ pub(crate) async fn status(
     Path(id): Path<String>,
     Extension(PhoneId(phone)): Extension<PhoneId>,
 ) -> Response {
-    match state.uploads.status(&id, &phone) {
-        Some((received, size)) => {
-            Json(serde_json::json!({ "received": received, "size": size })).into_response()
+    if let Some((received, size)) = state.uploads.status(&id, &phone) {
+        return Json(serde_json::json!({ "received": received, "size": size })).into_response();
+    }
+    match state.uploads.finished_answer(&id, &phone) {
+        Some((status, answer)) => {
+            Json(serde_json::json!({ "finished": true, "status": status, "answer": answer }))
+                .into_response()
         }
         None => gone(),
     }
@@ -431,10 +510,23 @@ pub(crate) async fn finish(
                 .into_response()
         }
     };
-    match request_id {
+    let answer = match request_id {
         Some(request) => answer_request(&state, &request, record),
         None => deliver_free(&state, record).await,
-    }
+    };
+    // Kept, so a phone whose answer was lost learns it from the status route instead of
+    // finishing (and delivering) again.
+    let (parts, body) = answer.into_parts();
+    let bytes = axum::body::to_bytes(body, FINISH_ANSWER_LIMIT)
+        .await
+        .unwrap_or_default();
+    let kept = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned())
+    });
+    state
+        .uploads
+        .remember_finished(&id, &phone, parts.status.as_u16(), kept);
+    Response::from_parts(parts, Body::from(bytes))
 }
 
 /// `DELETE /api/uploads/{id}`: cancels it and removes what it received.
@@ -495,6 +587,43 @@ mod tests {
         assert!(!uploads.part(&old).exists());
         assert_eq!(uploads.status(&fresh, "p"), Some((vec![0], 3)));
         assert!(uploads.part(&fresh).exists());
+    }
+
+    #[tokio::test]
+    async fn a_finished_upload_is_forgotten_after_thirty_minutes() {
+        assert_eq!(FINISHED_KEEP, Duration::from_secs(1800));
+        let dir = tempfile::tempdir().unwrap();
+        let uploads =
+            Uploads::new(dir.path().to_path_buf()).keep_finished_for(Duration::from_millis(100));
+        let answer = serde_json::json!({ "ok": true });
+        uploads.remember_finished("old", "p", 201, answer.clone());
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        uploads.remember_finished("new", "p", 201, answer.clone());
+        assert_eq!(
+            uploads.finished_answer("old", "p"),
+            Some((201, answer.clone()))
+        );
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(uploads.finished_answer("old", "p"), None);
+        assert_eq!(uploads.finished_answer("new", "p"), Some((201, answer)));
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(uploads.finished_answer("new", "p"), None);
+        assert!(uploads.finished.lock().unwrap().by_id.is_empty());
+    }
+
+    #[test]
+    fn finished_answers_are_bounded_oldest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = Uploads::new(dir.path().to_path_buf());
+        for i in 0..=FINISHED_CAP {
+            uploads.remember_finished(&format!("u{i}"), "p", 200, serde_json::json!(i));
+        }
+        assert_eq!(uploads.finished_answer("u0", "p"), None);
+        assert_eq!(
+            uploads.finished_answer("u1", "p"),
+            Some((200, serde_json::json!(1)))
+        );
+        assert_eq!(uploads.finished.lock().unwrap().by_id.len(), FINISHED_CAP);
     }
 
     #[test]

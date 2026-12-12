@@ -49,6 +49,9 @@ export class FakeComputer {
   uploads = new Map<string, FakeUpload>();
   /** Every upload finished, put together. */
   finished: { name: string; type: string; requestId?: string; bytes: Uint8Array }[] = [];
+  /** What finishing each upload answered, by id, as the computer keeps it for 30 minutes.
+   * Tests clear it to stand for those 30 minutes passing, or a restart. */
+  finishedAnswers = new Map<string, { phone: string; status: number; body: unknown }>();
   /** Where a finished free capture went, as the computer answers it. */
   delivery: unknown = { mode: "paste", result: "pasted", app: "Cursor" };
   private nonces = new Set<string>();
@@ -176,6 +179,10 @@ export class FakeComputer {
     }
     const [, , , id, action] = path.split("/");
     const upload = this.uploads.get(id);
+    const kept = this.finishedAnswers.get(id);
+    if (method === "GET" && action === undefined && !upload && kept?.phone === phone) {
+      return { status: 200, body: { finished: true, status: kept.status, answer: kept.body } };
+    }
     if (!upload || upload.phone !== phone) return gone;
     if (method === "GET" && action === undefined) {
       return { status: 200, body: { received: [...upload.pieces.keys()].sort((a, b) => a - b), size: upload.size } };
@@ -192,8 +199,11 @@ export class FakeComputer {
       const bytes = new Uint8Array(upload.size);
       for (const [n, piece] of upload.pieces) bytes.set(piece, n * PIECE_BYTES);
       this.finished.push({ name: upload.name, type: upload.type, requestId: upload.requestId, bytes });
-      if (upload.requestId) return { status: 201, body: { ok: true } };
-      return { status: 200, body: { id: `capture-${this.finished.length}`, kind: "photo", delivery: this.delivery } };
+      const answer = upload.requestId
+        ? { status: 201, body: { ok: true } }
+        : { status: 200, body: { id: `capture-${this.finished.length}`, kind: "photo", delivery: this.delivery } };
+      this.finishedAnswers.set(id, { phone, ...answer });
+      return answer;
     }
     return { status: 404, body: "Not found" };
   }

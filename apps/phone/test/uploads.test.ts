@@ -313,17 +313,149 @@ describe("uploads in pieces", () => {
     expect(attempts.filter((a) => a === "POST /api/uploads")).toHaveLength(2);
   });
 
-  it("a finish whose answer is lost is not sent twice", async () => {
+  it("a_lost_finish_then_finished_status_shows_the_real_answer", async () => {
     loseAnswer = (method, url) => method === "POST" && url.endsWith("/finish");
     const p = uploadFreeCapture(file(1000), vi.fn());
     await settle();
     loseAnswer = () => false;
     await vi.advanceTimersByTimeAsync(1000);
     await settle();
-    // The status route no longer knows the upload: finish took it. Delivered once.
-    await expect(p).resolves.toMatchObject({ delivery: { result: "saved" } });
+    // The status route kept what finish answered: the real delivery, delivered once.
+    await expect(p).resolves.toEqual({
+      id: "capture-1",
+      kind: "photo",
+      delivery: { mode: "paste", result: "pasted", app: "Cursor" },
+    });
     expect(attempts.filter((a) => a.endsWith("/finish"))).toHaveLength(1);
     expect(computer.finished).toHaveLength(1);
+  });
+
+  it("a lost finish for a request resolves from the kept answer", async () => {
+    loseAnswer = (method, url) => method === "POST" && url.endsWith("/finish");
+    const p = uploadCapture("req-1", file(1000), vi.fn());
+    await settle();
+    loseAnswer = () => false;
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+    await expect(p).resolves.toBeUndefined();
+    expect(attempts.filter((a) => a.endsWith("/finish"))).toHaveLength(1);
+  });
+
+  it("a_lost_finish_then_404_is_expired_not_sent", async () => {
+    // Finish lost as the Wi-Fi drops; meanwhile the computer forgot the upload (swept while the
+    // phone was locked, or restarted). A 404 never counts as delivered.
+    let failFinish = true;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (failFinish && String(url).endsWith("/finish")) {
+        failFinish = false;
+        attempts.push(`POST ${String(url)}`);
+        throw new TypeError("Load failed");
+      }
+      return net(String(url), init);
+    });
+    const p = uploadFreeCapture(file(1000), vi.fn());
+    const caught = p.catch((e: unknown) => e);
+    await settle();
+    computer.uploads.clear();
+    computer.finishedAnswers.clear();
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+    expect(await caught).toMatchObject({ failure: { expired: true } });
+    expect(attempts.filter((a) => a.endsWith("/finish"))).toHaveLength(1);
+    expect(computer.finished).toEqual([]);
+  });
+
+  it("a_hung_piece_times_out_and_retries", async () => {
+    holdPieces = true;
+    const onWaiting = vi.fn();
+    const p = uploadFreeCapture(file(1000), vi.fn(), undefined, onWaiting);
+    await settle();
+    expect(held).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(held).toHaveLength(1);
+    expect(onWaiting).not.toHaveBeenCalled();
+    holdPieces = false;
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    // Given up on after 60 s: a network error, retried on the usual schedule.
+    expect(held).toEqual([]);
+    expect(onWaiting).toHaveBeenLastCalledWith(true);
+    expect(pieceAttempts(0)).toBe(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+    await expect(p).resolves.toBeTruthy();
+    expect(pieceAttempts(0)).toBe(2);
+    expect(onWaiting).toHaveBeenLastCalledWith(false);
+  });
+
+  it("becoming_visible_aborts_stale_attempts", async () => {
+    // A piece in flight when the screen locked may be stuck on a dead connection: on unlock it
+    // is dropped and sent again at once, without waiting for its 60 s timeout.
+    holdPieces = true;
+    const p = uploadFreeCapture(file(1000), vi.fn());
+    await settle();
+    expect(held).toHaveLength(1);
+    setVisibility("hidden");
+    await vi.advanceTimersByTimeAsync(10_000);
+    holdPieces = false;
+    const before = attempts.length;
+    setVisibility("visible");
+    await settle();
+    expect(held).toEqual([]);
+    expect(attempts.slice(before)).toEqual([
+      expect.stringMatching(/^GET \/api\/uploads\/upload-\d+$/),
+      expect.stringMatching(/^PUT \/api\/uploads\/upload-\d+\/0$/),
+      expect.stringMatching(/\/finish$/),
+    ]);
+    await expect(p).resolves.toBeTruthy();
+  });
+
+  it("an attempt that started after the page came back is left alone", async () => {
+    holdPieces = true;
+    setVisibility("hidden");
+    setVisibility("visible");
+    const p = uploadFreeCapture(file(1000), vi.fn());
+    await settle();
+    setVisibility("visible");
+    await settle();
+    expect(held).toHaveLength(1);
+    release();
+    await settle();
+    await expect(p).resolves.toBeTruthy();
+    expect(pieceAttempts(0)).toBe(1);
+  });
+
+  it("give_up_uses_wall_clock_after_sleep", async () => {
+    // iOS stops timers while locked: 11 minutes pass on the wall clock and none on the timers.
+    holdPieces = true;
+    const p = uploadFreeCapture(file(1000), vi.fn());
+    const caught = p.catch((e: unknown) => e);
+    await settle();
+    setVisibility("hidden");
+    vi.setSystemTime(Date.now() + 11 * 60_000);
+    const before = attempts.length;
+    setVisibility("visible");
+    await settle();
+    expect(await caught).toMatchObject({ failure: { expired: true } });
+    expect(attempts.slice(before)).toEqual([]);
+    expect(held).toEqual([]);
+  });
+
+  it("a late watchdog checks the wall clock, not its own count", async () => {
+    down = true;
+    const p = uploadFreeCapture(file(1000), vi.fn());
+    const caught = p.catch((e: unknown) => e);
+    let settled = false;
+    void caught.then(() => (settled = true));
+    await settle();
+    // The clock went back 2 minutes (a time sync): at the timer's 10 minutes, only 8 passed.
+    vi.setSystemTime(Date.now() - 2 * 60_000);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await settle();
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    await settle();
+    expect(await caught).toMatchObject({ failure: { expired: true } });
   });
 
   it("a finish that never got there is sent again once the upload is still open", async () => {

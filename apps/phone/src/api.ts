@@ -169,8 +169,7 @@ export async function uploadCapture(
   onWaiting?: (waiting: boolean) => void,
 ): Promise<void> {
   const res = await sendInPieces(file, id, { onProgress, onWaiting, signal });
-  // null: the answer to finish was lost, but the computer took the file.
-  if (res && !res.ok) throw new ApiError({ status: res.status });
+  if (!res.ok) throw new ApiError({ status: res.status });
 }
 
 /** Uploads a capture the owner started; resolves with where the computer delivered it. */
@@ -181,12 +180,6 @@ export async function uploadFreeCapture(
   onWaiting?: (waiting: boolean) => void,
 ): Promise<FreeCaptureResponse> {
   const res = await sendInPieces(file, undefined, { onProgress, onWaiting, signal });
-  if (!res) {
-    // The answer to finish was lost after the computer took the file, so where it went is
-    // unknown; every capture is saved to the save folder, so that much is true, and saying
-    // "failed" would invite sending it twice.
-    return { id: "", kind: "file", delivery: { mode: "folder", result: "saved" } };
-  }
   if (!res.ok) throw new ApiError({ status: res.status });
   return (await res.json()) as FreeCaptureResponse;
 }

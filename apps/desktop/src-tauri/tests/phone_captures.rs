@@ -985,6 +985,56 @@ async fn status_lists_received_pieces() {
     assert!(std::fs::read(&latest.path).unwrap() == bytes);
 }
 
+/// A phone whose answer to finish was lost asks the status route: it gets that answer, and
+/// never has to finish (and deliver) again.
+#[tokio::test]
+async fn status_after_finish_returns_the_finish_answer() {
+    let e = serve().await;
+    let bytes = file_of(PIECE_BYTES + 9);
+    let id = open_upload(&e, &bytes).await;
+    e.phone.put_pieces(&id, &bytes, &[0, 1]).await;
+    let finished = e.phone.finish_upload(&id).await;
+    assert_eq!(finished.status, 200);
+    let answer = json(finished).await;
+    let res = status_of(&e.phone, &id).await;
+    assert_eq!(res.status, 200);
+    assert_eq!(
+        json(res).await,
+        serde_json::json!({ "finished": true, "status": 200, "answer": answer })
+    );
+    // Finished is not open: no more pieces, and no second delivery.
+    assert_eq!(e.phone.finish_upload(&id).await.status, 404);
+    let res = e.phone.put_piece(&id, 1, true, &bytes[PIECE_BYTES..]).await;
+    assert_eq!(res.status, 404);
+
+    // A request's answer is kept the same way.
+    let req = e
+        .queue
+        .create(CaptureKind::Photo, "the whiteboard".into(), None, 1);
+    let res = e
+        .phone
+        .create_upload("a.jpg", "image/jpeg", 4, Some(&req.id))
+        .await;
+    let id = res.json()["upload_id"].as_str().unwrap().to_string();
+    e.phone.put_pieces(&id, b"jpeg", &[0]).await;
+    assert_eq!(e.phone.finish_upload(&id).await.status, 201);
+    assert_eq!(
+        json(status_of(&e.phone, &id).await).await,
+        serde_json::json!({ "finished": true, "status": 201, "answer": { "ok": true } })
+    );
+}
+
+#[tokio::test]
+async fn another_phone_cannot_read_a_finished_upload() {
+    let e = serve().await;
+    let other = PhoneClient::pair(&e.base, &e.secret).await;
+    let id = open_upload(&e, b"mine").await;
+    e.phone.put_pieces(&id, b"mine", &[0]).await;
+    assert_eq!(e.phone.finish_upload(&id).await.status, 200);
+    assert_eq!(status_of(&other, &id).await.status, 404);
+    assert_eq!(status_of(&e.phone, &id).await.status, 200);
+}
+
 #[tokio::test]
 async fn an_idle_upload_is_swept_after_ten_minutes() {
     assert_eq!(UPLOAD_IDLE, Duration::from_secs(600));
