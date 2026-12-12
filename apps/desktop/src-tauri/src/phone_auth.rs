@@ -122,8 +122,13 @@ use crate::phones::Phones;
 pub const WINDOW_MS: u64 = 120_000;
 /// The most request nonces remembered.
 pub const REPLAY_CAP: usize = 4096;
-/// How long a nonce is remembered: twice the window, so a nonce can't come back on either side.
-pub const REPLAY_TTL: Duration = Duration::from_millis(2 * WINDOW_MS);
+/// How long a nonce is remembered: twice the window, so a nonce can't come back on either side,
+/// and a minute more. The time check uses the wall clock while nonces expire on `Instant`: when
+/// the wall clock steps back (a time sync, waking from sleep), a captured request can be inside
+/// the window again; the margin keeps its nonce remembered through a step of up to a minute,
+/// and closes the edge where a request seen at its window's end could come back the moment its
+/// nonce expires.
+pub const REPLAY_TTL: Duration = Duration::from_millis(2 * WINDOW_MS + 60_000);
 /// A sealed JSON body: a few KiB of plaintext and the seal's 40 bytes, with room to spare.
 pub const SEALED_BODY_LIMIT: usize = 16 * 1024;
 
@@ -454,6 +459,19 @@ mod tests {
         assert!(r.first_use_at("a", t0));
         assert!(!r.first_use_at("a", t0 + Duration::from_secs(239)));
         assert!(r.first_use_at("a", t0 + Duration::from_secs(240)));
+    }
+
+    #[test]
+    fn a_nonce_is_still_refused_just_after_twice_the_window() {
+        // Time is checked on the wall clock and nonces expire on `Instant`: a minute's margin
+        // keeps a nonce remembered after a clock step back makes its request fresh again.
+        let r = Replay::default();
+        let t0 = Instant::now();
+        let twice = Duration::from_millis(2 * WINDOW_MS);
+        assert!(r.first_use_at("a", t0));
+        assert!(!r.first_use_at("a", t0 + twice + Duration::from_millis(1)));
+        assert!(!r.first_use_at("a", t0 + twice + Duration::from_secs(59)));
+        assert!(r.first_use_at("a", t0 + twice + Duration::from_secs(60)));
     }
 
     #[test]
