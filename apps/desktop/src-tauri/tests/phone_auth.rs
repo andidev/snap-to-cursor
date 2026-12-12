@@ -275,6 +275,61 @@ async fn a_plain_body_is_refused() {
     assert_eq!(res.status(), 401);
 }
 
+/// A valid `X-Seal` (over the empty body) for `method path` at `time` and `nonce`.
+fn x_seal(e: &Env, method: &str, path: &str, time: u64, nonce: &str) -> String {
+    let a = snaptocursor::phone_crypto::aad(&["req", method, path, &time.to_string(), nonce]);
+    support::phone_client::b64(&snaptocursor::phone_crypto::seal_raw(&e.phone.key, &a, b""))
+}
+
+#[tokio::test]
+async fn x_seal_with_a_body_is_refused_where_a_sealed_body_is_expected() {
+    // Both proofs at once, each valid on its own: refused, and the route never runs.
+    let e = serve().await;
+    let nonce = fresh_nonce();
+    let t = e.phone.time_ms();
+    let req = e.phone.build(
+        Method::PUT,
+        "/api/delivery",
+        Body::Json(json!({ "mode": "folder" })),
+        t,
+        &nonce,
+    );
+    let res = req
+        .header("X-Seal", x_seal(&e, "PUT", "/api/delivery", t, &nonce))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 401);
+    let v: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(v["reason"], "bad_seal");
+    assert_time_is_now(&v);
+    let now = e.phone.get("/api/delivery").await;
+    assert_eq!(now.status, 200);
+    assert_ne!(now.json()["mode"], "folder", "the route never ran");
+}
+
+#[tokio::test]
+async fn a_body_with_x_seal_is_refused_where_no_body_is_expected() {
+    // A route that takes `X-Seal` alone, sent a body as well (sealed, so it would open).
+    let e = serve().await;
+    let nonce = fresh_nonce();
+    let t = e.phone.time_ms();
+    let a = snaptocursor::phone_crypto::aad(&["req", "GET", "/api/state", &t.to_string(), &nonce]);
+    let body = snaptocursor::phone_crypto::seal_raw(&e.phone.key, &a, b"{}");
+    let res = e
+        .phone
+        .build(Method::GET, "/api/state", Body::None, t, &nonce)
+        .header("Content-Type", "application/octet-stream")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 401);
+    let v: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(v["reason"], "bad_seal");
+    assert_time_is_now(&v);
+}
+
 #[tokio::test]
 async fn events_url_with_a_bad_mac_is_401() {
     let e = serve().await;
