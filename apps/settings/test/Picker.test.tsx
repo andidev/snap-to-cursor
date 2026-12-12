@@ -527,24 +527,43 @@ describe("picker overlay", () => {
       expect(screen.getByTestId("toolbar-options").style.bottom).toBe("28px");
     });
 
-    it("m_c_and_t_toggle_in_video_mode_only", async () => {
+    it("m_a_c_and_t_toggle_in_video_mode_only", async () => {
       await mount();
       await showVideo(1, "photo");
       await send("recording://state", REC);
       await hoverHint(screen.getByTestId("picker"));
       // Photo: the keys do nothing.
-      for (const k of ["m", "c", "t"]) fireEvent.keyDown(window, { key: k });
-      expect(calls("recording_toggle_mic").length + calls("recording_toggle_clicks").length).toBe(0);
+      for (const k of ["m", "a", "c", "t"]) fireEvent.keyDown(window, { key: k });
+      expect(
+        calls("recording_toggle_mic").length +
+          calls("recording_toggle_computer_audio").length +
+          calls("recording_toggle_clicks").length,
+      ).toBe(0);
       fireEvent.keyDown(window, { key: "v" });
       fireEvent.keyDown(window, { key: "m" });
+      fireEvent.keyDown(window, { key: "A" });
       fireEvent.keyDown(window, { key: "C" });
       fireEvent.keyDown(window, { key: "t" });
       // Held, or with ⌘: once, and not at all.
       fireEvent.keyDown(window, { key: "m", repeat: true });
       fireEvent.keyDown(window, { key: "c", metaKey: true });
       expect(calls("recording_toggle_mic")).toHaveLength(1);
+      expect(calls("recording_toggle_computer_audio")).toHaveLength(1);
       expect(calls("recording_toggle_clicks")).toHaveLength(1);
       expect(calls("set_recording_start")).toEqual([["set_recording_start", { start: "key" }]]);
+    });
+
+    it("computer_audio_toggle_warns_of_echo_on_speakers", async () => {
+      await mount();
+      await showVideo(1, "video");
+      await hoverHint(screen.getByTestId("picker"));
+      const btn = () => screen.getByRole("button", { name: /^Computer audio/ });
+      await send("recording://state", { ...REC, computer_audio: true, mic_wanted: true });
+      expect(btn().getAttribute("aria-pressed")).toBe("true");
+      expect(btn().className).not.toMatch(/text-hud-warn/);
+      await send("recording://state", { ...REC, computer_audio: true, mic_wanted: true, speakers: true });
+      expect(btn().className).toMatch(/text-hud-warn/);
+      expect(btn().getAttribute("title")).toMatch(/Use headphones/);
     });
 
     it("t_and_the_timer_cycle_now_countdown_key", async () => {

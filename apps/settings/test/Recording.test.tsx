@@ -285,11 +285,36 @@ describe("ready control", () => {
     expect(frame.style.width).toBe("560px");
   });
 
-  it("ready_shows_audio_icon_only_when_on", async () => {
+  it("computer_audio_toggle_shows_off_and_flips", async () => {
+    // The owner's bug: computer audio was off and only Settings said so, so a call recorded
+    // only their own voice. The ready control now shows it next to Mic, and turns it on.
+    let on = false;
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "recording_state") return current;
+      if (cmd === "recording_toggle_computer_audio") return (on = !on);
+      return null;
+    });
     await mount(<Ready />);
-    expect(screen.queryByLabelText("Records computer audio")).toBeNull();
-    await push(state({ computer_audio: true }));
-    expect(screen.getByLabelText("Records computer audio")).toBeTruthy();
+    const btn = () => screen.getByRole("button", { name: /Computer audio/ });
+    expect(btn().getAttribute("aria-pressed")).toBe("false");
+    expect(btn().textContent).toMatch(/off/);
+    await act(async () => {
+      fireEvent.click(btn());
+      await Promise.resolve();
+    });
+    expect(btn().getAttribute("aria-pressed")).toBe("true");
+    expect(btn().textContent).not.toMatch(/off/);
+    expect(calls("recording_toggle_computer_audio")).toHaveLength(1);
+  });
+
+  it("computer_audio_warns_of_echo_on_speakers", async () => {
+    await mount(<Ready />);
+    const btn = () => screen.getByRole("button", { name: /Computer audio/ });
+    await push(state({ computer_audio: true, speakers: false }));
+    expect(btn().className).not.toMatch(/text-hud-warn/);
+    await push(state({ computer_audio: true, speakers: true }));
+    expect(btn().className).toMatch(/text-hud-warn/);
+    expect(btn().getAttribute("title")).toMatch(/Use headphones/);
   });
 
   it("enter_records_and_esc_cancels", async () => {

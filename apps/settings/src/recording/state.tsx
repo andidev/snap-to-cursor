@@ -43,6 +43,8 @@ export interface StatePayload {
   mic_muted?: boolean;
   mic_permission: "not_asked" | "allowed" | "denied";
   computer_audio: boolean;
+  /** Mic and computer audio are on and the output is speakers: the call may echo. */
+  speakers?: boolean;
   show_clicks: boolean;
   /** The recorder sees clicks (absent: yes); false hides Show clicks. */
   clicks?: boolean;
@@ -253,6 +255,16 @@ export const I = {
         <>
           <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" />
           <path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" />
+        </>
+      }
+    />
+  ),
+  speakerOff: (
+    <Icon
+      d={
+        <>
+          <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" />
+          <path d="M15.5 9.5l5 5M20.5 9.5l-5 5" />
         </>
       }
     />

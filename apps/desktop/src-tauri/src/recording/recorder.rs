@@ -105,6 +105,12 @@ pub trait Recorder: Send + Sync {
     fn sees_clicks(&self) -> bool {
         true
     }
+    /// The default output plays through speakers, not headphones: with the mic on too, the mic
+    /// hears what computer audio records, so a call is in the take twice (an echo). False where
+    /// it can't tell (Linux).
+    fn output_is_speakers(&self) -> bool {
+        false
+    }
     fn export_mp4(
         &self,
         take: &Path,

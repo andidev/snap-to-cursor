@@ -1,11 +1,17 @@
-//! The Linux recorder's audio: the microphone and computer audio (the default sink's monitor),
-//! each a GStreamer `pulsesrc` (PipeWire's Pulse server) converted to float 48 kHz stereo and
-//! pulled into the shared mixer, which hands it out by the take clock as 16-bit PCM.
+//! The Linux recorder's audio: the microphone and computer audio, each a GStreamer `pulsesrc`
+//! (PipeWire's Pulse server) converted to float 48 kHz stereo and pulled into the shared mixer,
+//! which hands it out by the take clock as 16-bit PCM.
+//!
+//! Computer audio is every sink's monitor, followed as sinks come and go: on the default sink
+//! only, a call playing to a headset that isn't the default was lost.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(test)]
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use anyhow::Context;
 use gst::prelude::*;
@@ -18,8 +24,144 @@ use crate::recording::capture_rules::{frames_due, Mixer, MIX_RATE};
 
 const COMPUTER: usize = 0;
 const MIC: usize = 1;
-/// The default sink's monitor, in the Pulse server's own words.
+/// The default sink's monitor, in the Pulse server's own words: computer audio when no sink is
+/// listed.
 const DEFAULT_MONITOR: &str = "@DEFAULT_MONITOR@";
+/// How often computer audio follows the sinks that come and go.
+const SINK_CHECK: Duration = Duration::from_secs(1);
+
+/// The monitor source of every sink the Pulse server lists (`<sink>.monitor`).
+fn sink_monitors() -> Vec<String> {
+    if init().is_err() {
+        return Vec::new();
+    }
+    let monitor = gst::DeviceMonitor::new();
+    monitor.add_filter(Some("Audio/Sink"), None);
+    if monitor.start().is_err() {
+        return Vec::new();
+    }
+    let devices = monitor.devices();
+    monitor.stop();
+    let mut out: Vec<String> = Vec::new();
+    for device in devices {
+        // The sink name is what `pulsesink` takes as its `device`, as for the mics.
+        let Ok(element) = device.create_element(None) else { continue };
+        if element.factory().is_none_or(|f| f.name() != "pulsesink") {
+            continue;
+        }
+        let Some(sink) = element.property::<Option<String>>("device").filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        let name = format!("{sink}.monitor");
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// What computer audio records now: by monitor name, its source and its mixer index. Each
+/// monitor keeps its index across a re-plug (`indices`), so the mixer only grows with new sinks.
+#[derive(Default)]
+struct Monitors {
+    open: HashMap<String, (Source, usize)>,
+    indices: HashMap<String, usize>,
+}
+
+impl Monitors {
+    /// Opens the monitors in `wanted` that aren't open and drops the others.
+    fn follow(&mut self, wanted: &[String], mixer: &Arc<Mutex<Mixer>>) {
+        self.open.retain(|name, (_, index)| {
+            let keep = wanted.contains(name);
+            if !keep {
+                eprintln!("snaptocursor: sink gone; computer audio no longer records {name}");
+                mixer.lock().unwrap_or_else(|e| e.into_inner()).clear_source(*index);
+            }
+            keep
+        });
+        for name in wanted {
+            if self.open.contains_key(name) {
+                continue;
+            }
+            let index = *self.indices.entry(name.clone()).or_insert_with(|| {
+                if name == DEFAULT_MONITOR {
+                    COMPUTER
+                } else {
+                    mixer.lock().unwrap_or_else(|e| e.into_inner()).add_source()
+                }
+            });
+            match Source::open(Some(name), mixer.clone(), index) {
+                Ok(source) => {
+                    self.open.insert(name.clone(), (source, index));
+                }
+                Err(e) => eprintln!("snaptocursor: computer audio from {name} not opened: {e:#}"),
+            }
+        }
+    }
+
+    /// The monitors to record: every sink's, or with none listed the default sink's.
+    fn wanted() -> Vec<String> {
+        let monitors = sink_monitors();
+        if monitors.is_empty() {
+            vec![DEFAULT_MONITOR.to_string()]
+        } else {
+            monitors
+        }
+    }
+}
+
+/// Computer audio: every sink's monitor, and a thread that follows the sinks once a second.
+struct Computer {
+    /// Shared with the thread; read here only by the tests.
+    #[cfg_attr(not(test), allow(dead_code))]
+    monitors: Arc<Mutex<Monitors>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Computer {
+    fn start(mixer: &Arc<Mutex<Mixer>>) -> anyhow::Result<Computer> {
+        let mut monitors = Monitors::default();
+        monitors.follow(&Monitors::wanted(), mixer);
+        if monitors.open.is_empty() {
+            anyhow::bail!("no sink monitor could be opened");
+        }
+        let monitors = Arc::new(Mutex::new(monitors));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (m, s, mix) = (monitors.clone(), stop.clone(), mixer.clone());
+        let thread = std::thread::Builder::new()
+            .name("audio-sinks".into())
+            .spawn(move || {
+                while !s.load(Ordering::Relaxed) {
+                    std::thread::sleep(SINK_CHECK);
+                    if s.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    // Listed outside the lock: the device monitor takes a moment.
+                    let wanted = Monitors::wanted();
+                    m.lock().unwrap_or_else(|e| e.into_inner()).follow(&wanted, &mix);
+                }
+            })
+            .context("audio sinks thread")?;
+        Ok(Computer { monitors, stop, thread: Some(thread) })
+    }
+
+    /// Frames the monitors have delivered so far.
+    #[cfg(test)]
+    fn frames(&self) -> u64 {
+        let m = self.monitors.lock().unwrap_or_else(|e| e.into_inner());
+        m.open.values().map(|(s, _)| s.frames.load(Ordering::Relaxed)).sum()
+    }
+}
+
+impl Drop for Computer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
 
 /// (pulse source name, description) of the capture devices, monitors left out.
 pub fn mic_devices() -> Vec<(String, String)> {
@@ -151,8 +293,8 @@ impl Drop for Source {
 /// Captures the mic and/or computer audio and hands out the mix by the take clock.
 pub struct AudioCapture {
     mixer: Arc<Mutex<Mixer>>,
-    /// Held for its pipeline: dropping it stops the capture.
-    _computer: Option<Source>,
+    /// Held for its pipelines: dropping it stops the capture.
+    _computer: Option<Computer>,
     mic: Option<Source>,
     mic_lost: AtomicBool,
     /// Frames handed out so far; follows take time, so it stands still while paused.
@@ -160,17 +302,14 @@ pub struct AudioCapture {
 }
 
 impl AudioCapture {
-    /// `mic`: None off, "default" the default source, else a source name. `computer`: the
-    /// default sink's monitor. A mic that can't open is not an error: `mic_ok()` is false and
+    /// `mic`: None off, "default" the default source, else a source name. `computer`: every
+    /// sink's monitor. A mic that can't open is not an error: `mic_ok()` is false and
     /// the rest records.
     pub fn start(mic: Option<&str>, computer: bool) -> anyhow::Result<AudioCapture> {
         init()?;
         let mixer = Arc::new(Mutex::new(Mixer::new(2)));
         let computer = if computer {
-            Some(
-                Source::open(Some(DEFAULT_MONITOR), mixer.clone(), COMPUTER)
-                    .context("computer audio")?,
-            )
+            Some(Computer::start(&mixer).context("computer audio")?)
         } else {
             None
         };
@@ -237,8 +376,8 @@ impl AudioCapture {
     /// Frames the computer-audio and mic appsinks have delivered so far (test evidence of capture).
     #[cfg(test)]
     fn captured(&self) -> (u64, u64) {
-        let n = |s: &Option<Source>| s.as_ref().map_or(0, |s| s.frames.load(Ordering::Relaxed));
-        (n(&self._computer), n(&self.mic))
+        let mic = self.mic.as_ref().map_or(0, |s| s.frames.load(Ordering::Relaxed));
+        (self._computer.as_ref().map_or(0, Computer::frames), mic)
     }
 
     /// Mutes or unmutes the mic: while muted its samples are dropped and the mix has silence

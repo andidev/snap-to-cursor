@@ -444,6 +444,14 @@ impl Mixer {
             q.clear();
         }
     }
+
+    /// A new source, mixed in like the others; its index. For sources that come and go during a
+    /// take (one per output device), so each keeps its own queue.
+    pub fn add_source(&mut self) -> usize {
+        self.queues.push(VecDeque::new());
+        self.muted.push(false);
+        self.queues.len() - 1
+    }
 }
 
 /// The frames due by take time `t_ms` at 48 kHz, minus those already emitted.
@@ -749,6 +757,19 @@ mod tests {
         m.push(0, &[0.75, -0.75]);
         m.push(1, &[0.75, -0.75]);
         assert_eq!(m.take(1), [i16::MAX, -i16::MAX]);
+    }
+
+    #[test]
+    fn mixer_added_source_mixes_in() {
+        let mut m = Mixer::new(2);
+        let extra = m.add_source();
+        assert_eq!(extra, 2);
+        m.push(0, &[0.25, 0.25]);
+        m.push(extra, &[0.25, -0.5]);
+        assert_eq!(m.take(1), vec![(0.5 * i16::MAX as f32).round() as i16, (-0.25 * i16::MAX as f32).round() as i16]);
+        m.push(extra, &[0.5, 0.5]);
+        m.clear_source(extra);
+        assert_eq!(m.take(1), vec![0, 0]);
     }
 
     #[test]
