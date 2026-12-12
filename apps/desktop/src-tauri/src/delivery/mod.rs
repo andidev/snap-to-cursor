@@ -68,6 +68,9 @@ pub struct DeliveryConfig {
     /// "Delete old captures": the files SnapToCursor saved into the save folder go after this
     /// many days too (and its own copies, if sooner). `None`, the default, keeps them.
     pub saved_days: Option<u32>,
+    /// "Show a card after each capture": a corner card instead of a notification. On unless
+    /// turned off (older settings files have no such field).
+    pub card: bool,
 }
 
 impl Default for DeliveryConfig {
@@ -77,6 +80,7 @@ impl Default for DeliveryConfig {
             folder: None,
             cleanup_days: Some(DEFAULT_CLEANUP_DAYS),
             saved_days: None,
+            card: true,
         }
     }
 }
@@ -155,6 +159,11 @@ impl DeliverySettings {
             ));
         }
         self.update(|c| c.cleanup_days = days)
+    }
+
+    /// "Show a card after each capture" on or off.
+    pub fn set_card(&self, on: bool) -> io::Result<DeliveryConfig> {
+        self.update(|c| c.card = on)
     }
 
     /// `None` keeps saved captures; otherwise 1 to `MAX_CLEANUP_DAYS` days.
@@ -488,7 +497,19 @@ pub fn deliver(
     downloads_dir: Option<&Path>,
     now: DateTime<Local>,
 ) -> DeliveryResult {
-    let saved = save(cfg, input, downloads_dir, now);
+    deliver_with_path(cfg, input, backend, downloads_dir, now).0
+}
+
+/// [`deliver`], and the file it saved, or why nothing was saved.
+pub fn deliver_with_path(
+    cfg: &DeliveryConfig,
+    input: &PasteInput,
+    backend: &dyn Delivery,
+    downloads_dir: Option<&Path>,
+    now: DateTime<Local>,
+) -> (DeliveryResult, Result<PathBuf, String>) {
+    let (saved, file) = save_with_path(cfg, input, downloads_dir, now);
+    let file = file.ok_or_else(|| saved.message.clone().unwrap_or_default());
     let clip = match cfg.mode {
         DeliveryMode::Paste => backend.paste(input),
         DeliveryMode::Folder => match backend.copy(input) {
@@ -505,7 +526,7 @@ pub fn deliver(
         },
     };
     let clip = DeliveryResult { mode: cfg.mode, ..clip };
-    match (clip.result, saved.result) {
+    let result = match (clip.result, saved.result) {
         (DeliveryOutcome::Failed, DeliveryOutcome::Failed) => DeliveryResult { mode: cfg.mode, ..saved },
         // Saved, though not copied: say why it isn't on the clipboard.
         (DeliveryOutcome::Failed, _) => DeliveryResult {
@@ -531,7 +552,8 @@ pub fn deliver(
             message: clip.message.or(saved.message),
             ..clip
         },
-    }
+    };
+    (result, file)
 }
 
 /// Save a copy into the save folder, or Downloads when none is set. When the save folder
@@ -541,6 +563,17 @@ pub fn save(
     input: &PasteInput,
     downloads_dir: Option<&Path>,
     now: DateTime<Local>) -> DeliveryResult {
+    save_with_path(cfg, input, downloads_dir, now).0
+}
+
+/// [`save`], and the file it wrote (`None` when nothing was saved): the name can differ from
+/// [`capture_name`] when one already exists.
+pub fn save_with_path(
+    cfg: &DeliveryConfig,
+    input: &PasteInput,
+    downloads_dir: Option<&Path>,
+    now: DateTime<Local>,
+) -> (DeliveryResult, Option<PathBuf>) {
     let mode = DeliveryMode::Folder;
     let copy = |dir: &Path| {
         let dest = match input.file_name.as_deref() {
@@ -555,17 +588,20 @@ pub fn save(
         Ok::<PathBuf, io::Error>(dest)
     };
     match (cfg.folder.as_deref(), downloads_dir) {
-        (None, None) => DeliveryResult::failed_config(mode, NO_DOWNLOADS_MESSAGE.to_string()),
+        (None, None) => (
+            DeliveryResult::failed_config(mode, NO_DOWNLOADS_MESSAGE.to_string()),
+            None,
+        ),
         (None, Some(dl)) => match copy(dl) {
-            Ok(_) => saved(dl, None),
-            Err(e) => io_failure(mode, dl, &e),
+            Ok(file) => (saved(dl, None), Some(file)),
+            Err(e) => (io_failure(mode, dl, &e), None),
         },
         (Some(dir), dl) => match copy(dir) {
-            Ok(_) => saved(dir, None),
+            Ok(file) => (saved(dir, None), Some(file)),
             Err(e) => match dl.map(|dl| (dl, copy(dl))) {
-                Some((dl, Ok(_))) => saved(dl, Some(fallback_message(dir, &e))),
+                Some((dl, Ok(file))) => (saved(dl, Some(fallback_message(dir, &e))), Some(file)),
                 // Report the custom folder's problem: that's the one to fix.
-                _ => io_failure(mode, dir, &e),
+                _ => (io_failure(mode, dir, &e), None),
             },
         },
     }
@@ -582,6 +618,15 @@ mod tests {
 
     fn at() -> DateTime<Local> {
         Local.with_ymd_and_hms(2026, 12, 1, 23, 20, 3).unwrap()
+    }
+
+    #[test]
+    fn old_delivery_json_turns_the_card_on() {
+        let old = br#"{"mode":"paste","folder":null,"cleanup_days":7,"saved_days":null}"#;
+        assert!(parse_config(old).unwrap().card);
+        assert!(DeliveryConfig::default().card);
+        let off = br#"{"mode":"paste","card":false}"#;
+        assert!(!parse_config(off).unwrap().card);
     }
 
     fn input(src: PathBuf) -> PasteInput {
@@ -714,6 +759,35 @@ mod tests {
             "Phone Photo 2026-12-01 at 23.20.03 (2).jpg"
         );
         assert_eq!(std::fs::read(&p1).unwrap(), std::fs::read(&p2).unwrap());
+    }
+
+    #[test]
+    fn save_with_path_names_the_file_it_wrote() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("a.jpg");
+        std::fs::write(&src, b"x").unwrap();
+        let out = d.path().join("Out");
+        std::fs::create_dir(&out).unwrap();
+        let cfg = DeliveryConfig {
+            mode: DeliveryMode::Folder,
+            folder: Some(out.clone()),
+            ..Default::default()
+        };
+        let (r, p1) = save_with_path(&cfg, &input(src.clone()), None, at());
+        assert_eq!(r.result, DeliveryOutcome::Saved);
+        let (_, p2) = save_with_path(&cfg, &input(src.clone()), None, at());
+        let (p1, p2) = (p1.unwrap(), p2.unwrap());
+        assert_ne!(p1, p2);
+        assert!(p1.is_file() && p2.is_file());
+        assert_eq!(
+            p2.file_name().unwrap().to_string_lossy(),
+            "Phone Photo 2026-12-01 at 23.20.03 (2).jpg"
+        );
+        let gone = DeliveryConfig {
+            folder: Some(d.path().join("gone")),
+            ..cfg
+        };
+        assert_eq!(save_with_path(&gone, &input(src), None, at()).1, None);
     }
 
     #[test]

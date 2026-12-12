@@ -114,6 +114,9 @@ settings-paste-at-cursor = カーソル位置にペースト
 settings-paste-at-cursor-detail = スマートフォンから送ったものもカーソルの位置にペーストします。
 settings-paste-at-cursor-detail-windows = スマートフォンから送ったものもカーソルの位置にペーストします。管理者として実行中のアプリには届かないため、そのアプリでは自分で Ctrl+V を押してください。
 
+settings-capture-card = キャプチャのたびにカードを表示
+settings-capture-card-detail = 通知の代わりに表示します。クリックするとファイルが見つかります。
+
 settings-save-folder = 保存フォルダ
 settings-save-folder-detail = スクリーンショット、録画、スマートフォンから送ったもの。どれもコピーもされるので、すぐにペーストできます。
 # The default save folder's name, when no folder is chosen.
@@ -201,8 +204,6 @@ settings-request-feature = 機能をリクエスト
 # $keys is the shortcut, like ⌘⇧1.
 editor-shortcut-label = ショートカット { $keys }
 editor-type-shortcut = ショートカットを入力…
-editor-goes-to = 送り先
-editor-clipboard = クリップボード
 editor-done = 完了
 editor-done-hint = 完了（Enter）
 editor-done-saves-to = 完了（Enter）：コピーして { $folder } に保存します
@@ -368,3 +369,7 @@ editor-size-m = 中
 editor-size-l = 大
 # A sample letter drawn at each text size: one capital letter of your script.
 editor-size-sample = あ
+
+## The card in the corner after a capture
+
+card-close = 閉じる

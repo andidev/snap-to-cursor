@@ -7,12 +7,12 @@
 //! leaves out our windows titled [`RECORDING_CONTROLS_TITLE`] that exist when it starts.
 //!
 //! Two threads follow the session: one acts on every phase change (windows, menu, events),
-//! one ticks every 250 ms while recording or exporting. Both may wait on the session's lock
+//! one ticks every 250 ms (the state while recording, the tray, the exports' progress). Both may wait on the session's lock
 //! (held while the recorder starts or stops); the main thread never does.
 
 use crate::i18n::t;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,7 +24,9 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::Shortcut;
 
-use crate::delivery::{DeliverySettings, LatestCapture};
+use crate::card::ui::{CardActions, CardReporter, Reporter};
+use crate::card::{Card, CardAction, CardKind, CardStatus};
+use crate::delivery::{folder_display_name, DeliverySettings, LatestCapture};
 use crate::notify::{Notifier, TauriNotifier};
 use crate::recording::deliver::platform_deliver;
 use crate::recording::keys::{self, Key};
@@ -33,18 +35,17 @@ use crate::recording::recorder::{
     mic_devices, platform_recorder, DiskSpace, MicDevice, Permission, Recorder,
     RECORDING_CONTROLS_TITLE,
 };
-use crate::recording::session::{Ask, EditorInit, ExportEnd, Phase, RecSession};
+use crate::recording::session::{
+    Ask, EditorInit, ExportEnd, ExportStatus, JobEnd, JobId, Phase, RecSession,
+};
 use crate::recording::settings::{RecordingConfig, RecordingSettings, StartMode};
 use crate::recording::tray::{self, menu_model, TrayMenu};
-use crate::screenshot::settings::GoesTo;
 use crate::screenshot::Rect;
 use crate::store::{CaptureKind, CaptureRecord, Store};
 
 /// Rust → pages: the recording's state, every 250 ms while recording or counting down and on
 /// every phase change ([`StatePayload`]).
 pub const STATE_EVENT: &str = "recording://state";
-/// Rust → pages: the export's progress and end ([`ExportPayload`]).
-pub const EXPORT_EVENT: &str = "recording://export";
 /// Rust → pages: Discard or Restart from the tray asks first ([`Ask`]); the pill shows it.
 pub const ASK_EVENT: &str = "recording://ask";
 /// Rust → editor: its close button was the first Esc ("Press Esc again to discard this
@@ -121,15 +122,6 @@ pub struct StatePayload {
     pub pill_tip: Option<TipSide>,
 }
 
-/// `{ "pct": 62 }`, `{ "done": true }` or `{ "failed": "<reason>" }`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum ExportPayload {
-    Pct { pct: u8 },
-    Done { done: bool },
-    Failed { failed: String },
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MicState {
     pub mic: bool,
@@ -198,8 +190,10 @@ pub struct Recording {
     menu: Mutex<Option<TrayMenu>>,
     /// What the tray last showed, so the ticker only changes what changed.
     title: Mutex<Option<String>>,
-    /// The last export failed: the tray says so until the next recording opens.
-    failed: AtomicBool,
+    /// The take folder of the last export that failed: the tray says so, and offers Try again
+    /// and Open in editor for it, until the owner acts on it, an export of that folder starts,
+    /// or a later export ends Ready.
+    failed: Mutex<Option<PathBuf>>,
     /// Windows and Linux: the tray shows the recording icon.
     #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
     tray_red: AtomicBool,
@@ -212,6 +206,11 @@ pub struct Recording {
     esc_until: Mutex<Option<Instant>>,
     /// The side of the pill's window kept for its tooltip, while it is placed.
     pill_tip: Mutex<Option<TipSide>>,
+    /// Where exports are saved, for the progress card ("Then copied, and saved to Pictures").
+    delivery: Option<Arc<DeliverySettings>>,
+    /// Exports that ended lately: the ticker reports no more progress for them, and holds the
+    /// lock while it reports, so an end's card always lands after the job's last progress.
+    ended: Mutex<EndedJobs>,
 }
 
 impl Recording {
@@ -234,13 +233,30 @@ impl Recording {
             shown: Mutex::new(Phase::Idle),
             menu: Mutex::new(None),
             title: Mutex::new(None),
-            failed: AtomicBool::new(false),
+            failed: Mutex::new(None),
             tray_red: AtomicBool::new(false),
             pill_shown: AtomicBool::new(false),
             keys: Mutex::new(Vec::new()),
             esc_until: Mutex::new(None),
             pill_tip: Mutex::new(None),
+            delivery: None,
+            ended: Mutex::new(EndedJobs::default()),
         }
+    }
+
+    /// Reads the save folder from `delivery`, for the progress card.
+    pub fn with_delivery(mut self, delivery: Arc<DeliverySettings>) -> Self {
+        self.delivery = Some(delivery);
+        self
+    }
+
+    /// The save folder's name, as the progress card says it.
+    fn save_folder(&self) -> String {
+        let folder = self.delivery.as_ref().and_then(|d| d.get().folder);
+        save_folder_name(
+            folder.as_deref(),
+            crate::platform::downloads_dir().as_deref(),
+        )
     }
 
     pub fn supported(&self) -> bool {
@@ -336,14 +352,43 @@ impl Recording {
         self.docks.lock().unwrap().get(&id).copied().unwrap_or(0.)
     }
 
-    fn model(&self, phase: Phase, elapsed_ms: u64, pct: u8) -> Vec<tray::MenuItem> {
-        let failed = self.failed.load(Ordering::Relaxed);
+    /// Whether the tray says the last export failed. An export of the failed folder running
+    /// again (Try again, or the editor's Done) settles it.
+    fn has_failed(&self, exports: &[ExportStatus]) -> bool {
+        let mut failed = self.failed.lock().unwrap();
+        if failed
+            .as_ref()
+            .is_some_and(|dir| exports.iter().any(|e| &e.dir == dir))
+        {
+            *failed = None;
+        }
+        failed.is_some()
+    }
+
+    /// An export ended: a failure is offered again (Try again, Open in editor) until the owner
+    /// acts on it, an export of it starts, or a later export ends Ready. A cancel is no failure.
+    fn note_export_end(&self, job: &JobEnd) {
+        let mut failed = self.failed.lock().unwrap();
+        match &job.export {
+            Export::Ready => *failed = None,
+            Export::Failed { reason } if reason != "cancelled" => *failed = Some(job.dir.clone()),
+            _ => {}
+        }
+    }
+
+    fn model(
+        &self,
+        phase: Phase,
+        elapsed_ms: u64,
+        exports: &[ExportStatus],
+    ) -> Vec<tray::MenuItem> {
+        let failed = self.has_failed(exports);
         let mic = self
             .session
             .recording_mic()
             .filter(|m| *m)
             .map(|_| self.session.recording_mic_muted());
-        let model = menu_model(phase, self.supported(), elapsed_ms, pct, failed, mic);
+        let model = menu_model(phase, self.supported(), elapsed_ms, exports, failed, mic);
         menu_for_platform(model, cfg!(target_os = "macos"), self.supported())
     }
 
@@ -353,24 +398,24 @@ impl Recording {
         &self,
         phase: Phase,
         elapsed_ms: u64,
-        pct: u8,
     ) -> Option<(Vec<tray::MenuItem>, Option<String>)> {
         if self.session.current_phase() != phase {
             return None;
         }
-        let failed = self.failed.load(Ordering::Relaxed);
+        let exports = self.session.exports();
+        let failed = self.has_failed(&exports);
         Some((
-            self.model(phase, elapsed_ms, pct),
-            tray_title(phase, elapsed_ms, pct, failed),
+            self.model(phase, elapsed_ms, &exports),
+            tray_title(phase, elapsed_ms, &exports, failed),
         ))
     }
 
     /// The menu and the tray title, changed only where they differ; a stale phase is
     /// dropped. Both threads render under the menu lock, so the check and the render are one
     /// step. Any thread but the main.
-    fn refresh_tray(&self, app: &AppHandle, phase: Phase, elapsed_ms: u64, pct: u8) {
+    fn refresh_tray(&self, app: &AppHandle, phase: Phase, elapsed_ms: u64) {
         let mut menu = self.menu.lock().unwrap();
-        let Some((model, title)) = self.tray_update(phase, elapsed_ms, pct) else {
+        let Some((model, title)) = self.tray_update(phase, elapsed_ms) else {
             return;
         };
         if let Some(menu) = menu.as_mut() {
@@ -425,17 +470,35 @@ impl Recording {
         }
     }
 
-    /// Try again (`retry`) or Open in editor after a failed export. The tray's failure clears,
-    /// and comes back if this fails too, so Try again stays on offer.
-    fn after_failure(&self, retry: bool) -> anyhow::Result<()> {
-        self.failed.store(false, Ordering::Relaxed);
-        let result = if retry {
-            self.session.retry_export()
-        } else {
-            self.session.reopen_last().map(|_| ())
+    /// The tray's Try again or Open in editor, for the export that failed last. Returns its
+    /// take's folder.
+    fn after_failure(&self, how: Redo) -> anyhow::Result<PathBuf> {
+        let Some(dir) = self.failed.lock().unwrap().clone() else {
+            anyhow::bail!("There's no recording to reopen");
         };
-        if result.is_err() {
-            self.failed.store(true, Ordering::Relaxed);
+        self.redo(&dir, how).map(|()| dir)
+    }
+
+    /// Try again, Save as MP4 or Open in editor for the take in `dir`, from the tray or its
+    /// card; the editor opens on the phase change, as Edit Last does. When the tray offers this
+    /// take, its failure clears, and comes back if this fails too, so Try again stays on offer.
+    fn redo(&self, dir: &Path, how: Redo) -> anyhow::Result<()> {
+        let was = {
+            let mut failed = self.failed.lock().unwrap();
+            if failed.as_deref() == Some(dir) {
+                failed.take()
+            } else {
+                None
+            }
+        };
+        let result = match how {
+            Redo::Retry => self.session.retry_export(dir).map(|_| ()),
+            Redo::AsMp4 => self.session.retry_as_mp4(dir).map(|_| ()),
+            Redo::Open => self.session.reopen(dir).map(|_| ()),
+        };
+        if let (Err(_), Some(dir)) = (&result, was) {
+            // Unless a later failure took its place.
+            self.failed.lock().unwrap().get_or_insert(dir);
         }
         result
     }
@@ -541,15 +604,21 @@ fn tray_icon(recording: bool) -> tauri::image::Image<'static> {
     if recording { red } else { normal }.clone()
 }
 
-/// The tray's title (macOS): `● m:ss` while recording, the export's percentage while
-/// exporting, `⚠︎` after a failed export (there is no ring or red icon art yet).
-pub fn tray_title(phase: Phase, elapsed_ms: u64, pct: u8, failed: bool) -> Option<String> {
-    match phase {
-        Phase::Recording | Phase::Paused => Some(format!("● {}", tray::fmt_elapsed(elapsed_ms))),
-        Phase::Exporting => Some(format!("{pct}%")),
-        Phase::Idle if failed => Some("\u{26A0}\u{FE0E}".into()),
-        _ => None,
+/// The tray's title (macOS): `● m:ss` while recording; else the newest export's progress
+/// (`GIF 37%`); else `⚠︎` after a failed export (there is no ring or red icon art yet).
+pub fn tray_title(
+    phase: Phase,
+    elapsed_ms: u64,
+    exports: &[ExportStatus],
+    failed: bool,
+) -> Option<String> {
+    if matches!(phase, Phase::Recording | Phase::Paused) {
+        return Some(format!("● {}", tray::fmt_elapsed(elapsed_ms)));
     }
+    if let Some(e) = exports.last() {
+        return Some(format!("{} {}%", tray::format_name(e.format), e.pct));
+    }
+    (phase == Phase::Idle && failed).then(|| "\u{26A0}\u{FE0E}".into())
 }
 
 /// The record shortcut: Idle opens the picker in Video mode, Ready or Countdown goes back to
@@ -693,6 +762,20 @@ fn state(app: &AppHandle) -> Option<Arc<Recording>> {
     app.try_state::<Arc<Recording>>().map(|s| s.inner().clone())
 }
 
+/// A recording is set up, counting down, running or paused: a phone capture is not pasted
+/// then. Reads the phase as last published, so it never waits on the session.
+pub fn holds_paste(app: &AppHandle) -> bool {
+    state(app).is_some_and(|r| busy(r.session.current_phase()))
+}
+
+/// A recording is set up, counting down, running or paused (see [`holds_paste`]).
+fn busy(phase: Phase) -> bool {
+    matches!(
+        phase,
+        Phase::Ready | Phase::Countdown | Phase::Recording | Phase::Paused
+    )
+}
+
 /// The record shortcut as Settings has it (an accelerator); `None` before setup.
 pub fn shortcut_accelerator(app: &AppHandle) -> Option<String> {
     state(app).map(|r| r.settings.get().shortcut)
@@ -747,10 +830,9 @@ pub fn setup(
         recorder.clone(),
         Arc::new(DiskSpace),
         latest.clone(),
-        Arc::new(TauriNotifier(app.clone())),
-        platform_deliver(delivery),
+        platform_deliver(delivery.clone()),
     );
-    let rec = Arc::new(Recording::new(session, settings, recorder, latest));
+    let rec = Arc::new(Recording::new(session, settings, recorder, latest).with_delivery(delivery));
     app.manage(rec.clone());
     if !rec.supported() {
         #[cfg(target_os = "linux")]
@@ -792,7 +874,7 @@ fn set_up_once_supported(app: AppHandle, rec: Arc<Recording>) {
                 eprintln!("recording: could not set up the controls: {e}");
                 return;
             }
-            rec.refresh_tray(&app, Phase::Idle, 0, 0);
+            rec.refresh_tray(&app, Phase::Idle, 0);
         });
 }
 
@@ -1057,7 +1139,7 @@ fn on_key(app: &AppHandle, rec: &Recording, key: Key) {
                 // The pill and the menu show it now, not at the next tick.
                 let st = rec.state(&crate::screenshot::display_frames());
                 let _ = app.emit(STATE_EVENT, &st);
-                rec.refresh_tray(app, st.phase, st.elapsed_ms, 0);
+                rec.refresh_tray(app, st.phase, st.elapsed_ms);
             }
         }
         Key::Restart | Key::Discard if TRAY_DIALOG.load(Ordering::SeqCst) => {}
@@ -1171,7 +1253,7 @@ pub fn install_menu(app: &AppHandle, menu: &Menu<Wry>) {
     let shortcut = rec.settings.get().shortcut;
     match TrayMenu::new(app, menu.clone(), &shortcut) {
         Ok(mut m) => {
-            m.render(&rec.model(Phase::Idle, 0, 0));
+            m.render(&rec.model(Phase::Idle, 0, &[]));
             *rec.menu.lock().unwrap() = Some(m);
         }
         Err(e) => eprintln!("recording: could not build the menu: {e}"),
@@ -1184,7 +1266,7 @@ pub fn relabel(app: &AppHandle) {
         return;
     };
     let s = &rec.session;
-    rec.refresh_tray(app, s.current_phase(), s.elapsed_ms(), s.export_progress());
+    rec.refresh_tray(app, s.current_phase(), s.elapsed_ms());
 }
 
 /// Whether a tray menu id is one of the recording lines.
@@ -1199,10 +1281,9 @@ pub fn is_menu_id(id: &str) -> bool {
             | tray::DISCARD
             | tray::MIC
             | tray::BACK
-            | tray::CANCEL_EXPORT
             | tray::RETRY_EXPORT
             | tray::OPEN_FAILED
-    )
+    ) || tray::parse_cancel_export(id).is_some()
 }
 
 /// A recording line was clicked. The session may be busy with the recorder: off the main
@@ -1231,11 +1312,24 @@ pub fn on_menu(app: &AppHandle, id: &str) {
             tray::DISCARD => ask_from_tray(&app, &rec, s.discard()),
             tray::MIC => on_key(&app, &rec, Key::Mic),
             tray::BACK => on_key(&app, &rec, Key::Back),
-            tray::CANCEL_EXPORT => s.cancel_export(),
+            id if tray::parse_cancel_export(id).is_some() => {
+                if let Some(job) = tray::parse_cancel_export(id) {
+                    s.cancel_export(job);
+                }
+            }
             tray::RETRY_EXPORT | tray::OPEN_FAILED => {
-                if let Err(e) = rec.after_failure(id == tray::RETRY_EXPORT) {
-                    TauriNotifier(app.clone()).notify(&reopen_failed_title(), &format!("{e:#}"));
-                    rec.refresh_tray(&app, s.current_phase(), 0, 0);
+                let how = if id == tray::RETRY_EXPORT {
+                    Redo::Retry
+                } else {
+                    Redo::Open
+                };
+                match rec.after_failure(how) {
+                    Ok(dir) => expire_failed_cards(&app, &dir),
+                    Err(e) => {
+                        let body = format!("{e:#}");
+                        TauriNotifier(app.clone()).notify(&reopen_failed_title(), &body);
+                        rec.refresh_tray(&app, s.current_phase(), s.elapsed_ms());
+                    }
                 }
             }
             _ => {}
@@ -1292,7 +1386,7 @@ fn edit_last_capture(app: &AppHandle, rec: &Recording) {
         crate::screenshot::ui::edit_last_screenshot(app);
         return;
     }
-    rec.failed.store(false, Ordering::Relaxed);
+    *rec.failed.lock().unwrap() = None;
     // The editor opens on the phase change.
     if let Err(e) = rec.session.reopen_last() {
         TauriNotifier(app.clone()).notify(&reopen_failed_title(), &format!("{e:#}"));
@@ -1379,15 +1473,12 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
                 if phase == prev {
                     continue;
                 }
+                // Linux: the cards are kept out of the video (nothing elsewhere).
+                crate::card::ui::recording_busy(&app, busy(phase));
                 // The meter follows the take: on while it records the mic, off when paused.
                 crate::recording::meter::kick();
-                // A new export or recording clears a failure, unless the session has moved
-                // on (to the Idle that the failure came with).
-                if phase != Phase::Idle && rec.session.current_phase() == phase {
-                    rec.failed.store(false, Ordering::Relaxed);
-                }
                 let _ = app.emit(STATE_EVENT, &st);
-                rec.refresh_tray(&app, phase, st.elapsed_ms, rec.session.export_progress());
+                rec.refresh_tray(&app, phase, st.elapsed_ms);
                 sync_keys(&app, &rec, phase);
                 let take_px = (phase == Phase::Editing)
                     .then(|| rec.session.editor_init())
@@ -1418,50 +1509,245 @@ fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
         });
 }
 
-/// Turns the session's export ends into `recording://export` payloads, each end once.
-struct ExportFollower {
-    seen: u64,
+/// An export end's job, when it is done or failed (a cancel says nothing).
+fn ended(end: ExportEnd) -> Option<JobEnd> {
+    end.job.filter(|j| j.export != Export::Pending)
 }
 
-impl ExportFollower {
-    fn payload(&mut self, end: &ExportEnd) -> Option<ExportPayload> {
-        if end.gen <= self.seen {
-            return None;
-        }
-        self.seen = end.gen;
-        match end.export.as_ref()? {
-            Export::Ready => Some(ExportPayload::Done { done: true }),
-            Export::Failed { reason } => Some(ExportPayload::Failed {
-                failed: reason.clone(),
-            }),
-            Export::Pending => None,
-        }
-    }
-}
-
-/// Every export's end, from the session itself (a fast export may never be seen as a phase):
-/// tell the pages, and offer Try again and Open in editor after a failure.
+/// Every export's end, from the session itself: show the end's card (or with cards off,
+/// today's notification), and offer Try again and Open in editor for an export that failed.
 fn follow_exports(app: AppHandle, rec: Arc<Recording>) {
-    let mut rx = rec.session.export_ends();
-    let mut follower = ExportFollower {
-        seen: rx.borrow_and_update().gen,
-    };
+    let rx = rec.session.export_ends();
     let _ = std::thread::Builder::new()
         .name("rec-export-ui".into())
         .spawn(move || {
-            while tauri::async_runtime::block_on(rx.changed()).is_ok() {
-                let end = rx.borrow_and_update().clone();
-                let Some(payload) = follower.payload(&end) else {
+            for end in rx {
+                let Some(job) = ended(end) else {
                     continue;
                 };
-                if matches!(&payload, ExportPayload::Failed { failed } if failed != "cancelled") {
-                    rec.failed.store(true, Ordering::Relaxed);
-                }
-                let _ = app.emit(EXPORT_EVENT, payload);
-                let phase = rec.session.current_phase();
-                rec.refresh_tray(&app, phase, 0, 0);
+                rec.note_export_end(&job);
+                report_end(&app, &rec, &job);
+                let s = &rec.session;
+                rec.refresh_tray(&app, s.current_phase(), s.elapsed_ms());
             }
         });
+}
+
+/// How many ended jobs [`EndedJobs`] remembers.
+const ENDED_KEPT: usize = 32;
+
+/// The jobs that ended lately, newest last (see [`Recording::ended`]).
+#[derive(Debug, Default)]
+struct EndedJobs(std::collections::VecDeque<JobId>);
+
+impl EndedJobs {
+    fn add(&mut self, id: JobId) {
+        self.0.push_back(id);
+        if self.0.len() > ENDED_KEPT {
+            self.0.pop_front();
+        }
+    }
+
+    fn contains(&self, id: JobId) -> bool {
+        self.0.contains(&id)
+    }
+}
+
+/// The card's id for export job `id`.
+fn export_card_id(id: JobId) -> String {
+    format!("rec-{id}")
+}
+
+/// What an export of `format` is called on its card: the tray's name, or `WEBM` where the
+/// recorder's video is a WebM (`video_ext`).
+fn card_format_name(format: Format, video_ext: &str) -> &'static str {
+    match format {
+        Format::Gif => "GIF",
+        Format::Mp4 if video_ext == "webm" => "WEBM",
+        Format::Mp4 => "MP4",
+    }
+}
+
+/// The save folder's name: the custom folder's, else Downloads'.
+fn save_folder_name(folder: Option<&Path>, downloads: Option<&Path>) -> String {
+    folder
+        .or(downloads)
+        .map_or_else(|| "Downloads".into(), folder_display_name)
+}
+
+/// A running export's card: "Making GIF…", where it goes, and Cancel Export.
+fn export_card(status: &ExportStatus, video_ext: &str, folder: &str) -> Card {
+    let format = card_format_name(status.format, video_ext);
+    Card {
+        id: export_card_id(status.id),
+        kind: CardKind::Recording,
+        status: CardStatus::Progress { pct: status.pct },
+        title: t("rec-card-making", &[("format", format.into())]),
+        detail: t("rec-card-then", &[("folder", folder.into())]),
+        file: None,
+        thumb: None,
+        actions: vec![CardAction::CancelExport { job: status.id }],
+        hint: None,
+        display: status.display,
+    }
+}
+
+/// An ended export's card, or `None` for a cancel (its card just goes). Done says
+/// "GIF copied" and where it was saved. Half a delivery is a failure with no buttons, in the
+/// end's note, which names the missing half. Failed offers Try again, Open in editor, and for a
+/// GIF Save as MP4.
+fn end_card(end: &JobEnd, video_ext: &str) -> Option<Card> {
+    let format = card_format_name(end.format, video_ext);
+    let (status, title, detail, actions) = match &end.export {
+        Export::Ready if end.partial => {
+            let (title, body) = end.note.clone().unwrap_or_default();
+            (CardStatus::Failed, title, body, Vec::new())
+        }
+        Export::Failed { reason } if reason == "cancelled" => return None,
+        Export::Failed { reason } => {
+            let dir = end.dir.clone();
+            let mut actions = vec![
+                CardAction::TryAgain { dir: dir.clone() },
+                CardAction::OpenInEditor { dir: dir.clone() },
+            ];
+            if end.format == Format::Gif {
+                actions.push(CardAction::SaveAsMp4 { dir });
+            }
+            let title = t("rec-save-failed-title", &[]);
+            (CardStatus::Failed, title, reason.clone(), actions)
+        }
+        Export::Ready | Export::Pending => {
+            let detail = end.file.as_ref().map_or_else(String::new, |file| {
+                let folder = folder_display_name(file.parent().unwrap_or(Path::new("")));
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
+                crate::card::place(&folder, &name)
+            });
+            let title = t("rec-card-copied", &[("format", format.into())]);
+            (CardStatus::Done, title, detail, Vec::new())
+        }
+    };
+    Some(Card {
+        id: export_card_id(end.id),
+        kind: CardKind::Recording,
+        status,
+        title,
+        detail,
+        file: end.file.clone(),
+        thumb: crate::card::thumb_data_url(&end.dir.join("contact.jpg")),
+        actions,
+        hint: None,
+        display: end.display,
+    })
+}
+
+fn card_reporter(app: &AppHandle) -> Option<Arc<CardReporter>> {
+    app.try_state::<Arc<CardReporter>>()
+        .map(|s| s.inner().clone())
+}
+
+/// A progress card for each running export whose percentage changed since `carded`.
+fn report_progress(
+    app: &AppHandle,
+    rec: &Recording,
+    exports: &[ExportStatus],
+    carded: &mut HashMap<JobId, u8>,
+) {
+    carded.retain(|id, _| exports.iter().any(|e| e.id == *id));
+    let changed: Vec<&ExportStatus> = exports
+        .iter()
+        .filter(|e| carded.insert(e.id, e.pct) != Some(e.pct))
+        .collect();
+    let Some(cards) = card_reporter(app).filter(|_| !changed.is_empty()) else {
+        return;
+    };
+    let (folder, ext) = (rec.save_folder(), rec.recorder.video_ext());
+    let ended = rec.ended.lock().unwrap();
+    for e in changed.into_iter().filter(|e| !ended.contains(e.id)) {
+        cards.report(export_card(e, ext, &folder));
+    }
+}
+
+/// An export ended: its card ends too (a cancel's goes). With cards off, the notification says
+/// what the toast said before cards.
+fn report_end(app: &AppHandle, rec: &Recording, job: &JobEnd) {
+    let mut ended = rec.ended.lock().unwrap();
+    ended.add(job.id);
+    let Some(cards) = card_reporter(app) else {
+        return;
+    };
+    match end_card(job, rec.recorder.video_ext()) {
+        Some(card) => cards.report_with_note(card, job.note.clone()),
+        None => cards.expire(&export_card_id(job.id)),
+    }
+}
+
+/// The ids of the failed cards that offer the take in `dir` again.
+fn failed_card_ids(cards: &[Card], dir: &Path) -> Vec<String> {
+    cards
+        .iter()
+        .filter(|c| c.status == CardStatus::Failed)
+        .filter(|c| {
+            c.actions
+                .iter()
+                .any(|a| matches!(a, CardAction::TryAgain { dir: d } if d == dir))
+        })
+        .map(|c| c.id.clone())
+        .collect()
+}
+
+/// The take in `dir` is exporting again or open: its failed cards go.
+fn expire_failed_cards(app: &AppHandle, dir: &Path) {
+    let Some(cards) = card_reporter(app) else {
+        return;
+    };
+    for id in failed_card_ids(&cards.cards(), dir) {
+        cards.expire(&id);
+    }
+}
+
+/// How to act on a take whose export failed.
+#[derive(Debug, Clone, Copy)]
+enum Redo {
+    Retry,
+    AsMp4,
+    Open,
+}
+
+/// The recording cards' buttons: Cancel Export, Try again, Save as MP4 and Open in editor.
+struct RecordingActions {
+    rec: Arc<Recording>,
+    /// A take was exported again or opened, from its folder.
+    on_redone: Box<dyn Fn(&Path) + Send + Sync>,
+}
+
+impl CardActions for RecordingActions {
+    fn act(&self, action: &CardAction) -> Option<Result<(), String>> {
+        let (dir, how) = match action {
+            CardAction::CancelExport { job } => {
+                self.rec.session.cancel_export(*job);
+                return Some(Ok(()));
+            }
+            CardAction::TryAgain { dir } => (dir, Redo::Retry),
+            CardAction::SaveAsMp4 { dir } => (dir, Redo::AsMp4),
+            CardAction::OpenInEditor { dir } => (dir, Redo::Open),
+            CardAction::Paste { .. } => return None,
+        };
+        let done = self.rec.redo(dir, how).map_err(|e| format!("{e:#}"));
+        if done.is_ok() {
+            (self.on_redone)(dir);
+        }
+        Some(done)
+    }
+}
+
+/// The recording cards' buttons, for the card window; `None` before recording's [`setup`].
+pub fn card_actions(app: &AppHandle) -> Option<Arc<dyn CardActions>> {
+    let rec = state(app)?;
+    let handle = app.clone();
+    Some(Arc::new(RecordingActions {
+        rec,
+        on_redone: Box::new(move |dir| expire_failed_cards(&handle, dir)),
+    }))
 }
 
 fn take_size(init: &EditorInit) -> Option<(u32, u32)> {
@@ -1471,31 +1757,31 @@ fn take_size(init: &EditorInit) -> Option<(u32, u32)> {
     (m.width > 0 && m.height > 0).then_some((m.width, m.height))
 }
 
-/// Every 250 ms: the state while recording or counting down, the progress while exporting,
-/// and the tray.
+/// Every 250 ms: the state while recording or counting down, the exports' progress cards,
+/// and the tray (while recording, or exports run or just changed).
 fn tick(app: AppHandle, rec: Arc<Recording>) {
     let _ = std::thread::Builder::new()
         .name("rec-tick".into())
         .spawn(move || {
-            let mut last_pct = None;
+            let mut last_exports: Vec<(JobId, u8)> = Vec::new();
+            let mut carded: HashMap<JobId, u8> = HashMap::new();
             loop {
                 std::thread::sleep(TICK);
-                match rec.session.phase() {
-                    phase @ (Phase::Recording | Phase::Paused | Phase::Countdown) => {
-                        let st = rec.state(&crate::screenshot::display_frames());
-                        let _ = app.emit(STATE_EVENT, &st);
-                        rec.refresh_tray(&app, phase, st.elapsed_ms, 0);
-                    }
-                    Phase::Exporting => {
-                        let pct = rec.session.export_progress();
-                        if last_pct != Some(pct) {
-                            let _ = app.emit(EXPORT_EVENT, ExportPayload::Pct { pct });
-                            rec.refresh_tray(&app, Phase::Exporting, 0, pct);
-                            last_pct = Some(pct);
-                        }
-                    }
-                    _ => last_pct = None,
+                if let phase @ (Phase::Recording | Phase::Paused | Phase::Countdown) =
+                    rec.session.phase()
+                {
+                    let st = rec.state(&crate::screenshot::display_frames());
+                    let _ = app.emit(STATE_EVENT, &st);
+                    rec.refresh_tray(&app, phase, st.elapsed_ms);
                 }
+                let exports = rec.session.exports();
+                let now: Vec<(JobId, u8)> = exports.iter().map(|e| (e.id, e.pct)).collect();
+                if !exports.is_empty() || now != last_exports {
+                    let s = &rec.session;
+                    rec.refresh_tray(&app, s.current_phase(), s.elapsed_ms());
+                }
+                last_exports = now;
+                report_progress(&app, &rec, &exports, &mut carded);
             }
         });
 }
@@ -1611,7 +1897,9 @@ fn hide_soon(app: &AppHandle, labels: &[&str], keyboard: bool) {
     // shrunk controls stay ordered in until they have drawn.
     if keyboard
         && !app.webview_windows().iter().any(|(l, w)| {
-            !labels.contains(&l.as_str()) && w.is_visible().unwrap_or(false)
+            !labels.contains(&l.as_str())
+                && !crate::card::ui::is_card(l)
+                && w.is_visible().unwrap_or(false)
         })
     {
         crate::screenshot::macos_overlay::hide_app();
@@ -1707,8 +1995,8 @@ fn give_keyboard_back(app: &AppHandle, hide: bool) {
     {
         let visible = app
             .webview_windows()
-            .values()
-            .any(|w| w.is_visible().unwrap_or(false));
+            .iter()
+            .any(|(l, w)| !crate::card::ui::is_card(l) && w.is_visible().unwrap_or(false));
         if hide && !visible {
             crate::screenshot::macos_overlay::hide_app();
         } else if !hide {
@@ -1945,7 +2233,6 @@ pub struct EditorView {
     /// range, so its size is about this times the kept fraction.
     pub take_bytes: u64,
     pub format: Format,
-    pub goes_to: GoesTo,
     pub folder_name: String,
     /// What the export container is called: `WebM` when the recorder exports WebM, else `MP4`.
     pub video_label: &'static str,
@@ -2002,7 +2289,6 @@ pub fn editor_view(
         height,
         take_bytes,
         format: cfg.format,
-        goes_to: cfg.goes_to,
         folder_name: folder
             .map(crate::delivery::folder_display_name)
             .unwrap_or_else(|| "Downloads".into()),
@@ -2071,55 +2357,30 @@ pub async fn recording_esc(app: AppHandle) -> Result<Ask, String> {
     blocking(&app, |r| r.session.esc()).await
 }
 
-/// Done in the editor: the export starts in the background, and the format and Goes to
-/// become the saved setting.
+/// Done in the editor: the export starts in the background, the session is Idle at once,
+/// and the format becomes the saved setting.
 #[tauri::command]
 pub async fn recording_done(
     app: AppHandle,
     format: Format,
-    goes_to: GoesTo,
     then_pick: Option<bool>,
 ) -> Result<(), String> {
     let picker = app.clone();
-    let rx = blocking(&app, move |r| {
-        r.session
-            .done(format, goes_to)
-            .map_err(|e| format!("{e:#}"))?;
+    blocking(&app, move |r| {
+        r.session.done(format).map_err(|e| format!("{e:#}"))?;
         // Only an accepted Done changes the setting (a refused GIF doesn't).
-        if let Err(e) = r.settings.update(|c| {
-            c.format = format;
-            c.goes_to = goes_to;
-        }) {
-            eprintln!("recording: saving the format and Goes to failed: {e}");
+        if let Err(e) = r.settings.update(|c| c.format = format) {
+            eprintln!("recording: saving the format failed: {e}");
         }
-        Ok::<_, String>(r.session.subscribe())
+        Ok::<_, String>(())
     })
     .await??;
     if then_pick == Some(true) {
-        // The record shortcut asked for Done: the Video picker opens once the export is over
-        // (Video is only offered with no recording open).
-        tauri::async_runtime::spawn(pick_after_export(picker, rx));
+        // The record shortcut asked for Done: the Video picker opens next, with no wait for
+        // the export.
+        tauri::async_runtime::spawn(async move { crate::screenshot::ui::record_screen(&picker) });
     }
     Ok(())
-}
-
-async fn pick_after_export(app: AppHandle, mut rx: tokio::sync::watch::Receiver<Phase>) {
-    if wait_out_export(&mut rx).await == Phase::Idle {
-        crate::screenshot::ui::record_screen(&app);
-    }
-}
-
-/// Waits while `rx` says Exporting; the phase after it (Idle, unless something else began).
-async fn wait_out_export(rx: &mut tokio::sync::watch::Receiver<Phase>) -> Phase {
-    loop {
-        let phase = *rx.borrow_and_update();
-        if phase != Phase::Exporting {
-            return phase;
-        }
-        if rx.changed().await.is_err() {
-            return phase;
-        }
-    }
 }
 
 /// The ready control's Mic: off, or the last device. The first turn-on asks for permission.
@@ -2334,7 +2595,6 @@ pub fn recording_open_mic_settings() {
 mod tests {
     use super::*;
 
-    use crate::notify::NoNotifier;
     use crate::recording::deliver::Deliver;
     use crate::recording::model::Audio;
     use crate::recording::recorder::{FreeSpace, RecorderEvent, StartOptions, TakeInfo};
@@ -2475,7 +2735,6 @@ mod tests {
             recorder,
             Arc::new(Plenty),
             Arc::new(LatestCapture::default()),
-            Arc::new(NoNotifier),
             Arc::new(NoDeliver),
         )
     }
@@ -2494,19 +2753,6 @@ mod tests {
         assert_eq!(next_portal_pause(s(16)), s(32));
         assert_eq!(next_portal_pause(s(32)), s(60));
         assert_eq!(next_portal_pause(s(60)), s(60));
-    }
-
-    #[test]
-    fn the_picker_waits_out_the_export() {
-        let (tx, mut rx) = tokio::sync::watch::channel(Phase::Exporting);
-        let t = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            tx.send_replace(Phase::Idle);
-            tx
-        });
-        let phase = tauri::async_runtime::block_on(wait_out_export(&mut rx));
-        assert_eq!(phase, Phase::Idle);
-        let _ = t.join();
     }
 
     #[test]
@@ -2544,36 +2790,30 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let recorder = Arc::new(FakeRecorder::default());
         let s = session(d.path(), recorder.clone());
-        let mut rx = s.export_ends();
-        let mut follower = ExportFollower {
-            seen: rx.borrow_and_update().gen,
-        };
-        // Editing → Exporting → Idle, all before the follower runs.
+        let rx = s.export_ends();
+        // Done (Editing → Idle) and the export's end, all before the follower looks.
         recording(&s);
         s.stop().unwrap();
-        s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        s.done(Format::Mp4).unwrap();
         s.wait_export();
         assert_eq!(s.current_phase(), Phase::Idle);
-        let end = rx.borrow_and_update().clone();
-        assert_eq!(
-            follower.payload(&end),
-            Some(ExportPayload::Done { done: true })
-        );
-        assert_eq!(follower.payload(&end), None);
         // A failure, likewise.
         recorder.fail_export.store(true, Ordering::SeqCst);
         recording(&s);
         s.stop().unwrap();
-        s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        s.done(Format::Mp4).unwrap();
         s.wait_export();
-        let end = rx.borrow_and_update().clone();
+        // Both ends wait for the follower, each once.
+        let ends: Vec<_> = rx.try_iter().map(|e| ended(e).map(|j| j.export)).collect();
         assert_eq!(
-            follower.payload(&end),
-            Some(ExportPayload::Failed {
-                failed: "disk full".into()
-            })
+            ends,
+            vec![
+                Some(Export::Ready),
+                Some(Export::Failed {
+                    reason: "disk full".into()
+                }),
+            ]
         );
-        assert_eq!(follower.payload(&end), None);
     }
 
     #[test]
@@ -2591,15 +2831,15 @@ mod tests {
         recording(&s);
         // The ticker read Recording, then waited while Stop ran.
         s.stop().unwrap();
-        assert!(rec.tray_update(Phase::Recording, 5_000, 0).is_none());
-        let (model, title) = rec.tray_update(Phase::Editing, 0, 0).unwrap();
+        assert!(rec.tray_update(Phase::Recording, 5_000).is_none());
+        let (model, title) = rec.tray_update(Phase::Editing, 0).unwrap();
         assert!(!model.iter().any(|i| i.id == tray::STOP));
         assert_eq!(title, None);
-        // An export's 100% after its Idle is dropped as well.
-        s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        // An editor render after Done is dropped as well.
+        s.done(Format::Mp4).unwrap();
         s.wait_export();
-        assert!(rec.tray_update(Phase::Exporting, 0, 100).is_none());
-        assert!(rec.tray_update(Phase::Idle, 0, 0).is_some());
+        assert!(rec.tray_update(Phase::Editing, 0).is_none());
+        assert!(rec.tray_update(Phase::Idle, 0).is_some());
     }
 
     fn recording_for(d: &Path) -> Recording {
@@ -2627,7 +2867,6 @@ mod tests {
             recorder.clone(),
             Arc::new(Plenty),
             Arc::new(LatestCapture::default()),
-            Arc::new(NoNotifier),
             Arc::new(NoDeliver),
         );
         let rec = Recording::new(
@@ -2680,7 +2919,6 @@ mod tests {
             Phase::Recording,
             Phase::Paused,
             Phase::Editing,
-            Phase::Exporting,
         ] {
             assert!(!offers_video(true, p), "{p:?}");
         }
@@ -2694,7 +2932,7 @@ mod tests {
         assert!(crate::recording::session::unsupported().contains("Windows 10 version 2004"));
         #[cfg(target_os = "macos")]
         assert!(crate::recording::session::unsupported().contains("macOS 15"));
-        for p in [Phase::Recording, Phase::Paused, Phase::Editing, Phase::Exporting] {
+        for p in [Phase::Recording, Phase::Paused, Phase::Editing] {
             assert!(can_take_pick(true, p).is_err(), "{p:?}");
         }
     }
@@ -2703,12 +2941,13 @@ mod tests {
     fn a_failed_try_again_keeps_the_failure_on_offer() {
         let d = tempfile::tempdir().unwrap();
         let rec = recording_for(d.path());
-        rec.failed.store(true, Ordering::Relaxed);
+        let gone = d.path().join("rec_gone");
+        *rec.failed.lock().unwrap() = Some(gone.clone());
         // Nothing to reopen: both fail, and the tray still says it failed.
-        assert!(rec.after_failure(true).is_err());
-        assert!(rec.failed.load(Ordering::Relaxed));
-        assert!(rec.after_failure(false).is_err());
-        assert!(rec.failed.load(Ordering::Relaxed));
+        assert!(rec.after_failure(Redo::Retry).is_err());
+        assert_eq!(*rec.failed.lock().unwrap(), Some(gone.clone()));
+        assert!(rec.after_failure(Redo::Open).is_err());
+        assert_eq!(*rec.failed.lock().unwrap(), Some(gone));
     }
 
     #[test]
@@ -2884,7 +3123,7 @@ mod tests {
     #[test]
     fn record_item_only_where_supported_off_the_mac() {
         let has = |m: &[tray::MenuItem]| m.iter().any(|i| i.id == tray::RECORD_SCREEN);
-        let full = |supported| menu_model(Phase::Idle, supported, 0, 0, false, None);
+        let full = |supported| menu_model(Phase::Idle, supported, 0, &[], false, None);
         assert!(has(&full(false)));
         assert!(!has(&menu_for_platform(full(false), false, false)));
         assert!(has(&menu_for_platform(full(true), false, true)));
@@ -2906,23 +3145,322 @@ mod tests {
         assert_eq!(px(2, 2), [10, 10, 10, 10]);
     }
 
+    fn status(id: JobId, format: Format, pct: u8) -> ExportStatus {
+        ExportStatus {
+            id,
+            format,
+            pct,
+            dir: PathBuf::from(format!("/takes/{id}")),
+            display: None,
+        }
+    }
+
     #[test]
-    fn tray_title_shows_time_progress_or_failure() {
+    fn tray_title_prefers_the_recording_time() {
+        let gif37 = status(1, Format::Gif, 37);
         assert_eq!(
-            tray_title(Phase::Recording, 42_000, 0, false).as_deref(),
-            Some("● 0:42")
+            tray_title(Phase::Recording, 4_000, &[gif37.clone()], false).as_deref(),
+            Some("● 0:04")
         );
         assert_eq!(
-            tray_title(Phase::Paused, 61_000, 0, false).as_deref(),
+            tray_title(Phase::Paused, 61_000, &[], false).as_deref(),
             Some("● 1:01")
         );
         assert_eq!(
-            tray_title(Phase::Exporting, 0, 62, false).as_deref(),
-            Some("62%")
+            tray_title(Phase::Idle, 0, &[gif37.clone()], false).as_deref(),
+            Some("GIF 37%")
         );
-        assert_eq!(tray_title(Phase::Idle, 0, 0, false), None);
-        assert!(tray_title(Phase::Idle, 0, 0, true).is_some());
-        assert_eq!(tray_title(Phase::Editing, 0, 0, true), None);
+        // Two exports: the newest wins.
+        let mp4 = status(2, Format::Mp4, 12);
+        assert_eq!(
+            tray_title(Phase::Idle, 0, &[gif37.clone(), mp4], false),
+            Some(format!("{} 12%", tray::format_name(Format::Mp4)))
+        );
+        // Progress beats a failure; a failure alone shows only when idle.
+        assert_eq!(
+            tray_title(Phase::Idle, 0, &[gif37], true).as_deref(),
+            Some("GIF 37%")
+        );
+        assert_eq!(tray_title(Phase::Idle, 0, &[], false), None);
+        assert_eq!(
+            tray_title(Phase::Idle, 0, &[], true).as_deref(),
+            Some("\u{26A0}\u{FE0E}")
+        );
+        assert_eq!(tray_title(Phase::Editing, 0, &[], true), None);
+    }
+
+    fn end(dir: &str, export: Export) -> JobEnd {
+        JobEnd {
+            id: 1,
+            dir: PathBuf::from(dir),
+            format: Format::Mp4,
+            export,
+            note: None,
+            file: None,
+            partial: false,
+            display: None,
+        }
+    }
+
+    fn failed_with(reason: &str) -> Export {
+        Export::Failed {
+            reason: reason.into(),
+        }
+    }
+
+    /// A failure that lands mid-recording is still on offer afterwards; it goes only when the
+    /// owner acts on it, an export of that folder starts, or a later export ends Ready.
+    #[test]
+    fn a_failure_stays_until_acted_on_restarted_or_a_later_export_is_ready() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = recording_for(d.path());
+        rec.note_export_end(&end("/takes/a", failed_with("disk full")));
+        // A recording starts and stops: nothing clears it.
+        recording(&rec.session);
+        assert!(rec.has_failed(&[]));
+        rec.session.stop().unwrap();
+        assert!(rec.has_failed(&[]));
+        // A cancel is no failure, and leaves it be.
+        rec.note_export_end(&end("/takes/b", failed_with("cancelled")));
+        assert_eq!(*rec.failed.lock().unwrap(), Some(PathBuf::from("/takes/a")));
+        // An export of another folder running leaves it be; one of that folder settles it.
+        assert!(rec.has_failed(&[status(2, Format::Gif, 5)]));
+        let mut again = status(3, Format::Mp4, 0);
+        again.dir = PathBuf::from("/takes/a");
+        assert!(!rec.has_failed(&[again]));
+        assert!(!rec.has_failed(&[]));
+        // A later export of any take ending Ready clears it too.
+        rec.note_export_end(&end("/takes/a", failed_with("disk full")));
+        rec.note_export_end(&end("/takes/c", Export::Ready));
+        assert!(!rec.has_failed(&[]));
+    }
+
+    /// A GIF of job 7 that ended `export`, in `dir`.
+    fn gif_end(dir: &Path, export: Export) -> JobEnd {
+        JobEnd {
+            id: 7,
+            dir: dir.to_path_buf(),
+            format: Format::Gif,
+            export,
+            note: None,
+            file: None,
+            partial: false,
+            display: None,
+        }
+    }
+
+    #[test]
+    fn end_card_for_a_gif() {
+        let d = tempfile::tempdir().unwrap();
+        image::RgbImage::from_pixel(320, 90, image::Rgb([1, 2, 3]))
+            .save(d.path().join("contact.jpg"))
+            .unwrap();
+        let mut e = gif_end(d.path(), Export::Ready);
+        e.file = Some(PathBuf::from("/Users/me/Pictures/Recording 1.gif"));
+        e.note = Some((t("rec-copied-and-saved", &[]), "Ready to paste".into()));
+        let card = end_card(&e, "mp4").unwrap();
+        assert_eq!(card.id, "rec-7");
+        assert_eq!(card.kind, CardKind::Recording);
+        assert_eq!(card.status, CardStatus::Done);
+        assert_eq!(card.title, "GIF copied");
+        assert_eq!(card.file, e.file);
+        assert!(card.detail.contains(" · "), "{}", card.detail);
+        assert_eq!(card.detail, "Pictures · Recording 1.gif");
+        assert!(card.actions.is_empty());
+        assert!(card.thumb.is_some());
+        assert_eq!(card.display, None);
+        e.display = Some(2);
+        assert_eq!(end_card(&e, "mp4").unwrap().display, Some(2));
+    }
+
+    /// A failed stop, or an export thread that never started: with cards off, one
+    /// notification, in the toast's words (the session shows none of its own).
+    #[test]
+    fn a_failed_end_with_cards_off_notifies_once_in_the_toasts_words() {
+        let mut e = gif_end(Path::new("/takes/a"), failed_with("joining failed"));
+        let toast = (
+            t("rec-save-failed-title", &[]),
+            t(
+                "rec-save-failed-because",
+                &[("reason", "joining failed".into())],
+            ),
+        );
+        e.note = Some(toast.clone());
+        let mut hub = crate::card::CardHub::new();
+        let effect = crate::card::ui::with_note(
+            hub.report(end_card(&e, "mp4").unwrap(), false),
+            e.note.clone(),
+        );
+        assert_eq!(
+            effect,
+            crate::card::Effect::Notify {
+                title: toast.0,
+                body: toast.1
+            }
+        );
+        assert!(hub.is_empty());
+    }
+
+    #[test]
+    fn half_a_delivery_is_a_failure_in_the_notes_words() {
+        let d = tempfile::tempdir().unwrap();
+        // Copied, not saved.
+        let mut e = gif_end(d.path(), Export::Ready);
+        e.partial = true;
+        e.note = Some((
+            t("rec-copied-not-saved", &[]),
+            "Couldn't save it: full".into(),
+        ));
+        let card = end_card(&e, "mp4").unwrap();
+        assert_eq!(card.status, CardStatus::Failed);
+        assert_eq!(card.title, "Recording copied, not saved");
+        assert_eq!(card.detail, "Couldn't save it: full");
+        assert_eq!(card.file, None);
+        assert!(card.actions.is_empty());
+        // Saved, not copied: the saved file stays revealable.
+        e.note = Some((
+            t("rec-saved-not-copied", &[]),
+            "Saved to Pictures. Couldn't copy it: busy".into(),
+        ));
+        e.file = Some(PathBuf::from("/Users/me/Pictures/Recording 1.gif"));
+        let card = end_card(&e, "mp4").unwrap();
+        assert_eq!(card.status, CardStatus::Failed);
+        assert_eq!(card.title, "Recording saved, not copied");
+        assert_eq!(card.detail, "Saved to Pictures. Couldn't copy it: busy");
+        assert_eq!(card.file, e.file);
+        assert!(card.actions.is_empty());
+    }
+
+    #[test]
+    fn failed_gif_offers_mp4() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().to_path_buf();
+        let card = end_card(&gif_end(&dir, failed_with("disk full")), "mp4").unwrap();
+        assert_eq!(card.id, "rec-7");
+        assert_eq!(card.status, CardStatus::Failed);
+        assert_eq!(card.title, t("rec-save-failed-title", &[]));
+        assert_eq!(card.detail, "disk full");
+        assert_eq!(card.file, None);
+        // No contact sheet in the folder: no thumbnail.
+        assert_eq!(card.thumb, None);
+        assert_eq!(
+            card.actions,
+            [
+                CardAction::TryAgain { dir: dir.clone() },
+                CardAction::OpenInEditor { dir: dir.clone() },
+                CardAction::SaveAsMp4 { dir: dir.clone() },
+            ]
+        );
+        let mut mp4 = gif_end(&dir, failed_with("disk full"));
+        mp4.format = Format::Mp4;
+        let card = end_card(&mp4, "mp4").unwrap();
+        assert_eq!(
+            card.actions,
+            [
+                CardAction::TryAgain { dir: dir.clone() },
+                CardAction::OpenInEditor { dir },
+            ]
+        );
+    }
+
+    #[test]
+    fn cancelled_end_gives_no_card() {
+        let e = gif_end(Path::new("/takes/a"), failed_with("cancelled"));
+        assert_eq!(end_card(&e, "mp4"), None);
+        assert_eq!(export_card_id(e.id), "rec-7");
+    }
+
+    #[test]
+    fn export_card_shows_progress_and_cancel() {
+        let mut gif = status(3, Format::Gif, 42);
+        gif.display = Some(5);
+        let card = export_card(&gif, "mp4", "Pictures");
+        assert_eq!(card.id, "rec-3");
+        assert_eq!(card.display, Some(5));
+        assert_eq!(card.kind, CardKind::Recording);
+        assert_eq!(card.status, CardStatus::Progress { pct: 42 });
+        assert_eq!(card.title, "Making GIF…");
+        assert_eq!(card.detail, "Then copied, and saved to Pictures");
+        assert_eq!(card.actions, [CardAction::CancelExport { job: 3 }]);
+        assert_eq!((card.file, card.thumb), (None, None));
+        // Where the platform has no H.264 encoder, the video is a WebM.
+        let card = export_card(&status(4, Format::Mp4, 0), "webm", "Downloads");
+        assert_eq!(card.title, "Making WEBM…");
+        let card = export_card(&status(4, Format::Mp4, 0), "mp4", "Downloads");
+        assert_eq!(card.title, "Making MP4…");
+    }
+
+    #[test]
+    fn the_save_folder_is_the_custom_one_else_downloads() {
+        let dl = PathBuf::from("/Users/me/Downloads");
+        assert_eq!(
+            save_folder_name(Some(Path::new("/Users/me/Pictures")), Some(&dl)),
+            "Pictures"
+        );
+        assert_eq!(save_folder_name(None, Some(&dl)), "Downloads");
+    }
+
+    #[test]
+    fn card_actions_take_only_the_recording_ones() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = Arc::new(recording_for(d.path()));
+        let redone = Arc::new(Mutex::new(Vec::new()));
+        let seen = redone.clone();
+        let actions = RecordingActions {
+            rec: rec.clone(),
+            on_redone: Box::new(move |dir: &Path| seen.lock().unwrap().push(dir.to_path_buf())),
+        };
+        let paste = CardAction::Paste {
+            capture: "/c.png".into(),
+        };
+        assert_eq!(actions.act(&paste), None);
+        // Cancelling a job that already ended is no error.
+        assert_eq!(
+            actions.act(&CardAction::CancelExport { job: 99 }),
+            Some(Ok(()))
+        );
+        // A take that's gone: the session's own words, and the tray keeps the failure.
+        let gone = d.path().join("rec_gone");
+        *rec.failed.lock().unwrap() = Some(gone.clone());
+        for a in [
+            CardAction::TryAgain { dir: gone.clone() },
+            CardAction::SaveAsMp4 { dir: gone.clone() },
+            CardAction::OpenInEditor { dir: gone.clone() },
+        ] {
+            assert!(matches!(actions.act(&a), Some(Err(_))), "{a:?}");
+            assert_eq!(*rec.failed.lock().unwrap(), Some(gone.clone()));
+        }
+        assert!(redone.lock().unwrap().is_empty());
+        // Another take open: the session says so.
+        recording(&rec.session);
+        let other = d.path().join("rec_other");
+        let err = actions
+            .act(&CardAction::OpenInEditor { dir: other })
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err, "A recording is already open");
+    }
+
+    #[test]
+    fn a_redone_take_takes_its_failed_cards_away() {
+        let dir = PathBuf::from("/takes/a");
+        let mut failed = end_card(&gif_end(&dir, failed_with("full")), "mp4").unwrap();
+        failed.id = "rec-1".into();
+        let other = end_card(&gif_end(Path::new("/takes/b"), failed_with("full")), "mp4").unwrap();
+        let progress = export_card(&status(2, Format::Gif, 5), "mp4", "Pictures");
+        assert_eq!(failed_card_ids(&[failed, other, progress], &dir), ["rec-1"]);
+    }
+
+    #[test]
+    fn an_ended_job_gets_no_more_progress() {
+        let mut ended = EndedJobs::default();
+        assert!(!ended.contains(1));
+        for id in 0..(ENDED_KEPT as u64 + 1) {
+            ended.add(id);
+        }
+        assert!(ended.contains(ENDED_KEPT as u64));
+        // The oldest is forgotten.
+        assert!(!ended.contains(0));
     }
 
     fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
@@ -3187,21 +3725,6 @@ mod tests {
 
     #[test]
     fn payloads_have_the_documented_shape() {
-        let v = |p: ExportPayload| serde_json::to_value(p).unwrap();
-        assert_eq!(
-            v(ExportPayload::Pct { pct: 62 }),
-            serde_json::json!({ "pct": 62 })
-        );
-        assert_eq!(
-            v(ExportPayload::Done { done: true }),
-            serde_json::json!({ "done": true })
-        );
-        assert_eq!(
-            v(ExportPayload::Failed {
-                failed: "disk full".into()
-            }),
-            serde_json::json!({ "failed": "disk full" })
-        );
         let st = StatePayload {
             phase: Phase::Recording,
             elapsed_ms: 1,
@@ -3295,7 +3818,6 @@ mod tests {
         };
         let cfg = RecordingConfig {
             format: Format::Gif,
-            goes_to: GoesTo::Folder,
             ..RecordingConfig::default()
         };
         let v = editor_view(init.clone(), &cfg, Some(Path::new("/Users/x/Receipts")), "MP4");
@@ -3310,7 +3832,6 @@ mod tests {
         assert_eq!(json["id"], "abc");
         assert_eq!(json["duration_ms"], 21_400);
         assert_eq!(json["format"], "gif");
-        assert_eq!(json["goes_to"], "folder");
         assert_eq!(json["trim"]["end_ms"], 21_400);
         assert_eq!(json["failed"], serde_json::Value::Null);
         // No take on disk here: its size is unknown.
@@ -3351,7 +3872,7 @@ mod tests {
         s.stop().unwrap();
         let dir = recorder.dir.lock().unwrap().clone().unwrap();
         std::fs::write(dir.join("take.mov"), b"mov").unwrap();
-        s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        s.done(Format::Mp4).unwrap();
         s.wait_export();
         let init = s.reopen_last().unwrap();
         let v = editor_view(init, &RecordingConfig::default(), None, "MP4");

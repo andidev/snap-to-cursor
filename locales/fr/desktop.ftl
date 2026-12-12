@@ -87,8 +87,9 @@ rec-menu-unmute = Réactiver le micro
 rec-menu-restart = Recommencer
 rec-menu-discard = Supprimer
 rec-menu-back = Revenir à la zone
-# $percent is a whole number.
-rec-menu-exporting = Exportation de l’enregistrement… { $percent } %
+# $format is GIF, MP4 or WEBM; $percent is a whole number.
+rec-menu-making = Création du { $format } · { $percent } %
+rec-menu-cancel-export = Annuler l’exportation
 rec-menu-save-failed = Impossible de sauvegarder l’enregistrement
 rec-menu-try-again = Réessayer
 rec-menu-open-in-editor = Ouvrir dans l’éditeur
@@ -171,6 +172,7 @@ rec-reopen-failed-title = Impossible d’ouvrir l’enregistrement
 rec-cannot-record-title = Impossible d’enregistrer l’écran
 error-save-microphone = Impossible d’enregistrer le micro : { $error }
 error-recording-open = Un enregistrement est déjà ouvert
+error-recording-still-saving = Cet enregistrement est encore en cours de sauvegarde
 error-recording-unavailable = L’enregistrement d’écran n’est pas disponible
 error-save-setting = Impossible d’enregistrer le réglage : { $error }
 # Dialogs from the tray menu while recording. $time is like 0:42.
@@ -187,3 +189,33 @@ notify-agent-asks-video = Un agent demande une vidéo
 notify-agent-asks-file = Un agent demande un fichier
 notify-agent-asks-screenshot = Un agent demande une capture d’écran
 notify-agent-asks-recording = Un agent demande un enregistrement d’écran
+
+## The card in the corner after a capture
+
+# $fileManager is Finder, File Explorer or Files: product names, not translated.
+card-show-in-folder = Cliquez pour l’afficher dans { $fileManager }
+# A saved file's folder and name, like "Pictures · Screenshot 2026-12-11.png".
+card-place = { $folder } · { $file }
+card-shot-copied = Capture d’écran copiée
+card-device-fallback = téléphone
+card-photo-copied = Photo de { $device } copiée
+card-video-copied = Vidéo de { $device } copiée
+card-photo-copied-not-saved = Photo de { $device } copiée, non enregistrée
+card-video-copied-not-saved = Vidéo de { $device } copiée, non enregistrée
+card-file-copied = Fichier de { $device } copié
+card-photo-failed = Impossible de copier la photo de { $device }
+card-video-failed = Impossible de copier la vidéo de { $device }
+card-held = Pas collé pendant l’enregistrement. C’est dans le presse-papiers.
+card-paste = Coller
+card-capture-gone = Cette capture n’est plus disponible.
+card-paste-not-trusted = SnapToCursor a besoin de l’autorisation Accessibilité pour coller.
+card-paste-no-target = Aucune app où coller. C’est dans le presse-papiers.
+card-paste-locked = L’écran est verrouillé. C’est dans le presse-papiers.
+card-paste-elevated = L’app au premier plan s’exécute en tant qu’administrateur. C’est dans le presse-papiers.
+card-paste-no-keyboard = L’accès au clavier pour coller n’est pas accordé.
+card-paste-not-pasted = Pas collé. C’est dans le presse-papiers.
+# A recording's export on its card. $format is GIF, MP4 or WEBM; $folder a folder name.
+rec-card-making = Création du { $format }…
+rec-card-then = Puis copié et enregistré dans { $folder }
+rec-card-copied = { $format } copié
+rec-card-save-as-mp4 = Enregistrer en MP4

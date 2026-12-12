@@ -114,6 +114,9 @@ settings-paste-at-cursor = Coller au curseur
 settings-paste-at-cursor-detail = Colle aussi ce que vous envoyez depuis le téléphone là où se trouve votre curseur.
 settings-paste-at-cursor-detail-windows = Colle aussi ce que vous envoyez depuis le téléphone là où se trouve votre curseur. Les apps exécutées en tant qu’administrateur ne l’acceptent pas : appuyez vous-même sur Ctrl+V.
 
+settings-capture-card = Afficher une carte après chaque capture
+settings-capture-card-detail = Au lieu d’une notification. Cliquez dessus pour trouver le fichier.
+
 settings-save-folder = Dossier d’enregistrement
 settings-save-folder-detail = Captures d’écran, enregistrements et ce que vous envoyez depuis le téléphone. Chaque élément est aussi copié, prêt à coller.
 # The default save folder's name, when no folder is chosen.
@@ -201,8 +204,6 @@ settings-request-feature = Suggérer une fonctionnalité
 # $keys is the shortcut, like ⌘⇧1.
 editor-shortcut-label = Raccourci { $keys }
 editor-type-shortcut = Saisissez un raccourci…
-editor-goes-to = Destination
-editor-clipboard = Presse-papiers
 editor-done = Terminé
 editor-done-hint = Terminé (Enter)
 editor-done-saves-to = Terminé (Enter) : la copie et l’enregistre dans { $folder }
@@ -368,3 +369,7 @@ editor-size-m = M
 editor-size-l = G
 # A sample letter drawn at each text size: one capital letter of your script.
 editor-size-sample = A
+
+## The card in the corner after a capture
+
+card-close = Fermer

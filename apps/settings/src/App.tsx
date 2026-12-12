@@ -15,7 +15,6 @@ import {
   type PairRequest,
   type PhoneServer,
 } from "./ui";
-import type { GoesTo } from "./screenshot/GoesToToggle";
 import { ShortcutRecorder } from "./screenshot/ShortcutRecorder";
 import { useT, type LanguageInfo } from "./i18n";
 import { rich, type TFn } from "@snaptocursor/i18n";
@@ -32,6 +31,8 @@ interface Status {
   cleanup_days: number | null;
   /** "Delete old captures" from the save folder; null keeps them. */
   saved_days?: number | null;
+  /** "Show a card after each capture"; on when missing. */
+  capture_card?: boolean;
   problems: string[];
   delivery: { mode: DeliveryMode; folder_name: string | null };
   permissions: {
@@ -80,7 +81,6 @@ interface RecordingStatus {
   supported: boolean;
   config: {
     shortcut: string;
-    goes_to: GoesTo;
     format: "mp4" | "gif";
     /** When the recording starts after the pick; `countdown_s` is the countdown's length (3, 5
      * or 10). */
@@ -125,7 +125,6 @@ interface Screenshots {
   permission: "granted" | "denied" | "unsupported";
   /** The accelerator, e.g. `CmdOrCtrl+Shift+1`. */
   shortcut: string;
-  goes_to: GoesTo;
   /** The saved shortcut couldn't be registered (another app holds it). */
   shortcut_error: string | null;
 }
@@ -419,6 +418,8 @@ export default function App() {
   const reportIssue = () => act(() => invoke("report_issue"));
   const requestFeature = () => act(() => invoke("request_feature"));
   const setMode = (next: DeliveryMode) => act(() => invoke("set_delivery_mode", { mode: next }));
+  const captureCard = status.capture_card ?? true;
+  const setCaptureCard = (on: boolean) => act(() => invoke("set_capture_card", { on }));
   const setPhoneName = (name: string) => act(() => invoke("set_phone_name", { name }));
   const shots = status.screenshots;
   const screenRecordingOk = shots?.permission === "granted";
@@ -680,6 +681,24 @@ export default function App() {
             role="switch"
             checked={mode === "paste"}
             onChange={(e) => setMode(e.target.checked ? "paste" : "folder")}
+            className={SWITCH}
+          />
+        </Row>
+        <Row>
+          <div className="flex-1">
+            <label htmlFor="capture-card" className="cursor-pointer">
+              {t("settings-capture-card")}
+            </label>
+            <div className="mt-0.5 text-xs text-muted">
+              {t("settings-capture-card-detail")}
+            </div>
+          </div>
+          <input
+            id="capture-card"
+            type="checkbox"
+            role="switch"
+            checked={captureCard}
+            onChange={(e) => setCaptureCard(e.target.checked)}
             className={SWITCH}
           />
         </Row>

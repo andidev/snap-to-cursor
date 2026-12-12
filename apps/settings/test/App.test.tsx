@@ -871,7 +871,6 @@ describe("settings App, screenshots", () => {
     supported: true,
     permission: "granted",
     shortcut: "CmdOrCtrl+Shift+1",
-    goes_to: "clipboard",
     shortcut_error: null as string | null,
   };
   const withShots = { ...status, screenshots: shots };
@@ -1073,7 +1072,6 @@ describe("settings App, screen recordings", () => {
     supported: true,
     config: {
       shortcut: "CmdOrCtrl+Shift+2",
-      goes_to: "clipboard",
       format: "mp4",
       start: "countdown",
       countdown_s: 3,

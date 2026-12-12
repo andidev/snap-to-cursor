@@ -87,8 +87,9 @@ rec-menu-unmute = Slå på mikrofonen
 rec-menu-restart = Börja om
 rec-menu-discard = Släng
 rec-menu-back = Tillbaka till området
-# $percent is a whole number.
-rec-menu-exporting = Exporterar inspelningen… { $percent } %
+# $format is GIF, MP4 or WEBM; $percent is a whole number.
+rec-menu-making = Gör { $format } · { $percent } %
+rec-menu-cancel-export = Avbryt export
 rec-menu-save-failed = Det gick inte att spara inspelningen
 rec-menu-try-again = Försök igen
 rec-menu-open-in-editor = Öppna i redigeraren
@@ -171,6 +172,7 @@ rec-reopen-failed-title = Det gick inte att öppna inspelningen
 rec-cannot-record-title = Det går inte att spela in skärmen
 error-save-microphone = Det gick inte att spara mikrofonen: { $error }
 error-recording-open = En inspelning är redan öppen
+error-recording-still-saving = Den inspelningen sparas fortfarande
 error-recording-unavailable = Skärminspelning är inte tillgänglig
 error-save-setting = Det gick inte att spara inställningen: { $error }
 # Dialogs from the tray menu while recording. $time is like 0:42.
@@ -187,3 +189,33 @@ notify-agent-asks-video = En agent ber om en video
 notify-agent-asks-file = En agent ber om en fil
 notify-agent-asks-screenshot = En agent ber om en skärmbild
 notify-agent-asks-recording = En agent ber om en skärminspelning
+
+## The card in the corner after a capture
+
+# $fileManager is Finder, File Explorer or Files: product names, not translated.
+card-show-in-folder = Klicka för att visa i { $fileManager }
+# A saved file's folder and name, like "Pictures · Screenshot 2026-12-11.png".
+card-place = { $folder } · { $file }
+card-shot-copied = Skärmbild kopierad
+card-device-fallback = telefon
+card-photo-copied = Foto från { $device } kopierat
+card-video-copied = Video från { $device } kopierad
+card-photo-copied-not-saved = Foto från { $device } kopierat, inte sparat
+card-video-copied-not-saved = Video från { $device } kopierad, inte sparad
+card-file-copied = Fil från { $device } kopierad
+card-photo-failed = Kunde inte kopiera fotot från { $device }
+card-video-failed = Kunde inte kopiera videon från { $device }
+card-held = Klistras inte in medan du spelar in. Den ligger i urklipp.
+card-paste = Klistra in
+card-capture-gone = Den här bilden eller videon finns inte längre.
+card-paste-not-trusted = SnapToCursor behöver åtkomst till Hjälpmedel för att klistra in.
+card-paste-no-target = Det finns ingen app att klistra in i. Den ligger i urklipp.
+card-paste-locked = Skärmen är låst. Den ligger i urklipp.
+card-paste-elevated = Appen längst fram körs som administratör. Den ligger i urklipp.
+card-paste-no-keyboard = Tangentbordsåtkomst för att klistra in har inte beviljats.
+card-paste-not-pasted = Inte inklistrad. Den ligger i urklipp.
+# A recording's export on its card. $format is GIF, MP4 or WEBM; $folder a folder name.
+rec-card-making = Gör { $format }…
+rec-card-then = Kopieras sedan och sparas i { $folder }
+rec-card-copied = { $format } kopierad
+rec-card-save-as-mp4 = Spara som MP4

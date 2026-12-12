@@ -28,6 +28,7 @@ pub enum GoesTo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScreenshotConfig {
+    /// Ignored since 0.6: everything is copied and saved.
     pub goes_to: GoesTo,
     pub shortcut: String,
     /// The colour and size the editor's marks last had, for the next screenshot to start with.

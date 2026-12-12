@@ -28,7 +28,7 @@ export function nextStart(s: Start): Start {
   return s === "now" ? "countdown" : s === "countdown" ? "key" : "now";
 }
 
-export type Phase = "idle" | "ready" | "countdown" | "recording" | "paused" | "editing" | "exporting";
+export type Phase = "idle" | "ready" | "countdown" | "recording" | "paused" | "editing";
 
 /** `recording://state`, also what `recording_state` returns. */
 export interface StatePayload {

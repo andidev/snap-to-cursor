@@ -87,8 +87,9 @@ rec-menu-unmute = Unmute Microphone
 rec-menu-restart = Restart
 rec-menu-discard = Discard
 rec-menu-back = Back to Area
-# $percent is a whole number.
-rec-menu-exporting = Exporting recording… { $percent }%
+# $format is GIF, MP4 or WEBM; $percent is a whole number.
+rec-menu-making = Making { $format } · { $percent }%
+rec-menu-cancel-export = Cancel Export
 rec-menu-save-failed = Couldn't save the recording
 rec-menu-try-again = Try again
 rec-menu-open-in-editor = Open in editor
@@ -171,6 +172,7 @@ rec-reopen-failed-title = Couldn't open the recording
 rec-cannot-record-title = Can't record the screen
 error-save-microphone = Could not save the microphone: { $error }
 error-recording-open = A recording is already open
+error-recording-still-saving = That recording is still being saved
 error-recording-unavailable = Screen recording isn't available
 error-save-setting = Could not save the setting: { $error }
 # Dialogs from the tray menu while recording. $time is like 0:42.
@@ -187,3 +189,36 @@ notify-agent-asks-video = An agent is asking for a video
 notify-agent-asks-file = An agent is asking for a file
 notify-agent-asks-screenshot = An agent is asking for a screenshot
 notify-agent-asks-recording = An agent is asking for a screen recording
+
+## The card in the corner after a capture
+
+# $fileManager is Finder, File Explorer or Files: product names, not translated.
+card-show-in-folder = Click to show in { $fileManager }
+# A saved file's folder and name, like "Pictures · Screenshot 2026-12-11.png".
+card-place = { $folder } · { $file }
+card-shot-copied = Screenshot copied
+# A phone capture on its card. $device is the paired phone, or card-device-fallback.
+card-device-fallback = phone
+card-photo-copied = Photo from { $device } copied
+card-video-copied = Video from { $device } copied
+card-photo-copied-not-saved = Photo from { $device } copied, not saved
+card-video-copied-not-saved = Video from { $device } copied, not saved
+card-file-copied = File from { $device } copied
+card-photo-failed = Couldn't copy the photo from { $device }
+card-video-failed = Couldn't copy the video from { $device }
+card-held = Not pasted while you record. It's on the clipboard.
+card-paste = Paste
+# A held phone capture's Paste, when the capture has gone from the store.
+card-capture-gone = This capture is no longer available.
+# Why a card's Paste didn't paste.
+card-paste-not-trusted = SnapToCursor needs Accessibility access to paste.
+card-paste-no-target = No app to paste into. It's on the clipboard.
+card-paste-locked = The screen is locked. It's on the clipboard.
+card-paste-elevated = The app in front runs as administrator. It's on the clipboard.
+card-paste-no-keyboard = Keyboard access for pasting isn't granted.
+card-paste-not-pasted = Not pasted. It's on the clipboard.
+# A recording's export on its card. $format is GIF, MP4 or WEBM; $folder a folder name.
+rec-card-making = Making { $format }…
+rec-card-then = Then copied, and saved to { $folder }
+rec-card-copied = { $format } copied
+rec-card-save-as-mp4 = Save as MP4

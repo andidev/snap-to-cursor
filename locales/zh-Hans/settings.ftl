@@ -114,6 +114,9 @@ settings-paste-at-cursor = 粘贴到光标处
 settings-paste-at-cursor-detail = 同时将手机发送的内容粘贴到光标所在位置。
 settings-paste-at-cursor-detail-windows = 同时将手机发送的内容粘贴到光标所在位置。以管理员身份运行的应用不接受粘贴：请在其中自行按 Ctrl+V。
 
+settings-capture-card = 每次截取后显示卡片
+settings-capture-card-detail = 代替通知。点击即可找到文件。
+
 settings-save-folder = 保存文件夹
 settings-save-folder-detail = 截图、录屏以及从手机发送的内容。每一项也会被复制，可直接粘贴。
 # The default save folder's name, when no folder is chosen.
@@ -201,8 +204,6 @@ settings-request-feature = 请求新功能
 # $keys is the shortcut, like ⌘⇧1.
 editor-shortcut-label = 快捷键 { $keys }
 editor-type-shortcut = 输入快捷键…
-editor-goes-to = 发送到
-editor-clipboard = 剪贴板
 editor-done = 完成
 editor-done-hint = 完成（Enter）
 editor-done-saves-to = 完成（Enter）：复制并保存到 { $folder }
@@ -368,3 +369,7 @@ editor-size-m = 中
 editor-size-l = 大
 # A sample letter drawn at each text size: one capital letter of your script.
 editor-size-sample = 字
+
+## The card in the corner after a capture
+
+card-close = 关闭

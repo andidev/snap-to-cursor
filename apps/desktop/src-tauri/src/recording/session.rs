@@ -22,7 +22,6 @@ use serde::Serialize;
 use tokio::sync::watch;
 
 use crate::delivery::{folder_display_name, LatestCapture};
-use crate::notify::Notifier;
 use crate::recording::deliver::Deliver;
 use crate::recording::model::{Audio, Click, Export, Format, Media, Source, Trim};
 use crate::recording::recorder::{
@@ -31,7 +30,6 @@ use crate::recording::recorder::{
 use crate::recording::settings::RecordingSettings;
 use crate::recording::tap::TapWriter;
 use crate::recording::{contact, events, gif, motion, tap};
-use crate::screenshot::settings::GoesTo;
 use crate::screenshot::Rect;
 use crate::store::{CaptureKind, CaptureRecord, Origin, Store};
 
@@ -48,6 +46,14 @@ const FPS: u32 = 30;
 /// The title of the notification a failed export shows.
 pub fn failure_title() -> String {
     t("rec-save-failed-title", &[])
+}
+
+/// What a failed export's end says: the title, and why.
+fn failure_note(reason: &str) -> (String, String) {
+    (
+        failure_title(),
+        t("rec-save-failed-because", &[("reason", reason.into())]),
+    )
 }
 
 /// Why recording isn't available here, in Settings and from the record shortcut.
@@ -71,7 +77,6 @@ pub enum Phase {
     Recording,
     Paused,
     Editing,
-    Exporting,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -178,31 +183,94 @@ struct State {
     phase: Phase,
     /// Bumped per take, so a stale event pump or ticker leaves a newer take alone.
     gen: u64,
-    /// Bumped per export (and by Cancel), so a cancelled export leaves the record alone.
-    export_gen: u64,
     source: Option<Source>,
     take: Option<Take>,
     ask: Ask,
     disk_warning: bool,
-    progress: u8,
+    /// The exports running, oldest first. A job leaves the list when it ends or is cancelled.
+    jobs: Vec<Job>,
+    /// The id the next export gets.
+    next_job: JobId,
     /// The folder of the last recording sent to export, for Edit Last Capture.
     last: Option<PathBuf>,
     /// Every export thread not yet joined, a cancelled one still running included.
     exports: Vec<JoinHandle<()>>,
-    /// Goes to of the last Done, for Try again.
-    goes_to: Option<GoesTo>,
     /// Back from a take started at once: this waiting screen waits for a key (Countdown only).
     key_wait: bool,
     /// Takes started so far: a restart is a new take even where no other phase shows between.
     takes: u64,
 }
 
-/// How the latest export ended. `gen` counts the ends, so a follower that looks late still
-/// sees each one once (the latest, if several ended meanwhile).
+/// One export, from Done until it ends. Its id also names its part files.
+pub type JobId = u64;
+
+/// An export still running (see [`State::jobs`]).
+struct Job {
+    id: JobId,
+    dir: PathBuf,
+    format: Format,
+    /// 0–100.
+    pct: u8,
+    /// The display the take was on ([`source_display`]).
+    display: Option<u32>,
+}
+
+/// An export still running, for the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExportStatus {
+    pub id: JobId,
+    pub format: Format,
+    /// 0–100.
+    pub pct: u8,
+    /// The take's folder.
+    pub dir: PathBuf,
+    /// The display the take was on, when its source names one ([`source_display`]).
+    pub display: Option<u32>,
+}
+
+/// The display a take of `source` was on: a display's own, or an area's. A window's isn't
+/// known here (`None`).
+pub fn source_display(source: &Source) -> Option<u32> {
+    match source {
+        Source::Display { id } => Some(*id),
+        Source::Area { display, .. } => Some(*display),
+        Source::Window { .. } => None,
+    }
+}
+
+/// One export's end, as sent to each subscriber of [`RecSession::export_ends`]. `gen` counts
+/// the ends from 1, in the order they were sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportEnd {
     pub gen: u64,
-    pub export: Option<Export>,
+    pub job: Option<JobEnd>,
+}
+
+/// The subscribers to export ends, and how many ends were sent so far.
+#[derive(Default)]
+struct EndSubscribers {
+    gen: u64,
+    subs: Vec<mpsc::Sender<ExportEnd>>,
+}
+
+/// One export's end: done, failed or cancelled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobEnd {
+    pub id: JobId,
+    /// The take's folder.
+    pub dir: PathBuf,
+    pub format: Format,
+    pub export: Export,
+    /// What to tell the owner (title, body); `None` for a cancel, which says nothing. The
+    /// session never shows it itself: the UI reports every end.
+    pub note: Option<(String, String)>,
+    /// The saved copy, which the user can reveal; `None` when it wasn't saved.
+    pub file: Option<PathBuf>,
+    /// Ready, but only half delivered: copied and not saved, or saved and not copied (the note
+    /// says which).
+    pub partial: bool,
+    /// The display the take was on ([`source_display`]).
+    pub display: Option<u32>,
 }
 
 pub struct RecSession {
@@ -212,7 +280,6 @@ pub struct RecSession {
     recorder: Arc<dyn Recorder>,
     disk: Arc<dyn FreeSpace>,
     latest: Arc<LatestCapture>,
-    notifier: Arc<dyn Notifier>,
     deliver: Arc<dyn Deliver>,
     clock: Arc<dyn Clock>,
     /// How often the disk check runs while recording; `None` runs no ticker thread.
@@ -220,7 +287,8 @@ pub struct RecSession {
     state: Mutex<State>,
     starting: Mutex<Starting>,
     phase_tx: watch::Sender<Phase>,
-    export_tx: watch::Sender<ExportEnd>,
+    /// Every end goes to every subscriber, none dropped (two jobs can end close together).
+    export_subs: Mutex<EndSubscribers>,
 }
 
 impl RecSession {
@@ -230,7 +298,6 @@ impl RecSession {
         recorder: Arc<dyn Recorder>,
         disk: Arc<dyn FreeSpace>,
         latest: Arc<LatestCapture>,
-        notifier: Arc<dyn Notifier>,
         deliver: Arc<dyn Deliver>,
     ) -> Arc<Self> {
         Self::with_hooks(
@@ -239,7 +306,6 @@ impl RecSession {
             recorder,
             disk,
             latest,
-            notifier,
             deliver,
             Arc::new(SystemClock(Instant::now())),
             Some(Duration::from_secs(1)),
@@ -253,7 +319,6 @@ impl RecSession {
         recorder: Arc<dyn Recorder>,
         disk: Arc<dyn FreeSpace>,
         latest: Arc<LatestCapture>,
-        notifier: Arc<dyn Notifier>,
         deliver: Arc<dyn Deliver>,
         clock: Arc<dyn Clock>,
         ticker: Option<Duration>,
@@ -265,32 +330,26 @@ impl RecSession {
             recorder,
             disk,
             latest,
-            notifier,
             deliver,
             clock,
             ticker,
             state: Mutex::new(State {
                 phase: Phase::Idle,
                 gen: 0,
-                export_gen: 0,
                 source: None,
                 take: None,
                 ask: Ask::None,
                 disk_warning: false,
-                progress: 0,
+                jobs: Vec::new(),
+                next_job: 1,
                 last: None,
                 exports: Vec::new(),
-                goes_to: None,
                 key_wait: false,
                 takes: 0,
             }),
             starting: Mutex::new(Starting::default()),
             phase_tx: watch::channel(Phase::Idle).0,
-            export_tx: watch::channel(ExportEnd {
-                gen: 0,
-                export: None,
-            })
-            .0,
+            export_subs: Mutex::new(EndSubscribers::default()),
         })
     }
 
@@ -332,16 +391,35 @@ impl RecSession {
         *self.phase_tx.borrow()
     }
 
-    /// Every export's end (done, failed or cancelled), sent after the session is Idle.
-    pub fn export_ends(&self) -> watch::Receiver<ExportEnd> {
-        self.export_tx.subscribe()
+    /// Every export's end (done, failed or cancelled) from now on, each exactly once, sent
+    /// once its job has left [`Self::exports`]. The phase is whatever the session is doing
+    /// meanwhile.
+    pub fn export_ends(&self) -> Receiver<ExportEnd> {
+        let (tx, rx) = mpsc::channel();
+        self.export_subs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .subs
+            .push(tx);
+        rx
     }
 
-    fn export_ended(&self, export: Export) {
-        self.export_tx.send_modify(|e| {
-            e.gen += 1;
-            e.export = Some(export);
-        });
+    /// Sends `job`'s end to every subscriber; one that has gone is forgotten.
+    fn export_ended(&self, job: JobEnd) {
+        let mut ends = self.export_subs.lock().unwrap_or_else(|e| e.into_inner());
+        ends.gen += 1;
+        let end = ExportEnd {
+            gen: ends.gen,
+            job: Some(job),
+        };
+        ends.subs.retain(|tx| tx.send(end.clone()).is_ok());
+    }
+
+    /// A new export's id.
+    fn new_job_id(st: &mut State) -> JobId {
+        let id = st.next_job;
+        st.next_job += 1;
+        id
     }
 
     /// Every phase change, for the UI.
@@ -385,12 +463,23 @@ impl RecSession {
         self.lock().disk_warning
     }
 
-    /// The export's progress, 0–100, while Exporting.
-    pub fn export_progress(&self) -> u8 {
-        self.lock().progress
+    /// The exports running, oldest first.
+    pub fn exports(&self) -> Vec<ExportStatus> {
+        self.lock()
+            .jobs
+            .iter()
+            .map(|j| ExportStatus {
+                id: j.id,
+                format: j.format,
+                pct: j.pct,
+                dir: j.dir.clone(),
+                display: j.display,
+            })
+            .collect()
     }
 
-    /// False while a recording, its editor or its export is open, or when unsupported.
+    /// False while a recording or its editor is open, or when unsupported. Exports running
+    /// don't count: Record never waits for them.
     pub fn can_start(&self) -> bool {
         self.recorder.supported() && self.lock().phase == Phase::Idle
     }
@@ -540,10 +629,12 @@ impl RecSession {
             mic_device: mic_device.clone(),
             computer_audio: cfg.computer_audio,
             show_clicks: cfg.show_clicks,
-            // The controls, and the ⌘⇧1 picker should a screenshot be taken meanwhile.
+            // The controls, the ⌘⇧1 picker should a screenshot be taken meanwhile, and the
+            // capture card.
             exclude_window_titles: vec![
                 RECORDING_CONTROLS_TITLE.into(),
                 crate::screenshot::OVERLAY_TITLE.into(),
+                crate::card::CARD_TITLE.into(),
             ],
         };
         let (tx, rx) = mpsc::channel();
@@ -678,9 +769,20 @@ impl RecSession {
                 st.last = Some(take.dir.clone());
                 st.disk_warning = false;
                 self.set_phase(st, Phase::Idle);
-                self.export_ended(failed);
-                self.notifier
-                    .notify(&failure_title(), &t("rec-save-failed-because", &[("reason", reason.as_str().into())]));
+                // An end of its own, so the tray offers Try again and the UI says it failed.
+                let id = Self::new_job_id(st);
+                let format = take.media().format;
+                let display = source_display(&take.media().source);
+                self.export_ended(JobEnd {
+                    id,
+                    dir: take.dir.clone(),
+                    format,
+                    export: failed,
+                    note: Some(failure_note(&reason)),
+                    file: None,
+                    partial: false,
+                    display,
+                });
                 return Err(e);
             }
         };
@@ -1012,13 +1114,14 @@ impl RecSession {
         Ask::EscAgain
     }
 
-    /// Done in the editor: the export runs on its own thread and this returns at once.
-    pub fn done(&self, format: Format, goes_to: GoesTo) -> anyhow::Result<()> {
+    /// Done in the editor: the export runs on its own thread as a job, and the session is Idle
+    /// at once, so a new recording can start while it runs.
+    pub fn done(&self, format: Format) -> anyhow::Result<JobId> {
         let mut st = self.lock();
-        self.done_locked(&mut st, format, goes_to)
+        self.done_locked(&mut st, format)
     }
 
-    fn done_locked(&self, st: &mut State, format: Format, goes_to: GoesTo) -> anyhow::Result<()> {
+    fn done_locked(&self, st: &mut State, format: Format) -> anyhow::Result<JobId> {
         anyhow::ensure!(st.phase == Phase::Editing, "No recording is open");
         let take = st.take.as_mut().expect("a take while editing");
         let trim = take.media().trim;
@@ -1033,12 +1136,18 @@ impl RecSession {
         self.write_record(&take.dir, &take.record);
         // Agents see it at once, as still being saved (the record on disk says how it ends).
         self.latest.set(take.record.clone());
-        st.export_gen += 1;
-        st.progress = 0;
+        let id = Self::new_job_id(st);
+        let display = source_display(&take.media().source);
+        st.jobs.push(Job {
+            id,
+            dir: take.dir.clone(),
+            format,
+            pct: 0,
+            display,
+        });
         st.last = Some(take.dir.clone());
-        st.goes_to = Some(goes_to);
-        self.set_phase(st, Phase::Exporting);
-        let (me, eg) = (self.me.clone(), st.export_gen);
+        self.set_phase(st, Phase::Idle);
+        let me = self.me.clone();
         let (dir, record) = (take.dir, take.record);
         st.exports.retain(|h| !h.is_finished());
         let spawned = std::thread::Builder::new()
@@ -1047,53 +1156,77 @@ impl RecSession {
                 let (dir, record) = (dir.clone(), record.clone());
                 move || {
                     if let Some(s) = me.upgrade() {
-                        s.run_export(eg, dir, record, goes_to);
+                        s.run_export(id, dir, record);
                     }
                 }
             });
         match spawned {
             Ok(handle) => {
                 st.exports.push(handle);
-                Ok(())
+                Ok(id)
             }
             Err(e) => {
-                // No export runs: the record says so and the session is Idle again.
+                // No export runs: the record says so and the job is gone.
                 let mut record = record;
+                let reason = format!("{e}");
                 let failed = Export::Failed {
-                    reason: format!("{e}"),
+                    reason: reason.clone(),
                 };
                 if let Some(m) = record.media.as_mut() {
                     m.export = failed.clone();
                 }
                 self.write_record(&dir, &record);
                 self.latest.set(record);
-                st.export_gen += 1;
-                self.set_phase(st, Phase::Idle);
-                self.export_ended(failed);
+                st.jobs.retain(|j| j.id != id);
+                self.export_ended(JobEnd {
+                    id,
+                    dir,
+                    format,
+                    export: failed,
+                    note: Some(failure_note(&reason)),
+                    file: None,
+                    partial: false,
+                    display,
+                });
                 Err(e.into())
             }
         }
     }
 
-    fn run_export(&self, eg: u64, dir: PathBuf, mut rec: CaptureRecord, goes_to: GoesTo) {
-        let result = self.produce(eg, &dir, &mut rec, goes_to);
+    /// Makes `rec` the latest capture after a cancel or failure, unless a take of another
+    /// folder has become the latest meanwhile (it must not be pushed aside by an older one).
+    fn set_latest_unless_newer(&self, dir: &Path, rec: &CaptureRecord) {
+        let own = self
+            .latest
+            .get()
+            .map_or(true, |l| l.path.parent() == Some(dir));
+        if own {
+            self.latest.set(rec.clone());
+        }
+    }
+
+    /// One job's export, on its own thread: the record says how it ended, the job leaves the
+    /// list and its end is sent. A cancelled job's late result is dropped (Cancel did all that).
+    fn run_export(&self, id: JobId, dir: PathBuf, mut rec: CaptureRecord) {
+        let result = self.produce(id, &dir, &mut rec);
         // Whatever this export left under its own part names (all of it when it failed or
         // was cancelled; nothing once committed).
-        for part in part_names(eg, self.recorder.video_ext()) {
+        for part in part_names(id, self.recorder.video_ext()) {
             let _ = std::fs::remove_file(dir.join(part));
         }
         let mut st = self.lock();
-        if st.export_gen != eg {
+        let Some(i) = st.jobs.iter().position(|j| j.id == id) else {
             return; // cancelled; Cancel wrote the record
-        }
-        let note = match result {
-            Ok((title, body)) => {
+        };
+        let job = st.jobs.remove(i);
+        let (note, file, partial) = match result {
+            Ok((title, body, file, partial)) => {
                 rec.media.as_mut().expect("media").export = Export::Ready;
                 // Ready now: a long recording or a slow export still counts as just captured.
                 rec.captured_at = Utc::now();
                 self.write_record(&dir, &rec);
                 self.latest.set(rec.clone());
-                (title.to_string(), body)
+                ((title, body), file, partial)
             }
             Err(e) => {
                 let reason = format!("{e:#}");
@@ -1101,32 +1234,34 @@ impl RecSession {
                     reason: reason.clone(),
                 };
                 self.write_record(&dir, &rec);
-                self.latest.set(rec.clone());
-                (
-                    failure_title(),
-                    t("rec-save-failed-because", &[("reason", reason.as_str().into())]),
-                )
+                self.set_latest_unless_newer(&dir, &rec);
+                (failure_note(&reason), None, false)
             }
         };
-        st.progress = 100;
-        self.set_phase(&mut st, Phase::Idle);
         drop(st);
         let export = rec.media.map(|m| m.export).unwrap_or(Export::Ready);
-        self.export_ended(export);
-        self.notifier.notify(&note.0, &note.1);
+        self.export_ended(JobEnd {
+            id,
+            dir,
+            format: job.format,
+            export,
+            note: Some(note),
+            file,
+            partial,
+            display: job.display,
+        });
     }
 
-    /// Export, then motion and the contact sheet, then delivery. Returns the toast. Files are
-    /// written under this export's own part names and renamed to `video.<ext>` and
-    /// `contact.jpg` only while it is still the current export, so a cancelled export that
-    /// finishes late never touches a newer one's files.
+    /// Export, then motion and the contact sheet, then delivery. Returns the toast, the saved
+    /// copy if saved, and whether only half of the delivery worked. Files are written under this job's own part names and renamed to
+    /// `video.<ext>` and `contact.jpg` only while the job still runs, so a cancelled export
+    /// that finishes late never touches a newer one's files.
     fn produce(
         &self,
-        eg: u64,
+        id: JobId,
         dir: &Path,
         rec: &mut CaptureRecord,
-        goes_to: GoesTo,
-    ) -> anyhow::Result<(String, String)> {
+    ) -> anyhow::Result<(String, String, Option<PathBuf>, bool)> {
         let media = rec.media.as_mut().expect("media");
         let (trim, format) = (media.trim, media.format);
         let video_ext = self.recorder.video_ext();
@@ -1136,7 +1271,7 @@ impl RecSession {
             Format::Gif => ("gif", "image/gif"),
         };
         let out = dir.join(format!("video.{ext}"));
-        let [part_mp4, part_gif, part_contact] = part_names(eg, video_ext).map(|n| dir.join(n));
+        let [part_mp4, part_gif, part_contact] = part_names(id, video_ext).map(|n| dir.join(n));
         let part = if format == Format::Mp4 {
             part_mp4
         } else {
@@ -1144,9 +1279,8 @@ impl RecSession {
         };
         let index = tap::read_index(dir).ok().filter(|i| !i.frames.is_empty());
         let progress = |p: u8| {
-            let mut st = self.lock();
-            if st.export_gen == eg {
-                st.progress = p;
+            if let Some(job) = self.lock().jobs.iter_mut().find(|j| j.id == id) {
+                job.pct = p;
             }
         };
         match (format, &index) {
@@ -1157,7 +1291,7 @@ impl RecSession {
                     .export_mp4(&crate::recording::take_path(dir), trim, &part, &progress)?
             }
         }
-        self.still_exporting(eg)?;
+        self.still_exporting(id)?;
         if let Some(index) = &index {
             media.motion = motion::motion(index)?;
             let picks = contact::pick(index, &media.motion, trim);
@@ -1168,7 +1302,7 @@ impl RecSession {
         }
         {
             let st = self.lock();
-            anyhow::ensure!(st.export_gen == eg, "cancelled");
+            anyhow::ensure!(st.jobs.iter().any(|j| j.id == id), "cancelled");
             for old in ["video.mp4", "video.webm", "video.gif", "contact.jpg"] {
                 let _ = std::fs::remove_file(dir.join(old));
             }
@@ -1179,27 +1313,30 @@ impl RecSession {
         }
         // Both: copied as a file, ready to paste, and saved, ready to use. A failed half is said
         // in the note; only both failing fails the export.
-        let _ = goes_to;
         let copied = self.deliver.clipboard_file(&out);
         let saved = self.deliver.to_folder(&out);
-        let note = match (copied, saved) {
+        let partial = copied.is_ok() != saved.is_ok();
+        let (title, body, file) = match (copied, saved) {
             (Ok(()), Ok(saved)) => {
                 let folder = folder_display_name(saved.parent().unwrap_or(Path::new("")));
                 let file = saved.file_name().unwrap_or_default().to_string_lossy();
                 (
                     t("rec-copied-and-saved", &[]),
                     t("rec-copied-and-saved-text", &[("folder", folder.as_str().into()), ("file", file.as_ref().into())]),
+                    Some(saved.clone()),
                 )
             }
             (Ok(()), Err(e)) => (
                 t("rec-copied-not-saved", &[]),
                 t("rec-save-it-failed", &[("error", format!("{e:#}").into())]),
+                None,
             ),
             (Err(e), Ok(saved)) => {
                 let folder = folder_display_name(saved.parent().unwrap_or(Path::new("")));
                 (
                     t("rec-saved-not-copied", &[]),
                     t("rec-saved-not-copied-text", &[("folder", folder.as_str().into()), ("error", format!("{e:#}").into())]),
+                    Some(saved),
                 )
             }
             (Err(c), Err(_)) => return Err(c),
@@ -1207,52 +1344,70 @@ impl RecSession {
         rec.bytes = std::fs::metadata(&out).map_or(0, |m| m.len());
         rec.path = out;
         rec.mime = mime.into();
-        Ok(note)
+        Ok((title, body, file, partial))
     }
 
-    fn still_exporting(&self, eg: u64) -> anyhow::Result<()> {
-        anyhow::ensure!(self.lock().export_gen == eg, "cancelled");
+    /// Whether job `id` still runs (listed: not ended, not cancelled).
+    fn still_exporting(&self, id: JobId) -> anyhow::Result<()> {
+        anyhow::ensure!(self.lock().jobs.iter().any(|j| j.id == id), "cancelled");
         Ok(())
     }
 
-    /// Cancel in the tray: Idle at once; the record says cancelled and the take stays, so
-    /// Edit Last Capture can reopen it. The export thread's result is ignored.
-    pub fn cancel_export(&self) {
+    /// Cancel one export: its job ends at once; the record says cancelled and the take stays,
+    /// so Edit Last Capture can reopen it. The export thread's result is ignored. The phase,
+    /// and every other job, are left alone.
+    pub fn cancel_export(&self, id: JobId) {
         let mut st = self.lock();
-        if st.phase != Phase::Exporting {
+        let Some(i) = st.jobs.iter().position(|j| j.id == id) else {
             return;
-        }
-        st.export_gen += 1;
-        if let Some(dir) = st.last.clone() {
-            if let Ok(mut rec) = Store::read_recording_record(&dir) {
-                if let Some(m) = rec.media.as_mut() {
-                    m.export = Export::Failed {
-                        reason: "cancelled".into(),
-                    };
-                }
-                self.write_record(&dir, &rec);
-                self.latest.set(rec);
-            }
-        }
-        self.set_phase(&mut st, Phase::Idle);
-        self.export_ended(Export::Failed {
+        };
+        let job = st.jobs.remove(i);
+        let cancelled = Export::Failed {
             reason: "cancelled".into(),
+        };
+        if let Ok(mut rec) = Store::read_recording_record(&job.dir) {
+            if let Some(m) = rec.media.as_mut() {
+                m.export = cancelled.clone();
+            }
+            self.write_record(&job.dir, &rec);
+            self.set_latest_unless_newer(&job.dir, &rec);
+        }
+        drop(st);
+        self.export_ended(JobEnd {
+            id,
+            dir: job.dir,
+            format: job.format,
+            export: cancelled,
+            note: None,
+            file: None,
+            partial: false,
+            display: job.display,
         });
     }
 
-    /// Try again after a failed (or cancelled) export: the same take, trim, format and Goes
-    /// to, exported again without opening the editor.
-    pub fn retry_export(&self) -> anyhow::Result<()> {
+    /// Try again after a failed (or cancelled) export: the take in `dir`, with its trim and
+    /// format, exported again without opening the editor.
+    pub fn retry_export(&self, dir: &Path) -> anyhow::Result<JobId> {
+        self.reexport(dir, None)
+    }
+
+    /// Try again as MP4 (a GIF that failed): the take in `dir`, with its trim, exported as MP4.
+    pub fn retry_as_mp4(&self, dir: &Path) -> anyhow::Result<JobId> {
+        self.reexport(dir, Some(Format::Mp4))
+    }
+
+    /// Reopens the take in `dir` and exports it at once, in `format` or else its own.
+    fn reexport(&self, dir: &Path, format: Option<Format>) -> anyhow::Result<JobId> {
         let mut st = self.lock();
-        self.reopen_locked(&mut st)?;
-        let format = st
-            .take
-            .as_ref()
-            .and_then(|t| t.record.media.as_ref())
-            .map_or(Format::Mp4, |m| m.format);
-        let goes_to = st.goes_to.unwrap_or_else(|| self.settings.get().goes_to);
-        let done = self.done_locked(&mut st, format, goes_to);
-        if done.is_err() {
+        self.reopen_locked(&mut st, dir.to_path_buf())?;
+        let format = format.unwrap_or_else(|| {
+            st.take
+                .as_ref()
+                .and_then(|t| t.record.media.as_ref())
+                .map_or(Format::Mp4, |m| m.format)
+        });
+        let done = self.done_locked(&mut st, format);
+        if done.is_err() && st.phase == Phase::Editing {
             st.take = None;
             self.set_phase(&mut st, Phase::Idle);
         }
@@ -1271,11 +1426,6 @@ impl RecSession {
     /// capture when it's a recording. Opens the untrimmed take with its trim.
     pub fn reopen_last(&self) -> anyhow::Result<EditorInit> {
         let mut st = self.lock();
-        self.reopen_locked(&mut st)
-    }
-
-    fn reopen_locked(&self, st: &mut State) -> anyhow::Result<EditorInit> {
-        anyhow::ensure!(st.phase == Phase::Idle, "A recording is already open");
         let latest = self
             .latest
             .get()
@@ -1286,6 +1436,22 @@ impl RecSession {
             .clone()
             .or(latest)
             .ok_or_else(|| anyhow::anyhow!("There's no recording to reopen"))?;
+        self.reopen_locked(&mut st, dir)
+    }
+
+    /// Opens the recording in `dir` in the editor (Open in editor after a failed export).
+    pub fn reopen(&self, dir: &Path) -> anyhow::Result<EditorInit> {
+        let mut st = self.lock();
+        self.reopen_locked(&mut st, dir.to_path_buf())
+    }
+
+    /// Opens the untrimmed take in `dir` with its trim; not while it is being saved.
+    fn reopen_locked(&self, st: &mut State, dir: PathBuf) -> anyhow::Result<EditorInit> {
+        anyhow::ensure!(st.phase == Phase::Idle, "A recording is already open");
+        anyhow::ensure!(
+            !st.jobs.iter().any(|j| j.dir == dir),
+            t("error-recording-still-saving", &[])
+        );
         let record = Store::read_recording_record(&dir)?;
         anyhow::ensure!(record.media.is_some(), "That capture isn't a recording");
         anyhow::ensure!(
@@ -1356,12 +1522,12 @@ fn new_record(dir: &Path, source: &Source, format: Format) -> CaptureRecord {
     }
 }
 
-/// The files one export writes before it commits: video (MP4 or WebM), GIF, contact sheet.
-fn part_names(eg: u64, video_ext: &str) -> [String; 3] {
+/// The files job `id` writes before it commits: video (MP4 or WebM), GIF, contact sheet.
+fn part_names(id: JobId, video_ext: &str) -> [String; 3] {
     [
-        format!("video.{eg}.part.{video_ext}"),
-        format!("video.{eg}.part.gif"),
-        format!("contact.{eg}.part.jpg"),
+        format!("video.{id}.part.{video_ext}"),
+        format!("video.{id}.part.gif"),
+        format!("contact.{id}.part.jpg"),
     ]
 }
 
@@ -1547,24 +1713,20 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct FakeNotifier(Mutex<Vec<(String, String)>>);
-    impl Notifier for FakeNotifier {
-        fn notify(&self, title: &str, body: &str) {
-            self.0.lock().unwrap().push((title.into(), body.into()));
-        }
-    }
-
-    #[derive(Default)]
     struct FakeDeliver {
         clipboard: Mutex<Vec<PathBuf>>,
         folder: Mutex<Vec<PathBuf>>,
+        fail_copy: std::sync::atomic::AtomicBool,
+        fail_save: std::sync::atomic::AtomicBool,
     }
     impl Deliver for FakeDeliver {
         fn clipboard_file(&self, path: &Path) -> anyhow::Result<()> {
+            anyhow::ensure!(!self.fail_copy.load(Ordering::SeqCst), "no clipboard");
             self.clipboard.lock().unwrap().push(path.to_path_buf());
             Ok(())
         }
         fn to_folder(&self, path: &Path) -> anyhow::Result<PathBuf> {
+            anyhow::ensure!(!self.fail_save.load(Ordering::SeqCst), "disk full");
             self.folder.lock().unwrap().push(path.to_path_buf());
             Ok(path.to_path_buf())
         }
@@ -1576,7 +1738,6 @@ mod tests {
         rec: Arc<FakeRecorder>,
         disk: Arc<FakeDisk>,
         clock: Arc<FakeClock>,
-        notifier: Arc<FakeNotifier>,
         deliver: Arc<FakeDeliver>,
         latest: Arc<LatestCapture>,
         settings: Arc<RecordingSettings>,
@@ -1591,7 +1752,6 @@ mod tests {
         let rec = Arc::new(FakeRecorder::default());
         let disk = Arc::new(FakeDisk(AtomicU64::new(100_000_000_000)));
         let clock = Arc::new(FakeClock::default());
-        let notifier = Arc::new(FakeNotifier::default());
         let deliver = Arc::new(FakeDeliver::default());
         let latest = Arc::new(LatestCapture::default());
         let s = RecSession::with_hooks(
@@ -1600,7 +1760,6 @@ mod tests {
             rec.clone(),
             disk.clone(),
             latest.clone(),
-            notifier.clone(),
             deliver.clone(),
             clock.clone(),
             None,
@@ -1611,7 +1770,6 @@ mod tests {
             rec,
             disk,
             clock,
-            notifier,
             deliver,
             latest,
             settings,
@@ -1822,7 +1980,7 @@ mod tests {
         let (dir, init) = take(&r, 21_000);
         assert_eq!(r.s.esc(), Ask::EscAgain);
         assert_eq!(r.s.phase(), Phase::Editing);
-        r.s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        r.s.done(Format::Mp4).unwrap();
         r.s.wait_export();
         let again = r.s.reopen_last().unwrap();
         assert!(again.reopened);
@@ -1845,6 +2003,16 @@ mod tests {
     }
 
     #[test]
+    fn recording_excludes_the_card() {
+        let r = rig();
+        start(&r);
+        let opts = r.rec.opts.lock().unwrap().clone().unwrap();
+        assert!(opts
+            .exclude_window_titles
+            .contains(&crate::card::CARD_TITLE.to_string()));
+    }
+
+    #[test]
     fn mic_lost_keeps_recording_without_audio() {
         let r = rig();
         r.settings
@@ -1854,12 +2022,13 @@ mod tests {
         let opts = r.rec.opts.lock().unwrap().clone().unwrap();
         assert_eq!(opts.mic_device.as_deref(), Some("default"));
         assert_eq!(r.s.recording_mic(), Some(true));
-        // Our controls and the ⌘⇧1 picker are never in the video.
+        // Our controls, the ⌘⇧1 picker and the card are never in the video.
         assert_eq!(
             opts.exclude_window_titles,
             vec![
                 RECORDING_CONTROLS_TITLE.to_string(),
-                crate::screenshot::OVERLAY_TITLE.to_string()
+                crate::screenshot::OVERLAY_TITLE.to_string(),
+                crate::card::CARD_TITLE.to_string()
             ]
         );
         r.clock.advance(1_500);
@@ -1991,22 +2160,20 @@ mod tests {
     #[test]
     fn a_failed_stop_is_never_silent() {
         let r = rig();
-        let mut ends = r.s.export_ends();
-        ends.borrow_and_update();
+        let ends = r.s.export_ends();
         let dir = start(&r);
         *r.rec.fail_stop.lock().unwrap() = Some("joining failed".into());
         r.clock.advance(5_000);
         r.s.on_event(RecorderEvent::SourceLost);
         assert_eq!(r.s.phase(), Phase::Idle);
-        let notes = r.notifier.0.lock().unwrap().clone();
-        assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].0, failure_title());
-        assert!(notes[0].1.contains("joining failed"), "{}", notes[0].1);
-        assert!(ends.has_changed().unwrap());
-        assert!(matches!(
-            ends.borrow_and_update().export,
-            Some(Export::Failed { .. })
-        ));
+        // The end carries the toast (the session has no notifier): the UI shows it once.
+        let job = ends.try_recv().unwrap().job.unwrap();
+        let note = job.note.clone().unwrap();
+        assert_eq!(note.0, failure_title());
+        assert!(note.1.contains("joining failed"), "{}", note.1);
+        assert!(matches!(job.export, Export::Failed { .. }));
+        assert_eq!(job.dir, dir);
+        assert_eq!(job.display, Some(1));
         assert!(matches!(
             record(&dir).media.unwrap().export,
             Export::Failed { .. }
@@ -2061,8 +2228,10 @@ mod tests {
         });
         r.clock.advance(500);
         r.s.stop().unwrap();
-        r.s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
-        assert_eq!(r.s.phase(), Phase::Exporting);
+        let id = r.s.done(Format::Mp4).unwrap();
+        assert_eq!(r.s.phase(), Phase::Idle);
+        let ids: Vec<JobId> = r.s.exports().iter().map(|e| e.id).collect();
+        assert_eq!(ids, vec![id]);
         assert_eq!(record(&dir).media.unwrap().export, Export::Pending);
         // Agents see it at once, as still being saved.
         let pending = r.latest.get().unwrap();
@@ -2070,7 +2239,7 @@ mod tests {
         assert_eq!(pending.media.unwrap().export, Export::Pending);
         open.send(()).unwrap();
         r.s.wait_export();
-        assert_eq!(r.s.phase(), Phase::Idle);
+        assert!(r.s.exports().is_empty());
         let rec = record(&dir);
         let media = rec.media.clone().unwrap();
         assert_eq!(media.export, Export::Ready);
@@ -2096,10 +2265,6 @@ mod tests {
             vec![dir.join("take.mov"), dir.join("video.mp4")]
         );
         assert_eq!(*r.deliver.folder.lock().unwrap(), vec![dir.join("video.mp4")]);
-        let notes = r.notifier.0.lock().unwrap().clone();
-        assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].0, "Recording copied and saved");
-        assert!(notes[0].1.starts_with("Ready to paste, and saved to "), "{notes:?}");
     }
 
     /// The recorder's first frame came 300 ms after `record()` and clicks reach the session
@@ -2160,7 +2325,7 @@ mod tests {
             t.record.captured_at = Utc::now() - chrono::Duration::hours(2);
         }
         let before = Utc::now();
-        r.s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        r.s.done(Format::Mp4).unwrap();
         r.s.wait_export();
         let latest = r.latest.get().unwrap();
         assert!(latest.captured_at >= before);
@@ -2171,7 +2336,7 @@ mod tests {
         r.s.write_record(&dir, &rec);
         r.s.reopen_last().unwrap();
         let before = Utc::now();
-        r.s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        r.s.done(Format::Mp4).unwrap();
         r.s.wait_export();
         assert!(r.latest.get().unwrap().captured_at >= before);
     }
@@ -2181,7 +2346,7 @@ mod tests {
         let r = rig();
         *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
         let (dir, _) = take(&r, 5_000);
-        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
+        r.s.done(Format::Mp4).unwrap();
         r.s.wait_export();
         assert_eq!(
             record(&dir).media.unwrap().export,
@@ -2189,9 +2354,6 @@ mod tests {
                 reason: "disk full".into()
             }
         );
-        let notes = r.notifier.0.lock().unwrap().clone();
-        assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].0.starts_with("Couldn't save the recording"));
         assert!(dir.join("take.mov").exists());
         // Agents are told it failed.
         let latest = r.latest.get().unwrap();
@@ -2225,7 +2387,7 @@ mod tests {
         let r = rig();
         r.rec.webm.store(true, Ordering::SeqCst);
         let (dir, _) = take(&r, 5_000);
-        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
+        r.s.done(Format::Mp4).unwrap();
         r.s.wait_export();
         assert_eq!(
             r.rec.exported_from.lock().unwrap().clone(),
@@ -2250,7 +2412,7 @@ mod tests {
         let r = rig();
         r.rec.mp4.store(true, Ordering::SeqCst);
         let (dir, _) = take(&r, 5_000);
-        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
+        r.s.done(Format::Mp4).unwrap();
         r.s.wait_export();
         assert_eq!(
             r.rec.exported_from.lock().unwrap().clone(),
@@ -2264,7 +2426,7 @@ mod tests {
         r.rec.mp4.store(true, Ordering::SeqCst);
         *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
         let (dir, _) = take(&r, 5_000);
-        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
+        r.s.done(Format::Mp4).unwrap();
         r.s.wait_export();
         let init = r.s.reopen_last().unwrap();
         assert_eq!(init.take, dir.join("take.mp4"));
@@ -2275,15 +2437,14 @@ mod tests {
         let r = rig();
         *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
         let (dir, _) = take(&r, 5_000);
-        // Settings say Clipboard; this Done chose Folder.
-        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
+        r.s.done(Format::Mp4).unwrap();
         r.s.wait_export();
         assert!(matches!(
             record(&dir).media.unwrap().export,
             Export::Failed { .. }
         ));
         *r.rec.fail_export.lock().unwrap() = None;
-        r.s.retry_export().unwrap();
+        r.s.retry_export(&dir).unwrap();
         r.s.wait_export();
         assert_eq!(r.s.phase(), Phase::Idle);
         let media = record(&dir).media.unwrap();
@@ -2293,40 +2454,40 @@ mod tests {
         assert_eq!(r.latest.get().unwrap().path.parent(), Some(dir.as_path()));
         // Nothing to retry while a recording is open.
         take(&r, 2_000);
-        assert!(r.s.retry_export().is_err());
+        assert!(r.s.retry_export(&dir).is_err());
         assert_eq!(r.s.phase(), Phase::Editing);
     }
 
     #[test]
     fn every_export_end_is_published_once_idle() {
         let r = rig();
-        let mut ends = r.s.export_ends();
-        assert_eq!(ends.borrow_and_update().gen, 0);
+        let ends = r.s.export_ends();
+        assert!(ends.try_recv().is_err());
         take(&r, 2_000);
-        r.s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
+        r.s.done(Format::Mp4).unwrap();
         r.s.wait_export();
-        assert!(ends.has_changed().unwrap());
-        let end = ends.borrow_and_update().clone();
-        assert_eq!((end.gen, end.export), (1, Some(Export::Ready)));
+        let end = ends.try_recv().unwrap();
+        assert_eq!(end.gen, 1);
+        assert_eq!(end.job.unwrap().export, Export::Ready);
         assert_eq!(r.s.current_phase(), Phase::Idle);
         // A cancel ends one too.
         let (tx, gate) = mpsc::channel();
         r.rec.gates.lock().unwrap().push_back(gate);
         take(&r, 2_000);
-        r.s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
-        r.s.cancel_export();
-        let end = ends.borrow_and_update().clone();
+        let id = r.s.done(Format::Mp4).unwrap();
+        r.s.cancel_export(id);
+        let end = ends.try_recv().unwrap();
         assert_eq!(end.gen, 2);
         assert_eq!(
-            end.export,
-            Some(Export::Failed {
+            end.job.unwrap().export,
+            Export::Failed {
                 reason: "cancelled".into()
-            })
+            }
         );
         tx.send(()).unwrap();
         r.s.wait_export();
         // The cancelled export finishing late publishes nothing.
-        assert!(!ends.has_changed().unwrap());
+        assert!(ends.try_recv().is_err());
     }
 
     #[test]
@@ -2391,9 +2552,10 @@ mod tests {
         let (open, gate) = mpsc::channel();
         r.rec.gates.lock().unwrap().push_back(gate);
         let (dir, _) = take(&r, 5_000);
-        r.s.done(Format::Mp4, GoesTo::Clipboard).unwrap();
-        r.s.cancel_export();
+        let id = r.s.done(Format::Mp4).unwrap();
+        r.s.cancel_export(id);
         assert_eq!(r.s.phase(), Phase::Idle);
+        assert!(r.s.exports().is_empty());
         assert_eq!(record(&dir).media.unwrap().export, cancelled());
         open.send(()).unwrap();
         r.s.wait_export();
@@ -2402,7 +2564,6 @@ mod tests {
         // Only the stop's copy of the take: no export reached the clipboard.
         assert_eq!(*r.deliver.clipboard.lock().unwrap(), vec![dir.join("take.mov")]);
         assert!(outputs(&dir).is_empty(), "{:?}", outputs(&dir));
-        assert!(r.notifier.0.lock().unwrap().is_empty());
         assert!(dir.join("take.mov").exists());
     }
 
@@ -2414,12 +2575,13 @@ mod tests {
         r.rec.gates.lock().unwrap().push_back(gate_old);
         r.rec.gates.lock().unwrap().push_back(gate_new);
         let (dir, _) = take(&r, 5_000);
-        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
-        r.s.cancel_export();
+        let old = r.s.done(Format::Mp4).unwrap();
+        r.s.cancel_export(old);
         let init = r.s.reopen_last().unwrap();
         assert!(init.reopened);
-        r.s.done(Format::Mp4, GoesTo::Folder).unwrap();
-        assert_eq!(r.s.phase(), Phase::Exporting);
+        let new = r.s.done(Format::Mp4).unwrap();
+        let ids: Vec<JobId> = r.s.exports().iter().map(|e| e.id).collect();
+        assert_eq!(ids, vec![new]);
         open_new.send(()).unwrap();
         open_old.send(()).unwrap();
         r.s.wait_export();
@@ -2505,6 +2667,332 @@ mod tests {
         assert!(!r.s.can_start());
         assert!(r.s.ready(src()).is_err());
         assert_eq!(r.s.phase(), Phase::Recording);
+    }
+
+    /// The next export waits until the returned sender sends (or drops).
+    fn hold(r: &Rig) -> mpsc::Sender<()> {
+        let (open, gate) = mpsc::channel();
+        r.rec.gates.lock().unwrap().push_back(gate);
+        open
+    }
+
+    /// Every file in `dir` an export leaves while it runs.
+    fn parts(dir: &Path) -> Vec<String> {
+        outputs(dir)
+            .into_iter()
+            .filter(|n| n.contains(".part"))
+            .collect()
+    }
+
+    #[test]
+    fn done_returns_to_idle_at_once() {
+        let r = rig();
+        let open = hold(&r);
+        let (dir, _) = take(&r, 5_000);
+        let id = r.s.done(Format::Mp4).unwrap();
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert!(r.s.can_start());
+        let exports = r.s.exports();
+        assert_eq!(exports.len(), 1);
+        assert_eq!((exports[0].id, exports[0].format), (id, Format::Mp4));
+        assert_eq!(exports[0].dir, dir);
+        // The take being saved can't be opened meanwhile.
+        assert!(r.s.reopen(&dir).is_err());
+        assert_eq!(r.s.phase(), Phase::Idle);
+        open.send(()).unwrap();
+        r.s.wait_export();
+        assert!(r.s.exports().is_empty());
+        assert_eq!(record(&dir).media.unwrap().export, Export::Ready);
+    }
+
+    #[test]
+    fn a_recording_starts_while_an_export_runs() {
+        let r = rig();
+        let open = hold(&r);
+        take(&r, 5_000);
+        r.s.done(Format::Mp4).unwrap();
+        let (second, _) = take(&r, 3_000);
+        assert_eq!(r.s.phase(), Phase::Editing);
+        assert_eq!(r.s.exports().len(), 1);
+        assert_ne!(r.s.exports()[0].dir, second);
+        open.send(()).unwrap();
+        r.s.wait_export();
+        assert_eq!(r.s.phase(), Phase::Editing);
+    }
+
+    #[test]
+    fn an_export_ending_mid_recording_leaves_the_phase() {
+        let r = rig();
+        let ends = r.s.export_ends();
+        let open = hold(&r);
+        take(&r, 5_000);
+        r.s.done(Format::Mp4).unwrap();
+        start(&r);
+        open.send(()).unwrap();
+        r.s.wait_export();
+        let end = ends.try_recv().unwrap();
+        assert_eq!(end.job.unwrap().export, Export::Ready);
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert_eq!(r.s.current_phase(), Phase::Recording);
+    }
+
+    #[test]
+    fn cancel_stops_only_that_job() {
+        let r = rig();
+        let ends = r.s.export_ends();
+        let (open_1, open_2) = (hold(&r), hold(&r));
+        let (dir_a, _) = take(&r, 5_000);
+        let a = r.s.done(Format::Mp4).unwrap();
+        let (dir_b, _) = take(&r, 5_000);
+        let b = r.s.done(Format::Mp4).unwrap();
+        assert_eq!(r.s.exports().len(), 2);
+        r.s.cancel_export(a);
+        let end = ends.try_recv().unwrap().job.unwrap();
+        assert_eq!((end.id, end.dir.clone()), (a, dir_a.clone()));
+        assert_eq!(end.export, cancelled());
+        assert_eq!(end.note, None);
+        let left: Vec<JobId> = r.s.exports().iter().map(|e| e.id).collect();
+        assert_eq!(left, vec![b]);
+        open_1.send(()).unwrap();
+        open_2.send(()).unwrap();
+        r.s.wait_export();
+        let end = ends.try_recv().unwrap().job.unwrap();
+        assert_eq!((end.id, end.dir.clone()), (b, dir_b.clone()));
+        assert_eq!(end.export, Export::Ready);
+        assert_eq!(record(&dir_a).media.unwrap().export, cancelled());
+        assert_eq!(record(&dir_b).media.unwrap().export, Export::Ready);
+        assert!(dir_b.join("video.mp4").exists());
+        assert!(!dir_a.join("video.mp4").exists());
+        assert!(parts(&dir_a).is_empty(), "{:?}", outputs(&dir_a));
+        assert!(parts(&dir_b).is_empty(), "{:?}", outputs(&dir_b));
+        assert!(r.s.exports().is_empty());
+    }
+
+    /// Waits until `done`, polling every 5 ms; fails after 5 s, naming `what`.
+    fn wait_for(what: &str, done: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !done() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out after 5 s waiting for {what}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// A cancel doesn't push a newer take aside: B ended Ready, then A (older) is cancelled.
+    #[test]
+    fn cancelling_an_older_job_leaves_the_newer_take_the_latest() {
+        let r = rig();
+        let open_a = hold(&r);
+        let (dir_a, _) = take(&r, 5_000);
+        let a = r.s.done(Format::Mp4).unwrap();
+        // A's export has taken the gate, so B's runs free.
+        wait_for("A's export to take the gate", || {
+            r.rec.gates.lock().unwrap().is_empty()
+        });
+        let (dir_b, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4).unwrap();
+        wait_for("B's export to end", || r.s.exports().len() <= 1);
+        assert_eq!(r.latest.get().unwrap().path.parent(), Some(dir_b.as_path()));
+        r.s.cancel_export(a);
+        let latest = r.latest.get().unwrap();
+        assert_eq!(latest.path.parent(), Some(dir_b.as_path()));
+        assert_eq!(latest.media.unwrap().export, Export::Ready);
+        assert_eq!(record(&dir_a).media.unwrap().export, cancelled());
+        open_a.send(()).unwrap();
+        r.s.wait_export();
+    }
+
+    /// Cancelling the newest job still makes its (cancelled) take the latest.
+    #[test]
+    fn cancelling_the_latest_job_keeps_it_the_latest() {
+        let r = rig();
+        let open = hold(&r);
+        let (dir, _) = take(&r, 5_000);
+        let id = r.s.done(Format::Mp4).unwrap();
+        r.s.cancel_export(id);
+        let latest = r.latest.get().unwrap();
+        assert_eq!(latest.path.parent(), Some(dir.as_path()));
+        assert_eq!(latest.media.unwrap().export, cancelled());
+        open.send(()).unwrap();
+        r.s.wait_export();
+    }
+
+    /// Try again (as it was or as MP4) waits for the folder's own job to end.
+    #[test]
+    fn retry_refuses_while_that_folders_job_runs() {
+        let r = rig();
+        let open = hold(&r);
+        let (dir, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4).unwrap();
+        assert!(r.s.retry_export(&dir).is_err());
+        assert!(r.s.retry_as_mp4(&dir).is_err());
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert_eq!(r.s.exports().len(), 1);
+        open.send(()).unwrap();
+        r.s.wait_export();
+    }
+
+    #[test]
+    fn two_ends_close_together_both_arrive() {
+        let r = rig();
+        let ends = r.s.export_ends();
+        let (open_1, open_2) = (hold(&r), hold(&r));
+        take(&r, 5_000);
+        let a = r.s.done(Format::Mp4).unwrap();
+        take(&r, 5_000);
+        let b = r.s.done(Format::Mp4).unwrap();
+        open_1.send(()).unwrap();
+        open_2.send(()).unwrap();
+        r.s.wait_export();
+        let got: Vec<ExportEnd> = ends.try_iter().collect();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got.iter().map(|e| e.gen).collect::<Vec<_>>(), vec![1, 2]);
+        let mut ids: Vec<JobId> = got
+            .iter()
+            .map(|e| {
+                let job = e.job.as_ref().unwrap();
+                assert_eq!(job.export, Export::Ready);
+                job.id
+            })
+            .collect();
+        ids.sort();
+        assert_eq!(ids, vec![a, b]);
+        // A subscriber that joins later gets only what ends after.
+        assert!(r.s.export_ends().try_recv().is_err());
+    }
+
+    #[test]
+    fn export_end_names_job_dir_and_note() {
+        let r = rig();
+        let ends = r.s.export_ends();
+        let (dir, _) = take(&r, 5_000);
+        let id = r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        let end = ends.try_recv().unwrap();
+        assert_eq!(end.gen, 1);
+        let job = end.job.unwrap();
+        assert_eq!(
+            (job.id, job.dir.clone(), job.format),
+            (id, dir.clone(), Format::Mp4)
+        );
+        assert_eq!(job.export, Export::Ready);
+        let note = job.note.unwrap();
+        assert_eq!(note.0, "Recording copied and saved");
+        assert!(
+            note.1.starts_with("Ready to paste, and saved to "),
+            "{note:?}"
+        );
+        assert_eq!(job.file, Some(dir.join("video.mp4")));
+        assert!(!job.partial);
+        assert_eq!(job.display, Some(1));
+    }
+
+    #[test]
+    fn half_a_delivery_is_partial() {
+        let r = rig();
+        let ends = r.s.export_ends();
+        // Copied, not saved.
+        r.deliver.fail_save.store(true, Ordering::SeqCst);
+        take(&r, 5_000);
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        let job = ends.try_recv().unwrap().job.unwrap();
+        assert_eq!(job.export, Export::Ready);
+        assert!(job.partial);
+        assert_eq!(job.note.unwrap().0, "Recording copied, not saved");
+        assert_eq!(job.file, None);
+        // Saved, not copied.
+        r.deliver.fail_save.store(false, Ordering::SeqCst);
+        r.deliver.fail_copy.store(true, Ordering::SeqCst);
+        let (dir, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        let job = ends.try_recv().unwrap().job.unwrap();
+        assert!(job.partial);
+        assert_eq!(job.note.unwrap().0, "Recording saved, not copied");
+        assert_eq!(job.file, Some(dir.join("video.mp4")));
+    }
+
+    #[test]
+    fn running_exports_and_ends_name_the_takes_display() {
+        assert_eq!(source_display(&Source::Display { id: 4 }), Some(4));
+        let area = Source::Area {
+            display: 2,
+            rect: Rect {
+                x: 0.,
+                y: 0.,
+                w: 10.,
+                h: 10.,
+            },
+        };
+        assert_eq!(source_display(&area), Some(2));
+        let window = Source::Window {
+            id: 9,
+            title: "Notes".into(),
+        };
+        assert_eq!(source_display(&window), None);
+        let r = rig();
+        let open = hold(&r);
+        take(&r, 5_000);
+        r.s.done(Format::Mp4).unwrap();
+        assert_eq!(r.s.exports()[0].display, Some(1));
+        open.send(()).unwrap();
+        r.s.wait_export();
+    }
+
+    #[test]
+    fn retry_export_by_dir() {
+        let r = rig();
+        let ends = r.s.export_ends();
+        *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
+        let (dir, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        let failed = ends.try_recv().unwrap().job.unwrap();
+        assert_eq!(
+            failed.export,
+            Export::Failed {
+                reason: "disk full".into()
+            }
+        );
+        assert!(failed
+            .note
+            .unwrap()
+            .0
+            .starts_with("Couldn't save the recording"));
+        assert_eq!(failed.file, None);
+        *r.rec.fail_export.lock().unwrap() = None;
+        let id = r.s.retry_export(&failed.dir).unwrap();
+        assert_ne!(id, failed.id);
+        assert_eq!(r.s.phase(), Phase::Idle);
+        r.s.wait_export();
+        let end = ends.try_recv().unwrap().job.unwrap();
+        assert_eq!(
+            (end.id, end.dir, end.export),
+            (id, dir.clone(), Export::Ready)
+        );
+        assert_eq!(record(&dir).media.unwrap().export, Export::Ready);
+    }
+
+    #[test]
+    fn retry_as_mp4_exports_mp4() {
+        let r = rig();
+        let ends = r.s.export_ends();
+        // No frames: the GIF fails.
+        let (dir, _) = take(&r, 5_000);
+        r.s.done(Format::Gif).unwrap();
+        r.s.wait_export();
+        let failed = ends.try_recv().unwrap().job.unwrap();
+        assert_eq!(failed.format, Format::Gif);
+        assert!(matches!(failed.export, Export::Failed { .. }));
+        r.s.retry_as_mp4(&dir).unwrap();
+        r.s.wait_export();
+        let end = ends.try_recv().unwrap().job.unwrap();
+        assert_eq!((end.format, end.export), (Format::Mp4, Export::Ready));
+        assert_eq!(record(&dir).media.unwrap().format, Format::Mp4);
+        assert!(dir.join("video.mp4").exists());
     }
 
     #[test]

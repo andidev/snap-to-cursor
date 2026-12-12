@@ -87,8 +87,9 @@ rec-menu-unmute = マイクのミュートを解除
 rec-menu-restart = やり直す
 rec-menu-discard = 破棄
 rec-menu-back = 範囲選択に戻る
-# $percent is a whole number.
-rec-menu-exporting = 録画を書き出し中… { $percent }%
+# $format is GIF, MP4 or WEBM; $percent is a whole number.
+rec-menu-making = { $format } を作成中 · { $percent }%
+rec-menu-cancel-export = 書き出しをキャンセル
 rec-menu-save-failed = 録画を保存できませんでした
 rec-menu-try-again = もう一度試す
 rec-menu-open-in-editor = エディタで開く
@@ -171,6 +172,7 @@ rec-reopen-failed-title = 録画を開けませんでした
 rec-cannot-record-title = 画面を録画できません
 error-save-microphone = マイクを保存できませんでした：{ $error }
 error-recording-open = 録画がすでに開いています
+error-recording-still-saving = その録画はまだ保存中です
 error-recording-unavailable = 画面録画は利用できません
 error-save-setting = 設定を保存できませんでした：{ $error }
 # Dialogs from the tray menu while recording. $time is like 0:42.
@@ -187,3 +189,33 @@ notify-agent-asks-video = エージェントがビデオをリクエストして
 notify-agent-asks-file = エージェントがファイルをリクエストしています
 notify-agent-asks-screenshot = エージェントがスクリーンショットをリクエストしています
 notify-agent-asks-recording = エージェントが画面録画をリクエストしています
+
+## The card in the corner after a capture
+
+# $fileManager is Finder, File Explorer or Files: product names, not translated.
+card-show-in-folder = クリックして { $fileManager } で表示
+# A saved file's folder and name, like "Pictures · Screenshot 2026-12-11.png".
+card-place = { $folder } · { $file }
+card-shot-copied = スクリーンショットをコピーしました
+card-device-fallback = スマートフォン
+card-photo-copied = { $device } の写真をコピーしました
+card-video-copied = { $device } のビデオをコピーしました
+card-photo-copied-not-saved = { $device } の写真をコピーしました（保存はされていません）
+card-video-copied-not-saved = { $device } のビデオをコピーしました（保存はされていません）
+card-file-copied = { $device } のファイルをコピーしました
+card-photo-failed = { $device } の写真をコピーできませんでした
+card-video-failed = { $device } のビデオをコピーできませんでした
+card-held = 録画中のため貼り付けていません。クリップボードにあります。
+card-paste = 貼り付け
+card-capture-gone = このキャプチャは利用できなくなりました。
+card-paste-not-trusted = ペーストするには SnapToCursor にアクセシビリティのアクセス権が必要です。
+card-paste-no-target = ペースト先のアプリがありません。クリップボードにあります。
+card-paste-locked = 画面がロックされています。クリップボードにあります。
+card-paste-elevated = 前面のアプリが管理者として実行されています。クリップボードにあります。
+card-paste-no-keyboard = ペーストのためのキーボードアクセスが許可されていません。
+card-paste-not-pasted = ペーストしていません。クリップボードにあります。
+# A recording's export on its card. $format is GIF, MP4 or WEBM; $folder a folder name.
+rec-card-making = { $format } を作成中…
+rec-card-then = 完了後にコピーして { $folder } に保存します
+rec-card-copied = { $format } をコピーしました
+rec-card-save-as-mp4 = MP4 として保存

@@ -114,6 +114,9 @@ settings-paste-at-cursor = Paste at cursor
 settings-paste-at-cursor-detail = Also pastes what you send from the phone where your cursor is.
 settings-paste-at-cursor-detail-windows = Also pastes what you send from the phone where your cursor is. Apps running as administrator don't take it: press Ctrl+V there yourself.
 
+settings-capture-card = Show a card after each capture
+settings-capture-card-detail = Instead of a notification. Click it to find the file.
+
 settings-save-folder = Save folder
 settings-save-folder-detail = Screenshots, recordings and what you send from the phone. Each is also copied, ready to paste.
 # The default save folder's name, when no folder is chosen.
@@ -201,8 +204,6 @@ settings-request-feature = Request a feature
 # $keys is the shortcut, like ⌘⇧1.
 editor-shortcut-label = Shortcut { $keys }
 editor-type-shortcut = Type a shortcut…
-editor-goes-to = Goes to
-editor-clipboard = Clipboard
 editor-done = Done
 editor-done-hint = Done (Enter)
 editor-done-saves-to = Done (Enter): copies it and saves it to { $folder }
@@ -368,3 +369,7 @@ editor-size-m = M
 editor-size-l = L
 # A sample letter drawn at each text size: one capital letter of your script.
 editor-size-sample = A
+
+## The card in the corner after a capture
+
+card-close = Close

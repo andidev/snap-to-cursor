@@ -29,7 +29,6 @@ const INIT = {
   width: 800,
   height: 600,
   scale: 2,
-  goes_to: "clipboard",
   mark_color: null as string | null,
   mark_size: null as string | null,
   folder_name: "Downloads",
@@ -78,9 +77,6 @@ async function renderEditor(init: Partial<typeof INIT> = {}, wrap: (e: ReactElem
   vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
     if (cmd === "screenshot_current") return { ...INIT, ...init };
     if (cmd === "screenshot_done") return doneResult;
-    if (cmd === "set_screenshot_goes_to") {
-      return { goes_to: (args as { goesTo: string }).goesTo, shortcut: "CmdOrCtrl+Shift+1" };
-    }
     return null;
   });
   render(wrap(<Editor />));

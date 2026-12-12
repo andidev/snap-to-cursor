@@ -22,7 +22,7 @@ use crate::phone_name::{PhoneName, FALLBACK_NAME, MAX_NAME_CHARS};
 use crate::phone_server::Presence;
 use crate::phone_service::{PhoneService, PhoneServiceView};
 use crate::queue::Queue;
-use crate::screenshot::settings::{GoesTo, ScreenshotConfig, ScreenshotSettings};
+use crate::screenshot::settings::{ScreenshotConfig, ScreenshotSettings};
 use crate::screenshot::{CapturePermission, ScreenGrabber};
 use crate::store::CaptureKind;
 use crate::updates::{UpdateView, Updates};
@@ -340,7 +340,6 @@ impl Screenshots {
                 CapturePermission::Unsupported
             },
             shortcut: cfg.shortcut,
-            goes_to: cfg.goes_to,
             shortcut_error,
         }
     }
@@ -353,7 +352,6 @@ pub struct ScreenshotsView {
     pub permission: CapturePermission,
     /// The accelerator, e.g. `CmdOrCtrl+Shift+1`.
     pub shortcut: String,
-    pub goes_to: GoesTo,
     /// The saved shortcut is not registered (another app holds it).
     pub shortcut_error: Option<String>,
 }
@@ -365,7 +363,6 @@ impl ScreenshotsView {
             supported: false,
             permission: CapturePermission::Unsupported,
             shortcut: cfg.shortcut,
-            goes_to: cfg.goes_to,
             shortcut_error: None,
         }
     }
@@ -390,6 +387,8 @@ pub struct Status {
     pub cleanup_days: Option<u32>,
     /// "Delete old captures after N days" in the save folder; `None` is off.
     pub saved_days: Option<u32>,
+    /// "Show a card after each capture".
+    pub capture_card: bool,
     pub problems: Vec<String>,
     pub delivery: DeliveryView,
     pub permissions: PermissionsView,
@@ -463,6 +462,7 @@ pub(crate) fn build_status(
         launch_at_login,
         cleanup_days: s.delivery.get().cleanup_days,
         saved_days: s.delivery.get().saved_days,
+        capture_card: s.delivery.get().card,
         problems: s.problems.lock().unwrap().iter().map(Problem::text).collect(),
         delivery: DeliveryView::from(&s.delivery.get()),
         permissions: PermissionsView {
@@ -713,6 +713,24 @@ pub fn set_cleanup_days(
         .map_err(|e| t("error-save-cleanup", &[("error", e.to_string().into())]))
 }
 
+/// "Show a card after each capture". Off, the cards on screen go, and notifications come back.
+#[tauri::command]
+pub fn set_capture_card(
+    app: AppHandle,
+    state: State<'_, Arc<SettingsState>>,
+    on: bool,
+) -> Result<bool, String> {
+    let on = state
+        .delivery
+        .set_card(on)
+        .map(|c| c.card)
+        .map_err(|e| t("error-save-setting", &[("error", e.to_string().into())]))?;
+    if !on {
+        crate::card::ui::turned_off(&app);
+    }
+    Ok(on)
+}
+
 /// "Delete old captures" from the save folder: `None` turns it off, otherwise 1 to 365 days.
 #[tauri::command]
 pub fn set_saved_days(
@@ -823,11 +841,6 @@ pub async fn set_recording_shortcut(app: AppHandle, shortcut: String) -> Result<
 }
 
 #[tauri::command]
-pub fn set_recording_goes_to(app: AppHandle, goes_to: GoesTo) -> Result<(), String> {
-    crate::recording::ui::update_settings(&app, |c| c.goes_to = goes_to).map(|_| ())
-}
-
-#[tauri::command]
 pub fn set_recording_format(
     app: AppHandle,
     format: crate::recording::model::Format,
@@ -903,7 +916,7 @@ mod tests {
     use crate::config::Paths;
     use crate::delivery::DeliverySettings;
     use crate::phone_server::Presence;
-    use crate::screenshot::settings::{GoesTo, DEFAULT_SHORTCUT};
+    use crate::screenshot::settings::DEFAULT_SHORTCUT;
     use crate::screenshot::CapturePermission;
     use std::sync::Arc;
 
@@ -1293,16 +1306,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (s, shots, _) = with_screenshots(dir.path(), &[]);
         shots.register_saved().unwrap();
-        shots.settings.set_goes_to(GoesTo::Folder).unwrap();
         let v = build_status(&s, None, None, false, "x").screenshots;
         assert!(v.supported);
         assert_eq!(v.permission, CapturePermission::Denied);
         assert_eq!(v.shortcut, DEFAULT_SHORTCUT);
-        assert_eq!(v.goes_to, GoesTo::Folder);
         assert_eq!(v.shortcut_error, None);
         let json = serde_json::to_value(&v).unwrap();
         assert_eq!(json["permission"], "denied");
-        assert_eq!(json["goes_to"], "folder");
     }
 
     /// Logs what a permission button does, in order.

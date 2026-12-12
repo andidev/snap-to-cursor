@@ -87,8 +87,9 @@ rec-menu-unmute = Activar micrófono
 rec-menu-restart = Reiniciar
 rec-menu-discard = Descartar
 rec-menu-back = Volver al área
-# $percent is a whole number.
-rec-menu-exporting = Exportando grabación… { $percent }%
+# $format is GIF, MP4 or WEBM; $percent is a whole number.
+rec-menu-making = Creando { $format } · { $percent }%
+rec-menu-cancel-export = Cancelar exportación
 rec-menu-save-failed = No se pudo guardar la grabación
 rec-menu-try-again = Intentar de nuevo
 rec-menu-open-in-editor = Abrir en el editor
@@ -171,6 +172,7 @@ rec-reopen-failed-title = No se pudo abrir la grabación
 rec-cannot-record-title = No se puede grabar la pantalla
 error-save-microphone = No se pudo guardar el micrófono: { $error }
 error-recording-open = Ya hay una grabación abierta
+error-recording-still-saving = Esa grabación aún se está guardando
 error-recording-unavailable = La grabación de pantalla no está disponible
 error-save-setting = No se pudo guardar el ajuste: { $error }
 # Dialogs from the tray menu while recording. $time is like 0:42.
@@ -187,3 +189,33 @@ notify-agent-asks-video = Un agente pide un video
 notify-agent-asks-file = Un agente pide un archivo
 notify-agent-asks-screenshot = Un agente pide una captura de pantalla
 notify-agent-asks-recording = Un agente pide una grabación de pantalla
+
+## The card in the corner after a capture
+
+# $fileManager is Finder, File Explorer or Files: product names, not translated.
+card-show-in-folder = Haz clic para mostrarlo en { $fileManager }
+# A saved file's folder and name, like "Pictures · Screenshot 2026-12-11.png".
+card-place = { $folder } · { $file }
+card-shot-copied = Captura copiada
+card-device-fallback = teléfono
+card-photo-copied = Foto de { $device } copiada
+card-video-copied = Video de { $device } copiado
+card-photo-copied-not-saved = Foto de { $device } copiada, no guardada
+card-video-copied-not-saved = Video de { $device } copiado, no guardado
+card-file-copied = Archivo de { $device } copiado
+card-photo-failed = No se pudo copiar la foto de { $device }
+card-video-failed = No se pudo copiar el video de { $device }
+card-held = No se pegó mientras grabas. Está en el portapapeles.
+card-paste = Pegar
+card-capture-gone = Esta captura ya no está disponible.
+card-paste-not-trusted = SnapToCursor necesita acceso de Accesibilidad para pegar.
+card-paste-no-target = No hay ninguna app donde pegar. Está en el portapapeles.
+card-paste-locked = La pantalla está bloqueada. Está en el portapapeles.
+card-paste-elevated = La app al frente se ejecuta como administrador. Está en el portapapeles.
+card-paste-no-keyboard = No se concedió el acceso al teclado para pegar.
+card-paste-not-pasted = No se pegó. Está en el portapapeles.
+# A recording's export on its card. $format is GIF, MP4 or WEBM; $folder a folder name.
+rec-card-making = Creando { $format }…
+rec-card-then = Después se copiará y se guardará en { $folder }
+rec-card-copied = { $format } copiado
+rec-card-save-as-mp4 = Guardar como MP4

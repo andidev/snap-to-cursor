@@ -22,7 +22,6 @@ use tauri::{
 use super::picker::GestureDto;
 pub use super::session::PickerMode;
 use super::session::{EditorInit, FinishOutcome, OpenOutcome, Pending, Session, StartOutcome};
-use super::settings::{GoesTo, ScreenshotConfig};
 use super::Rect;
 use crate::commands::ShortcutRegistrar;
 #[cfg(not(target_os = "linux"))]
@@ -723,6 +722,8 @@ fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant, mode: Picker
             eprintln!("screenshot: the shortcut switched session {id} to {mode:?}");
         }
         StartOutcome::Picking(id) => {
+            // The capture cards go first: never in the screenshot (Linux grabs right away).
+            crate::card::ui::hide_for_capture(app);
             let displays = super::display_frames();
             let (shown, s) = (app.clone(), session.clone());
             let show = move || {
@@ -998,6 +999,8 @@ fn hide_overlays(app: &AppHandle, session: u64, release: bool) {
             release_keyboard(&handle, None);
         }
     });
+    // After the keyboard went back above: the cards come back (queued behind it).
+    crate::card::ui::after_capture(app);
 }
 
 /// macOS: how long a closing overlay, already shrunk to a point, stays ordered in so its page
@@ -1015,6 +1018,7 @@ static SHOW_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 fn release_keyboard(app: &AppHandle, closing: Option<&str>) {
     let other_open = app.webview_windows().iter().any(|(l, w)| {
         display_of_label(l).is_none()
+            && !crate::card::ui::is_card(l)
             && Some(l.as_str()) != closing
             && w.is_visible().unwrap_or(false)
     });
@@ -1471,19 +1475,6 @@ pub async fn screenshot_done(
 #[tauri::command]
 pub fn screenshot_discard(app: AppHandle) {
     discard_editor(&app);
-}
-
-/// The editor's Clipboard | Folder toggle. Never changes the phone's delivery setting.
-#[tauri::command]
-pub async fn set_screenshot_goes_to(
-    app: AppHandle,
-    goes_to: GoesTo,
-) -> Result<ScreenshotConfig, String> {
-    let session = session_state(&app).ok_or_else(|| t("error-screenshots-unavailable", &[]))?;
-    session
-        .settings()
-        .set_goes_to(goes_to)
-        .map_err(|e| e.to_string())
 }
 
 /// The colour and size the editor's marks last had: the next screenshot starts with them.

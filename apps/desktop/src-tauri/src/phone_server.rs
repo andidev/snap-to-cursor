@@ -18,10 +18,12 @@ use axum::{Json, Router};
 use bytes::Bytes;
 use rust_embed::RustEmbed;
 
+use crate::card::ui::{CardActions, NoReporter, Reporter};
+use crate::card::{Card, CardAction, CardKind, CardStatus};
 use crate::config::MAX_UPLOAD_BYTES;
 use crate::delivery::{
-    deliver, Delivery, DeliveryConfig, DeliveryMode, DeliveryResult, DeliverySettings,
-    DeliveryView, LatestCapture, PasteInput,
+    deliver_with_path, Delivery, DeliveryConfig, DeliveryMode, DeliveryOutcome, DeliveryResult,
+    DeliverySettings, DeliveryView, LatestCapture, PasteInput,
 };
 use crate::media::{to_agent_jpeg, MediaBackend};
 use crate::pair_requests::{device_label, PairRequests, Poll};
@@ -186,6 +188,16 @@ pub struct PhoneState {
     pub pair_wait: Duration,
     /// This Mac's name on the phone: the Home Screen label and the page header.
     pub phone_name: Arc<PhoneName>,
+    /// Where an owner capture's card goes.
+    pub reporter: Arc<dyn Reporter>,
+    /// A recording is in Ready, Countdown, Recording or Paused: captures are copied and saved
+    /// then, not pasted.
+    pub recording_busy: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Before a card's Paste: hands the keyboard back to the app that was in front (a click on
+    /// the card made SnapToCursor active).
+    pub before_paste: Arc<dyn Fn() + Send + Sync>,
+    /// Captures copied but not pasted while recording, for their card's Paste.
+    held: Arc<Held>,
 }
 
 /// `PAIR_WAIT` in the app: under typical proxy and browser idle limits.
@@ -215,8 +227,215 @@ impl PhoneState {
             on_pair_request: Arc::new(|| {}),
             pair_wait: PAIR_WAIT,
             phone_name: Arc::new(PhoneName::in_memory(crate::phone_name::FALLBACK_NAME)),
+            reporter: Arc::new(NoReporter),
+            recording_busy: Arc::new(|| false),
+            before_paste: Arc::new(|| {}),
+            held: Arc::default(),
         }
     }
+
+    /// The Paste button on a held capture's card. Takes the state's `reporter` and
+    /// `deliverer` as they are now: set them first.
+    pub fn card_actions(&self) -> Arc<dyn CardActions> {
+        Arc::new(PhoneActions {
+            deliverer: self.deliverer.clone(),
+            reporter: self.reporter.clone(),
+            held: self.held.clone(),
+            before_paste: self.before_paste.clone(),
+        })
+    }
+}
+
+/// The most held captures remembered for Paste; the oldest is forgotten beyond.
+const MAX_HELD: usize = 8;
+
+/// A capture copied but not pasted while recording: what pasting it needs, and its card.
+struct HeldCapture {
+    capture: PathBuf,
+    kind: CaptureKind,
+    agent_jpeg: Option<PathBuf>,
+    file_name: Option<String>,
+    card: String,
+}
+
+/// The held captures, oldest first.
+#[derive(Default)]
+struct Held(Mutex<Vec<HeldCapture>>);
+
+impl Held {
+    fn add(&self, held: HeldCapture) {
+        let mut all = self.0.lock().unwrap();
+        all.retain(|h| h.capture != held.capture);
+        all.push(held);
+        if all.len() > MAX_HELD {
+            all.remove(0);
+        }
+    }
+
+    fn take(&self, capture: &FsPath) -> Option<HeldCapture> {
+        let mut all = self.0.lock().unwrap();
+        let i = all.iter().position(|h| h.capture == capture)?;
+        Some(all.remove(i))
+    }
+}
+
+/// Pastes a capture held while recording, from its card.
+struct PhoneActions {
+    deliverer: Arc<dyn Delivery>,
+    reporter: Arc<dyn Reporter>,
+    held: Arc<Held>,
+    before_paste: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl CardActions for PhoneActions {
+    fn act(&self, action: &CardAction) -> Option<Result<(), String>> {
+        let CardAction::Paste { capture } = action else {
+            return None;
+        };
+        Some(self.paste(capture))
+    }
+}
+
+impl PhoneActions {
+    /// Pastes the held `capture`. Only a paste that went in counts: otherwise it stays held,
+    /// and the reason comes back for the card.
+    fn paste(&self, capture: &FsPath) -> Result<(), String> {
+        let gone = || crate::i18n::t("card-capture-gone", &[]);
+        let held = self.held.take(capture).ok_or_else(gone)?;
+        if !held.capture.exists() {
+            return Err(gone());
+        }
+        let input = PasteInput {
+            kind: held.kind,
+            original: held.capture.clone(),
+            agent_jpeg: held.agent_jpeg.clone(),
+            file_name: held.file_name.clone(),
+        };
+        (self.before_paste)();
+        let r = self.deliverer.paste(&input);
+        if r.result != DeliveryOutcome::Pasted {
+            // Still on the clipboard: Paste can be tried again.
+            self.held.add(held);
+            return Err(not_pasted(&r));
+        }
+        self.reporter.expire(&held.card);
+        Ok(())
+    }
+}
+
+/// Why a card's Paste didn't paste, in a few words.
+fn not_pasted(r: &DeliveryResult) -> String {
+    use crate::delivery::CopyReason;
+    if let Some(m) = &r.message {
+        return m.clone();
+    }
+    let id = match r.reason {
+        Some(CopyReason::NotTrusted) => "card-paste-not-trusted",
+        Some(CopyReason::NoTarget) => "card-paste-no-target",
+        Some(CopyReason::Locked) => "card-paste-locked",
+        Some(CopyReason::Elevated) => "card-paste-elevated",
+        Some(CopyReason::NoKeyboard) => "card-paste-no-keyboard",
+        None => "card-paste-not-pasted",
+    };
+    crate::i18n::t(id, &[])
+}
+
+/// What a phone capture's card says, and whether it shows at all.
+struct PhoneCard {
+    kind: CaptureKind,
+    /// The capture in the store, for Paste.
+    capture: PathBuf,
+    agent_jpeg: Option<PathBuf>,
+    /// Copied and saved, not pasted: a recording was on.
+    held: bool,
+    /// The setting: with it off, a capture that went as asked sends no notification.
+    card_on: bool,
+}
+
+/// The card for a phone capture delivered as `r`, saved as `saved` (or why it wasn't). `None`:
+/// nothing to say. A file other than a photo or video has a card only when held.
+fn phone_card(c: &PhoneCard, r: &DeliveryResult, saved: Result<PathBuf, String>) -> Option<Card> {
+    use crate::i18n::t;
+    // Saved only: the copy failed, so nothing is on the clipboard.
+    let copy_failed = matches!(r.result, DeliveryOutcome::Failed | DeliveryOutcome::Saved);
+    // On the clipboard and not pasted: the card offers Paste.
+    let can_paste = c.held && !copy_failed;
+    let kind = match c.kind {
+        CaptureKind::Photo => CardKind::Photo,
+        CaptureKind::Video => CardKind::Video,
+        _ if can_paste => CardKind::File,
+        _ => return None,
+    };
+    let device = t("card-device-fallback", &[]);
+    let device = [("device", device.as_str().into())];
+    let title = |photo: &str, video: &str, file: &str| {
+        let id = match kind {
+            CardKind::Video => video,
+            CardKind::File => file,
+            _ => photo,
+        };
+        t(id, &device)
+    };
+    let copied = || title("card-photo-copied", "card-video-copied", "card-file-copied");
+    let (status, title, detail) = match &saved {
+        _ if copy_failed => (
+            CardStatus::Failed,
+            title("card-photo-failed", "card-video-failed", "card-file-copied"),
+            r.message.clone().unwrap_or_default(),
+        ),
+        Err(why) => (
+            CardStatus::Failed,
+            title(
+                "card-photo-copied-not-saved",
+                "card-video-copied-not-saved",
+                "card-file-copied",
+            ),
+            why.clone(),
+        ),
+        Ok(_) if c.held => (CardStatus::Held, copied(), t("card-held", &[])),
+        Ok(file) => {
+            if !c.card_on {
+                return None;
+            }
+            let name = file
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let folder = r.folder.clone().unwrap_or_default();
+            (
+                CardStatus::Done,
+                copied(),
+                crate::card::place(&folder, &name),
+            )
+        }
+    };
+    let file = saved.ok();
+    let id = match file.as_deref().and_then(FsPath::file_stem) {
+        Some(stem) => format!("phone-{}", stem.to_string_lossy()),
+        None => format!("phone-{}", chrono::Local::now().format("%Y%m%d-%H%M%S%.3f")),
+    };
+    let actions = if can_paste {
+        vec![CardAction::Paste {
+            capture: c.capture.clone(),
+        }]
+    } else {
+        Vec::new()
+    };
+    Some(Card {
+        id,
+        kind,
+        status,
+        title,
+        detail,
+        thumb: c
+            .agent_jpeg
+            .as_deref()
+            .and_then(crate::card::thumb_data_url),
+        file,
+        actions,
+        hint: None,
+        display: None,
+    })
 }
 
 /// `Authorization: Bearer <token>` or `?t=<token>` (EventSource cannot set headers).
@@ -890,7 +1109,12 @@ async fn free_capture(
         Err(r) => return r.into_response(),
     };
     // The mode at the moment the capture is saved, even if the phone changed it mid-upload.
-    let cfg = state.delivery.get();
+    let mut cfg = state.delivery.get();
+    // While recording, a paste would land in the recording: copied and saved only.
+    let held = cfg.mode == DeliveryMode::Paste && (state.recording_busy)();
+    if held {
+        cfg.mode = DeliveryMode::Folder;
+    }
     let mode = cfg.mode;
     state.latest.set(record.clone());
     let id = record
@@ -912,6 +1136,17 @@ async fn free_capture(
             }
             Err(AgentJpegError::Failed(msg)) => {
                 let delivery = DeliveryResult::failed_os(DeliveryMode::Paste, msg);
+                let c = PhoneCard {
+                    kind: record.kind,
+                    capture: record.path.clone(),
+                    agent_jpeg: None,
+                    held,
+                    card_on: crate::card::ui::cards_on(cfg.card),
+                };
+                let why = delivery.message.clone().unwrap_or_default();
+                if let Some(card) = phone_card(&c, &delivery, Err(why)) {
+                    state.reporter.report(card);
+                }
                 return Json(
                     serde_json::json!({ "id": id, "kind": record.kind, "delivery": delivery }),
                 )
@@ -927,14 +1162,36 @@ async fn free_capture(
     };
     let deliverer = state.deliverer.clone();
     let downloads = state.downloads_dir.clone();
+    let phone = PhoneCard {
+        kind: record.kind,
+        capture: record.path.clone(),
+        agent_jpeg: input.agent_jpeg.clone(),
+        held,
+        card_on: crate::card::ui::cards_on(cfg.card),
+    };
+    let reporter = state.reporter.clone();
+    let held_store = state.held.clone();
     let delivery = tokio::task::spawn_blocking(move || {
-        deliver(
+        let (r, file) = deliver_with_path(
             &cfg,
             &input,
             &*deliverer,
             downloads.as_deref(),
             chrono::Local::now(),
-        )
+        );
+        if let Some(card) = phone_card(&phone, &r, file) {
+            if !card.actions.is_empty() {
+                held_store.add(HeldCapture {
+                    capture: input.original,
+                    kind: input.kind,
+                    agent_jpeg: input.agent_jpeg,
+                    file_name: input.file_name,
+                    card: card.id.clone(),
+                });
+            }
+            reporter.report(card);
+        }
+        r
     })
     .await
     .unwrap_or_else(|e| DeliveryResult::failed_os(mode, format!("Delivery failed: {e}")));

@@ -18,13 +18,15 @@ use serde::{Deserialize, Serialize};
 
 use super::encode::encode_png;
 use super::picker::{self, Gesture, GestureDto, GestureKind, Selection};
-use super::settings::{GoesTo, ScreenshotSettings};
+use super::settings::ScreenshotSettings;
 use super::{
     CapturePermission, ClipboardSnapshot, Frozen, Point, Rect, ScreenGrabber, ScreenshotClipboard,
 };
+use crate::card::ui::{NoReporter, Reporter};
+use crate::card::{Card, CardKind, CardStatus};
 use crate::delivery::{
-    self, folder_display_name, DeliveryConfig, DeliveryMode, DeliveryOutcome,
-    DeliverySettings, LatestCapture, PasteInput,
+    self, folder_display_name, DeliveryConfig, DeliveryMode, DeliveryOutcome, DeliverySettings,
+    LatestCapture, PasteInput,
 };
 use crate::notify::{NoNotifier, Notifier};
 use crate::store::{CaptureKind, CaptureRecord, Origin, SaveMeta, Store};
@@ -157,7 +159,6 @@ pub struct EditorInit {
     pub height: u32,
     /// Its display's pixels per point (2 on Retina): marks are sized in points.
     pub scale: f64,
-    pub goes_to: GoesTo,
     /// The colour and size the last screenshot's marks had (see [`super::settings::ScreenshotConfig`]).
     pub mark_color: Option<String>,
     pub mark_size: Option<String>,
@@ -188,6 +189,8 @@ struct Editing {
     record: CaptureRecord,
     /// The display the capture came from, in global points, and its pixels per point.
     display: Rect,
+    /// The display's id when the pick was on one; `None` for an opened image.
+    display_id: Option<u32>,
     scale: f64,
     width: u32,
     height: u32,
@@ -219,6 +222,15 @@ struct State {
     pending: Option<Pending>,
 }
 
+/// A capture card's id: its saved file's stem (unique per capture, as the name is a timestamp),
+/// or the time when nothing was saved.
+fn card_id(file: Option<&Path>, now: DateTime<Local>) -> String {
+    match file.and_then(Path::file_stem) {
+        Some(stem) => format!("shot-{}", stem.to_string_lossy()),
+        None => format!("shot-{}", now.format("%Y%m%d-%H%M%S%.3f")),
+    }
+}
+
 pub struct Session {
     grabber: Arc<dyn ScreenGrabber>,
     clipboard: Arc<dyn ScreenshotClipboard>,
@@ -228,6 +240,7 @@ pub struct Session {
     latest: Arc<LatestCapture>,
     downloads_dir: Option<PathBuf>,
     notifier: Arc<dyn Notifier>,
+    reporter: Arc<dyn Reporter>,
     now: fn() -> DateTime<Local>,
     own_pid: i32,
     state: Mutex<State>,
@@ -253,6 +266,7 @@ impl Session {
             latest,
             downloads_dir,
             notifier: Arc::new(NoNotifier),
+            reporter: Arc::new(NoReporter),
             now: Local::now,
             own_pid: std::process::id() as i32,
             state: Mutex::new(State {
@@ -264,9 +278,15 @@ impl Session {
         }
     }
 
-    /// Shows the "saved" notification of folder-mode Done.
+    /// Shows failures that have no card (a grab that failed, say).
     pub fn with_notifier(mut self, notifier: Arc<dyn Notifier>) -> Self {
         self.notifier = notifier;
+        self
+    }
+
+    /// Where Done reports what it copied and saved.
+    pub fn with_reporter(mut self, reporter: Arc<dyn Reporter>) -> Self {
+        self.reporter = reporter;
         self
     }
 
@@ -587,6 +607,7 @@ impl Session {
         st.phase = Phase::Editing(Editing {
             record: record.clone(),
             display,
+            display_id: Some(sel.display()),
             scale,
             width: img.width(),
             height: img.height(),
@@ -676,7 +697,8 @@ impl Session {
             _ => self.clipboard.snapshot(),
         };
         let copied = self.copy(annotated_png, before);
-        let saved = match &ed.source {
+        let beside = matches!(&ed.source, Source::File { beside: true, .. });
+        let (saved, file) = match &ed.source {
             Source::File {
                 original,
                 beside: true,
@@ -690,19 +712,42 @@ impl Session {
                     &[("copy_error", c.to_string().into()), ("save_error", s.into())],
                 ));
             }
-            // Copied: ready to paste, though not saved; the notification says why.
+            // Copied: ready to paste, though not saved; the card says why.
             (Ok(_), FinishOutcome::Failed(s)) => {
-                self.notifier.notify(&t("shot-copied-not-saved", &[]), &s);
+                self.report_failed(&t("shot-copied-not-saved", &[]), s, None, ed.display_id);
                 FinishOutcome::Copied
             }
             (Err(c), saved) => {
-                self.notifier.notify(
+                self.report_failed(
                     &t("shot-saved-not-copied", &[]),
-                    &t("shot-copy-failed-because", &[("error", c.to_string().into())]),
+                    t(
+                        "shot-copy-failed-because",
+                        &[("error", c.to_string().into())],
+                    ),
+                    file,
+                    ed.display_id,
                 );
                 saved
             }
-            (Ok(_), saved) => saved,
+            (Ok(_), saved) => {
+                if let FinishOutcome::Saved { folder, message } = &saved {
+                    // An opened image saved beside itself says so; one that fell back to the save
+                    // folder (it has a message saying why) reads as any other capture.
+                    let (title, note_title) = if beside && message.is_none() {
+                        (t("shot-image-saved", &[]), t("shot-image-saved", &[]))
+                    } else {
+                        (t("card-shot-copied", &[]), t("shot-copied-and-saved", &[]))
+                    };
+                    self.report_saved(
+                        (title, note_title),
+                        folder,
+                        message.as_deref(),
+                        file,
+                        ed.display_id,
+                    );
+                }
+                saved
+            }
         };
         let Phase::Editing(mut ed) = std::mem::replace(&mut st.phase, Phase::Idle) else {
             unreachable!()
@@ -714,15 +759,80 @@ impl Session {
         outcome
     }
 
+    /// A card for a capture that is on the clipboard and in `folder` as `file`, with the
+    /// notification's title (what the toast said before cards) beside the card's. `message` says
+    /// what went differently (the save folder was gone); only the notification has room for it.
+    fn report_saved(
+        &self,
+        (title, note_title): (String, String),
+        folder: &str,
+        message: Option<&str>,
+        file: Option<PathBuf>,
+        display: Option<u32>,
+    ) {
+        let name = file
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let saved_in = t(
+            "shot-file-in-folder",
+            &[("file", name.as_str().into()), ("folder", folder.into())],
+        );
+        let note_body = match message {
+            Some(m) => format!("{saved_in} {m}"),
+            None => saved_in,
+        };
+        let card = Card {
+            id: card_id(file.as_deref(), (self.now)()),
+            kind: CardKind::Screenshot,
+            status: CardStatus::Done,
+            title,
+            detail: crate::card::place(folder, &name),
+            thumb: file.as_deref().and_then(crate::card::thumb_data_url),
+            file,
+            actions: Vec::new(),
+            hint: None,
+            display,
+        };
+        self.reporter
+            .report_with_note(card, Some((note_title, note_body)));
+    }
+
+    /// A failed card: the capture is only half delivered. `file` is where it was saved, if it was.
+    fn report_failed(
+        &self,
+        title: &str,
+        reason: String,
+        file: Option<PathBuf>,
+        display: Option<u32>,
+    ) {
+        let card = Card {
+            id: card_id(file.as_deref(), (self.now)()),
+            kind: CardKind::Screenshot,
+            status: CardStatus::Failed,
+            title: title.to_string(),
+            detail: reason.clone(),
+            thumb: file.as_deref().and_then(crate::card::thumb_data_url),
+            file,
+            actions: Vec::new(),
+            hint: None,
+            display,
+        };
+        self.reporter
+            .report_with_note(card, Some((title.to_string(), reason)));
+    }
+
     /// Folder-mode Done: a timestamped copy in the save folder (Downloads when the custom folder
-    /// fails), and a notification naming it.
-    fn save_to_folder(&self, path: &Path) -> FinishOutcome {
+    /// fails), and the file it wrote.
+    fn save_to_folder(&self, path: &Path) -> (FinishOutcome, Option<PathBuf>) {
         let now = (self.now)();
         let cfg = DeliveryConfig {
             mode: DeliveryMode::Folder,
             folder: self.delivery.get().folder,
             cleanup_days: None,
             saved_days: None,
+            card: true,
         };
         let input = PasteInput {
             kind: CaptureKind::Screenshot,
@@ -730,49 +840,36 @@ impl Session {
             agent_jpeg: None,
             file_name: None,
         };
-        let r = delivery::save(&cfg, &input, self.downloads_dir.as_deref(), now);
+        let (r, file) = delivery::save_with_path(&cfg, &input, self.downloads_dir.as_deref(), now);
         match (r.result, r.folder) {
-            (DeliveryOutcome::Saved, Some(folder)) => {
-                // `deliver` doesn't say which name it took; a clash within the same second gets
-                // " (2)", which this line leaves out.
-                let file = delivery::capture_name(CaptureKind::Screenshot, now, "png");
-                let saved_in = t("shot-file-in-folder", &[("file", file.into()), ("folder", folder.as_str().into())]);
-                let body = match &r.message {
-                    Some(m) => format!("{saved_in} {m}"),
-                    None => saved_in,
-                };
-                self.notifier.notify(&t("shot-copied-and-saved", &[]), &body);
+            (DeliveryOutcome::Saved, Some(folder)) => (
                 FinishOutcome::Saved {
                     folder,
                     message: r.message,
-                }
-            }
-            _ => FinishOutcome::Failed(
-                r.message
-                    .unwrap_or_else(|| t("shot-save-failed", &[])),
+                },
+                file,
+            ),
+            _ => (
+                FinishOutcome::Failed(r.message.unwrap_or_else(|| t("shot-save-failed", &[]))),
+                None,
             ),
         }
     }
 
     /// Folder-mode Done for an opened image: `<stem> edited.png` next to `original`, never
     /// overwriting. When that folder can't be written, the save folder instead, saying why.
-    fn save_beside(&self, path: &Path, original: &Path) -> FinishOutcome {
+    fn save_beside(&self, path: &Path, original: &Path) -> (FinishOutcome, Option<PathBuf>) {
         let dir = original.parent().unwrap_or(Path::new("."));
         match delivery::copy_to_folder_as(path, dir, &super::open::edited_name(original)) {
             Ok(saved) => {
                 let folder = folder_display_name(dir);
-                let file = saved
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                self.notifier.notify(
-                    &t("shot-image-saved", &[]),
-                    &t("shot-file-in-folder", &[("file", file.into()), ("folder", folder.as_str().into())]),
-                );
-                FinishOutcome::Saved {
-                    folder,
-                    message: None,
-                }
+                (
+                    FinishOutcome::Saved {
+                        folder,
+                        message: None,
+                    },
+                    Some(saved),
+                )
             }
             Err(e) => {
                 eprintln!(
@@ -784,18 +881,21 @@ impl Session {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 match self.save_to_folder(path) {
-                    FinishOutcome::Saved { folder, message } => {
+                    (FinishOutcome::Saved { folder, message }, file) => {
                         let why = t(
                             "shot-saved-elsewhere",
                             &[("name", name.into()), ("folder", folder.as_str().into())],
                         );
-                        FinishOutcome::Saved {
-                            message: Some(match message {
-                                Some(m) => format!("{why} {m}"),
-                                None => why,
-                            }),
-                            folder,
-                        }
+                        (
+                            FinishOutcome::Saved {
+                                message: Some(match message {
+                                    Some(m) => format!("{why} {m}"),
+                                    None => why,
+                                }),
+                                folder,
+                            },
+                            file,
+                        )
                     }
                     failed => failed,
                 }
@@ -863,6 +963,7 @@ impl Session {
         st.phase = Phase::Editing(Editing {
             record,
             display,
+            display_id: None,
             scale: loaded.scale.unwrap_or(display_scale),
             width: loaded.width,
             height: loaded.height,
@@ -913,7 +1014,6 @@ impl Session {
             width: ed.width,
             height: ed.height,
             scale: ed.scale,
-            goes_to: cfg.goes_to,
             mark_color: cfg.mark_color,
             mark_size: cfg.mark_size,
             folder_name: match &ed.source {
@@ -1002,6 +1102,7 @@ fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screenshot::settings::GoesTo;
     use crate::screenshot::{DisplayShot, WindowInfo};
     use chrono::TimeZone;
     use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
@@ -1150,6 +1251,25 @@ mod tests {
         }
     }
 
+    type Reported = (Card, Option<(String, String)>);
+
+    #[derive(Default)]
+    struct FakeReporter(Mutex<Vec<Reported>>);
+    impl Reporter for FakeReporter {
+        fn report(&self, card: Card) {
+            self.0.lock().unwrap().push((card, None));
+        }
+        fn report_with_note(&self, card: Card, note: Option<(String, String)>) {
+            self.0.lock().unwrap().push((card, note));
+        }
+    }
+
+    impl FakeReporter {
+        fn all(&self) -> Vec<Reported> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
     fn fixed_now() -> DateTime<Local> {
         Local.with_ymd_and_hms(2026, 12, 1, 23, 20, 3).unwrap()
     }
@@ -1162,6 +1282,7 @@ mod tests {
         settings: Arc<ScreenshotSettings>,
         delivery: Arc<DeliverySettings>,
         notifier: Arc<FakeNotifier>,
+        reporter: Arc<FakeReporter>,
         downloads: PathBuf,
         dir: tempfile::TempDir,
     }
@@ -1180,6 +1301,7 @@ mod tests {
         let settings = ScreenshotSettings::load(&dir.path().join("screenshot.json"));
         let delivery = DeliverySettings::load(&dir.path().join("delivery.json"));
         let notifier = Arc::new(FakeNotifier::default());
+        let reporter = Arc::new(FakeReporter::default());
         let session = Session::new(
             grabber.clone(),
             clipboard.clone(),
@@ -1190,6 +1312,7 @@ mod tests {
             Some(downloads.clone()),
         )
         .with_notifier(notifier.clone())
+        .with_reporter(reporter.clone())
         .with_clock(fixed_now);
         Fixture {
             session: Arc::new(session),
@@ -1199,6 +1322,7 @@ mod tests {
             settings,
             delivery,
             notifier,
+            reporter,
             downloads,
             dir,
         }
@@ -1263,7 +1387,6 @@ mod tests {
                 width: 200,
                 height: 100,
                 scale: 2.,
-                goes_to: GoesTo::Clipboard,
                 mark_color: None,
                 mark_size: None,
                 folder_name: "Downloads".into(),
@@ -1302,6 +1425,34 @@ mod tests {
         assert_eq!(std::fs::read(&saved).unwrap(), png);
         // Nothing else happens after Done.
         assert_eq!(f.session.take_pending(), None);
+        // One card: copied, where it was saved, with its thumbnail, on the display it was
+        // picked on. With the card setting off, the toast reads as it always did.
+        let cards = f.reporter.all();
+        assert_eq!(cards.len(), 1);
+        let (card, note) = &cards[0];
+        assert_eq!(card.kind, CardKind::Screenshot);
+        assert_eq!(card.status, CardStatus::Done);
+        assert_eq!(card.title, "Screenshot copied");
+        assert_eq!(
+            card.detail,
+            "Downloads \u{b7} Screenshot 2026-12-01 at 23.20.03.png"
+        );
+        assert_eq!(card.file.as_deref(), Some(saved.as_path()));
+        assert!(card
+            .thumb
+            .as_deref()
+            .unwrap()
+            .starts_with("data:image/jpeg;base64,"));
+        assert_eq!(card.display, Some(1));
+        assert_eq!(card.id, "shot-Screenshot 2026-12-01 at 23.20.03");
+        assert_eq!(
+            note,
+            &Some((
+                "Screenshot copied and saved".to_string(),
+                "Screenshot 2026-12-01 at 23.20.03.png is in Downloads.".to_string()
+            ))
+        );
+        assert!(f.notifier.0.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -1328,12 +1479,13 @@ mod tests {
         // Copied too.
         assert_eq!(f.clipboard.pngs().last(), Some(&png));
         assert_eq!(latest_path(&f), Some(rec.path));
-        let shown = f.notifier.0.lock().unwrap().clone();
-        assert_eq!(shown.len(), 1);
-        assert!(shown[0]
-            .1
-            .contains("Screenshot 2026-12-01 at 23.20.03.png"));
-        assert!(shown[0].1.contains("Downloads"));
+        let cards = f.reporter.all();
+        assert_eq!(cards.len(), 1);
+        let (_, note) = &cards[0];
+        let body = &note.as_ref().unwrap().1;
+        assert!(body.contains("Screenshot 2026-12-01 at 23.20.03.png"));
+        assert!(body.contains("Downloads"));
+        assert!(body.contains("Choose another"));
         // The phone's delivery settings are untouched.
         assert_eq!(f.delivery.get().mode, DeliveryMode::Paste);
     }
@@ -1439,8 +1591,32 @@ mod tests {
         f.clipboard.fail_writes.store(true, Ordering::SeqCst);
         assert!(matches!(f.session.done(&annotated()), FinishOutcome::Saved { .. }));
         assert_eq!(f.clipboard.text().as_deref(), Some("before"));
-        let shown = f.notifier.0.lock().unwrap().clone();
-        assert!(shown.iter().any(|(t, b)| t == "Screenshot saved, not copied" && b.contains("TIFF failed")), "{shown:?}");
+        let cards = f.reporter.all();
+        assert_eq!(cards.len(), 1, "{cards:?}");
+        let (card, note) = &cards[0];
+        assert_eq!(card.status, CardStatus::Failed);
+        assert_eq!(card.title, "Screenshot saved, not copied");
+        assert!(card.detail.contains("TIFF failed"), "{card:?}");
+        let (nt, nb) = note.as_ref().unwrap();
+        assert_eq!(nt, "Screenshot saved, not copied");
+        assert!(nb.contains("TIFF failed"));
+    }
+
+    #[test]
+    fn a_failed_save_at_done_still_copies_and_says_so() {
+        let f = fixture();
+        pick(&f);
+        std::fs::remove_dir(&f.downloads).unwrap();
+        assert_eq!(f.session.done(&annotated()), FinishOutcome::Copied);
+        let cards = f.reporter.all();
+        assert_eq!(cards.len(), 1, "{cards:?}");
+        let (card, note) = &cards[0];
+        assert_eq!(card.status, CardStatus::Failed);
+        assert_eq!(card.title, "Screenshot copied, not saved");
+        assert!(!card.detail.is_empty());
+        assert_eq!(card.file, None);
+        assert_eq!(card.thumb, None);
+        assert_eq!(note.as_ref().unwrap().0, "Screenshot copied, not saved");
     }
 
     #[test]
@@ -1534,7 +1710,6 @@ mod tests {
             width: 2,
             height: 1,
             scale: 2.,
-            goes_to: GoesTo::Folder,
             mark_color: Some("blue".into()),
             mark_size: None,
             folder_name: "Downloads".into(),
@@ -1543,7 +1718,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(init).unwrap(),
             serde_json::json!({ "image": CAPTURE_URL, "width": 2, "height": 1, "scale": 2.0,
-                "goes_to": "folder", "mark_color": "blue", "mark_size": null,
+                "mark_color": "blue", "mark_size": null,
                 "folder_name": "Downloads", "finish_requested": true })
         );
     }
@@ -2110,13 +2285,21 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("Shot edited.png")).unwrap(), png);
         assert_eq!(std::fs::read(&original).unwrap(), before);
         assert_eq!(f.clipboard.pngs(), vec![png.clone()]);
-        let shown = f.notifier.0.lock().unwrap().clone();
+        let cards = f.reporter.all();
+        assert_eq!(cards.len(), 1);
+        let (card, note) = &cards[0];
+        assert_eq!(card.status, CardStatus::Done);
+        assert_eq!(card.title, "Image saved");
+        assert_eq!(card.detail, "a \u{b7} Shot edited.png");
+        assert_eq!(card.file, Some(dir.join("Shot edited.png")));
+        // An opened image has no picked display.
+        assert_eq!(card.display, None);
         assert_eq!(
-            shown,
-            vec![(
+            note,
+            &Some((
                 "Image saved".to_string(),
                 "Shot edited.png is in a.".to_string()
-            )]
+            ))
         );
         // Again: never overwrites.
         f.session.open_image(&original, true, screen(), 2.);

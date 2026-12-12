@@ -87,8 +87,9 @@ rec-menu-unmute = 取消麦克风静音
 rec-menu-restart = 重新开始
 rec-menu-discard = 丢弃
 rec-menu-back = 返回区域选择
-# $percent is a whole number.
-rec-menu-exporting = 正在导出录屏… { $percent }%
+# $format is GIF, MP4 or WEBM; $percent is a whole number.
+rec-menu-making = 正在生成 { $format } · { $percent }%
+rec-menu-cancel-export = 取消导出
 rec-menu-save-failed = 无法保存录屏
 rec-menu-try-again = 重试
 rec-menu-open-in-editor = 在编辑器中打开
@@ -171,6 +172,7 @@ rec-reopen-failed-title = 无法打开录屏
 rec-cannot-record-title = 无法录制屏幕
 error-save-microphone = 无法保存麦克风设置：{ $error }
 error-recording-open = 已有一个录屏处于打开状态
+error-recording-still-saving = 该录屏仍在保存中
 error-recording-unavailable = 无法使用录屏
 error-save-setting = 无法保存设置：{ $error }
 # Dialogs from the tray menu while recording. $time is like 0:42.
@@ -187,3 +189,33 @@ notify-agent-asks-video = 有智能体在请求一段视频
 notify-agent-asks-file = 有智能体在请求一个文件
 notify-agent-asks-screenshot = 有智能体在请求一张截图
 notify-agent-asks-recording = 有智能体在请求一段录屏
+
+## The card in the corner after a capture
+
+# $fileManager is Finder, File Explorer or Files: product names, not translated.
+card-show-in-folder = 点击在 { $fileManager } 中显示
+# A saved file's folder and name, like "Pictures · Screenshot 2026-12-11.png".
+card-place = { $folder } · { $file }
+card-shot-copied = 截图已复制
+card-device-fallback = 手机
+card-photo-copied = 已复制来自{ $device }的照片
+card-video-copied = 已复制来自{ $device }的视频
+card-photo-copied-not-saved = 已复制来自{ $device }的照片，未保存
+card-video-copied-not-saved = 已复制来自{ $device }的视频，未保存
+card-file-copied = 已复制来自{ $device }的文件
+card-photo-failed = 无法复制来自{ $device }的照片
+card-video-failed = 无法复制来自{ $device }的视频
+card-held = 录制期间未粘贴，已在剪贴板中。
+card-paste = 粘贴
+card-capture-gone = 此捕获已不再可用。
+card-paste-not-trusted = SnapToCursor 需要辅助功能权限才能粘贴。
+card-paste-no-target = 没有可粘贴的应用，已在剪贴板中。
+card-paste-locked = 屏幕已锁定，已在剪贴板中。
+card-paste-elevated = 前台应用以管理员身份运行，已在剪贴板中。
+card-paste-no-keyboard = 未授予用于粘贴的键盘访问权限。
+card-paste-not-pasted = 未粘贴，已在剪贴板中。
+# A recording's export on its card. $format is GIF, MP4 or WEBM; $folder a folder name.
+rec-card-making = 正在生成 { $format }…
+rec-card-then = 随后复制并保存到 { $folder }
+rec-card-copied = 已复制 { $format }
+rec-card-save-as-mp4 = 保存为 MP4

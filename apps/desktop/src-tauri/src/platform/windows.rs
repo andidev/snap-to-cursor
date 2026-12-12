@@ -91,6 +91,14 @@ pub fn reveal(dir: &Path) {
     let _ = Command::new("explorer.exe").arg(dir).spawn();
 }
 
+/// Show `file` selected in File Explorer. Explorer reads `/select,"path"` as one argument, which
+/// Rust's own quoting would split.
+pub fn show_in_folder(file: &Path) {
+    let _ = Command::new("explorer.exe")
+        .raw_arg(format!("/select,\"{}\"", file.display()))
+        .spawn();
+}
+
 /// Open a web page in the default browser. Not `cmd /c start`, which splits the URL at `&`.
 pub fn open_url(url: &str) {
     let _ = Command::new("rundll32.exe")
