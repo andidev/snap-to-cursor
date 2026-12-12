@@ -3,7 +3,7 @@
 import { paintHide } from "./hide";
 import { curveSegments, headFrom } from "./curve";
 import { markBounds } from "./gesture";
-import { arrowPoints, COLORS, normalizeBox, SIZE_SCALE, type ArrowMark, type Box, type Color, type Mark, type Measure, type Pt, type Size } from "./marks";
+import { arrowPoints, COLORS, normalizeBox, SIZE_SCALE, stepLabel, stepLabels, type ArrowMark, type Box, type Color, type Mark, type Measure, type Pt, type Size, type StepMark } from "./marks";
 import { layoutText, LINE_HEIGHT } from "./text";
 
 const OUTLINE_DARK = "#15171c";
@@ -19,9 +19,15 @@ export const TEXT_PT = 28;
 export const STEP_PT = 40;
 
 /** The square a step badge fills, centred on its `at`, for its size and the capture's density. */
-export function stepBox(m: Extract<Mark, { kind: "step" }>, density: number): Box {
+export function stepBox(m: StepMark, density: number): Box {
   const d = STEP_PT * density * SIZE_SCALE[m.size ?? "m"];
   return { x: m.at.x - d / 2, y: m.at.y - d / 2, w: d, h: d };
+}
+
+/** A step badge's canvas font: the glyph shrinks as it gets longer, the circle stays the same. */
+export function stepFont(density: number, m: StepMark, glyph: string): string {
+  const k = glyph.length <= 1 ? 0.55 : glyph.length === 2 ? 0.42 : 0.33;
+  return `bold ${hundredths(stepBox(m, density).w * k)}px -apple-system, "Segoe UI", system-ui, sans-serif`;
 }
 
 /**
@@ -103,7 +109,8 @@ export type Frame = { x: number; y: number; w: number; h: number };
  * Paints the image and the marks. Marks are in image pixels; `frame` puts the image on a larger
  * canvas (the editor's room around it, or an export grown to fit marks drawn outside it),
  * which is transparent outside the image. Without `frame` the canvas is the image. `density` is
- * the capture's pixels per point, which sizes the marks.
+ * the capture's pixels per point, which sizes the marks. `preview` is a step badge drawn faint on
+ * top, numbered as if it were added to `marks`.
  */
 export function drawDoc(
   ctx: CanvasRenderingContext2D,
@@ -111,6 +118,7 @@ export function drawDoc(
   marks: Mark[],
   frame: Frame = { x: 0, y: 0, w: ctx.canvas.width, h: ctx.canvas.height },
   density = 1,
+  preview?: StepMark,
 ): void {
   const w = strokeWidth(density);
   const grown = frame.x !== 0 || frame.y !== 0 || frame.w !== ctx.canvas.width || frame.h !== ctx.canvas.height;
@@ -192,7 +200,37 @@ export function drawDoc(
       ctx.fillText(line, m.at.x, y);
     });
   }
+
+  // Badges go last so nothing hides a number; among themselves they keep mark order.
+  const labels = stepLabels(marks);
+  for (const m of marks) if (m.kind === "step") paintStep(ctx, m, labels.get(m.id) ?? "", density, w);
+  if (preview) {
+    const next = marks.filter((m) => m.kind === "step" && m.style === preview.style).length + 1;
+    ctx.save();
+    ctx.globalAlpha = 0.45;
+    paintStep(ctx, preview, stepLabel(preview.style, next), density, w);
+    ctx.restore();
+  }
   ctx.restore();
+}
+
+/** One badge: a filled circle with a ring and its glyph, both white (dark on a white badge). */
+function paintStep(ctx: CanvasRenderingContext2D, m: StepMark, glyph: string, density: number, w: number): void {
+  const box = stepBox(m, density);
+  const ink = outlineOf(m.color);
+  ctx.beginPath();
+  ctx.arc(m.at.x, m.at.y, box.w / 2, 0, Math.PI * 2);
+  ctx.fillStyle = COLORS[m.color];
+  ctx.fill();
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = widthOf(m, w) * 0.5;
+  ctx.stroke();
+  ctx.font = stepFont(density, m, glyph);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = ink;
+  ctx.fillText(glyph, m.at.x, m.at.y);
+  ctx.textAlign = "start";
 }
 
 /**
@@ -272,7 +310,7 @@ export async function flatten(img: ImageBitmap, marks: Mark[], density = 1): Pro
   };
   // Text is measured with the font it is drawn in, on a scratch canvas.
   const probe = make(1, 1).ctx;
-  const measure = (m: Extract<Mark, { kind: "text" } | { kind: "step" }>): Box => {
+  const measure: Measure = (m) => {
     if (m.kind === "step") return stepBox(m, density);
     const fontPx = fontSize(density, m.size);
     if (probe) probe.font = textFont(density, m.size);
