@@ -171,8 +171,8 @@ function oldToken(): string | null {
   return saved;
 }
 
-/** Drops the old token from storage and the URL, and the secret from the URL. */
-function dropSecrets(): void {
+/** Drops the old token from storage and the URL, and with `secret` the `#p=` secret too. */
+function dropSecrets(secret: boolean): void {
   try {
     localStorage.removeItem(OLD_TOKEN_KEY);
     localStorage.removeItem(OLD_REPLACED_KEY);
@@ -181,20 +181,21 @@ function dropSecrets(): void {
   }
   const url = new URL(window.location.href);
   const hash = new URLSearchParams(url.hash.slice(1));
-  if (!url.searchParams.has("t") && !hash.has("p")) return;
+  if (!url.searchParams.has("t") && !(secret && hash.has("p"))) return;
   url.searchParams.delete("t");
-  hash.delete("p");
+  if (secret) hash.delete("p");
   url.hash = hash.toString();
   window.history.replaceState(window.history.state, "", url.toString());
 }
 
 /**
  * Pairs from the page URL: the QR code's `#p=<secret>`, or moves over from an old token (`?t=` or
- * saved). Once paired the secret and token leave the URL and storage; while this copy is
- * unpaired because the computer couldn't be reached, `#p=` stays, so Add to Home Screen carries
- * it. A secret or token the computer refuses is dropped too. Already paired: "paired" at once
- * (with `#p=`, after checking the computer still knows this phone). Throws an `ApiError` when
- * the computer can't be reached.
+ * saved). The old token leaves storage and the URL once this copy is paired. `#p=` stays (a
+ * fragment never reaches the computer), so Add to Home Screen carries it and the Home Screen
+ * copy, with its own storage, pairs as its own phone; Remove makes a new secret, so a stale link
+ * stops working. A secret or token the computer refuses is dropped. A copy that already holds a
+ * key ignores `#p=`: "paired" at once, no request. Throws an `ApiError` when the computer can't
+ * be reached (the URL is left as it was).
  */
 export function pairFromUrl(): Promise<"paired" | "none"> {
   // One at a time: React's strict mode, or a second tab call, waits for the same pairing.
@@ -207,29 +208,26 @@ export function pairFromUrl(): Promise<"paired" | "none"> {
 let pairing: Promise<"paired" | "none"> | null = null;
 
 async function pairNow(): Promise<"paired" | "none"> {
-  const secret = new URLSearchParams(window.location.hash.slice(1)).get("p");
   if (current()) {
-    // Opened from a QR link with a key already saved: keep it, unless the computer forgot it
-    // (removed), in which case the link pairs this copy again.
-    const known = !secret || (await sealedFetch("GET", "/api/state", undefined, { retry: false })).reason !== "unknown_phone";
-    if (known) {
-      dropSecrets();
-      return "paired";
-    }
+    dropSecrets(false);
+    return "paired";
   }
+  const secret = new URLSearchParams(window.location.hash.slice(1)).get("p");
   const token = oldToken();
-  const tries = [secret, token].filter((s): s is string => !!s);
-  if (tries.length === 0) return "none";
+  if (!secret && !token) return "none";
   const kp = keyPair();
-  for (const s of tries) {
-    if ((await pairWith(kp, s)) === "paired") {
-      dropSecrets();
-      return "paired";
-    }
+  if (secret && (await pairWith(kp, secret)) === "paired") {
+    dropSecrets(false);
+    return "paired";
+  }
+  if (token && (await pairWith(kp, token)) === "paired") {
+    // Moved over; any `#p=` here was refused above.
+    dropSecrets(true);
+    return "paired";
   }
   // Refused: the secret is an old one, or the token's phone was unpaired (or its year is over).
   if (token) write({ ...read(), revoked: true });
-  dropSecrets();
+  dropSecrets(true);
   return "none";
 }
 

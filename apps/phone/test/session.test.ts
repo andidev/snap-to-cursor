@@ -37,11 +37,12 @@ function sentInClear(text: string) {
 }
 
 describe("pairing from the URL", () => {
-  it("scanning_pairs_and_removes_the_secret_from_the_url", async () => {
+  it("scanning_pairs_and_keeps_the_secret_in_the_url", async () => {
     window.history.replaceState(null, "", "/?lang=sv#p=pairing-secret");
     expect(await pairFromUrl()).toBe("paired");
 
-    expect(window.location.hash).toBe("");
+    // The fragment never reaches the computer; it stays so Add to Home Screen carries it.
+    expect(window.location.hash).toBe("#p=pairing-secret");
     expect(window.location.search).toBe("?lang=sv");
     const s = stored()!;
     expect(Object.keys(s).sort()).toEqual(["id", "key", "publicKey", "secretKey"]);
@@ -51,6 +52,13 @@ describe("pairing from the URL", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ pending: [] });
     expect(sentInClear("pairing-secret")).toBe(false);
+
+    // Reloaded with the same link: the saved key is used, and nothing is asked of the computer.
+    computer.seen = [];
+    expect(await pairFromUrl()).toBe("paired");
+    expect(computer.seen).toEqual([]);
+    expect(computer.phones.size).toBe(1);
+    expect(window.location.hash).toBe("#p=pairing-secret");
   });
 
   it("a scan that can't reach the computer keeps #p= for the next try", async () => {
@@ -73,28 +81,37 @@ describe("pairing from the URL", () => {
     expect(computer.phones.size).toBe(0);
   });
 
-  it("a Home Screen copy says so in its label", async () => {
+  it("the Home Screen copy pairs as its own phone and leaves Safari's key alone", async () => {
+    window.history.replaceState(null, "", "/#p=pairing-secret");
+    await pairFromUrl();
+    const safari = localStorage.getItem(SESSION_KEY)!;
+
+    // Add to Home Screen: the installed copy opens the same URL, with its own (empty) storage.
+    localStorage.clear();
     vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(display-mode: standalone)" }));
-    window.history.replaceState(null, "", "/#p=pairing-secret");
-    await pairFromUrl();
-    expect([...computer.labels.values()]).toEqual(["home-screen"]);
-  });
-
-  it("a paired copy opened again from its #p= link stays the same phone", async () => {
-    window.history.replaceState(null, "", "/#p=pairing-secret");
-    await pairFromUrl();
-    window.history.replaceState(null, "", "/#p=pairing-secret");
+    expect(window.location.hash).toBe("#p=pairing-secret");
     expect(await pairFromUrl()).toBe("paired");
-    expect(computer.phones.size).toBe(1);
-    expect(window.location.hash).toBe("");
+    const homeScreen = stored()!;
+    expect(homeScreen.id).not.toBe(JSON.parse(safari).id);
+    expect(computer.labels.get(homeScreen.id as string)).toBe("home-screen");
+    expect(computer.phones.size).toBe(2);
+
+    // Back in Safari: its record is as it was, still works, and its link pairs nothing new.
+    localStorage.clear();
+    localStorage.setItem(SESSION_KEY, safari);
+    vi.unstubAllGlobals();
+    vi.stubGlobal("fetch", vi.fn(computer.fetch));
+    expect(await pairFromUrl()).toBe("paired");
+    expect(localStorage.getItem(SESSION_KEY)).toBe(safari);
+    expect((await sealedFetch("GET", "/api/state")).status).toBe(200);
+    expect(computer.phones.size).toBe(2);
   });
 
-  it("a removed copy opened from a new QR code pairs again", async () => {
+  it("a copy the computer forgot pairs again from its link", async () => {
     window.history.replaceState(null, "", "/#p=pairing-secret");
     await pairFromUrl();
     computer.phones.clear();
-    computer.secret = "new-secret";
-    window.history.replaceState(null, "", "/#p=new-secret");
+    await sealedFetch("GET", "/api/state");
     expect(await pairFromUrl()).toBe("paired");
     expect(computer.phones.size).toBe(1);
   });

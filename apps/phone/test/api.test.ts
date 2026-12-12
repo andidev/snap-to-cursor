@@ -215,6 +215,7 @@ describe("connectEvents", () => {
 
   it("not paired: reports unpaired without connecting", async () => {
     localStorage.clear();
+    window.history.replaceState(null, "", "/");
     const onState = vi.fn();
     await connect(vi.fn(), onState);
     expect(onState).toHaveBeenCalledWith("unpaired");
@@ -233,7 +234,7 @@ describe("connectEvents", () => {
     vi.stubGlobal("fetch", vi.fn(computer.fetch));
     await vi.advanceTimersByTimeAsync(1000);
     expect(FakeEventSource.instances).toHaveLength(1);
-    expect(window.location.hash).toBe("");
+    expect(window.location.hash).toBe("#p=pairing-secret");
     expect(computer.openEvents(last().url)).toEqual(expect.any(String));
   });
 
