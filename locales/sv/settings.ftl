@@ -192,10 +192,17 @@ settings-appearance-system = System
 settings-appearance-light = Ljust
 settings-appearance-dark = Mörkt
 settings-open-at-login = Öppna vid inloggning
-settings-unpair-confirm = Ta bort parkopplingen? En ny kod skapas och den parkopplade telefonen slutar fungera.
+settings-unpair-confirm = Ta bort alla parkopplingar? En ny kod skapas och alla parkopplade telefoner slutar fungera.
 settings-confirm = Bekräfta
 settings-cancel = Avbryt
-settings-unpair = Ta bort parkopplingen…
+# $date is a short date like "12 Dec"; $when is "now" or "5 minutes ago".
+settings-phones = Telefoner
+settings-phone-paired = Parkopplad { $date }
+settings-phone-moved-over = flyttad hit { $date }
+settings-phone-seen = sedd { $when }
+settings-phone-remove = Ta bort
+settings-remove-note = Om du tar bort en telefon skapas en ny QR-kod. Dina andra telefoner fortsätter fungera.
+settings-unpair-all = Ta bort alla parkopplingar…
 settings-report-issue = Rapportera ett problem
 settings-request-feature = Föreslå en funktion
 

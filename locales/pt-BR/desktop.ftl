@@ -111,6 +111,7 @@ error-pair-request-closed = Esse pedido de pareamento não está mais aberto. Pe
 error-save-name = Não foi possível salvar o nome: { $error }
 error-read-status = Não foi possível ler o status: { $error }
 error-new-pairing-code = Não foi possível criar um novo código de pareamento: { $error }
+error-remove-phone = Não foi possível remover o celular: { $error }
 error-save-appearance = Não foi possível salvar a aparência: { $error }
 error-launch-at-login = Não foi possível alterar a abertura ao iniciar sessão: { $error }
 error-save-cleanup = Não foi possível salvar a configuração de limpeza: { $error }

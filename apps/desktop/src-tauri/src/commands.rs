@@ -381,6 +381,8 @@ pub struct PermissionsView {
 pub struct Status {
     pub pairing_urls: Vec<String>,
     pub phone_connected: bool,
+    /// The paired phones, for the list under the QR code.
+    pub phones: Vec<crate::phones::PhoneView>,
     pub mcp_url: String,
     pub stdio_command: String,
     pub launch_at_login: bool,
@@ -458,6 +460,7 @@ pub(crate) fn build_status(
     Status {
         pairing_urls: pairing_urls(host, ip, s.ports.phone, &s.phones.secret()),
         phone_connected: s.presence.connected(),
+        phones: s.phones.list(),
         mcp_url: format!("http://127.0.0.1:{}/mcp", s.ports.mcp),
         stdio_command: stdio_command.to_string(),
         launch_at_login,
@@ -606,6 +609,20 @@ pub fn answer_pair_request(
 #[tauri::command]
 pub fn start_phone_server(state: State<'_, Arc<SettingsState>>) -> Result<(), String> {
     start_phone(&state)
+}
+
+/// Remove one phone: it stops working and the QR code changes. A secret that could not be
+/// written is an error, but the phone is gone all the same.
+pub(crate) fn remove_phone_by_id(s: &SettingsState, id: &str) -> Result<(), String> {
+    s.phones
+        .remove(id)
+        .map(|_| ())
+        .map_err(|e| t("error-remove-phone", &[("error", e.to_string().into())]))
+}
+
+#[tauri::command]
+pub fn remove_phone(state: State<'_, Arc<SettingsState>>, id: String) -> Result<(), String> {
+    remove_phone_by_id(&state, &id)
 }
 
 #[tauri::command]
@@ -1190,6 +1207,22 @@ mod tests {
             urls,
             vec![format!("http://Mac.local:47800/#p={}", s.phones.secret())]
         );
+    }
+
+    #[test]
+    fn remove_phone_removes_and_rotates_the_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = state(dir.path());
+        let a = s.phones.add([1; 32], "iPhone".into(), false).unwrap();
+        let b = s.phones.add([2; 32], "Pixel".into(), false).unwrap();
+        let old = s.phones.secret();
+        assert_eq!(build_status(&s, None, None, false, "x").phones.len(), 2);
+        remove_phone_by_id(&s, &a.id).unwrap();
+        assert_ne!(s.phones.secret(), old);
+        let left = build_status(&s, None, None, false, "x").phones;
+        assert_eq!(left.iter().map(|p| p.id.clone()).collect::<Vec<_>>(), vec![b.id]);
+        // Already gone: nothing to do, no error.
+        remove_phone_by_id(&s, &a.id).unwrap();
     }
 
     #[test]

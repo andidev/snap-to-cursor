@@ -192,10 +192,17 @@ settings-appearance-system = System
 settings-appearance-light = Hell
 settings-appearance-dark = Dunkel
 settings-open-at-login = Bei Anmeldung öffnen
-settings-unpair-confirm = Handy entkoppeln? Das erzeugt einen neuen Code; das gekoppelte Handy funktioniert nicht mehr.
+settings-unpair-confirm = Alle Handys entkoppeln? Das erzeugt einen neuen Code; alle gekoppelten Handys funktionieren nicht mehr.
 settings-confirm = Bestätigen
 settings-cancel = Abbrechen
-settings-unpair = Handy entkoppeln…
+# $date is a short date like "12 Dec"; $when is "now" or "5 minutes ago".
+settings-phones = Handys
+settings-phone-paired = Gekoppelt { $date }
+settings-phone-moved-over = übernommen { $date }
+settings-phone-seen = zuletzt gesehen { $when }
+settings-phone-remove = Entfernen
+settings-remove-note = Wenn du ein Handy entfernst, entsteht ein neuer QR-Code. Deine anderen Handys funktionieren weiter.
+settings-unpair-all = Alle entkoppeln…
 settings-report-issue = Problem melden
 settings-request-feature = Funktion vorschlagen
 

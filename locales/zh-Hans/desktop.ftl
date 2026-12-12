@@ -111,6 +111,7 @@ error-pair-request-closed = 该配对请求已失效。请在手机上重新发�
 error-save-name = 无法保存名称：{ $error }
 error-read-status = 无法读取状态：{ $error }
 error-new-pairing-code = 无法生成新的配对码：{ $error }
+error-remove-phone = 无法移除手机：{ $error }
 error-save-appearance = 无法保存外观：{ $error }
 error-launch-at-login = 无法更改登录时启动：{ $error }
 error-save-cleanup = 无法保存清理设置：{ $error }

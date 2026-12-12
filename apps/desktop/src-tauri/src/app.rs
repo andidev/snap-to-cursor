@@ -418,6 +418,7 @@ pub fn run() {
             commands::report_csp_violation,
             commands::get_status,
             commands::revoke_pairing,
+            commands::remove_phone,
             commands::start_phone_server,
             commands::answer_pair_request,
             commands::set_launch_at_login,

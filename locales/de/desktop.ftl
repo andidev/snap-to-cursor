@@ -111,6 +111,7 @@ error-pair-request-closed = Diese Kopplungsanfrage ist nicht mehr offen. Frag er
 error-save-name = Name konnte nicht gespeichert werden: { $error }
 error-read-status = Status konnte nicht gelesen werden: { $error }
 error-new-pairing-code = Neuer Kopplungscode konnte nicht erstellt werden: { $error }
+error-remove-phone = Handy konnte nicht entfernt werden: { $error }
 error-save-appearance = Erscheinungsbild konnte nicht gespeichert werden: { $error }
 error-launch-at-login = Start bei Anmeldung konnte nicht geändert werden: { $error }
 error-save-cleanup = Aufräum-Einstellung konnte nicht gespeichert werden: { $error }

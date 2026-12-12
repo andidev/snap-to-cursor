@@ -111,6 +111,7 @@ error-pair-request-closed = このペアリングリクエストは終了して�
 error-save-name = 名前を保存できませんでした：{ $error }
 error-read-status = 状態を読み込めませんでした：{ $error }
 error-new-pairing-code = 新しいペアリングコードを作成できませんでした：{ $error }
+error-remove-phone = スマートフォンを削除できませんでした：{ $error }
 error-save-appearance = 外観を保存できませんでした：{ $error }
 error-launch-at-login = ログイン時に開く設定を変更できませんでした：{ $error }
 error-save-cleanup = 自動削除の設定を保存できませんでした：{ $error }

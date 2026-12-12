@@ -111,6 +111,7 @@ error-pair-request-closed = Esa solicitud de vinculación ya no está abierta. V
 error-save-name = No se pudo guardar el nombre: { $error }
 error-read-status = No se pudo leer el estado: { $error }
 error-new-pairing-code = No se pudo crear un nuevo código de vinculación: { $error }
+error-remove-phone = No se pudo quitar el teléfono: { $error }
 error-save-appearance = No se pudo guardar la apariencia: { $error }
 error-launch-at-login = No se pudo cambiar el inicio al iniciar sesión: { $error }
 error-save-cleanup = No se pudo guardar el ajuste de limpieza: { $error }

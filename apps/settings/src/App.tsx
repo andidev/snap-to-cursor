@@ -10,18 +10,31 @@ import {
   PairRequestBox,
   Row,
   scanHint,
+  seenAgo,
+  shortDate,
   type AgentRequest,
   type Computer,
   type PairRequest,
   type PhoneServer,
 } from "./ui";
 import { ShortcutRecorder } from "./screenshot/ShortcutRecorder";
-import { useT, type LanguageInfo } from "./i18n";
+import { useT, useTranslator, type LanguageInfo } from "./i18n";
 import { rich, type TFn } from "@snaptocursor/i18n";
+
+/** A paired phone, as `get_status` lists it (times in unix milliseconds). */
+interface PhoneView {
+  id: string;
+  label: string;
+  paired_at_ms: number;
+  moved_over_ms: number | null;
+  last_seen_ms: number | null;
+}
 
 interface Status {
   pairing_urls: string[];
   phone_connected: boolean;
+  /** The paired phones. */
+  phones: PhoneView[];
   /** The phone server starts when a phone is paired or being connected, not at launch. */
   phone_server: PhoneServer;
   mcp_url: string;
@@ -299,6 +312,7 @@ const appearances = (t: TFn): [Appearance, string][] => [
 
 export default function App() {
   const t = useT();
+  const { locale } = useTranslator();
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
   /** A shortcut just recorded that couldn't be used; cleared by the next try. */
   const [shortcutError, setShortcutError] = useState<string | null>(null);
@@ -384,6 +398,17 @@ export default function App() {
     }
   };
 
+  // A failed secret write still removed the phone, so the list refreshes either way.
+  const removePhone = async (id: string) => {
+    setActionError(null);
+    try {
+      await invoke("remove_phone", { id });
+    } catch (e) {
+      setActionError(String(e));
+    }
+    await refresh(true);
+  };
+
   // A failed start shows as the phone server's "failed" state on the refresh, so don't also show the error.
   const startPhoneServer = async () => {
     try {
@@ -397,6 +422,15 @@ export default function App() {
   if (!status) {
     return <main className="min-h-screen p-6 text-[13px]">{error ?? t("settings-loading")}</main>;
   }
+
+  const phoneDetail = (p: PhoneView) =>
+    [
+      t("settings-phone-paired", { date: shortDate(p.paired_at_ms, locale) }),
+      p.moved_over_ms != null && t("settings-phone-moved-over", { date: shortDate(p.moved_over_ms, locale) }),
+      p.last_seen_ms != null && t("settings-phone-seen", { when: seenAgo(p.last_seen_ms, Date.now(), locale) }),
+    ]
+      .filter(Boolean)
+      .join(" · ");
 
   const urlsKey = status.pairing_urls.join("\n");
   const revealed = revealedKey === urlsKey;
@@ -649,6 +683,47 @@ export default function App() {
           <Row>
             <span>{t("settings-no-network", { computer: pc })}</span>
           </Row>
+        )}
+        {status.phones.length > 0 && (
+          <>
+            <div className="px-3.5 pt-2.5 pb-1 text-xs font-semibold text-muted">{t("settings-phones")}</div>
+            {status.phones.map((p) => (
+              <div key={p.id} data-phone className="flex min-h-11 items-center justify-between gap-3 px-3.5 py-2">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate">{p.label}</div>
+                  <div className="mt-0.5 text-xs text-muted">{phoneDetail(p)}</div>
+                </div>
+                <MacButton onClick={() => removePhone(p.id)}>{t("settings-phone-remove")}</MacButton>
+              </div>
+            ))}
+            {confirming ? (
+              <div className="space-y-2.5 px-3.5 py-3">
+                <p>{t("settings-unpair-confirm")}</p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    className="h-6 rounded-md bg-danger px-2.5 text-white"
+                    onClick={() =>
+                      act(async () => {
+                        await invoke("revoke_pairing");
+                        setConfirming(false);
+                      })
+                    }
+                  >
+                    {t("settings-confirm")}
+                  </button>
+                  <MacButton onClick={() => setConfirming(false)}>{t("settings-cancel")}</MacButton>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-3 px-3.5 py-2">
+                <span className="text-xs text-muted">{t("settings-remove-note")}</span>
+                <button type="button" className="shrink-0 text-danger" onClick={() => setConfirming(true)}>
+                  {t("settings-unpair-all")}
+                </button>
+              </div>
+            )}
+          </>
         )}
         <Row>
           <div className="flex-1">
@@ -1060,34 +1135,6 @@ export default function App() {
         </Row>
       </Group>
 
-      <Group>
-        {confirming ? (
-          <div className="space-y-2.5 px-3.5 py-3">
-            <p>{t("settings-unpair-confirm")}</p>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                className="h-6 rounded-md bg-danger px-2.5 text-white"
-                onClick={() =>
-                  act(async () => {
-                    await invoke("revoke_pairing");
-                    setConfirming(false);
-                  })
-                }
-              >
-                {t("settings-confirm")}
-              </button>
-              <MacButton onClick={() => setConfirming(false)}>{t("settings-cancel")}</MacButton>
-            </div>
-          </div>
-        ) : (
-          <Row>
-            <button type="button" className="text-danger" onClick={() => setConfirming(true)}>
-              {t("settings-unpair")}
-            </button>
-          </Row>
-        )}
-      </Group>
 
       <footer className="mt-2 text-center text-xs text-muted">
         <span>{t("settings-footer-version", { version: status.update.current })}</span>

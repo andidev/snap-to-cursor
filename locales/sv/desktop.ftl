@@ -111,6 +111,7 @@ error-pair-request-closed = Den parkopplingsförfrågan är inte längre öppen.
 error-save-name = Det gick inte att spara namnet: { $error }
 error-read-status = Det gick inte att läsa status: { $error }
 error-new-pairing-code = Det gick inte att skapa en ny parkopplingskod: { $error }
+error-remove-phone = Det gick inte att ta bort telefonen: { $error }
 error-save-appearance = Det gick inte att spara utseendet: { $error }
 error-launch-at-login = Det gick inte att ändra start vid inloggning: { $error }
 error-save-cleanup = Det gick inte att spara inställningen för rensning: { $error }

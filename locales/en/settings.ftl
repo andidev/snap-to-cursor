@@ -192,10 +192,17 @@ settings-appearance-system = System
 settings-appearance-light = Light
 settings-appearance-dark = Dark
 settings-open-at-login = Open at login
-settings-unpair-confirm = Unpair phone? This makes a new code; the paired phone stops working.
+settings-unpair-confirm = Unpair all phones? This makes a new code; every paired phone stops working.
 settings-confirm = Confirm
 settings-cancel = Cancel
-settings-unpair = Unpair phone…
+# $date is a short date like "12 Dec"; $when is "now" or "5 minutes ago".
+settings-phones = Phones
+settings-phone-paired = Paired { $date }
+settings-phone-moved-over = moved over { $date }
+settings-phone-seen = seen { $when }
+settings-phone-remove = Remove
+settings-remove-note = Removing a phone makes a new QR code. Your other phones keep working.
+settings-unpair-all = Unpair all…
 settings-report-issue = Report an issue
 settings-request-feature = Request a feature
 

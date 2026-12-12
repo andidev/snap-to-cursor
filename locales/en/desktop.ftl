@@ -111,6 +111,7 @@ error-pair-request-closed = That pairing request is no longer open. Ask again fr
 error-save-name = Could not save the name: { $error }
 error-read-status = Could not read status: { $error }
 error-new-pairing-code = Could not create a new pairing code: { $error }
+error-remove-phone = Could not remove the phone: { $error }
 error-save-appearance = Could not save the appearance: { $error }
 error-launch-at-login = Could not change launch at login: { $error }
 error-save-cleanup = Could not save the cleanup setting: { $error }
