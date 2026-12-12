@@ -14,9 +14,11 @@ problem.
   you first connect a phone). On Linux, a firewall you turned on has to allow port 47800 (and
   UDP 5353 for the `.local` name when Avahi isn't running, since SnapToCursor then answers
   mDNS itself, started the same way). The page and its assets load for anyone who can reach
-  that port; everything that sends, receives or reads captures (`/api/*`) needs the pairing token from the QR code. A phone without the token can
-  only ask to pair, and the request has to be allowed on the computer. Over IPv6, only
-  addresses on the local network are accepted.
+  that port. Each phone gets its own key when it pairs, by scanning the QR code or by asking
+  to pair (the request has to be allowed on the computer). Everything that sends, receives or
+  reads captures (`/api/*`) has to come from a paired phone, encrypted with its key; anything
+  else is refused. A phone that isn't paired can only pair. Over IPv6, only addresses on the
+  local network are accepted.
 - **The agent (MCP) server**, on `127.0.0.1:47801` only. It can't be reached from the network;
   any program on your computer can use it.
 - **Keyboard access on Linux (Wayland).** To paste, SnapToCursor asks the desktop for the
@@ -35,12 +37,17 @@ problem.
 
 ## What it doesn't protect against
 
-- **Traffic on your network isn't encrypted.** Someone on the same network can see captures
-  in transit and the pairing token. Use SnapToCursor on networks you trust (home, office), not
-  on public Wi-Fi.
-- **Anyone with the pairing link can send captures** to your computer, and paste into whatever
-  has focus. Keep the link private. **Unpair phone…** in Settings makes a new token and
-  disconnects every phone.
+- **Someone who can change traffic on your network.** Everything your phones and your computer
+  exchange is encrypted, and each phone has its own key, which protects against anyone
+  listening on the network: they can't see your captures or act as your phone. But the page
+  itself loads over plain HTTP, so someone who can change traffic on your network (not just
+  read it) could swap it. Use SnapToCursor on networks you trust (home, office), not on public
+  Wi-Fi.
+- **Anyone with the QR code's link can pair a phone**, then send captures to your computer and
+  paste into whatever has focus. Keep the link private. A "New phone paired" notification names
+  every phone that pairs. Settings lists your phones under **Phones**: **Remove** takes one
+  away and makes a new QR code (your other phones keep working), and **Unpair all…** makes a
+  new code and removes every phone.
 - **Programs on your computer** can ask for captures through the agent server, like any
   agent you set up.
 

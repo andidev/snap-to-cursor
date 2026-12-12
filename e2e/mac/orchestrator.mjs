@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // Mac side of the phone end-to-end checks. Talks to the running (debug) SnapToCursor only via
-// MCP (http://127.0.0.1:47801/mcp), the phone HTTP API, and the debug-only loopback hooks
-// (/debug/*). Runs each scenario's phone side on the iPhone as an XCUITest with
+// MCP (http://127.0.0.1:47801/mcp) and the debug-only loopback hooks (/debug/*); the phone API
+// (/api/*) answers only sealed requests from a paired phone, so the Mac side never calls it.
+// Runs each scenario's phone side on the iPhone as an XCUITest with
 // `xcodebuild test-without-building`, or with E2E_PHONE=android on an Android phone over USB
 // with e2e/android/driver.mjs (Chrome driven through the DevTools protocol).
 //
 // Built-ins only (fetch, child_process, fs): runs on Node 22 and 24 without installing anything.
-// The pairing token is never printed: every line that leaves this process goes through redact().
+// The pairing secret is never printed: every line that leaves this process goes through redact().
 //
 //   node e2e/mac/orchestrator.mjs [build] [smoke] [pair] [photo] [decline] [cancel] [video] [liveness]
 //                                 [freefolder] [latest] [freepaste] [picker] [unpair]
@@ -34,7 +35,7 @@ const MCP_PORT = Number(process.env.E2E_MCP_PORT ?? 47801);
 const MCP_URL = `http://127.0.0.1:${MCP_PORT}/mcp`;
 const DEBUG_URL = `http://127.0.0.1:${MCP_PORT}/debug`;
 const DATA_DIR = path.join(os.homedir(), "Library/Application Support/SnapToCursor-dev"); // the debug app's data folder
-const TOKEN_FILE = path.join(DATA_DIR, "pairing-token");
+const SECRET_FILE = path.join(DATA_DIR, "pairing-secret"); // what the QR code carries after #p=
 const CAPTURES_DIR = path.join(DATA_DIR, "captures");
 const partFiles = () => (fs.existsSync(CAPTURES_DIR) ? fs.readdirSync(CAPTURES_DIR).filter((f) => f.endsWith(".part")) : []);
 const LIVENESS_PAUSE_SECS = 25;
@@ -48,25 +49,26 @@ fs.mkdirSync(OUT, { recursive: true });
 
 // ---------- secrets ----------
 
-const knownTokens = new Set();
-function token() {
-  const t = fs.readFileSync(TOKEN_FILE, "utf8").trim();
-  knownTokens.add(t);
-  return t;
+const knownSecrets = new Set();
+function secret() {
+  const s = fs.readFileSync(SECRET_FILE, "utf8").trim();
+  knownSecrets.add(s);
+  return s;
 }
 function redact(s) {
-  let r = String(s).replace(/([?&]t=)[^&\s"'<>]+/g, "$1…redacted");
-  for (const t of knownTokens) if (t) r = r.split(t).join("…redacted");
+  // `#p=` is the pairing secret; `?t=` an old token, should a phone still carry one.
+  let r = String(s).replace(/(#p=|[?&]t=)[^&\s"'<>]+/g, "$1…redacted");
+  for (const t of knownSecrets) if (t) r = r.split(t).join("…redacted");
   return r;
 }
 const log = (...a) => console.log(redact(a.join(" ")));
 
-/** Pairing URL the way the app builds it (`http://<LocalHostName>.local:<port>/?t=<token>`), or E2E_PAIRING_HOST. */
+/** Pairing URL the way the app builds it (`http://<LocalHostName>.local:<port>/#p=<secret>`), or E2E_PAIRING_HOST. */
 function pairingUrl() {
   const host =
     process.env.E2E_PAIRING_HOST ??
     `${execFileSync("scutil", ["--get", "LocalHostName"], { timeout: 5000 }).toString().trim()}.local`;
-  return `http://${host}:${PHONE_PORT}/?t=${token()}`;
+  return `http://${host}:${PHONE_PORT}/#p=${secret()}`;
 }
 
 // ---------- small helpers ----------
@@ -101,37 +103,30 @@ async function debugPostJson(route, body) {
   if (!r.ok) throw new Error(`/debug/${route} ${r.status}`);
 }
 
-/** The "Goes to" setting through the phone API: `{mode, folder_name}`. */
+/** The "Goes to" setting as the phone sees it, `{mode, folder_name}`, through the debug hook. */
 async function delivery(mode) {
-  const r = await fetch(`http://127.0.0.1:${PHONE_PORT}/api/delivery`, {
+  const r = await fetch(`${DEBUG_URL}/delivery`, {
     method: mode ? "PUT" : "GET",
-    headers: { Authorization: `Bearer ${token()}`, "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json" },
     body: mode ? JSON.stringify({ mode }) : undefined,
     signal: AbortSignal.timeout(5000),
   });
-  if (!r.ok) throw new Error(`${mode ? "PUT" : "GET"} /api/delivery ${r.status}`);
+  if (!r.ok) throw new Error(`${mode ? "PUT" : "GET"} /debug/delivery ${r.status}`);
   return r.json();
 }
 
+/** The agents' open requests, as a paired phone's `/api/state` lists them. */
 async function pending() {
-  const r = await fetch(`http://127.0.0.1:${PHONE_PORT}/api/state`, {
-    headers: { Authorization: `Bearer ${token()}` },
-    signal: AbortSignal.timeout(5000),
-  });
-  if (!r.ok) throw new Error(`/api/state ${r.status}`);
+  const r = await fetch(`${DEBUG_URL}/state`, { signal: AbortSignal.timeout(5000) });
+  if (!r.ok) throw new Error(`/debug/state ${r.status}`);
   return (await r.json()).pending;
 }
 const pendingPrompts = async () => (await pending()).map((p) => p.prompt);
 
-/** A failed scenario must not leave its card behind for the next one: decline it via the phone API. */
+/** A failed scenario must not leave its card behind for the next one: decline it, as the phone would. */
 async function declineLeftover(prompt) {
   for (const p of (await pending().catch(() => [])).filter((p) => p.prompt === prompt)) {
-    await fetch(`http://127.0.0.1:${PHONE_PORT}/api/requests/${encodeURIComponent(p.id)}/decline`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token()}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ reason: "e2e cleanup after a failed scenario" }),
-      signal: AbortSignal.timeout(5000),
-    }).catch(() => {});
+    await debugPostJson(`decline/${encodeURIComponent(p.id)}`, { reason: "e2e cleanup after a failed scenario" }).catch(() => {});
   }
 }
 
@@ -225,7 +220,7 @@ const bounded = (secs, cmd, args) => ["perl", ["-e", `alarm ${secs}; exec @ARGV`
 
 // ---------- interrupt cleanup ----------
 
-/** The xcodebuild running now and the xcresult it writes (it holds the token): removed on any exit. */
+/** The xcodebuild running now and the xcresult it writes (it holds the secret): removed on any exit. */
 const inFlight = { child: null, bundle: null };
 const dropBundle = () => {
   if (inFlight.bundle && !process.env.E2E_KEEP_XCRESULT) fs.rmSync(inFlight.bundle, { recursive: true, force: true });
@@ -327,7 +322,7 @@ async function androidTest(test, { env = {}, onLine, timeoutSecs = 420 } = {}) {
   return { ...r, secs: ((Date.now() - started) / 1000).toFixed(1) };
 }
 
-/** Runs one XCUITest on the phone. Exports failure attachments; drops the xcresult (it logs the opened URL, token included). */
+/** Runs one XCUITest on the phone. Exports failure attachments; drops the xcresult (it logs the opened URL, secret included). */
 async function uiTest(test, { env = {}, onLine, timeoutSecs = 420 } = {}) {
   if (PHONE === "android") return androidTest(test, { env, onLine, timeoutSecs });
   const name = `${BROWSER}-${test}`;
@@ -523,7 +518,7 @@ async function scenarioUnpair() {
         revokedAt = Date.now();
         revoked = (async () => {
           await debugPost("revoke");
-          token(); // remember the new token for redaction
+          secret(); // remember the new secret for redaction
           const dropped = await until("presence false after revoke", async () => (await debugStatus()).phone_connected === false, 3000).then(() => true, () => false);
           return { dropped, error: null };
         })().catch((error) => ({ dropped: false, error })); // never rejects
@@ -634,7 +629,7 @@ async function scenarioPicker() {
     const r = await uiTest("testPicker", {
       onLine: (l) => {
         if (l.includes("E2E-MARK picked") && !seen) {
-          seen = until("GET /api/delivery mode folder", async () => (await delivery()).mode === "folder", 10000).then(
+          seen = until("GET /debug/delivery mode folder", async () => (await delivery()).mode === "folder", 10000).then(
             () => true,
             () => false,
           );
@@ -642,8 +637,8 @@ async function scenarioPicker() {
       },
     });
     mustPass(r, "testPicker");
-    if (!seen || !(await seen)) throw new Error("step GET /api/delivery: mode did not become folder");
-    return `Goes to → folder (one tap); GET /api/delivery mode=folder; restored ${before.mode} (ui ${r.secs} s)`;
+    if (!seen || !(await seen)) throw new Error("step GET /debug/delivery: mode did not become folder");
+    return `Goes to → folder (one tap); GET /debug/delivery mode=folder; restored ${before.mode} (ui ${r.secs} s)`;
   } finally {
     await delivery(before.mode).catch((e) => log(`    cleanup: restore mode ${before.mode}: ${e.message}`));
   }
