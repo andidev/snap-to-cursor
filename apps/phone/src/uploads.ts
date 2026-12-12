@@ -341,7 +341,8 @@ class Upload {
   /**
    * `POST …/finish`: its answer, or "missing" when pieces must be sent first. Never sent again
    * blindly: after a network error the status route says whether the upload finished (and what
-   * it answered), is still open (finish again), or is gone (expired: never taken for success).
+   * it answered), is still finishing (ask again), is still open (finish again), or is gone
+   * (expired: never taken for success).
    */
   private async finish(): Promise<SealedResponse | "missing"> {
     let lost = false;
@@ -360,8 +361,19 @@ class Upload {
         if (status.status === 404) throw expired();
         if (!status.ok) throw new ApiError({ status: status.status });
         this.heard();
-        const kept = (await status.json()) as { finished?: unknown; status?: unknown; answer?: unknown; received?: unknown };
+        const kept = (await status.json()) as {
+          finishing?: unknown;
+          finished?: unknown;
+          status?: unknown;
+          answer?: unknown;
+          received?: unknown;
+        };
         if (kept.finished === true && typeof kept.status === "number") return keptAnswer(kept.status, kept.answer);
+        // Still saving and delivering it: ask again after the usual pause.
+        if (kept.finishing === true) {
+          await this.pause(attempt++);
+          continue;
+        }
         const { received } = kept;
         const has = new Set(Array.isArray(received) ? received.filter((n): n is number => typeof n === "number") : []);
         if (has.size < this.count) {

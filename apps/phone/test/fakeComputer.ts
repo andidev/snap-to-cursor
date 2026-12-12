@@ -52,6 +52,8 @@ export class FakeComputer {
   /** What finishing each upload answered, by id, as the computer keeps it for 30 minutes.
    * Tests clear it to stand for those 30 minutes passing, or a restart. */
   finishedAnswers = new Map<string, { phone: string; status: number; body: unknown }>();
+  /** Finished uploads whose delivery hasn't ended yet: the status route says "finishing". */
+  finishing = new Set<string>();
   /** Where a finished free capture went, as the computer answers it. */
   delivery: unknown = { mode: "paste", result: "pasted", app: "Cursor" };
   private nonces = new Set<string>();
@@ -181,6 +183,7 @@ export class FakeComputer {
     const upload = this.uploads.get(id);
     const kept = this.finishedAnswers.get(id);
     if (method === "GET" && action === undefined && !upload && kept?.phone === phone) {
+      if (this.finishing.has(id)) return { status: 200, body: { finishing: true } };
       return { status: 200, body: { finished: true, status: kept.status, answer: kept.body } };
     }
     if (!upload || upload.phone !== phone) return gone;

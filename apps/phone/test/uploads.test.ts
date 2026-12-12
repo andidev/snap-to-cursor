@@ -330,6 +330,64 @@ describe("uploads in pieces", () => {
     expect(computer.finished).toHaveLength(1);
   });
 
+  it("a_finishing_status_waits_and_then_shows_the_answer", async () => {
+    // Finish reached the computer, which is still delivering (making the agent JPEG, pasting)
+    // when the phone, its answer lost, asks.
+    loseAnswer = (method, url) => {
+      if (method !== "POST" || !url.endsWith("/finish")) return false;
+      computer.finishing.add(url.split("/")[3]);
+      return true;
+    };
+    const onWaiting = vi.fn();
+    const p = uploadFreeCapture(file(1000), vi.fn(), undefined, onWaiting);
+    let settled = false;
+    void p.then(() => (settled = true));
+    await settle();
+    loseAnswer = () => false;
+    const statusAsks = () => attempts.filter((a) => /^GET \/api\/uploads\/[^/]+$/.test(a)).length;
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+    expect(statusAsks()).toBe(1);
+    expect(settled).toBe(false);
+    expect(onWaiting).toHaveBeenLastCalledWith(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    await settle();
+    expect(statusAsks()).toBe(2);
+    expect(settled).toBe(false);
+    // Delivery ended: the next ask gets the real answer; finish was sent once.
+    computer.finishing.clear();
+    await vi.advanceTimersByTimeAsync(5000);
+    await settle();
+    await expect(p).resolves.toEqual({
+      id: "capture-1",
+      kind: "photo",
+      delivery: { mode: "paste", result: "pasted", app: "Cursor" },
+    });
+    expect(statusAsks()).toBe(3);
+    expect(attempts.filter((a) => a.endsWith("/finish"))).toHaveLength(1);
+  });
+
+  it("finishing counts as hearing from the computer: no give-up while it delivers", async () => {
+    loseAnswer = (method, url) => {
+      if (method !== "POST" || !url.endsWith("/finish")) return false;
+      computer.finishing.add(url.split("/")[3]);
+      return true;
+    };
+    const p = uploadFreeCapture(file(1000), vi.fn());
+    const caught = p.catch((e: unknown) => e);
+    let settled = false;
+    void caught.then(() => (settled = true));
+    await settle();
+    loseAnswer = () => false;
+    await vi.advanceTimersByTimeAsync(12 * 60_000);
+    await settle();
+    expect(settled).toBe(false);
+    computer.finishing.clear();
+    await vi.advanceTimersByTimeAsync(5000);
+    await settle();
+    expect(await caught).toMatchObject({ delivery: { result: "pasted" } });
+  });
+
   it("a lost finish for a request resolves from the kept answer", async () => {
     loseAnswer = (method, url) => method === "POST" && url.endsWith("/finish");
     const p = uploadCapture("req-1", file(1000), vi.fn());

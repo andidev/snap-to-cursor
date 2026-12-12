@@ -1024,6 +1024,122 @@ async fn status_after_finish_returns_the_finish_answer() {
     );
 }
 
+/// Decodes like `FakeMedia`, but only once the gate is open: a photo's delivery (its agent
+/// JPEG) waits there, so a test can look at a finish in progress.
+#[derive(Clone, Default)]
+struct GatedMedia {
+    open: Arc<(Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl GatedMedia {
+    fn open_gate(&self) {
+        *self.open.0.lock().unwrap() = true;
+        self.open.1.notify_all();
+    }
+}
+
+impl MediaBackend for GatedMedia {
+    fn decode(&self, path: &Path) -> anyhow::Result<DynamicImage> {
+        let (lock, cvar) = &*self.open;
+        // Bounded, so a failing test still ends (its runtime waits for this thread).
+        let _open = cvar
+            .wait_timeout_while(lock.lock().unwrap(), WAIT, |open| !*open)
+            .unwrap();
+        FakeMedia.decode(path)
+    }
+    fn video_frames(&self, path: &Path, n: u32) -> anyhow::Result<Vec<DynamicImage>> {
+        FakeMedia.video_frames(path, n)
+    }
+    fn frames_between(
+        &self,
+        path: &Path,
+        times_s: &[f64],
+    ) -> anyhow::Result<Vec<anyhow::Result<DynamicImage>>> {
+        FakeMedia.frames_between(path, times_s)
+    }
+    fn video_duration_secs(&self, path: &Path) -> anyhow::Result<f64> {
+        FakeMedia.video_duration_secs(path)
+    }
+}
+
+/// A photo upload with every piece in, ready to finish.
+async fn photo_ready(e: &Env) -> String {
+    let res = e.phone.create_upload("a.jpg", "image/jpeg", 11, None).await;
+    let id = res.json()["upload_id"].as_str().unwrap().to_string();
+    e.phone.put_pieces(&id, b"photo bytes", &[0]).await;
+    id
+}
+
+/// Waits until the status route answers `want` for upload `id`.
+async fn status_until(e: &Env, id: &str, want: &serde_json::Value) {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let res = status_of(&e.phone, id).await;
+            if res.status == 200 && res.json() == *want {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("status never said {want}"));
+}
+
+#[tokio::test]
+async fn status_while_finish_is_in_progress_says_finishing() {
+    let media = GatedMedia::default();
+    let e = serve_with(Arc::new(media.clone()), true).await;
+    let id = photo_ready(&e).await;
+    let other = PhoneClient::pair(&e.base, &e.secret).await;
+    let (finished, ()) = tokio::join!(e.phone.finish_upload(&id), async {
+        // Delivery is held: neither open nor finished, and never "gone".
+        status_until(&e, &id, &serde_json::json!({ "finishing": true })).await;
+        assert_eq!(status_of(&other, &id).await.status, 404);
+        assert_eq!(e.phone.finish_upload(&id).await.status, 404);
+        media.open_gate();
+    });
+    assert_eq!(finished.status, 200, "{finished:?}");
+    let answer = json(finished).await;
+    assert_eq!(answer["delivery"]["result"], "copied");
+    status_until(
+        &e,
+        &id,
+        &serde_json::json!({ "finished": true, "status": 200, "answer": answer }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_finish_whose_client_disconnects_still_keeps_its_answer() {
+    let media = GatedMedia::default();
+    let e = serve_with(Arc::new(media.clone()), true).await;
+    let id = photo_ready(&e).await;
+    // The phone gives up on finish (its timeout, or the screen locked) mid-delivery.
+    let gave_up =
+        tokio::time::timeout(Duration::from_millis(300), e.phone.finish_upload(&id)).await;
+    assert!(gave_up.is_err());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    media.open_gate();
+    // Delivery went on: the capture was delivered once and its answer is kept.
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let res = status_of(&e.phone, &id).await;
+            if res.status == 200 && res.json()["finished"] == true {
+                let kept = res.json();
+                assert_eq!(kept["status"], 200);
+                assert_eq!(kept["answer"]["delivery"]["result"], "copied");
+                return;
+            }
+            assert_eq!(res.status, 200, "{res:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the answer was never kept");
+    assert!(e.latest.get_since(chrono::Duration::seconds(60)).is_some());
+    assert_eq!(e.deliverer.calls.lock().unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn another_phone_cannot_read_a_finished_upload() {
     let e = serve().await;

@@ -76,8 +76,10 @@
 //!    an upload that finished in the last 30 minutes (`FINISHED_KEEP`, at most the newest 256):
 //!    `{"finished": true, "status": <finish's HTTP status>, "answer": <finish's JSON body, or its
 //!    text as a JSON string>}`, so a phone whose answer to finish was lost learns it instead of
-//!    finishing again. 404 when the upload is gone (swept, cancelled, forgotten, or the
-//!    computer restarted): the phone never takes a 404 for a finished upload.
+//!    finishing again. While finish is still saving and delivering it (which goes on even if
+//!    the phone stops waiting): `{"finishing": true}`; the phone asks again later. 404 when the
+//!    upload is gone (swept, cancelled, forgotten, or the computer restarted): the phone never
+//!    takes a 404 for a finished upload.
 //! 4. `POST /api/uploads/{upload_id}/finish`, sealed, no body. With every piece in: what sending
 //!    the file whole gave: for a free capture 200 `{"id", "kind", "delivery"}`, for a request
 //!    201 `{"ok": true}` (or 404/409 when the request was answered or went away meanwhile; the

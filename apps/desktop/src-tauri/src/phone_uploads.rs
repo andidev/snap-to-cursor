@@ -65,15 +65,24 @@ struct Upload {
     touched: Instant,
 }
 
-/// What finishing an upload answered, kept for the phone that sent it.
+/// Where a finished upload stands, for the phone that sent it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FinishState {
+    /// Taken out of the open uploads; saving and delivering it hasn't ended yet.
+    Finishing,
+    /// What finishing answered: its HTTP status and body.
+    Answered(u16, serde_json::Value),
+}
+
+/// A finished upload, kept for the phone that sent it.
 struct Finished {
     phone: String,
-    status: u16,
-    answer: serde_json::Value,
+    state: FinishState,
     at: Instant,
 }
 
-/// Finished answers by id, and the ids in the order they finished (also the order they expire).
+/// Finished uploads by id, and the ids in the order they were last changed (also the order
+/// they expire).
 #[derive(Default)]
 struct FinishedList {
     by_id: HashMap<String, Finished>,
@@ -81,6 +90,29 @@ struct FinishedList {
 }
 
 impl FinishedList {
+    /// Puts `id` last, as `state`, within [`FINISHED_CAP`] (expired ones go first, then the
+    /// oldest).
+    fn set(&mut self, keep: Duration, id: &str, phone: &str, state: FinishState) {
+        self.forget_expired(keep);
+        if self.by_id.remove(id).is_some() {
+            self.order.retain(|o| o != id);
+        }
+        while self.order.len() >= FINISHED_CAP {
+            if let Some(oldest) = self.order.pop_front() {
+                self.by_id.remove(&oldest);
+            }
+        }
+        self.order.push_back(id.to_string());
+        self.by_id.insert(
+            id.to_string(),
+            Finished {
+                phone: phone.to_string(),
+                state,
+                at: Instant::now(),
+            },
+        );
+    }
+
     fn forget_expired(&mut self, keep: Duration) {
         while let Some(id) = self.order.front() {
             if self.by_id.get(id).is_some_and(|f| f.at.elapsed() < keep) {
@@ -138,33 +170,22 @@ impl Uploads {
 
     /// Keeps what finishing `phone`'s upload `id` answered, for [`FINISHED_KEEP`].
     fn remember_finished(&self, id: &str, phone: &str, status: u16, answer: serde_json::Value) {
-        let mut list = self.finished.lock().unwrap();
-        list.forget_expired(self.finished_keep);
-        while list.order.len() >= FINISHED_CAP {
-            if let Some(oldest) = list.order.pop_front() {
-                list.by_id.remove(&oldest);
-            }
-        }
-        list.order.push_back(id.to_string());
-        list.by_id.insert(
-            id.to_string(),
-            Finished {
-                phone: phone.to_string(),
-                status,
-                answer,
-                at: Instant::now(),
-            },
+        self.finished.lock().unwrap().set(
+            self.finished_keep,
+            id,
+            phone,
+            FinishState::Answered(status, answer),
         );
     }
 
-    /// What finishing `phone`'s upload `id` answered, while it is kept.
-    fn finished_answer(&self, id: &str, phone: &str) -> Option<(u16, serde_json::Value)> {
+    /// Where `phone`'s finished upload `id` stands, while it is kept.
+    fn finished_answer(&self, id: &str, phone: &str) -> Option<FinishState> {
         let mut list = self.finished.lock().unwrap();
         list.forget_expired(self.finished_keep);
         list.by_id
             .get(id)
             .filter(|f| f.phone == phone)
-            .map(|f| (f.status, f.answer.clone()))
+            .map(|f| f.state.clone())
     }
 
     fn part(&self, id: &str) -> PathBuf {
@@ -250,6 +271,11 @@ impl Uploads {
             return Err(Unfinished::Missing(missing));
         }
         let upload = open.remove(id).expect("just found");
+        // Under the same lock, so the status route never finds it neither open nor finishing.
+        self.finished
+            .lock()
+            .unwrap()
+            .set(self.finished_keep, id, phone, FinishState::Finishing);
         Ok((upload.meta, self.part(id)))
     }
 
@@ -476,7 +502,10 @@ pub(crate) async fn status(
         return Json(serde_json::json!({ "received": received, "size": size })).into_response();
     }
     match state.uploads.finished_answer(&id, &phone) {
-        Some((status, answer)) => {
+        Some(FinishState::Finishing) => {
+            Json(serde_json::json!({ "finishing": true })).into_response()
+        }
+        Some(FinishState::Answered(status, answer)) => {
             Json(serde_json::json!({ "finished": true, "status": status, "answer": answer }))
                 .into_response()
         }
@@ -499,23 +528,37 @@ pub(crate) async fn finish(
             return (StatusCode::CONFLICT, body).into_response();
         }
     };
+    // Detached: a phone that gives up waiting (its timeout, a locked screen) drops this
+    // handler, but must not stop the delivery halfway or lose its answer.
+    let delivering = tokio::spawn(save_and_deliver(state, id, phone, meta, part));
+    delivering
+        .await
+        .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Delivery failed").into_response())
+}
+
+/// Saves a finished upload and delivers it (a free capture) or answers the request with it,
+/// then keeps the answer, so a phone whose answer was lost learns it from the status route
+/// instead of finishing (and delivering) again.
+async fn save_and_deliver(
+    state: PhoneState,
+    id: String,
+    phone: String,
+    meta: SaveMeta,
+    part: PathBuf,
+) -> Response {
     let request_id = meta.request_id.clone();
-    let record = match state.store.adopt_file(meta, &part) {
-        Ok(record) => record,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Could not save file: {e}"),
-            )
-                .into_response()
-        }
+    let answer = match state.store.adopt_file(meta, &part) {
+        Ok(record) => match request_id {
+            Some(request) => answer_request(&state, &request, record),
+            None => deliver_free(&state, record).await,
+        },
+        // Not saved: the phone hears it, and may send the file again.
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Could not save file: {e}"),
+        )
+            .into_response(),
     };
-    let answer = match request_id {
-        Some(request) => answer_request(&state, &request, record),
-        None => deliver_free(&state, record).await,
-    };
-    // Kept, so a phone whose answer was lost learns it from the status route instead of
-    // finishing (and delivering) again.
     let (parts, body) = answer.into_parts();
     let bytes = axum::body::to_bytes(body, FINISH_ANSWER_LIMIT)
         .await
@@ -601,11 +644,14 @@ mod tests {
         uploads.remember_finished("new", "p", 201, answer.clone());
         assert_eq!(
             uploads.finished_answer("old", "p"),
-            Some((201, answer.clone()))
+            Some(FinishState::Answered(201, answer.clone()))
         );
         tokio::time::sleep(Duration::from_millis(60)).await;
         assert_eq!(uploads.finished_answer("old", "p"), None);
-        assert_eq!(uploads.finished_answer("new", "p"), Some((201, answer)));
+        assert_eq!(
+            uploads.finished_answer("new", "p"),
+            Some(FinishState::Answered(201, answer))
+        );
         tokio::time::sleep(Duration::from_millis(60)).await;
         assert_eq!(uploads.finished_answer("new", "p"), None);
         assert!(uploads.finished.lock().unwrap().by_id.is_empty());
@@ -621,9 +667,38 @@ mod tests {
         assert_eq!(uploads.finished_answer("u0", "p"), None);
         assert_eq!(
             uploads.finished_answer("u1", "p"),
-            Some((200, serde_json::json!(1)))
+            Some(FinishState::Answered(200, serde_json::json!(1)))
         );
         assert_eq!(uploads.finished.lock().unwrap().by_id.len(), FINISHED_CAP);
+    }
+
+    #[test]
+    fn a_finishing_upload_counts_toward_the_bound_and_becomes_its_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = Uploads::new(dir.path().to_path_buf());
+        let id = uploads.create("p", meta(), 3).unwrap();
+        uploads.with(&id, "p", |u| {
+            u.received.insert(0);
+        });
+        assert!(uploads.finish(&id, "p").is_ok());
+        assert_eq!(uploads.status(&id, "p"), None);
+        assert_eq!(
+            uploads.finished_answer(&id, "p"),
+            Some(FinishState::Finishing)
+        );
+        assert_eq!(uploads.finished_answer(&id, "q"), None);
+        assert_eq!(uploads.finished.lock().unwrap().order.len(), 1);
+        uploads.remember_finished(&id, "p", 200, serde_json::json!({ "id": "x" }));
+        assert_eq!(
+            uploads.finished_answer(&id, "p"),
+            Some(FinishState::Answered(200, serde_json::json!({ "id": "x" })))
+        );
+        // Still one entry: the answer replaced the marker.
+        assert_eq!(uploads.finished.lock().unwrap().order.len(), 1);
+        for i in 0..FINISHED_CAP {
+            uploads.remember_finished(&format!("u{i}"), "p", 200, serde_json::json!(i));
+        }
+        assert_eq!(uploads.finished_answer(&id, "p"), None);
     }
 
     #[test]
