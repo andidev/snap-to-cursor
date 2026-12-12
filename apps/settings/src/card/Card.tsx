@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useT } from "../i18n";
-import { FADE_MS, cardOpacity, fadeDeadline, shouldExpire, type CardStatus } from "./fade";
+import { cardOpacity, fadeDeadline, shouldExpire, type CardStatus } from "./fade";
 
 /** A card's button as Rust sends it: its tagged fields (sent back as they are) and its words. */
 interface CardAction {
@@ -85,15 +85,12 @@ function Placeholder({ video }: { video: boolean }) {
 
 function CardView({
   card,
-  remaining,
   opacity,
   closeLit,
   error,
   onAction,
 }: {
   card: CardData;
-  /** The fade left, 1 to 0; `null` for a card that doesn't fade. */
-  remaining: number | null;
   /** 1, or less while the card fades out after its countdown. */
   opacity: number;
   /** The pointer is over the ✕ (macOS gives the page no hover of its own). */
@@ -160,9 +157,6 @@ function CardView({
       >
         ✕
       </button>
-      {remaining !== null && (
-        <div className="absolute bottom-0 left-0 h-[2px] bg-cursor/50" style={{ width: `${remaining * 100}%` }} aria-hidden="true" />
-      )}
     </div>
   );
 }
@@ -237,12 +231,10 @@ export default function CardStack() {
       {cards.map((c) => {
         const f = fades.current.get(c.id);
         const d = f ? deadline(f) : null;
-        const remaining = d === null ? null : Math.min(1, Math.max(0, (d - now) / FADE_MS));
         return (
           <CardView
             key={c.id}
             card={c}
-            remaining={remaining}
             opacity={f ? cardOpacity(d, now, c.id === hovered, f.hoveredAt) : 1}
             closeLit={closeLit === c.id}
             error={errors[c.id]}

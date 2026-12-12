@@ -26,7 +26,7 @@ would go.
    - It sits in the bottom-right corner of the display the capture was on (the main display for
      phone captures). It never takes keyboard focus and isn't in the Dock, taskbar or window list.
    - Cards stack, newest at the bottom (nearest the corner), at most 3. Older ones beyond that go.
-   - A finished card fades after 4 s. The countdown keeps running under the pointer; once its time is up a card fades out over a second while the pointer is off it; the pointer back on it makes it opaque again, and the fade starts over when it leaves.
+   - A finished card fades after 4 s. The countdown keeps running under the pointer; once its time is up a card fades out over a second while the pointer is off it; the pointer back on it makes it opaque again, and the fade starts over when it leaves. The card shows no countdown bar.
    - Progress and failure cards stay until they end or are closed.
    - Clicking a card body shows the file in Finder, Explorer or the file manager. A card without a
      file (in progress, failed) does nothing on click.
