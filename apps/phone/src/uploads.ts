@@ -14,9 +14,11 @@ export const RETRY_EVERY_MS = 5000;
 /** The computer drops an upload untouched this long; the phone gives up after as long without
  * hearing from it, by the wall clock (timers stop while the phone is locked). */
 export const GIVE_UP_MS = 10 * 60_000;
-/** One attempt at a piece, status or finish that hasn't answered in this long is a network
- * error: a connection left stalled by a Wi-Fi change or a locked screen never would. */
-export const ATTEMPT_TIMEOUT_MS = 60_000;
+/** An attempt stalled this long is a network error: a connection left stalled by a Wi-Fi change
+ * or a locked screen never would answer. A piece counts from the last bytes it sent or
+ * received, so a slow link still finishes; create, status and finish carry little data and
+ * get a fixed ATTEMPT_TIMEOUT_MS from their start. */
+export const ATTEMPT_TIMEOUT_MS = 30_000;
 
 export interface UploadHooks {
   /** Percent of the file the computer confirmed, piece by piece. */
@@ -162,18 +164,24 @@ class Upload {
     return true;
   }
 
-  /** One call, stopped by a cancel or failure, after ATTEMPT_TIMEOUT_MS, or when the page comes
-   * back after being hidden; a stopped call fails as a network error. */
-  private async attempt<T>(call: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  /** One call, stopped by a cancel or failure, after ATTEMPT_TIMEOUT_MS without `moved` being
+   * called (calls that never call it: from their start), or when the page comes back after
+   * being hidden; a stopped call fails as a network error. */
+  private async attempt<T>(call: (signal: AbortSignal, moved: () => void) => Promise<T>): Promise<T> {
     const controller = new AbortController();
     const stop = () => controller.abort();
     const entry = { stop, hidden: this.hidden };
     if (this.inner.signal.aborted) stop();
     this.inner.signal.addEventListener("abort", stop);
-    const timer = setTimeout(stop, ATTEMPT_TIMEOUT_MS);
+    let timer = setTimeout(stop, ATTEMPT_TIMEOUT_MS);
+    const moved = () => {
+      if (controller.signal.aborted) return;
+      clearTimeout(timer);
+      timer = setTimeout(stop, ATTEMPT_TIMEOUT_MS);
+    };
     this.attempts.add(entry);
     try {
-      return await call(controller.signal);
+      return await call(controller.signal, moved);
     } finally {
       clearTimeout(timer);
       this.inner.signal.removeEventListener("abort", stop);
@@ -320,7 +328,7 @@ class Upload {
       if (this.confirmed.has(n)) return;
       let res: SealedResponse;
       try {
-        res = await this.attempt((signal) => sealedPiece(this.id, n, n === this.count - 1, bytes, signal));
+        res = await this.attempt((signal, moved) => sealedPiece(this.id, n, n === this.count - 1, bytes, signal, moved));
       } catch (e) {
         this.check();
         if (!isNetwork(e)) throw e;

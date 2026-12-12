@@ -296,7 +296,12 @@ async function exchange(
   signal: AbortSignal | undefined,
 ): Promise<SealedResponse> {
   const res = await fetch(path, { method, headers, body, cache: "no-store", signal });
-  const text = await res.text();
+  return answer(s, method, path, nonce, res.status, await res.text());
+}
+
+/** An answer as the phone reads it: a refusal's reason (noting the computer's time), or the
+ * sealed answer opened for this request. */
+function answer(s: Session, method: string, path: string, nonce: string, status: number, text: string): SealedResponse {
   let parsed: unknown = null;
   try {
     parsed = text ? JSON.parse(text) : null;
@@ -304,9 +309,9 @@ async function exchange(
     // Not JSON: a plain-text error; only the status counts.
   }
   const refusal = parsed as { reason?: unknown; time_ms?: unknown } | null;
-  const reason = [400, 401, 409].includes(res.status) && typeof refusal?.reason === "string" ? refusal.reason : null;
+  const reason = [400, 401, 409].includes(status) && typeof refusal?.reason === "string" ? refusal.reason : null;
   if (reason) noteTime(refusal!.time_ms);
-  const fail = (): Promise<unknown> => Promise.reject(new ApiError({ status: res.status }));
+  const fail = (): Promise<unknown> => Promise.reject(new ApiError({ status }));
   let json = fail;
   if (!reason && isEnvelope(parsed)) {
     const plain = open(s.key, aad(["resp", method, path, nonce]), parsed);
@@ -319,7 +324,45 @@ async function exchange(
       }
     }
   }
-  return { status: res.status, ok: res.ok, reason, json };
+  return { status, ok: status >= 200 && status < 300, reason, json };
+}
+
+/** `PUT` through XMLHttpRequest, which (unlike fetch) reports bytes as they go out: `moved` is
+ * called on every upload or download progress event. Rejects on a network error or abort. */
+function putWithProgress(
+  path: string,
+  headers: Record<string, string>,
+  body: Uint8Array<ArrayBuffer>,
+  signal: AbortSignal | undefined,
+  moved: (() => void) | undefined,
+): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    const onAbort = () => xhr.abort();
+    const done = () => signal?.removeEventListener("abort", onAbort);
+    xhr.open("PUT", path);
+    for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value);
+    xhr.upload.onprogress = () => moved?.();
+    xhr.onprogress = () => moved?.();
+    xhr.onload = () => {
+      done();
+      resolve({ status: xhr.status, text: xhr.responseText });
+    };
+    xhr.onerror = xhr.ontimeout = () => {
+      done();
+      reject(new TypeError("Network error"));
+    };
+    xhr.onabort = () => {
+      done();
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    xhr.send(body);
+  });
 }
 
 /** The headers every sealed call carries, with a fresh time and nonce. */
@@ -350,20 +393,22 @@ function sendSealed(
 }
 
 /** One upload piece: no `X-Seal`, the piece sealed with its own associated data. */
-function sendPiece(
+async function sendPiece(
   s: Session,
   uploadId: string,
   n: number,
   last: boolean,
   piece: Uint8Array,
   signal: AbortSignal | undefined,
+  moved: (() => void) | undefined,
 ): Promise<SealedResponse> {
   const { time, nonce, headers } = freshHeaders(s);
   headers["Content-Type"] = "application/octet-stream";
   const pieceAad = aad(["piece", uploadId, String(n), last ? "1" : "0", time, nonce]);
   const sealed = sealRaw(s.key, pieceAad, piece) as Uint8Array<ArrayBuffer>;
   const path = `/api/uploads/${encodeURIComponent(uploadId)}/${n}`;
-  return exchange(s, "PUT", path, nonce, headers, sealed, signal);
+  const res = await putWithProgress(path, headers, sealed, signal, moved);
+  return answer(s, "PUT", path, nonce, res.status, res.text);
 }
 
 interface SealedOpts {
@@ -417,7 +462,8 @@ export function sealedFetch(method: string, path: string, body?: unknown, opts: 
  * `PUT /api/uploads/{uploadId}/{n}`: piece `n` of an upload, `last` for the final one, sealed
  * afresh for every attempt. Refusals as for `sealedFetch`; a network error throws at once
  * (`ApiError({network: true})`): the caller retries pieces on its own schedule. The answers
- * are never sealed: only `status` and `reason` count.
+ * are never sealed: only `status` and `reason` count. Sent with XMLHttpRequest so `moved` hears
+ * of every progress event while bytes go out.
  */
 export function sealedPiece(
   uploadId: string,
@@ -425,8 +471,9 @@ export function sealedPiece(
   last: boolean,
   piece: Uint8Array,
   signal?: AbortSignal,
+  moved?: () => void,
 ): Promise<SealedResponse> {
-  return withKey((s) => sendPiece(s, uploadId, n, last, piece, signal), { retry: false, signal });
+  return withKey((s) => sendPiece(s, uploadId, n, last, piece, signal, moved), { retry: false, signal });
 }
 
 /** The event stream's URL for this phone, MAC'd with a fresh time and nonce; null if unpaired. */

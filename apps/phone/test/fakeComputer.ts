@@ -226,3 +226,49 @@ export class FakeComputer {
     return JSON.stringify(seal(this.phones.get(id)!, aad(["event", name]), utf8(JSON.stringify(value))));
   }
 }
+
+/** What `xhrOver` hands its `send`: a fetch init, plus `progress` to report bytes sent. */
+export type XhrInit = RequestInit & { progress?: () => void };
+
+/**
+ * An `XMLHttpRequest` stand-in that sends through `send` (a fetch-like function tests control),
+ * for the calls that use XHR to see upload progress. `progress()` fires `upload.onprogress`.
+ */
+export function xhrOver(send: (url: string, init: XhrInit) => Promise<Response>) {
+  return class FakeXhr {
+    status = 0;
+    responseText = "";
+    upload: { onprogress: ((e: ProgressEvent) => void) | null } = { onprogress: null };
+    onprogress: ((e: ProgressEvent) => void) | null = null;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    onabort: (() => void) | null = null;
+    ontimeout: (() => void) | null = null;
+    private method = "GET";
+    private url = "";
+    private headers: Record<string, string> = {};
+    private readonly controller = new AbortController();
+
+    open(method: string, url: string) {
+      this.method = method;
+      this.url = url;
+    }
+    setRequestHeader(name: string, value: string) {
+      this.headers[name] = value;
+    }
+    abort() {
+      this.controller.abort();
+    }
+    send(body?: Uint8Array) {
+      const progress = () => this.upload.onprogress?.({ lengthComputable: false, loaded: 0, total: 0 } as ProgressEvent);
+      send(this.url, { method: this.method, headers: this.headers, body: body as BodyInit, signal: this.controller.signal, progress }).then(
+        async (res) => {
+          this.status = res.status;
+          this.responseText = await res.text();
+          this.onload?.();
+        },
+        () => (this.controller.signal.aborted ? this.onabort?.() : this.onerror?.()),
+      );
+    }
+  };
+}
