@@ -10,7 +10,7 @@ import {
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { drawDoc, flatten, fontSize, strokeWidth, textFont } from "./draw";
+import { drawDoc, flatten, fontSize, stepBox, strokeWidth, textFont } from "./draw";
 import { layoutText, LINE_HEIGHT } from "./text";
 import { gestureMark, gestureMarks, handleAt, handleCursor, handles, markBounds, moveBy, withoutBend, type Gesture, type Mods, type Tool } from "./gesture";
 import { bendSpots } from "./curve";
@@ -31,8 +31,10 @@ import {
   type Doc,
   type Heads,
   type Mark,
+  type Measure,
   type Pt,
   type Size,
+  type StepMark,
 } from "./marks";
 
 import { HIDE_LOOKS, type HideLook } from "./hide";
@@ -316,7 +318,8 @@ function ScreenshotEditor() {
 
   /** The box a text mark fills, laid out with the font it is drawn in. */
   const measure = useCallback(
-    (m: TextMark): Box => {
+    (m: TextMark | StepMark): Box => {
+      if (m.kind === "step") return stepBox(m, density);
       const ctx = canvas.current?.getContext("2d");
       const px = fontSize(density, m.size);
       if (ctx) ctx.font = textFont(density, m.size);
@@ -885,7 +888,7 @@ function DashedOutline({ box, scale }: { box: Box; scale: number }) {
 }
 
 /** The selected mark's handles (or, for text, a dashed outline). Drawn over, never in, the image. */
-function Selection({ mark, scale, bounds, measure }: { mark: Mark; scale: number; bounds: Box; measure: (m: TextMark) => Box }) {
+function Selection({ mark, scale, bounds, measure }: { mark: Mark; scale: number; bounds: Box; measure: Measure }) {
   const t = useT();
   if (mark.kind === "pencil") return <DashedOutline box={bounds} scale={scale} />;
   if (mark.kind === "text") {

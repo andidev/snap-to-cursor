@@ -28,15 +28,23 @@ export type Box = { x: number; y: number; w: number; h: number };
  * Text: lines split by Enter. With a `width` (set by dragging its side) it wraps to that width;
  * without one it is as wide as its longest line. `at` is the box's top-left.
  */
-type TextMark = { id: string; kind: "text"; at: Pt; text: string; width?: number; color: Color; size?: Size };
+export type TextMark = { id: string; kind: "text"; at: Pt; text: string; width?: number; color: Color; size?: Size };
 /** Where an arrow has heads: at `to`, at both ends, or none (a plain line). */
 export type Heads = "end" | "both" | "none";
 /** An arrow: a smooth curve from `from` through its bends (`via`, in order) to `to`. */
 export type ArrowMark = { id: string; kind: "arrow"; from: Pt; to: Pt; via?: Pt[]; heads: Heads; color: Color; size?: Size };
 /** A freehand line (Figma's Pencil): the pointer's path, drawn smoothed. */
 export type PencilMark = { id: string; kind: "pencil"; points: Pt[]; color: Color; size?: Size };
+/** How a step badge is counted: 1, 2, 3 … or A, B, C …. */
+export type StepStyle = "number" | "letter";
+export const STEP_STYLES: StepStyle[] = ["number", "letter"];
+/** A numbered or lettered badge; `at` is its centre. Its glyph comes from its place in the marks. */
+export type StepMark = { id: string; kind: "step"; at: Pt; style: StepStyle; color: Color; size?: Size };
+/** Measures the marks whose size depends on the canvas: text, and step badges. */
+export type Measure = (m: TextMark | StepMark) => Box;
 export type Mark =
   | ArrowMark
+  | StepMark
   | PencilMark
   | { id: string; kind: "box"; rect: Box; color: Color; size?: Size }
   | TextMark
@@ -47,7 +55,14 @@ export type Mark =
  * `selected`: the selected marks' ids (several with ⇧-click or ⌘A). `lastColor` and `lastSize`:
  * what the next mark gets (the last one picked).
  */
-export type Doc = { marks: Mark[]; selected: string[]; lastColor: Color; lastSize?: Size; lastHide?: HideLook };
+export type Doc = {
+  marks: Mark[];
+  selected: string[];
+  lastColor: Color;
+  lastSize?: Size;
+  lastHide?: HideLook;
+  lastStep?: StepStyle;
+};
 
 export type Action =
   | { type: "add"; mark: Mark }
@@ -60,6 +75,8 @@ export type Action =
   | { type: "size"; id: string; size: Size }
   /** A Hide mark's look; the next Hide mark gets it too. */
   | { type: "look"; id: string; look: HideLook }
+  /** A step badge's style; the next one gets it too. */
+  | { type: "style"; id: string; style: StepStyle }
   /** Several actions as one undo step: an edit to every selected mark. */
   | { type: "all"; actions: Action[] };
 
@@ -96,6 +113,7 @@ export function reduce(doc: Doc, a: Action): Doc {
         selected: [a.mark.id],
         lastColor: colorOf(a.mark) ?? doc.lastColor,
         lastSize: sizeOf(a.mark) ?? doc.lastSize,
+        lastStep: a.mark.kind === "step" ? a.mark.style : doc.lastStep,
       };
     case "update": {
       const before = doc.marks.find((m) => m.id === a.mark.id);
@@ -132,6 +150,10 @@ export function reduce(doc: Doc, a: Action): Doc {
     case "look": {
       const next = mapMark(doc, a.id, (m) => (m.kind !== "blur" ? m : a.look === "blur" ? { id: m.id, kind: m.kind, rect: m.rect } : { ...m, look: a.look }));
       return { ...next, lastHide: a.look };
+    }
+    case "style": {
+      const next = mapMark(doc, a.id, (m) => (m.kind === "step" ? { ...m, style: a.style } : m));
+      return { ...next, lastStep: a.style };
     }
     case "all":
       return a.actions.reduce(reduce, doc);
@@ -186,6 +208,22 @@ export class History {
   }
 }
 
+/** The glyph of step `n` (1-based): its number, or its letter: A … Z, then AA, AB … */
+export function stepLabel(style: StepStyle, n: number): string {
+  if (style === "number") return String(n);
+  let s = "";
+  for (let k = n; k > 0; k = Math.floor((k - 1) / 26)) s = String.fromCharCode(65 + ((k - 1) % 26)) + s;
+  return s;
+}
+
+/** Every step mark's glyph by id: each style counts on its own, in mark order. */
+export function stepLabels(marks: Mark[]): Map<string, string> {
+  const count: Record<StepStyle, number> = { number: 0, letter: 0 };
+  const labels = new Map<string, string>();
+  for (const m of marks) if (m.kind === "step") labels.set(m.id, stepLabel(m.style, ++count[m.style]));
+  return labels;
+}
+
 function distToSegment(p: Pt, a: Pt, b: Pt): number {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
@@ -220,7 +258,7 @@ export function hitTest(
   marks: Mark[],
   p: Pt,
   tolerance: number,
-  measureText: (m: TextMark) => Box,
+  measureText: Measure,
 ): string | null {
   for (let i = marks.length - 1; i >= 0; i--) {
     const m = marks[i];
@@ -244,6 +282,9 @@ export function hitTest(
         break;
       case "text":
         hit = inBox(p, measureText(m), tolerance);
+        break;
+      case "step":
+        hit = Math.hypot(p.x - m.at.x, p.y - m.at.y) <= measureText(m).w / 2 + tolerance;
         break;
     }
     if (hit) return m.id;

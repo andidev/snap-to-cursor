@@ -2,11 +2,9 @@
 // Coordinates are image pixels.
 import type { HideLook } from "./hide";
 import { sampleCurve } from "./curve";
-import { arrowPoints, normalizeBox, withSize, type ArrowMark, type Box, type Color, type Mark, type Pt, type Size } from "./marks";
+import { arrowPoints, normalizeBox, withSize, type ArrowMark, type Box, type Color, type Measure, type Mark, type Pt, type Size, type StepStyle } from "./marks";
 
-export type Tool = "arrow" | "box" | "text" | "pencil" | "blur";
-
-type TextMark = Extract<Mark, { kind: "text" }>;
+export type Tool = "arrow" | "box" | "text" | "step" | "pencil" | "blur";
 
 /** A mouse-down on the image until its mouse-up. `down` is where it started. */
 export type Gesture =
@@ -14,7 +12,7 @@ export type Gesture =
    * Drawing a new mark. With Text, the drag sets the width of a new text box (`min` the narrowest);
    * with Pencil, `points` collects the path after `down`.
    */
-  | { kind: "draw"; tool: Tool; down: Pt; id: string; color: Color; size?: Size; min?: number; points?: Pt[]; look?: HideLook }
+  | { kind: "draw"; tool: Tool; down: Pt; id: string; color: Color; size?: Size; min?: number; points?: Pt[]; look?: HideLook; style?: StepStyle }
   /**
    * Moving the selected marks, pressed on `hit`; with `copies` (⌥ held at the press), copies with
    * those ids (one per mark, in order) move instead. `shift`: ⇧ was held at the press, and `added`:
@@ -42,7 +40,7 @@ const between = (a: Pt, b: Pt): Box => normalizeBox({ x: a.x, y: a.y, w: b.x - a
  * The points a selected mark can be reshaped by: an arrow's points, a box's corners (clockwise
  * from top-left), a text box's sides (left, right; at mid-height).
  */
-export function handles(m: Mark, measureText: (m: TextMark) => Box): Pt[] {
+export function handles(m: Mark, measureText: Measure): Pt[] {
   switch (m.kind) {
     case "arrow":
       return arrowPoints(m);
@@ -50,6 +48,7 @@ export function handles(m: Mark, measureText: (m: TextMark) => Box): Pt[] {
     case "blur":
       return corners(m.rect);
     case "pencil":
+    case "step":
       return [];
     case "text": {
       const b = measureText(m);
@@ -79,7 +78,7 @@ export function handleCursor(m: Mark, handle: number, at?: Pt): string {
     return alongCursor(p.x - from.x, p.y - from.y);
   }
   if (m.kind === "text") return "ew-resize";
-  if (m.kind === "pencil") return "move"; // it has no handles
+  if (m.kind === "pencil" || m.kind === "step") return "move"; // they have no handles
   const c = corners(m.rect);
   const opposite = c[(handle + 2) % 4];
   const p = at ?? c[handle];
@@ -94,7 +93,7 @@ function alongCursor(dx: number, dy: number): string {
 }
 
 /** The index of `m`'s handle within `radius` of `p` (the nearest), or -1. */
-export function handleAt(m: Mark, p: Pt, radius: number, measureText: (m: TextMark) => Box): number {
+export function handleAt(m: Mark, p: Pt, radius: number, measureText: Measure): number {
   let best = -1;
   let bestDist = radius;
   handles(m, measureText).forEach((h, i) => {
@@ -205,6 +204,8 @@ function drawn(g: Extract<Gesture, { kind: "draw" }>, p: Pt, mods: Mods): Mark {
   else if (mods.shift && (g.tool === "box" || g.tool === "blur")) q = keepRatio(g.down, p, 1, 1);
   const a = mods.alt ? mirror(g.down, q) : g.down;
   switch (g.tool) {
+    case "step":
+      return { id: g.id, kind: "step", at: p, style: g.style ?? "number", color: g.color };
     case "pencil": {
       const pts = [g.down, ...(g.points ?? [])];
       const last = pts[pts.length - 1];
@@ -234,6 +235,7 @@ export function moveBy(m: Mark, dx: number, dy: number): Mark {
     case "blur":
       return { ...m, rect: { ...m.rect, x: m.rect.x + dx, y: m.rect.y + dy } };
     case "text":
+    case "step":
       return { ...m, at: by(m.at) };
     case "pencil":
       return { ...m, points: m.points.map(by) };
@@ -246,7 +248,7 @@ export function withoutBend(m: ArrowMark, index: number): ArrowMark {
 }
 
 /** The rectangle a mark covers, for placing its menu and selection outline. */
-export function markBounds(m: Mark, measureText: (m: TextMark) => Box): Box {
+export function markBounds(m: Mark, measureText: Measure): Box {
   switch (m.kind) {
     case "arrow": {
       if (!m.via?.length) return between(m.from, m.to);
@@ -268,6 +270,7 @@ export function markBounds(m: Mark, measureText: (m: TextMark) => Box): Box {
     case "blur":
       return normalizeBox(m.rect);
     case "text":
+    case "step":
       return measureText(m);
   }
 }

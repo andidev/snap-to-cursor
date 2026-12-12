@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { History, hitTest, reduce, type Box, type Doc, type Mark } from "../src/screenshot/marks";
+import { History, hitTest, reduce, stepLabel, stepLabels, type Box, type Doc, type Mark } from "../src/screenshot/marks";
 import { bendSpots, curveSegments, headFrom, sampleCurve } from "../src/screenshot/curve";
 
 const empty: Doc = { marks: [], selected: [], lastColor: "red" };
@@ -152,5 +152,48 @@ describe("curve", () => {
     const from = headFrom([A, M, B], true);
     expect(from.y).toBeLessThan(0);
     expect(from.x).toBeLessThan(100);
+  });
+});
+
+describe("steps", () => {
+  const step = (id: string, style: "number" | "letter" = "number", x = 0): Mark => ({ id, kind: "step", at: { x, y: 0 }, style, color: "red" });
+
+  it("labels_count_each_style_in_mark_order", () => {
+    const labels = stepLabels([step("a"), step("b", "letter"), step("c"), step("d", "letter")]);
+    expect([labels.get("a"), labels.get("b"), labels.get("c"), labels.get("d")]).toEqual(["1", "A", "2", "B"]);
+  });
+
+  it("letters_go_past_z", () => {
+    expect([26, 27, 28, 52, 53].map((n) => stepLabel("letter", n))).toEqual(["Z", "AA", "AB", "AZ", "BA"]);
+  });
+
+  it("deleting_closes_the_gap_and_undo_brings_it_back", () => {
+    const h = new History({ ...empty, marks: [step("s1"), step("s2"), step("s3")] });
+    h.apply({ type: "delete", id: "s2" });
+    const after = stepLabels(h.doc.marks);
+    expect([after.get("s1"), after.get("s3")]).toEqual(["1", "2"]);
+    const back = stepLabels(h.undo().marks);
+    expect([back.get("s1"), back.get("s2"), back.get("s3")]).toEqual(["1", "2", "3"]);
+  });
+
+  it("style_switches_the_mark_and_sets_last_step", () => {
+    const d = reduce(empty, { type: "add", mark: step("s") });
+    expect(d.lastStep).toBe("number");
+    const e = reduce(d, { type: "style", id: "s", style: "letter" });
+    expect(e.marks[0]).toMatchObject({ style: "letter" });
+    expect(e.lastStep).toBe("letter");
+    expect(reduce(empty, { type: "add", mark: step("l", "letter") }).lastStep).toBe("letter");
+  });
+
+  it("style_leaves_other_kinds_alone", () => {
+    const d = reduce(empty, { type: "add", mark: arrow });
+    expect(reduce(d, { type: "style", id: "a", style: "letter" }).marks[0]).toEqual(arrow);
+  });
+
+  it("hit_test_hits_a_step_inside_its_circle", () => {
+    const s = { ...step("s"), at: { x: 100, y: 100 } } as Mark;
+    const m = (): Box => ({ x: 80, y: 80, w: 40, h: 40 });
+    expect(hitTest([s], { x: 115, y: 100 }, 2, m)).toBe("s");
+    expect(hitTest([s], { x: 130, y: 100 }, 2, m)).toBeNull();
   });
 });

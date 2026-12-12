@@ -3,7 +3,7 @@
 import { paintHide } from "./hide";
 import { curveSegments, headFrom } from "./curve";
 import { markBounds } from "./gesture";
-import { arrowPoints, COLORS, normalizeBox, SIZE_SCALE, type ArrowMark, type Box, type Color, type Mark, type Pt, type Size } from "./marks";
+import { arrowPoints, COLORS, normalizeBox, SIZE_SCALE, type ArrowMark, type Box, type Color, type Mark, type Measure, type Pt, type Size } from "./marks";
 import { layoutText, LINE_HEIGHT } from "./text";
 
 const OUTLINE_DARK = "#15171c";
@@ -15,6 +15,14 @@ const hundredths = (v: number) => Math.round(v * 100) / 100;
 /** A medium mark's line width and letter size, in points: bold enough to read in a shared screenshot. */
 export const STROKE_PT = 5.6;
 export const TEXT_PT = 28;
+/** A medium step badge's diameter, in points. */
+export const STEP_PT = 40;
+
+/** The square a step badge fills, centred on its `at`, for its size and the capture's density. */
+export function stepBox(m: Extract<Mark, { kind: "step" }>, density: number): Box {
+  const d = STEP_PT * density * SIZE_SCALE[m.size ?? "m"];
+  return { x: m.at.x - d / 2, y: m.at.y - d / 2, w: d, h: d };
+}
 
 /**
  * A medium line's width in image pixels. Marks are sized in points, so they look the same on any
@@ -213,7 +221,7 @@ export function exportRect(
   marks: Mark[],
   width: number,
   height: number,
-  measureText: (m: Extract<Mark, { kind: "text" }>) => Box,
+  measureText: Measure,
   density = 1,
 ): Box {
   const w = strokeWidth(density);
@@ -264,7 +272,8 @@ export async function flatten(img: ImageBitmap, marks: Mark[], density = 1): Pro
   };
   // Text is measured with the font it is drawn in, on a scratch canvas.
   const probe = make(1, 1).ctx;
-  const measure = (m: Extract<Mark, { kind: "text" }>): Box => {
+  const measure = (m: Extract<Mark, { kind: "text" } | { kind: "step" }>): Box => {
+    if (m.kind === "step") return stepBox(m, density);
     const fontPx = fontSize(density, m.size);
     if (probe) probe.font = textFont(density, m.size);
     return layoutText(m, fontPx, (s) => (probe ? probe.measureText(s).width : s.length * fontPx * 0.6)).box;
