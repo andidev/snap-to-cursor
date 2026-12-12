@@ -6,6 +6,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("../src/screenshot/draw", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/screenshot/draw")>()),
   drawDoc: vi.fn(),
+  drawPreview: vi.fn(),
   flatten: vi.fn(),
 }));
 import type { ReactElement } from "react";
@@ -14,7 +15,7 @@ import enSettings from "../../../locales/en/settings.ftl?raw";
 import { Provider } from "../src/i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { drawDoc, flatten } from "../src/screenshot/draw";
+import { drawDoc, drawPreview, flatten } from "../src/screenshot/draw";
 import { stepLabels, type Mark } from "../src/screenshot/marks";
 import Editor from "../src/screenshot/Editor";
 
@@ -310,8 +311,8 @@ describe("screenshot editor", () => {
   it("the_preview_follows_the_pointer_only_with_the_step_tool", async () => {
     const stage = await renderEditor();
     const preview = () => {
-      const c = vi.mocked(drawDoc).mock.calls;
-      return c[c.length - 1][5];
+      const c = vi.mocked(drawPreview).mock.calls;
+      return c[c.length - 1][2];
     };
     fireEvent.mouseMove(window, { clientX: 200, clientY: 200 });
     expect(preview()).toBeUndefined();
@@ -325,11 +326,23 @@ describe("screenshot editor", () => {
     expect(preview()).toBeUndefined();
   });
 
+  it("moving_the_step_preview_never_repaints_the_image", async () => {
+    await renderEditor();
+    key("n");
+    fireEvent.mouseMove(window, { clientX: 220, clientY: 240 });
+    const before = vi.mocked(drawDoc).mock.calls.length;
+    fireEvent.mouseMove(window, { clientX: 260, clientY: 280 });
+    fireEvent.mouseMove(window, { clientX: 300, clientY: 320 });
+    expect(vi.mocked(drawDoc).mock.calls.length).toBe(before);
+    const c = vi.mocked(drawPreview).mock.calls;
+    expect(c[c.length - 1][2]).toMatchObject({ at: { x: 300, y: 320 } });
+  });
+
   it("the_step_preview_stays_off_the_bar_and_the_mark_menu", async () => {
     const stage = await renderEditor();
     const preview = () => {
-      const c = vi.mocked(drawDoc).mock.calls;
-      return c[c.length - 1][5];
+      const c = vi.mocked(drawPreview).mock.calls;
+      return c[c.length - 1][2];
     };
     key("n");
     fireEvent.mouseMove(screen.getByRole("button", { name: "Step" }), { clientX: 400, clientY: 570 });
@@ -344,8 +357,8 @@ describe("screenshot editor", () => {
   it("the_step_preview_stays_off_the_title_bar_strip", async () => {
     await renderEditor();
     const preview = () => {
-      const c = vi.mocked(drawDoc).mock.calls;
-      return c[c.length - 1][5];
+      const c = vi.mocked(drawPreview).mock.calls;
+      return c[c.length - 1][2];
     };
     key("n");
     const strip = document.createElement("div");
@@ -359,8 +372,8 @@ describe("screenshot editor", () => {
   it("the_step_preview_stays_hidden_while_a_text_is_edited", async () => {
     const stage = await renderEditor();
     const preview = () => {
-      const c = vi.mocked(drawDoc).mock.calls;
-      return c[c.length - 1][5];
+      const c = vi.mocked(drawPreview).mock.calls;
+      return c[c.length - 1][2];
     };
     fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
     fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "Hi" } });
@@ -942,6 +955,7 @@ describe("screenshot editor", () => {
     click(stage, 100, 100);
     expect(screen.getByRole("button", { name: "Small" }).textContent).toBe("S");
     expect(screen.getByRole("button", { name: "Large" }).textContent).toBe("L");
+    localStorage.removeItem("snaptocursor.editor.step-style");
   });
 
   it("backspace_deletes_the_selected_mark", async () => {

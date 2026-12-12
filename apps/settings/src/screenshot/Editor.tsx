@@ -10,7 +10,7 @@ import {
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { drawDoc, flatten, fontSize, stepBox, strokeWidth, textFont } from "./draw";
+import { drawDoc, drawPreview, flatten, fontSize, stepBox, strokeWidth, textFont } from "./draw";
 import { layoutText, LINE_HEIGHT } from "./text";
 import { gestureMark, gestureMarks, handleAt, handleCursor, handles, markBounds, moveBy, withoutBend, type Gesture, type Mods, type Tool } from "./gesture";
 import { bendSpots } from "./curve";
@@ -274,6 +274,7 @@ function ScreenshotEditor() {
   );
   const [view, setView] = useState({ w: window.innerWidth, h: window.innerHeight });
   const canvas = useRef<HTMLCanvasElement>(null);
+  const overlay = useRef<HTMLCanvasElement>(null);
   /** The box exactly over the image: marks' overlays are placed relative to it. */
   const stage = useRef<HTMLDivElement>(null);
 
@@ -366,15 +367,22 @@ function ScreenshotEditor() {
 
   useLayoutEffect(() => {
     const ctx = canvas.current?.getContext("2d");
-    // With the Step tool, a faint copy of the next badge follows the pointer.
+    if (ctx && bitmap) drawDoc(ctx, bitmap, shown, frame, density);
+    // The frame follows the window's size, which `canvasW`/`canvasH` carry.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bitmap, shown, canvasW, canvasH, frame.x, frame.y, density]);
+
+  // With the Step tool, a faint copy of the next badge follows the pointer, on a canvas of its
+  // own so a move never repaints the image.
+  useLayoutEffect(() => {
+    const ctx = overlay.current?.getContext("2d");
     const preview: StepMark | undefined =
       tool === "step" && hover
         ? { id: "preview", kind: "step", at: hover, style: doc.lastStep ?? "number", color: doc.lastColor, size: doc.lastSize }
         : undefined;
-    if (ctx && bitmap) drawDoc(ctx, bitmap, shown, frame, density, preview);
-    // The frame follows the window's size, which `canvasW`/`canvasH` carry.
+    if (ctx) drawPreview(ctx, shown, preview, frame, density);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bitmap, shown, canvasW, canvasH, frame.x, frame.y, density, hover, tool]);
+  }, [shown, canvasW, canvasH, frame.x, frame.y, density, hover, tool, doc.lastStep, doc.lastColor, doc.lastSize]);
 
   // ---- Text ---------------------------------------------------------------------------------
 
@@ -827,6 +835,15 @@ function ScreenshotEditor() {
       {init && (
         <canvas
           ref={canvas}
+          width={canvasW}
+          height={canvasH}
+          className="pointer-events-none fixed inset-0 block"
+          style={{ width: view.w, height: view.h }}
+        />
+      )}
+      {init && (
+        <canvas
+          ref={overlay}
           width={canvasW}
           height={canvasH}
           className="pointer-events-none fixed inset-0 block"
