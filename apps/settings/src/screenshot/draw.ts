@@ -109,8 +109,7 @@ export type Frame = { x: number; y: number; w: number; h: number };
  * Paints the image and the marks. Marks are in image pixels; `frame` puts the image on a larger
  * canvas (the editor's room around it, or an export grown to fit marks drawn outside it),
  * which is transparent outside the image. Without `frame` the canvas is the image. `density` is
- * the capture's pixels per point, which sizes the marks. `preview` is a step badge drawn faint on
- * top, numbered as if it were added to `marks`.
+ * the capture's pixels per point, which sizes the marks.
  */
 export function drawDoc(
   ctx: CanvasRenderingContext2D,
@@ -118,7 +117,6 @@ export function drawDoc(
   marks: Mark[],
   frame: Frame = { x: 0, y: 0, w: ctx.canvas.width, h: ctx.canvas.height },
   density = 1,
-  preview?: StepMark,
 ): void {
   const w = strokeWidth(density);
   const grown = frame.x !== 0 || frame.y !== 0 || frame.w !== ctx.canvas.width || frame.h !== ctx.canvas.height;
@@ -204,13 +202,28 @@ export function drawDoc(
   // Badges go last so nothing hides a number; among themselves they keep mark order.
   const labels = stepLabels(marks);
   for (const m of marks) if (m.kind === "step") paintStep(ctx, m, labels.get(m.id) ?? "", density, w);
-  if (preview) {
-    const next = marks.filter((m) => m.kind === "step" && m.style === preview.style).length + 1;
-    ctx.save();
-    ctx.globalAlpha = 0.45;
-    paintStep(ctx, preview, stepLabel(preview.style, next), density, w);
-    ctx.restore();
-  }
+  ctx.restore();
+}
+
+/**
+ * Paints the Step tool's preview, a faint copy of the next badge numbered as if it were added to
+ * `marks`, on its own canvas laid over the editor's: a pointer move redraws only this, never the
+ * image and its hidden parts. Without `preview` the canvas is just cleared.
+ */
+export function drawPreview(
+  ctx: CanvasRenderingContext2D,
+  marks: Mark[],
+  preview: StepMark | undefined,
+  frame: Frame = { x: 0, y: 0, w: ctx.canvas.width, h: ctx.canvas.height },
+  density = 1,
+): void {
+  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  if (!preview) return;
+  const next = marks.filter((m) => m.kind === "step" && m.style === preview.style).length + 1;
+  ctx.save();
+  ctx.translate(frame.x, frame.y);
+  ctx.globalAlpha = 0.45;
+  paintStep(ctx, preview, stepLabel(preview.style, next), density, strokeWidth(density));
   ctx.restore();
 }
 

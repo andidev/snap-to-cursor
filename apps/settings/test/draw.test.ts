@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arrowGeometry, clampToCanvas, drawDoc, exportRect, fontSize, stepBox, stepFont, strokeWidth, textFont } from "../src/screenshot/draw";
+import { arrowGeometry, clampToCanvas, drawDoc, exportRect, fontSize, stepBox, stepFont, strokeWidth, textFont, drawPreview } from "../src/screenshot/draw";
 import { HIDE_BOX } from "../src/screenshot/hide";
 import type { Mark, StepMark } from "../src/screenshot/marks";
 
@@ -271,11 +271,17 @@ describe("step badges", () => {
 
   it("the_preview_is_drawn_faint_with_the_next_number", () => {
     const { ctx, calls, states } = fakeCtx();
-    drawDoc(ctx, img, [step("a"), step("b")], undefined, 1, step("p"));
+    drawPreview(ctx, [step("a"), step("b")], step("p"));
     const at = calls.flatMap((c, i) => (c.k === "fillText" ? [i] : []));
-    expect(calls[at.at(-1)!].args[0]).toBe("3");
-    expect(states[at.at(-1)!].alpha).toBe(0.45);
-    expect(states[at[0]].alpha).not.toBe(0.45);
+    expect(at).toHaveLength(1);
+    expect(calls[at[0]].args[0]).toBe("3");
+    expect(states[at[0]].alpha).toBe(0.45);
+  });
+
+  it("the_preview_canvas_is_only_cleared_without_a_preview", () => {
+    const { ctx, calls } = fakeCtx();
+    drawPreview(ctx, [step("a")], undefined);
+    expect(calls.map((c) => c.k)).toEqual(["clearRect"]);
   });
 
   it("export_grows_to_take_in_a_step_past_the_edge", () => {
