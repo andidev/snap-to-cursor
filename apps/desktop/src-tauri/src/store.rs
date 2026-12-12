@@ -158,6 +158,11 @@ impl Store {
         Store { captures_dir }
     }
 
+    /// Where captures are saved.
+    pub fn captures_dir(&self) -> &Path {
+        &self.captures_dir
+    }
+
     /// A fresh `rec_<id>/` folder for a recording, with its id.
     pub fn new_recording_dir(&self) -> std::io::Result<(String, PathBuf)> {
         let id = format!(
@@ -304,6 +309,44 @@ impl Store {
             path: final_path,
             mime: meta.mime,
             bytes: bytes.len() as u64,
+            captured_at: now,
+            prompt: meta.prompt,
+            origin: meta.origin,
+            name: file_name,
+            media: None,
+        })
+    }
+
+    /// Takes a file already written in full (`part`, an upload's pieces) as a capture: the same
+    /// naming, record and quarantine as `save_stream`, renamed into place rather than copied. On
+    /// failure `part` is removed.
+    pub fn adopt_file(&self, meta: SaveMeta, part: &Path) -> Result<CaptureRecord, StoreError> {
+        let adopted = (|| {
+            std::fs::create_dir_all(&self.captures_dir)?;
+            let bytes = std::fs::metadata(part)?.len();
+            let (now, file_name, name) = self.plan(&meta);
+            let final_path = self.captures_dir.join(&name);
+            std::fs::rename(part, &final_path)?;
+            std::io::Result::Ok((now, file_name, final_path, bytes))
+        })();
+        let (now, file_name, final_path, bytes) = match adopted {
+            Ok(a) => a,
+            Err(e) => {
+                let _ = std::fs::remove_file(part);
+                return Err(e.into());
+            }
+        };
+        if meta.kind == CaptureKind::File {
+            if let Err(e) = quarantine(&final_path) {
+                eprintln!("could not quarantine {}: {e}", final_path.display());
+            }
+        }
+        Ok(CaptureRecord {
+            request_id: meta.request_id,
+            kind: meta.kind,
+            path: final_path,
+            mime: meta.mime,
+            bytes,
             captured_at: now,
             prompt: meta.prompt,
             origin: meta.origin,
@@ -611,6 +654,54 @@ pub(crate) mod tests {
         assert!(re_ok, "unexpected name {name}");
         // Only the capture itself: no JSON sidecar, no leftover .part file.
         assert_eq!(entries(&dir.path().join("captures")), vec![name]);
+    }
+
+    #[test]
+    fn adopt_file_renames_with_the_same_naming_and_quarantine() {
+        let dir = tempfile::tempdir().unwrap();
+        let caps = dir.path().join("captures");
+        let store = Store::new(caps.clone());
+        std::fs::create_dir_all(&caps).unwrap();
+        let part = caps.join("upload.part");
+        std::fs::write(&part, b"PK zip").unwrap();
+        let m = SaveMeta {
+            kind: CaptureKind::File,
+            origin: Origin::Owner,
+            mime: "application/zip".into(),
+            original_name: "../a b.zip".into(),
+            ..meta()
+        };
+        let rec = store.adopt_file(m, &part).unwrap();
+        assert_eq!(rec.bytes, 6);
+        assert_eq!(rec.name.as_deref(), Some("a b.zip"));
+        assert_eq!(rec.origin, Origin::Owner);
+        let name = rec.path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            name.contains("_file_") && name.ends_with("_a b.zip"),
+            "{name}"
+        );
+        assert_eq!(std::fs::read(&rec.path).unwrap(), b"PK zip");
+        // Renamed, not copied: only the capture is left.
+        assert_eq!(entries(&caps), vec![name]);
+        if !cfg!(target_os = "linux") {
+            let attr = quarantine_attr(&rec.path).expect("downloaded-file mark");
+            assert!(is_our_mark(&attr), "{attr:?}");
+        }
+        // A photo is named by its type and not quarantined.
+        let part = caps.join("photo.part");
+        std::fs::write(&part, b"jpg").unwrap();
+        let rec = store.adopt_file(meta(), &part).unwrap();
+        assert!(rec.path.to_string_lossy().ends_with(".jpg"));
+        assert_eq!(quarantine_attr(&rec.path), None);
+        assert!(!part.exists());
+    }
+
+    #[test]
+    fn adopt_file_without_the_part_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("captures"));
+        let r = store.adopt_file(meta(), &dir.path().join("missing.part"));
+        assert!(matches!(r, Err(StoreError::Io(_))));
     }
 
     #[tokio::test]

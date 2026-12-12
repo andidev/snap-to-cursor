@@ -5,7 +5,7 @@
 //! `b64u` is base64url without padding. `aad([..])` joins its parts with `\n`. `seal_raw` is
 //! XChaCha20-Poly1305 under the phone key: 24-byte random nonce ‖ ciphertext ‖ 16-byte tag.
 //!
-//! ## Requests (every `/api/*` route but `/api/events`)
+//! ## Requests (every `/api/*` route but `/api/events` and upload pieces)
 //!
 //! Headers:
 //! - `X-Phone: <phone_id>` (from the `/pair/key` or `/pair/{id}` answer)
@@ -21,8 +21,6 @@
 //!   the route takes.
 //! - A request **without a body** (GET, or a POST with nothing to say): header
 //!   `X-Seal: b64u(seal_raw(key, req_aad, b""))`.
-//! - For now only, `POST /api/captures` and `POST /api/requests/{id}/capture` carry their
-//!   multipart body as is, with `X-Seal` over the empty body (uploads go in pieces later).
 //!
 //! Either way the computer opens the seal, which proves the key and binds method, path, time
 //! and nonce. A sealed body may be at most [`SEALED_BODY_LIMIT`] bytes (else 413, plain).
@@ -43,6 +41,49 @@
 //! - 400 `{"reason": "stale_time", "time_ms"}`: `X-Time` missing, or more than
 //!   [`WINDOW_MS`] off the computer's clock. The phone takes `time_ms` and retries once.
 //! - 409 `{"reason": "replayed", "time_ms"}`: this phone's nonce was already used in the window.
+//!
+//! ## Uploads in pieces (`crate::phone_uploads`)
+//!
+//! A photo, video or file, whether the owner sends it or it answers an agent's request, goes in
+//! pieces of `PIECE_BYTES` = 4 194 304 bytes of plaintext (the last one shorter), so a dropped
+//! connection resends only the piece in flight. Pieces may go in any order, two at a time.
+//!
+//! 1. `POST /api/uploads`, a sealed request with the JSON
+//!    `{"name": <file name>, "type": <MIME type, may be "">, "size": <bytes>,
+//!    "request_id"?: <the agent request it answers>}`.
+//!    200 `{"upload_id": <b64u(16 random bytes)>, "piece_bytes": 4194304}`. The file then has
+//!    `count = ceil(size / 4194304)` pieces, numbered from 0. Refused: 400 for `size` 0 or a
+//!    malformed body; 413 when `size` is over the upload cap; 404 (request gone) or 409 (request
+//!    already answered) for `request_id`.
+//! 2. `PUT /api/uploads/{upload_id}/{n}` for each piece, `n` in decimal. Headers `X-Phone`,
+//!    `X-Time` and `X-Nonce` as for any request (a new nonce for every attempt), **no** `X-Seal`;
+//!    `Content-Type: application/octet-stream`; the body is
+//!    `seal_raw(key, aad(["piece", upload_id, n, last, time_ms, nonce]), piece)` with `last` = `"1"`
+//!    for the final piece (`n == count - 1`) and `"0"` otherwise, `time_ms` and `nonce` as sent
+//!    in the headers. Piece `n` is bytes `n * 4194304 ..` of the file; every piece but the last is
+//!    exactly 4194304 bytes. The answers are never sealed:
+//!    - 204: written (sending a piece again rewrites it; harmless).
+//!    - 400 `{"reason": "bad_piece"}`: the seal doesn't open for this upload, `n` and `last`.
+//!    - 400 (text): `n` past the end, or the wrong length for piece `n`.
+//!    - 404 (text): no such upload for this phone (finished, cancelled, swept, or another
+//!      phone's).
+//!    - 413 (text): a body over the piece and its 40-byte seal (with a little slack), refused
+//!      from its `Content-Length` before it is read.
+//!    - The header refusals below (401 `unknown_phone`, 400 `stale_time`, 401 `bad_seal` for a
+//!      malformed nonce, 409 `replayed`).
+//! 3. `GET /api/uploads/{upload_id}`, sealed: `{"received": [n, …] (ascending), "size"}`, so a
+//!    phone back from a lost connection or a locked screen sends only the missing pieces. 404
+//!    when the upload is gone.
+//! 4. `POST /api/uploads/{upload_id}/finish`, sealed, no body. With every piece in: what sending
+//!    the file whole gave: for a free capture 200 `{"id", "kind", "delivery"}`, for a request
+//!    201 `{"ok": true}` (or 404/409 when the request was answered or went away meanwhile; the
+//!    file is dropped). With pieces missing: 409 `{"missing": [n, …]}`, and the upload stays
+//!    open. 404 when the upload is gone.
+//! 5. `DELETE /api/uploads/{upload_id}`, sealed, no body: cancels; 204, or 404 when gone.
+//!
+//! An upload belongs to the phone that opened it; to any other phone it is 404. One left
+//! untouched (no piece, status or create) for 10 minutes (`UPLOAD_IDLE`) is removed with what
+//! it received; the phone then says so and offers to send again.
 //!
 //! ## Event stream
 //!
@@ -203,17 +244,14 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }
 
-/// The checks every request and stream share, in order: a known phone, a time within the
-/// window, a well-formed nonce, the key (`proves`), and a nonce not seen before. The nonce is
-/// remembered only once the key checks, so nobody without it can fill the set.
-fn check(
+/// The checks that need no key, in order: a known phone, a time within the window, and a
+/// well-formed nonce. Returns the phone's id and key.
+fn check_headers(
     phones: &Phones,
-    replay: &Replay,
     id: Option<&str>,
     time: Option<&str>,
     nonce: Option<&str>,
-    proves: impl FnOnce(&[u8; 32]) -> bool,
-) -> Result<[u8; 32], Refusal> {
+) -> Result<(String, [u8; 32]), Refusal> {
     let phone = id
         .and_then(|id| phones.get(id))
         .ok_or(Refusal::UnknownPhone)?;
@@ -227,13 +265,95 @@ fn check(
     let nonce_ok = nonce
         .and_then(|n| URL_SAFE_NO_PAD.decode(n).ok())
         .is_some_and(|n| n.len() == NONCE_LEN);
-    if !nonce_ok || !proves(&phone.key) {
+    if !nonce_ok {
         return Err(Refusal::BadSeal);
     }
-    if !replay.first_use(&format!("{}\n{}", phone.id, nonce.unwrap_or_default())) {
+    Ok((phone.id, phone.key))
+}
+
+/// Records a proven request's nonce; refused when this phone already used it in the window.
+fn first_use(replay: &Replay, phone: &str, nonce: &str) -> Result<(), Refusal> {
+    if !replay.first_use(&format!("{phone}\n{nonce}")) {
         return Err(Refusal::Replayed);
     }
-    Ok(phone.key)
+    Ok(())
+}
+
+/// The checks every request and stream share, in order: [`check_headers`], the key (`proves`),
+/// and a nonce not seen before. The nonce is remembered only once the key checks, so nobody
+/// without it can fill the set.
+fn check(
+    phones: &Phones,
+    replay: &Replay,
+    id: Option<&str>,
+    time: Option<&str>,
+    nonce: Option<&str>,
+    proves: impl FnOnce(&[u8; 32]) -> bool,
+) -> Result<[u8; 32], Refusal> {
+    let (phone, key) = check_headers(phones, id, time, nonce)?;
+    if !proves(&key) {
+        return Err(Refusal::BadSeal);
+    }
+    first_use(replay, &phone, nonce.unwrap_or_default())?;
+    Ok(key)
+}
+
+/// A piece upload (`PUT /api/uploads/{id}/{n}`) whose headers check out. Its body, not an
+/// `X-Seal`, proves the key: the route opens it with [`PieceAuth::open`] once it knows whether
+/// the piece is the last.
+#[derive(Clone)]
+pub struct PieceAuth {
+    pub phone: String,
+    key: [u8; 32],
+    time: String,
+    nonce: String,
+}
+
+/// Why a piece's body didn't open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PieceRefusal {
+    /// The seal doesn't check for this upload, piece number and last-piece flag.
+    BadPiece,
+    Replayed,
+}
+
+/// Checks a piece's `X-Phone`, `X-Time` and `X-Nonce`; the body is checked later.
+pub fn verify_piece_headers(phones: &Phones, headers: &HeaderMap) -> Result<PieceAuth, Refusal> {
+    let id = header(headers, "x-phone");
+    let time = header(headers, "x-time");
+    let nonce = header(headers, "x-nonce");
+    let (phone, key) = check_headers(phones, id, time, nonce)?;
+    Ok(PieceAuth {
+        phone,
+        key,
+        time: time.unwrap_or_default().to_string(),
+        nonce: nonce.unwrap_or_default().to_string(),
+    })
+}
+
+impl PieceAuth {
+    /// Opens piece `n` of `upload_id`; `last` is what the computer expects from the upload's
+    /// size. Its nonce is remembered only once it opens.
+    pub fn open(
+        &self,
+        replay: &Replay,
+        upload_id: &str,
+        n: u64,
+        last: bool,
+        body: &[u8],
+    ) -> Result<Vec<u8>, PieceRefusal> {
+        let a = aad(&[
+            "piece",
+            upload_id,
+            &n.to_string(),
+            if last { "1" } else { "0" },
+            &self.time,
+            &self.nonce,
+        ]);
+        let plain = open_raw(&self.key, &a, body).ok_or(PieceRefusal::BadPiece)?;
+        first_use(replay, &self.phone, &self.nonce).map_err(|_| PieceRefusal::Replayed)?;
+        Ok(plain)
+    }
 }
 
 /// Checks a request's `X-Phone`, `X-Time`, `X-Nonce` and seal. `body` is the sealed body, or

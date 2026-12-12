@@ -27,7 +27,7 @@ use snaptocursor::phone_server::{self, PhoneState, Presence};
 use snaptocursor::phones::Phones;
 use snaptocursor::queue::{Outcome, PendingRequest, Queue};
 use snaptocursor::store::{CaptureKind, CaptureRecord, Store};
-use support::phone_client::{Body, PhoneClient};
+use support::phone_client::PhoneClient;
 
 #[derive(Default)]
 struct FakeMedia {
@@ -994,17 +994,9 @@ async fn latest_ignores_agent_captures() {
         call("request_photo", serde_json::json!({"prompt": "x"})),
     );
     let req = next_pending(&e.queue).await;
-    let part = reqwest::multipart::Part::bytes(b"photo bytes".to_vec())
-        .file_name("a.jpg")
-        .mime_str("image/jpeg")
-        .unwrap();
     let paired = PhoneClient::pair(&format!("http://{phone}"), &token).await;
     let res = paired
-        .send_once(
-            reqwest::Method::POST,
-            &format!("/api/requests/{}/capture", req.id),
-            Body::Multipart(reqwest::multipart::Form::new().part("file", part)),
-        )
+        .upload("a.jpg", "image/jpeg", b"photo bytes", Some(&req.id))
         .await;
     assert_eq!(res.status, 201);
     let answered = task.await.unwrap();
@@ -1117,17 +1109,9 @@ async fn free_capture_through_phone_server_is_the_latest() {
             .await
             .unwrap()
     });
-    let part = reqwest::multipart::Part::bytes(b"photo bytes".to_vec())
-        .file_name("IMG_0001.JPG")
-        .mime_str("image/jpeg")
-        .unwrap();
     let paired = PhoneClient::pair(&format!("http://{phone}"), &token).await;
     let res = paired
-        .send_once(
-            reqwest::Method::POST,
-            "/api/captures",
-            Body::Multipart(reqwest::multipart::Form::new().part("file", part)),
-        )
+        .upload("IMG_0001.JPG", "image/jpeg", b"photo bytes", None)
         .await;
     assert_eq!(res.status, 200);
     let body = res.json();

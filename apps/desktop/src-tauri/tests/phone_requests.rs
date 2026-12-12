@@ -9,7 +9,7 @@ use snaptocursor::phone_server::{router, PhoneState, Presence};
 use snaptocursor::phones::Phones;
 use snaptocursor::queue::{Outcome, PendingRequest, Queue, WaitResult};
 use snaptocursor::store::{CaptureKind, Store};
-use support::phone_client::{Answer, Body, Events, PhoneClient};
+use support::phone_client::{Answer, Events, PhoneClient};
 
 struct Env {
     base: String,
@@ -52,26 +52,13 @@ async fn serve() -> Env {
     serve_with_cap(1024).await
 }
 
-fn form(bytes: Vec<u8>, mime: &str, name: &str) -> reqwest::multipart::Form {
-    let part = reqwest::multipart::Part::bytes(bytes)
-        .file_name(name.to_string())
-        .mime_str(mime)
-        .unwrap();
-    reqwest::multipart::Form::new().part("file", part)
-}
-
-fn capture_path(id: &str) -> String {
-    format!("/api/requests/{id}/capture")
-}
-
-async fn upload(e: &Env, id: &str, form: reqwest::multipart::Form) -> Answer {
-    e.phone
-        .send_once(Method::POST, &capture_path(id), Body::Multipart(form))
-        .await
+/// Answers request `id` with a file, in pieces.
+async fn upload(e: &Env, id: &str, bytes: &[u8], mime: &str, name: &str) -> Answer {
+    e.phone.upload(name, mime, bytes, Some(id)).await
 }
 
 async fn capture(e: &Env, id: &str, mime: &str) -> Answer {
-    upload(e, id, form(b"sample bytes".to_vec(), mime, "IMG_0001.JPG")).await
+    upload(e, id, b"sample bytes", mime, "IMG_0001.JPG").await
 }
 
 async fn decline(e: &Env, id: &str, body: serde_json::Value) -> Answer {
@@ -146,12 +133,7 @@ async fn any_kind_answers_a_request_and_keeps_its_own_kind() {
 
     // A file keeps its own (sanitized) name, as a free capture's does.
     let file = e.queue.create(CaptureKind::Photo, "x".into(), None, 1);
-    let res = upload(
-        &e,
-        &file.id,
-        form(b"%PDF-1.7".to_vec(), "application/pdf", "notes.pdf"),
-    )
-    .await;
+    let res = upload(&e, &file.id, b"%PDF-1.7", "application/pdf", "notes.pdf").await;
     assert_eq!(res.status, 201);
     let (kind, path) = answered_kind(&e, &file.id).await;
     assert_eq!(kind, CaptureKind::File);
@@ -166,7 +148,7 @@ async fn any_kind_answers_a_request_and_keeps_its_own_kind() {
 async fn capture_over_cap_is_413_and_request_stays_pending() {
     let e = serve_with_cap(10).await;
     let req = e.queue.create(CaptureKind::Photo, "x".into(), None, 1);
-    let res = upload(&e, &req.id, form(vec![7u8; 11], "image/jpeg", "big.jpg")).await;
+    let res = upload(&e, &req.id, &[7u8; 11], "image/jpeg", "big.jpg").await;
     assert_eq!(res.status, 413);
     assert_eq!(e.queue.pending().len(), 1);
     let captures = e.dir.path().join("captures");
@@ -174,30 +156,38 @@ async fn capture_over_cap_is_413_and_request_stays_pending() {
 }
 
 #[tokio::test]
-async fn declared_content_length_over_limit_is_413_without_body() {
+async fn declared_piece_length_over_limit_is_413_without_body() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let e = serve_with_cap(10).await;
     let req = e.queue.create(CaptureKind::Photo, "x".into(), None, 1);
+    let created = e
+        .phone
+        .create_upload("a.jpg", "image/jpeg", 10, Some(&req.id))
+        .await;
+    assert_eq!(created.status, 200);
+    let id = created.json()["upload_id"].as_str().unwrap().to_string();
     let addr = e.base.trim_start_matches("http://");
     let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
-    let path = capture_path(&req.id);
+    let path = format!("/api/uploads/{id}/0");
     let auth = e
         .phone
-        .build(
-            Method::POST,
-            &path,
-            Body::None,
+        .build_piece(
+            &id,
+            0,
+            true,
+            b"",
             e.phone.time_ms(),
             &support::phone_client::fresh_nonce(),
         )
         .build()
         .unwrap();
-    let auth: String = ["X-Phone", "X-Time", "X-Nonce", "X-Seal"]
+    let auth: String = ["X-Phone", "X-Time", "X-Nonce"]
         .iter()
         .map(|h| format!("{h}: {}\r\n", auth.headers()[*h].to_str().unwrap()))
         .collect();
+    // One piece and its seal are a little over 4 MiB: 5 MB is refused before it is read.
     let head = format!(
-        "POST {path} HTTP/1.1\r\nHost: {addr}\r\n{auth}Content-Type: multipart/form-data; boundary=x\r\nContent-Length: 5000000\r\nConnection: close\r\n\r\n",
+        "PUT {path} HTTP/1.1\r\nHost: {addr}\r\n{auth}Content-Type: application/octet-stream\r\nContent-Length: 5000000\r\nConnection: close\r\n\r\n",
     );
     conn.write_all(head.as_bytes()).await.unwrap();
     let mut buf = vec![0u8; 256];

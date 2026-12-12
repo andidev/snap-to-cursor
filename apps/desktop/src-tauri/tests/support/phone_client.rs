@@ -76,9 +76,10 @@ pub enum Body {
     Json(Value),
     /// Raw bytes, sealed as the request body.
     Raw(Vec<u8>),
-    /// A multipart form sent as is, `X-Seal` over the empty body (until uploads go in pieces).
-    Multipart(reqwest::multipart::Form),
 }
+
+/// Plaintext bytes per upload piece; the last piece is shorter.
+pub const PIECE_BYTES: usize = 4_194_304;
 
 impl PhoneClient {
     /// Pairs a new phone by the QR code's `secret`.
@@ -159,10 +160,99 @@ impl PhoneClient {
             Body::Raw(bytes) => req
                 .header("Content-Type", "application/octet-stream")
                 .body(seal_raw(&self.key, &a, &bytes)),
-            Body::Multipart(form) => req
-                .header("X-Seal", b64(&seal_raw(&self.key, &a, b"")))
-                .multipart(form),
         }
+    }
+
+    /// `PUT /api/uploads/{id}/{n}` as sent, with an explicit time and nonce: the body is the
+    /// piece sealed over `aad(["piece", id, n, last, time, nonce])`, with no `X-Seal`.
+    pub fn build_piece(
+        &self,
+        upload_id: &str,
+        n: usize,
+        last: bool,
+        bytes: &[u8],
+        time_ms: u64,
+        nonce: &str,
+    ) -> reqwest::RequestBuilder {
+        let t = time_ms.to_string();
+        let a = aad(&[
+            "piece",
+            upload_id,
+            &n.to_string(),
+            if last { "1" } else { "0" },
+            &t,
+            nonce,
+        ]);
+        self.http
+            .put(format!("{}/api/uploads/{upload_id}/{n}", self.base))
+            .header("X-Phone", &self.id)
+            .header("X-Time", &t)
+            .header("X-Nonce", nonce)
+            .header("Content-Type", "application/octet-stream")
+            .timeout(Duration::from_secs(30))
+            .body(seal_raw(&self.key, &a, bytes))
+    }
+
+    /// Sends piece `n` (its answer is never sealed).
+    pub async fn put_piece(&self, upload_id: &str, n: usize, last: bool, bytes: &[u8]) -> Answer {
+        let nonce = fresh_nonce();
+        let req = self.build_piece(upload_id, n, last, bytes, self.time_ms(), &nonce);
+        let path = format!("/api/uploads/{upload_id}/{n}");
+        self.answer(req, &Method::PUT, &path, &nonce).await
+    }
+
+    /// `POST /api/uploads`: opens an upload; its answer carries `upload_id`.
+    pub async fn create_upload(
+        &self,
+        name: &str,
+        mime: &str,
+        size: usize,
+        request_id: Option<&str>,
+    ) -> Answer {
+        let mut body = json!({ "name": name, "type": mime, "size": size });
+        if let Some(id) = request_id {
+            body["request_id"] = json!(id);
+        }
+        self.send(Method::POST, "/api/uploads", Some(body)).await
+    }
+
+    /// Sends every piece of `bytes`, in `order` (piece numbers), for an open upload.
+    pub async fn put_pieces(&self, upload_id: &str, bytes: &[u8], order: &[usize]) {
+        let count = bytes.len().div_ceil(PIECE_BYTES);
+        for &n in order {
+            let piece = &bytes[n * PIECE_BYTES..((n + 1) * PIECE_BYTES).min(bytes.len())];
+            let res = self.put_piece(upload_id, n, n + 1 == count, piece).await;
+            assert_eq!(res.status, 204, "piece {n}: {res:?}");
+        }
+    }
+
+    /// `POST /api/uploads/{id}/finish`.
+    pub async fn finish_upload(&self, upload_id: &str) -> Answer {
+        let path = format!("/api/uploads/{upload_id}/finish");
+        self.send(Method::POST, &path, None).await
+    }
+
+    /// A whole upload, as the phone page sends a file: create, every piece in order, finish.
+    /// Returns the first answer that isn't a success: create's refusal, or finish's answer.
+    pub async fn upload(
+        &self,
+        name: &str,
+        mime: &str,
+        bytes: &[u8],
+        request_id: Option<&str>,
+    ) -> Answer {
+        let created = self
+            .create_upload(name, mime, bytes.len(), request_id)
+            .await;
+        if created.status != 200 {
+            return created;
+        }
+        let v = created.json();
+        assert_eq!(v["piece_bytes"], PIECE_BYTES, "{v}");
+        let id = v["upload_id"].as_str().unwrap().to_string();
+        let order: Vec<usize> = (0..bytes.len().div_ceil(PIECE_BYTES)).collect();
+        self.put_pieces(&id, bytes, &order).await;
+        self.finish_upload(&id).await
     }
 
     /// Sends a built request and opens its answer (sealed over `method`, `path`, `nonce`).
@@ -216,7 +306,7 @@ impl PhoneClient {
     }
 
     /// As the phone page does: a request refused for its time takes the computer's time from
-    /// the refusal and is sent again, once. Only for bodies that can be rebuilt (not multipart).
+    /// the refusal and is sent again, once.
     pub async fn send(&self, method: Method, path: &str, body: Option<Value>) -> Answer {
         let make = || match &body {
             Some(v) => Body::Json(v.clone()),

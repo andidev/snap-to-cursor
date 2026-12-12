@@ -24,6 +24,7 @@ pub mod phone_crypto;
 pub mod phone_name;
 pub mod phone_server;
 pub mod phone_service;
+pub mod phone_uploads;
 pub mod phones;
 pub mod platform;
 pub mod queue;

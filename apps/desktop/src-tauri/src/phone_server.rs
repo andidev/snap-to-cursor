@@ -8,12 +8,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -30,18 +30,15 @@ use crate::delivery::{
 use crate::media::{to_agent_jpeg, MediaBackend};
 use crate::pair_requests::{phone_label, PairRequests, Poll};
 use crate::phone_auth::{
-    self, time_ms, verify_events, verify_request, Replay, Verified, SEALED_BODY_LIMIT,
+    self, time_ms, verify_events, verify_piece_headers, verify_request, Replay, Verified,
+    SEALED_BODY_LIMIT,
 };
 use crate::phone_crypto::{derive_phone_key, KeyPair};
 use crate::phone_name::PhoneName;
+use crate::phone_uploads::{self, Uploads, PIECE_BODY_LIMIT};
 use crate::phones::Phones;
-use crate::queue::{Outcome, PendingRequest, Queue, QueueError};
-use crate::store::{
-    owner_extension, CaptureKind, CaptureRecord, Origin, SaveMeta, Store, StoreError,
-};
-
-/// Multipart framing overhead allowed on top of the file cap.
-const BODY_SLACK: u64 = 1 << 20;
+use crate::queue::{Outcome, Queue, QueueError};
+use crate::store::{owner_extension, CaptureKind, CaptureRecord, Store};
 
 #[derive(RustEmbed)]
 #[folder = "../../phone/dist"]
@@ -210,7 +207,9 @@ pub struct PhoneState {
     /// Recent `/pair/key` answers, so a retried (or replayed) request gets the same phone.
     recent_pairings: Arc<RecentPairings>,
     /// Request nonces already used, so a captured request can't be sent again.
-    replay: Arc<Replay>,
+    pub(crate) replay: Arc<Replay>,
+    /// Uploads under way; `.part` files in the store's folder.
+    pub uploads: Arc<Uploads>,
 }
 
 /// `PAIR_WAIT` in the app: under typical proxy and browser idle limits.
@@ -225,6 +224,7 @@ impl PhoneState {
         deps: DeliveryDeps,
     ) -> PhoneState {
         PhoneState {
+            uploads: Arc::new(Uploads::new(store.captures_dir().to_path_buf())),
             store,
             max_upload_bytes: MAX_UPLOAD_BYTES,
             phones,
@@ -501,7 +501,9 @@ fn valid_port(p: &str) -> bool {
 /// Every request must name this computer the way a phone does ([`host_allowed`]). Every
 /// `/api/*` request but the event stream (which checks its own URL) must also come from a paired
 /// phone, sealed with its key ([`crate::phone_auth`] has the format): its body is opened for the
-/// route, and the route's answer sealed. The page and its assets need nothing.
+/// route, and the route's answer sealed. An upload piece (`PUT /api/uploads/{id}/{n}`) only has
+/// its headers checked here: its route opens the body, which is its proof, and its answers are
+/// plain. The page and its assets need nothing.
 async fn require_phone(State(state): State<PhoneState>, req: Request, next: Next) -> Response {
     let host = req
         .headers()
@@ -522,9 +524,21 @@ async fn require_phone(State(state): State<PhoneState>, req: Request, next: Next
     let (mut parts, body) = req.into_parts();
     let method = parts.method.as_str().to_string();
     let path = parts.uri.path().to_string();
+    if parts.method == Method::PUT && is_piece_path(&path) {
+        // A piece's own seal proves the key; the route opens it once it knows the upload.
+        let auth = match verify_piece_headers(&state.phones, &parts.headers) {
+            Ok(auth) => auth,
+            Err(refusal) => return refusal.into_response(),
+        };
+        if declared_length(&parts.headers).is_some_and(|n| n > PIECE_BODY_LIMIT as u64) {
+            return (StatusCode::PAYLOAD_TOO_LARGE, "Too large").into_response();
+        }
+        parts.extensions.insert(auth);
+        return next.run(Request::from_parts(parts, body)).await;
+    }
     let (sealed, body) = if parts.headers.contains_key("x-seal") {
-        // No sealed body: only the multipart upload routes may carry a (plain) one.
-        if has_body(&parts.headers) && !plain_body_route(&path) {
+        // `X-Seal` seals an empty body: one that carries a body is refused.
+        if has_body(&parts.headers) {
             return phone_auth::Refusal::BadSeal.into_response();
         }
         (None, body)
@@ -546,6 +560,7 @@ async fn require_phone(State(state): State<PhoneState>, req: Request, next: Next
         Err(refusal) => return refusal.into_response(),
     };
     state.phones.touch(&verified.phone);
+    parts.extensions.insert(PhoneId(verified.phone.clone()));
     let body = if sealed.is_some() {
         parts.headers.insert(
             header::CONTENT_TYPE,
@@ -562,6 +577,10 @@ async fn require_phone(State(state): State<PhoneState>, req: Request, next: Next
     seal_answer(&verified, res).await
 }
 
+/// The phone a sealed request proved, for the routes that need to know which (uploads).
+#[derive(Clone)]
+pub(crate) struct PhoneId(pub String);
+
 /// Whether the request declares a body.
 fn has_body(headers: &HeaderMap) -> bool {
     headers.contains_key(header::TRANSFER_ENCODING)
@@ -571,14 +590,19 @@ fn has_body(headers: &HeaderMap) -> bool {
             .is_some_and(|v| v.trim() != "0")
 }
 
-/// The multipart upload routes, whose body goes as is (with `X-Seal` over the empty body) until
-/// uploads go in sealed pieces.
-fn plain_body_route(path: &str) -> bool {
-    path == "/api/captures"
-        || path
-            .strip_prefix("/api/requests/")
-            .and_then(|rest| rest.strip_suffix("/capture"))
-            .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+/// The body length the request declares, if it does.
+fn declared_length(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse().ok())
+}
+
+/// `/api/uploads/{id}/{n}`: with `PUT`, a piece, whose body is sealed on its own.
+fn is_piece_path(path: &str) -> bool {
+    path.strip_prefix("/api/uploads/")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(id, n)| !id.is_empty() && !n.is_empty() && !n.contains('/'))
 }
 
 /// Seals a route's 2xx or 4xx answer that has a body; others go as they are.
@@ -710,20 +734,23 @@ pub async fn serve(listener: tokio::net::TcpListener, state: PhoneState) -> std:
 }
 
 pub fn router(state: PhoneState) -> Router {
-    // Multipart framing adds a little on top of the file itself; the store enforces the exact cap.
-    let body_limit =
-        usize::try_from(state.max_upload_bytes.saturating_add(BODY_SLACK)).unwrap_or(usize::MAX);
+    state.uploads.start_sweeper();
     Router::new()
         .route("/api/state", get(state_route))
         .route("/api/events", get(events))
-        .route("/api/captures", post(free_capture))
+        .route("/api/uploads", post(phone_uploads::create))
+        .route(
+            "/api/uploads/{id}",
+            get(phone_uploads::status).delete(phone_uploads::cancel),
+        )
+        .route("/api/uploads/{id}/{n}", put(phone_uploads::put_piece))
+        .route("/api/uploads/{id}/finish", post(phone_uploads::finish))
         .route(
             "/api/delivery",
             get(get_delivery)
                 .put(put_delivery)
                 .layer(DefaultBodyLimit::max(DELIVERY_BODY_LIMIT)),
         )
-        .route("/api/requests/{id}/capture", post(capture))
         .route(
             "/api/requests/{id}/decline",
             post(decline).layer(DefaultBodyLimit::max(DECLINE_BODY_LIMIT)),
@@ -737,7 +764,6 @@ pub fn router(state: PhoneState) -> Router {
         .route("/pair/{id}", get(poll_pair_request))
         .route("/", get(static_asset))
         .fallback(get(static_asset))
-        .layer(DefaultBodyLimit::max(body_limit))
         .layer(middleware::from_fn_with_state(state.clone(), require_phone))
         .with_state(state)
 }
@@ -1283,7 +1309,7 @@ fn old_page_events(
     Sse::new(stream).into_response()
 }
 
-fn queue_error(e: QueueError) -> Response {
+pub(crate) fn queue_error(e: QueueError) -> Response {
     match e {
         QueueError::Unknown => (StatusCode::NOT_FOUND, "This request is gone").into_response(),
         QueueError::AlreadyResolved => {
@@ -1319,7 +1345,7 @@ fn bad_request(msg: &str) -> Response {
 /// What an upload is, from its MIME type alone. Only MIME types with a known extension are
 /// media; everything else is a file. The saved extension comes from that allow-list, never
 /// the filename.
-fn kind_of(mime: &str) -> CaptureKind {
+pub(crate) fn kind_of(mime: &str) -> CaptureKind {
     if mime.starts_with("image/") && owner_extension(mime).is_some() {
         CaptureKind::Photo
     } else if mime.starts_with("video/") && owner_extension(mime).is_some() {
@@ -1329,118 +1355,15 @@ fn kind_of(mime: &str) -> CaptureKind {
     }
 }
 
-/// An upload refused before or while it is saved; becomes the HTTP response.
-type Refusal = (StatusCode, String);
-
-fn too_large() -> Refusal {
+/// 413, for an upload over the cap.
+pub(crate) fn too_large() -> (StatusCode, String) {
     (StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE_MSG.to_string())
 }
 
-/// 413 straight away when the declared body is over the cap, before any of it is read.
-fn check_declared_length(state: &PhoneState, headers: &HeaderMap) -> Result<(), Refusal> {
-    let declared = headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok());
-    if declared.is_some_and(|n| n > state.max_upload_bytes.saturating_add(BODY_SLACK)) {
-        return Err(too_large());
-    }
-    Ok(())
-}
-
-/// Finds the multipart `file` field, lets `meta_for(mime, original_name)` accept or refuse
-/// it, and streams it into the store under the size cap. A failed or interrupted upload
-/// leaves nothing behind (the store removes its `.part` file).
-async fn save_file_field(
-    state: &PhoneState,
-    multipart: &mut Multipart,
-    meta_for: impl FnOnce(String, String) -> Result<SaveMeta, Refusal>,
-) -> Result<CaptureRecord, Refusal> {
-    loop {
-        let field = match multipart.next_field().await {
-            Ok(Some(f)) => f,
-            Ok(None) => {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    "Missing multipart field \"file\"".to_string(),
-                ))
-            }
-            Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return Err(too_large()),
-            Err(e) => return Err((StatusCode::BAD_REQUEST, format!("Malformed upload: {e}"))),
-        };
-        if field.name() != Some("file") {
-            continue;
-        }
-        let original_name = field.file_name().unwrap_or("").to_string();
-        let mut mime = field.content_type().unwrap_or("").to_string();
-        if mime.is_empty() || mime == "application/octet-stream" {
-            if let Some(guess) = mime_guess::from_path(&original_name).first() {
-                mime = guess.essence_str().to_string();
-            }
-        }
-        let meta = meta_for(mime, original_name)?;
-        let stream = Box::pin(futures_util::stream::unfold(field, |mut f| async move {
-            // Debug builds only: an injected slow network (e2e cancel check).
-            #[cfg(debug_assertions)]
-            crate::debug_hooks::capture_gate().await;
-            match f.chunk().await {
-                Ok(Some(bytes)) => Some((Ok(bytes), f)),
-                Ok(None) => None,
-                Err(e) => Some((Err(e), f)),
-            }
-        }));
-        return match state
-            .store
-            .save_stream(meta, stream, state.max_upload_bytes)
-            .await
-        {
-            Ok(record) => Ok(record),
-            Err(StoreError::TooLarge) => Err(too_large()),
-            Err(StoreError::Aborted) => Err((
-                StatusCode::BAD_REQUEST,
-                "Upload was interrupted".to_string(),
-            )),
-            Err(StoreError::Io(e)) => Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Could not save file: {e}"),
-            )),
-        };
-    }
-}
-
-async fn capture(
-    State(state): State<PhoneState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    mut multipart: Multipart,
-) -> Response {
-    if let Err(r) = check_declared_length(&state, &headers) {
-        return r.into_response();
-    }
-    // Fail fast on a gone or answered request before accepting the body.
-    let request: PendingRequest = match state.queue.lookup(&id) {
-        Ok(r) => r,
-        Err(e) => return queue_error(e),
-    };
-    let record = match save_file_field(&state, &mut multipart, |mime, original_name| {
-        // Any kind answers a request: the owner may judge a video, or a file made earlier,
-        // the better answer. The agent is told what arrived.
-        Ok(SaveMeta {
-            request_id: Some(request.id.clone()),
-            kind: kind_of(&mime),
-            mime,
-            original_name,
-            prompt: Some(request.prompt.clone()),
-            origin: Origin::Agent,
-        })
-    })
-    .await
-    {
-        Ok(record) => record,
-        Err(r) => return r.into_response(),
-    };
+/// Answers request `id` with `record`, a capture just saved (`finish` of an upload).
+pub(crate) fn answer_request(state: &PhoneState, id: &str, record: CaptureRecord) -> Response {
     let path = record.path.clone();
-    match state.queue.resolve(&id, Outcome::Captured(record)) {
+    match state.queue.resolve(id, Outcome::Captured(record)) {
         Ok(()) => (StatusCode::CREATED, Json(serde_json::json!({ "ok": true }))).into_response(),
         Err(e) => {
             // The request was answered or expired while the file uploaded: drop the orphan.
@@ -1501,32 +1424,9 @@ async fn write_agent_jpeg(
     }
 }
 
-/// `POST /api/captures`: a photo, video or file the owner sends on their own. It is saved like an
-/// agent capture (with `origin: owner`), becomes the latest capture, and is delivered by the
-/// mode in effect when the upload finished saving.
-async fn free_capture(
-    State(state): State<PhoneState>,
-    headers: HeaderMap,
-    mut multipart: Multipart,
-) -> Response {
-    if let Err(r) = check_declared_length(&state, &headers) {
-        return r.into_response();
-    }
-    let record = match save_file_field(&state, &mut multipart, |mime, original_name| {
-        Ok(SaveMeta {
-            request_id: None,
-            kind: kind_of(&mime),
-            mime,
-            original_name,
-            prompt: None,
-            origin: Origin::Owner,
-        })
-    })
-    .await
-    {
-        Ok(record) => record,
-        Err(r) => return r.into_response(),
-    };
+/// A photo, video or file the owner sent on their own, just saved (`finish` of an upload, with
+/// `origin: owner`): it becomes the latest capture, and is delivered by the mode in effect now.
+pub(crate) async fn deliver_free(state: &PhoneState, record: CaptureRecord) -> Response {
     // The mode at the moment the capture is saved, even if the phone changed it mid-upload.
     let mut cfg = state.delivery.get();
     // While recording, a paste would land in the recording: copied and saved only.

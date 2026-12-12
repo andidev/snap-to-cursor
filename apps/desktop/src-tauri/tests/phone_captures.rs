@@ -1,4 +1,5 @@
-//! Captures the owner sends on their own (`POST /api/captures`) and the delivery API.
+//! Uploads in pieces (`/api/uploads`), the captures the owner sends on their own, and the
+//! delivery API.
 
 mod support;
 
@@ -8,7 +9,6 @@ use std::time::Duration;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bytes::Bytes;
 use image::DynamicImage;
 use reqwest::Method;
 use snaptocursor::card::ui::Reporter;
@@ -18,11 +18,13 @@ use snaptocursor::delivery::{
     LatestCapture, PasteInput,
 };
 use snaptocursor::media::MediaBackend;
+use snaptocursor::phone_crypto::{aad, seal_raw};
 use snaptocursor::phone_server::{router, DeliveryDeps, PhoneState, Presence};
+use snaptocursor::phone_uploads::{Uploads, UPLOAD_IDLE};
 use snaptocursor::phones::Phones;
 use snaptocursor::queue::{Outcome, Queue, WaitResult};
 use snaptocursor::store::{CaptureKind, Origin, Store};
-use support::phone_client::{fresh_nonce, Answer, Body, Events, PhoneClient};
+use support::phone_client::{fresh_nonce, Answer, Body, Events, PhoneClient, PIECE_BYTES};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -129,6 +131,8 @@ struct Env {
     latest: Arc<LatestCapture>,
     downloads: PathBuf,
     captures: PathBuf,
+    /// The QR code's secret, to pair another phone.
+    secret: String,
     _dir: tempfile::TempDir,
 }
 
@@ -180,6 +184,15 @@ async fn serve() -> Env {
 }
 
 async fn serve_with(media: Arc<dyn MediaBackend>, has_downloads: bool) -> Env {
+    serve_full(media, has_downloads, |_| {}).await
+}
+
+/// `tweak` sees the state before the server starts.
+async fn serve_full(
+    media: Arc<dyn MediaBackend>,
+    has_downloads: bool,
+    tweak: impl FnOnce(&mut PhoneState),
+) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let captures = dir.path().join("captures");
     let downloads = dir.path().join("Downloads");
@@ -215,6 +228,7 @@ async fn serve_with(media: Arc<dyn MediaBackend>, has_downloads: bool) -> Env {
     let count = handed_back.clone();
     state.before_paste = Arc::new(move || *count.lock().unwrap() += 1);
     let actions = state.card_actions();
+    tweak(&mut state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
@@ -233,27 +247,16 @@ async fn serve_with(media: Arc<dyn MediaBackend>, has_downloads: bool) -> Env {
         latest,
         downloads,
         captures,
+        secret,
         _dir: dir,
     }
 }
 
-fn form(bytes: Vec<u8>, mime: &str, name: &str) -> reqwest::multipart::Form {
-    let part = reqwest::multipart::Part::bytes(bytes)
-        .file_name(name.to_string())
-        .mime_str(mime)
-        .unwrap();
-    reqwest::multipart::Form::new().part("file", part)
-}
-
+/// A free capture of "photo bytes", sent in pieces.
 async fn send(e: &Env, mime: &str, name: &str) -> Answer {
-    let form = form(b"photo bytes".to_vec(), mime, name);
-    tokio::time::timeout(
-        WAIT,
-        e.phone
-            .send_once(Method::POST, "/api/captures", Body::Multipart(form)),
-    )
-    .await
-    .expect("upload timed out")
+    tokio::time::timeout(WAIT, e.phone.upload(name, mime, b"photo bytes", None))
+        .await
+        .expect("upload timed out")
 }
 
 async fn json(a: Answer) -> serde_json::Value {
@@ -312,12 +315,10 @@ async fn free_photo_saved_with_owner_origin() {
 async fn agent_capture_keeps_agent_origin_and_skips_latest() {
     let e = serve().await;
     let req = e.queue.create(CaptureKind::Photo, "x".into(), None, 1);
-    let form = form(b"agent bytes".to_vec(), "image/jpeg", "a.jpg");
-    let path = format!("/api/requests/{}/capture", req.id);
     let res = tokio::time::timeout(
         WAIT,
         e.phone
-            .send_once(Method::POST, &path, Body::Multipart(form)),
+            .upload("a.jpg", "image/jpeg", b"agent bytes", Some(&req.id)),
     )
     .await
     .unwrap();
@@ -419,8 +420,19 @@ async fn free_capture_requires_a_paired_phone() {
     let res = tokio::time::timeout(
         WAIT,
         reqwest::Client::new()
-            .post(format!("{}/api/captures", e.base))
-            .multipart(form(b"x".to_vec(), "image/jpeg", "a.jpg"))
+            .post(format!("{}/api/uploads", e.base))
+            .json(&serde_json::json!({ "name": "a.jpg", "type": "image/jpeg", "size": 1 }))
+            .send(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(res.status(), 401);
+    let res = tokio::time::timeout(
+        WAIT,
+        reqwest::Client::new()
+            .put(format!("{}/api/uploads/AAAAAAAAAAAAAAAAAAAAAA/0", e.base))
+            .body("x")
             .send(),
     )
     .await
@@ -587,60 +599,20 @@ async fn free_video_paste_mode_has_no_agent_jpeg() {
 #[tokio::test]
 async fn delivery_uses_mode_at_save_time() {
     let e = serve().await;
-    let boundary = "stcBoundary7MA4YWxkTrZu0gW";
-    let head = format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"IMG_0003.JPG\"\r\nContent-Type: image/jpeg\r\n\r\n"
-    );
-    let tail = format!("\r\n--{boundary}--\r\n");
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
-    let body = reqwest::Body::wrap_stream(futures_util::stream::unfold(rx, |mut rx| async {
-        rx.recv().await.map(|item| (item, rx))
-    }));
-    let nonce = fresh_nonce();
-    let upload = tokio::spawn(
-        e.phone
-            .build(
-                Method::POST,
-                "/api/captures",
-                Body::None,
-                e.phone.time_ms(),
-                &nonce,
-            )
-            .header(
-                reqwest::header::CONTENT_TYPE,
-                format!("multipart/form-data; boundary={boundary}"),
-            )
-            .body(body)
-            .send(),
-    );
-    tx.send(Ok(Bytes::from(head))).await.unwrap();
-    tx.send(Ok(Bytes::from_static(b"first half ")))
-        .await
-        .unwrap();
-    // The upload is mid-stream once its .part file exists.
-    tokio::time::timeout(WAIT, async {
-        while !names(&e.captures).iter().any(|n| n.ends_with(".part")) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("upload never started writing");
+    let bytes = b"first half second half";
+    let created = e
+        .phone
+        .create_upload("IMG_0003.JPG", "image/jpeg", bytes.len(), None)
+        .await;
+    assert_eq!(created.status, 200, "{created:?}");
+    let id = created.json()["upload_id"].as_str().unwrap().to_string();
+    e.phone.put_pieces(&id, bytes, &[0]).await;
+    // The phone changes the mode while the upload is under way: the mode when it is saved wins.
     let res = put_mode(&e, serde_json::json!({ "mode": "folder" })).await;
     assert_eq!(res.status, 200);
-    tx.send(Ok(Bytes::from_static(b"second half")))
+    let res = tokio::time::timeout(WAIT, e.phone.finish_upload(&id))
         .await
-        .unwrap();
-    tx.send(Ok(Bytes::from(tail))).await.unwrap();
-    drop(tx);
-    let res = tokio::time::timeout(WAIT, upload)
-        .await
-        .expect("upload timed out")
-        .unwrap()
-        .unwrap();
-    let res = e
-        .phone
-        .read(res, &Method::POST, "/api/captures", &nonce)
-        .await;
+        .expect("finish timed out");
     assert_eq!(res.status, 200);
     let body = json(res).await;
     assert_eq!(body["delivery"]["mode"], "folder", "{body}");
@@ -904,4 +876,326 @@ async fn a_file_gets_a_card_only_when_held() {
     assert_eq!(cards[0].title, "File from phone copied");
     // Only the first, sent when no recording was on, was pasted.
     assert_eq!(e.deliverer.calls.lock().unwrap().len(), 1);
+}
+
+// ---- uploads in pieces ----
+
+/// `len` bytes that differ from piece to piece, so a piece at the wrong offset shows.
+fn file_of(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i % 251) as u8).collect()
+}
+
+/// Opens an upload of `bytes` (a video, so nothing decodes it); returns its id.
+async fn open_upload(e: &Env, bytes: &[u8]) -> String {
+    let res = e
+        .phone
+        .create_upload("clip.mp4", "video/mp4", bytes.len(), None)
+        .await;
+    assert_eq!(res.status, 200, "{res:?}");
+    assert!(res.sealed);
+    res.json()["upload_id"].as_str().unwrap().to_string()
+}
+
+/// The `.part` files in the captures folder.
+fn parts(e: &Env) -> Vec<String> {
+    names(&e.captures)
+        .into_iter()
+        .filter(|n| n.ends_with(".part"))
+        .collect()
+}
+
+async fn status_of(phone: &PhoneClient, id: &str) -> Answer {
+    phone.get(&format!("/api/uploads/{id}")).await
+}
+
+#[tokio::test]
+async fn pieces_in_any_order_make_the_file() {
+    let e = serve().await;
+    let bytes = file_of(2 * PIECE_BYTES + 5);
+    let id = open_upload(&e, &bytes).await;
+    e.phone.put_pieces(&id, &bytes, &[2, 0, 1]).await;
+    let res = e.phone.finish_upload(&id).await;
+    assert_eq!(res.status, 200, "{res:?}");
+    assert_eq!(json(res).await["kind"], "video");
+    let latest = e.latest.get_since(chrono::Duration::seconds(60)).unwrap();
+    assert_eq!(latest.bytes, bytes.len() as u64);
+    assert!(std::fs::read(&latest.path).unwrap() == bytes);
+    assert!(parts(&e).is_empty(), "{:?}", parts(&e));
+}
+
+#[tokio::test]
+async fn a_piece_sent_twice_is_harmless() {
+    let e = serve().await;
+    let bytes = file_of(PIECE_BYTES + 3);
+    let id = open_upload(&e, &bytes).await;
+    // A retry after a lost answer sends the piece again, as a new request.
+    e.phone.put_pieces(&id, &bytes, &[0, 1, 0, 1]).await;
+    assert_eq!(e.phone.finish_upload(&id).await.status, 200);
+    let latest = e.latest.get_since(chrono::Duration::seconds(60)).unwrap();
+    assert!(std::fs::read(&latest.path).unwrap() == bytes);
+
+    // The very same request again (same nonce) is a replay, refused.
+    let id = open_upload(&e, b"tiny").await;
+    let (t, nonce) = (e.phone.time_ms(), fresh_nonce());
+    let path = format!("/api/uploads/{id}/0");
+    for want in [204, 409] {
+        let req = e.phone.build_piece(&id, 0, true, b"tiny", t, &nonce);
+        let res = e.phone.answer(req, &Method::PUT, &path, &nonce).await;
+        assert_eq!(res.status, want, "{res:?}");
+    }
+}
+
+#[tokio::test]
+async fn finish_with_a_missing_piece_is_409_with_the_list() {
+    let e = serve().await;
+    let bytes = file_of(2 * PIECE_BYTES + 1);
+    let id = open_upload(&e, &bytes).await;
+    e.phone.put_pieces(&id, &bytes, &[1]).await;
+    let res = e.phone.finish_upload(&id).await;
+    assert_eq!(res.status, 409);
+    assert_eq!(json(res).await, serde_json::json!({ "missing": [0, 2] }));
+    assert!(e.latest.get_since(chrono::Duration::seconds(60)).is_none());
+    // Still open: the rest completes it.
+    e.phone.put_pieces(&id, &bytes, &[0, 2]).await;
+    assert_eq!(e.phone.finish_upload(&id).await.status, 200);
+}
+
+/// Review Focus 2, the computer's side: after a lost connection or a locked screen, the phone
+/// asks which pieces arrived and sends only the rest.
+#[tokio::test]
+async fn status_lists_received_pieces() {
+    let e = serve().await;
+    let bytes = file_of(2 * PIECE_BYTES + 7);
+    let id = open_upload(&e, &bytes).await;
+    let res = status_of(&e.phone, &id).await;
+    assert_eq!(res.status, 200);
+    assert_eq!(
+        json(res).await,
+        serde_json::json!({ "received": [], "size": bytes.len() })
+    );
+    e.phone.put_pieces(&id, &bytes, &[2, 0]).await;
+    let res = status_of(&e.phone, &id).await;
+    assert_eq!(
+        json(res).await,
+        serde_json::json!({ "received": [0, 2], "size": bytes.len() })
+    );
+    e.phone.put_pieces(&id, &bytes, &[1]).await;
+    assert_eq!(e.phone.finish_upload(&id).await.status, 200);
+    let latest = e.latest.get_since(chrono::Duration::seconds(60)).unwrap();
+    assert!(std::fs::read(&latest.path).unwrap() == bytes);
+}
+
+#[tokio::test]
+async fn an_idle_upload_is_swept_after_ten_minutes() {
+    assert_eq!(UPLOAD_IDLE, Duration::from_secs(600));
+    let e = serve_full(Arc::new(FakeMedia), true, |s| {
+        s.uploads = Arc::new(Uploads::with_timing(
+            s.store.captures_dir().to_path_buf(),
+            Duration::from_millis(400),
+            Duration::from_millis(50),
+        ));
+    })
+    .await;
+    let bytes = file_of(PIECE_BYTES + 1);
+    let id = open_upload(&e, &bytes).await;
+    e.phone.put_pieces(&id, &bytes, &[0]).await;
+    // Touched just now: still there.
+    assert_eq!(status_of(&e.phone, &id).await.status, 200);
+    assert_eq!(parts(&e).len(), 1);
+    tokio::time::timeout(WAIT, async {
+        while !parts(&e).is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the idle upload was never swept");
+    assert_eq!(status_of(&e.phone, &id).await.status, 404);
+    let res = e.phone.put_piece(&id, 1, true, &bytes[PIECE_BYTES..]).await;
+    assert_eq!(res.status, 404);
+}
+
+#[tokio::test]
+async fn leftover_part_files_of_unknown_uploads_are_removed_at_start() {
+    let leftover = "AAAAAAAAAAAAAAAAAAAAAA.part";
+    let others = ["2026-12-12_10-00-00_photo_abc123.jpg.part", "kept.jpg"];
+    let e = serve_full(Arc::new(FakeMedia), true, |s| {
+        let dir = s.store.captures_dir();
+        std::fs::create_dir_all(dir).unwrap();
+        for name in std::iter::once(leftover).chain(others) {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+    })
+    .await;
+    tokio::time::timeout(WAIT, async {
+        while names(&e.captures).iter().any(|n| n == leftover) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the leftover .part file stayed");
+    let mut left = names(&e.captures);
+    left.sort();
+    assert_eq!(left, others.map(String::from).to_vec());
+}
+
+#[tokio::test]
+async fn over_the_cap_is_413_before_any_piece() {
+    let e = serve_full(Arc::new(FakeMedia), true, |s| s.max_upload_bytes = 10).await;
+    let res = e
+        .phone
+        .create_upload("big.mp4", "video/mp4", 11, None)
+        .await;
+    assert_eq!(res.status, 413);
+    assert!(parts(&e).is_empty());
+    let res = e.phone.create_upload("ok.mp4", "video/mp4", 10, None).await;
+    assert_eq!(res.status, 200);
+}
+
+#[tokio::test]
+async fn an_empty_file_is_refused() {
+    let e = serve().await;
+    let res = e
+        .phone
+        .create_upload("empty.txt", "text/plain", 0, None)
+        .await;
+    assert_eq!(res.status, 400);
+    assert!(parts(&e).is_empty());
+}
+
+#[tokio::test]
+async fn answering_a_gone_request_is_refused_at_create() {
+    let e = serve().await;
+    let res = e
+        .phone
+        .create_upload("a.jpg", "image/jpeg", 4, Some("nope"))
+        .await;
+    assert_eq!(res.status, 404);
+    let req = e.queue.create(CaptureKind::Photo, "x".into(), None, 1);
+    e.queue
+        .resolve(&req.id, Outcome::Declined { reason: None })
+        .unwrap();
+    let res = e
+        .phone
+        .create_upload("a.jpg", "image/jpeg", 4, Some(&req.id))
+        .await;
+    assert_eq!(res.status, 409);
+    assert!(parts(&e).is_empty());
+}
+
+#[tokio::test]
+async fn a_request_answered_while_uploading_drops_the_file() {
+    let e = serve().await;
+    let req = e.queue.create(CaptureKind::Photo, "x".into(), None, 1);
+    let res = e
+        .phone
+        .create_upload("a.jpg", "image/jpeg", 4, Some(&req.id))
+        .await;
+    assert_eq!(res.status, 200);
+    let id = res.json()["upload_id"].as_str().unwrap().to_string();
+    e.phone.put_pieces(&id, b"abcd", &[0]).await;
+    e.queue
+        .resolve(&req.id, Outcome::Declined { reason: None })
+        .unwrap();
+    assert_eq!(e.phone.finish_upload(&id).await.status, 409);
+    assert!(names(&e.captures).is_empty(), "{:?}", names(&e.captures));
+}
+
+#[tokio::test]
+async fn cancel_removes_the_part_file() {
+    let e = serve().await;
+    let bytes = file_of(PIECE_BYTES + 1);
+    let id = open_upload(&e, &bytes).await;
+    e.phone.put_pieces(&id, &bytes, &[0]).await;
+    assert_eq!(parts(&e).len(), 1);
+    let path = format!("/api/uploads/{id}");
+    let res = e.phone.send(Method::DELETE, &path, None).await;
+    assert_eq!(res.status, 204);
+    assert!(parts(&e).is_empty());
+    assert_eq!(status_of(&e.phone, &id).await.status, 404);
+    let res = e.phone.put_piece(&id, 1, true, &bytes[PIECE_BYTES..]).await;
+    assert_eq!(res.status, 404);
+    assert!(parts(&e).is_empty(), "a late piece must not bring it back");
+    assert_eq!(e.phone.finish_upload(&id).await.status, 404);
+    assert_eq!(e.phone.send(Method::DELETE, &path, None).await.status, 404);
+}
+
+#[tokio::test]
+async fn an_upload_belongs_to_the_phone_that_opened_it() {
+    let e = serve().await;
+    let other = PhoneClient::pair(&e.base, &e.secret).await;
+    let id = open_upload(&e, b"mine").await;
+    assert_eq!(status_of(&other, &id).await.status, 404);
+    assert_eq!(other.put_piece(&id, 0, true, b"evil").await.status, 404);
+    assert_eq!(other.finish_upload(&id).await.status, 404);
+    let path = format!("/api/uploads/{id}");
+    assert_eq!(other.send(Method::DELETE, &path, None).await.status, 404);
+    e.phone.put_pieces(&id, b"mine", &[0]).await;
+    assert_eq!(e.phone.finish_upload(&id).await.status, 200);
+    let latest = e.latest.get_since(chrono::Duration::seconds(60)).unwrap();
+    assert_eq!(std::fs::read(&latest.path).unwrap(), b"mine");
+}
+
+/// Piece `n`, the last, of upload `id`, claiming to be from `phone`, with a fresh `X-Nonce`
+/// but sealed with `seal_nonce` under this phone's key.
+async fn raw_piece(
+    e: &Env,
+    phone: &str,
+    id: &str,
+    n: usize,
+    seal_nonce: &str,
+    bytes: &[u8],
+) -> reqwest::Response {
+    let t = e.phone.time_ms().to_string();
+    let a = aad(&["piece", id, &n.to_string(), "1", &t, seal_nonce]);
+    reqwest::Client::new()
+        .put(format!("{}/api/uploads/{id}/{n}", e.base))
+        .header("X-Phone", phone)
+        .header("X-Time", &t)
+        .header("X-Nonce", fresh_nonce())
+        .body(seal_raw(&e.phone.key, &a, bytes))
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_bad_piece_is_refused() {
+    let e = serve().await;
+    let bytes = file_of(PIECE_BYTES + 2);
+    let id = open_upload(&e, &bytes).await;
+    let (first, last) = bytes.split_at(PIECE_BYTES);
+    // The last-piece flag must match the upload's size.
+    assert_eq!(e.phone.put_piece(&id, 0, true, first).await.status, 400);
+    assert_eq!(e.phone.put_piece(&id, 1, false, last).await.status, 400);
+    // Past the end.
+    assert_eq!(e.phone.put_piece(&id, 2, false, last).await.status, 400);
+    // The wrong length.
+    let short = &first[..PIECE_BYTES - 1];
+    assert_eq!(e.phone.put_piece(&id, 0, false, short).await.status, 400);
+    assert_eq!(e.phone.put_piece(&id, 1, true, b"x").await.status, 400);
+    // Sealed for another nonce than it carries.
+    let res = raw_piece(&e, &e.phone.id, &id, 1, &fresh_nonce(), last).await;
+    assert_eq!(res.status(), 400);
+    // None of them counted.
+    assert_eq!(
+        json(status_of(&e.phone, &id).await).await["received"],
+        serde_json::json!([])
+    );
+}
+
+#[tokio::test]
+async fn a_piece_needs_a_known_phone_and_the_right_time() {
+    let e = serve().await;
+    let id = open_upload(&e, b"abc").await;
+    e.phone.set_clock_off(-10 * 60 * 1000);
+    let res = e.phone.put_piece(&id, 0, true, b"abc").await;
+    assert_eq!(res.status, 400);
+    assert_eq!(res.reason(), "stale_time");
+    e.phone.set_clock_off(0);
+    let res = raw_piece(&e, "nobody", &id, 0, &fresh_nonce(), b"abc").await;
+    assert_eq!(res.status(), 401);
+    assert_eq!(
+        json(status_of(&e.phone, &id).await).await["received"],
+        serde_json::json!([])
+    );
 }
