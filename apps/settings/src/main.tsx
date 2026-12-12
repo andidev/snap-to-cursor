@@ -1,4 +1,5 @@
 import { StrictMode } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { createRoot } from "react-dom/client";
 import "./index.css";
 import App from "./App";
@@ -37,6 +38,12 @@ function page() {
   }
   return <App />;
 }
+
+// Anything the Content-Security-Policy blocks goes to the app's output, not just the console.
+document.addEventListener("securitypolicyviolation", (e) => {
+  console.error("CSP blocked", e.blockedURI, e.effectiveDirective);
+  invoke("report_csp_violation", { directive: e.effectiveDirective, blocked: e.blockedURI }).catch(() => {});
+});
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

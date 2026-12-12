@@ -415,6 +415,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
+            commands::report_csp_violation,
             commands::get_status,
             commands::revoke_pairing,
             commands::start_phone_server,

@@ -499,6 +499,14 @@ pub(crate) fn build_status(
 }
 
 /// Install the offered update and restart (asks first when an agent is waiting).
+/// A window's Content-Security-Policy blocked something: log it, so a missing source shows up
+/// in the app's output instead of as a blank image.
+#[tauri::command]
+pub fn report_csp_violation(directive: String, blocked: String) {
+    let cut = |s: &str| s.chars().take(200).collect::<String>();
+    eprintln!("csp: blocked {} ({})", cut(&blocked), cut(&directive));
+}
+
 #[tauri::command]
 pub fn install_update(app: AppHandle, state: State<'_, Arc<SettingsState>>) -> Result<(), String> {
     let s = state.inner();
