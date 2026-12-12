@@ -24,6 +24,12 @@ rust-embed = { version = "8", features = ["include-exclude"] }
 mime_guess = "2"
 base64 = "0.23"
 subtle = "2"
+# Phone keys and encrypted phone traffic (phone_crypto.rs).
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+hmac = "0.12"
+sha2 = "0.10"
 anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 gif = "0.14"
