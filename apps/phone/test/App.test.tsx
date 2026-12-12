@@ -285,9 +285,9 @@ describe("an agent's request", () => {
     setup([photoReq]);
     fireEvent.click(screen.getByRole("button", { name: "Decline" }));
     const field = screen.getByLabelText("Reason (optional)");
-    fireEvent.focus(field);
+    act(() => field.focus());
     expect(screen.queryByRole("button", { name: "Take photo" })).toBeNull();
-    fireEvent.blur(field);
+    act(() => field.blur());
     expect(screen.getByRole("button", { name: "Take photo" })).toBeTruthy();
   });
 
@@ -332,6 +332,23 @@ describe("an agent's request", () => {
     expect(screen.getByText("This request is gone — the agent may have stopped waiting.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(screen.getByText(HINT)).toBeTruthy();
+  });
+
+  it("the capture buttons come back when the request goes away while a reason is typed", () => {
+    // WebKit fires no blur when a focused field is removed, so the page cannot wait for one.
+    setup([photoReq, videoReq]);
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    act(() => screen.getByLabelText("Reason (optional)").focus());
+    expect(screen.queryByRole("button", { name: "Take photo" })).toBeNull();
+    act(() => push([videoReq]));
+    expect(screen.queryByLabelText("Reason (optional)")).toBeNull();
+    expect(screen.getByRole("button", { name: "Take photo" })).toBeTruthy();
+  });
+
+  it("the reason field asks the browser not to offer saved cards or addresses", () => {
+    setup([photoReq]);
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    expect(screen.getByLabelText("Reason (optional)").getAttribute("autocomplete")).toBe("off");
   });
 
   it("shows how many requests wait", () => {

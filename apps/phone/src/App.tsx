@@ -80,6 +80,11 @@ export default function App() {
   const linger = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => () => clearTimeout(linger.current), []);
+  // A focused field that is removed (its request answered elsewhere, or gone) fires no blur in
+  // WebKit, so the capture buttons would stay hidden: let go once the field has left the page.
+  useEffect(() => {
+    if (typing && !(document.activeElement instanceof HTMLInputElement)) setTyping(false);
+  });
 
   const touch = (req: PendingRequest) =>
     setTouched((t) => (t.some((r) => r.id === req.id) ? t : [...t, req]));
