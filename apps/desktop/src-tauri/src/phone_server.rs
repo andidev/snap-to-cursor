@@ -29,7 +29,7 @@ use crate::delivery::{
 };
 use crate::media::{to_agent_jpeg, MediaBackend};
 use crate::pair_requests::{phone_label, PairRequests, Poll};
-use crate::phone_crypto::{derive_phone_key, proof_ok, KeyPair};
+use crate::phone_crypto::{derive_phone_key, KeyPair};
 use crate::phones::Phones;
 use crate::phone_name::PhoneName;
 use crate::queue::{Outcome, PendingRequest, Queue, QueueError};
@@ -204,6 +204,8 @@ pub struct PhoneState {
     pub before_paste: Arc<dyn Fn() + Send + Sync>,
     /// Captures copied but not pasted while recording, for their card's Paste.
     held: Arc<Held>,
+    /// Recent `/pair/key` answers, so a retried (or replayed) request gets the same phone.
+    recent_pairings: Arc<RecentPairings>,
 }
 
 /// `PAIR_WAIT` in the app: under typical proxy and browser idle limits.
@@ -238,6 +240,7 @@ impl PhoneState {
             recording_busy: Arc::new(|| false),
             before_paste: Arc::new(|| {}),
             held: Arc::default(),
+            recent_pairings: Arc::default(),
         }
     }
 
@@ -875,6 +878,25 @@ fn user_agent(headers: &HeaderMap) -> &str {
         .unwrap_or("")
 }
 
+/// A `/pair/key` retry within this long gets the first answer again.
+const RECENT_PAIRING_FOR: Duration = Duration::from_secs(10 * 60);
+/// Recent pairings remembered at most; the oldest is forgotten first.
+const RECENT_PAIRINGS_MAX: usize = 64;
+
+struct RecentPairing {
+    phone_id: String,
+    mac_pub: [u8; 32],
+    moved_over: bool,
+    at: Instant,
+}
+
+/// `/pair/key` answers of the last [`RECENT_PAIRING_FOR`], by phone public key. A phone whose
+/// answer was lost asks again with the same key and proof; so may anyone who captured the
+/// request. Either way it gets the same phone id and computer key (so the same agreed key), and
+/// no second entry or notification.
+#[derive(Default)]
+struct RecentPairings(Mutex<HashMap<[u8; 32], RecentPairing>>);
+
 /// `POST /pair/key`: a phone holding the QR code's secret (or, for a year, the old token) agrees
 /// its key. The proof is `HMAC(secret, phone_pub)`; the secret that matched is the key's salt.
 /// 401 with the time when it matches neither.
@@ -885,23 +907,48 @@ async fn pair_key(State(state): State<PhoneState>, headers: HeaderMap, body: Byt
     let Ok(proof) = URL_SAFE_NO_PAD.decode(&body.proof) else {
         return pair_refused(StatusCode::BAD_REQUEST);
     };
-    let secret = state.phones.secret();
-    let (salt, moved_over) = if proof_ok(secret.as_bytes(), &phone_pub, &proof) {
-        (secret, false)
-    } else {
-        match state.phones.legacy_token() {
-            Some(old) if proof_ok(old.as_bytes(), &phone_pub, &proof) => (old, true),
-            _ => return pair_refused(StatusCode::UNAUTHORIZED),
-        }
-    };
-    let Some((key, mac_pub)) = agree(&phone_pub, salt.as_bytes()) else {
+    if agree(&phone_pub, &[]).is_none() {
         return pair_refused(StatusCode::BAD_REQUEST);
-    };
-    let label = phone_label(user_agent(&headers), body.label.as_deref());
-    match add_phone(&state, key, &mac_pub, label, moved_over) {
-        Ok(answer) => no_store(Json(answer).into_response()),
-        Err(res) => res,
     }
+    let mac = KeyPair::generate();
+    let Some((key, moved_over)) = state.phones.key_by_proof(&phone_pub, &proof, &mac) else {
+        return pair_refused(StatusCode::UNAUTHORIZED);
+    };
+    // Held across the check and the add, so two copies of one request make one phone.
+    let mut recent = state.recent_pairings.0.lock().unwrap();
+    recent.retain(|_, r| r.at.elapsed() < RECENT_PAIRING_FOR);
+    if let Some(r) = recent.get(&phone_pub) {
+        if r.moved_over == moved_over && state.phones.get(&r.phone_id).is_some() {
+            return no_store(
+                Json(serde_json::json!({
+                    "phone_id": r.phone_id,
+                    "mac_pub": URL_SAFE_NO_PAD.encode(r.mac_pub),
+                    "time_ms": time_ms(),
+                }))
+                .into_response(),
+            );
+        }
+    }
+    let label = phone_label(user_agent(&headers), body.label.as_deref());
+    let answer = match add_phone(&state, key, &mac.public, label, moved_over) {
+        Ok(answer) => answer,
+        Err(res) => return res,
+    };
+    if recent.len() >= RECENT_PAIRINGS_MAX {
+        if let Some(oldest) = recent.iter().min_by_key(|(_, r)| r.at).map(|(k, _)| *k) {
+            recent.remove(&oldest);
+        }
+    }
+    recent.insert(
+        phone_pub,
+        RecentPairing {
+            phone_id: answer["phone_id"].as_str().unwrap_or_default().to_string(),
+            mac_pub: mac.public,
+            moved_over,
+            at: Instant::now(),
+        },
+    );
+    no_store(Json(answer).into_response())
 }
 
 /// `POST /pair`: open a request for the owner to allow in Settings, holding the phone's public

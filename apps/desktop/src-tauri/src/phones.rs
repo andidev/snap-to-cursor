@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
 use crate::config::Paths;
+use crate::phone_crypto::{derive_phone_key, proof_ok, KeyPair};
 
 /// How long the old token moves phones over, from the first run of this version.
 const LEGACY_FOR: Duration = Duration::from_secs(365 * 24 * 60 * 60);
@@ -297,21 +298,55 @@ impl Phones {
     /// The old shared token, while it may still move a phone over (constant-time). Once its
     /// year is over it is forgotten and `legacy.json` deleted.
     pub fn legacy_ok(&self, token: &str) -> bool {
-        self.legacy_token()
+        let mut inner = self.inner.lock().unwrap();
+        self.live_legacy(&mut inner)
             .is_some_and(|legacy| legacy.as_bytes().ct_eq(token.as_bytes()).into())
     }
 
-    /// The old shared token while it may still move a phone over, to check a moving-over proof
-    /// against. Once its year is over it is forgotten and `legacy.json` deleted.
-    pub fn legacy_token(&self) -> Option<String> {
+    /// Whether `proof` is `HMAC(old token, phone_pub)` while the old token may still move a
+    /// phone over (constant-time).
+    pub fn legacy_proof_ok(&self, phone_pub: &[u8; 32], proof: &[u8]) -> bool {
         let mut inner = self.inner.lock().unwrap();
-        let legacy = inner.legacy.as_ref()?;
-        if legacy.until <= to_ms(SystemTime::now()) {
+        self.live_legacy(&mut inner)
+            .is_some_and(|legacy| proof_ok(legacy.as_bytes(), phone_pub, proof))
+    }
+
+    /// The key a phone proving `HMAC(secret, phone_pub)` agrees with the computer's key pair
+    /// `mac`: the pairing secret is tried first, then the old token while it may still move a
+    /// phone over; the one that matched is the salt. Returns the key and whether it moved over
+    /// (matched the old token); None when the proof matches neither, or `phone_pub` is a
+    /// low-order point. The secrets never leave this registry.
+    pub fn key_by_proof(
+        &self,
+        phone_pub: &[u8; 32],
+        proof: &[u8],
+        mac: &KeyPair,
+    ) -> Option<([u8; 32], bool)> {
+        let mut inner = self.inner.lock().unwrap();
+        let derive =
+            |salt: &[u8]| derive_phone_key(&mac.secret, phone_pub, salt, phone_pub, &mac.public);
+        if proof_ok(inner.secret.as_bytes(), phone_pub, proof) {
+            return derive(inner.secret.as_bytes()).map(|key| (key, false));
+        }
+        let legacy = self.live_legacy(&mut inner)?;
+        if proof_ok(legacy.as_bytes(), phone_pub, proof) {
+            return derive(legacy.as_bytes()).map(|key| (key, true));
+        }
+        None
+    }
+
+    /// The old token while it may still move a phone over; once its year is over it is
+    /// forgotten and `legacy.json` deleted.
+    fn live_legacy<'a>(&self, inner: &'a mut Inner) -> Option<&'a str> {
+        if inner
+            .legacy
+            .as_ref()
+            .is_some_and(|l| l.until <= to_ms(SystemTime::now()))
+        {
             inner.legacy = None;
             let _ = std::fs::remove_file(&self.legacy_file);
-            return None;
         }
-        Some(legacy.token.clone())
+        inner.legacy.as_ref().map(|l| l.token.as_str())
     }
 
     /// Adds a phone with its agreed key. `moved_over`: it paired with the old token.
@@ -356,7 +391,9 @@ impl Phones {
     }
 
     /// Removes one phone and makes a new pairing secret, so the removed phone's saved link
-    /// can't pair it again. Other phones keep their keys. False when `id` isn't paired.
+    /// can't pair it again. A phone that moved over also takes the old token with it (its saved
+    /// `?t=` link would pair it again); phones paired otherwise leave it for phones not yet moved
+    /// over. Other phones keep their keys. False when `id` isn't paired.
     pub fn remove(&self, id: &str) -> io::Result<bool> {
         let inner = self.inner.lock().unwrap();
         let Some(at) = inner.phones.iter().position(|p| p.id == id) else {
@@ -366,34 +403,46 @@ impl Phones {
         let gone = phones.remove(at);
         let mut removed = inner.removed.clone();
         removed.insert(gone.id);
-        self.save_removal(inner, phones, removed)?;
+        self.save_removal(inner, phones, removed, gone.moved_over.is_some())?;
         Ok(true)
     }
 
-    /// Unpair all: a new pairing secret and no phones.
+    /// Unpair all: a new pairing secret, no phones, and the old token forgotten.
     pub fn unpair_all(&self) -> io::Result<()> {
         let inner = self.inner.lock().unwrap();
         let mut removed = inner.removed.clone();
         removed.extend(inner.phones.iter().map(|p| p.id.clone()));
-        self.save_removal(inner, Vec::new(), removed)
+        self.save_removal(inner, Vec::new(), removed, true)
     }
 
-    /// Writes the phones left after a removal first, then a new secret: a phone is gone from
-    /// `phones.json` before the secret changes, so a failure in between never brings it back
-    /// after a restart. Memory follows what reached disk; open streams end once a phone is gone.
+    /// Writes the phones left after a removal first, then forgets the old token (when
+    /// `forget_legacy`), then makes a new secret: a phone is gone from `phones.json` before
+    /// anything else changes, so a failure in between never brings it back after a restart.
+    /// Memory follows what reached disk, except that the old token stops working at once even
+    /// if `legacy.json` can't be deleted; open streams end once a phone is gone.
     fn save_removal(
         &self,
         mut inner: std::sync::MutexGuard<'_, Inner>,
         phones: Vec<PhoneEntry>,
         removed: BTreeSet<String>,
+        forget_legacy: bool,
     ) -> io::Result<()> {
         self.write_stored(&mut inner.written, &phones, &removed)?;
         inner.phones = phones;
         inner.removed = removed;
+        let forgotten = if forget_legacy {
+            inner.legacy = None;
+            match std::fs::remove_file(&self.legacy_file) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            }
+        } else {
+            Ok(())
+        };
         let rotated = self.rotate_secret(&mut inner);
         drop(inner);
         self.revocations.send_modify(|n| *n += 1);
-        rotated
+        forgotten.and(rotated)
     }
 
     /// Notes that a phone was just seen. Kept in memory; `phones.json` is written at most once a
@@ -458,6 +507,7 @@ impl Phones {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::phone_crypto::proof;
 
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -496,6 +546,46 @@ mod tests {
             serde_json::from_slice(&std::fs::read(dir.path().join("legacy.json")).unwrap())
                 .unwrap();
         assert_eq!(again["until"].as_u64().unwrap(), until);
+    }
+
+    #[test]
+    fn legacy_proof_checks_the_old_token() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pairing-token"), "old").unwrap();
+        let p = Phones::load_or_create(dir.path()).unwrap();
+        let phone = [9; 32];
+        assert!(p.legacy_proof_ok(&phone, &proof(b"old", &phone)));
+        assert!(!p.legacy_proof_ok(&phone, &proof(b"olf", &phone)));
+        assert!(!p.legacy_proof_ok(&[8; 32], &proof(b"old", &phone)));
+        let secret = p.secret();
+        assert!(!p.legacy_proof_ok(&phone, &proof(secret.as_bytes(), &phone)));
+    }
+
+    #[test]
+    fn unpair_all_forgets_the_old_token() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pairing-token"), "old").unwrap();
+        let p = Phones::load_or_create(dir.path()).unwrap();
+        p.unpair_all().unwrap();
+        assert!(!p.legacy_ok("old"));
+        assert!(!dir.path().join("legacy.json").exists());
+        drop(p);
+        let p = Phones::load_or_create(dir.path()).unwrap();
+        assert!(!p.legacy_ok("old"), "not back after a restart");
+    }
+
+    #[test]
+    fn removing_a_moved_over_phone_forgets_the_old_token() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pairing-token"), "old").unwrap();
+        let p = Phones::load_or_create(dir.path()).unwrap();
+        let qr = p.add([1; 32], "iPhone · Safari".into(), false).unwrap();
+        let moved = p.add([2; 32], "iPhone · Safari".into(), true).unwrap();
+        assert!(p.remove(&qr.id).unwrap());
+        assert!(p.legacy_ok("old"), "a phone paired by QR leaves it alone");
+        assert!(p.remove(&moved.id).unwrap());
+        assert!(!p.legacy_ok("old"));
+        assert!(!dir.path().join("legacy.json").exists());
     }
 
     #[test]
@@ -602,6 +692,12 @@ mod tests {
             assert_eq!(mode(name), 0o600, "{name}");
         }
         // A file restored from a backup may be readable by others: tightened on load.
+        let until = ms(SystemTime::now() + DAY);
+        std::fs::write(
+            dir.path().join("legacy.json"),
+            format!(r#"{{"token":"old","until":{until}}}"#),
+        )
+        .unwrap();
         let loose = std::fs::Permissions::from_mode(0o644);
         for name in ["pairing-secret", "legacy.json", "phones.json"] {
             std::fs::set_permissions(dir.path().join(name), loose.clone()).unwrap();

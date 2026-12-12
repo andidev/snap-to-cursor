@@ -437,3 +437,78 @@ async fn denied_phone_is_told_to_wait_before_asking_again() {
     let v: Value = res.json().await.unwrap();
     assert_eq!(v["status"], "busy");
 }
+
+#[tokio::test]
+async fn unpair_all_forgets_the_old_token() {
+    let s = serve_in(dir_with_old_token()).await;
+    s.phones.unpair_all().unwrap();
+    let (st, v) = pair_key(&s, &KeyPair::generate(), OLD_TOKEN, None).await;
+    assert_eq!(st, 401);
+    assert_time_is_now(&v);
+    assert!(s.phones.list().is_empty());
+}
+
+#[tokio::test]
+async fn removing_a_moved_over_phone_forgets_the_old_token() {
+    let s = serve_in(dir_with_old_token()).await;
+    let phone = KeyPair::generate();
+    let (st, v) = pair_key(&s, &phone, OLD_TOKEN, None).await;
+    assert_eq!(st, 200);
+    assert!(s.phones.remove(v["phone_id"].as_str().unwrap()).unwrap());
+    // Its saved `?t=` link no longer pairs it, nor anything else.
+    let (st, _) = pair_key(&s, &phone, OLD_TOKEN, None).await;
+    assert_eq!(st, 401);
+    let (st, _) = pair_key(&s, &KeyPair::generate(), OLD_TOKEN, None).await;
+    assert_eq!(st, 401);
+    assert!(s.phones.list().is_empty());
+}
+
+#[tokio::test]
+async fn removing_a_qr_paired_phone_keeps_the_old_token() {
+    let s = serve_in(dir_with_old_token()).await;
+    let (st, v) = pair_key(&s, &KeyPair::generate(), &s.phones.secret(), None).await;
+    assert_eq!(st, 200);
+    assert!(s.phones.remove(v["phone_id"].as_str().unwrap()).unwrap());
+    let (st, _) = pair_key(&s, &KeyPair::generate(), OLD_TOKEN, None).await;
+    assert_eq!(st, 200, "phones not yet moved over still can");
+}
+
+#[tokio::test]
+async fn retrying_pair_key_returns_the_same_phone() {
+    let s = serve().await;
+    let phone = KeyPair::generate();
+    let secret = s.phones.secret();
+    let (st, first) = pair_key(&s, &phone, &secret, None).await;
+    assert_eq!(st, 200);
+    // The answer was lost; the phone (or someone replaying its request) asks again.
+    let (st, again) = pair_key(&s, &phone, &secret, None).await;
+    assert_eq!(st, 200);
+    assert_eq!(again["phone_id"], first["phone_id"]);
+    assert_eq!(again["mac_pub"], first["mac_pub"]);
+    assert_time_is_now(&again);
+    assert_agreed(&s, &phone, secret.as_bytes(), &again);
+    assert_eq!(s.phones.list().len(), 1, "one entry");
+    assert_eq!(s.paired.lock().unwrap().len(), 1, "one notification");
+}
+
+#[tokio::test]
+async fn a_removed_phone_retry_does_not_resurrect_it() {
+    let s = serve_in(dir_with_old_token()).await;
+    let phone = KeyPair::generate();
+    let (st, v) = pair_key(&s, &phone, OLD_TOKEN, None).await;
+    assert_eq!(st, 200);
+    let id = v["phone_id"].as_str().unwrap().to_string();
+    assert!(s.phones.remove(&id).unwrap());
+    let (st, _) = pair_key(&s, &phone, OLD_TOKEN, None).await;
+    assert_eq!(st, 401);
+
+    // Paired by QR and removed: the retry with the old secret is refused too.
+    let secret = s.phones.secret();
+    let (st, v) = pair_key(&s, &phone, &secret, None).await;
+    assert_eq!(st, 200);
+    assert!(s.phones.remove(v["phone_id"].as_str().unwrap()).unwrap());
+    let (st, _) = pair_key(&s, &phone, &secret, None).await;
+    assert_eq!(st, 401);
+    assert!(s.phones.list().is_empty());
+    assert!(s.phones.get(&id).is_none());
+}
