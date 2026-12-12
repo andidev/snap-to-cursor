@@ -191,9 +191,10 @@ had no Mac free: re-run the failed jobs.
 
 The signing secrets (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`,
 `KEYCHAIN_PASSWORD`, `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) live in a
-GitHub environment named `release` that only `v*` tags may use. The release workflow's build job
-uses that environment for a tag and none otherwise, so pull requests, the weekly run and manual dry runs
-can't read them, even from a branch in this repository.
+GitHub environment named `release` that only `v*` tags may use. The build (`build-app.yml`, called
+from `release.yml`) uses that environment for a tag and none otherwise, so pull requests, the
+weekly run and manual dry runs can't read them, even from a branch in this repository. A dry run
+also gets a read-only GitHub token; only a tag's build may draft the release.
 
 To set it up, in the repository's **Settings → Environments**:
 
