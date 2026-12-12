@@ -455,8 +455,65 @@ fn presented_token(req: &Request) -> Option<String> {
     })
 }
 
-/// Every `/api/*` request needs the current pairing token; everything else (page, assets) is open.
+/// Whether `host` (a request's `Host` header) is a name a phone reaches this computer by: an IP
+/// address, `localhost`, or a `.local` name, with or without a port. Refusing every other name
+/// stops DNS rebinding: a web page at `evil.example` whose name is re-pointed at this computer
+/// still sends `Host: evil.example`, and real domain names are the only way to do that. Nothing
+/// here depends on this computer's current names or addresses, so a VPN address, a renamed
+/// computer or a second network card never locks a phone out.
+pub fn host_allowed(host: Option<&str>) -> bool {
+    let Some(host) = host.map(str::trim) else {
+        return false;
+    };
+    // `[v6]` or `[v6]:port`.
+    if let Some(rest) = host.strip_prefix('[') {
+        let Some((ip, after)) = rest.split_once(']') else {
+            return false;
+        };
+        let port_ok = after.is_empty() || after.strip_prefix(':').is_some_and(valid_port);
+        let ip = ip.split('%').next().unwrap_or(ip);
+        return port_ok && ip.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if valid_port(port) => name,
+        Some(_) => return false,
+        None => host,
+    };
+    let name = name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
+    if name.parse::<std::net::Ipv4Addr>().is_ok() || name == "localhost" {
+        return true;
+    }
+    name.strip_suffix(".local").is_some_and(|label| {
+        // Letters, digits, `-` and `_`; non-ASCII too, as a Windows computer name may have it.
+        !label.is_empty()
+            && label.split('.').all(|l| {
+                !l.is_empty()
+                    && l.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || !b.is_ascii()
+                    })
+            })
+    })
+}
+
+fn valid_port(p: &str) -> bool {
+    !p.is_empty() && p.parse::<u16>().is_ok()
+}
+
+/// Every request must name this computer the way a phone does ([`host_allowed`]); every `/api/*`
+/// request also needs the current pairing token. The page and its assets need no token.
 async fn require_token(State(state): State<PhoneState>, req: Request, next: Next) -> Response {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| req.uri().authority().map(|a| a.as_str()));
+    if !host_allowed(host) {
+        return (
+            StatusCode::FORBIDDEN,
+            "Open this page by the address in SnapToCursor's QR code",
+        )
+            .into_response();
+    }
     let path = req.uri().path();
     if path == "/api" || path.starts_with("/api/") {
         let ok = presented_token(&req).is_some_and(|t| state.pairing.matches(&t));
@@ -1264,6 +1321,42 @@ mod listener_tests {
 
     fn v6(s: &str) -> std::net::Ipv6Addr {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn hosts_a_phone_can_use_are_let_in() {
+        for host in [
+            "192.168.1.5:47800",
+            "192.168.1.5",
+            "100.101.102.103:47800",
+            "[fe80::1c2d:3e4f:5a6b:7c8d]:47800",
+            "[::1]",
+            "localhost:47800",
+            "LOCALHOST",
+            "MacBook-Pro.local:47800",
+            "macbook-pro.LOCAL",
+            "Anders-PC.local.:47800",
+        ] {
+            assert!(host_allowed(Some(host)), "{host}");
+        }
+    }
+
+    #[test]
+    fn other_hosts_are_refused() {
+        for host in [
+            "evil.example:47800",
+            "evil.example",
+            "local",
+            ".local",
+            "x.local.evil.example",
+            "localhost.evil.example",
+            "127.0.0.1.nip.io:47800",
+            "[not-an-ip]:47800",
+            "",
+        ] {
+            assert!(!host_allowed(Some(host)), "{host}");
+        }
+        assert!(!host_allowed(None), "a request without a Host");
     }
 
     #[test]

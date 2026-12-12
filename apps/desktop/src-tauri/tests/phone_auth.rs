@@ -141,3 +141,42 @@ async fn page_and_manifest_carry_the_mac_name() {
     let m: serde_json::Value = res.json().await.unwrap();
     assert_eq!(m["short_name"], "Office");
 }
+
+#[tokio::test]
+async fn a_rebound_host_is_refused_even_with_the_token() {
+    let (base, token, _d) = serve().await;
+    let c = reqwest::Client::new();
+    for path in ["/", "/pair", "/api/state"] {
+        let res = c
+            .get(format!("{base}{path}"))
+            .header("Host", "evil.example:47800")
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 403, "{path}");
+    }
+    let res = c
+        .post(format!("{base}/pair"))
+        .header("Host", "evil.example:47800")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 403);
+}
+
+#[tokio::test]
+async fn local_names_and_addresses_are_let_in() {
+    let (base, token, _d) = serve().await;
+    let c = reqwest::Client::new();
+    for host in ["MacBook-Pro.local:47800", "192.168.1.5:47800", "localhost"] {
+        let res = c
+            .get(format!("{base}/api/anything"))
+            .header("Host", host)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 404, "{host} reaches the router");
+    }
+}
