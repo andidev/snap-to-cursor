@@ -35,6 +35,7 @@ const status = {
   pairing_urls: [URL1, URL2],
   phone_connected: false,
   phones: [] as Phone[],
+  legacy_live: false,
   phone_server: { state: "on" } as { state: "off" | "on" | "failed"; message?: string },
   platform: undefined as "mac" | "windows" | "linux" | undefined,
   network_public: false,
@@ -420,6 +421,20 @@ describe("settings App", () => {
       await renderApp();
       expect(screen.queryByText("Phones")).toBeNull();
       expect(screen.queryByText("Unpair all…")).toBeNull();
+    });
+
+    it("offers Unpair all with no phones while the old token still pairs", async () => {
+      current = { ...status, legacy_live: true };
+      await renderApp();
+      expect(screen.queryByText("Phones")).toBeNull();
+      expect(
+        screen.queryByText("Removing a phone makes a new QR code. Your other phones keep working."),
+      ).toBeNull();
+      fireEvent.click(screen.getByText("Unpair all…"));
+      await act(async () => {
+        fireEvent.click(screen.getByText("Confirm"));
+      });
+      expect(invoke).toHaveBeenCalledWith("revoke_pairing");
     });
 
     it("names each Remove button after its phone", async () => {

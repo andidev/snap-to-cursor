@@ -35,6 +35,8 @@ interface Status {
   phone_connected: boolean;
   /** The paired phones. */
   phones: PhoneView[];
+  /** The old (0.5 and earlier) token still pairs phones, so Unpair all shows even with no phones. */
+  legacy_live: boolean;
   /** The phone server starts when a phone is paired or being connected, not at launch. */
   phone_server: PhoneServer;
   mcp_url: string;
@@ -696,6 +698,10 @@ export default function App() {
                 <MacButton aria-label={t("settings-phone-remove-label", { label: p.label })} onClick={() => removePhone(p.id)}>{t("settings-phone-remove")}</MacButton>
               </div>
             ))}
+          </>
+        )}
+        {(status.phones.length > 0 || status.legacy_live) && (
+          <>
             {confirming ? (
               <div className="space-y-2.5 px-3.5 py-3">
                 <p>{t("settings-unpair-confirm")}</p>
@@ -717,7 +723,7 @@ export default function App() {
               </div>
             ) : (
               <div className="flex items-center justify-between gap-3 px-3.5 py-2">
-                <span className="text-xs text-muted">{t("settings-remove-note")}</span>
+                <span className="text-xs text-muted">{status.phones.length > 0 && t("settings-remove-note")}</span>
                 <button type="button" className="shrink-0 text-danger" onClick={() => setConfirming(true)}>
                   {t("settings-unpair-all")}
                 </button>

@@ -304,6 +304,13 @@ impl Phones {
             .is_some_and(|legacy| legacy.as_bytes().ct_eq(token.as_bytes()).into())
     }
 
+    /// Whether the old token is still accepted (it exists and its year isn't over), so Settings
+    /// offers Unpair all even before any phone has moved over. Never exposes the token.
+    pub fn legacy_live(&self) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        self.live_legacy(&mut inner).is_some()
+    }
+
     /// Whether `proof` is `HMAC(old token, phone_pub)` while the old token may still move a
     /// phone over (constant-time).
     pub fn legacy_proof_ok(&self, phone_pub: &[u8; 32], proof: &[u8]) -> bool {

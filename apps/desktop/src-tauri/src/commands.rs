@@ -383,6 +383,9 @@ pub struct Status {
     pub phone_connected: bool,
     /// The paired phones, for the list under the QR code.
     pub phones: Vec<crate::phones::PhoneView>,
+    /// The old (0.5 and earlier) token still pairs phones: Settings offers Unpair all even
+    /// while no phone is listed.
+    pub legacy_live: bool,
     pub mcp_url: String,
     pub stdio_command: String,
     pub launch_at_login: bool,
@@ -461,6 +464,7 @@ pub(crate) fn build_status(
         pairing_urls: pairing_urls(host, ip, s.ports.phone, &s.phones.secret()),
         phone_connected: s.presence.connected(),
         phones: s.phones.list(),
+        legacy_live: s.phones.legacy_live(),
         mcp_url: format!("http://127.0.0.1:{}/mcp", s.ports.mcp),
         stdio_command: stdio_command.to_string(),
         launch_at_login,
@@ -1107,6 +1111,27 @@ mod tests {
         assert_eq!(st.delivery.folder_name.as_deref(), Some("Receipts"));
         assert!(!st.permissions.accessibility);
         assert_eq!(st.permissions.notifications, NotificationStatus::Denied);
+    }
+
+    #[test]
+    fn status_says_whether_the_old_token_is_still_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pairing-token"), "old").unwrap();
+        let s = state(dir.path());
+        let st = build_status(&s, None, None, false, "x");
+        assert!(st.phones.is_empty());
+        assert!(st.legacy_live, "Unpair all stays reachable");
+        let v = serde_json::to_value(&st).unwrap();
+        assert_eq!(v["legacy_live"], true);
+        assert!(!v.to_string().contains("\"old\""), "the token never leaves");
+        s.phones.unpair_all().unwrap();
+        assert!(!build_status(&s, None, None, false, "x").legacy_live);
+    }
+
+    #[test]
+    fn a_fresh_install_has_no_live_old_token() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!build_status(&state(dir.path()), None, None, false, "x").legacy_live);
     }
 
     #[test]
