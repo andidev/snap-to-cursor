@@ -3,8 +3,8 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use snaptocursor::pairing::Pairing;
 use snaptocursor::phone_server::{router, PhoneState, Presence};
+use snaptocursor::phones::Phones;
 use snaptocursor::queue::{Outcome, PendingRequest, Queue, WaitResult};
 use snaptocursor::store::{CaptureKind, Store};
 
@@ -19,13 +19,13 @@ struct Env {
 async fn serve_with_cap(cap: u64) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::new(dir.path().join("captures")));
-    let pairing = Arc::new(Pairing::load_or_create(&dir.path().join("pairing-token")).unwrap());
-    let token = pairing.token();
+    let phones = Arc::new(Phones::load_or_create(dir.path()).unwrap());
+    let token = phones.secret();
     let queue = Queue::new();
     let presence = Arc::new(Presence::default());
     let mut state = PhoneState::new(
         store,
-        pairing,
+        phones,
         queue.clone(),
         presence.clone(),
         support::delivery_deps(dir.path(), Default::default()),

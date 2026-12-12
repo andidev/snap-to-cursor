@@ -88,7 +88,8 @@ async fn capture_stall(Query(q): Query<PauseQuery>) -> StatusCode {
 }
 
 async fn revoke(State(s): State<Arc<SettingsState>>) -> Response {
-    // The settings window's `revoke_pairing` path; the new URLs are not returned (they hold the token).
+    // The settings window's `revoke_pairing` path (Unpair all); the new URLs are not returned (they
+    // hold the pairing secret).
     match crate::commands::revoke_with_lan_urls(&s) {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),

@@ -27,7 +27,7 @@ use crate::delivery::{
 };
 use crate::media::{to_agent_jpeg, MediaBackend};
 use crate::pair_requests::{device_label, PairRequests, Poll};
-use crate::pairing::Pairing;
+use crate::phones::Phones;
 use crate::phone_name::PhoneName;
 use crate::queue::{Outcome, PendingRequest, Queue, QueueError};
 use crate::store::{
@@ -169,7 +169,7 @@ pub struct DeliveryDeps {
 pub struct PhoneState {
     pub store: Arc<Store>,
     pub max_upload_bytes: u64,
-    pub pairing: Arc<Pairing>,
+    pub phones: Arc<Phones>,
     pub queue: Arc<Queue>,
     pub presence: Arc<Presence>,
     /// `PING_INTERVAL` in the app; tests shorten it.
@@ -206,7 +206,7 @@ pub const PAIR_WAIT: Duration = Duration::from_secs(25);
 impl PhoneState {
     pub fn new(
         store: Arc<Store>,
-        pairing: Arc<Pairing>,
+        phones: Arc<Phones>,
         queue: Arc<Queue>,
         presence: Arc<Presence>,
         deps: DeliveryDeps,
@@ -214,7 +214,7 @@ impl PhoneState {
         PhoneState {
             store,
             max_upload_bytes: MAX_UPLOAD_BYTES,
-            pairing,
+            phones,
             queue,
             presence,
             ping_every: PING_INTERVAL,
@@ -500,7 +500,8 @@ fn valid_port(p: &str) -> bool {
 }
 
 /// Every request must name this computer the way a phone does ([`host_allowed`]); every `/api/*`
-/// request also needs the current pairing token. The page and its assets need no token.
+/// request also needs the current pairing secret as its token (until per-phone auth replaces
+/// it). The old shared token never opens `/api/*`. The page and its assets need no token.
 async fn require_token(State(state): State<PhoneState>, req: Request, next: Next) -> Response {
     let host = req
         .headers()
@@ -516,7 +517,7 @@ async fn require_token(State(state): State<PhoneState>, req: Request, next: Next
     }
     let path = req.uri().path();
     if path == "/api" || path.starts_with("/api/") {
-        let ok = presented_token(&req).is_some_and(|t| state.pairing.matches(&t));
+        let ok = presented_token(&req).is_some_and(|t| state.phones.secret_matches(&t));
         if !ok {
             return (StatusCode::UNAUTHORIZED, "This phone isn't paired").into_response();
         }
@@ -820,11 +821,11 @@ async fn open_pair_request(State(state): State<PhoneState>, req: Request) -> Res
 }
 
 /// `GET /pair/{id}`: waits up to `pair_wait` for the owner, then says where the request stands.
-/// An allowed request carries the pairing token, once.
+/// An allowed request carries the pairing secret, once.
 async fn poll_pair_request(State(state): State<PhoneState>, Path(id): Path<String>) -> Response {
     let body = match state.pair_requests.wait(&id, state.pair_wait).await {
         Poll::Pending => serde_json::json!({ "status": "pending" }),
-        Poll::Allowed => serde_json::json!({ "status": "allowed", "token": state.pairing.token() }),
+        Poll::Allowed => serde_json::json!({ "status": "allowed", "token": state.phones.secret() }),
         Poll::Denied => serde_json::json!({ "status": "denied" }),
         Poll::Gone => {
             return no_store(
@@ -876,11 +877,11 @@ struct EventStream {
 /// right after that and on every change, a `ping` every `ping_every`, and the end of the
 /// stream as soon as the pairing is revoked.
 async fn events(State(state): State<PhoneState>, req: Request) -> Response {
-    // Subscribe to revokes first, then check the token again. `Pairing::revoke` swaps the token
-    // before it notifies, so a revoke that lands after the middleware's check either notifies
-    // after this subscription (the stream ends) or swapped the token before this re-check (401).
-    let revocations = state.pairing.revocations();
-    if !presented_token(&req).is_some_and(|t| state.pairing.matches(&t)) {
+    // Subscribe to revokes first, then check the token again. `Phones` swaps the secret before
+    // it notifies, so a revoke that lands after the middleware's check either notifies after
+    // this subscription (the stream ends) or swapped the secret before this re-check (401).
+    let revocations = state.phones.revocations();
+    if !presented_token(&req).is_some_and(|t| state.phones.secret_matches(&t)) {
         return (StatusCode::UNAUTHORIZED, "This phone isn't paired").into_response();
     }
     // Debug builds only: an injected outage holds back new streams too (e2e liveness check).

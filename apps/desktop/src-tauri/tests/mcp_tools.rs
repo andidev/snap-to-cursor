@@ -23,8 +23,8 @@ use snaptocursor::delivery::LatestCapture;
 use snaptocursor::mcp_server::{self, McpDeps};
 use snaptocursor::media::MediaBackend;
 use snaptocursor::notify::Notifier;
-use snaptocursor::pairing::Pairing;
 use snaptocursor::phone_server::{self, PhoneState, Presence};
+use snaptocursor::phones::Phones;
 use snaptocursor::queue::{Outcome, PendingRequest, Queue};
 use snaptocursor::store::{CaptureKind, CaptureRecord, Store};
 
@@ -550,12 +550,12 @@ async fn notifies_when_no_phone_connected() {
 async fn does_not_notify_when_connected() {
     let e = start().await;
     // A real phone page connection: the phone server's SSE stream on the shared presence.
-    let pairing = Arc::new(Pairing::load_or_create(&e.dir.path().join("pairing-token")).unwrap());
-    let token = pairing.token();
+    let phones = Arc::new(Phones::load_or_create(e.dir.path()).unwrap());
+    let token = phones.secret();
     let store = Arc::new(Store::new(e.dir.path().join("captures")));
     let state = PhoneState::new(
         store,
-        pairing,
+        phones,
         e.queue.clone(),
         e.presence.clone(),
         support::delivery_deps(e.dir.path(), e.latest.clone()),
@@ -974,11 +974,11 @@ async fn latest_file_capture_is_path_only() {
 async fn latest_ignores_agent_captures() {
     let e = start().await;
     // The real phone server, sharing the MCP server's LatestCapture.
-    let pairing = Arc::new(Pairing::load_or_create(&e.dir.path().join("pairing-token")).unwrap());
-    let token = pairing.token();
+    let phones = Arc::new(Phones::load_or_create(e.dir.path()).unwrap());
+    let token = phones.secret();
     let state = PhoneState::new(
         Arc::new(Store::new(e.dir.path().join("captures"))),
-        pairing,
+        phones,
         e.queue.clone(),
         e.presence.clone(),
         support::delivery_deps(e.dir.path(), e.latest.clone()),
@@ -1102,11 +1102,11 @@ async fn free_capture_through_phone_server_is_the_latest() {
         media: e.media.clone(),
         downloads_dir: Some(downloads),
     };
-    let pairing = Arc::new(Pairing::load_or_create(&e.dir.path().join("pairing-token")).unwrap());
-    let token = pairing.token();
+    let phones = Arc::new(Phones::load_or_create(e.dir.path()).unwrap());
+    let token = phones.secret();
     let state = PhoneState::new(
         Arc::new(Store::new(e.dir.path().join("captures"))),
-        pairing,
+        phones,
         e.queue.clone(),
         e.presence.clone(),
         deps,

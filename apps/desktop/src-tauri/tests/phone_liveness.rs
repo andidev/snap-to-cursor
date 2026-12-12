@@ -5,15 +5,15 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use snaptocursor::pairing::Pairing;
 use snaptocursor::phone_server::{serve as serve_phone, PhoneState, Presence};
+use snaptocursor::phones::Phones;
 use snaptocursor::queue::Queue;
 use snaptocursor::store::{CaptureKind, Store};
 
 struct Env {
     base: String,
     token: String,
-    pairing: Arc<Pairing>,
+    phones: Arc<Phones>,
     queue: Arc<Queue>,
     presence: Arc<Presence>,
     _dir: tempfile::TempDir,
@@ -22,13 +22,13 @@ struct Env {
 async fn serve(ping_every: Duration, stale_after: Duration) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::new(dir.path().join("captures")));
-    let pairing = Arc::new(Pairing::load_or_create(&dir.path().join("pairing-token")).unwrap());
-    let token = pairing.token();
+    let phones = Arc::new(Phones::load_or_create(dir.path()).unwrap());
+    let token = phones.secret();
     let queue = Queue::new();
     let presence = Arc::new(Presence::with_stale_after(stale_after));
     let mut state = PhoneState::new(
         store,
-        pairing.clone(),
+        phones.clone(),
         queue.clone(),
         presence.clone(),
         support::delivery_deps(dir.path(), Default::default()),
@@ -40,7 +40,7 @@ async fn serve(ping_every: Duration, stale_after: Duration) -> Env {
     Env {
         base: format!("http://{addr}"),
         token,
-        pairing,
+        phones,
         queue,
         presence,
         _dir: dir,
@@ -102,7 +102,7 @@ async fn revoke_ends_open_streams() {
     read_until(&mut res, "event: pending", Duration::from_secs(5)).await;
     assert!(e.presence.connected());
 
-    e.pairing.revoke().unwrap();
+    e.phones.unpair_all().unwrap();
     let ended = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             match res.chunk().await {

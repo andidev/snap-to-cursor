@@ -8,13 +8,13 @@ use std::time::Duration;
 
 use serde_json::Value;
 use snaptocursor::pair_requests::PairRequests;
-use snaptocursor::pairing::Pairing;
 use snaptocursor::phone_server::{router, PhoneState};
+use snaptocursor::phones::Phones;
 use snaptocursor::store::Store;
 
 struct Served {
     base: String,
-    pairing: Arc<Pairing>,
+    phones: Arc<Phones>,
     requests: Arc<PairRequests>,
     hook_calls: Arc<AtomicUsize>,
     _dir: tempfile::TempDir,
@@ -22,10 +22,10 @@ struct Served {
 
 async fn serve() -> Served {
     let dir = tempfile::tempdir().unwrap();
-    let pairing = Arc::new(Pairing::load_or_create(&dir.path().join("pairing-token")).unwrap());
+    let phones = Arc::new(Phones::load_or_create(dir.path()).unwrap());
     let mut state = PhoneState::new(
         Arc::new(Store::new(dir.path().join("captures"))),
-        pairing.clone(),
+        phones.clone(),
         snaptocursor::queue::Queue::new(),
         Default::default(),
         support::delivery_deps(dir.path(), Default::default()),
@@ -49,7 +49,7 @@ async fn serve() -> Served {
     });
     Served {
         base: format!("http://{addr}"),
-        pairing,
+        phones,
         requests,
         hook_calls,
         _dir: dir,
@@ -106,7 +106,7 @@ async fn allowed_phone_gets_the_token_once() {
     let (st, v) = poll(&s, &id).await;
     assert_eq!(st, 200);
     assert_eq!(v["status"], "allowed");
-    assert_eq!(v["token"].as_str().unwrap(), s.pairing.token());
+    assert_eq!(v["token"].as_str().unwrap(), s.phones.secret());
 
     // The token works, and it is handed out only once.
     let res = reqwest::Client::new()

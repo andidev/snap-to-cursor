@@ -18,7 +18,15 @@ pub const REQUEST_TTL_SECS: u64 = 3600;
 pub struct Paths {
     pub data_dir: PathBuf,
     pub captures_dir: PathBuf,
+    /// The old shared pairing token; moved into `legacy_file` on the first run with per-phone
+    /// keys.
     pub token_file: PathBuf,
+    /// The secret a pairing QR code carries.
+    pub secret_file: PathBuf,
+    /// The paired phones and their keys.
+    pub phones_file: PathBuf,
+    /// The old token while it may still move phones over (one year).
+    pub legacy_file: PathBuf,
     pub settings_file: PathBuf,
     pub delivery_file: PathBuf,
     pub screenshot_file: PathBuf,
@@ -40,6 +48,9 @@ impl Paths {
             data_dir: root.to_path_buf(),
             captures_dir: root.join("captures"),
             token_file: root.join("pairing-token"),
+            secret_file: root.join("pairing-secret"),
+            phones_file: root.join("phones.json"),
+            legacy_file: root.join("legacy.json"),
             settings_file: root.join("settings.json"),
             delivery_file: root.join("delivery.json"),
             screenshot_file: root.join("screenshot.json"),
@@ -144,6 +155,9 @@ mod tests {
         assert_eq!(p.data_dir, Path::new("/tmp/x"));
         assert_eq!(p.captures_dir, Path::new("/tmp/x/captures"));
         assert_eq!(p.token_file, Path::new("/tmp/x/pairing-token"));
+        assert_eq!(p.secret_file, Path::new("/tmp/x/pairing-secret"));
+        assert_eq!(p.phones_file, Path::new("/tmp/x/phones.json"));
+        assert_eq!(p.legacy_file, Path::new("/tmp/x/legacy.json"));
         assert_eq!(p.settings_file, Path::new("/tmp/x/settings.json"));
         assert_eq!(p.portal_token_file, Path::new("/tmp/x/portal-token"));
         assert_eq!(p.screencast_token_file, Path::new("/tmp/x/screencast-token"));

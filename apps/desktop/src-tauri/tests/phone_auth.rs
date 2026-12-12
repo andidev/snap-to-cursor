@@ -2,18 +2,21 @@ mod support;
 
 use std::sync::Arc;
 
-use snaptocursor::pairing::Pairing;
 use snaptocursor::phone_server::{router, PhoneState};
+use snaptocursor::phones::Phones;
 use snaptocursor::store::Store;
 
 async fn serve() -> (String, String, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
+    serve_in(tempfile::tempdir().unwrap()).await
+}
+
+async fn serve_in(dir: tempfile::TempDir) -> (String, String, tempfile::TempDir) {
     let store = Arc::new(Store::new(dir.path().join("captures")));
-    let pairing = Arc::new(Pairing::load_or_create(&dir.path().join("pairing-token")).unwrap());
-    let token = pairing.token();
+    let phones = Arc::new(Phones::load_or_create(dir.path()).unwrap());
+    let token = phones.secret();
     let state = PhoneState::new(
         store,
-        pairing,
+        phones,
         snaptocursor::queue::Queue::new(),
         Default::default(),
         support::delivery_deps(dir.path(), Default::default()),
@@ -77,6 +80,28 @@ async fn api_with_bearer_or_query_token_ok() {
 }
 
 #[tokio::test]
+async fn the_old_shared_token_does_not_open_the_api() {
+    // Kept aside only to move phones over; never accepted on /api/*.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("pairing-token"), "old-token").unwrap();
+    let (base, _secret, _d) = serve_in(dir).await;
+    let c = reqwest::Client::new();
+    let res = c
+        .get(format!("{base}/api/anything"))
+        .bearer_auth("old-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 401);
+    let res = c
+        .get(format!("{base}/api/events?t=old-token"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 401);
+}
+
+#[tokio::test]
 async fn index_needs_no_token() {
     let (base, _t, _d) = serve().await;
     let res = reqwest::get(format!("{base}/")).await.unwrap();
@@ -104,10 +129,10 @@ async fn home_screen_files_are_served_without_a_token() {
 async fn page_and_manifest_carry_the_mac_name() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::new(dir.path().join("captures")));
-    let pairing = Arc::new(Pairing::load_or_create(&dir.path().join("pairing-token")).unwrap());
+    let phones = Arc::new(Phones::load_or_create(dir.path()).unwrap());
     let mut state = PhoneState::new(
         store,
-        pairing,
+        phones,
         snaptocursor::queue::Queue::new(),
         Default::default(),
         support::delivery_deps(dir.path(), Default::default()),

@@ -16,10 +16,10 @@ use crate::mcp_server::{self, McpDeps};
 use crate::media::PlatformMedia;
 use crate::notify::TauriNotifier;
 use crate::pair_requests::PairRequests;
-use crate::pairing::Pairing;
 use crate::phone_name::PhoneName;
 use crate::phone_server::{DeliveryDeps, PhoneState, Presence};
 use crate::phone_service::PhoneService;
+use crate::phones::Phones;
 use crate::queue::Queue;
 use crate::store::{CaptureKind, Store};
 use crate::updates::{self, Phase, Updates};
@@ -541,7 +541,7 @@ pub fn run() {
                     &report_issue,
                     &request_feature,
                 ]);
-            let pairing = Arc::new(Pairing::load_or_create(&paths.token_file)?);
+            let phones = Arc::new(Phones::load_or_create(&paths.data_dir)?);
             // One queue and presence for the whole app, shared by the phone and MCP servers.
             let queue = Queue::new();
             tauri::async_runtime::spawn(queue.clone().run_expiry());
@@ -606,7 +606,7 @@ pub fn run() {
             let mut settings_state = SettingsState::new(
                 paths.clone(),
                 ports,
-                pairing.clone(),
+                phones.clone(),
                 presence.clone(),
                 delivery.clone(),
                 permissions,
@@ -748,7 +748,7 @@ pub fn run() {
             };
             let mut phone_state = PhoneState::new(
                 Arc::new(Store::new(paths.captures_dir.clone())),
-                pairing,
+                phones,
                 queue,
                 presence,
                 delivery_deps,

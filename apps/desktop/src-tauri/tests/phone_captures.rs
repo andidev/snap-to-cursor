@@ -15,8 +15,8 @@ use snaptocursor::delivery::{
     LatestCapture, PasteInput,
 };
 use snaptocursor::media::MediaBackend;
-use snaptocursor::pairing::Pairing;
 use snaptocursor::phone_server::{router, DeliveryDeps, PhoneState, Presence};
+use snaptocursor::phones::Phones;
 use snaptocursor::queue::{Outcome, Queue, WaitResult};
 use snaptocursor::store::{CaptureKind, Origin, Store};
 
@@ -169,8 +169,8 @@ async fn serve_with(media: Arc<dyn MediaBackend>, has_downloads: bool) -> Env {
     let downloads = dir.path().join("Downloads");
     std::fs::create_dir_all(&downloads).unwrap();
     let store = Arc::new(Store::new(captures.clone()));
-    let pairing = Arc::new(Pairing::load_or_create(&dir.path().join("pairing-token")).unwrap());
-    let token = pairing.token();
+    let phones = Arc::new(Phones::load_or_create(dir.path()).unwrap());
+    let token = phones.secret();
     let queue = Queue::new();
     let delivery = DeliverySettings::load(&dir.path().join("delivery.json"));
     let deliverer = Arc::new(FakeDelivery::default());
@@ -184,7 +184,7 @@ async fn serve_with(media: Arc<dyn MediaBackend>, has_downloads: bool) -> Env {
     };
     let mut state = PhoneState::new(
         store,
-        pairing,
+        phones,
         queue.clone(),
         Arc::new(Presence::default()),
         deps,
