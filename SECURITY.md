@@ -39,15 +39,17 @@ problem.
 
 - **Someone who can change traffic on your network.** Everything your phones and your computer
   exchange is encrypted, and each phone has its own key, which protects against anyone
-  listening on the network: they can't see your captures or act as your phone. But the page
-  itself loads over plain HTTP, so someone who can change traffic on your network (not just
-  read it) could swap it. Use SnapToCursor on networks you trust (home, office), not on public
-  Wi-Fi.
+  listening on the network: they can't see your captures, and they can't act as your phone
+  except through an old link (see the next point). But the page itself loads over plain HTTP,
+  so someone who can change traffic on your network (not just read it) could swap it. Use
+  SnapToCursor on networks you trust (home, office), not on public Wi-Fi.
 - **Anyone with the QR code's link can pair a phone**, then send captures to your computer and
   paste into whatever has focus. Keep the link private. A "New phone paired" notification names
   every phone that pairs. Settings lists your phones under **Phones**: **Remove** takes one
   away and makes a new QR code (your other phones keep working), and **Unpair all…** makes a
-  new code and removes every phone.
+  new code and removes every phone. Links made by SnapToCursor 0.5 and earlier keep pairing a
+  phone for one year, so your phones move over without scanning again. If you used
+  SnapToCursor on a network you don't trust, choose **Unpair all…** to stop that.
 - **Programs on your computer** can ask for captures through the agent server, like any
   agent you set up.
 

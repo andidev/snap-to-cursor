@@ -24,12 +24,12 @@ struct Browser {
     }
 
     /// Opens `url` (plain `http://`) in this browser. XCUITest's activity log records the URL
-    /// (token included) either way; the orchestrator redacts its output and deletes the xcresult.
+    /// (pairing secret included) either way; the orchestrator redacts its output and deletes the xcresult.
     func open(_ url: String) {
         precondition(url.hasPrefix("http://"), "pairing URL must be http://")
         switch kind {
         case .chrome:
-            // Chrome's own scheme: "googlechrome://host:port/?t=…".
+            // Chrome's own scheme: "googlechrome://host:port/#p=…".
             XCUIDevice.shared.system.open(URL(string: "googlechrome" + url.dropFirst("http".count))!)
         case .safari:
             // Safari has no http scheme of its own, the default browser may be another app,

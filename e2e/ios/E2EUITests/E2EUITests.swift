@@ -8,7 +8,7 @@ final class E2EUITests: XCTestCase {
     private var currentStep = "setup"
     private let env = ProcessInfo.processInfo.environment
 
-    /// A revoked token: the page offers to ask the Mac to pair it again.
+    /// After Unpair all (the phone's key is gone): the page offers to ask the Mac to pair it again.
     static let notPaired = "This phone isn't paired anymore."
 
     override func setUp() {
@@ -284,7 +284,7 @@ final class E2EUITests: XCTestCase {
             XCTAssertTrue(on(folder), "Goes to did not switch to the folder")
         }
         mark("picked")
-        sleep(UInt32(env["E2E_HOLD_SECS"].flatMap(UInt32.init) ?? 3))  // the orchestrator checks GET /api/delivery
+        sleep(UInt32(env["E2E_HOLD_SECS"].flatMap(UInt32.init) ?? 3))  // the orchestrator checks GET /debug/delivery
     }
 
     /// Scenario 6: the orchestrator revokes after `connected`; the not-paired message must show.

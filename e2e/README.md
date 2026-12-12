@@ -80,8 +80,9 @@ XCUITest itself logs the URL it opens for Chrome, secret included, in the xcresu
 
 Phones paired before per-phone keys carry the old shared token (`?t=` in the URL, or saved in the page). They move over to their own key by themselves, without scanning. Check it once per release that changes pairing, by hand:
 
-1. Check out and run the previous release's debug build (`git checkout <previous tag>`, then `e2e/run.sh pair`, or start `target/debug/snaptocursor` and scan its QR code). The phone pairs the old way (`?t=` URL).
-2. Quit it, check out this branch, and start this build (`cargo build`, then `SNAPTOCURSOR_LANG=en target/debug/snaptocursor`).
+0. Start from a dev data folder that has never run this build: quit SnapToCursor and delete `legacy.json`, `pairing-secret` and `phones.json` from `~/Library/Application Support/SnapToCursor-dev` (or choose **Unpair all…** in this build first). Otherwise the old token may never move over, and the check fails falsely.
+1. Build and run the previous release's debug build in its own worktree, leaving this one as it is: `git worktree add ../stc-prev v0.5.0`, then in `../stc-prev` run `e2e/run.sh pair` (or start `../stc-prev/apps/desktop/src-tauri/target/debug/snaptocursor` with `SNAPTOCURSOR_LANG=en` and scan its QR code). The phone pairs the old way (`?t=` URL).
+2. Quit it. In this worktree, build and start this build: `cargo build` in `apps/desktop/src-tauri`, then `SNAPTOCURSOR_LANG=en apps/desktop/src-tauri/target/debug/snaptocursor`. Afterwards, `git worktree remove ../stc-prev`.
 3. On the phone, go back to the open page (or reopen the saved link). Without scanning, it shows "Connected"; a "New phone paired" notification names it, and it is in Settings' **Phones** list.
 4. Take a photo from the page: it arrives.
 
