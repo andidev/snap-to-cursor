@@ -617,7 +617,8 @@ function ScreenshotEditor() {
     const id = hitAt(p);
     const m = id ? history.current.doc.marks.find((x) => x.id === id) : undefined;
     if (m?.kind === "text") setEdit({ mark: m, isNew: false });
-    else startText(p);
+    // The Step tool's first click already placed a badge: no text field on top of it.
+    else if (tool !== "step") startText(p);
   };
 
   const pointer = useRef({ move: (_e: MouseEvent) => {}, up: (_e: MouseEvent) => {} });
@@ -632,9 +633,10 @@ function ScreenshotEditor() {
       if (sel && h >= 0) setCursor(handleCursor(sel, h));
       else if (bendAt(sel, p) >= 0) setCursor("crosshair");
       else setCursor(over && d.selected.includes(over) ? "move" : tool === "text" ? "text" : "crosshair");
-      // Not over the bar or the mark menu: the preview stays on the image.
-      const onUi = !!(e.target as Element | null)?.closest?.("[data-editor-ui]");
-      setHover(tool === "step" && !onUi && !over && !(sel && h >= 0) && bendAt(sel, p) < 0 ? p : null);
+      // Not over the bar, the mark menu or the title strip, and not while text is edited: the
+      // preview stays on the image.
+      const onUi = !!(e.target as Element | null)?.closest?.("[data-editor-ui], [data-tauri-drag-region]");
+      setHover(tool === "step" && !onUi && !editRef.current && !over && !(sel && h >= 0) && bendAt(sel, p) < 0 ? p : null);
       return;
     }
     // Resizing keeps its pointer, even once the mouse is off the handle.
@@ -933,7 +935,8 @@ function DashedOutline({ box, scale }: { box: Box; scale: number }) {
 /** The selected mark's handles (or, for text, a dashed outline). Drawn over, never in, the image. */
 function Selection({ mark, scale, bounds, measure }: { mark: Mark; scale: number; bounds: Box; measure: Measure }) {
   const t = useT();
-  if (mark.kind === "pencil") return <DashedOutline box={bounds} scale={scale} />;
+  // A pencil line and a badge have no handles, so the outline alone shows them selected.
+  if (mark.kind === "pencil" || mark.kind === "step") return <DashedOutline box={bounds} scale={scale} />;
   if (mark.kind === "text") {
     // A dashed outline, with a handle on each side for its width.
     return (

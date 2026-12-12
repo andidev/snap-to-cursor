@@ -53,13 +53,15 @@ number preview on the cursor.
   becomes 2. Undo/redo restores the marks and therefore the numbers. Letters go A … Z, then AA, AB …
 - **Style.** The selected-mark menu shows a **1 / A** segment when the selection contains badges;
   picking one sets every selected badge to that style and becomes the style of the next badge
-  (`lastStep` on the doc, like `lastColor` / `lastSize`). It is remembered for the next screenshot
-  the same way colour and size are.
+  (`lastStep` on the doc). The last 1/A choice is kept in this machine's local storage (key
+  `snaptocursor.editor.step-style`) for the next screenshot, like Hide's look, not in the app
+  config with colour and size.
 - **Editing.** Badges move, recolour, resize, delete, multi-select and ⌘A like the other marks.
   They have no resize handles: size is S/M/L only.
 - **Preview.** With the Step tool active and the pointer over the image, a badge of the next
   glyph is drawn at the pointer at reduced opacity. It is never part of the exported image.
-- **Drawing order.** Badges are drawn in mark order like the rest; no forced "always on top".
+- **Drawing order.** Badges are drawn as the last kind (above boxes, arrows, pencil and text),
+  because the editor draws by kind; within badges, mark order holds.
 
 ## Constraints
 

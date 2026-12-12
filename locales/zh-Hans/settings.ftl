@@ -246,7 +246,7 @@ editor-tool-rectangle = 矩形
 editor-tool-text = 文字
 editor-tool-step = 步骤
 # (N) is the tool's key: keep it.
-editor-tool-step-hint = 步骤 (N)：每次点击添加下一个编号。选中步骤后可选择 1 或 A
+editor-tool-step-hint = 步骤（N）：每次点击添加下一个编号。选中步骤后可选择 1 或 A
 editor-tool-pencil = 铅笔
 editor-tool-hide = 隐藏
 # (H) is the tool's key: keep it.

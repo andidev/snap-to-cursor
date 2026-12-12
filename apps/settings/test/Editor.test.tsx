@@ -341,6 +341,57 @@ describe("screenshot editor", () => {
     expect(preview()).toMatchObject({ kind: "step", at: { x: 500, y: 400 } });
   });
 
+  it("the_step_preview_stays_off_the_title_bar_strip", async () => {
+    await renderEditor();
+    const preview = () => {
+      const c = vi.mocked(drawDoc).mock.calls;
+      return c[c.length - 1][5];
+    };
+    key("n");
+    const strip = document.createElement("div");
+    strip.setAttribute("data-tauri-drag-region", "");
+    document.body.appendChild(strip);
+    fireEvent.mouseMove(strip, { clientX: 300, clientY: 5 });
+    strip.remove();
+    expect(preview()).toBeUndefined();
+  });
+
+  it("the_step_preview_stays_hidden_while_a_text_is_edited", async () => {
+    const stage = await renderEditor();
+    const preview = () => {
+      const c = vi.mocked(drawDoc).mock.calls;
+      return c[c.length - 1][5];
+    };
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "Hi" } });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Text" }), { key: "Escape" });
+    key("n");
+    const at = (painted()[0] as Extract<Mark, { kind: "text" }>).at;
+    fireEvent.doubleClick(stage, { clientX: at.x + 5, clientY: at.y + 5 }); // edits the text again
+    expect(screen.queryByRole("textbox", { name: "Text" })).not.toBeNull();
+    fireEvent.mouseMove(stage, { clientX: 600, clientY: 500 });
+    expect(preview()).toBeUndefined();
+  });
+
+  it("a_double_click_with_the_step_tool_places_a_badge_and_opens_no_text_field", async () => {
+    const stage = await renderEditor();
+    key("n");
+    fireEvent.doubleClick(stage, { clientX: 300, clientY: 300 });
+    expect(screen.queryByRole("textbox", { name: "Text" })).toBeNull();
+  });
+
+  it("a_single_selected_step_shows_the_dashed_outline_a_selected_pencil_mark_does", async () => {
+    const stage = await renderEditor();
+    key("p");
+    drag(stage, [100, 200], [200, 260]);
+    expect(document.querySelector(".border-dashed")).not.toBeNull();
+    click(stage, 600, 500); // deselect
+    expect(document.querySelector(".border-dashed")).toBeNull();
+    key("n");
+    click(stage, 400, 100); // a badge, selected
+    expect(document.querySelector(".border-dashed")).not.toBeNull();
+  });
+
   it("l_picks_the_arrow_tool_like_figma", async () => {
     await renderEditor();
     key("r");

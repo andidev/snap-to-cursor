@@ -246,7 +246,7 @@ editor-tool-rectangle = 四角形
 editor-tool-text = テキスト
 editor-tool-step = ステップ
 # (N) is the tool's key: keep it.
-editor-tool-step-hint = ステップ (N): クリックするたびに次の番号を追加します。選択したステップで 1 か A を選べます
+editor-tool-step-hint = ステップ（N）: クリックするたびに次の番号を追加します。選択したステップで 1 か A を選べます
 editor-tool-pencil = 鉛筆
 editor-tool-hide = 隠す
 # (H) is the tool's key: keep it.
