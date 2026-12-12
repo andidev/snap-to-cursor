@@ -27,6 +27,7 @@ use snaptocursor::phone_server::{self, PhoneState, Presence};
 use snaptocursor::phones::Phones;
 use snaptocursor::queue::{Outcome, PendingRequest, Queue};
 use snaptocursor::store::{CaptureKind, CaptureRecord, Store};
+use support::phone_client::{Body, PhoneClient};
 
 #[derive(Default)]
 struct FakeMedia {
@@ -567,11 +568,8 @@ async fn does_not_notify_when_connected() {
             .await
             .unwrap()
     });
-    let _sse = reqwest::Client::new()
-        .get(format!("http://{phone}/api/events?t={token}"))
-        .send()
-        .await
-        .unwrap();
+    let paired = PhoneClient::pair(&format!("http://{phone}"), &token).await;
+    let _sse = paired.open_events().await;
     tokio::time::timeout(Duration::from_secs(5), async {
         while !e.presence.connected() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1000,14 +998,15 @@ async fn latest_ignores_agent_captures() {
         .file_name("a.jpg")
         .mime_str("image/jpeg")
         .unwrap();
-    let res = reqwest::Client::new()
-        .post(format!("http://{phone}/api/requests/{}/capture", req.id))
-        .bearer_auth(&token)
-        .multipart(reqwest::multipart::Form::new().part("file", part))
-        .send()
-        .await
-        .unwrap();
-    assert!(res.status().is_success(), "{}", res.status());
+    let paired = PhoneClient::pair(&format!("http://{phone}"), &token).await;
+    let res = paired
+        .send_once(
+            reqwest::Method::POST,
+            &format!("/api/requests/{}/capture", req.id),
+            Body::Multipart(reqwest::multipart::Form::new().part("file", part)),
+        )
+        .await;
+    assert_eq!(res.status, 201);
     let answered = task.await.unwrap();
     assert_eq!(images(&answered).len(), 1);
 
@@ -1122,15 +1121,16 @@ async fn free_capture_through_phone_server_is_the_latest() {
         .file_name("IMG_0001.JPG")
         .mime_str("image/jpeg")
         .unwrap();
-    let res = reqwest::Client::new()
-        .post(format!("http://{phone}/api/captures"))
-        .bearer_auth(&token)
-        .multipart(reqwest::multipart::Form::new().part("file", part))
-        .send()
-        .await
-        .unwrap();
-    assert!(res.status().is_success(), "{}", res.status());
-    let body: serde_json::Value = res.json().await.unwrap();
+    let paired = PhoneClient::pair(&format!("http://{phone}"), &token).await;
+    let res = paired
+        .send_once(
+            reqwest::Method::POST,
+            "/api/captures",
+            Body::Multipart(reqwest::multipart::Form::new().part("file", part)),
+        )
+        .await;
+    assert_eq!(res.status, 200);
+    let body = res.json();
     // Paste at cursor off: saved and copied.
     assert_eq!(body["delivery"]["result"], "copied", "{body}");
     assert_eq!(body["delivery"]["folder"], "Downloads", "{body}");

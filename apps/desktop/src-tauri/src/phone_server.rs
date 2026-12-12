@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Multipart, Path, Request, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, Sse};
@@ -29,9 +29,12 @@ use crate::delivery::{
 };
 use crate::media::{to_agent_jpeg, MediaBackend};
 use crate::pair_requests::{phone_label, PairRequests, Poll};
+use crate::phone_auth::{
+    self, time_ms, verify_events, verify_request, Replay, Verified, SEALED_BODY_LIMIT,
+};
 use crate::phone_crypto::{derive_phone_key, KeyPair};
-use crate::phones::Phones;
 use crate::phone_name::PhoneName;
+use crate::phones::Phones;
 use crate::queue::{Outcome, PendingRequest, Queue, QueueError};
 use crate::store::{
     owner_extension, CaptureKind, CaptureRecord, Origin, SaveMeta, Store, StoreError,
@@ -206,6 +209,8 @@ pub struct PhoneState {
     held: Arc<Held>,
     /// Recent `/pair/key` answers, so a retried (or replayed) request gets the same phone.
     recent_pairings: Arc<RecentPairings>,
+    /// Request nonces already used, so a captured request can't be sent again.
+    replay: Arc<Replay>,
 }
 
 /// `PAIR_WAIT` in the app: under typical proxy and browser idle limits.
@@ -241,6 +246,7 @@ impl PhoneState {
             before_paste: Arc::new(|| {}),
             held: Arc::default(),
             recent_pairings: Arc::default(),
+            replay: Arc::default(),
         }
     }
 
@@ -448,23 +454,6 @@ fn phone_card(c: &PhoneCard, r: &DeliveryResult, saved: Result<PathBuf, String>)
     })
 }
 
-/// `Authorization: Bearer <token>` or `?t=<token>` (EventSource cannot set headers).
-fn presented_token(req: &Request) -> Option<String> {
-    if let Some(v) = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-    {
-        if let Some(t) = v.strip_prefix("Bearer ") {
-            return Some(t.trim().to_string());
-        }
-    }
-    req.uri().query().and_then(|q| {
-        q.split('&')
-            .find_map(|pair| pair.strip_prefix("t=").map(str::to_string))
-    })
-}
-
 /// Whether `host` (a request's `Host` header) is a name a phone reaches this computer by: an IP
 /// address, `localhost`, or a `.local` name, with or without a port. Refusing every other name
 /// stops DNS rebinding: a web page at `evil.example` whose name is re-pointed at this computer
@@ -509,10 +498,11 @@ fn valid_port(p: &str) -> bool {
     !p.is_empty() && p.parse::<u16>().is_ok()
 }
 
-/// Every request must name this computer the way a phone does ([`host_allowed`]); every `/api/*`
-/// request also needs the current pairing secret as its token (until per-phone auth replaces
-/// it). The old shared token never opens `/api/*`. The page and its assets need no token.
-async fn require_token(State(state): State<PhoneState>, req: Request, next: Next) -> Response {
+/// Every request must name this computer the way a phone does ([`host_allowed`]). Every
+/// `/api/*` request but the event stream (which checks its own URL) must also come from a paired
+/// phone, sealed with its key ([`crate::phone_auth`] has the format): its body is opened for the
+/// route, and the route's answer sealed. The page and its assets need nothing.
+async fn require_phone(State(state): State<PhoneState>, req: Request, next: Next) -> Response {
     let host = req
         .headers()
         .get(header::HOST)
@@ -526,13 +516,93 @@ async fn require_token(State(state): State<PhoneState>, req: Request, next: Next
             .into_response();
     }
     let path = req.uri().path();
-    if path == "/api" || path.starts_with("/api/") {
-        let ok = presented_token(&req).is_some_and(|t| state.phones.secret_matches(&t));
-        if !ok {
-            return (StatusCode::UNAUTHORIZED, "This phone isn't paired").into_response();
-        }
+    if !(path == "/api" || path.starts_with("/api/")) || path == "/api/events" {
+        return next.run(req).await;
     }
-    next.run(req).await
+    let (mut parts, body) = req.into_parts();
+    let method = parts.method.as_str().to_string();
+    let path = parts.uri.path().to_string();
+    let (sealed, body) = if parts.headers.contains_key("x-seal") {
+        // No sealed body: only the multipart upload routes may carry a (plain) one.
+        if has_body(&parts.headers) && !plain_body_route(&path) {
+            return phone_auth::Refusal::BadSeal.into_response();
+        }
+        (None, body)
+    } else {
+        match axum::body::to_bytes(body, SEALED_BODY_LIMIT).await {
+            Ok(b) => (Some(b), Body::empty()),
+            Err(_) => return (StatusCode::PAYLOAD_TOO_LARGE, "Too large").into_response(),
+        }
+    };
+    let (verified, plain) = match verify_request(
+        &state.phones,
+        &state.replay,
+        &method,
+        &path,
+        &parts.headers,
+        sealed.as_deref(),
+    ) {
+        Ok(v) => v,
+        Err(refusal) => return refusal.into_response(),
+    };
+    state.phones.touch(&verified.phone);
+    let body = if sealed.is_some() {
+        parts.headers.insert(
+            header::CONTENT_TYPE,
+            header::HeaderValue::from_static("application/json"),
+        );
+        parts
+            .headers
+            .insert(header::CONTENT_LENGTH, plain.len().into());
+        Body::from(plain)
+    } else {
+        body
+    };
+    let res = next.run(Request::from_parts(parts, body)).await;
+    seal_answer(&verified, res).await
+}
+
+/// Whether the request declares a body.
+fn has_body(headers: &HeaderMap) -> bool {
+    headers.contains_key(header::TRANSFER_ENCODING)
+        || headers
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim() != "0")
+}
+
+/// The multipart upload routes, whose body goes as is (with `X-Seal` over the empty body) until
+/// uploads go in sealed pieces.
+fn plain_body_route(path: &str) -> bool {
+    path == "/api/captures"
+        || path
+            .strip_prefix("/api/requests/")
+            .and_then(|rest| rest.strip_suffix("/capture"))
+            .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
+
+/// Seals a route's 2xx or 4xx answer that has a body; others go as they are.
+async fn seal_answer(verified: &Verified, res: Response) -> Response {
+    let status = res.status();
+    if !(status.is_success() || status.is_client_error()) {
+        return res;
+    }
+    let (mut parts, body) = res.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    if bytes.is_empty() {
+        return Response::from_parts(parts, Body::empty());
+    }
+    let sealed = verified.seal_answer(&bytes);
+    parts.headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("application/json"),
+    );
+    parts
+        .headers
+        .insert(header::CONTENT_LENGTH, sealed.len().into());
+    Response::from_parts(parts, Body::from(sealed))
 }
 
 /// Seconds of unacknowledged retransmission after which macOS drops a phone connection. The
@@ -668,7 +738,7 @@ pub fn router(state: PhoneState) -> Router {
         .route("/", get(static_asset))
         .fallback(get(static_asset))
         .layer(DefaultBodyLimit::max(body_limit))
-        .layer(middleware::from_fn_with_state(state.clone(), require_token))
+        .layer(middleware::from_fn_with_state(state.clone(), require_phone))
         .with_state(state)
 }
 
@@ -781,25 +851,16 @@ const PAIR_BODY_LIMIT: usize = 4096;
 
 const TOO_LARGE_MSG: &str = "File is larger than the upload limit";
 
-fn build_event() -> Event {
-    Event::default()
-        .event("build")
-        .json_data(page_build())
-        .expect("a string serializes")
+fn build_json() -> Vec<u8> {
+    serde_json::to_vec(&page_build()).expect("a string serializes")
 }
 
-fn pending_event(queue: &Queue) -> Event {
-    Event::default()
-        .event("pending")
-        .json_data(queue.pending())
-        .unwrap_or_else(|_| Event::default().event("pending").data("[]"))
+fn pending_json(queue: &Queue) -> Vec<u8> {
+    serde_json::to_vec(&queue.pending()).unwrap_or_else(|_| b"[]".to_vec())
 }
 
-fn delivery_event(cfg: &DeliveryConfig) -> Event {
-    Event::default()
-        .event("delivery")
-        .json_data(DeliveryView::from(cfg))
-        .expect("DeliveryView serializes")
+fn delivery_json(cfg: &DeliveryConfig) -> Vec<u8> {
+    serde_json::to_vec(&DeliveryView::from(cfg)).expect("DeliveryView serializes")
 }
 
 /// What `POST /pair/key` and `POST /pair` carry: the phone's X25519 public key, a proof that it
@@ -826,14 +887,6 @@ impl PairBody {
             .ok()?;
         Some((body, phone_pub))
     }
-}
-
-/// Milliseconds since 1970 on this computer's clock; every pairing answer carries it, so a phone
-/// whose clock is off can correct for it.
-fn time_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
 }
 
 /// A pairing that didn't happen (400, 401, or 500 when the phone couldn't be saved): only the
@@ -1038,17 +1091,21 @@ async fn state_route(State(state): State<PhoneState>) -> Json<serde_json::Value>
     Json(serde_json::json!({ "pending": state.queue.pending() }))
 }
 
-/// Where an SSE stream is: the page build, its two opening snapshots, then live updates.
+/// Where an SSE stream is: the computer's time, the page build, its two opening snapshots,
+/// then live updates.
 #[derive(Clone, Copy)]
 enum Stage {
+    Time,
     Build,
     Pending,
     Delivery,
     Live,
 }
 
-/// What one SSE stream holds between events.
+/// What one phone's SSE stream holds between events.
 struct EventStream {
+    phones: Arc<Phones>,
+    phone: Arc<Verified>,
     queue: Arc<Queue>,
     changes: tokio::sync::broadcast::Receiver<()>,
     revocations: tokio::sync::watch::Receiver<u64>,
@@ -1058,18 +1115,48 @@ struct EventStream {
     stage: Stage,
 }
 
-/// SSE: the build of the page this app serves (`page_build`) first, so a page left open across an
-/// update can reload, then the full pending list on connect and after every queue change, the delivery settings
-/// right after that and on every change, a `ping` every `ping_every`, and the end of the
-/// stream as soon as the pairing is revoked.
-async fn events(State(state): State<PhoneState>, req: Request) -> Response {
-    // Subscribe to revokes first, then check the token again. `Phones` swaps the secret before
-    // it notifies, so a revoke that lands after the middleware's check either notifies after
-    // this subscription (the stream ends) or swapped the secret before this re-check (401).
+fn pings_every(every: Duration) -> tokio::time::Interval {
+    let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    pings
+}
+
+/// `GET /api/events`. For a phone (`?phone=…&time=…&nonce=…&mac=…`, see
+/// [`crate::phone_auth`]): the computer's time, the build of the page this app serves
+/// (`page_build`) so a page left open across an update can reload, the full pending list on
+/// connect and after every queue change, the delivery settings right after that and on every
+/// change, a `ping` every `ping_every`, every one sealed; the stream ends as soon as the phone
+/// is removed. For a page from before the update (`?t=<old token>`): only the build and pings,
+/// in clear.
+async fn events(
+    State(state): State<PhoneState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    // Subscribe to removals first, then look the phone up. `Phones` drops a phone before it
+    // notifies, so a removal that lands after the check either notifies after this
+    // subscription (the stream ends) or came before the check (401).
     let revocations = state.phones.revocations();
-    if !presented_token(&req).is_some_and(|t| state.phones.secret_matches(&t)) {
-        return (StatusCode::UNAUTHORIZED, "This phone isn't paired").into_response();
+    let get = |k: &str| q.get(k).map(String::as_str);
+    if get("phone").is_none() {
+        return match get("t") {
+            Some(t) if state.phones.legacy_ok(t) => {
+                old_page_events(state, t.to_string(), revocations)
+            }
+            _ => phone_auth::Refusal::UnknownPhone.into_response(),
+        };
     }
+    let phone = match verify_events(
+        &state.phones,
+        &state.replay,
+        get("phone"),
+        get("time"),
+        get("nonce"),
+        get("mac"),
+    ) {
+        Ok(v) => Arc::new(v),
+        Err(refusal) => return refusal.into_response(),
+    };
+    state.phones.touch(&phone.phone);
     // Debug builds only: an injected outage holds back new streams too (e2e liveness check).
     #[cfg(debug_assertions)]
     crate::debug_hooks::sse_gate().await;
@@ -1077,53 +1164,121 @@ async fn events(State(state): State<PhoneState>, req: Request) -> Response {
     // Subscribe before the first snapshot so a change in between is not lost.
     let changes = state.queue.subscribe();
     let delivery = state.delivery.subscribe();
-    let every = state.ping_every;
-    let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
-    pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let start = EventStream {
+        phones: state.phones.clone(),
+        phone,
         queue: state.queue.clone(),
         changes,
         revocations,
         delivery,
-        pings,
+        pings: pings_every(state.ping_every),
         guard,
-        stage: Stage::Build,
+        stage: Stage::Time,
     };
     let stream = futures_util::stream::unfold(start, |mut s| async move {
         use tokio::sync::broadcast::error::RecvError;
-        let event = match s.stage {
+        let (name, data) = match s.stage {
+            Stage::Time => {
+                s.stage = Stage::Build;
+                (
+                    "time",
+                    serde_json::to_vec(&serde_json::json!({ "time_ms": time_ms() })).expect("JSON"),
+                )
+            }
             Stage::Build => {
                 s.stage = Stage::Pending;
-                build_event()
+                ("build", build_json())
             }
             Stage::Pending => {
                 s.stage = Stage::Delivery;
-                pending_event(&s.queue)
+                ("pending", pending_json(&s.queue))
             }
             Stage::Delivery => {
                 s.stage = Stage::Live;
-                delivery_event(&s.delivery.borrow_and_update())
+                ("delivery", delivery_json(&s.delivery.borrow_and_update()))
             }
-            Stage::Live => tokio::select! {
-                // Checked first: once revoked, nothing more goes to the old token's holder.
-                biased;
-                _ = s.revocations.changed() => return None,
-                change = s.changes.recv() => match change {
-                    // Lagged: we missed some changes, but the snapshot is the full state.
-                    Ok(()) | Err(RecvError::Lagged(_)) => pending_event(&s.queue),
-                    Err(RecvError::Closed) => return None,
-                },
-                changed = s.delivery.changed() => match changed {
-                    Ok(()) => delivery_event(&s.delivery.borrow_and_update()),
-                    Err(_) => return None,
-                },
-                _ = s.pings.tick() => Event::default().event("ping").data("{}"),
+            Stage::Live => loop {
+                tokio::select! {
+                    // Checked first: once the phone is removed, nothing more goes to it.
+                    biased;
+                    changed = s.revocations.changed() => {
+                        if changed.is_err() || s.phones.get(&s.phone.phone).is_none() {
+                            return None;
+                        }
+                        // Another phone was removed: keep going.
+                    }
+                    change = s.changes.recv() => match change {
+                        // Lagged: we missed some changes, but the snapshot is the full state.
+                        Ok(()) | Err(RecvError::Lagged(_)) => {
+                            break ("pending", pending_json(&s.queue));
+                        }
+                        Err(RecvError::Closed) => return None,
+                    },
+                    changed = s.delivery.changed() => match changed {
+                        Ok(()) => {
+                            break ("delivery", delivery_json(&s.delivery.borrow_and_update()));
+                        }
+                        Err(_) => return None,
+                    },
+                    _ = s.pings.tick() => break ("ping", b"{}".to_vec()),
+                }
             },
         };
         #[cfg(debug_assertions)]
         crate::debug_hooks::sse_gate().await;
         s.guard.wrote();
+        let event = Event::default()
+            .event(name)
+            .data(s.phone.seal_event(name, &data));
         Some((Ok::<_, Infallible>(event), s))
+    });
+    Sse::new(stream).into_response()
+}
+
+/// A page from before the update, still holding the old token: the build it should reload
+/// into, then pings, nothing else. Ends when the old token stops moving phones over.
+fn old_page_events(
+    state: PhoneState,
+    token: String,
+    revocations: tokio::sync::watch::Receiver<u64>,
+) -> Response {
+    struct Old {
+        phones: Arc<Phones>,
+        token: String,
+        revocations: tokio::sync::watch::Receiver<u64>,
+        pings: tokio::time::Interval,
+        built: bool,
+    }
+    let start = Old {
+        phones: state.phones.clone(),
+        token,
+        revocations,
+        pings: pings_every(state.ping_every),
+        built: false,
+    };
+    let stream = futures_util::stream::unfold(start, |mut s| async move {
+        if !s.built {
+            s.built = true;
+            let build = Event::default()
+                .event("build")
+                .json_data(page_build())
+                .expect("a string serializes");
+            return Some((Ok::<_, Infallible>(build), s));
+        }
+        loop {
+            tokio::select! {
+                biased;
+                changed = s.revocations.changed() => {
+                    if changed.is_err() || !s.phones.legacy_ok(&s.token) {
+                        return None;
+                    }
+                }
+                _ = s.pings.tick() => {
+                    let ping = Event::default().event("ping").data("{}");
+                    return Some((Ok(ping), s));
+                }
+            }
+        }
     });
     Sse::new(stream).into_response()
 }

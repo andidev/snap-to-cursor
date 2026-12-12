@@ -288,8 +288,9 @@ impl Phones {
         self.inner.lock().unwrap().secret.clone()
     }
 
-    /// Constant-time comparison against the pairing secret. Stands in for per-phone auth on
-    /// `/api/*` until that lands.
+    /// Constant-time comparison against the pairing secret (tests only: `/api/*` takes per-phone
+    /// keys, and pairing checks a proof instead).
+    #[cfg(test)]
     pub fn secret_matches(&self, candidate: &str) -> bool {
         let inner = self.inner.lock().unwrap();
         inner.secret.as_bytes().ct_eq(candidate.as_bytes()).into()

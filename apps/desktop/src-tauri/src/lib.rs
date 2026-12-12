@@ -19,6 +19,7 @@ pub mod notify;
 pub mod pair_requests;
 pub mod pairing;
 pub mod perf_pids;
+pub mod phone_auth;
 pub mod phone_crypto;
 pub mod phone_name;
 pub mod phone_server;
