@@ -52,6 +52,55 @@ fn agent_waiting_title_in(tag: &str, kind: crate::store::CaptureKind) -> String 
     crate::i18n::format_in(tag, id, &[])
 }
 
+/// The owner's notification when a phone pairs (by QR, Ask to pair or moving over): title and
+/// body, naming the phone by `label`.
+pub fn phone_paired(label: &str) -> (String, String) {
+    phone_paired_in(&crate::i18n::current(), label)
+}
+
+fn phone_paired_in(tag: &str, label: &str) -> (String, String) {
+    let computer = if cfg!(target_os = "macos") {
+        "mac"
+    } else {
+        "pc"
+    };
+    (
+        crate::i18n::format_in(tag, "notify-phone-paired-title", &[]),
+        crate::i18n::format_in(
+            tag,
+            "notify-phone-paired-body",
+            &[("label", label.into()), ("computer", computer.into())],
+        ),
+    )
+}
+
+#[cfg(test)]
+mod phone_paired_tests {
+    use super::*;
+
+    #[test]
+    fn phone_paired_names_the_phone() {
+        let (title, body) = phone_paired_in("en", "iPhone \u{b7} Safari");
+        assert_eq!(title, "New phone paired");
+        let computer = if cfg!(target_os = "macos") {
+            "Mac"
+        } else {
+            "PC"
+        };
+        assert_eq!(
+            body,
+            format!(
+                "iPhone \u{b7} Safari can now send to this {computer}. Not you? Remove it in Settings."
+            )
+        );
+        let (_, sv) = phone_paired_in("sv", "iPhone \u{b7} Safari");
+        assert!(
+            sv.starts_with("iPhone \u{b7} Safari ") && !sv.contains("Settings"),
+            "{sv}"
+        );
+    }
+}
+
 #[cfg(test)]
 mod agent_waiting_tests {
     use super::*;

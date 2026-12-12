@@ -125,6 +125,7 @@ error-name-too-long = Usa un nombre de { $max } caracteres o menos
 
 pair-device-android = Teléfono Android
 pair-device-phone = Teléfono
+pair-device-home-screen = Pantalla de inicio
 
 ## Capturas de pantalla. $error is the system's own error text (English).
 
@@ -189,6 +190,11 @@ notify-agent-asks-video = Un agente pide un video
 notify-agent-asks-file = Un agente pide un archivo
 notify-agent-asks-screenshot = Un agente pide una captura de pantalla
 notify-agent-asks-recording = Un agente pide una grabación de pantalla
+notify-phone-paired-title = Nuevo teléfono vinculado
+notify-phone-paired-body = { $label } ya puede enviar a este { $computer ->
+        [mac] Mac
+       *[pc] PC
+    }. ¿No has sido tú? Quítalo en Configuración.
 
 ## The card in the corner after a capture
 

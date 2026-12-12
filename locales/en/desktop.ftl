@@ -125,6 +125,8 @@ error-name-too-long = Keep the name to { $max } characters or fewer
 
 pair-device-android = Android phone
 pair-device-phone = Phone
+# The label of a phone page running as a Home Screen app, after the device: "iPhone · Home Screen".
+pair-device-home-screen = Home Screen
 
 ## Screenshots. $error is the system's own error text (English).
 
@@ -189,6 +191,13 @@ notify-agent-asks-video = An agent is asking for a video
 notify-agent-asks-file = An agent is asking for a file
 notify-agent-asks-screenshot = An agent is asking for a screenshot
 notify-agent-asks-recording = An agent is asking for a screen recording
+# When a phone pairs, by QR code, by asking or by moving over from an older version.
+# $label is the phone, like "iPhone · Safari". $computer is "mac" or "pc", named Mac or PC.
+notify-phone-paired-title = New phone paired
+notify-phone-paired-body = { $label } can now send to this { $computer ->
+        [mac] Mac
+       *[pc] PC
+    }. Not you? Remove it in Settings.
 
 ## The card in the corner after a capture
 

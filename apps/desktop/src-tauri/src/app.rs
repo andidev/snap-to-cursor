@@ -14,7 +14,7 @@ use crate::i18n::t;
 use crate::delivery::{DeliverySettings, LatestCapture, PlatformDelivery, PlatformPermissions};
 use crate::mcp_server::{self, McpDeps};
 use crate::media::PlatformMedia;
-use crate::notify::TauriNotifier;
+use crate::notify::{Notifier, TauriNotifier};
 use crate::pair_requests::PairRequests;
 use crate::phone_name::PhoneName;
 use crate::phone_server::{DeliveryDeps, PhoneState, Presence};
@@ -757,6 +757,12 @@ pub fn run() {
             phone_state.phone_name = phone_name;
             // A phone asking to pair: bring the window that shows the request forward.
             phone_state.on_pair_request = show_pairing_hook(app.handle());
+            // Every new pairing tells the owner, so one they didn't make shows at once.
+            let pair_notifier = TauriNotifier(app.handle().clone());
+            phone_state.on_phone_paired = Arc::new(move |label: &str| {
+                let (title, body) = crate::notify::phone_paired(label);
+                pair_notifier.notify(&title, &body);
+            });
             // Phone captures report to the card, and aren't pasted while a recording is on.
             phone_state.reporter = Arc::new(crate::card::ui::AppReporter(app.handle().clone()));
             let handle = app.handle().clone();

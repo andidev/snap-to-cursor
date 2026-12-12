@@ -125,6 +125,7 @@ error-name-too-long = 名前は { $max } 文字以内にしてください
 
 pair-device-android = Androidスマートフォン
 pair-device-phone = スマートフォン
+pair-device-home-screen = ホーム画面
 
 ## Screenshots. $error is the system's own error text (English).
 
@@ -189,6 +190,11 @@ notify-agent-asks-video = エージェントがビデオをリクエストして
 notify-agent-asks-file = エージェントがファイルをリクエストしています
 notify-agent-asks-screenshot = エージェントがスクリーンショットをリクエストしています
 notify-agent-asks-recording = エージェントが画面録画をリクエストしています
+notify-phone-paired-title = 新しいスマートフォンをペアリングしました
+notify-phone-paired-body = { $label }からこの{ $computer ->
+        [mac] Mac
+       *[pc] PC
+    }に送信できるようになりました。心当たりがない場合は、設定で削除してください。
 
 ## The card in the corner after a capture
 

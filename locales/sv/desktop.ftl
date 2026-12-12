@@ -125,6 +125,7 @@ error-name-too-long = Namnet får vara högst { $max } tecken
 
 pair-device-android = Android-telefon
 pair-device-phone = Telefon
+pair-device-home-screen = Hemskärm
 
 ## Skärmbilder. $error is the system's own error text (English).
 
@@ -189,6 +190,11 @@ notify-agent-asks-video = En agent ber om en video
 notify-agent-asks-file = En agent ber om en fil
 notify-agent-asks-screenshot = En agent ber om en skärmbild
 notify-agent-asks-recording = En agent ber om en skärminspelning
+notify-phone-paired-title = Ny telefon parkopplad
+notify-phone-paired-body = { $label } kan nu skicka till { $computer ->
+        [mac] den här Macen
+       *[pc] den här datorn
+    }. Inte du? Ta bort den i inställningarna.
 
 ## The card in the corner after a capture
 

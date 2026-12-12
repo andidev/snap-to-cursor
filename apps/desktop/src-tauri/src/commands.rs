@@ -1038,7 +1038,7 @@ mod tests {
         let s = state(dir.path());
         assert_eq!(build_status(&s, None, None, false, "x").pair_request, None);
         let req = s.pair_requests
-            .create("iPhone".into(), std::net::Ipv4Addr::LOCALHOST.into())
+            .create("iPhone".into(), std::net::Ipv4Addr::LOCALHOST.into(), [7; 32])
             .unwrap();
         let shown = build_status(&s, None, None, false, "x")
             .pair_request

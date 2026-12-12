@@ -297,16 +297,21 @@ impl Phones {
     /// The old shared token, while it may still move a phone over (constant-time). Once its
     /// year is over it is forgotten and `legacy.json` deleted.
     pub fn legacy_ok(&self, token: &str) -> bool {
+        self.legacy_token()
+            .is_some_and(|legacy| legacy.as_bytes().ct_eq(token.as_bytes()).into())
+    }
+
+    /// The old shared token while it may still move a phone over, to check a moving-over proof
+    /// against. Once its year is over it is forgotten and `legacy.json` deleted.
+    pub fn legacy_token(&self) -> Option<String> {
         let mut inner = self.inner.lock().unwrap();
-        let Some(legacy) = &inner.legacy else {
-            return false;
-        };
+        let legacy = inner.legacy.as_ref()?;
         if legacy.until <= to_ms(SystemTime::now()) {
             inner.legacy = None;
             let _ = std::fs::remove_file(&self.legacy_file);
-            return false;
+            return None;
         }
-        legacy.token.as_bytes().ct_eq(token.as_bytes()).into()
+        Some(legacy.token.clone())
     }
 
     /// Adds a phone with its agreed key. `moved_over`: it paired with the old token.

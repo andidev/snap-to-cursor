@@ -15,6 +15,8 @@ use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use bytes::Bytes;
 use rust_embed::RustEmbed;
 
@@ -26,7 +28,8 @@ use crate::delivery::{
     DeliverySettings, DeliveryView, LatestCapture, PasteInput,
 };
 use crate::media::{to_agent_jpeg, MediaBackend};
-use crate::pair_requests::{device_label, PairRequests, Poll};
+use crate::pair_requests::{phone_label, PairRequests, Poll};
+use crate::phone_crypto::{derive_phone_key, proof_ok, KeyPair};
 use crate::phones::Phones;
 use crate::phone_name::PhoneName;
 use crate::queue::{Outcome, PendingRequest, Queue, QueueError};
@@ -186,6 +189,9 @@ pub struct PhoneState {
     pub on_pair_request: Arc<dyn Fn() + Send + Sync>,
     /// How long `GET /pair/{id}` waits for an answer; tests shorten it.
     pub pair_wait: Duration,
+    /// Called with the new phone's label after every pairing (QR, Ask to pair, moving over): the
+    /// app notifies the owner, so a pairing they didn't make shows at once.
+    pub on_phone_paired: Arc<dyn Fn(&str) + Send + Sync>,
     /// This Mac's name on the phone: the Home Screen label and the page header.
     pub phone_name: Arc<PhoneName>,
     /// Where an owner capture's card goes.
@@ -226,6 +232,7 @@ impl PhoneState {
             pair_requests: Arc::new(PairRequests::default()),
             on_pair_request: Arc::new(|| {}),
             pair_wait: PAIR_WAIT,
+            on_phone_paired: Arc::new(|_| {}),
             phone_name: Arc::new(PhoneName::in_memory(crate::phone_name::FALLBACK_NAME)),
             reporter: Arc::new(NoReporter),
             recording_busy: Arc::new(|| false),
@@ -648,7 +655,11 @@ pub fn router(state: PhoneState) -> Router {
             "/api/requests/{id}/decline",
             post(decline).layer(DefaultBodyLimit::max(DECLINE_BODY_LIMIT)),
         )
-        // Outside /api: an unpaired phone uses these to ask the owner for the token.
+        // Outside /api, needing no token: how a phone gets its key. The Host check still applies.
+        .route(
+            "/pair/key",
+            post(pair_key).layer(DefaultBodyLimit::max(PAIR_BODY_LIMIT)),
+        )
         .route("/pair", post(open_pair_request))
         .route("/pair/{id}", get(poll_pair_request))
         .route("/", get(static_asset))
@@ -762,6 +773,8 @@ fn escape_html(s: &str) -> String {
 const DELIVERY_BODY_LIMIT: usize = 4096;
 /// A decline carries at most a short reason; never buffer it up to the upload cap.
 const DECLINE_BODY_LIMIT: usize = 4096;
+/// `POST /pair` and `POST /pair/key`: a public key, a proof and a label are well under this.
+const PAIR_BODY_LIMIT: usize = 4096;
 
 const TOO_LARGE_MSG: &str = "File is larger than the upload limit";
 
@@ -786,20 +799,134 @@ fn delivery_event(cfg: &DeliveryConfig) -> Event {
         .expect("DeliveryView serializes")
 }
 
-/// `POST /pair`: open a request for the owner to allow in Settings; returns its secret id and
-/// the code both screens show.
-async fn open_pair_request(State(state): State<PhoneState>, req: Request) -> Response {
-    let ua = req
-        .headers()
+/// What `POST /pair/key` and `POST /pair` carry: the phone's X25519 public key, a proof that it
+/// knows the pairing secret or old token (`/pair/key` only), and optionally [`HOME_SCREEN`].
+///
+/// [`HOME_SCREEN`]: crate::pair_requests::HOME_SCREEN
+#[derive(serde::Deserialize)]
+struct PairBody {
+    phone_pub: String,
+    #[serde(default)]
+    proof: String,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+impl PairBody {
+    /// The body, with its public key decoded; None when either is malformed.
+    fn parse(bytes: &[u8]) -> Option<(PairBody, [u8; 32])> {
+        let body: PairBody = serde_json::from_slice(bytes).ok()?;
+        let phone_pub = URL_SAFE_NO_PAD
+            .decode(&body.phone_pub)
+            .ok()?
+            .try_into()
+            .ok()?;
+        Some((body, phone_pub))
+    }
+}
+
+/// Milliseconds since 1970 on this computer's clock; every pairing answer carries it, so a phone
+/// whose clock is off can correct for it.
+fn time_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// A pairing that didn't happen (400, 401, or 500 when the phone couldn't be saved): only the
+/// time.
+fn pair_refused(status: StatusCode) -> Response {
+    no_store((status, Json(serde_json::json!({ "time_ms": time_ms() }))).into_response())
+}
+
+/// A fresh computer key pair for one phone, and the key agreed with it under `salt`. None when
+/// `phone_pub` is a low-order point.
+fn agree(phone_pub: &[u8; 32], salt: &[u8]) -> Option<([u8; 32], [u8; 32])> {
+    let mac = KeyPair::generate();
+    let key = derive_phone_key(&mac.secret, phone_pub, salt, phone_pub, &mac.public)?;
+    Some((key, mac.public))
+}
+
+/// Stores a phone with its agreed key and notifies the owner; returns the answer's
+/// `phone_id`, `mac_pub` and `time_ms`.
+fn add_phone(
+    state: &PhoneState,
+    key: [u8; 32],
+    mac_pub: &[u8; 32],
+    label: String,
+    moved_over: bool,
+) -> Result<serde_json::Value, Response> {
+    let entry = state.phones.add(key, label, moved_over).map_err(|e| {
+        eprintln!("could not save a paired phone: {e}");
+        pair_refused(StatusCode::INTERNAL_SERVER_ERROR)
+    })?;
+    (state.on_phone_paired)(&entry.label);
+    Ok(serde_json::json!({
+        "phone_id": entry.id,
+        "mac_pub": URL_SAFE_NO_PAD.encode(mac_pub),
+        "time_ms": time_ms(),
+    }))
+}
+
+fn user_agent(headers: &HeaderMap) -> &str {
+    headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
+        .unwrap_or("")
+}
+
+/// `POST /pair/key`: a phone holding the QR code's secret (or, for a year, the old token) agrees
+/// its key. The proof is `HMAC(secret, phone_pub)`; the secret that matched is the key's salt.
+/// 401 with the time when it matches neither.
+async fn pair_key(State(state): State<PhoneState>, headers: HeaderMap, body: Bytes) -> Response {
+    let Some((body, phone_pub)) = PairBody::parse(&body) else {
+        return pair_refused(StatusCode::BAD_REQUEST);
+    };
+    let Ok(proof) = URL_SAFE_NO_PAD.decode(&body.proof) else {
+        return pair_refused(StatusCode::BAD_REQUEST);
+    };
+    let secret = state.phones.secret();
+    let (salt, moved_over) = if proof_ok(secret.as_bytes(), &phone_pub, &proof) {
+        (secret, false)
+    } else {
+        match state.phones.legacy_token() {
+            Some(old) if proof_ok(old.as_bytes(), &phone_pub, &proof) => (old, true),
+            _ => return pair_refused(StatusCode::UNAUTHORIZED),
+        }
+    };
+    let Some((key, mac_pub)) = agree(&phone_pub, salt.as_bytes()) else {
+        return pair_refused(StatusCode::BAD_REQUEST);
+    };
+    let label = phone_label(user_agent(&headers), body.label.as_deref());
+    match add_phone(&state, key, &mac_pub, label, moved_over) {
+        Ok(answer) => no_store(Json(answer).into_response()),
+        Err(res) => res,
+    }
+}
+
+/// `POST /pair`: open a request for the owner to allow in Settings, holding the phone's public
+/// key; returns its secret id and the code both screens show.
+async fn open_pair_request(State(state): State<PhoneState>, req: Request) -> Response {
     let peer = req
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
         .map(|c| c.0.ip())
         .unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into());
-    match state.pair_requests.create(device_label(ua), peer) {
+    let ua = user_agent(req.headers()).to_string();
+    let Ok(bytes) = axum::body::to_bytes(req.into_body(), PAIR_BODY_LIMIT).await else {
+        return pair_refused(StatusCode::BAD_REQUEST);
+    };
+    let Some((body, phone_pub)) = PairBody::parse(&bytes) else {
+        return pair_refused(StatusCode::BAD_REQUEST);
+    };
+    // Refused now rather than after the owner allows it.
+    if agree(&phone_pub, &[]).is_none() {
+        return pair_refused(StatusCode::BAD_REQUEST);
+    }
+    match state
+        .pair_requests
+        .create(phone_label(&ua, body.label.as_deref()), peer, phone_pub)
+    {
         Ok(req) => {
             if req.first {
                 (state.on_pair_request)();
@@ -821,11 +948,23 @@ async fn open_pair_request(State(state): State<PhoneState>, req: Request) -> Res
 }
 
 /// `GET /pair/{id}`: waits up to `pair_wait` for the owner, then says where the request stands.
-/// An allowed request carries the pairing secret, once.
+/// Once allowed, the phone is paired (salt empty) and the answer carries its id and the
+/// computer's public key, once.
 async fn poll_pair_request(State(state): State<PhoneState>, Path(id): Path<String>) -> Response {
     let body = match state.pair_requests.wait(&id, state.pair_wait).await {
         Poll::Pending => serde_json::json!({ "status": "pending" }),
-        Poll::Allowed => serde_json::json!({ "status": "allowed", "token": state.phones.secret() }),
+        Poll::Allowed { phone_pub, device } => {
+            let Some((key, mac_pub)) = agree(&phone_pub, &[]) else {
+                return pair_refused(StatusCode::BAD_REQUEST);
+            };
+            match add_phone(&state, key, &mac_pub, device, false) {
+                Ok(mut answer) => {
+                    answer["status"] = "allowed".into();
+                    answer
+                }
+                Err(res) => return res,
+            }
+        }
         Poll::Denied => serde_json::json!({ "status": "denied" }),
         Poll::Gone => {
             return no_store(
