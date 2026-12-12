@@ -10,7 +10,9 @@ vi.mock("../src/api", () => ({
   putDelivery: vi.fn(),
   getDelivery: vi.fn(),
   decline: vi.fn(),
-  tokenWasPresented: vi.fn(() => false),
+}));
+vi.mock("../src/session", () => ({
+  wasRevoked: vi.fn(() => false),
   askToPair: vi.fn(),
   awaitPairAnswer: vi.fn(),
 }));
@@ -20,17 +22,8 @@ vi.mock("../src/build", async (importOriginal) => ({
 }));
 import App from "../src/App";
 import { reloadFor } from "../src/build";
-import {
-  askToPair,
-  awaitPairAnswer,
-  connectEvents,
-  decline,
-  getDelivery,
-  putDelivery,
-  tokenWasPresented,
-  uploadCapture,
-  uploadFreeCapture,
-} from "../src/api";
+import { connectEvents, decline, getDelivery, putDelivery, uploadCapture, uploadFreeCapture } from "../src/api";
+import { askToPair, awaitPairAnswer, wasRevoked } from "../src/session";
 import { ApiError } from "../src/errors";
 
 const photoReq: PendingRequest = {
@@ -561,12 +554,12 @@ describe("pairing", () => {
   const ticket = { id: "secret", code: "4712" };
 
   function unpaired(revoked: boolean) {
-    vi.mocked(tokenWasPresented).mockReturnValue(revoked);
+    vi.mocked(wasRevoked).mockReturnValue(revoked);
     render(<App />);
     act(() => setConn("unpaired"));
   }
 
-  it("a rejected token says so and offers to ask the Mac", () => {
+  it("a phone the computer forgot says so and offers to ask the Mac", () => {
     unpaired(true);
     expect(screen.getByText("This phone isn't paired anymore.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Ask your Mac to pair" })).toBeTruthy();
@@ -574,12 +567,12 @@ describe("pairing", () => {
     expect(screen.queryByRole("button", { name: "Take photo" })).toBeNull();
   });
 
-  it("no token says not paired yet", () => {
+  it("a phone never paired says not paired yet", () => {
     unpaired(false);
     expect(screen.getByText("This phone isn't paired yet.")).toBeTruthy();
   });
 
-  it("asking shows the code, and an allow reloads the page with the new token", async () => {
+  it("asking shows the code, and an allow reloads the page with the new key", async () => {
     const reload = vi.fn();
     Object.defineProperty(window, "location", { value: { ...window.location, reload }, configurable: true });
     vi.mocked(askToPair).mockResolvedValue(ticket);

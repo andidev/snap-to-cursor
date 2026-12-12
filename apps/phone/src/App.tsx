@@ -1,12 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  connectEvents,
-  tokenWasPresented,
-  uploadCapture,
-  uploadFreeCapture,
-  type ConnectionState,
-  type PendingRequest,
-} from "./api";
+import { connectEvents, uploadCapture, uploadFreeCapture, type ConnectionState, type PendingRequest } from "./api";
 import { ConnectionBadge } from "./ConnectionBadge";
 import { DestinationPicker } from "./DestinationPicker";
 import { InstallHint } from "./InstallHint";
@@ -27,6 +20,7 @@ import { useCaptureUpload } from "./useCaptureUpload";
 import { useNewestTab } from "./newestTab";
 import { computerKind } from "./platform";
 import { useT } from "./i18n";
+import { wasRevoked } from "./session";
 import { needsReload, reloadFor } from "./build";
 
 /** How long an answered request, or a delivered capture, stays on screen. A result that asks
@@ -201,8 +195,8 @@ export default function App() {
       </div>
     );
   } else if (unpaired) {
-    // Paired again: start over with the new token, as if the fresh link had been opened.
-    stage = <PairPanel revoked={tokenWasPresented()} onPaired={() => window.location.reload()} />;
+    // Paired again: start over with the new key, as if the page had just been opened.
+    stage = <PairPanel revoked={wasRevoked()} onPaired={() => window.location.reload()} />;
   } else if (sending) {
     stage = (
       <>

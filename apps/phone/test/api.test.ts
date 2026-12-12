@@ -1,69 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { adoptToken, askToPair, authHeader, awaitPairAnswer, getToken, notPairedMessage, tokenWasPresented } from "../src/api";
+import { connectEvents, decline, getDelivery, notPairedMessage, putDelivery, uploadCapture, uploadFreeCapture } from "../src/api";
+import { computerTime, pairFromUrl, wasRevoked } from "../src/session";
+import { FakeComputer } from "./fakeComputer";
 
-describe("getToken", () => {
-  beforeEach(() => {
-    localStorage.clear();
-    window.history.replaceState(null, "", "/");
-  });
+let computer: FakeComputer;
+let phoneId: string;
 
-  it("reads token from query, then from localStorage", () => {
-    window.history.replaceState(null, "", "/?t=abc123");
-    expect(getToken()).toBe("abc123");
-    expect(localStorage.getItem("stc.token")).toBe("abc123");
-    // The token stays in the URL so a bookmark or home-screen icon keeps working.
-    expect(window.location.search).toBe("?t=abc123");
-
-    window.history.replaceState(null, "", "/");
-    expect(getToken()).toBe("abc123");
-  });
-
-  it("tokenWasPresented is true for a URL or stored token, false for none", () => {
-    expect(tokenWasPresented()).toBe(false);
-    window.history.replaceState(null, "", "/?t=abc");
-    expect(tokenWasPresented()).toBe(true);
-    window.history.replaceState(null, "", "/");
-    expect(tokenWasPresented()).toBe(true);
-    localStorage.clear();
-    expect(tokenWasPresented()).toBe(false);
-  });
-
-  it("ignores a link token this phone has since replaced by pairing again", () => {
-    // A Home Screen icon keeps the link it was made with, so it reopens with the old token.
-    window.history.replaceState(null, "", "/?t=old");
-    adoptToken("new");
-    window.history.replaceState(null, "", "/?t=old");
-    expect(getToken()).toBe("new");
-    expect(localStorage.getItem("stc.token")).toBe("new");
-
-    // Paired a second time: both earlier tokens stay ignored.
-    adoptToken("newer");
-    window.history.replaceState(null, "", "/?t=old");
-    expect(getToken()).toBe("newer");
-    window.history.replaceState(null, "", "/?t=new");
-    expect(getToken()).toBe("newer");
-  });
-
-  it("still takes a fresh link token over the saved one", () => {
-    localStorage.setItem("stc.token", "saved");
-    window.history.replaceState(null, "", "/?t=fresh");
-    expect(getToken()).toBe("fresh");
-    expect(localStorage.getItem("stc.token")).toBe("fresh");
-  });
-
-  it("returns null when there is no token anywhere", () => {
-    expect(getToken()).toBeNull();
-    expect(authHeader()).toBeNull();
-  });
-
-  it("builds a bearer header", () => {
-    window.history.replaceState(null, "", "/?t=xyz");
-    expect(authHeader()).toBe("Bearer xyz");
-    expect(notPairedMessage()).toContain("isn't paired");
-  });
-});
-
-import { connectEvents, decline, getDelivery, putDelivery, uploadCapture, uploadFreeCapture } from "../src/api";
+/** A phone paired by scanning, talking to `computer`. */
+async function paired() {
+  localStorage.clear();
+  computer = new FakeComputer();
+  vi.stubGlobal("fetch", vi.fn(computer.fetch));
+  window.history.replaceState(null, "", "/#p=pairing-secret");
+  await pairFromUrl();
+  phoneId = [...computer.phones.keys()][0];
+  computer.seen = [];
+}
 
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
@@ -82,83 +34,120 @@ class FakeEventSource {
   }
 }
 
+const last = () => FakeEventSource.instances.at(-1)!;
+
 describe("connectEvents", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    await paired();
     vi.useFakeTimers();
     FakeEventSource.instances = [];
     vi.stubGlobal("EventSource", FakeEventSource);
-    localStorage.clear();
-    window.history.replaceState(null, "", "/?t=tok");
   });
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
-  it("connects with the token, delivers pending lists", () => {
+  /** Connects and lets the pairing step settle, so the first stream is open. */
+  async function connect(...args: Parameters<typeof connectEvents>) {
+    const stop = connectEvents(...args);
+    await vi.advanceTimersByTimeAsync(0);
+    return stop;
+  }
+  const offline = () => vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("offline")));
+
+  it("opens a URL the computer accepts, for this phone", async () => {
+    await connect(vi.fn(), vi.fn());
+    expect(computer.openEvents(last().url)).toBe(phoneId);
+    // Only the phone id, time, nonce and MAC: no token or secret in the URL.
+    expect([...new URL(last().url, "http://x").searchParams.keys()]).toEqual(["phone", "time", "nonce", "mac"]);
+  });
+
+  it("events_are_opened_and_bad_ones_ignored", async () => {
     const onPending = vi.fn();
     const onState = vi.fn();
-    connectEvents(onPending, onState);
-    const es = FakeEventSource.instances[0];
-    expect(es.url).toBe("/api/events?t=tok");
-    es.onopen?.();
-    es.listeners.pending({ data: '[{"id":"a"}]' });
-    expect(onState).toHaveBeenLastCalledWith("connected");
-    expect(onPending).toHaveBeenCalledWith([{ id: "a" }]);
-  });
-
-  it("delivers delivery events", () => {
     const onDelivery = vi.fn();
-    connectEvents(vi.fn(), vi.fn(), onDelivery);
-    const es = FakeEventSource.instances[0];
-    es.listeners.delivery({ data: '{"mode":"folder","folder_name":"Shots"}' });
-    es.listeners.delivery({ data: "not json" });
-    expect(onDelivery).toHaveBeenCalledTimes(1);
-    expect(onDelivery).toHaveBeenCalledWith({ mode: "folder", folder_name: "Shots" });
-  });
-
-  it("delivers the build the computer serves", () => {
     const onBuild = vi.fn();
-    connectEvents(vi.fn(), vi.fn(), vi.fn(), onBuild);
-    const es = FakeEventSource.instances[0];
-    es.listeners.build({ data: '"0123abcd"' });
-    es.listeners.build({ data: "not json" });
-    expect(onBuild).toHaveBeenCalledTimes(1);
-    expect(onBuild).toHaveBeenCalledWith("0123abcd");
-  });
-
-  it("a delivery event resets the stale watchdog", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("offline")));
-    const onState = vi.fn();
-    connectEvents(vi.fn(), onState, vi.fn());
-    const es = FakeEventSource.instances[0];
+    await connect(onPending, onState, onDelivery, onBuild);
+    const es = last();
     es.onopen?.();
-    await vi.advanceTimersByTimeAsync(11_000);
-    es.listeners.delivery({ data: '{"mode":"paste","folder_name":null}' });
-    await vi.advanceTimersByTimeAsync(11_000);
-    expect(onState.mock.calls.map((c) => c[0])).toEqual(["connected"]);
+    computer.clockOffset = 7_200_000;
+    es.listeners.time({ data: computer.event(phoneId, "time", { time_ms: computer.now() }) });
+    expect(Math.abs(computerTime() - computer.now())).toBeLessThan(1000);
+    es.listeners.build({ data: computer.event(phoneId, "build", "0123abcd") });
+    es.listeners.pending({ data: computer.event(phoneId, "pending", [{ id: "a" }]) });
+    es.listeners.delivery({ data: computer.event(phoneId, "delivery", { mode: "folder", folder_name: "Shots" }) });
+    expect(onState).toHaveBeenLastCalledWith("connected");
+    expect(onBuild).toHaveBeenCalledWith("0123abcd");
+    expect(onPending).toHaveBeenCalledWith([{ id: "a" }]);
+    expect(onDelivery).toHaveBeenCalledWith({ mode: "folder", folder_name: "Shots" });
+
+    // In clear, garbage, sealed for another event, or under another key: all ignored.
+    es.listeners.pending({ data: '[{"id":"forged"}]' });
+    es.listeners.pending({ data: "not json" });
+    es.listeners.pending({ data: computer.event(phoneId, "delivery", [{ id: "moved" }]) });
+    es.listeners.build({ data: '"forged"' });
+    computer.phones.set(phoneId, new Uint8Array(32));
+    es.listeners.delivery({ data: computer.event(phoneId, "delivery", { mode: "paste", folder_name: null }) });
+    expect(onPending).toHaveBeenCalledTimes(1);
+    expect(onBuild).toHaveBeenCalledTimes(1);
+    expect(onDelivery).toHaveBeenCalledTimes(1);
   });
 
-  it("reconnects after error and reports reconnecting then connected", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("offline")));
+  it("an event that doesn't open doesn't count as hearing from the computer", async () => {
+    offline();
     const onState = vi.fn();
-    connectEvents(vi.fn(), onState);
-    FakeEventSource.instances[0].onopen?.();
-    FakeEventSource.instances[0].onerror?.();
+    await connect(vi.fn(), onState);
+    last().onopen?.();
+    for (let t = 0; t < 12_000; t += 4000) {
+      await vi.advanceTimersByTimeAsync(4000);
+      last().listeners.ping({ data: "{}" });
+    }
+    expect(onState).toHaveBeenLastCalledWith("reconnecting");
+  });
+
+  it("a sealed ping keeps it connected", async () => {
+    offline();
+    const onState = vi.fn();
+    await connect(vi.fn(), onState);
+    const es = last();
+    es.onopen?.();
+    for (let t = 0; t < 60_000; t += 5000) {
+      await vi.advanceTimersByTimeAsync(5000);
+      es.listeners.ping({ data: computer.event(phoneId, "ping", {}) });
+    }
+    expect(onState.mock.calls.map((c) => c[0])).toEqual(["connected"]);
+    expect(FakeEventSource.instances).toHaveLength(1);
+    expect(es.closed).toBe(false);
+  });
+
+  it("reconnects with a new stream and a fresh URL, never the browser's own retry", async () => {
+    const onState = vi.fn();
+    await connect(vi.fn(), onState);
+    const first = last();
+    expect(computer.openEvents(first.url)).toBe(phoneId);
+    first.onopen?.();
+    first.onerror?.();
+    expect(first.closed).toBe(true);
     await vi.advanceTimersByTimeAsync(0);
     expect(onState).toHaveBeenLastCalledWith("reconnecting");
-    expect(FakeEventSource.instances).toHaveLength(1);
+    // The probe was a sealed GET /api/state, which the computer answered: not unpaired.
+    expect(computer.seen.at(-1)).toMatchObject({ method: "GET", url: "/api/state" });
     await vi.advanceTimersByTimeAsync(1000);
     expect(FakeEventSource.instances).toHaveLength(2);
-    FakeEventSource.instances[1].onopen?.();
+    expect(last().url).not.toBe(first.url);
+    // The old URL is spent; the new one opens.
+    expect(computer.openEvents(first.url)).toMatchObject({ status: 409 });
+    expect(computer.openEvents(last().url)).toBe(phoneId);
+    last().onopen?.();
     expect(onState.mock.calls.map((c) => c[0])).toEqual(["connected", "reconnecting", "connected"]);
   });
 
   it("backs off 1 s, 2 s, then 5 s", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("offline")));
-    connectEvents(vi.fn(), vi.fn());
+    offline();
+    await connect(vi.fn(), vi.fn());
     const fail = async (waitMs: number, expected: number) => {
-      FakeEventSource.instances.at(-1)!.onerror?.();
+      last().onerror?.();
       await vi.advanceTimersByTimeAsync(waitMs - 1);
       expect(FakeEventSource.instances).toHaveLength(expected - 1);
       await vi.advanceTimersByTimeAsync(1);
@@ -170,12 +159,12 @@ describe("connectEvents", () => {
     await fail(5000, 5);
   });
 
-  it("reports reconnecting immediately and retries after the probe times out when fetch never settles", async () => {
+  it("retries after the probe times out when fetch never settles", async () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
     const onState = vi.fn();
-    connectEvents(vi.fn(), onState);
-    FakeEventSource.instances[0].onopen?.();
-    FakeEventSource.instances[0].onerror?.();
+    await connect(vi.fn(), onState);
+    last().onopen?.();
+    last().onerror?.();
     expect(onState).toHaveBeenLastCalledWith("reconnecting");
     await vi.advanceTimersByTimeAsync(2999);
     expect(FakeEventSource.instances).toHaveLength(1);
@@ -183,79 +172,75 @@ describe("connectEvents", () => {
     expect(FakeEventSource.instances).toHaveLength(2);
   });
 
-  it("401 reports unpaired and stops", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("no", { status: 401 })));
+  it("401_unknown_phone_shows_unpaired", async () => {
     const onState = vi.fn();
-    connectEvents(vi.fn(), onState);
-    FakeEventSource.instances[0].onerror?.();
+    await connect(vi.fn(), onState);
+    last().onopen?.();
+    // Removed on the computer: the stream ends, and the probe gets 401 unknown_phone.
+    computer.phones.clear();
+    last().onerror?.();
     await vi.advanceTimersByTimeAsync(0);
     expect(onState).toHaveBeenLastCalledWith("unpaired");
+    expect(wasRevoked()).toBe(true);
     await vi.advanceTimersByTimeAsync(60_000);
+    expect(onState).toHaveBeenLastCalledWith("unpaired");
     expect(FakeEventSource.instances).toHaveLength(1);
   });
 
-  it("goes_reconnecting_when_stream_is_silent", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("offline")));
+  it("another 401 is not unpaired: it reconnects", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ reason: "bad_seal", time_ms: Date.now() }, { status: 401 })));
     const onState = vi.fn();
-    connectEvents(vi.fn(), onState);
-    const es = FakeEventSource.instances[0];
+    await connect(vi.fn(), onState);
+    last().onerror?.();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onState).not.toHaveBeenCalledWith("unpaired");
+    expect(FakeEventSource.instances).toHaveLength(2);
+  });
+
+  it("goes reconnecting when the stream is silent", async () => {
+    offline();
+    const onState = vi.fn();
+    await connect(vi.fn(), onState);
+    const es = last();
     es.onopen?.();
-    es.listeners.pending({ data: "[]" });
+    es.listeners.pending({ data: computer.event(phoneId, "pending", []) });
     await vi.advanceTimersByTimeAsync(11_999);
     expect(onState).toHaveBeenLastCalledWith("connected");
     await vi.advanceTimersByTimeAsync(1);
     expect(onState).toHaveBeenLastCalledWith("reconnecting");
     expect(es.closed).toBe(true);
-    // The probe fails (Mac unreachable), so the usual 1 s backoff opens a new stream.
     await vi.advanceTimersByTimeAsync(1000);
     expect(FakeEventSource.instances).toHaveLength(2);
   });
 
-  it("ping_keeps_connected", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("offline")));
-    const onState = vi.fn();
-    connectEvents(vi.fn(), onState);
-    const es = FakeEventSource.instances[0];
-    es.onopen?.();
-    for (let t = 0; t < 60_000; t += 5000) {
-      await vi.advanceTimersByTimeAsync(5000);
-      es.listeners.ping({ data: "{}" });
-    }
-    expect(onState.mock.calls.map((c) => c[0])).toEqual(["connected"]);
-    expect(FakeEventSource.instances).toHaveLength(1);
-    expect(es.closed).toBe(false);
-  });
-
-  it("revoked_stream_shows_unpaired", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("no", { status: 401 })));
-    const onState = vi.fn();
-    connectEvents(vi.fn(), onState);
-    const es = FakeEventSource.instances[0];
-    es.onopen?.();
-    es.listeners.pending({ data: "[]" });
-    // Unpair on the Mac ends the stream; the probe gets 401.
-    es.onerror?.();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(onState).toHaveBeenLastCalledWith("unpaired");
-    // Stays unpaired: no stale-stream timer or retry brings back "reconnecting".
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(onState).toHaveBeenLastCalledWith("unpaired");
-    expect(FakeEventSource.instances).toHaveLength(1);
-  });
-
-  it("no token reports unpaired without connecting", () => {
+  it("not paired: reports unpaired without connecting", async () => {
     localStorage.clear();
-    window.history.replaceState(null, "", "/");
     const onState = vi.fn();
-    connectEvents(vi.fn(), onState);
+    await connect(vi.fn(), onState);
     expect(onState).toHaveBeenCalledWith("unpaired");
     expect(FakeEventSource.instances).toHaveLength(0);
   });
 
+  it("pairs from the URL first, and keeps trying while the computer can't be reached", async () => {
+    localStorage.clear();
+    window.history.replaceState(null, "", "/#p=pairing-secret");
+    const reach = vi.fn().mockRejectedValue(new TypeError("offline"));
+    vi.stubGlobal("fetch", reach);
+    const onState = vi.fn();
+    await connect(vi.fn(), onState);
+    expect(onState).not.toHaveBeenCalledWith("unpaired");
+    expect(FakeEventSource.instances).toHaveLength(0);
+    vi.stubGlobal("fetch", vi.fn(computer.fetch));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(FakeEventSource.instances).toHaveLength(1);
+    expect(window.location.hash).toBe("");
+    expect(computer.openEvents(last().url)).toEqual(expect.any(String));
+  });
+
   it("the returned function closes the stream and stops reconnecting", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("offline")));
-    const stop = connectEvents(vi.fn(), vi.fn());
-    FakeEventSource.instances[0].onerror?.();
+    offline();
+    const stop = await connect(vi.fn(), vi.fn());
+    last().onerror?.();
     stop();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(FakeEventSource.instances).toHaveLength(1);
@@ -264,27 +249,37 @@ describe("connectEvents", () => {
 });
 
 describe("decline", () => {
-  beforeEach(() => window.history.replaceState(null, "", "/?t=tok"));
+  beforeEach(paired);
   afterEach(() => vi.unstubAllGlobals());
 
-  it("posts the reason with the bearer token", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
-    vi.stubGlobal("fetch", fetchMock);
+  it("posts the reason, sealed", async () => {
+    let got: unknown;
+    computer.routes["POST /api/requests/abc/decline"] = (b) => {
+      got = b;
+      return { status: 204 };
+    };
     await decline("abc", "not now");
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("/api/requests/abc/decline");
-    expect(init.headers.Authorization).toBe("Bearer tok");
-    expect(JSON.parse(init.body)).toEqual({ reason: "not now" });
+    expect(got).toEqual({ reason: "not now" });
+    expect(computer.seen[0].body).toBeInstanceOf(Uint8Array);
   });
 
   it("rejects with the status copy", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("x", { status: 409 })));
+    computer.routes["POST /api/requests/abc/decline"] = () => ({ status: 409, body: { error: "answered" } });
     await expect(decline("abc")).rejects.toThrow("This request was already answered.");
   });
 
   it("rejects with the network copy", async () => {
+    vi.useFakeTimers();
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("offline")));
-    await expect(decline("abc")).rejects.toThrow("Can't reach your Mac");
+    const call = expect(decline("abc")).rejects.toThrow("Can't reach your Mac");
+    await vi.advanceTimersByTimeAsync(8000);
+    await call;
+    vi.useRealTimers();
+  });
+
+  it("says not paired when this phone isn't", async () => {
+    localStorage.clear();
+    await expect(decline("abc")).rejects.toThrow(notPairedMessage());
   });
 });
 
@@ -322,10 +317,11 @@ class FakeXhr {
   }
 }
 
+// Uploads still go the old way until they move to sealed pieces.
 describe("uploadCapture", () => {
   beforeEach(() => {
     vi.stubGlobal("XMLHttpRequest", FakeXhr);
-    window.history.replaceState(null, "", "/?t=tok");
+    localStorage.setItem("stc.token", "tok");
   });
   afterEach(() => vi.unstubAllGlobals());
 
@@ -368,7 +364,7 @@ describe("uploadCapture", () => {
 describe("uploadFreeCapture", () => {
   beforeEach(() => {
     vi.stubGlobal("XMLHttpRequest", FakeXhr);
-    window.history.replaceState(null, "", "/?t=tok");
+    localStorage.setItem("stc.token", "tok");
   });
   afterEach(() => vi.unstubAllGlobals());
 
@@ -394,69 +390,26 @@ describe("uploadFreeCapture", () => {
 });
 
 describe("delivery settings calls", () => {
-  beforeEach(() => window.history.replaceState(null, "", "/?t=tok"));
+  beforeEach(paired);
   afterEach(() => vi.unstubAllGlobals());
 
-  it("getDelivery reads the settings", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(Response.json({ mode: "folder", folder_name: "Shots" }));
-    vi.stubGlobal("fetch", fetchMock);
+  it("getDelivery reads the sealed settings", async () => {
+    computer.routes["GET /api/delivery"] = () => ({ status: 200, body: { mode: "folder", folder_name: "Shots" } });
     await expect(getDelivery()).resolves.toEqual({ mode: "folder", folder_name: "Shots" });
-    expect(fetchMock.mock.calls[0][0]).toBe("/api/delivery");
-    expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe("Bearer tok");
   });
 
   it("putDelivery sends the mode", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(Response.json({ mode: "folder", folder_name: null }));
-    vi.stubGlobal("fetch", fetchMock);
     await expect(putDelivery("folder")).resolves.toEqual({ mode: "folder", folder_name: null });
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("/api/delivery");
-    expect(init.method).toBe("PUT");
-    expect(JSON.parse(init.body)).toEqual({ mode: "folder" });
+    expect(computer.seen[0]).toMatchObject({ method: "PUT", url: "/api/delivery" });
   });
 
   it("putDelivery rejects with the status copy", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("x", { status: 500 })));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("x", { status: 500 })));
     await expect(putDelivery("paste")).rejects.toThrow("error 500");
   });
-});
 
-describe("pairing requests", () => {
-  const json = (status: number, body: unknown) =>
-    new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-
-  beforeEach(() => {
-    localStorage.clear();
-    window.history.replaceState(null, "", "/?t=OLD");
-  });
-  afterEach(() => vi.unstubAllGlobals());
-
-  it("askToPair posts without a token", async () => {
-    const fetchMock = vi.fn(async () => json(200, { id: "secret", code: "4712" }));
-    vi.stubGlobal("fetch", fetchMock);
-    expect(await askToPair()).toEqual({ id: "secret", code: "4712" });
-    expect(fetchMock).toHaveBeenCalledWith("/pair", { method: "POST" });
-  });
-
-  it("askToPair reports an unreachable Mac", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("offline"))));
-    await expect(askToPair()).rejects.toMatchObject({ failure: { network: true } });
-  });
-
-  it("waits through pending, then adopts the new token in storage and URL", async () => {
-    const replies = [json(200, { status: "pending" }), json(200, { status: "allowed", token: "NEW" })];
-    vi.stubGlobal("fetch", vi.fn(async () => replies.shift()!));
-    expect(await awaitPairAnswer({ id: "s/1", code: "0001" })).toBe("allowed");
-    expect(localStorage.getItem("stc.token")).toBe("NEW");
-    expect(window.location.search).toBe("?t=NEW");
-    expect(getToken()).toBe("NEW");
-  });
-
-  it("denied and gone leave the token alone", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => json(200, { status: "denied" })));
-    expect(await awaitPairAnswer({ id: "x", code: "1" })).toBe("denied");
-    vi.stubGlobal("fetch", vi.fn(async () => json(404, { status: "gone" })));
-    expect(await awaitPairAnswer({ id: "x", code: "1" })).toBe("gone");
-    expect(window.location.search).toBe("?t=OLD");
+  it("an answer in clear is refused", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ mode: "folder", folder_name: "Evil" })));
+    await expect(getDelivery()).rejects.toThrow();
   });
 });

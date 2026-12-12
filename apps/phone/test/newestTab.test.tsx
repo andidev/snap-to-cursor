@@ -9,9 +9,6 @@ vi.mock("../src/api", () => ({
   putDelivery: vi.fn(),
   getDelivery: vi.fn(),
   decline: vi.fn(),
-  tokenWasPresented: vi.fn(() => false),
-  askToPair: vi.fn(),
-  awaitPairAnswer: vi.fn(),
 }));
 import App from "../src/App";
 import { connectEvents } from "../src/api";
