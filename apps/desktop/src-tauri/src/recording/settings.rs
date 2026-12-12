@@ -359,6 +359,16 @@ mod tests {
     }
 
     #[test]
+    fn computer_audio_flips_and_persists() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("recording.json");
+        let s = RecordingSettings::load(&f);
+        assert!(s.update(|c| c.computer_audio = !c.computer_audio).unwrap().computer_audio);
+        assert!(RecordingSettings::load(&f).get().computer_audio);
+        assert!(!s.update(|c| c.computer_audio = !c.computer_audio).unwrap().computer_audio);
+    }
+
+    #[test]
     fn toggle_mic_restores_last_device() {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("recording.json");

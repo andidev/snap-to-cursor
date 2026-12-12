@@ -89,6 +89,8 @@ pub struct StatePayload {
     /// `not_asked`, `allowed` or `denied`.
     pub mic_permission: &'static str,
     pub computer_audio: bool,
+    /// Mic and computer audio are both on and the output is speakers: the call may echo.
+    pub speakers: bool,
     pub show_clicks: bool,
     /// The recorder sees clicks: the ready control offers Show clicks only then.
     pub clicks: bool,
@@ -304,6 +306,11 @@ impl Recording {
             mic_muted: self.session.recording_mic_muted(),
             mic_permission: self.mic_permission_name(),
             computer_audio: cfg.computer_audio,
+            // Asked only when it matters: off the recording, with both sources on.
+            speakers: cfg.computer_audio
+                && cfg.mic_device.is_some()
+                && matches!(phase, Phase::Idle | Phase::Ready)
+                && self.recorder.output_is_speakers(),
             show_clicks: cfg.show_clicks,
             clicks: self.recorder.sees_clicks(),
             video_label: video_label(self.recorder.as_ref()),
@@ -2580,6 +2587,19 @@ pub async fn recording_toggle_clicks(app: AppHandle) -> Result<bool, String> {
     .await?
 }
 
+/// The ready control's Computer audio (sound from apps, so the other side of a call); returns
+/// the new value.
+#[tauri::command]
+pub async fn recording_toggle_computer_audio(app: AppHandle) -> Result<bool, String> {
+    blocking(&app, |r| {
+        r.settings
+            .update(|c| c.computer_audio = !c.computer_audio)
+            .map(|c| c.computer_audio)
+            .map_err(|e| e.to_string())
+    })
+    .await?
+}
+
 /// The mic popover's Open System Settings.
 #[tauri::command]
 pub fn recording_open_mic_settings() {
@@ -3734,6 +3754,7 @@ mod tests {
             mic_muted: false,
             mic_permission: "allowed",
             computer_audio: false,
+            speakers: false,
             show_clicks: true,
             clicks: true,
             video_label: "MP4",
@@ -3760,6 +3781,7 @@ mod tests {
             "mic_muted",
             "mic_permission",
             "computer_audio",
+            "speakers",
         ] {
             assert!(v.get(k).is_some(), "{k}");
         }

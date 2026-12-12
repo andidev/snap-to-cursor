@@ -158,3 +158,5 @@ windows = { version = "0.101", features = [
   "Win32_UI_Shell_PropertiesSystem",
   "Win32_UI_WindowsAndMessaging",
 ] }
+# `#[implement]` (the process-loopback completion handler) expands to `::windows_core` paths.
+windows-core = "0.101"

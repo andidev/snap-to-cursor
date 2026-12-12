@@ -275,6 +275,10 @@ picker-mic = マイク
 picker-mic-denied = マイクが許可されていません。システム設定でSnapToCursorを許可するか、マイクをオフにしてください
 picker-mic-on = マイク オン（クリックでオフ）
 picker-mic-off = マイク オフ（クリックでオン）
+picker-computer-audio = コンピュータの音声
+picker-computer-audio-on = コンピュータの音声 オン：通話相手の声などアプリの音を録音（クリックでオフ）
+picker-computer-audio-off = コンピュータの音声 オフ：クリックすると通話相手の声などアプリの音を録音
+picker-computer-audio-echo = スピーカー使用中：マイクが通話音声も拾うため、エコーになることがあります。ヘッドホンを使ってください
 picker-show-clicks = クリックを表示
 picker-show-clicks-hint = クリックを表示：クリックした場所にリングを描いてビデオに残します。エージェントには常にクリックがテキストで渡されます。
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
@@ -307,8 +311,6 @@ rec-mic-on = マイク オン（クリックでオフ）
 rec-mic-off = マイク オフ（クリックでオン）
 # After a button's name when the setting is off, like "Mic off".
 rec-off = オフ
-rec-computer-audio = コンピュータの音声を録音します
-rec-computer-audio-hint = コンピュータの音声を録音します（設定で変更）
 rec-record = 録画
 rec-record-hint = 録画（Enter）
 # $error is the system's own error text, in English.

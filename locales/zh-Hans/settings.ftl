@@ -275,6 +275,10 @@ picker-mic = 麦克风
 picker-mic-denied = 麦克风未获允许：请在系统设置中允许 SnapToCursor，或关闭麦克风
 picker-mic-on = 麦克风已打开（点击关闭）
 picker-mic-off = 麦克风已关闭（点击打开）
+picker-computer-audio = 电脑音频
+picker-computer-audio-on = 电脑音频已打开：录制应用的声音，例如通话中的其他人（点击关闭）
+picker-computer-audio-off = 电脑音频已关闭：点击以录制应用的声音，例如通话中的其他人
+picker-computer-audio-echo = 正在使用扬声器：麦克风也会录到通话声音，可能产生回声。请使用耳机
 picker-show-clicks = 显示点击
 picker-show-clicks-hint = 显示点击：在视频中你点击的位置画一个圆环。智能体始终会以文字形式收到点击信息。
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
@@ -307,8 +311,6 @@ rec-mic-on = 麦克风已打开（点击关闭）
 rec-mic-off = 麦克风已关闭（点击打开）
 # After a button's name when the setting is off, like "Mic off".
 rec-off = 关
-rec-computer-audio = 录制电脑音频
-rec-computer-audio-hint = 录制电脑音频（可在设置中更改）
 rec-record = 录制
 rec-record-hint = 录制（Enter）
 # $error is the system's own error text, in English.

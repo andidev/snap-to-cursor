@@ -275,6 +275,10 @@ picker-mic = Mikro
 picker-mic-denied = Mikrofon nicht erlaubt: erlaube SnapToCursor in den Systemeinstellungen oder schalte „Mikro“ aus
 picker-mic-on = Mikrofon an (Klick zum Ausschalten)
 picker-mic-off = Mikrofon aus (Klick zum Einschalten)
+picker-computer-audio = Computer-Audio
+picker-computer-audio-on = Computer-Audio an: Ton aus Apps, etwa die anderen in einem Anruf (Klick zum Ausschalten)
+picker-computer-audio-off = Computer-Audio aus: Klick, um Ton aus Apps aufzuzeichnen, etwa die anderen in einem Anruf
+picker-computer-audio-echo = Lautsprecher an: Das Mikrofon hört den Anruf mit, es kann ein Echo geben. Nutze Kopfhörer
 picker-show-clicks = Klicks zeigen
 picker-show-clicks-hint = Klicks zeigen: zeichnet einen Ring ins Video, wo du klickst. Agents bekommen die Klicks immer als Text.
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
@@ -307,8 +311,6 @@ rec-mic-on = Mikrofon an (Klick zum Ausschalten)
 rec-mic-off = Mikrofon aus (Klick zum Einschalten)
 # After a button's name when the setting is off, like "Mic off".
 rec-off = aus
-rec-computer-audio = Zeichnet Computer-Audio auf
-rec-computer-audio-hint = Zeichnet Computer-Audio auf (in den Einstellungen änderbar)
 rec-record = Aufzeichnen
 rec-record-hint = Aufzeichnen (Enter)
 # $error is the system's own error text, in English.

@@ -238,9 +238,78 @@ fn start_take(
     Ok(a)
 }
 
+/// Core Audio, for the default output's kind.
+mod core_audio {
+    #[repr(C)]
+    pub struct PropertyAddress {
+        pub selector: u32,
+        pub scope: u32,
+        pub element: u32,
+    }
+
+    #[link(name = "CoreAudio", kind = "framework")]
+    unsafe extern "C" {
+        pub fn AudioObjectGetPropertyData(
+            object: u32,
+            address: *const PropertyAddress,
+            qualifier_size: u32,
+            qualifier: *const std::ffi::c_void,
+            size: *mut u32,
+            data: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+
+    pub const fn code(c: &[u8; 4]) -> u32 {
+        u32::from_be_bytes(*c)
+    }
+
+    /// A u32 property of `object`, if it has it.
+    pub fn get(object: u32, selector: &[u8; 4], scope: &[u8; 4]) -> Option<u32> {
+        let address = PropertyAddress { selector: code(selector), scope: code(scope), element: 0 };
+        let mut value = 0u32;
+        let mut size = size_of::<u32>() as u32;
+        // SAFETY: the address and the u32 out-value (with its size) are valid for the call.
+        let status = unsafe {
+            AudioObjectGetPropertyData(
+                object,
+                &address,
+                0,
+                std::ptr::null(),
+                &mut size,
+                (&mut value as *mut u32).cast(),
+            )
+        };
+        (status == 0 && size == size_of::<u32>() as u32).then_some(value)
+    }
+}
+
+/// The default output is speakers: the Mac's own (not the headphone jack on the same device), or
+/// a display's or an AirPlay receiver's. Bluetooth and USB devices count as headphones: AirPods
+/// are the common case, and a false hint is worse than none.
+fn output_is_speakers() -> bool {
+    use core_audio::{code, get};
+    const SYSTEM: u32 = 1;
+    let Some(device) = get(SYSTEM, b"dOut", b"glob").filter(|d| *d != 0) else {
+        return false;
+    };
+    match get(device, b"tran", b"glob") {
+        Some(t) if t == code(b"bltn") => {
+            // The built-in output's data source: internal speakers or headphones. A Mac without
+            // a jack-sensing source has only its speakers.
+            get(device, b"ssrc", b"outp").is_none_or(|s| s == code(b"ispk"))
+        }
+        Some(t) => [b"hdmi", b"dprt", b"airp"].iter().any(|c| t == code(c)),
+        None => false,
+    }
+}
+
 impl Recorder for MacRecorder {
     fn supported(&self) -> bool {
         os_supported()
+    }
+
+    fn output_is_speakers(&self) -> bool {
+        output_is_speakers()
     }
 
     fn mic_permission(&self) -> Permission {
@@ -407,6 +476,12 @@ mod tests {
     use super::*;
     use crate::recording::model::Source;
     use crate::recording::recorder::RECORDING_CONTROLS_TITLE;
+
+    #[test]
+    #[ignore = "reads this Mac's default output"]
+    fn mac_output_kind() {
+        eprintln!("default output is speakers: {}", output_is_speakers());
+    }
 
     fn main_display() -> StartOptions {
         StartOptions {

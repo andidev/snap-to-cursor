@@ -285,9 +285,10 @@ export default function Picker({ display }: { display: number }) {
         e.preventDefault();
         if (down.current) setMoving(true);
       } else if (plain && !e.repeat && pick.current.mode === "video") {
-        // Video mode's toggles: M the mic, C Show clicks, T when the recording starts.
+        // Video mode's toggles: M the mic, A computer audio, C Show clicks, T when the recording starts.
         const key = e.key.toLowerCase();
         if (key === "m") toggleMic();
+        else if (key === "a") toggleComputerAudio();
         else if (key === "c" && recRef.current?.clicks !== false) toggleClicks();
         else if (key === "t") cycleStart(recRef.current);
       }
@@ -536,6 +537,9 @@ function toggleMic() {
   // The first turn-on asks for the microphone; the prompt shows over the picker.
   invoke("recording_toggle_mic").catch(() => {});
 }
+function toggleComputerAudio() {
+  invoke("recording_toggle_computer_audio").catch(() => {});
+}
 function toggleClicks() {
   invoke("recording_toggle_clicks").catch(() => {});
 }
@@ -660,6 +664,19 @@ function Toolbar({
               : t("picker-mic-off"),
           toggleMic,
           micDenied,
+        )}
+        {toggle(
+          "A",
+          s.computer_audio,
+          s.computer_audio ? I.speaker : I.speakerOff,
+          t("picker-computer-audio"),
+          s.speakers
+            ? t("picker-computer-audio-echo")
+            : s.computer_audio
+              ? t("picker-computer-audio-on")
+              : t("picker-computer-audio-off"),
+          toggleComputerAudio,
+          !!s.speakers,
         )}
         {s.clicks !== false &&
           toggle(

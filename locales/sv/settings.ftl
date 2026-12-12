@@ -275,6 +275,10 @@ picker-mic = Mick
 picker-mic-denied = Mikrofonen är inte tillåten: tillåt SnapToCursor i Systeminställningar, eller stäng av Mick
 picker-mic-on = Mikrofon på (klicka för av)
 picker-mic-off = Mikrofon av (klicka för att slå på)
+picker-computer-audio = Datorljud
+picker-computer-audio-on = Datorljud på: ljud från appar, som de andra i ett samtal (klicka för Av)
+picker-computer-audio-off = Datorljud av: klicka för att spela in ljud från appar, som de andra i ett samtal
+picker-computer-audio-echo = Högtalare på: mikrofonen hör samtalet också, så det kan eka. Använd hörlurar
 picker-show-clicks = Visa klick
 picker-show-clicks-hint = Visa klick: ritar en ring i videon där du klickar. Agenter får alltid klicken som text.
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
@@ -307,8 +311,6 @@ rec-mic-on = Mikrofon på (klicka för Av)
 rec-mic-off = Mikrofon av (klicka för att slå på)
 # After a button's name when the setting is off, like "Mic off".
 rec-off = av
-rec-computer-audio = Spelar in datorljud
-rec-computer-audio-hint = Spelar in datorljud (ändra i Inställningar)
 rec-record = Spela in
 rec-record-hint = Spela in (Enter)
 # $error is the system's own error text, in English.

@@ -56,6 +56,7 @@ export default function Ready() {
   const [draft, setDraft] = useState<Rect | null>(null);
   const [mic, setMic] = useState<MicResult | null>(null);
   const [clicks, setClicks] = useState<boolean | null>(null);
+  const [audio, setAudio] = useState<boolean | null>(null);
   const [popDismissed, setPopDismissed] = useState(false);
   const [count, setCount] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -268,6 +269,10 @@ export default function Ready() {
 
   const micOn = mic?.mic ?? s.mic_wanted;
   const showClicks = clicks ?? s.show_clicks;
+  const audioOn = audio ?? s.computer_audio;
+  // Speakers with the mic on: the mic hears the call too. Only while this screen's own toggle
+  // agrees, so turning it off clears the warning at once.
+  const echo = audioOn && !!s.speakers;
   // Mic on but not allowed: known up front, so the popover shows before any toggle.
   const denied = micOn && (mic?.permission ?? s.mic_permission) === "denied" && !popDismissed;
   const toggleMic = async () => {
@@ -282,6 +287,13 @@ export default function Ready() {
   const toggleClicks = async () => {
     try {
       setClicks(await invoke<boolean>("recording_toggle_clicks"));
+    } catch {
+      /* unchanged */
+    }
+  };
+  const toggleAudio = async () => {
+    try {
+      setAudio(await invoke<boolean>("recording_toggle_computer_audio"));
     } catch {
       /* unchanged */
     }
@@ -443,16 +455,19 @@ export default function Ready() {
               <OffTag off={!micOn} />
             </button>
           )}
-          {s.computer_audio && (
-            <span
-              role="img"
-              aria-label={t("rec-computer-audio")}
-              title={t("rec-computer-audio-hint")}
-              className="flex h-[26px] min-w-[26px] items-center justify-center text-hud-dim"
-            >
-              {I.speaker}
-            </span>
-          )}
+          <button
+            type="button"
+            aria-pressed={audioOn}
+            title={
+              echo ? t("picker-computer-audio-echo") : audioOn ? t("picker-computer-audio-on") : t("picker-computer-audio-off")
+            }
+            className={`${DARK_BTN} ${audioOn ? "bg-hud-lit" : ""} ${echo ? "!text-hud-warn" : ""}`}
+            onClick={toggleAudio}
+          >
+            {audioOn ? I.speaker : I.speakerOff}
+            {t("picker-computer-audio")}
+            <OffTag off={!audioOn} />
+          </button>
           {s.clicks !== false && (
             <button
               type="button"

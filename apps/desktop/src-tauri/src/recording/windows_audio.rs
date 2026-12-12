@@ -1,7 +1,13 @@
-//! The Windows recorder's audio: the microphone and computer audio (WASAPI loopback), captured
-//! in shared mode as float 48 kHz stereo (Windows converts and resamples) and mixed by the take
-//! clock into 16-bit PCM, plus the mic device list and the privacy (consent) check.
+//! The Windows recorder's audio: the microphone and computer audio, captured in shared mode as
+//! float 48 kHz stereo (Windows converts and resamples) and mixed by the take clock into 16-bit
+//! PCM, plus the mic device list and the privacy (consent) check.
+//!
+//! Computer audio is every app but this one (process loopback, Windows 11): what a call plays
+//! is recorded whichever output device it picked, a headset included, and our own sounds are
+//! left out, as on macOS. Before Windows 11 it is loopback on every active output device: on
+//! the default one only, a call playing to a headset that isn't the default was lost.
 
+use std::collections::HashMap;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -9,19 +15,29 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context};
-use windows::core::{w, GUID, HSTRING, PCWSTR};
+use windows::core::{implement, w, Interface, Ref, GUID, HRESULT, HSTRING, PCWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::Foundation::{ERROR_SUCCESS, E_FAIL, E_POINTER};
 use windows::Win32::Media::Audio::{
-    eCapture, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDevice,
-    IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT,
-    AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_SERVICE_NOT_RUNNING, AUDCLNT_SHAREMODE_SHARED,
-    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK,
-    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE,
+    eCapture, eConsole, eRender, ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
+    IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
+    IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_SERVICE_NOT_RUNNING,
+    AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIOCLIENT_ACTIVATION_PARAMS,
+    AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+    AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, DEVICE_STATE_ACTIVE, DigitalAudioDisplayDevice,
+    PKEY_AudioEndpoint_FormFactor, Speakers,
+    PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
     WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0,
 };
-use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc};
-use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
+use windows::Win32::System::Com::StructuredStorage::{
+    PropVariantClear, PropVariantToStringAlloc, PROPVARIANT,
+};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoTaskMemFree, IAgileObject, IAgileObject_Impl, BLOB, CLSCTX_ALL, STGM_READ,
+};
+use windows::Win32::System::Variant::{VT_BLOB, VT_UI4};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
 
 use crate::platform::Com;
@@ -40,8 +56,13 @@ const STEREO_MASK: u32 = 0x3;
 /// The shared-mode buffer (100 ns units): 200 ms, well over the 10 ms poll.
 const BUFFER_HNS: i64 = 2_000_000;
 const POLL: Duration = Duration::from_millis(10);
-/// How often loopback follows the default render endpoint (and re-opens after a loss).
+/// How often computer audio follows the output devices that come and go (and re-opens after a
+/// loss).
 const LOOPBACK_CHECK: Duration = Duration::from_secs(1);
+/// The most process-loopback activation may take before the device loopback is used instead.
+const ACTIVATE_TIMEOUT: Duration = Duration::from_secs(5);
+/// `WAVE_FORMAT_PCM`.
+const FORMAT_PCM: u16 = 1;
 /// Failed mic reads in a row (about 0.5 s of polls) before it counts as lost.
 const MIC_MAX_FAILURES: u32 = 50;
 const LOOPBACK: usize = 0;
@@ -69,6 +90,32 @@ pub fn mic_devices() -> Vec<(String, String)> {
                 Some((id, name))
             })
             .collect()
+    }
+}
+
+/// The default output device is speakers (a laptop's, external ones or a display's), not
+/// headphones or a headset: by its endpoint form factor.
+pub fn output_is_speakers() -> bool {
+    let Ok(_com) = Com::init() else {
+        return false;
+    };
+    // SAFETY: COM is initialised for this thread; the property value is read for its u32 when
+    // it is one and then cleared.
+    unsafe {
+        let Ok(device) = enumerator().and_then(|e| e.GetDefaultAudioEndpoint(eRender, eConsole))
+        else {
+            return false;
+        };
+        let Ok(store) = device.OpenPropertyStore(STGM_READ) else {
+            return false;
+        };
+        let Ok(mut value) = store.GetValue(&PKEY_AudioEndpoint_FormFactor) else {
+            return false;
+        };
+        let form = (value.Anonymous.Anonymous.vt == VT_UI4)
+            .then(|| value.Anonymous.Anonymous.Anonymous.ulVal);
+        let _ = PropVariantClear(&mut value);
+        form.is_some_and(|f| f == Speakers.0 as u32 || f == DigitalAudioDisplayDevice.0 as u32)
     }
 }
 
@@ -132,13 +179,13 @@ unsafe fn friendly_name(device: &IMMDevice) -> Option<String> {
 struct Stream {
     client: IAudioClient,
     capture: IAudioCaptureClient,
+    /// Its samples are 16-bit PCM (process loopback that took no float), else float.
+    pcm16: bool,
 }
 
-impl Stream {
-    /// Opens `device` for capture (a render endpoint with `loopback`) as float 48 kHz stereo.
-    unsafe fn open(device: &IMMDevice, loopback: bool) -> windows::core::Result<Stream> {
-        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
-        let format = WAVEFORMATEXTENSIBLE {
+/// Float 48 kHz stereo, the mix's own format.
+fn float_format() -> WAVEFORMATEXTENSIBLE {
+    WAVEFORMATEXTENSIBLE {
             Format: WAVEFORMATEX {
                 wFormatTag: FORMAT_EXTENSIBLE,
                 nChannels: 2,
@@ -151,23 +198,67 @@ impl Stream {
             Samples: WAVEFORMATEXTENSIBLE_0 { wValidBitsPerSample: 32 },
             dwChannelMask: STEREO_MASK,
             SubFormat: SUBTYPE_FLOAT,
-        };
+    }
+}
+
+impl Stream {
+    /// Opens `device` for capture (a render endpoint with `loopback`) as float 48 kHz stereo.
+    unsafe fn open(device: &IMMDevice, loopback: bool) -> windows::core::Result<Stream> {
+        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
         let mut flags =
             AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
         if loopback {
             flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
         }
-        client.Initialize(
+        let format = float_format();
+        Stream::start(client, flags, &format as *const WAVEFORMATEXTENSIBLE as *const WAVEFORMATEX, false)
+    }
+
+    /// Every app's sound but this process tree's, whichever output device it plays on
+    /// (process loopback, Windows 11 and later: build 20348). The virtual device takes only
+    /// the LOOPBACK flag, so it is asked for float 48 kHz stereo and, if it won't, 16-bit.
+    unsafe fn open_apps() -> windows::core::Result<Stream> {
+        let client = activate_apps_loopback()?;
+        let format = float_format();
+        let float = client.Initialize(
             AUDCLNT_SHAREMODE_SHARED,
-            flags,
+            AUDCLNT_STREAMFLAGS_LOOPBACK,
             BUFFER_HNS,
             0,
             &format as *const WAVEFORMATEXTENSIBLE as *const WAVEFORMATEX,
             None,
-        )?;
+        );
+        if float.is_ok() {
+            return Stream::started(client, false);
+        }
+        // An IAudioClient initialises once: a failed try needs a new one.
+        let client = activate_apps_loopback()?;
+        let pcm = WAVEFORMATEX {
+            wFormatTag: FORMAT_PCM,
+            nChannels: 2,
+            nSamplesPerSec: MIX_RATE as u32,
+            nAvgBytesPerSec: MIX_RATE as u32 * 4,
+            nBlockAlign: 4,
+            wBitsPerSample: 16,
+            cbSize: 0,
+        };
+        Stream::start(client, AUDCLNT_STREAMFLAGS_LOOPBACK, &pcm, true)
+    }
+
+    unsafe fn start(
+        client: IAudioClient,
+        flags: u32,
+        format: *const WAVEFORMATEX,
+        pcm16: bool,
+    ) -> windows::core::Result<Stream> {
+        client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, BUFFER_HNS, 0, format, None)?;
+        Stream::started(client, pcm16)
+    }
+
+    unsafe fn started(client: IAudioClient, pcm16: bool) -> windows::core::Result<Stream> {
         let capture: IAudioCaptureClient = client.GetService()?;
         client.Start()?;
-        Ok(Stream { client, capture })
+        Ok(Stream { client, capture, pcm16 })
     }
 
     /// Appends every waiting packet to `out` (interleaved stereo); silent packets as zeros.
@@ -187,6 +278,9 @@ impl Stream {
             let samples = frames as usize * 2;
             if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
                 out.resize(out.len() + samples, 0.0);
+            } else if self.pcm16 {
+                let pcm = std::slice::from_raw_parts(data as *const i16, samples);
+                out.extend(pcm.iter().map(|s| *s as f32 / 32768.0));
             } else {
                 out.extend_from_slice(std::slice::from_raw_parts(data as *const f32, samples));
             }
@@ -199,6 +293,123 @@ impl Drop for Stream {
     fn drop(&mut self) {
         // SAFETY: the client is alive; stopping a stopped or invalidated stream only fails.
         let _ = unsafe { self.client.Stop() };
+    }
+}
+
+/// Tells the activating thread that process-loopback activation finished. Agile: Windows calls
+/// it on a thread of its own.
+#[implement(IActivateAudioInterfaceCompletionHandler, IAgileObject)]
+struct Activated(Mutex<Option<mpsc::Sender<()>>>);
+
+impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
+    fn ActivateCompleted(
+        &self,
+        _operation: Ref<IActivateAudioInterfaceAsyncOperation>,
+    ) -> windows::core::Result<()> {
+        if let Some(done) = self.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = done.send(());
+        }
+        Ok(())
+    }
+}
+
+impl IAgileObject_Impl for Activated_Impl {}
+
+/// An IAudioClient on the process-loopback virtual device, set to every process but ours and
+/// its children (the WebView2 pages, whose sounds are ours too). Fails before Windows 11.
+unsafe fn activate_apps_loopback() -> windows::core::Result<IAudioClient> {
+    let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
+        ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+        Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                TargetProcessId: std::process::id(),
+                ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+            },
+        },
+    };
+    // A VT_BLOB pointing at `params`, which outlives the call; nothing in it is owned, so it is
+    // not cleared.
+    let mut prop = PROPVARIANT::default();
+    {
+        let inner = &mut *prop.Anonymous.Anonymous;
+        inner.vt = VT_BLOB;
+        inner.Anonymous.blob = BLOB {
+            cbSize: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
+            pBlobData: &mut params as *mut AUDIOCLIENT_ACTIVATION_PARAMS as *mut u8,
+        };
+    }
+    let (done, finished) = mpsc::channel();
+    let handler: IActivateAudioInterfaceCompletionHandler =
+        Activated(Mutex::new(Some(done))).into();
+    let operation = ActivateAudioInterfaceAsync(
+        VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+        &IAudioClient::IID,
+        Some(&prop),
+        &handler,
+    )?;
+    finished
+        .recv_timeout(ACTIVATE_TIMEOUT)
+        .map_err(|_| windows::core::Error::from(E_FAIL))?;
+    let mut result = HRESULT(0);
+    let mut activated = None;
+    operation.GetActivateResult(&mut result, &mut activated)?;
+    result.ok()?;
+    activated.ok_or_else(|| windows::core::Error::from(E_POINTER))?.cast()
+}
+
+/// Where computer audio comes from.
+enum Computer {
+    /// Every app but this one, one stream (Windows 11).
+    Apps(Stream),
+    /// Loopback on every active output device, each its own mixer source; by endpoint id.
+    Devices(HashMap<String, (Stream, usize)>),
+}
+
+/// Every active output device's id.
+unsafe fn render_endpoints(
+    enumerator: &IMMDeviceEnumerator,
+) -> windows::core::Result<Vec<(String, IMMDevice)>> {
+    let devices = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+    let count = devices.GetCount()?;
+    Ok((0..count)
+        .filter_map(|i| {
+            let device = devices.Item(i).ok()?;
+            Some((device_id(&device)?, device))
+        })
+        .collect())
+}
+
+/// Opens loopback on the output devices `open` lacks and drops those that went away. Each device
+/// keeps its mixer source (`sources`, by id) across a re-plug, so sources only grow with new
+/// devices.
+unsafe fn follow_devices(
+    enumerator: &IMMDeviceEnumerator,
+    open: &mut HashMap<String, (Stream, usize)>,
+    sources: &mut HashMap<String, usize>,
+    shared: &Shared,
+) {
+    let Ok(active) = render_endpoints(enumerator) else { return };
+    open.retain(|id, (_, source)| {
+        let keep = active.iter().any(|(a, _)| a == id);
+        if !keep {
+            eprintln!("snaptocursor: output device gone; computer audio no longer records it");
+            shared.mixer.lock().unwrap_or_else(|e| e.into_inner()).clear_source(*source);
+        }
+        keep
+    });
+    for (id, device) in active {
+        if open.contains_key(&id) {
+            continue;
+        }
+        match Stream::open(&device, true) {
+            Ok(stream) => {
+                let source = *sources.entry(id.clone()).or_insert_with(|| {
+                    shared.mixer.lock().unwrap_or_else(|e| e.into_inner()).add_source()
+                });
+                open.insert(id, (stream, source));
+            }
+            Err(e) => eprintln!("snaptocursor: computer audio on an output device not opened: {e}"),
+        }
     }
 }
 
@@ -221,8 +432,8 @@ pub struct AudioCapture {
 
 impl AudioCapture {
     /// `mic`: None off, "default" the default capture endpoint, else an endpoint id. Shared
-    /// mode with AUTOCONVERTPCM to float 48 kHz stereo; loopback on the default render
-    /// endpoint. A mic that can't open (E_ACCESSDENIED from privacy settings, a missing id) is
+    /// mode with AUTOCONVERTPCM to float 48 kHz stereo. `loopback`: computer audio, every app
+    /// but this one, or before Windows 11 every output device. A mic that can't open (E_ACCESSDENIED from privacy settings, a missing id) is
     /// not an error: `mic_ok()` is false and the rest records.
     pub fn start(mic: Option<&str>, loopback: bool) -> anyhow::Result<AudioCapture> {
         let shared = Arc::new(Shared {
@@ -328,12 +539,24 @@ fn capture_thread(
             }
         };
         let want_loopback = loopback;
+        let mut device_sources = HashMap::new();
         let mut loopback = if want_loopback {
-            match open_loopback(&enumerator) {
-                Ok(s) => Some(s),
+            match Stream::open_apps() {
+                Ok(s) => Some(Computer::Apps(s)),
                 Err(e) => {
-                    let _ = started.send(Err(anyhow!("computer audio (loopback): {e}")));
-                    return;
+                    eprintln!(
+                        "snaptocursor: computer audio from every app not available ({e}); \
+                         recording every output device instead"
+                    );
+                    let mut open = HashMap::new();
+                    follow_devices(&enumerator, &mut open, &mut device_sources, &shared);
+                    if open.is_empty() {
+                        let _ = started.send(Err(anyhow!(
+                            "computer audio (loopback): no output device could be opened"
+                        )));
+                        return;
+                    }
+                    Some(Computer::Devices(open))
                 }
             }
         } else {
@@ -364,40 +587,54 @@ fn capture_thread(
             if shared.drop_mic.load(Ordering::Relaxed) && mic.take().is_some() {
                 shared.mixer.lock().unwrap_or_else(|e| e.into_inner()).clear_source(MIC);
             }
-            // Once a second: follow the default render endpoint, re-opening a lost loopback.
+            // Once a second: re-open a lost app loopback, or follow the output devices that
+            // come and go (a headset plugged in mid-call).
             if want_loopback && checked.elapsed() >= LOOPBACK_CHECK {
                 checked = Instant::now();
-                let default_id = enumerator
-                    .GetDefaultAudioEndpoint(eRender, eConsole)
-                    .ok()
-                    .and_then(|d| device_id(&d));
-                let current = loopback.as_ref().map(|(_, id)| id);
-                if default_id.is_some() && current != default_id.as_ref() {
-                    if loopback.is_some() {
-                        eprintln!(
-                            "snaptocursor: default speakers changed; re-opening computer audio"
-                        );
+                match &mut loopback {
+                    Some(Computer::Apps(_)) => {}
+                    Some(Computer::Devices(open)) => {
+                        follow_devices(&enumerator, open, &mut device_sources, &shared)
                     }
-                    loopback = None;
-                    match open_loopback(&enumerator) {
-                        Ok(l) => {
+                    None => match Stream::open_apps() {
+                        Ok(s) => {
                             eprintln!("snaptocursor: computer audio re-opened");
-                            loopback = Some(l);
+                            loopback = Some(Computer::Apps(s));
                         }
-                        Err(e) => eprintln!("snaptocursor: computer audio not re-opened: {e}"),
-                    }
+                        Err(e) => {
+                            eprintln!("snaptocursor: computer audio not re-opened ({e}); recording every output device instead");
+                            let mut open = HashMap::new();
+                            follow_devices(&enumerator, &mut open, &mut device_sources, &shared);
+                            loopback = Some(Computer::Devices(open));
+                        }
+                    },
                 }
             }
 
-            if let Some((s, _)) = &loopback {
-                buf.clear();
-                let result = s.read(&mut buf);
-                push(&shared, LOOPBACK, &buf);
-                if let Err(e) = result {
-                    // Zeros until it is re-opened, at the next check.
-                    eprintln!("snaptocursor: computer audio lost: {e}");
-                    loopback = None;
+            match &mut loopback {
+                Some(Computer::Apps(s)) => {
+                    buf.clear();
+                    let result = s.read(&mut buf);
+                    push(&shared, LOOPBACK, &buf);
+                    if let Err(e) = result {
+                        // Zeros until it is re-opened, at the next check.
+                        eprintln!("snaptocursor: computer audio lost: {e}");
+                        loopback = None;
+                    }
                 }
+                Some(Computer::Devices(open)) => {
+                    open.retain(|_, (s, source)| {
+                        buf.clear();
+                        let result = s.read(&mut buf);
+                        push(&shared, *source, &buf);
+                        if let Err(e) = &result {
+                            // Re-opened at the next check while the device is still there.
+                            eprintln!("snaptocursor: computer audio on an output device lost: {e}");
+                        }
+                        result.is_ok()
+                    });
+                }
+                None => {}
             }
             if let Some(s) = &mic {
                 buf.clear();
@@ -431,6 +668,7 @@ fn push(shared: &Shared, source: usize, samples: &[f32]) {
 }
 
 /// Loopback on the default render endpoint, with that endpoint's id.
+#[cfg(test)]
 unsafe fn open_loopback(
     enumerator: &IMMDeviceEnumerator,
 ) -> windows::core::Result<(Stream, String)> {

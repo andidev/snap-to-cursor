@@ -4776,6 +4776,7 @@ dependencies = [
  "unic-langid",
  "url",
  "windows 0.101.0",
+ "windows-core 0.101.0",
  "wl-clipboard-rs",
  "x11rb 0.14.0",
  "zbus 6.6.0",
