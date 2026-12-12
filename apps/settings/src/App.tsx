@@ -693,7 +693,7 @@ export default function App() {
                   <div className="truncate">{p.label}</div>
                   <div className="mt-0.5 text-xs text-muted">{phoneDetail(p)}</div>
                 </div>
-                <MacButton onClick={() => removePhone(p.id)}>{t("settings-phone-remove")}</MacButton>
+                <MacButton aria-label={t("settings-phone-remove-label", { label: p.label })} onClick={() => removePhone(p.id)}>{t("settings-phone-remove")}</MacButton>
               </div>
             ))}
             {confirming ? (
@@ -1134,7 +1134,6 @@ export default function App() {
           />
         </Row>
       </Group>
-
 
       <footer className="mt-2 text-center text-xs text-muted">
         <span>{t("settings-footer-version", { version: status.update.current })}</span>

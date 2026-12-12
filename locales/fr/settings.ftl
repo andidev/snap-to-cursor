@@ -201,6 +201,8 @@ settings-phone-paired = Jumelé le { $date }
 settings-phone-moved-over = transféré le { $date }
 settings-phone-seen = vu { $when }
 settings-phone-remove = Retirer
+# Spoken name of a phone's Remove button; $label is the phone.
+settings-phone-remove-label = Retirer { $label }
 settings-remove-note = Retirer un téléphone crée un nouveau code QR. Vos autres téléphones continuent de fonctionner.
 settings-unpair-all = Tout dé-jumeler…
 settings-report-issue = Signaler un problème

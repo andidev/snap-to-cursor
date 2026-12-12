@@ -308,7 +308,6 @@ describe("settings App", () => {
 
   it("Unpair asks for confirmation, then revokes and refreshes the QR", async () => {
     current = { ...status, phones: [IPHONE] };
-    current = { ...status, phones: [IPHONE] };
     await renderApp();
     fireEvent.click(screen.getByText("Unpair all…"));
     expect(invoke).not.toHaveBeenCalledWith("revoke_pairing");
@@ -376,7 +375,7 @@ describe("settings App", () => {
       ).toBeTruthy();
       const row = screen.getByText("Pixel · Chrome").closest("[data-phone]") as HTMLElement;
       await act(async () => {
-        fireEvent.click(within(row).getByRole("button", { name: "Remove" }));
+        fireEvent.click(within(row).getByRole("button", { name: "Remove Pixel · Chrome" }));
       });
       expect(invoke).toHaveBeenCalledWith("remove_phone", { id: "b2" });
       expect(screen.queryByText("Pixel · Chrome")).toBeNull();
@@ -392,7 +391,7 @@ describe("settings App", () => {
       });
       await renderApp();
       await act(async () => {
-        fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+        fireEvent.click(screen.getByRole("button", { name: "Remove iPhone · Safari" }));
       });
       expect((screen.getByAltText("Pairing QR code") as HTMLImageElement).src).toBe(
         `data:image/png;base64,QR(${NEW_URL})`,
@@ -411,7 +410,7 @@ describe("settings App", () => {
       });
       await renderApp();
       await act(async () => {
-        fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+        fireEvent.click(screen.getByRole("button", { name: "Remove iPhone · Safari" }));
       });
       expect(screen.getByText(/disk full/)).toBeTruthy();
       expect(screen.queryByText("iPhone · Safari")).toBeNull();
@@ -421,6 +420,13 @@ describe("settings App", () => {
       await renderApp();
       expect(screen.queryByText("Phones")).toBeNull();
       expect(screen.queryByText("Unpair all…")).toBeNull();
+    });
+
+    it("names each Remove button after its phone", async () => {
+      current = { ...status, phones: [IPHONE, PIXEL] };
+      await renderApp();
+      expect(screen.getByRole("button", { name: "Remove iPhone · Safari" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Remove Pixel · Chrome" })).toBeTruthy();
     });
 
     it("has exactly one Unpair all", async () => {

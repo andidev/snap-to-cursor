@@ -13,16 +13,18 @@ export function MacButton({
   children,
   onClick,
   primary = false,
+  "aria-label": ariaLabel,
 }: {
   children: ReactNode;
   onClick: () => void;
   primary?: boolean;
+  "aria-label"?: string;
 }) {
   const look = primary
     ? "bg-cursor text-white"
     : "bg-card shadow-[0_0_0_0.5px_var(--color-edge-strong),0_1px_1px_rgba(0,0,0,.06)] active:bg-haze";
   return (
-    <button type="button" onClick={onClick} className={`h-6 shrink-0 rounded-md px-2.5 text-[13px] whitespace-nowrap ${look}`}>
+    <button type="button" aria-label={ariaLabel} onClick={onClick} className={`h-6 shrink-0 rounded-md px-2.5 text-[13px] whitespace-nowrap ${look}`}>
       {children}
     </button>
   );

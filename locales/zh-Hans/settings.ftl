@@ -201,6 +201,8 @@ settings-phone-paired = 配对于 { $date }
 settings-phone-moved-over = 迁移于 { $date }
 settings-phone-seen = 上次在线：{ $when }
 settings-phone-remove = 移除
+# Spoken name of a phone's Remove button; $label is the phone.
+settings-phone-remove-label = 移除 { $label }
 settings-remove-note = 移除手机会生成新的二维码。你的其他手机仍可继续使用。
 settings-unpair-all = 全部取消配对…
 settings-report-issue = 报告问题

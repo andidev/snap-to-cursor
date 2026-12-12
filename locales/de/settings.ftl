@@ -201,6 +201,8 @@ settings-phone-paired = Gekoppelt { $date }
 settings-phone-moved-over = übernommen { $date }
 settings-phone-seen = zuletzt gesehen { $when }
 settings-phone-remove = Entfernen
+# Spoken name of a phone's Remove button; $label is the phone.
+settings-phone-remove-label = { $label } entfernen
 settings-remove-note = Wenn du ein Handy entfernst, entsteht ein neuer QR-Code. Deine anderen Handys funktionieren weiter.
 settings-unpair-all = Alle entkoppeln…
 settings-report-issue = Problem melden

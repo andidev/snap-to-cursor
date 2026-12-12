@@ -201,6 +201,8 @@ settings-phone-paired = Parkopplad { $date }
 settings-phone-moved-over = flyttad hit { $date }
 settings-phone-seen = sedd { $when }
 settings-phone-remove = Ta bort
+# Spoken name of a phone's Remove button; $label is the phone.
+settings-phone-remove-label = Ta bort { $label }
 settings-remove-note = Om du tar bort en telefon skapas en ny QR-kod. Dina andra telefoner fortsätter fungera.
 settings-unpair-all = Ta bort alla parkopplingar…
 settings-report-issue = Rapportera ett problem

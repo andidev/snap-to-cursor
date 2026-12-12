@@ -201,6 +201,8 @@ settings-phone-paired = { $date }にペアリング
 settings-phone-moved-over = { $date }に移行
 settings-phone-seen = 最終確認：{ $when }
 settings-phone-remove = 削除
+# Spoken name of a phone's Remove button; $label is the phone.
+settings-phone-remove-label = { $label }を削除
 settings-remove-note = スマートフォンを削除すると、新しいQRコードが作成されます。ほかのスマートフォンはそのまま使えます。
 settings-unpair-all = すべて解除…
 settings-report-issue = 問題を報告
