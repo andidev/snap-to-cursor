@@ -54,6 +54,7 @@ export function FrostedBar({ error, above, children }: { error: string | null; a
 
   return (
     <div
+      data-editor-ui
       className="fixed inset-x-0 bottom-3 mx-auto flex w-fit max-w-[calc(100vw-16px)] cursor-grab flex-wrap items-center justify-center gap-0.5 whitespace-nowrap rounded-[10px] bg-hud p-1 text-[12px] text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
       style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}
       onMouseDown={(e) => {

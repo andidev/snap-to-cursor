@@ -607,7 +607,9 @@ function ScreenshotEditor() {
       if (sel && h >= 0) setCursor(handleCursor(sel, h));
       else if (bendAt(sel, p) >= 0) setCursor("crosshair");
       else setCursor(over && d.selected.includes(over) ? "move" : tool === "text" ? "text" : "crosshair");
-      setHover(tool === "step" && !over && !(sel && h >= 0) && bendAt(sel, p) < 0 ? p : null);
+      // Not over the bar or the mark menu: the preview stays on the image.
+      const onUi = !!(e.target as Element | null)?.closest?.("[data-editor-ui]");
+      setHover(tool === "step" && !onUi && !over && !(sel && h >= 0) && bendAt(sel, p) < 0 ? p : null);
       return;
     }
     // Resizing keeps its pointer, even once the mouse is off the handle.
@@ -1096,6 +1098,7 @@ function MarkMenu({
   return (
     <div
       role="toolbar"
+      data-editor-ui
       aria-label={marks.length > 1 ? t("editor-marks", { count: marks.length }) : t("editor-mark")}
       className="absolute flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-hud p-1 text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
       style={{ left: place.left, top: place.top, cursor: "default" }}

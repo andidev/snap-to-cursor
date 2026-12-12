@@ -325,6 +325,22 @@ describe("screenshot editor", () => {
     expect(preview()).toBeUndefined();
   });
 
+  it("the_step_preview_stays_off_the_bar_and_the_mark_menu", async () => {
+    const stage = await renderEditor();
+    const preview = () => {
+      const c = vi.mocked(drawDoc).mock.calls;
+      return c[c.length - 1][5];
+    };
+    key("n");
+    fireEvent.mouseMove(screen.getByRole("button", { name: "Step" }), { clientX: 400, clientY: 570 });
+    expect(preview()).toBeUndefined();
+    click(stage, 100, 100); // a badge, selected: its menu opens
+    fireEvent.mouseMove(menu()!, { clientX: 300, clientY: 300 });
+    expect(preview()).toBeUndefined();
+    fireEvent.mouseMove(stage, { clientX: 500, clientY: 400 });
+    expect(preview()).toMatchObject({ kind: "step", at: { x: 500, y: 400 } });
+  });
+
   it("l_picks_the_arrow_tool_like_figma", async () => {
     await renderEditor();
     key("r");
