@@ -1,0 +1,217 @@
+# The app build behind release.yml, for every platform in `matrix`. Called twice from there: by a
+# dry run with a read-only token, and by a v* tag with the token that drafts the release (a
+# called workflow gets at most its caller's permissions). See release.yml for the whole story.
+name: Build the app
+
+on:
+  workflow_call:
+    inputs:
+      matrix:
+        description: The platforms to build, from release.yml's plan job.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      # One at a time: the first job drafts the release and the next adds to that draft (and
+      # to its latest.json), so two jobs never race to create it.
+      max-parallel: 1
+      matrix: ${{ fromJSON(inputs.matrix) }}
+    runs-on: ${{ matrix.platform }}
+    # The signing secrets live in the "release" environment, which only v* tags may use. A dry
+    # run (a pull request, Renovate's included, the weekly run or a manual one) has no
+    # environment, so the dependencies it builds never see the real keys; it signs with
+    # throwaway ones instead (docs/release.md, "The release environment").
+    environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || '' }}
+    permissions:
+      # Create the draft release and upload to it. A dry run's caller grants read only, so its
+      # token can't write to the repository whatever runs during the build.
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    steps:
+      # Keep LF line endings on Windows, so the bash scripts and embedded files are as on macOS.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Tag matches the app version
+        if: env.IS_TAG == 'true'
+        run: scripts/check-version.sh "$GITHUB_REF_NAME"
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      # No caches for a tag: a release is built only from what this run downloads, so a cache
+      # poisoned by an earlier run can't end up in a signed release. (.github/zizmor.yml)
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: ${{ env.IS_TAG != 'true' && 'pnpm' || '' }}
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          targets: ${{ matrix.rust_targets }}
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: env.IS_TAG != 'true'
+        with:
+          workspaces: apps/desktop/src-tauri
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # The runner image has LLVM's libunwind-14-dev, which blocks libunwind-dev (needed by libgstreamer1.0-dev on 22.04).
+          sudo apt-get remove -y libunwind-14-dev || true
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev pkg-config file ffmpeg libheif-examples
+
+      - run: pnpm install --frozen-lockfile
+      - name: Tests
+        run: pnpm test
+
+      # The update bundle needs a signature, so a dry run makes one with a key of its own. It
+      # proves the bundle is made and signed; only the tag build signs with the real key.
+      - name: A throwaway updater key for a dry run
+        if: env.IS_TAG != 'true'
+        working-directory: apps/desktop
+        run: |
+          pnpm tauri signer generate --ci -p dry-run -w "$RUNNER_TEMP/dry-run.key"
+          echo "DRY_RUN_UPDATER_KEY=$(cat "$RUNNER_TEMP/dry-run.key")" >> "$GITHUB_ENV"
+
+      - name: Release notes from CHANGELOG.md
+        id: notes
+        if: env.IS_TAG == 'true'
+        run: |
+          {
+            echo "body<<SNAPTOCURSOR_NOTES_END"
+            scripts/changelog-section.sh "${GITHUB_REF_NAME#v}"
+            echo "SNAPTOCURSOR_NOTES_END"
+          } >> "$GITHUB_OUTPUT"
+
+      # Tauri's own certificate import only finds identities macOS trusts, and the andidev
+      # certificate is self-made. So import it here, trust it on this runner, and let Tauri
+      # sign with it by name (as scripts/build-mac.sh does locally).
+      # A tag build only: a dry run signs ad hoc.
+      - name: Import the andidev certificate
+        if: runner.os == 'macOS' && env.IS_TAG == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/andidev.keychain-db"
+          p12="$RUNNER_TEMP/andidev.p12"
+          base64 --decode <<<"$APPLE_CERTIFICATE" > "$p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+          security import "$p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain scripts/andidev.pem
+          security find-identity -p codesigning "$keychain"
+
+      - name: Build (and draft the release for a tag)
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # No APPLE_CERTIFICATE: the step above imported it.
+          # A dry run signs ad hoc ("-") and with its throwaway updater key; the real ones are
+          # read for a tag only.
+          APPLE_SIGNING_IDENTITY: ${{ env.IS_TAG == 'true' && secrets.APPLE_SIGNING_IDENTITY || '-' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ env.IS_TAG == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || env.DRY_RUN_UPDATER_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ env.IS_TAG == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || 'dry-run' }}
+        with:
+          projectPath: apps/desktop
+          tauriScript: pnpm tauri
+          args: ${{ matrix.args }}
+          # Empty for a dry run: tauri-action then only builds.
+          tagName: ${{ env.IS_TAG == 'true' && github.ref_name || '' }}
+          releaseName: SnapToCursor __VERSION__
+          releaseBody: ${{ steps.notes.outputs.body }}
+          releaseDraft: true
+          uploadUpdaterJson: true
+
+      # A tag build only: a dry run has no andidev certificate. The tag build checks it before
+      # the draft can be published, and deletes the draft if it fails.
+      - name: Signed with the andidev certificate
+        if: runner.os == 'macOS' && env.IS_TAG == 'true'
+        env:
+          APP: ${{ matrix.app }}
+        run: |
+          want="$(openssl x509 -in scripts/andidev.pem -noout -fingerprint -sha1 | sed 's/.*=//; s/://g' | tr 'A-F' 'a-f')"
+          requirement="$(codesign -d -r- "$APP" 2>&1)"
+          echo "$requirement"
+          if codesign --verify --deep --strict "$APP" \
+            && grep -q "certificate leaf = H\"$want\"" <<<"$requirement"; then
+            echo "signed with andidev ($want)"
+          else
+            echo "::error::The app isn't signed with the andidev certificate ($want). Users would lose Accessibility on update."
+            exit 1
+          fi
+
+      - name: Updater bundle exists
+        if: runner.os == 'macOS'
+        run: |
+          ls -l apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/
+          ls apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
+
+      # Mac downloads are a zip of the signed app, not a .dmg: macOS asks to "Open Anyway"
+      # for an un-notarized .dmg and then again for the app, but for a zip only for the app.
+      # ditto keeps the signature; unzipping it again checks that it survived.
+      - name: Zip the app
+        if: runner.os == 'macOS'
+        env:
+          APP: ${{ matrix.app }}
+        run: |
+          version="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
+          zip="$RUNNER_TEMP/SnapToCursor_${version}_macOS.zip"
+          ditto -c -k --keepParent "$APP" "$zip"
+          ditto -x -k "$zip" "$RUNNER_TEMP/unzipped"
+          codesign --verify --deep --strict "$RUNNER_TEMP/unzipped/SnapToCursor.app"
+          ls -l "$zip"
+          echo "MAC_ZIP=$zip" >> "$GITHUB_ENV"
+
+      - name: Add the zip to the draft
+        if: runner.os == 'macOS' && env.IS_TAG == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" "$MAC_ZIP" --clobber
+
+      # The NSIS installer doubles as the Windows update bundle; its .sig is what the updater
+      # checks against the public key.
+      - name: Windows installer and its updater signature exist
+        if: runner.os == 'Windows'
+        run: |
+          ls -l apps/desktop/src-tauri/target/release/bundle/nsis/
+          ls apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe.sig
+
+      # The AppImage doubles as the Linux update bundle; its .sig is what the updater checks.
+      - name: Linux bundles and the AppImage updater signature exist
+        if: runner.os == 'Linux'
+        run: |
+          ls -l apps/desktop/src-tauri/target/release/bundle/appimage/ apps/desktop/src-tauri/target/release/bundle/deb/
+          ls apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage.sig
+
+      # Any failed check after the draft was made deletes it, so a broken build can't be
+      # published by mistake. A release that is already published is never touched.
+      # Not for the Linux job: it runs last, after macOS and Windows are in the draft, and a
+      # Linux-only failure must not delete their work. The draft then stays for the owner to
+      # inspect (it may hold part of the Linux files); the failed run says Linux is missing.
+      - name: Delete the draft of a failed release
+        if: failure() && env.IS_TAG == 'true' && runner.os != 'Linux'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null)" == "true" ]]; then
+            gh release delete "$GITHUB_REF_NAME" --yes
+            echo "deleted the draft $GITHUB_REF_NAME"
+          fi

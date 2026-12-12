@@ -2,6 +2,8 @@
 rules:
   cache-poisoning:
     ignore:
-      # release.yml turns both caches off for a tag (the only run that publishes), with
-      # conditions zizmor can't read. Pull request dry runs keep the caches, to stay fast.
+      # build-app.yml (called from release.yml) turns both caches off for a tag (the only run
+      # that publishes), with conditions zizmor can't read. Pull request dry runs keep the
+      # caches, to stay fast.
       - release.yml
+      - build-app.yml
