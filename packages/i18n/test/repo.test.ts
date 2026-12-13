@@ -77,6 +77,10 @@ describe("the shipped languages", () => {
     const section = text("README.md").split(/^## Languages$/m)[1].split(/^## /m)[0];
     expect([...section.matchAll(/^\* (.+)$/gm)].map((m) => m[1])).toEqual(names);
   });
+  it("are counted by the README's languages badge", () => {
+    const badge = text("README.md").match(/img\.shields\.io\/badge\/languages-(\d+)-blue" alt="Languages: (\d+)"/);
+    expect(badge?.slice(1)).toEqual([String(names.length), String(names.length)]);
+  });
   it("are the website's FAQ answer", () => {
     const html = text("site/index.html");
     const entry = html.slice(html.indexOf("Which languages does SnapToCursor speak?"));
