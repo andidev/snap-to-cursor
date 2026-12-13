@@ -1367,3 +1367,89 @@ async fn a_piece_needs_a_known_phone_and_the_right_time() {
         serde_json::json!([])
     );
 }
+
+/// `PUT …/finish` is not a piece (`finish` is a `POST`): refused with a 4xx, whatever it
+/// carries, and the upload is left as it was: nothing received, nothing saved, still usable.
+#[tokio::test]
+async fn a_put_to_finish_is_refused_and_changes_nothing() {
+    let e = serve().await;
+    let bytes = file_of(PIECE_BYTES + 11);
+    let id = open_upload(&e, &bytes).await;
+    e.phone.put_pieces(&id, &bytes, &[0]).await;
+    let before = names(&e.captures);
+
+    let path = format!("/api/uploads/{id}/finish");
+    let client = reqwest::Client::new();
+    // With the headers of a piece and a body sealed as a piece would be (as "n" = finish, last).
+    for body in [
+        Some(seal_raw(
+            &e.phone.key,
+            &aad(&["piece", &id, "finish", "1", "0", "x"]),
+            &bytes[PIECE_BYTES..],
+        )),
+        Some(b"junk".to_vec()),
+        None,
+    ] {
+        let t = e.phone.time_ms().to_string();
+        let nonce = fresh_nonce();
+        let mut req = client
+            .put(format!("{}{path}", e.base))
+            .header("X-Phone", &e.phone.id)
+            .header("X-Time", &t)
+            .header("X-Nonce", &nonce)
+            .header("Content-Type", "application/octet-stream");
+        if let Some(b) = body {
+            req = req.body(b);
+        }
+        let res = req.send().await.unwrap();
+        let status = res.status().as_u16();
+        assert!((400..500).contains(&status), "PUT finish gave {status}");
+        assert_ne!(status, 204);
+    }
+    // Sealed the way a bodyless request is (`X-Seal`), as a PUT: refused too.
+    let res = e.phone.send(Method::PUT, &path, None).await;
+    assert!((400..500).contains(&res.status), "{res:?}");
+
+    // Nothing changed: the same pieces, no file, no leftovers; the upload still finishes.
+    assert_eq!(names(&e.captures), before);
+    assert!(e.latest.get_since(chrono::Duration::seconds(60)).is_none());
+    assert_eq!(
+        json(status_of(&e.phone, &id).await).await,
+        serde_json::json!({ "received": [0], "size": bytes.len() })
+    );
+    e.phone.put_pieces(&id, &bytes, &[1]).await;
+    assert_eq!(e.phone.finish_upload(&id).await.status, 200);
+    let latest = e.latest.get_since(chrono::Duration::seconds(60)).unwrap();
+    assert!(std::fs::read(&latest.path).unwrap() == bytes);
+}
+
+/// Two pieces of one upload at the same moment both land, and finish puts the file together
+/// from them, byte for byte.
+#[tokio::test]
+async fn two_pieces_sent_at_once_both_land() {
+    let e = serve().await;
+    let bytes = file_of(2 * PIECE_BYTES + 17);
+    let id = open_upload(&e, &bytes).await;
+    for round in 0..3 {
+        let (a, b, c) = (&bytes[..PIECE_BYTES], &bytes[PIECE_BYTES..2 * PIECE_BYTES], &bytes[2 * PIECE_BYTES..]);
+        let (ra, rb) = tokio::join!(
+            e.phone.put_piece(&id, 0, false, a),
+            e.phone.put_piece(&id, 1, false, b)
+        );
+        assert_eq!((ra.status, rb.status), (204, 204), "round {round}: {ra:?} {rb:?}");
+        // The last piece together with a resend of piece 0.
+        let (rc, ra) = tokio::join!(
+            e.phone.put_piece(&id, 2, true, c),
+            e.phone.put_piece(&id, 0, false, a)
+        );
+        assert_eq!((rc.status, ra.status), (204, 204), "round {round}: {rc:?} {ra:?}");
+        let status = json(status_of(&e.phone, &id).await).await;
+        assert_eq!(status["received"], serde_json::json!([0, 1, 2]));
+    }
+    let res = e.phone.finish_upload(&id).await;
+    assert_eq!(res.status, 200, "{res:?}");
+    let latest = e.latest.get_since(chrono::Duration::seconds(60)).unwrap();
+    assert_eq!(latest.bytes, bytes.len() as u64);
+    assert!(std::fs::read(&latest.path).unwrap() == bytes);
+    assert!(parts(&e).is_empty(), "{:?}", parts(&e));
+}
