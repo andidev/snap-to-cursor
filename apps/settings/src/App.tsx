@@ -151,7 +151,8 @@ type PermissionPane = "accessibility" | "notifications" | "network" | "screen_re
 type KeyboardStatus = "granted" | "not_asked" | "refused";
 
 const MASK = "••••••";
-const maskToken = (url: string) => url.replace(/([?&]t=)[^&#\s]*/, `$1${MASK}`);
+// The secret sits after `#p=` (older links had `?t=`): hidden until Show.
+const maskToken = (url: string) => url.replace(/([#?&][pt]=)[^&#\s]*/, `$1${MASK}`);
 
 
 const POLL_MS = 2000;

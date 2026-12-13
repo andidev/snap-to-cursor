@@ -13,12 +13,12 @@ import enSettings from "../../../locales/en/settings.ftl?raw";
 import { shortcutFromKey, shortcutSymbols } from "../src/screenshot/shortcut";
 
 const TOKEN = "s3cretTok3n";
-const URL1 = `http://Mac.local:47800/?t=${TOKEN}`;
-const URL2 = `http://192.168.1.5:47800/?t=${TOKEN}`;
-const NEW_URL = "http://Mac.local:47800/?t=NEWTOKEN";
-const MASKED1 = "http://Mac.local:47800/?t=••••••";
-const MASKED2 = "http://192.168.1.5:47800/?t=••••••";
-const MASKED_NEW = "http://Mac.local:47800/?t=••••••";
+const URL1 = `http://Mac.local:47800/#p=${TOKEN}`;
+const URL2 = `http://192.168.1.5:47800/#p=${TOKEN}`;
+const NEW_URL = "http://Mac.local:47800/#p=NEWTOKEN";
+const MASKED1 = "http://Mac.local:47800/#p=••••••";
+const MASKED2 = "http://192.168.1.5:47800/#p=••••••";
+const MASKED_NEW = "http://Mac.local:47800/#p=••••••";
 
 interface Phone {
   id: string;
