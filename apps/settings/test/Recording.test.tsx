@@ -137,6 +137,16 @@ describe("ready control", () => {
     await mount(<Ready />);
     await push(state({ phase: "countdown", start: "key", mic_wanted: true, computer_audio: false }));
     expect(screen.getByTestId("ready-sound").textContent).toBe("MicNo computer audio");
+    // A click changes them (keys can't: any key starts the take).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "No computer audio" }));
+    });
+    expect(vi.mocked(invoke).mock.calls.some(([c]) => c === "recording_toggle_computer_audio")).toBe(true);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Mic" }));
+    });
+    expect(vi.mocked(invoke).mock.calls.some(([c]) => c === "recording_toggle_mic")).toBe(true);
+    expect(vi.mocked(invoke).mock.calls.some(([c]) => c === "recording_record")).toBe(false);
   });
 
   it("the_wait_shows_the_size_and_that_corners_resize", async () => {

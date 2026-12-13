@@ -1139,20 +1139,27 @@ describe("screenshot editor", () => {
     expect(painted()).toHaveLength(1);
   });
 
-  it("the_discard_button_asks_first_with_marks_and_discards_at_once_without", async () => {
-    const stage = await renderEditor();
-    const button = () => screen.getByRole("button", { name: "Discard" });
-    drag(stage, [100, 100], [300, 200]);
-    fireEvent.click(button());
-    expect(calls("screenshot_discard")).toEqual([]);
-    expect(button().textContent).toBe("Discard?");
-    fireEvent.click(button());
-    expect(calls("screenshot_discard")).toEqual([["screenshot_discard"]]);
-    cleanup();
-    vi.mocked(invoke).mockClear();
-    await renderEditor();
-    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
-    expect(calls("screenshot_discard")).toEqual([["screenshot_discard"]]);
+  it("the_discard_button_is_a_trash_can_and_always_asks_first", async () => {
+    vi.useFakeTimers();
+    try {
+      await renderEditor();
+      const button = () => screen.getByRole("button", { name: "Discard" });
+      expect(button().querySelector("path")?.getAttribute("d")).toMatch(/^M4.5 7h15/);
+      // Nothing drawn: still asks.
+      fireEvent.click(button());
+      expect(calls("screenshot_discard")).toEqual([]);
+      expect(button().textContent).toBe("Discard?");
+      // Unanswered, it goes back to the trash can.
+      act(() => {
+        vi.advanceTimersByTime(3100);
+      });
+      expect(button().textContent).toBe("");
+      fireEvent.click(button());
+      fireEvent.click(button());
+      expect(calls("screenshot_discard")).toEqual([["screenshot_discard"]]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("tools_are_icons_with_their_keys_and_names_in_tooltips", async () => {

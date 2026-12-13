@@ -306,6 +306,9 @@ function ScreenshotEditor() {
   /** Done is running, or the editor is going away: input is ignored. */
   const finishing = useRef(false);
   const [cursor, setCursor] = useState("crosshair");
+  /** The Discard button was clicked once: a second click, while it says "Discard?", discards. */
+  const [discardAsked, setDiscardAsked] = useState(false);
+  const discardTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** Esc was pressed once with marks drawn: a second Esc, while this shows, discards. */
   const [escArmed, setEscArmed] = useState(false);
   // How to draw, for the first seconds of each screenshot: gone sooner at the first mark.
@@ -985,14 +988,17 @@ function ScreenshotEditor() {
         canRedo={history.current.canRedo && !edit}
         onUndo={() => setDoc(history.current.undo())}
         onRedo={() => setDoc(history.current.redo())}
-        armed={escArmed}
+        armed={discardAsked}
         onDiscard={() => {
-          // As Esc: with marks drawn, the first click asks (the button turns red), the second discards.
-          if (history.current.doc.marks.length && !escArmed) {
-            setEscArmed(true);
-            if (escTimer.current) clearTimeout(escTimer.current);
-            escTimer.current = setTimeout(() => setEscArmed(false), ESC_AGAIN_MS);
-          } else discard();
+          // A click always asks first (the button turns red and says "Discard?"); the second,
+          // within a few seconds, discards. Esc keeps its own rule (asks only with marks).
+          if (discardAsked) {
+            discard();
+            return;
+          }
+          setDiscardAsked(true);
+          if (discardTimer.current) clearTimeout(discardTimer.current);
+          discardTimer.current = setTimeout(() => setDiscardAsked(false), ESC_AGAIN_MS);
         }}
         folderName={init?.folder_name ?? t("settings-downloads")}
         error={error}
@@ -1459,7 +1465,8 @@ const TOOL_ICONS: Record<Tool, ReactNode> = {
 
 const UNDO_ICON = <path d="M9 14L4.5 9.5 9 5M4.5 9.5H14a5.5 5.5 0 0 1 0 11h-3" />;
 const REDO_ICON = <path d="M15 14l4.5-4.5L15 5M19.5 9.5H10a5.5 5.5 0 0 0 0 11h3" />;
-const DISCARD_ICON = <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />;
+/** A trash can, as on the recording pill and the mark menu: Discard deletes the capture. */
+const DISCARD_ICON = <path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13" />;
 
 /** The tools, each with its key; Arrow also answers to Figma's L (line) and ⇧L (arrow). */
 const tools = (t: TFn): { tool: Tool; label: string; key: string; alias?: string; title?: string }[] => [
@@ -1497,7 +1504,7 @@ function EditorBar({
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
-  /** A first Esc or click on Discard asked: the next discards. */
+  /** A first click on Discard asked: the next discards. */
   armed: boolean;
   onDiscard: () => void;
   folderName: string;

@@ -185,18 +185,31 @@ describe("video editor", () => {
     expect(screen.queryByRole("button", { name: /Done/ })).toBeNull();
   });
 
-  it("the_discard_button_works_like_esc_and_asks_on_the_button", async () => {
+  it("the_discard_button_always_asks_then_discards_even_a_long_take", async () => {
     await mount();
+    const button = () => screen.getByRole("button", { name: "Discard" });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+      fireEvent.click(button());
     });
-    expect(calls("recording_esc")).toHaveLength(1);
-    expect(screen.getByRole("button", { name: "Discard" }).textContent).toBe("Discard?");
-    escAnswer = "none";
+    // Asked on the button; nothing sent yet.
+    expect(calls("recording_esc")).toHaveLength(0);
+    expect(button().textContent).toBe("Discard?");
+    // Confirmed: Rust asks again on a long take ("esc_again"), so it is sent until it's gone.
+    const base = vi.mocked(invoke).getMockImplementation()!;
+    let first = true;
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "recording_esc") {
+        const answer = first ? "esc_again" : "none";
+        first = false;
+        return answer;
+      }
+      return base(cmd, args as never);
+    });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+      fireEvent.click(button());
     });
     expect(calls("recording_esc")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: /Done/ })).toBeNull();
   });
 
   it("esc_again_event_from_the_close_button_shows_the_warning", async () => {

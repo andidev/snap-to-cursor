@@ -433,16 +433,40 @@ export default function Ready() {
             {!onKey ? t("rec-any-key-cancels") : focused ? t("rec-any-key-starts") : t("rec-keys-elsewhere")}
           </div>
           {/* What the take will hear, chosen in the picker: seen before it starts, not after. */}
-          <div data-testid="ready-sound" className="flex items-center gap-2 whitespace-nowrap rounded-md bg-black/75 px-2 py-1 text-[12px]">
-            <span className={`flex items-center gap-1 ${micOn ? "text-white/90" : "text-white/50"}`}>
-              {micOn ? I.mic : I.micOff}
+          {/* What the take will hear, chosen in the picker; changed here with a click (keys
+              can't: any key starts the take). */}
+          <div
+            data-testid="ready-sound"
+            className="pointer-events-auto flex items-center gap-0.5 whitespace-nowrap rounded-md bg-black/75 p-0.5 text-[12px]"
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-pressed={micOn}
+              title={micOn && (mic?.permission ?? s.mic_permission) === "denied" ? t("picker-mic-denied") : micOn ? t("picker-mic-on") : t("picker-mic-off")}
+              onClick={() => void toggleMic()}
+              className={`flex h-[22px] cursor-pointer items-center gap-1 rounded px-1.5 hover:bg-white/15 ${
+                micOn && (mic?.permission ?? s.mic_permission) === "denied" ? "text-hud-warn" : micOn ? "text-white/90" : "text-white/50"
+              }`}
+            >
+              {micOn && !(micOn && (mic?.permission ?? s.mic_permission) === "denied") ? I.mic : I.micOff}
               {micOn ? t("rec-mic") : t("rec-mic-off-short")}
-            </span>
+            </button>
             <span className="h-3 w-px bg-white/25" />
-            <span className={`flex items-center gap-1 ${audioOn ? "text-white/90" : "text-white/50"}`}>
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-pressed={audioOn}
+              title={echo ? t("picker-computer-audio-echo") : audioOn ? t("picker-computer-audio-on") : t("picker-computer-audio-off")}
+              onClick={() => void toggleAudio()}
+              className={`flex h-[22px] cursor-pointer items-center gap-1 rounded px-1.5 hover:bg-white/15 ${
+                echo ? "text-hud-warn" : audioOn ? "text-white/90" : "text-white/50"
+              }`}
+            >
               {audioOn ? I.speaker : I.speakerOff}
               {audioOn ? t("picker-computer-audio") : t("rec-computer-audio-off-short")}
-            </span>
+            </button>
           </div>
         </div>
       )}

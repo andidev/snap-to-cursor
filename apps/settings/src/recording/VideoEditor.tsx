@@ -41,6 +41,8 @@ interface Trim {
 }
 
 const ESC_AGAIN_EVENT = "recording://esc-again";
+/** How long the Discard button waits, red, for the click that confirms. */
+const DISCARD_ASK_MS = 3000;
 const FINISH_REQUEST_EVENT = "recording://finish-request";
 /** Room above the video, under it before the filmstrip, and kept clear for the bar, in points. */
 const TOP_PT = 22 + TITLE_PT;
@@ -318,6 +320,35 @@ export default function VideoEditor() {
     }
   }, [busy, gone, init]);
 
+  /** The Discard button was clicked once: it says "Discard?" and the next click discards. */
+  const [discardAsked, setDiscardAsked] = useState(false);
+  const discardTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (discardTimer.current) clearTimeout(discardTimer.current);
+  }, []);
+  // A click always asks first, whatever the take's length: a take can't always be recorded
+  // again. Confirmed, it discards through the same path as Esc (which asks Rust again on a long
+  // take, so it is sent until Rust says it is gone).
+  const discardClick = useCallback(async () => {
+    if (busy || gone || !init) return;
+    if (!discardAsked) {
+      setDiscardAsked(true);
+      if (discardTimer.current) clearTimeout(discardTimer.current);
+      discardTimer.current = setTimeout(() => setDiscardAsked(false), DISCARD_ASK_MS);
+      return;
+    }
+    video.current?.pause();
+    try {
+      await saving.current.catch(() => {});
+      for (let i = 0; i < 2; i++) {
+        if ((await invoke<string>("recording_esc")) !== "esc_again") break;
+      }
+      setGone(true);
+    } catch (e) {
+      setError(String(e));
+    }
+  }, [busy, gone, init, discardAsked]);
+
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e: KeyboardEvent) => {
     if (gone) return;
@@ -516,13 +547,14 @@ export default function VideoEditor() {
           type="button"
           aria-label={t("editor-discard")}
           title={t("editor-discard-hint")}
-          onClick={() => void esc()}
-          className={escArmed ? `${toolButton(false)} !bg-danger font-semibold !text-white` : toolButton(false)}
+          onClick={() => void discardClick()}
+          className={discardAsked ? `${toolButton(false)} !bg-danger font-semibold !text-white` : toolButton(false)}
         >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-            <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />
+          {/* A trash can, as on the recording pill: Discard deletes the take. */}
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13" />
           </svg>
-          {escArmed && <span>{t("editor-discard-ask")}</span>}
+          {discardAsked && <span>{t("editor-discard-ask")}</span>}
         </button>
         <BarDivider />
         <div role="group" aria-label={t("settings-format")} className={TOOL_GROUP}>
