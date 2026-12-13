@@ -3,7 +3,7 @@ import { pickerMargin, pickerSize, setPickerMargin, toDisplay, type Margin } fro
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { PickerHighlight } from "./PickerHighlight";
-import { I, MIN_RECORD_PT, MicLevel, nextStart, useRecordingState, type Source, type StatePayload } from "../recording/state";
+import { EchoNote, HudToggle, I, Icon, KEYBOARD, MIN_RECORD_PT, micIcon, nextStart, useRecordingState, type Source, type StatePayload } from "../recording/state";
 import { shortcutSymbols } from "./shortcut";
 import { rich, type TFn } from "@snaptocursor/i18n";
 import { useT } from "../i18n";
@@ -447,6 +447,7 @@ export default function Picker({ display }: { display: number }) {
               {moving ? " · Let go of Space to resize" : " · Hold Space to move"}
             </span>
           </div>
+          {image && at && !moving && <Loupe image={image} at={at} size={pickerSize()} />}
         </>
       )}
       {!area && at && !onBar && !done.current && <Hint at={at} window={hover !== null} video={mode === "video"} />}
@@ -560,11 +561,54 @@ function startTitle(start: StatePayload["start"], n: number, t: TFn): string {
   return t("picker-start-key-hint");
 }
 
+/** The magnifier's size (points) and zoom: enough to put an edge on the exact pixel. */
+const LOUPE_PT = 112;
+const LOUPE_ZOOM = 6;
+/** How far the magnifier sits from the mouse, so the drag's corner stays in view. */
+const LOUPE_OFFSET = 24;
+
+/**
+ * While an area is dragged: the frozen image around the mouse, enlarged, with a crosshair on the
+ * point under it and its position, so an edge can be put on the exact pixel. Kept on screen: near
+ * the right or bottom edge it flips to the other side of the mouse.
+ */
+function Loupe({ image, at, size }: { image: string; at: { x: number; y: number }; size: { w: number; h: number } }) {
+  // Below the size label, which sits just past the drag's corner (its 24 pt and a gap).
+  const below = LOUPE_OFFSET + LABEL_ROOM.h + 6;
+  const room = LOUPE_PT + below + 22;
+  const left = at.x + LOUPE_OFFSET + LOUPE_PT > size.w ? at.x - LOUPE_OFFSET - LOUPE_PT : at.x + LOUPE_OFFSET;
+  const top = at.y + room > size.h ? at.y - LOUPE_OFFSET - LOUPE_PT - 22 : at.y + below;
+  const half = LOUPE_PT / 2;
+  return (
+    <div data-testid="loupe" className="pointer-events-none absolute flex flex-col items-center gap-1" style={{ left, top }}>
+      <div
+        className="relative overflow-hidden rounded-full shadow-[0_0_0_2px_rgba(255,255,255,0.92),0_0_0_3px_rgba(0,0,0,0.35),0_6px_18px_rgba(0,0,0,0.35)]"
+        style={{
+          width: LOUPE_PT,
+          height: LOUPE_PT,
+          backgroundImage: `url(${image})`,
+          backgroundRepeat: "no-repeat",
+          backgroundSize: `${size.w * LOUPE_ZOOM}px ${size.h * LOUPE_ZOOM}px`,
+          backgroundPosition: `${half - at.x * LOUPE_ZOOM}px ${half - at.y * LOUPE_ZOOM}px`,
+          imageRendering: "pixelated",
+        }}
+      >
+        <span className="absolute top-0 bottom-0 w-px bg-cursor/80" style={{ left: half }} />
+        <span className="absolute right-0 left-0 h-px bg-cursor/80" style={{ top: half }} />
+      </div>
+      <span className="rounded bg-black/75 px-1.5 py-0.5 font-mono text-[11px] text-white">
+        {`${Math.round(at.x)}, ${Math.round(at.y)}`}
+      </span>
+    </div>
+  );
+}
+
 /** How far the toolbar sits above the display's bottom edge, or above the Dock. */
 const TOOLBAR_BOTTOM = 28;
 /** Where recording is offered, the room under the toolbar for Video mode's options row (its
- *  34 pt and a 6 pt gap), kept in both modes so the toolbar stays put when the mode changes. */
-const OPTIONS_ROOM = 40;
+ *  34 pt and an 8 pt gap, so the two read as two bars), kept in both modes so the toolbar stays
+ *  put when the mode changes. */
+const OPTIONS_ROOM = 42;
 
 /** A key, as on the keyboard. */
 function Cap({ k, on }: { k: string; on?: boolean }) {
@@ -620,83 +664,57 @@ function Toolbar({
       {label}
     </button>
   );
-  /** A setting that is on or off: on has the hover's colour, off is dimmed and says so. */
-  const toggle = (
-    key: string,
-    on: boolean,
-    icon: React.ReactNode,
-    label: string,
-    title: string,
-    onClick: () => void,
-    warn = false,
-    name?: string,
-  ) => (
-    <button
-      type="button"
-      tabIndex={-1}
-      aria-pressed={on}
-      aria-label={name}
-      title={t("picker-with-key", { text: title, key })}
-      onClick={onClick}
-      className={`flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] hover:bg-hud-hover ${
-        warn ? "text-hud-warn" : on ? "bg-hud-lit text-hud-fg" : "text-hud-dim"
-      }`}
-    >
-      {icon}
-      {label}
-      <Cap k={key} />
-    </button>
-  );
   const recToggles = (s: StatePayload) => {
     const micDenied = s.mic_wanted && s.mic_permission === "denied";
+    const tip = (text: string, key: string) => t("picker-with-key", { text, key });
     return (
       <>
-        {toggle(
-          "M",
-          s.mic_wanted,
+        <HudToggle
+          on={s.mic_wanted}
+          tone={micDenied ? "warn" : undefined}
           // On and allowed: the live input level fills the icon.
-          s.mic ? <MicLevel /> : s.mic_wanted && !micDenied ? I.mic : I.micOff,
-          t("picker-mic"),
-          micDenied
-            ? t("picker-mic-denied")
-            : s.mic_wanted
-              ? t("picker-mic-on")
-              : t("picker-mic-off"),
-          toggleMic,
-          micDenied,
-        )}
-        {toggle(
-          "A",
-          s.computer_audio,
-          s.computer_audio ? I.speaker : I.speakerOff,
-          t("picker-computer-audio"),
-          s.speakers
-            ? t("picker-computer-audio-echo")
-            : s.computer_audio
-              ? t("picker-computer-audio-on")
-              : t("picker-computer-audio-off"),
-          toggleComputerAudio,
-          !!s.speakers,
-        )}
-        {s.clicks !== false &&
-          toggle(
-            "C",
-            s.show_clicks,
-            I.clicks,
-            t("picker-show-clicks"),
-            t("picker-show-clicks-hint"),
-            toggleClicks,
+          icon={micIcon(s.mic_wanted, micDenied, s.mic)}
+          label={t("picker-mic")}
+          title={tip(micDenied ? t("picker-mic-denied") : s.mic_wanted ? t("picker-mic-on") : t("picker-mic-off"), "M")}
+          onClick={toggleMic}
+          after={<Cap k="M" />}
+        />
+        <HudToggle
+          on={s.computer_audio}
+          tone={s.speakers ? "caution" : undefined}
+          icon={s.computer_audio ? I.speaker : I.speakerOff}
+          label={t("picker-computer-audio")}
+          title={tip(
+            s.speakers ? t("picker-computer-audio-echo") : s.computer_audio ? t("picker-computer-audio-on") : t("picker-computer-audio-off"),
+            "A",
           )}
-        {toggle(
-          "T",
-          s.start !== "now",
-          I.timer,
-          startLabel(s.start, s.countdown_s, t),
-          startTitle(s.start, s.countdown_s, t),
-          () => cycleStart(s),
-          false,
-          t("picker-start-label", { start: startLabel(s.start, s.countdown_s, t) }),
+          onClick={toggleComputerAudio}
+          after={<Cap k="A" />}
+        />
+        {s.clicks !== false && (
+          <HudToggle
+            on={s.show_clicks}
+            icon={I.clicks}
+            label={t("picker-show-clicks")}
+            title={tip(t("picker-show-clicks-hint"), "C")}
+            onClick={toggleClicks}
+            after={<Cap k="C" />}
+          />
         )}
+        <span className="mx-1 h-4 w-px bg-hud-sep" />
+        {/* Three choices in turn, not on or off: never lit, its label says which. */}
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={t("picker-start-label", { start: startLabel(s.start, s.countdown_s, t) })}
+          title={t("picker-with-key", { text: startTitle(s.start, s.countdown_s, t), key: "T" })}
+          onClick={() => cycleStart(s)}
+          className="flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] text-hud-fg hover:bg-hud-hover"
+        >
+          {s.start === "key" ? <Icon d={KEYBOARD} /> : s.start === "countdown" ? I.timer : I.play}
+          {t("picker-start-label", { start: startLabel(s.start, s.countdown_s, t) })}
+          <Cap k="T" />
+        </button>
       </>
     );
   };
@@ -754,6 +772,10 @@ function Toolbar({
         </>,
       )}
       {video && mode === "video" && rec && bar("toolbar-options", TOOLBAR_BOTTOM + dock, recToggles(rec))}
+      {/* Speakers with mic and computer audio on: said in words above the toolbar. */}
+      {video && mode === "video" && rec?.speakers && (
+        <EchoNote className="pointer-events-none absolute -translate-x-1/2" style={{ left: "50%", bottom: TOOLBAR_BOTTOM + dock + OPTIONS_ROOM + 42 }} />
+      )}
     </>
   );
 }

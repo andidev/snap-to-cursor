@@ -13,12 +13,12 @@ import enSettings from "../../../locales/en/settings.ftl?raw";
 import { shortcutFromKey, shortcutSymbols } from "../src/screenshot/shortcut";
 
 const TOKEN = "s3cretTok3n";
-const URL1 = `http://Mac.local:47800/?t=${TOKEN}`;
-const URL2 = `http://192.168.1.5:47800/?t=${TOKEN}`;
-const NEW_URL = "http://Mac.local:47800/?t=NEWTOKEN";
-const MASKED1 = "http://Mac.local:47800/?t=••••••";
-const MASKED2 = "http://192.168.1.5:47800/?t=••••••";
-const MASKED_NEW = "http://Mac.local:47800/?t=••••••";
+const URL1 = `http://Mac.local:47800/#p=${TOKEN}`;
+const URL2 = `http://192.168.1.5:47800/#p=${TOKEN}`;
+const NEW_URL = "http://Mac.local:47800/#p=NEWTOKEN";
+const MASKED1 = "http://Mac.local:47800/#p=••••••";
+const MASKED2 = "http://192.168.1.5:47800/#p=••••••";
+const MASKED_NEW = "http://Mac.local:47800/#p=••••••";
 
 interface Phone {
   id: string;
@@ -87,11 +87,13 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-async function renderApp() {
+/** Renders Settings, on `tab` (its label) when given: the other tabs' rows are hidden. */
+async function renderApp(tab?: string) {
   render(<App />);
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
   });
+  if (tab) fireEvent.click(screen.getByRole("tab", { name: tab }));
 }
 
 describe("settings App", () => {
@@ -100,7 +102,7 @@ describe("settings App", () => {
 
     it("shows a Connect a Phone button instead of the QR code while the phone server is off", async () => {
       current = off;
-      await renderApp();
+      await renderApp("Phone");
       expect(screen.getByRole("button", { name: "Connect a Phone…" })).toBeTruthy();
       expect(screen.queryByAltText("Pairing QR code")).toBeNull();
       expect(document.body.textContent).not.toContain("Mac.local");
@@ -114,7 +116,7 @@ describe("settings App", () => {
         if (cmd === "start_phone_server") current = { ...status, phone_server: { state: "on" } };
         return undefined;
       });
-      await renderApp();
+      await renderApp("Phone");
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "Connect a Phone…" }));
       });
@@ -124,7 +126,7 @@ describe("settings App", () => {
 
     it("shows the QR code once another window started the server", async () => {
       current = off;
-      await renderApp();
+      await renderApp("Phone");
       expect(screen.getByRole("button", { name: "Connect a Phone…" })).toBeTruthy();
       expect(screen.queryByAltText("Pairing QR code")).toBeNull();
       current = status;
@@ -139,7 +141,7 @@ describe("settings App", () => {
     it("shows the port error with Try Again when starting failed", async () => {
       const message = "Port 47800 is in use — change it in settings.json";
       current = { ...off, phone_server: { state: "failed", message } };
-      await renderApp();
+      await renderApp("Phone");
       expect(screen.getByText(message)).toBeTruthy();
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
@@ -158,7 +160,7 @@ describe("settings App", () => {
         }
         return undefined;
       });
-      await renderApp();
+      await renderApp("Phone");
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "Connect a Phone…" }));
       });
@@ -309,7 +311,7 @@ describe("settings App", () => {
 
   it("Unpair asks for confirmation, then revokes and refreshes the QR", async () => {
     current = { ...status, phones: [IPHONE] };
-    await renderApp();
+    await renderApp("Phone");
     fireEvent.click(screen.getByText("Unpair all…"));
     expect(invoke).not.toHaveBeenCalledWith("revoke_pairing");
     expect(
@@ -323,6 +325,44 @@ describe("settings App", () => {
       `data:image/png;base64,QR(${NEW_URL})`,
     );
     expect(screen.getByText(MASKED_NEW)).toBeTruthy();
+  });
+
+  it("opens on Capture; each tab shows only its own rows", async () => {
+    await renderApp();
+    expect(screen.getByRole("tab", { name: "Capture" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Phone" }));
+    expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Phone" }), { key: "ArrowRight" });
+    expect(screen.getByRole("tab", { name: "Agents" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("button", { name: "Copy command" })).toBeTruthy();
+  });
+
+  it("folds the QR code once a phone is paired, and shows it again on Connect another phone", async () => {
+    current = { ...status, phones: [IPHONE] };
+    await renderApp("Phone");
+    expect(screen.queryByAltText("Pairing QR code")).toBeNull();
+    expect(screen.getByText("One phone paired")).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Connect another phone…" }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByAltText("Pairing QR code")).toBeTruthy();
+  });
+
+  it("folds Permissions into All allowed, and a never-asked notification is no problem", async () => {
+    current = { ...status, permissions: { accessibility: true, notifications: "notdetermined" } };
+    await renderApp("General");
+    expect(screen.getByText("All allowed")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open Settings" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "General" }).querySelector(".bg-danger")).toBeNull();
+  });
+
+  it("lists Permissions open, with a dot on General, when one is off", async () => {
+    current = { ...status, permissions: { accessibility: false, notifications: "granted" } };
+    await renderApp("General");
+    expect(screen.queryByText("All allowed")).toBeNull();
+    expect(screen.getByRole("tab", { name: "General" }).querySelector(".bg-danger")).toBeTruthy();
   });
 
   it("keeps a failed revoke's error on screen across polls", async () => {
@@ -366,8 +406,8 @@ describe("settings App", () => {
         }
         return undefined;
       });
-      await renderApp();
-      expect(screen.getByText("Phones")).toBeTruthy();
+      await renderApp("Phone");
+      expect(screen.getByText("2 phones paired")).toBeTruthy();
       expect(screen.getByText("iPhone · Safari")).toBeTruthy();
       expect(screen.getByText("Paired 9 Dec · seen now")).toBeTruthy();
       expect(screen.getByText("Paired 7 Dec · moved over 10 Dec · seen 5 minutes ago")).toBeTruthy();
@@ -390,7 +430,7 @@ describe("settings App", () => {
         if (cmd === "remove_phone") current = { ...current, phones: [], pairing_urls: [NEW_URL] };
         return undefined;
       });
-      await renderApp();
+      await renderApp("Phone");
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "Remove iPhone · Safari" }));
       });
@@ -409,7 +449,7 @@ describe("settings App", () => {
         }
         return undefined;
       });
-      await renderApp();
+      await renderApp("Phone");
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "Remove iPhone · Safari" }));
       });
@@ -439,7 +479,7 @@ describe("settings App", () => {
 
     it("names each Remove button after its phone", async () => {
       current = { ...status, phones: [IPHONE, PIXEL] };
-      await renderApp();
+      await renderApp("Phone");
       expect(screen.getByRole("button", { name: "Remove iPhone · Safari" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "Remove Pixel · Chrome" })).toBeTruthy();
     });
@@ -545,7 +585,7 @@ describe("settings App", () => {
   });
 
   it("paste_at_cursor_is_a_switch_on_the_phone", async () => {
-    await renderApp();
+    await renderApp("Phone");
     const paste = screen.getByRole("switch", { name: "Paste at cursor" }) as HTMLInputElement;
     expect(paste.checked).toBe(true);
     expect(screen.queryByLabelText("Save to folder")).toBeNull();
@@ -684,7 +724,7 @@ describe("settings App, pair requests", () => {
 describe("settings App, folder mode", () => {
   it("with Paste at cursor off, the switch turns it back on and the folder stays", async () => {
     current = { ...status, delivery: { mode: "folder", folder_name: "Shots" } };
-    await renderApp();
+    await renderApp("Phone");
     expect(screen.getByText("Shots")).toBeTruthy();
     await act(async () => {
       fireEvent.click(screen.getByRole("switch", { name: "Paste at cursor" }));
@@ -805,7 +845,7 @@ describe("updates", () => {
   });
 
   it("shows the version and Check now when up to date", async () => {
-    await renderApp();
+    await renderApp("General");
     expect(screen.queryByRole("button", { name: /Update to/ })).toBeNull();
     expect(screen.getByText("Version 0.1.0")).toBeTruthy();
     expect(screen.getByText(/Not checked yet/)).toBeTruthy();
@@ -884,7 +924,7 @@ describe("settings App on Linux", () => {
   it("shows Keyboard access on Wayland and asks through open_permission_settings", async () => {
     // Folder mode shows no warning, so the row has the only Allow button.
     current = wayland("not_asked", "folder");
-    await renderApp();
+    await renderApp("General");
     expect(screen.getByText("Keyboard access")).toBeTruthy();
     expect(screen.getByText("Not allowed")).toBeTruthy();
     expect(screen.queryByText("Accessibility")).toBeNull();
@@ -1009,7 +1049,7 @@ describe("settings App, screenshots", () => {
     vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
       cmd === "get_appearance" ? "dark" : base(cmd, args as never),
     );
-    await renderApp();
+    await renderApp("General");
     const group = screen.getByRole("radiogroup", { name: "Appearance" });
     const radio = (n: string) => within(group).getByRole("radio", { name: n }) as HTMLInputElement;
     expect(radio("Dark").checked).toBe(true);
@@ -1027,7 +1067,7 @@ describe("settings App, screenshots", () => {
         ? { setting: "system", resolved: "en", system: "en", available: [{ tag: "en", name: "English" }] }
         : base(cmd, args as never),
     );
-    await renderApp();
+    await renderApp("General");
     const select = screen.getByRole("combobox", { name: "Language" }) as HTMLSelectElement;
     expect([...select.options].map((o) => o.textContent)).toEqual(["System (English)", "English"]);
     expect(select.value).toBe("system");
@@ -1046,7 +1086,7 @@ describe("settings App, screenshots", () => {
     vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
       cmd === "get_language" ? { setting: "sv", resolved: "sv", system: "en", available } : base(cmd, args as never),
     );
-    await renderApp();
+    await renderApp("General");
     const select = screen.getByRole("combobox", { name: /Language|Språk/ }) as HTMLSelectElement;
     expect(select.options[0].textContent).toBe("System (English)");
     expect(select.value).toBe("sv");
@@ -1213,21 +1253,18 @@ describe("settings App, screen recordings", () => {
     expect(screen.queryByRole("radiogroup", { name: "Recordings go to" })).toBeNull();
     const format = screen.getByRole("radiogroup", { name: "Format" });
     expect((within(format).getByRole("radio", { name: "MP4" }) as HTMLInputElement).checked).toBe(true);
-    const start = screen.getByRole("radiogroup", { name: "Start recording" });
-    expect(within(start).getAllByRole("radio").map((r) => r.parentElement?.textContent)).toEqual([
+    // One menu: when, and the countdown's length.
+    const start = screen.getByRole("combobox", { name: "Start recording" }) as HTMLSelectElement;
+    expect(Array.from(start.options).map((o) => o.textContent)).toEqual([
       "Right away",
-      "After countdown",
+      "After a 3 s countdown",
+      "After a 5 s countdown",
+      "After a 10 s countdown",
       "On a key",
     ]);
-    expect((within(start).getByRole("radio", { name: "After countdown" }) as HTMLInputElement).checked).toBe(true);
-    const countdown = screen.getByRole("radiogroup", { name: "Count down from" });
-    expect(within(countdown).getAllByRole("radio").map((r) => r.parentElement?.textContent)).toEqual([
-      "3 s",
-      "5 s",
-      "10 s",
-    ]);
-    expect((within(countdown).getByRole("radio", { name: "3 s" }) as HTMLInputElement).checked).toBe(true);
-    expect(screen.getByRole("switch", { name: "Record computer audio" })).toBeTruthy();
+    expect(start.value).toBe("countdown-3");
+    expect(screen.getByText("Press T in the picker to switch")).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Computer audio" })).toBeTruthy();
     const mic = screen.getByRole("combobox", { name: "Microphone" }) as HTMLSelectElement;
     expect(Array.from(mic.options).map((o) => o.textContent)).toEqual([
       "Off",
@@ -1240,11 +1277,11 @@ describe("settings App, screen recordings", () => {
     expect(screen.getByText("Draws a ring where you click into the video. Agents always get the clicks as text.")).toBeTruthy();
   });
 
-  it("count_down_from_shows_only_for_the_countdown", async () => {
+  it("start_menu_shows_on_a_key_with_no_separate_countdown_row", async () => {
     current = { ...withRec, recording: { ...rec, config: { ...rec.config, start: "key" } } };
     await renderApp();
-    expect(screen.getByRole("radiogroup", { name: "Start recording" })).toBeTruthy();
-    expect(screen.queryByRole("radiogroup", { name: "Count down from" })).toBeNull();
+    expect((screen.getByRole("combobox", { name: "Start recording" }) as HTMLSelectElement).value).toBe("key");
+    expect(screen.queryByText("Count down from")).toBeNull();
   });
 
   it("recordings_rows_save_each_change", async () => {
@@ -1256,11 +1293,17 @@ describe("settings App, screen recordings", () => {
     };
     await click(within(screen.getByRole("radiogroup", { name: "Format" })).getByRole("radio", { name: "GIF" }));
     expect(invoke).toHaveBeenCalledWith("set_recording_format", { format: "gif" });
-    await click(within(screen.getByRole("radiogroup", { name: "Count down from" })).getByRole("radio", { name: "5 s" }));
+    const start = screen.getByRole("combobox", { name: "Start recording" });
+    await act(async () => {
+      fireEvent.change(start, { target: { value: "countdown-5" } });
+    });
     expect(invoke).toHaveBeenCalledWith("set_recording_countdown", { seconds: 5 });
-    await click(within(screen.getByRole("radiogroup", { name: "Start recording" })).getByRole("radio", { name: "On a key" }));
+    expect(invoke).toHaveBeenCalledWith("set_recording_start", { start: "countdown" });
+    await act(async () => {
+      fireEvent.change(start, { target: { value: "key" } });
+    });
     expect(invoke).toHaveBeenCalledWith("set_recording_start", { start: "key" });
-    await click(screen.getByRole("switch", { name: "Record computer audio" }));
+    await click(screen.getByRole("switch", { name: "Computer audio" }));
     expect(invoke).toHaveBeenCalledWith("set_recording_computer_audio", { enabled: true });
     await click(screen.getByRole("switch", { name: "Show clicks" }));
     expect(invoke).toHaveBeenCalledWith("set_recording_show_clicks", { enabled: false });
@@ -1285,7 +1328,7 @@ describe("settings App, screen recordings", () => {
   });
 
   it("microphone_permission_row_states", async () => {
-    await renderApp();
+    await renderApp("General");
     expect(screen.getByText("Not asked yet")).toBeTruthy();
     expect(screen.getByText("Asked the first time you turn on Mic")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Open Settings" })).toBeNull();
@@ -1300,7 +1343,7 @@ describe("settings App, screen recordings", () => {
     cleanup();
 
     current = { ...withRec, recording: { ...rec, mic_permission: "denied" } };
-    await renderApp();
+    await renderApp("General");
     expect(screen.queryByText("Asked the first time you turn on Mic")).toBeNull();
     const buttons = screen.getAllByRole("button", { name: "Open Settings" });
     await act(async () => {
@@ -1323,7 +1366,7 @@ describe("settings App, screen recordings", () => {
     current = { ...withRec, platform: "windows" };
     await renderApp();
     expect(screen.getByText("Screen recordings")).toBeTruthy();
-    expect(screen.getByRole("switch", { name: "Record computer audio" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Computer audio" })).toBeTruthy();
     expect(screen.getByRole("combobox", { name: "Microphone" })).toBeTruthy();
     expect(screen.getAllByText("Microphone")).toHaveLength(1);
     expect(screen.queryByText("Asked the first time you turn on Mic")).toBeNull();
@@ -1352,7 +1395,7 @@ describe("settings App, screen recordings", () => {
     // The keys read as the test browser shows them (it is no Linux browser).
     expect(screen.getByRole("button", { name: /^Shortcut .*2$/ })).toBeTruthy();
     expect(screen.getByRole("radiogroup", { name: "Format" })).toBeTruthy();
-    expect(screen.getByRole("switch", { name: "Record computer audio" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Computer audio" })).toBeTruthy();
     const mic = screen.getByRole("combobox", { name: "Microphone" }) as HTMLSelectElement;
     expect(Array.from(mic.options).map((o) => o.textContent)).toEqual(["Off", "USB Microphone"]);
     // No Microphone permission row: Linux asks nothing.

@@ -18,6 +18,7 @@ import {
   type PhoneServer,
 } from "./ui";
 import { ShortcutRecorder } from "./screenshot/ShortcutRecorder";
+import { Icon } from "./recording/state";
 import { useT, useTranslator, type LanguageInfo } from "./i18n";
 import { rich, type TFn } from "@snaptocursor/i18n";
 
@@ -125,14 +126,16 @@ function recordingFormats(videoLabel?: string): ["mp4" | "gif", string][] {
   ];
 }
 
-const starts = (t: TFn): ["now" | "countdown" | "key", string][] => [
+/** The Start recording menu: right away, after a 3, 5 or 10 s countdown, or on a key. */
+const startChoices = (t: TFn): [string, string][] => [
   ["now", t("settings-start-now")],
-  ["countdown", t("settings-start-countdown")],
+  ...["3", "5", "10"].map((n): [string, string] => [`countdown-${n}`, t("settings-start-countdown-seconds", { seconds: n })]),
   ["key", t("settings-start-key")],
 ];
 
-const countdowns = (t: TFn): [string, string][] =>
-  ["3", "5", "10"].map((n) => [n, t("settings-countdown-seconds", { seconds: n })]);
+/** Settings' pop-up menus (Microphone, Language, Start recording). */
+const SELECT =
+  "h-[26px] max-w-[220px] cursor-pointer truncate rounded-[6px] bg-field px-2 text-[12.5px] focus-visible:outline-2 focus-visible:outline-cursor";
 
 interface Screenshots {
   /** macOS 14 or later. */
@@ -151,7 +154,8 @@ type PermissionPane = "accessibility" | "notifications" | "network" | "screen_re
 type KeyboardStatus = "granted" | "not_asked" | "refused";
 
 const MASK = "••••••";
-const maskToken = (url: string) => url.replace(/([?&]t=)[^&#\s]*/, `$1${MASK}`);
+// The secret sits after `#p=` (older links had `?t=`): hidden until Show.
+const maskToken = (url: string) => url.replace(/([#?&][pt]=)[^&#\s]*/, `$1${MASK}`);
 
 
 const POLL_MS = 2000;
@@ -305,6 +309,104 @@ function Segmented<T extends string>({
   );
 }
 
+type Tab = "capture" | "phone" | "agents" | "general";
+interface TabDef {
+  id: Tab;
+  label: string;
+  icon: React.ReactNode;
+  /** A status dot on the icon: the phone is connected, or a permission needs you. */
+  dot?: string;
+}
+
+const TAB_ICONS: Record<Tab, React.ReactNode> = {
+  capture: (
+    <Icon
+      size={20}
+      d={
+        <>
+          <path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16" />
+          <circle cx="12" cy="12" r="3" />
+        </>
+      }
+    />
+  ),
+  phone: (
+    <Icon
+      size={20}
+      d={
+        <>
+          <rect x="6.5" y="2.5" width="11" height="19" rx="2.5" />
+          <path d="M11 18.5h2" />
+        </>
+      }
+    />
+  ),
+  agents: (
+    <Icon
+      size={20}
+      d={
+        <>
+          <rect x="2.5" y="4" width="19" height="16" rx="2.5" />
+          <path d="M7 9.5l3 2.5-3 2.5M12.5 15H17" />
+        </>
+      }
+    />
+  ),
+  general: (
+    <Icon
+      size={20}
+      d={
+        <>
+          <path d="M4 7h9M17 7h3M4 17h3M11 17h9" />
+          <circle cx="15" cy="7" r="2" />
+          <circle cx="9" cy="17" r="2" />
+        </>
+      }
+    />
+  ),
+};
+
+/** The Mac Settings toolbar: one icon-and-label button per section. ←/→ move between them. */
+function Tabs({ tab, onTab, tabs }: { tab: Tab; onTab: (t: Tab) => void; tabs: TabDef[] }) {
+  const t = useT();
+  const move = (e: React.KeyboardEvent, i: number) => {
+    const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const next = tabs[(i + step + tabs.length) % tabs.length];
+    onTab(next.id);
+    document.getElementById(`tab-${next.id}-button`)?.focus();
+  };
+  return (
+    <nav role="tablist" aria-label={t("settings-sections")} className="mb-5 flex justify-center gap-1">
+      {tabs.map((d, i) => (
+        <button
+          key={d.id}
+          type="button"
+          role="tab"
+          id={`tab-${d.id}-button`}
+          aria-selected={tab === d.id}
+          aria-controls={`tab-${d.id}`}
+          tabIndex={tab === d.id ? 0 : -1}
+          onClick={() => onTab(d.id)}
+          onKeyDown={(e) => move(e, i)}
+          className={`flex min-w-[72px] cursor-pointer flex-col items-center gap-1 rounded-lg px-2.5 pt-1.5 pb-1 text-[11.5px] focus-visible:outline-2 focus-visible:outline-cursor ${
+            tab === d.id ? "bg-field text-ink" : "text-muted hover:text-ink"
+          }`}
+        >
+          <span className="relative">
+            {d.icon}
+            {d.dot && (
+              <span className={`absolute -top-0.5 -right-1 h-2 w-2 rounded-full ring-2 ring-haze ${d.dot}`} />
+            )}
+          </span>
+          {d.label}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
 type Appearance = "system" | "light" | "dark";
 const appearances = (t: TFn): [Appearance, string][] => [
   ["system", t("settings-appearance-system")],
@@ -325,6 +427,9 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const [tab, setTab] = useState<Tab>("capture");
+  /** "Connect another phone…" was clicked: the QR code shows again with phones paired. */
+  const [addingPhone, setAddingPhone] = useState(false);
   const [appearance, setAppearanceState] = useState<Appearance>("system");
   useEffect(() => {
     invoke<Appearance>("get_appearance")
@@ -527,7 +632,7 @@ export default function App() {
   });
   const addCommand = `claude mcp add --transport http --scope user ${MCP_NAME} ${status.mcp_url}`;
 
-  const permission = (name: string, ok: boolean, text: string, which: PermissionPane, note?: string) => (
+  const permission = (name: string, ok: boolean | "neutral", text: string, which: PermissionPane, note?: string) => (
     <Row>
       <div>
         {name}
@@ -535,7 +640,7 @@ export default function App() {
       </div>
       <span className="flex items-center gap-3">
         <span className="flex items-center gap-1.5">
-          <Dot color={ok ? "bg-ok" : "bg-danger"} />
+          <Dot color={ok === "neutral" ? "bg-dot-off" : ok ? "bg-ok" : "bg-danger"} />
           {text}
         </span>
         {!ok && <MacButton onClick={() => openSettings(which)}>{t("settings-open-settings")}</MacButton>}
@@ -543,35 +648,91 @@ export default function App() {
     </Row>
   );
 
-  return (
-    <main className="min-h-screen px-6 pt-[22px] pb-8 text-[13px]">
-      <header className="mb-[18px] flex items-center justify-between">
-        <h1 className="flex items-center gap-1 text-xl font-semibold tracking-[-0.01em]">
-          SnapToCursor
-          <svg width="7" height="23" viewBox="0 0 10 32" fill="currentColor" className="text-cursor" aria-hidden="true">
-            <rect x="3" y="1" width="4" height="30" rx="1" />
-            <rect width="10" height="3.5" rx="1.75" />
-            <rect y="28.5" width="10" height="3.5" rx="1.75" />
-          </svg>
-        </h1>
-        <span className="flex items-center gap-1.5 text-muted">
-          <Dot color={status.phone_connected ? "bg-ok" : "bg-dot-off"} />
-          {status.phone_connected ? t("settings-phone-connected") : t("settings-no-phone-connected")}
-        </span>
-      </header>
+  // Once a phone is paired the QR code folds away, back on "Connect another phone…".
+  const showQr = (status.phones.length === 0 && !status.legacy_live) || addingPhone;
+  // NotDetermined isn't a problem: the plugin never asks, and notifications still show.
+  const notificationsNeutral = notifications === "notdetermined";
+  const macPermsOk =
+    accessibility &&
+    notifications !== "denied" &&
+    (!shots?.supported || screenRecordingOk) &&
+    (!rec?.supported || rec.mic_permission !== "denied");
+  const tabs: TabDef[] = [
+    { id: "capture", label: t("settings-tab-capture"), icon: TAB_ICONS.capture },
+    {
+      id: "phone",
+      label: t("settings-group-phone"),
+      icon: TAB_ICONS.phone,
+      dot: status.phone_connected ? "bg-ok" : undefined,
+    },
+    { id: "agents", label: t("settings-group-agents"), icon: TAB_ICONS.agents },
+    {
+      id: "general",
+      label: t("settings-group-general"),
+      icon: TAB_ICONS.general,
+      dot: (mac && !macPermsOk) || (keyboard && keyboard !== "granted") ? "bg-danger" : undefined,
+    },
+  ];
 
-      {status.agent_request && !status.phone_connected && (
-        <div className="mb-5">
-          <AgentWaiting request={status.agent_request} />
-        </div>
+  const macPermRows = (
+    <>
+      {permission(
+        t("settings-accessibility"),
+        accessibility,
+        accessibility ? t("settings-allowed") : t("settings-off"),
+        "accessibility",
+        accessibility ? undefined : t("settings-accessibility-after-update"),
       )}
-
-      {status.pair_request && (
-        <div className="mb-5">
-          <PairRequestBox request={status.pair_request} computer={pc} onAnswer={(allow) => answerPair(allow)} />
-        </div>
+      {permission(
+        t("settings-notifications"),
+        notificationsOk || (notificationsNeutral ? "neutral" : false),
+        notificationsOk ? t("settings-allowed") : notifications === "denied" ? t("settings-off") : t("settings-not-asked"),
+        "notifications",
       )}
+      {shots?.supported &&
+        permission(
+          t("settings-screen-recording"),
+          screenRecordingOk,
+          screenRecordingOk ? t("settings-allowed") : t("settings-off"),
+          "screen_recording",
+        )}
+      {rec?.supported && (
+        <Row>
+          <div>
+            {t("settings-microphone")}
+            {rec.mic_permission === "not_asked" && (
+              <div className="mt-0.5 text-xs text-muted">{t("settings-microphone-not-asked")}</div>
+            )}
+          </div>
+          <span className="flex items-center gap-3">
+            <span className="flex items-center gap-1.5">
+              <Dot
+                color={
+                  rec.mic_permission === "allowed"
+                    ? "bg-ok"
+                    : rec.mic_permission === "denied"
+                      ? "bg-danger"
+                      : "bg-dot-off"
+                }
+              />
+              <span>
+                {rec.mic_permission === "allowed"
+                  ? t("settings-allowed")
+                  : rec.mic_permission === "denied"
+                    ? t("settings-off")
+                    : t("settings-not-asked")}
+              </span>
+            </span>
+            {rec.mic_permission === "denied" && (
+              <MacButton onClick={() => act(() => invoke("recording_open_mic_settings"))}>{t("settings-open-settings")}</MacButton>
+            )}
+          </span>
+        </Row>
+      )}
+    </>
+  );
 
+  const upd = (
       <Group title={t("settings-group-update")}>
         <Row>
           {!status.update.available ? (
@@ -613,6 +774,25 @@ export default function App() {
           )}
         </Row>
       </Group>
+  );
+
+  return (
+    <main className="min-h-screen px-6 pt-4 pb-8 text-[13px]">
+      <Tabs tab={tab} onTab={setTab} tabs={tabs} />
+
+      {status.agent_request && !status.phone_connected && (
+        <div className="mb-5">
+          <AgentWaiting request={status.agent_request} />
+        </div>
+      )}
+
+      {status.pair_request && (
+        <div className="mb-5">
+          <PairRequestBox request={status.pair_request} computer={pc} onAnswer={(allow) => answerPair(allow)} />
+        </div>
+      )}
+
+      {status.update.available && upd}
 
       {problems.length > 0 && (
         <Group tone="error">
@@ -645,501 +825,494 @@ export default function App() {
         </p>
       )}
 
-      <Group title={t("settings-group-phone")}>
-        {status.phone_server.state === "off" ? (
-          <Row>
-            <div className="flex-1">
-              <div>{t("settings-phone-off", { computer: pc })}</div>
-              {windows && <div className="mt-0.5 text-xs text-muted">{t("settings-phone-firewall")}</div>}
-            </div>
-            <MacButton onClick={startPhoneServer}>{t("settings-connect-phone")}</MacButton>
-          </Row>
-        ) : status.phone_server.state === "failed" ? (
-          <Row>
-            <span className="flex-1 text-danger">{status.phone_server.message}</span>
-            <MacButton onClick={startPhoneServer}>{t("settings-try-again")}</MacButton>
-          </Row>
-        ) : status.pairing_urls.length > 0 ? (
-          <div className="flex items-center gap-[18px] p-4">
-            <PairingQr url={status.pairing_urls[0]} />
-            <div className="min-w-0">
-              <p className="leading-[1.45]">
-                <b className="font-semibold">{scanHint(status.phone_seen, t).title}</b>
-                <br />
-                <span className="text-muted">{scanHint(status.phone_seen, t).detail}</span>
-              </p>
-              <div className="mt-2 mb-2.5 space-y-0.5">
-                {status.pairing_urls.map((u) => (
-                  <p key={u} className="font-mono text-xs break-all text-muted">
-                    {revealed ? u : maskToken(u)}
-                  </p>
-                ))}
-              </div>
-              <div className="flex gap-2">
-                <MacButton onClick={() => act(() => navigator.clipboard.writeText(status.pairing_urls[0]))}>{t("settings-copy-link")}</MacButton>
-                <MacButton onClick={() => setRevealedKey(revealed ? null : urlsKey)}>{revealed ? t("settings-hide") : t("settings-show")}</MacButton>
-              </div>
-            </div>
-          </div>
-        ) : (
-          <Row>
-            <span>{t("settings-no-network", { computer: pc })}</span>
-          </Row>
-        )}
-        {status.phones.length > 0 && (
-          <>
-            <div className="px-3.5 pt-2.5 pb-1 text-xs font-semibold text-muted">{t("settings-phones")}</div>
-            {status.phones.map((p) => (
-              <div key={p.id} data-phone className="flex min-h-11 items-center justify-between gap-3 px-3.5 py-2">
-                <div className="min-w-0 flex-1">
-                  <div className="truncate">{p.label}</div>
-                  <div className="mt-0.5 text-xs text-muted">{phoneDetail(p)}</div>
-                </div>
-                <MacButton aria-label={t("settings-phone-remove-label", { label: p.label })} onClick={() => removePhone(p.id)}>{t("settings-phone-remove")}</MacButton>
-              </div>
-            ))}
-          </>
-        )}
-        {(status.phones.length > 0 || status.legacy_live) && (
-          <>
-            {confirming ? (
-              <div className="space-y-2.5 px-3.5 py-3">
-                <p>{t("settings-unpair-confirm")}</p>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    className="h-6 rounded-md bg-danger px-2.5 text-white"
-                    onClick={() =>
-                      act(async () => {
-                        await invoke("revoke_pairing");
-                        setConfirming(false);
-                      })
-                    }
-                  >
-                    {t("settings-confirm")}
-                  </button>
-                  <MacButton onClick={() => setConfirming(false)}>{t("settings-cancel")}</MacButton>
-                </div>
-              </div>
-            ) : (
-              <div className="flex items-center justify-between gap-3 px-3.5 py-2">
-                <span className="text-xs text-muted">{status.phones.length > 0 && t("settings-remove-note")}</span>
-                <button type="button" className="shrink-0 text-danger" onClick={() => setConfirming(true)}>
-                  {t("settings-unpair-all")}
-                </button>
-              </div>
-            )}
-          </>
-        )}
-        <Row>
-          <div className="flex-1">
-            <label htmlFor="phone-name" className="cursor-pointer">
-              {t("settings-name-on-phone")}
-            </label>
-            <div className="mt-0.5 text-xs text-muted">
-              {t("settings-name-on-phone-detail", { computer: pc })}
-            </div>
-          </div>
-          <NameField
-            custom={status.phone_name.custom}
-            placeholder={status.phone_name.default}
-            maxChars={status.phone_name.max_chars}
-            onSave={setPhoneName}
-          />
-        </Row>
-        <Row>
-          <div className="flex-1">
-            <label htmlFor="paste-at-cursor" className="cursor-pointer">
-              {t("settings-paste-at-cursor")}
-            </label>
-            <div className="mt-0.5 text-xs text-muted">
-              {windows && mode === "paste" ? t("settings-paste-at-cursor-detail-windows") : t("settings-paste-at-cursor-detail")}
-            </div>
-          </div>
-          <input
-            id="paste-at-cursor"
-            type="checkbox"
-            role="switch"
-            checked={mode === "paste"}
-            onChange={(e) => setMode(e.target.checked ? "paste" : "folder")}
-            className={SWITCH}
-          />
-        </Row>
-        <Row>
-          <div className="flex-1">
-            <label htmlFor="capture-card" className="cursor-pointer">
-              {t("settings-capture-card")}
-            </label>
-            <div className="mt-0.5 text-xs text-muted">
-              {t("settings-capture-card-detail")}
-            </div>
-          </div>
-          <input
-            id="capture-card"
-            type="checkbox"
-            role="switch"
-            checked={captureCard}
-            onChange={(e) => setCaptureCard(e.target.checked)}
-            className={SWITCH}
-          />
-        </Row>
-      </Group>
-
-      <Group title={t("settings-group-saving")}>
-        <Row>
-          <div className="flex-1">
-            {t("settings-save-folder")}
-            <div className="mt-0.5 text-xs text-muted">
-              {t("settings-save-folder-detail")}
-            </div>
-          </div>
-          <span className="flex shrink-0 items-center gap-2.5">
-            <span className="text-muted">{folderName ?? t("settings-downloads")}</span>
-            <MacButton onClick={showFolder}>{mac ? t("settings-show-in-finder") : windows ? t("settings-show-in-explorer") : t("settings-show-in-file-manager")}</MacButton>
-            <MacButton onClick={chooseFolder}>{t("settings-change-folder")}</MacButton>
-          </span>
-        </Row>
-        <Row>
-          <div className="flex-1">
-            <label htmlFor="cleanup" className="cursor-pointer">
-              {t("settings-cleanup")}
-            </label>
-            <div className="mt-0.5 text-xs text-muted">
-              {t("settings-cleanup-detail")}
-            </div>
-          </div>
-          <span className="flex items-center gap-3">
-            {savedDays !== null && <DaysField days={savedDays} onSave={(d) => setSavedDays(d)} />}
-            <input
-              id="cleanup"
-              type="checkbox"
-              role="switch"
-              checked={savedDays !== null}
-              onChange={(e) => setSavedDays(e.target.checked ? DEFAULT_CLEANUP_DAYS : null)}
-              className={SWITCH}
-            />
-          </span>
-        </Row>
-      </Group>
-
-      {shots && (
-        <Group title={t("settings-group-screenshots")}>
-          {shots.supported ? (
-            <>
-              <Row>
-                <div className="flex-1">
-                  {t("settings-shortcut")}
-                  {(shortcutError ?? shots.shortcut_error) && (
-                    <div className="mt-0.5 text-xs text-danger">{shortcutError ?? shots.shortcut_error}</div>
-                  )}
-                </div>
-                <ShortcutRecorder
-                  shortcut={shots.shortcut}
-                  onRecord={recordShortcut}
-                  retry={Boolean(shortcutError ?? shots.shortcut_error)}
-                />
-              </Row>
-            </>
-          ) : (
-            <Row>
-              <span className="text-muted">
-                {mac ? t("settings-screenshots-need-macos-14") : t("settings-screenshots-need-desktop")}
-              </span>
-            </Row>
-          )}
-        </Group>
-      )}
-
-      {rec && (
-        <Group title={t("settings-group-recordings")}>
-          {rec.supported ? (
-            <>
-              <Row>
-                <div className="flex-1">
-                  {t("settings-shortcut")}
-                  {(recShortcutError ?? rec.shortcut_error) && (
-                    <div className="mt-0.5 text-xs text-danger">{recShortcutError ?? rec.shortcut_error}</div>
-                  )}
-                </div>
-                <ShortcutRecorder
-                  shortcut={rec.config.shortcut}
-                  onRecord={recordRecordingShortcut}
-                  retry={Boolean(recShortcutError ?? rec.shortcut_error)}
-                />
-              </Row>
-              <Row>
-                <span>{t("settings-format")}</span>
-                <Segmented
-                  label={t("settings-format")}
-                  name="recording-format"
-                  options={recordingFormats(rec.video_label)}
-                  value={rec.config.format}
-                  onChange={setRecordingFormat}
-                />
-              </Row>
-              <Row>
-                <div>
-                  {t("settings-start-recording")}
-                  <div className="mt-0.5 text-xs text-muted">{t("settings-start-recording-detail")}</div>
-                </div>
-                <Segmented
-                  label={t("settings-start-recording")}
-                  name="recording-start"
-                  options={starts(t)}
-                  value={rec.config.start}
-                  onChange={setRecordingStart}
-                />
-              </Row>
-              {rec.config.start === "countdown" && (
+      <div role="tabpanel" id="tab-capture" aria-labelledby="tab-capture-button" hidden={tab !== "capture"}>
+        {shots && (
+          <Group title={t("settings-group-screenshots")}>
+            {shots.supported ? (
+              <>
                 <Row>
-                  <span>{t("settings-count-down-from")}</span>
-                  <Segmented
-                    label={t("settings-count-down-from")}
-                    name="recording-countdown"
-                    options={countdowns(t)}
-                    value={String(rec.config.countdown_s)}
-                    onChange={(v) => setRecordingCountdown(Number(v))}
+                  <div className="flex-1">
+                    {t("settings-shortcut")}
+                    {(shortcutError ?? shots.shortcut_error) && (
+                      <div className="mt-0.5 text-xs text-danger">{shortcutError ?? shots.shortcut_error}</div>
+                    )}
+                  </div>
+                  <ShortcutRecorder
+                    shortcut={shots.shortcut}
+                    onRecord={recordShortcut}
+                    retry={Boolean(shortcutError ?? shots.shortcut_error)}
                   />
                 </Row>
-              )}
+              </>
+            ) : (
               <Row>
-                <div>
-                  {t("settings-computer-audio")}
-                  <div className="mt-0.5 text-xs text-muted">{t("settings-computer-audio-detail")}</div>
-                </div>
-                <input
-                  type="checkbox"
-                  role="switch"
-                  aria-label={t("settings-computer-audio")}
-                  checked={rec.config.computer_audio}
-                  onChange={(e) => setRecordingAudio(e.target.checked)}
-                  className={SWITCH}
-                />
+                <span className="text-muted">
+                  {mac ? t("settings-screenshots-need-macos-14") : t("settings-screenshots-need-desktop")}
+                </span>
               </Row>
-              <Row>
-                <div>
-                  {t("settings-microphone")}
-                  {rec.mic_permission === "denied" && rec.config.mic_device !== null && (
-                    <div className="mt-0.5 text-xs text-danger">
-                      {t("settings-microphone-denied")}
-                    </div>
-                  )}
-                </div>
-                <select
-                  aria-label={t("settings-microphone")}
-                  value={rec.config.mic_device ?? ""}
-                  onChange={(e) => setRecordingMic(e.target.value === "" ? null : e.target.value)}
-                  className="h-[26px] max-w-[220px] cursor-pointer truncate rounded-[6px] bg-field px-2 text-[12.5px] focus-visible:outline-2 focus-visible:outline-cursor"
-                >
-                  <option value="">{t("settings-off")}</option>
-                  {rec.config.mic_device !== null && !rec.mic_devices.some((d) => d.id === rec.config.mic_device) && (
-                    <option value={rec.config.mic_device}>
-                      {rec.config.mic_device === "default" ? t("settings-default-microphone") : rec.config.mic_device}
-                    </option>
-                  )}
-                  {rec.mic_devices.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name}
-                    </option>
-                  ))}
-                </select>
-              </Row>
-              <Row>
-                <div>
-                  {t("settings-show-clicks")}
-                  <div className="mt-0.5 text-xs text-muted">
-                    {t("settings-show-clicks-detail")}
+            )}
+          </Group>
+        )}
+
+        {rec && (
+          <Group title={t("settings-group-recordings")}>
+            {rec.supported ? (
+              <>
+                <Row>
+                  <div className="flex-1">
+                    {t("settings-shortcut")}
+                    {(recShortcutError ?? rec.shortcut_error) && (
+                      <div className="mt-0.5 text-xs text-danger">{recShortcutError ?? rec.shortcut_error}</div>
+                    )}
                   </div>
-                </div>
-                <input
-                  type="checkbox"
-                  role="switch"
-                  aria-label={t("settings-show-clicks")}
-                  checked={rec.config.show_clicks}
-                  onChange={(e) => setRecordingClicks(e.target.checked)}
-                  className={SWITCH}
-                />
+                  <ShortcutRecorder
+                    shortcut={rec.config.shortcut}
+                    onRecord={recordRecordingShortcut}
+                    retry={Boolean(recShortcutError ?? rec.shortcut_error)}
+                  />
+                </Row>
+                <Row>
+                  <span>{t("settings-format")}</span>
+                  <Segmented
+                    label={t("settings-format")}
+                    name="recording-format"
+                    options={recordingFormats(rec.video_label)}
+                    value={rec.config.format}
+                    onChange={setRecordingFormat}
+                  />
+                </Row>
+                <Row>
+                  <div>
+                    <label htmlFor="recording-start">{t("settings-start-recording")}</label>
+                    <div className="mt-0.5 text-xs text-muted">{t("settings-start-recording-detail")}</div>
+                  </div>
+                  {/* One menu for when and how long: the countdown's length is one of its choices. */}
+                  <select
+                    id="recording-start"
+                    value={rec.config.start === "countdown" ? `countdown-${rec.config.countdown_s}` : rec.config.start}
+                    onChange={async (e) => {
+                      const v = e.target.value;
+                      if (v.startsWith("countdown-")) {
+                        await setRecordingCountdown(Number(v.slice("countdown-".length)));
+                        await setRecordingStart("countdown");
+                      } else await setRecordingStart(v);
+                    }}
+                    className={SELECT}
+                  >
+                    {startChoices(t).map(([v, text]) => (
+                      <option key={v} value={v}>
+                        {text}
+                      </option>
+                    ))}
+                  </select>
+                </Row>
+                <Row>
+                  <div>
+                    {t("settings-computer-audio")}
+                    <div className="mt-0.5 text-xs text-muted">{t("settings-computer-audio-detail")}</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    aria-label={t("settings-computer-audio")}
+                    checked={rec.config.computer_audio}
+                    onChange={(e) => setRecordingAudio(e.target.checked)}
+                    className={SWITCH}
+                  />
+                </Row>
+                <Row>
+                  <div>
+                    {t("settings-microphone")}
+                    {rec.mic_permission === "denied" && rec.config.mic_device !== null && (
+                      <div className="mt-0.5 text-xs text-danger">
+                        {t("settings-microphone-denied")}
+                      </div>
+                    )}
+                  </div>
+                  <select
+                    aria-label={t("settings-microphone")}
+                    value={rec.config.mic_device ?? ""}
+                    onChange={(e) => setRecordingMic(e.target.value === "" ? null : e.target.value)}
+                    className={SELECT}
+                  >
+                    <option value="">{t("settings-off")}</option>
+                    {rec.config.mic_device !== null && !rec.mic_devices.some((d) => d.id === rec.config.mic_device) && (
+                      <option value={rec.config.mic_device}>
+                        {rec.config.mic_device === "default" ? t("settings-default-microphone") : rec.config.mic_device}
+                      </option>
+                    )}
+                    {rec.mic_devices.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </Row>
+                <Row>
+                  <div>
+                    {t("settings-show-clicks")}
+                    <div className="mt-0.5 text-xs text-muted">
+                      {t("settings-show-clicks-detail")}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    aria-label={t("settings-show-clicks")}
+                    checked={rec.config.show_clicks}
+                    onChange={(e) => setRecordingClicks(e.target.checked)}
+                    className={SWITCH}
+                  />
+                </Row>
+              </>
+            ) : (
+              <Row>
+                <span className="text-muted">
+                  {rec.unsupported_reason
+                    ? rec.unsupported_reason
+                    : windows
+                      ? t("settings-recordings-need-windows")
+                      : mac
+                        ? t("settings-recordings-need-macos-15")
+                        : t("settings-recordings-need-linux")}
+                </span>
               </Row>
-            </>
-          ) : (
-            <Row>
-              <span className="text-muted">
-                {rec.unsupported_reason
-                  ? rec.unsupported_reason
-                  : windows
-                    ? t("settings-recordings-need-windows")
-                    : mac
-                      ? t("settings-recordings-need-macos-15")
-                      : t("settings-recordings-need-linux")}
-              </span>
-            </Row>
-          )}
-        </Group>
-      )}
+            )}
+          </Group>
+        )}
 
-      <Group title={t("settings-group-agents")}>
-        <Row>
-          <div>
-            {t("settings-claude-code")}
-            <div className="mt-0.5 text-xs text-muted">{t("settings-claude-code-detail")}</div>
-          </div>
-          <CopyButton label={t("settings-copy-command")} text={addCommand} />
-        </Row>
-        <details className="group">
-          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between px-3.5 py-2 [&::-webkit-details-marker]:hidden">
-            <span>{t("settings-other-apps")}</span>
-            <span className="text-faint">
-              <span className="group-open:hidden">{t("settings-show-config")}</span>
-              <span className="hidden group-open:inline">{t("settings-hide-config")}</span>
-            </span>
-          </summary>
-          <div className="border-t-[0.5px] border-line">
-            <ConfigBlock title={t("settings-http-config")} button={t("settings-copy-http-config")} text={httpConfig} />
-            <ConfigBlock title={t("settings-stdio-config")} button={t("settings-copy-stdio-config")} text={stdioConfig} />
-            <p className="px-3.5 pb-3 text-xs text-muted">
-              {t("settings-stdio-detail")}
-            </p>
-          </div>
-        </details>
-      </Group>
-
-      {/* Windows has no Accessibility permission, and toasts need no permission up front. Linux X11
-          needs none either; Wayland asks for Keyboard access. */}
-      {keyboard && (
-        <Group title={t("settings-group-permissions")}>
+        <Group title={t("settings-group-saving")}>
           <Row>
-            <div>
-              {t("settings-keyboard-access")}
-              {keyboard === "refused" && (
-                <div className="mt-0.5 text-xs text-muted">
-                  {t("settings-keyboard-refused")}
-                </div>
-              )}
+            <div className="flex-1">
+              {t("settings-save-folder")}
+              <div className="mt-0.5 text-xs text-muted">
+                {t("settings-save-folder-detail")}
+              </div>
             </div>
-            <span className="flex items-center gap-3">
-              <span className="flex items-center gap-1.5">
-                <Dot color={keyboard === "granted" ? "bg-ok" : "bg-danger"} />
-                {keyboard === "granted" ? t("settings-allowed") : t("settings-not-allowed")}
-              </span>
-              {keyboard !== "granted" && (
-                <MacButton onClick={() => openSettings("accessibility")}>{keyboardButton}</MacButton>
-              )}
+            <span className="flex shrink-0 items-center gap-2.5">
+              <span className="text-muted">{folderName ?? t("settings-downloads")}</span>
+              <MacButton onClick={showFolder}>{mac ? t("settings-show-in-finder") : windows ? t("settings-show-in-explorer") : t("settings-show-in-file-manager")}</MacButton>
+              <MacButton onClick={chooseFolder}>{t("settings-change-folder")}</MacButton>
             </span>
           </Row>
+          <Row>
+            <div className="flex-1">
+              <label htmlFor="cleanup" className="cursor-pointer">
+                {t("settings-cleanup")}
+              </label>
+              <div className="mt-0.5 text-xs text-muted">
+                {t("settings-cleanup-detail")}
+              </div>
+            </div>
+            <span className="flex items-center gap-3">
+              {savedDays !== null && <DaysField days={savedDays} onSave={(d) => setSavedDays(d)} />}
+              <input
+                id="cleanup"
+                type="checkbox"
+                role="switch"
+                checked={savedDays !== null}
+                onChange={(e) => setSavedDays(e.target.checked ? DEFAULT_CLEANUP_DAYS : null)}
+                className={SWITCH}
+              />
+            </span>
+          </Row>
+          <Row>
+            <div className="flex-1">
+              <label htmlFor="capture-card" className="cursor-pointer">
+                {t("settings-capture-card")}
+              </label>
+              <div className="mt-0.5 text-xs text-muted">
+                {t("settings-capture-card-detail")}
+              </div>
+            </div>
+            <input
+              id="capture-card"
+              type="checkbox"
+              role="switch"
+              checked={captureCard}
+              onChange={(e) => setCaptureCard(e.target.checked)}
+              className={SWITCH}
+            />
+          </Row>
         </Group>
-      )}
-      {mac && (
-        <Group title={t("settings-group-permissions")}>
-          {permission(
-            t("settings-accessibility"),
-            accessibility,
-            accessibility ? t("settings-allowed") : t("settings-off"),
-            "accessibility",
-            accessibility ? undefined : t("settings-accessibility-after-update"),
+
+      </div>
+
+      <div role="tabpanel" id="tab-phone" aria-labelledby="tab-phone-button" hidden={tab !== "phone"}>
+        <p className="mb-2.5 ml-1 flex items-center gap-1.5 text-muted">
+          <Dot color={status.phone_connected ? "bg-ok" : "bg-dot-off"} />
+          {status.phone_connected ? t("settings-phone-connected") : t("settings-no-phone-connected")}
+        </p>
+        <Group>
+          {status.phone_server.state === "off" ? (
+            <Row>
+              <div className="flex-1">
+                <div>{t("settings-phone-off", { computer: pc })}</div>
+                {windows && <div className="mt-0.5 text-xs text-muted">{t("settings-phone-firewall")}</div>}
+              </div>
+              <MacButton onClick={startPhoneServer}>{t("settings-connect-phone")}</MacButton>
+            </Row>
+          ) : status.phone_server.state === "failed" ? (
+            <Row>
+              <span className="flex-1 text-danger">{status.phone_server.message}</span>
+              <MacButton onClick={startPhoneServer}>{t("settings-try-again")}</MacButton>
+            </Row>
+          ) : status.pairing_urls.length > 0 && !showQr ? (
+            <Row>
+              <span className="flex-1">{t("settings-phones-paired", { count: status.phones.length })}</span>
+              <MacButton onClick={() => setAddingPhone(true)}>{t("settings-connect-another-phone")}</MacButton>
+            </Row>
+          ) : status.pairing_urls.length > 0 ? (
+            <div className="flex items-center gap-[18px] p-4">
+              <PairingQr url={status.pairing_urls[0]} />
+              <div className="min-w-0">
+                <p className="leading-[1.45]">
+                  <b className="font-semibold">{scanHint(status.phone_seen, t).title}</b>
+                  <br />
+                  <span className="text-muted">{scanHint(status.phone_seen, t).detail}</span>
+                </p>
+                <div className="mt-2 mb-2.5 space-y-0.5">
+                  {status.pairing_urls.map((u) => (
+                    <p key={u} className="font-mono text-xs break-all text-muted">
+                      {revealed ? u : maskToken(u)}
+                    </p>
+                  ))}
+                </div>
+                <div className="flex gap-2">
+                  <MacButton onClick={() => act(() => navigator.clipboard.writeText(status.pairing_urls[0]))}>{t("settings-copy-link")}</MacButton>
+                  <MacButton onClick={() => setRevealedKey(revealed ? null : urlsKey)}>{revealed ? t("settings-hide") : t("settings-show")}</MacButton>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <Row>
+              <span>{t("settings-no-network", { computer: pc })}</span>
+            </Row>
           )}
-          {permission(
-            t("settings-notifications"),
-            notificationsOk,
-            notificationsOk ? t("settings-allowed") : notifications === "denied" ? t("settings-off") : t("settings-not-asked"),
-            "notifications",
+          {status.phones.length > 0 && (
+            <>
+              {/* Folded, the "N phones paired" row above already heads the list. */}
+              {showQr && <div className="px-3.5 pt-2.5 pb-1 text-xs font-semibold text-muted">{t("settings-phones")}</div>}
+              {status.phones.map((p) => (
+                <div key={p.id} data-phone className="flex min-h-11 items-center justify-between gap-3 px-3.5 py-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate">{p.label}</div>
+                    <div className="mt-0.5 text-xs text-muted">{phoneDetail(p)}</div>
+                  </div>
+                  <MacButton aria-label={t("settings-phone-remove-label", { label: p.label })} onClick={() => removePhone(p.id)}>{t("settings-phone-remove")}</MacButton>
+                </div>
+              ))}
+            </>
           )}
-          {shots?.supported &&
-            permission(
-              t("settings-screen-recording"),
-              screenRecordingOk,
-              screenRecordingOk ? t("settings-allowed") : t("settings-off"),
-              "screen_recording",
-            )}
-          {rec?.supported && (
+          {(status.phones.length > 0 || status.legacy_live) && (
+            <>
+              {confirming ? (
+                <div className="space-y-2.5 px-3.5 py-3">
+                  <p>{t("settings-unpair-confirm")}</p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      className="h-6 rounded-md bg-danger px-2.5 text-white"
+                      onClick={() =>
+                        act(async () => {
+                          await invoke("revoke_pairing");
+                          setConfirming(false);
+                          // Every phone is gone: show the new code to pair again.
+                          setAddingPhone(true);
+                        })
+                      }
+                    >
+                      {t("settings-confirm")}
+                    </button>
+                    <MacButton onClick={() => setConfirming(false)}>{t("settings-cancel")}</MacButton>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-3 px-3.5 py-2">
+                  <span className="text-xs text-muted">{status.phones.length > 0 && t("settings-remove-note")}</span>
+                  <button type="button" className="shrink-0 text-danger" onClick={() => setConfirming(true)}>
+                    {t("settings-unpair-all")}
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+          <Row>
+            <div className="flex-1">
+              <label htmlFor="phone-name" className="cursor-pointer">
+                {t("settings-name-on-phone")}
+              </label>
+              <div className="mt-0.5 text-xs text-muted">
+                {t("settings-name-on-phone-detail", { computer: pc })}
+              </div>
+            </div>
+            <NameField
+              custom={status.phone_name.custom}
+              placeholder={status.phone_name.default}
+              maxChars={status.phone_name.max_chars}
+              onSave={setPhoneName}
+            />
+          </Row>
+          <Row>
+            <div className="flex-1">
+              <label htmlFor="paste-at-cursor" className="cursor-pointer">
+                {t("settings-paste-at-cursor")}
+              </label>
+              <div className="mt-0.5 text-xs text-muted">
+                {windows && mode === "paste" ? t("settings-paste-at-cursor-detail-windows") : t("settings-paste-at-cursor-detail")}
+              </div>
+            </div>
+            <input
+              id="paste-at-cursor"
+              type="checkbox"
+              role="switch"
+              checked={mode === "paste"}
+              onChange={(e) => setMode(e.target.checked ? "paste" : "folder")}
+              className={SWITCH}
+            />
+          </Row>
+        </Group>
+
+      </div>
+
+      <div role="tabpanel" id="tab-agents" aria-labelledby="tab-agents-button" hidden={tab !== "agents"}>
+        <Group>
+          <Row>
+            <div>
+              {t("settings-claude-code")}
+              <div className="mt-0.5 text-xs text-muted">{t("settings-claude-code-detail")}</div>
+            </div>
+            <CopyButton label={t("settings-copy-command")} text={addCommand} />
+          </Row>
+          <details className="group">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between px-3.5 py-2 [&::-webkit-details-marker]:hidden">
+              <span>{t("settings-other-apps")}</span>
+              <span className="text-faint">
+                <span className="group-open:hidden">{t("settings-show-config")}</span>
+                <span className="hidden group-open:inline">{t("settings-hide-config")}</span>
+              </span>
+            </summary>
+            <div className="border-t-[0.5px] border-line">
+              <ConfigBlock title={t("settings-http-config")} button={t("settings-copy-http-config")} text={httpConfig} />
+              <ConfigBlock title={t("settings-stdio-config")} button={t("settings-copy-stdio-config")} text={stdioConfig} />
+              <p className="px-3.5 pb-3 text-xs text-muted">
+                {t("settings-stdio-detail")}
+              </p>
+            </div>
+          </details>
+        </Group>
+
+      </div>
+
+      <div role="tabpanel" id="tab-general" aria-labelledby="tab-general-button" hidden={tab !== "general"}>
+        <Group>
+          <Row>
+            <div>
+              {t("settings-appearance")}
+              <div className="mt-0.5 text-xs text-muted">{t("settings-appearance-detail")}</div>
+            </div>
+            <Segmented
+              label={t("settings-appearance")}
+              name="appearance"
+              options={appearances(t)}
+              value={appearance}
+              onChange={setAppearance}
+            />
+          </Row>
+          {language && (
+            <Row>
+              <label htmlFor="language" className="flex-1">
+                {t("settings-language")}
+              </label>
+              <select
+                id="language"
+                value={language.setting}
+                onChange={(e) => setLanguage(e.target.value)}
+                className={SELECT}
+              >
+                <option value="system">
+                  {t("settings-language-system", {
+                    name: language.available.find((l) => l.tag === language.system)?.name ?? language.system,
+                  })}
+                </option>
+                {[...language.available]
+                  .sort((a, b) => a.name.localeCompare(b.name))
+                  .map((l) => (
+                    <option key={l.tag} value={l.tag}>
+                      {l.name}
+                    </option>
+                  ))}
+              </select>
+            </Row>
+          )}
+          <Row>
+            <label htmlFor="login" className="flex-1 cursor-pointer">
+              {t("settings-open-at-login")}
+            </label>
+            <input
+              id="login"
+              type="checkbox"
+              role="switch"
+              checked={status.launch_at_login}
+              onChange={(e) => act(() => invoke("set_launch_at_login", { enabled: e.target.checked }))}
+              className={SWITCH}
+            />
+          </Row>
+        </Group>
+
+        {/* Windows has no Accessibility permission, and toasts need no permission up front. Linux X11
+            needs none either; Wayland asks for Keyboard access. */}
+        {keyboard && (
+          <Group title={t("settings-group-permissions")}>
             <Row>
               <div>
-                {t("settings-microphone")}
-                {rec.mic_permission === "not_asked" && (
-                  <div className="mt-0.5 text-xs text-muted">{t("settings-microphone-not-asked")}</div>
+                {t("settings-keyboard-access")}
+                {keyboard === "refused" && (
+                  <div className="mt-0.5 text-xs text-muted">
+                    {t("settings-keyboard-refused")}
+                  </div>
                 )}
               </div>
               <span className="flex items-center gap-3">
                 <span className="flex items-center gap-1.5">
-                  <Dot
-                    color={
-                      rec.mic_permission === "allowed"
-                        ? "bg-ok"
-                        : rec.mic_permission === "denied"
-                          ? "bg-danger"
-                          : "bg-dot-off"
-                    }
-                  />
-                  <span>
-                    {rec.mic_permission === "allowed"
-                      ? t("settings-allowed")
-                      : rec.mic_permission === "denied"
-                        ? t("settings-off")
-                        : t("settings-not-asked")}
-                  </span>
+                  <Dot color={keyboard === "granted" ? "bg-ok" : "bg-danger"} />
+                  {keyboard === "granted" ? t("settings-allowed") : t("settings-not-allowed")}
                 </span>
-                {rec.mic_permission === "denied" && (
-                  <MacButton onClick={() => act(() => invoke("recording_open_mic_settings"))}>{t("settings-open-settings")}</MacButton>
+                {keyboard !== "granted" && (
+                  <MacButton onClick={() => openSettings("accessibility")}>{keyboardButton}</MacButton>
                 )}
               </span>
             </Row>
-          )}
-        </Group>
-      )}
-
-      <Group title={t("settings-group-general")}>
-        <Row>
-          <div>
-            {t("settings-appearance")}
-            <div className="mt-0.5 text-xs text-muted">{t("settings-appearance-detail")}</div>
-          </div>
-          <Segmented
-            label={t("settings-appearance")}
-            name="appearance"
-            options={appearances(t)}
-            value={appearance}
-            onChange={setAppearance}
-          />
-        </Row>
-        {language && (
-          <Row>
-            <label htmlFor="language" className="flex-1">
-              {t("settings-language")}
-            </label>
-            <select
-              id="language"
-              value={language.setting}
-              onChange={(e) => setLanguage(e.target.value)}
-              className="h-[26px] max-w-[220px] cursor-pointer truncate rounded-[6px] bg-field px-2 text-[12.5px] focus-visible:outline-2 focus-visible:outline-cursor"
-            >
-              <option value="system">
-                {t("settings-language-system", {
-                  name: language.available.find((l) => l.tag === language.system)?.name ?? language.system,
-                })}
-              </option>
-              {[...language.available]
-                .sort((a, b) => a.name.localeCompare(b.name))
-                .map((l) => (
-                  <option key={l.tag} value={l.tag}>
-                    {l.name}
-                  </option>
-                ))}
-            </select>
-          </Row>
+          </Group>
         )}
-        <Row>
-          <label htmlFor="login" className="flex-1 cursor-pointer">
-            {t("settings-open-at-login")}
-          </label>
-          <input
-            id="login"
-            type="checkbox"
-            role="switch"
-            checked={status.launch_at_login}
-            onChange={(e) => act(() => invoke("set_launch_at_login", { enabled: e.target.checked }))}
-            className={SWITCH}
-          />
-        </Row>
-      </Group>
+        {mac && (
+          <Group title={t("settings-group-permissions")}>
+            {macPermsOk ? (
+              <details className="group">
+                <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between px-3.5 py-2 [&::-webkit-details-marker]:hidden">
+                  <span className="flex items-center gap-1.5">
+                    <Dot color="bg-ok" />
+                    {t("settings-permissions-all-allowed")}
+                  </span>
+                  <span className="text-faint">
+                    <span className="group-open:hidden">{t("settings-show-all")}</span>
+                    <span className="hidden group-open:inline">{t("settings-show-less")}</span>
+                  </span>
+                </summary>
+                <div className="divide-y-[0.5px] divide-line border-t-[0.5px] border-line">
+                  {macPermRows}
+                </div>
+              </details>
+            ) : (
+              <>
+                {macPermRows}
+              </>
+            )}
+          </Group>
+        )}
+
+        {!status.update.available && upd}
+      </div>
 
       <footer className="mt-2 text-center text-xs text-muted">
         <span>{t("settings-footer-version", { version: status.update.current })}</span>

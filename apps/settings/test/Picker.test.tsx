@@ -479,7 +479,7 @@ describe("picker overlay", () => {
       expect(bar.textContent).toContain("Full screen");
       expect(bar.textContent).not.toContain("whole screen");
       expect(bar.textContent).toContain("Esc");
-      expect(bar.textContent).toContain("cancel");
+      expect(bar.textContent).toContain("Cancel");
       // It takes clicks; the cursor hint doesn't.
       expect(bar.className).not.toContain("pointer-events-none");
       expect(bar.className).toContain("pointer-events-auto");
@@ -507,7 +507,7 @@ describe("picker overlay", () => {
       expect(pressed("Mic")).toBe("false");
       expect(screen.getByRole("button", { name: /^Show clicks/ }).textContent).toBe("Show clicksC");
       expect(pressed("Show clicks")).toBe("true");
-      expect(screen.getByRole("button", { name: /^Start/ }).textContent).toBe("3 sT");
+      expect(screen.getByRole("button", { name: /^Start/ }).textContent).toBe("Start: 3 sT");
       // Photo mode has none of them.
       fireEvent.keyDown(window, { key: "p" });
       expect(screen.queryByTestId("toolbar-options")).toBeNull();
@@ -560,10 +560,14 @@ describe("picker overlay", () => {
       const btn = () => screen.getByRole("button", { name: /^Computer audio/ });
       await send("recording://state", { ...REC, computer_audio: true, mic_wanted: true });
       expect(btn().getAttribute("aria-pressed")).toBe("true");
-      expect(btn().className).not.toMatch(/text-hud-warn/);
+      expect(btn().className).not.toMatch(/text-hud-caution/);
+      expect(screen.queryByTestId("echo-note")).toBeNull();
       await send("recording://state", { ...REC, computer_audio: true, mic_wanted: true, speakers: true });
-      expect(btn().className).toMatch(/text-hud-warn/);
+      // Amber, a caution rather than the warning red, and said in words above the toolbar.
+      expect(btn().className).toMatch(/text-hud-caution/);
+      expect(btn().className).not.toMatch(/text-hud-warn/);
       expect(btn().getAttribute("title")).toMatch(/Use headphones/);
+      expect(screen.getByTestId("echo-note").textContent).toBe("Speakers on: may echo. Use headphones");
     });
 
     it("t_and_the_timer_cycle_now_countdown_key", async () => {
@@ -574,10 +578,11 @@ describe("picker overlay", () => {
         await send("recording://state", { ...REC, start, countdown_s: 5 });
         return screen.getByRole("button", { name: /^Start/ }).textContent;
       };
-      // The timer always; the label says which.
-      expect(await label("now")).toBe("NowT");
-      expect(await label("countdown")).toBe("5 sT");
-      expect(await label("key")).toBe("On keyT");
+      // Never lit like an on/off toggle; the label and icon say which.
+      expect(await label("now")).toBe("Start: Right awayT");
+      expect(screen.getByRole("button", { name: /^Start/ }).getAttribute("aria-pressed")).toBeNull();
+      expect(await label("countdown")).toBe("Start: 5 sT");
+      expect(await label("key")).toBe("Start: On a keyT");
       expect(screen.getByRole("button", { name: /^Start/ }).querySelector("svg")).not.toBeNull();
       // T and a click each send the next one: key → now, then (once Rust says now) now → countdown.
       fireEvent.keyDown(window, { key: "t" });
@@ -802,7 +807,7 @@ describe("picker overlay", () => {
       await mount();
       await showVideo(1, "video");
       await hoverHint(screen.getByTestId("picker"));
-      const cancel = screen.getByRole("button", { name: /cancel/ });
+      const cancel = screen.getByRole("button", { name: /Cancel/ });
       fireEvent.mouseDown(cancel, { button: 0 });
       fireEvent.click(cancel);
       expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "picker_cancel")).toHaveLength(1);
@@ -814,13 +819,27 @@ describe("picker overlay", () => {
       await send("picker:show", {
         display: 1, session: 1, frame: FRAME, image: null, style: "glow", mode: "photo", video: true, mouse: true, dock: 70,
       });
-      // With recording offered, Video mode's options row goes under it: 40 pt more.
-      expect(screen.getByTestId("toolbar").style.bottom).toBe("138px");
+      // With recording offered, Video mode's options row goes under it: 42 pt more.
+      expect(screen.getByTestId("toolbar").style.bottom).toBe("140px");
       // Without a Dock at the bottom: the same gap from the display's edge.
       await send("picker:show", {
         display: 1, session: 2, frame: FRAME, image: null, style: "glow", mode: "photo", video: true, mouse: true,
       });
-      expect(screen.getByTestId("toolbar").style.bottom).toBe("68px");
+      expect(screen.getByTestId("toolbar").style.bottom).toBe("70px");
+    });
+
+    it("a_magnifier_follows_the_mouse_while_an_area_is_dragged", async () => {
+      await mount();
+      await send("picker:show", {
+        display: 1, session: 1, frame: FRAME, image: "data:image/png;base64,AAAA", style: "glow", mode: "photo", video: false, mouse: true,
+      });
+      const picker = screen.getByTestId("picker");
+      expect(screen.queryByTestId("loupe")).toBeNull();
+      fireEvent.mouseDown(picker, { button: 0, clientX: 100, clientY: 100 });
+      fireEvent.mouseMove(window, { clientX: 300, clientY: 250 });
+      const loupe = screen.getByTestId("loupe");
+      expect(loupe.textContent).toContain("300, 250");
+      fireEvent.mouseUp(window, { button: 0, clientX: 300, clientY: 250 });
     });
 
     it("keys_after_the_pick_closed_or_with_modifiers_send_nothing", async () => {
@@ -843,7 +862,7 @@ describe("picker overlay", () => {
       expect(screen.queryByRole("button", { name: /Photo/ })).toBeNull();
       const bar = screen.getByTestId("toolbar");
       expect(bar.textContent).toContain("Full screen");
-      expect(bar.textContent).toContain("cancel");
+      expect(bar.textContent).toContain("Cancel");
       // V and P do nothing then.
       fireEvent.keyDown(window, { key: "v" });
       fireEvent.keyDown(window, { key: "p" });

@@ -73,6 +73,8 @@ settings-allow-ellipsis = 允许…
 
 settings-group-update = 更新
 settings-group-phone = 手机
+settings-tab-capture = 捕获
+settings-sections = 设置分区
 settings-group-saving = 保存
 settings-group-screenshots = 截图
 settings-group-recordings = 录屏
@@ -140,14 +142,11 @@ settings-screenshots-need-desktop = 截图需要桌面会话。
 settings-format = 格式
 settings-start-recording = 开始录制
 # "T" is the key that switches the choice in the area picker; keep it as T.
-settings-start-recording-detail = 选好区域后开始；在选择器中按 T 切换
+settings-start-recording-detail = 在选择器中按 T 切换
 settings-start-now = 立即
-settings-start-countdown = 倒计时后
+settings-start-countdown-seconds = 倒计时 { $seconds } 秒后
 settings-start-key = 按键时
-settings-count-down-from = 倒计时
-# $seconds is a whole number.
-settings-countdown-seconds = { $seconds } 秒
-settings-computer-audio = 录制电脑音频
+settings-computer-audio = 电脑音频
 settings-computer-audio-detail = 应用发出的声音，不含麦克风
 settings-microphone = 麦克风
 settings-microphone-denied = 麦克风访问已关闭；录屏中不会有人声。
@@ -197,6 +196,14 @@ settings-confirm = 确认
 settings-cancel = 取消
 # $date is a short date like "12 Dec"; $when is "now" or "5 minutes ago".
 settings-phones = 手机
+settings-phones-paired = { $count ->
+    [one] 已配对 { $count } 部手机
+   *[other] 已配对 { $count } 部手机
+}
+settings-connect-another-phone = 连接另一部手机…
+settings-permissions-all-allowed = 全部已允许
+settings-show-all = 全部显示 ›
+settings-show-less = 收起
 settings-phone-paired = 配对于 { $date }
 settings-phone-moved-over = 迁移于 { $date }
 settings-phone-seen = 上次在线：{ $when }
@@ -256,6 +263,13 @@ editor-mark = 标注
 editor-marks = { $count } 个标注
 editor-delete = 删除
 editor-delete-all = 全部删除
+editor-discard = 丢弃
+editor-discard-hint = 丢弃（Esc）
+editor-discard-ask = 丢弃？
+editor-undo = 撤销
+editor-undo-hint = 撤销（{ $keys }）
+editor-redo = 重做
+editor-redo-hint = 重做（{ $keys }）
 editor-tool-arrow = 箭头
 editor-tool-rectangle = 矩形
 editor-tool-text = 文字
@@ -301,6 +315,8 @@ picker-computer-audio = 电脑音频
 picker-computer-audio-on = 电脑音频已打开：录制应用的声音，例如通话中的其他人（点击关闭）
 picker-computer-audio-off = 电脑音频已关闭：点击以录制应用的声音，例如通话中的其他人
 picker-computer-audio-echo = 正在使用扬声器：麦克风也会录到通话声音，可能产生回声。请使用耳机
+# Under the Mic and Computer audio buttons when the Mac plays through speakers.
+rec-echo-note = 正在使用扬声器：可能有回声。请使用耳机
 picker-show-clicks = 显示点击
 picker-show-clicks-hint = 显示点击：在视频中你点击的位置画一个圆环。智能体始终会以文字形式收到点击信息。
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
@@ -326,13 +342,8 @@ rec-start-recording = 开始录制
 rec-any-key-cancels = 按任意键取消
 rec-any-key-starts = 按任意键开始 · 按 Esc 取消
 rec-keys-elsewhere = 按键正发送到其他应用 · 点击此处
-rec-microphone = 麦克风
 # Short for microphone, on a small button.
 rec-mic = 麦克风
-rec-mic-on = 麦克风已打开（点击关闭）
-rec-mic-off = 麦克风已关闭（点击打开）
-# After a button's name when the setting is off, like "Mic off".
-rec-off = 关
 rec-record = 录制
 rec-record-hint = 录制（Enter）
 # $error is the system's own error text, in English.
@@ -353,7 +364,7 @@ rec-restart = 重新开始
 rec-go-back = 返回
 rec-keep-recording = 继续录制
 # Keep <key> and </key> around the key's name.
-rec-esc-goes-back = 按 <key>Esc</key> 返回
+rec-esc-goes-back = 按 <key>Esc</key> 返回选择区域
 rec-stop = 停止
 rec-low-disk = 空间不足
 rec-low-disk-hint = 磁盘空间不足：低于 500 MB 时会自动停止

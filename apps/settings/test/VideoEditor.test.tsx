@@ -128,7 +128,8 @@ describe("video editor", () => {
       fireEvent.click(screen.getByTestId("video-box"));
     });
     expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
-    expect(screen.getByTestId("play-big")).toBeTruthy();
+    // Once it has played, the big play sign stays away: it would cover the paused frame.
+    expect(screen.queryByTestId("play-big")).toBeNull();
     await act(async () => {
       fireEvent.click(screen.getByTestId("video-box"));
     });
@@ -180,6 +181,33 @@ describe("video editor", () => {
     // The second Esc goes to Rust too, which discards; the editor goes quiet.
     escAnswer = "none";
     await key("Escape");
+    expect(calls("recording_esc")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: /Done/ })).toBeNull();
+  });
+
+  it("the_discard_button_always_asks_then_discards_even_a_long_take", async () => {
+    await mount();
+    const button = () => screen.getByRole("button", { name: "Discard" });
+    await act(async () => {
+      fireEvent.click(button());
+    });
+    // Asked on the button; nothing sent yet.
+    expect(calls("recording_esc")).toHaveLength(0);
+    expect(button().textContent).toBe("Discard?");
+    // Confirmed: Rust asks again on a long take ("esc_again"), so it is sent until it's gone.
+    const base = vi.mocked(invoke).getMockImplementation()!;
+    let first = true;
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "recording_esc") {
+        const answer = first ? "esc_again" : "none";
+        first = false;
+        return answer;
+      }
+      return base(cmd, args as never);
+    });
+    await act(async () => {
+      fireEvent.click(button());
+    });
     expect(calls("recording_esc")).toHaveLength(2);
     expect(screen.queryByRole("button", { name: /Done/ })).toBeNull();
   });

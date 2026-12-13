@@ -26,6 +26,8 @@
   --color-hud-off: rgb(255 255 255 / 0.35);
   --color-hud-hover: #3b3f48;
   --color-hud-lit: #3b3f48;
+  /* A lit toggle under the mouse: lighter than lit, so a click that turns it off shows there. */
+  --color-hud-lit-hover: #4c515c;
   --color-hud-on: #ffffff;
   --color-hud-on-fg: #15171c;
   --color-hud-key: rgb(255 255 255 / 0.15);
@@ -35,6 +37,8 @@
   --color-hud-sep: rgb(255 255 255 / 0.2);
   --color-hud-edge: rgb(255 255 255 / 0.1);
   --color-hud-warn: #ffb4ab;
+  /* A caution, not a fault (speakers may echo into the mic): amber, apart from the warning red. */
+  --color-hud-caution: #ffc857;
   /* Text and marks on a window's own background: they follow light and dark (below). */
   --color-page-fg: #1d1d1f;
   --color-page-dim: rgb(29 29 31 / 0.55);
