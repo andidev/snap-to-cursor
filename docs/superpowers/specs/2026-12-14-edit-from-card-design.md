@@ -60,8 +60,11 @@ Earlier rounds on the canvas, in order:
 
 - An edited photo keeps its format: a JPEG stays a JPEG (re-encoded at high quality), a PNG a PNG.
   Done with no marks still writes the edited copy (the owner asked for it by pressing Done).
-- HEIC photos open from their decoded image when this computer can decode them, and the edited
-  copy is a JPEG.
+- HEIC photos get no Edit button in this version: the Mac's decoder returns them shrunk for
+  agents, so editing would lose resolution. The phone's browser sends camera photos as JPEG in
+  most cases. (Revised while planning; it said "open from the decoded image" before.)
+- A phone video's edited copy is `<stem> edited.mp4` (or `.gif`) beside the original, through the
+  recording export; a screen recording's Edit re-exports as recordings do today.
 - An Edit pressed while an editor is already open queues, as an opened image does today.
 - A card fades after a few seconds; Edit is there only while it shows. The tray's existing "Edit
   Last Capture" is the way back to an older one (see Not in this change).
