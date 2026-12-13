@@ -2,7 +2,7 @@
 // Coordinates are image pixels.
 import type { HideLook } from "./hide";
 import { sampleCurve } from "./curve";
-import { arrowPoints, isHighlight, markerWidth, normalizeBox, withSize, type ArrowMark, type Box, type Color, type Measure, type Mark, type Pt, type Size, type StepStyle } from "./marks";
+import { arrowPoints, isHighlight, markerWidth, normalizeBox, withFill, withSize, type ArrowMark, type Box, type BoxFill, type Color, type Measure, type Mark, type Pt, type Size, type StepStyle } from "./marks";
 
 export type Tool = "arrow" | "box" | "text" | "step" | "pencil" | "marker" | "blur";
 
@@ -12,7 +12,7 @@ export type Gesture =
    * Drawing a new mark. With Text, the drag sets the width of a new text box (`min` the narrowest);
    * with Pencil and Marker, `points` collects the path after `down`.
    */
-  | { kind: "draw"; tool: Tool; down: Pt; id: string; color: Color; size?: Size; min?: number; points?: Pt[]; look?: HideLook; style?: StepStyle }
+  | { kind: "draw"; tool: Tool; down: Pt; id: string; color: Color; size?: Size; min?: number; points?: Pt[]; look?: HideLook; style?: StepStyle; fill?: BoxFill }
   /**
    * Moving the selected marks, pressed on `hit`; with `copies` (⌥ held at the press), copies with
    * those ids (one per mark, in order) move instead. `shift`: ⇧ was held at the press, and `added`:
@@ -223,7 +223,7 @@ function drawn(g: Extract<Gesture, { kind: "draw" }>, p: Pt, mods: Mods): Mark {
     case "arrow":
       return { id: g.id, kind: "arrow", from: a, to: q, heads: "end", color: g.color };
     case "box":
-      return { id: g.id, kind: "box", rect: between(a, q), color: g.color };
+      return withFill({ id: g.id, kind: "box", rect: between(a, q), color: g.color }, g.fill ?? "none");
     case "blur":
       return g.look && g.look !== "blur" ? { id: g.id, kind: "blur", rect: between(a, q), look: g.look } : { id: g.id, kind: "blur", rect: between(a, q) };
     case "text": {

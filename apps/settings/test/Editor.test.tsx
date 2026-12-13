@@ -711,6 +711,46 @@ describe("screenshot editor", () => {
     ]);
   });
 
+  it("rectangles_pick_no_fill_or_tint_and_the_next_one_and_screenshot_keep_it", async () => {
+    localStorage.removeItem("snaptocursor.editor.box-fill");
+    const stage = await renderEditor();
+    key("r");
+    drag(stage, [100, 100], [300, 200]);
+    // The menu over it: No fill chosen, Tint saying what it does.
+    expect(screen.getByRole("button", { name: "No fill" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Tint" }).getAttribute("title")).toContain("see-through");
+    fireEvent.click(screen.getByRole("button", { name: "Tint" }));
+    expect(painted()[0]).toMatchObject({ kind: "box", fill: "tint" });
+    expect(screen.getByRole("button", { name: "Tint" }).getAttribute("aria-pressed")).toBe("true");
+    // One undo step.
+    key("z", { metaKey: true });
+    expect(painted()[0]).not.toHaveProperty("fill");
+    key("z", { metaKey: true, shiftKey: true });
+    // The next rectangle is tinted too, and so is the next screenshot's.
+    drag(stage, [400, 300], [500, 360]);
+    expect(painted()[1]).toMatchObject({ kind: "box", fill: "tint" });
+    expect(localStorage.getItem("snaptocursor.editor.box-fill")).toBe("tint");
+    // Back to No fill: the default leaves no fill on the mark.
+    fireEvent.click(screen.getByRole("button", { name: "No fill" }));
+    expect(painted()[1]).not.toHaveProperty("fill");
+    localStorage.removeItem("snaptocursor.editor.box-fill");
+  });
+
+  it("only_rectangles_show_the_fill_choices", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 200]);
+    expect(screen.queryByRole("button", { name: "Tint" })).toBeNull();
+  });
+
+  it("a_new_screenshot_starts_rectangles_in_the_last_fill_picked", async () => {
+    localStorage.setItem("snaptocursor.editor.box-fill", "tint");
+    const stage = await renderEditor();
+    key("r");
+    drag(stage, [100, 100], [300, 200]);
+    expect(painted()[0]).toMatchObject({ kind: "box", fill: "tint" });
+    localStorage.removeItem("snaptocursor.editor.box-fill");
+  });
+
   it("letter_keys_pick_the_tool_and_the_buttons_show_them", async () => {
     await renderEditor();
     const pressed = () => screen.getAllByRole("button", { pressed: true }).map((b) => b.getAttribute("aria-label"));

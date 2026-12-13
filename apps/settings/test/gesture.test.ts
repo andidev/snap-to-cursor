@@ -44,3 +44,11 @@ describe("marker gestures", () => {
     expect(markBounds(h, measure, 2)).toEqual({ x: -28, y: 22, w: 156, h: 56 });
   });
 });
+
+describe("box gestures", () => {
+  it("a_box_draw_takes_the_gestures_fill", () => {
+    const g = { kind: "draw", tool: "box", down: { x: 0, y: 0 }, id: "b", color: "red" } as const;
+    expect(gestureMark({ ...g, fill: "tint" }, { x: 40, y: 30 })).toEqual({ id: "b", kind: "box", rect: { x: 0, y: 0, w: 40, h: 30 }, color: "red", fill: "tint" });
+    expect(gestureMark({ ...g, fill: "none" }, { x: 40, y: 30 })).toEqual({ id: "b", kind: "box", rect: { x: 0, y: 0, w: 40, h: 30 }, color: "red" });
+  });
+});
