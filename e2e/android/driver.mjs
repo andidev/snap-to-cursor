@@ -97,14 +97,14 @@ async function sendFreePhoto() {
   await step(`confirmation ${expected}`, () => page.waitFor(expected, `confirmation "${expected}"`, 120000, { exact: true }));
 }
 
-/** One side of the "Goes to" toggle, waited on until it is (or isn't) selected. */
-async function sideChecked(label, want, timeoutMs) {
+/** The "Paste at cursor" switch, waited on until it is (or isn't) on. */
+async function pasteSwitch(want, timeoutMs) {
   const end = Date.now() + timeoutMs;
   for (;;) {
-    // Each side is a <label> around a native radio input; find() reads that input's checked state.
-    const [side] = await page.find(label, { exact: true });
-    if (side && side.checked === want) return side;
-    if (Date.now() > end) throw new Error(`Goes to side ${label} is ${side ? (side.checked ? "on" : "off") : "missing"}`);
+    // A <button role="switch">; find() reads its aria-checked.
+    const [sw] = await page.find("Paste at cursor", { exact: true, role: "switch" });
+    if (sw && sw.checked === want) return sw;
+    if (Date.now() > end) throw new Error(`Paste at cursor is ${sw ? (sw.checked ? "on" : "off") : "missing"}`);
     await sleep(300);
   }
 }
@@ -184,12 +184,11 @@ const TESTS = {
 
   async testPicker() {
     await ensurePage();
-    // The orchestrator's freefolder cleanup leaves no custom folder, so the folder side reads "Downloads".
-    await step("Goes to shows Paste", () => sideChecked("Paste", true, 15000));
-    await step("tap the folder side once", async () => page.tapAt(await sideChecked("Downloads", false, 5000)));
-    await step("Goes to shows the folder", () => sideChecked("Downloads", true, 10000));
+    await step("Paste at cursor is on", () => pasteSwitch(true, 15000));
+    await step("tap Paste at cursor once", async () => page.tapAt(await pasteSwitch(true, 5000)));
+    await step("Paste at cursor is off", () => pasteSwitch(false, 10000));
     mark("picked");
-    await hold(3); // the orchestrator checks GET /api/delivery
+    await hold(3); // the orchestrator checks GET /debug/delivery
   },
 
   async testUnpair() {

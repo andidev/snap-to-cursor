@@ -42,8 +42,12 @@ const LIVENESS_PAUSE_SECS = 25;
 const UNPAIR_LIMIT_MS = 5000;
 const IMAGE_LONG_EDGE = 1568;
 const OUT_FOLDER = path.join(DATA_DIR, "e2e-out-folder"); // freefolder's custom folder, inside the dev data folder
-const SAVED_NAME = /^SnapToCursor \d{4}-\d{2}-\d{2} at \d{2}\.\d{2}\.\d{2}\.[a-z0-9]+$/i;
+// A phone photo saved to a folder, as delivery::capture_name names it.
+const SAVED_NAME = /^Phone Photo \d{4}-\d{2}-\d{2} at \d{2}\.\d{2}\.\d{2}\.[a-z0-9]+$/i;
 const COPIED_NO_TARGET = "Copied on your Mac. Press ⌘V to paste.";
+// Exact: with Paste at cursor off, the switch's hint already reads "Saved to e2e-out-folder on
+// your Mac and copied, ready to paste" before anything is sent, so a prefix would match it.
+const SAVED_AND_COPIED = "Saved to e2e-out-folder and copied";
 
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -103,7 +107,7 @@ async function debugPostJson(route, body) {
   if (!r.ok) throw new Error(`/debug/${route} ${r.status}`);
 }
 
-/** The "Goes to" setting as the phone sees it, `{mode, folder_name}`, through the debug hook. */
+/** The delivery mode ("Paste at cursor" on = paste, off = folder) as the phone sees it, `{mode, folder_name}`, through the debug hook. */
 async function delivery(mode) {
   const r = await fetch(`${DEBUG_URL}/delivery`, {
     method: mode ? "PUT" : "GET",
@@ -575,12 +579,12 @@ async function scenarioFreeFolder() {
     // Never send a capture unless the Mac is in folder mode on our folder (never Downloads).
     if (now.mode !== "folder" || now.folder_name !== "e2e-out-folder") throw new Error(`step set folder mode: got ${JSON.stringify(now)}`);
     await noPendingCards();
-    const r = await uiTest("testFreeFolder", { env: { E2E_EXPECT: "Saved to e2e-out-folder" } });
+    const r = await uiTest("testFreeFolder", { env: { E2E_EXPECT: SAVED_AND_COPIED } });
     mustPass(r, "testFreeFolder");
     const files = await until("a timestamped file in e2e-out-folder", async () => (savedFiles().length ? savedFiles() : null), 5000);
     const other = fs.readdirSync(OUT_FOLDER).filter((f) => !SAVED_NAME.test(f));
     if (other.length) throw new Error(`step saved file: unexpected file(s) ${other.join(", ")}`);
-    return `"Saved to e2e-out-folder"; ${files.join(", ")} (${fs.statSync(path.join(OUT_FOLDER, files[0])).size} bytes) (ui ${r.secs} s)`;
+    return `"${SAVED_AND_COPIED}"; ${files.join(", ")} (${fs.statSync(path.join(OUT_FOLDER, files[0])).size} bytes) (ui ${r.secs} s)`;
   } finally {
     fs.rmSync(OUT_FOLDER, { recursive: true, force: true });
     await debugPostJson("delivery-folder", { path: null }).catch((e) => log(`    cleanup: delivery-folder null: ${e.message}`));
@@ -623,7 +627,7 @@ async function scenarioFreePaste() {
 async function scenarioPicker() {
   const before = await delivery();
   try {
-    // Start from paste, so tapping the folder side is a change. Nothing is sent in this scenario.
+    // Start from paste (switch on), so one tap turns it off. Nothing is sent in this scenario.
     await delivery("paste");
     let seen = null;
     const r = await uiTest("testPicker", {
@@ -638,7 +642,7 @@ async function scenarioPicker() {
     });
     mustPass(r, "testPicker");
     if (!seen || !(await seen)) throw new Error("step GET /debug/delivery: mode did not become folder");
-    return `Goes to → folder (one tap); GET /debug/delivery mode=folder; restored ${before.mode} (ui ${r.secs} s)`;
+    return `Paste at cursor → off (one tap); GET /debug/delivery mode=folder; restored ${before.mode} (ui ${r.secs} s)`;
   } finally {
     await delivery(before.mode).catch((e) => log(`    cleanup: restore mode ${before.mode}: ${e.message}`));
   }

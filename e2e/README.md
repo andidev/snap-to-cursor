@@ -29,10 +29,10 @@ Every external command is bounded with `perl -e 'alarm N; exec …'`. Output goe
 | cancel | Take photo → shutter → Use Photo → Cancel while sending; card is back at Take photo; then Decline | capture bodies are stalled (`/debug/capture-stall`) so Cancel lands mid-upload; after Cancel the call hasn't returned, the request is still pending and no `.part` file is left; result is `The person declined: <reason>` |
 | video | Record video → about 3 s → stop → Use Video; sending starts at once | `request_video` returns 6 JPEG frames and "Video saved at … (n s)" |
 | liveness | badge goes "Reconnecting…", then "Connected" again | SSE writes are paused for 25 s; presence goes false, then true |
-| freefolder | "Take photo" with no request open → shutter → Use Photo; shows "Saved to e2e-out-folder" | creates `<dev data>/e2e-out-folder`, sets it with `/debug/delivery-folder` and `PUT /debug/delivery` mode `folder` (and checks both took before the phone sends); a file named `SnapToCursor YYYY-MM-DD at HH.MM.SS.<ext>` is there; cleanup removes the folder, sets the folder to null and restores the mode |
+| freefolder | "Take photo" with no request open → shutter → Use Photo; shows exactly "Saved to e2e-out-folder and copied" | creates `<dev data>/e2e-out-folder`, sets it with `/debug/delivery-folder` and `PUT /debug/delivery` mode `folder` (and checks both took before the phone sends); a file named `Phone Photo YYYY-MM-DD at HH.MM.SS.<ext>` is there; cleanup removes the folder, sets the folder to null and restores the mode |
 | latest | none (runs after freefolder) | MCP `get_latest_capture` returns 1 JPEG image block |
 | freepaste | as freefolder; shows exactly "Copied on your Mac. Press ⌘V to paste." | `/debug/delivery-dry-run` on, mode `paste`; the clipboard is set to text first, then `osascript -e 'clipboard info'` lists JPEG or TIFF (only the type list is read); cleanup turns dry-run off and restores the mode |
-| picker | "Goes to" shows Paste; one tap on the folder side selects it | sets mode `paste` first; `GET /debug/delivery` gives mode `folder`; restores the previous mode. Nothing is sent |
+| picker | "Paste at cursor" is on; one tap turns it off | sets mode `paste` first; `GET /debug/delivery` gives mode `folder`; restores the previous mode. Nothing is sent |
 | unpair | "This phone isn't paired anymore." is shown, badge "Not paired"; taps "Ask your Mac to pair", reports the 4-digit code, and is "Connected" again after Allow | revoke (Settings' **Unpair all…** path: a new pairing secret, no phones left); message within 5 s; presence drops; `/debug/status` shows the same `pair_code`; `/debug/pair-answer` allows it; presence comes back |
 
 Default order: pair, photo, decline, cancel, video, liveness, freefolder, latest, freepaste, picker, unpair.
@@ -52,7 +52,7 @@ Each scenario is its own UI test, `E2EUITests/test<Name>`, so it can run alone. 
   - MCP at `http://127.0.0.1:47801/mcp`
   - the debug hooks (see below)
 
-  It never calls the phone API (`/api/*`): that answers only sealed requests from a paired phone. What it used to read and set there (pending requests, the "Goes to" mode, declining a leftover request) goes through debug hooks that answer the same JSON.
+  It never calls the phone API (`/api/*`): that answers only sealed requests from a paired phone. What it used to read and set there (pending requests, the delivery mode, declining a leftover request) goes through debug hooks that answer the same JSON.
 
   It reads the pairing secret from `~/Library/Application Support/SnapToCursor-dev/pairing-secret`. Debug builds use `SnapToCursor-dev`; only the release app uses `SnapToCursor`, so a run never touches the owner's pairing or captures. A phone paired with the release app has to pair again with the debug app. Failure screenshots can show the secret. It builds the URL the way the app does: `http://<LocalHostName>.local:47800/#p=…`. Set `E2E_PAIRING_HOST` to use an IP instead.
 
@@ -66,7 +66,7 @@ Each scenario is its own UI test, `E2EUITests/test<Name>`, so it can run alone. 
   - `POST /debug/pair-answer` `{"code": string, "allow": bool}`: Settings' Allow/Deny
   - `POST /debug/delivery-folder` `{"path": string|null}`: set or clear the custom folder
   - `POST /debug/delivery-dry-run` `{"on": bool}`: paste mode copies but never posts a keystroke
-  - `GET /debug/delivery`, `PUT /debug/delivery` `{"mode": "paste"|"folder"}`: the "Goes to" setting, `{"mode", "folder_name"}`, as a phone sees it
+  - `GET /debug/delivery`, `PUT /debug/delivery` `{"mode": "paste"|"folder"}`: the "Paste at cursor" switch (on = paste, off = folder), `{"mode", "folder_name"}`, as a phone sees it
   - `GET /debug/state`: `{"pending": [...]}`, the agents' open requests
   - `POST /debug/decline/{id}` `{"reason"?}`: decline a request, as the phone's Decline does
 
