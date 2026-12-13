@@ -17,6 +17,7 @@ const INIT = {
   trim: { start_ms: 3_100, end_ms: 18_600 },
   reopened: false,
   mic: false,
+  gif: true,
   video_url: "rec://localhost/rec_abc/take.mov",
   width: 1120,
   height: 840,
@@ -149,6 +150,17 @@ describe("video editor", () => {
       fireEvent.click(gif);
     });
     expect(gif.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("gif_disabled_for_a_video_that_is_not_a_screen_recording", async () => {
+    init = { ...INIT, reopened: true, gif: false, format: "gif" };
+    await mount();
+    const gif = screen.getByRole("button", { name: "GIF" }) as HTMLButtonElement;
+    expect(gif.disabled).toBe(true);
+    expect(gif.title).toBe("GIFs are made from screen recordings only");
+    expect(screen.getByText("GIFs are made from screen recordings only")).toBeTruthy();
+    // A saved GIF choice falls back to MP4.
+    expect(screen.getByRole("button", { name: "MP4" }).getAttribute("aria-pressed")).toBe("true");
   });
 
   it("gif_under_thirty_seconds_is_enabled_without_the_hint", async () => {

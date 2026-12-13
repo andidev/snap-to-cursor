@@ -99,6 +99,9 @@ pub struct EditorInit {
     pub trim: Trim,
     pub reopened: bool,
     pub mic: bool,
+    /// A GIF can be made: false for a video opened from a card ([`RecSession::open_video`]),
+    /// which has no frames for one.
+    pub gif: bool,
 }
 
 /// A video file's length and size, read before it opens in the editor ([`RecSession::open_video`]).
@@ -169,6 +172,9 @@ struct Take {
     /// A video opened from a card's Edit: Done saves `<stem> edited.<ext>` beside this file
     /// (and copies it) instead of saving to the save folder.
     save_as: Option<PathBuf>,
+    /// Made by [`RecSession::open_video`] and not exported since: its folder only holds a link
+    /// to (or a copy of) the file, so Esc removes it.
+    scratch: bool,
     /// Picked with ⌥: Stop exports at once in the last format, with no editor.
     skip_editor: bool,
     /// The mic's level while it recorded, one byte (0–255) per [`LEVEL_SLOT_MS`] of take time;
@@ -206,6 +212,7 @@ impl Take {
             trim: m.trim,
             reopened: self.reopened,
             mic: matches!(m.audio, Audio::Mic | Audio::Both),
+            gif: self.save_as.is_none(),
         }
     }
 }
@@ -778,6 +785,7 @@ impl RecSession {
             tap: None,
             reopened: false,
             save_as: None,
+            scratch: false,
             skip_editor: std::mem::take(&mut st.skip_editor),
             levels: Vec::new(),
         });
@@ -1227,7 +1235,8 @@ impl RecSession {
         m.trim
     }
 
-    /// Esc (or the close button) in the editor. A reopened recording just closes. A fresh
+    /// Esc (or the close button) in the editor. A video just opened from a card goes, with its
+    /// folder (the file itself is left alone). A reopened recording just closes. A fresh
     /// take is discarded at once when 10 s or shorter and untrimmed; otherwise on a second Esc.
     pub fn esc(&self) -> Ask {
         let mut st = self.lock();
@@ -1235,6 +1244,12 @@ impl RecSession {
             return Ask::None;
         }
         let take = st.take.as_ref().expect("a take while editing");
+        if take.scratch {
+            let dir = take.dir.clone();
+            st.opened.remove(&dir);
+            self.drop_take(&mut st);
+            return Ask::None;
+        }
         if take.reopened {
             st.take = None;
             self.set_phase(&mut st, Phase::Idle);
@@ -1265,6 +1280,9 @@ impl RecSession {
         anyhow::ensure!(st.phase == Phase::Editing, "No recording is open");
         let take = st.take.as_mut().expect("a take while editing");
         let trim = take.media().trim;
+        if format == Format::Gif && take.save_as.is_some() {
+            anyhow::bail!("GIFs are made from screen recordings only");
+        }
         if format == Format::Gif && trim.end_ms - trim.start_ms > MAX_GIF_MS {
             anyhow::bail!("GIFs are kept under 30 s; trim to enable");
         }
@@ -1633,6 +1651,7 @@ impl RecSession {
             tap: None,
             reopened: true,
             save_as,
+            scratch: false,
             skip_editor: false,
             levels: Vec::new(),
         };
@@ -1675,6 +1694,7 @@ impl RecSession {
             tap: None,
             reopened: true,
             save_as: Some(file.to_path_buf()),
+            scratch: true,
             skip_editor: false,
             levels: Vec::new(),
         };
@@ -3592,6 +3612,26 @@ mod tests {
         assert!(r.rec.exported_from.lock().unwrap().is_none());
         assert_eq!(names(file.parent().unwrap()), ["IMG_2.MOV"]);
         assert_eq!(std::fs::read(&file).unwrap(), b"phone video");
+        // Its take folder held only a link to the file: it goes.
+        assert!(names(&r._d.path().join("captures")).is_empty());
+    }
+
+    #[test]
+    fn an_opened_video_offers_no_gif() {
+        let r = rig();
+        let file = phone_video(&r, "IMG_2.MOV");
+        let init = r.s.open_video(&file, probe()).unwrap();
+        assert!(!init.gif);
+        let e = r.s.done(Format::Gif).unwrap_err();
+        assert_eq!(e.to_string(), "GIFs are made from screen recordings only");
+        assert_eq!(r.s.phase(), Phase::Editing);
+        // Screen recordings, fresh or reopened, still offer one.
+        r.s.esc();
+        let (_, init) = take(&r, 5_000);
+        assert!(init.gif);
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert!(r.s.reopen_last().unwrap().gif);
     }
 
     #[test]

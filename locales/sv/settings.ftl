@@ -384,6 +384,7 @@ rec-resume = Fortsätt
 rec-save-failed = Det gick inte att spara inspelningen: { $error }.
 rec-esc-again = Tryck på <b>Esc</b> igen för att slänga inspelningen
 rec-gif-limit = GIF:ar hålls under 30 s; trimma för att aktivera
+rec-gif-unavailable = GIF:ar görs bara av skärminspelningar
 rec-gif-hint = GIF: spelas överallt, utan ljud
 # $format is MP4 or WebM.
 rec-video-hint = { $format }: liten, med ljud

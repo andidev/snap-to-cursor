@@ -393,6 +393,7 @@ rec-resume = Resume
 rec-save-failed = Couldn't save the recording: { $error }.
 rec-esc-again = Press <b>Esc</b> again to discard this recording
 rec-gif-limit = GIFs are kept under 30 s; trim to enable
+rec-gif-unavailable = GIFs are made from screen recordings only
 rec-gif-hint = GIF: plays everywhere, no sound
 # $format is MP4 or WebM.
 rec-video-hint = { $format }: small, with sound

@@ -384,6 +384,7 @@ rec-resume = Reanudar
 rec-save-failed = No se pudo guardar la grabación: { $error }.
 rec-esc-again = Pulsa <b>Esc</b> otra vez para descartar esta grabación
 rec-gif-limit = Los GIF se limitan a menos de 30 s; recorta para activarlo
+rec-gif-unavailable = Los GIF solo se crean a partir de grabaciones de pantalla
 rec-gif-hint = GIF: se reproduce en todas partes, sin sonido
 # $format is MP4 or WebM.
 rec-video-hint = { $format }: pequeño, con sonido

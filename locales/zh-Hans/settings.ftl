@@ -384,6 +384,7 @@ rec-resume = 继续
 rec-save-failed = 无法保存录屏：{ $error }。
 rec-esc-again = 再按一次 <b>Esc</b> 将丢弃此录屏
 rec-gif-limit = GIF 需短于 30 秒；请裁剪后再启用
+rec-gif-unavailable = GIF 只能由屏幕录制生成
 rec-gif-hint = GIF：随处可播放，无声音
 # $format is MP4 or WebM.
 rec-video-hint = { $format }：体积小，有声音

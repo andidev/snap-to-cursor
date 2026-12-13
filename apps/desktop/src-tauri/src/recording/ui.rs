@@ -2795,6 +2795,7 @@ mod tests {
             trim: Trim { start_ms: 0, end_ms: 1_000 },
             reopened: false,
             mic,
+            gif: true,
         };
         let rec = FakeRecorder::default();
         // Unsupported here: the video's own sound.
@@ -4053,6 +4054,7 @@ mod tests {
             trim: Trim { start_ms: 0, end_ms: 21_400 },
             reopened: false,
             mic: true,
+            gif: true,
         };
         let cfg = RecordingConfig {
             format: Format::Gif,
@@ -4091,6 +4093,7 @@ mod tests {
             trim: Trim { start_ms: 0, end_ms: 21_400 },
             reopened: false,
             mic: false,
+            gif: true,
         };
         assert_eq!(
             editor_view(init, &RecordingConfig::default(), None, "MP4").take_bytes,
