@@ -2144,26 +2144,11 @@ pub async fn recording_ready(
     frame: Option<Rect>,
     skip_editor: Option<bool>,
 ) -> Result<(), String> {
-    let skip = skip_editor.unwrap_or(false);
     blocking(&app, |r| can_take_pick(r.supported(), r.session.phase())).await??;
     crate::screenshot::ui::end_pick_for_recording(&app);
     let resized = blocking(&app, move |r| {
         *r.picked_frame.lock().unwrap() = frame;
-        match r.session.phase() {
-            Phase::Ready | Phase::Countdown => r.session.set_source(source).map(|()| {
-                r.session.set_skip_editor(skip);
-                true
-            }),
-            // One step: no frame of the ready control shows before the countdown or the take.
-            // ⌥ is set once ready (a failed ready leaves another take's alone), before the take.
-            _ => r
-                .session
-                .ready(source)
-                .map(|()| r.session.set_skip_editor(skip))
-                .and_then(|()| r.session.record())
-                .map(|()| false),
-        }
-        .map_err(|e| format!("{e:#}"))
+        take_pick(&r.session, source, skip_editor).map_err(|e| format!("{e:#}"))
     })
     .await??;
     // Only phase changes and the countdown's ticks send the state: a resize while ready (after
@@ -2173,6 +2158,28 @@ pub async fn recording_ready(
         let _ = app.emit(STATE_EVENT, &st);
     }
     Ok(())
+}
+
+/// A pick (or, while ready or counting down, a resize) of `source`: true for a resize. A pick
+/// readies and records in one step, so no frame of the ready control shows before the countdown
+/// or the take; ⌥ (`skip_editor`, absent meaning no) is set once ready, so a refused ready leaves
+/// another take's alone. A resize is no pick: it changes ⌥ only when it says so.
+fn take_pick(session: &RecSession, source: Source, skip_editor: Option<bool>) -> anyhow::Result<bool> {
+    match session.phase() {
+        Phase::Ready | Phase::Countdown => {
+            session.set_source(source)?;
+            if let Some(skip) = skip_editor {
+                session.set_skip_editor(skip);
+            }
+            Ok(true)
+        }
+        _ => {
+            session.ready(source)?;
+            session.set_skip_editor(skip_editor.unwrap_or(false));
+            session.record()?;
+            Ok(false)
+        }
+    }
 }
 
 /// ● Record (or the countdown's end). On Linux the ready control goes first: the portal can't
@@ -2810,6 +2817,38 @@ mod tests {
         s.ready(Source::Display { id: 1 }).unwrap();
         s.record().unwrap();
         assert_eq!(s.phase(), Phase::Recording);
+    }
+
+    /// ⌥ at the pick survives a resize of the area while waiting for the key (which sends no
+    /// skipEditor); a pick without it opens the editor.
+    #[test]
+    fn a_resize_keeps_the_picks_skip_editor() {
+        let d = tempfile::tempdir().unwrap();
+        let settings = RecordingSettings::load(&d.path().join(RECORDING_FILE));
+        settings.update(|c| c.start = StartMode::Key).unwrap();
+        let s = RecSession::new(
+            Arc::new(Store::new(d.path().join("captures"))),
+            settings,
+            Arc::new(FakeRecorder::default()),
+            Arc::new(Plenty),
+            Arc::new(LatestCapture::default()),
+            Arc::new(NoDeliver),
+        );
+        let area = |w| Source::Area {
+            display: 1,
+            rect: Rect { x: 0.0, y: 0.0, w, h: 100.0 },
+        };
+        assert!(!take_pick(&s, area(100.0), Some(true)).unwrap());
+        assert_eq!(s.phase(), Phase::Countdown);
+        // The resize.
+        assert!(take_pick(&s, area(200.0), None).unwrap());
+        s.record().unwrap();
+        assert!(matches!(s.stop().unwrap(), StopOutcome::Exporting(_)));
+        s.wait_export();
+        // A pick without ⌥.
+        assert!(!take_pick(&s, area(100.0), None).unwrap());
+        s.record().unwrap();
+        assert!(matches!(s.stop().unwrap(), StopOutcome::Editing(_)));
     }
 
     /// A portal with no answer yet is asked again soon, then at most once a minute.
