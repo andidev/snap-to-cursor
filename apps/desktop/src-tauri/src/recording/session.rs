@@ -100,6 +100,25 @@ pub struct EditorInit {
     pub mic: bool,
 }
 
+/// What Stop led to: the editor, or (a take picked with ⌥) its export, at once.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopOutcome {
+    Editing(EditorInit),
+    Exporting(JobId),
+}
+
+#[cfg(test)]
+impl StopOutcome {
+    /// The editor's init; panics on an export.
+    pub fn editing(self) -> EditorInit {
+        match self {
+            StopOutcome::Editing(init) => init,
+            StopOutcome::Exporting(id) => panic!("expected the editor, got export {id}"),
+        }
+    }
+}
+
 /// Milliseconds from any fixed point; injectable so tests don't sleep.
 pub trait Clock: Send + Sync {
     fn now_ms(&self) -> u64;
@@ -138,6 +157,8 @@ struct Take {
     /// session's, so the pill's ticker never waits on one. Emptied when the take stops.
     tap: Option<Arc<Mutex<Option<TapWriter>>>>,
     reopened: bool,
+    /// Picked with ⌥: Stop exports at once in the last format, with no editor.
+    skip_editor: bool,
     /// The mic's level while it recorded, one byte (0–255) per [`LEVEL_SLOT_MS`] of take time;
     /// saved as [`LEVELS_FILE`] when the take stops, for the editor's waveform.
     levels: Vec<u8>,
@@ -205,6 +226,9 @@ struct State {
     key_wait: bool,
     /// Takes started so far: a restart is a new take even where no other phase shows between.
     takes: u64,
+    /// The pick was made with ⌥: the next take skips the editor. Moves into that take when it
+    /// starts, and is cleared whenever the session goes Idle.
+    skip_editor: bool,
 }
 
 /// One export, from Done until it ends. Its id also names its part files.
@@ -219,6 +243,8 @@ struct Job {
     pct: u8,
     /// The display the take was on ([`source_display`]).
     display: Option<u32>,
+    /// The take skipped the editor ([`JobEnd::skipped_editor`]).
+    skipped_editor: bool,
 }
 
 /// An export still running, for the UI.
@@ -277,6 +303,8 @@ pub struct JobEnd {
     pub partial: bool,
     /// The display the take was on ([`source_display`]).
     pub display: Option<u32>,
+    /// The take was picked with ⌥ and went straight to export: its Done card offers Edit.
+    pub skipped_editor: bool,
 }
 
 pub struct RecSession {
@@ -352,6 +380,7 @@ impl RecSession {
                 exports: Vec::new(),
                 key_wait: false,
                 takes: 0,
+                skip_editor: false,
             }),
             starting: Mutex::new(Starting::default()),
             phase_tx: watch::channel(Phase::Idle).0,
@@ -384,6 +413,9 @@ impl RecSession {
         }
         if phase != Phase::Editing {
             st.ask = Ask::None;
+        }
+        if phase == Phase::Idle {
+            st.skip_editor = false;
         }
         self.phase_tx.send_replace(phase);
     }
@@ -605,6 +637,12 @@ impl RecSession {
         Store::read_recording_record(&dir).ok()
     }
 
+    /// The pick was made with ⌥ (or not): the take it starts skips the editor. Cleared when the
+    /// take starts and whenever the session goes Idle, so every other start opens the editor.
+    pub fn set_skip_editor(&self, skip: bool) {
+        self.lock().skip_editor = skip;
+    }
+
     /// A pick in Video mode: shows the ready state for `source`.
     pub fn ready(&self, source: Source) -> anyhow::Result<()> {
         anyhow::ensure!(self.recorder.supported(), unsupported());
@@ -723,6 +761,7 @@ impl RecSession {
             computer_audio_muted: false,
             tap: None,
             reopened: false,
+            skip_editor: std::mem::take(&mut st.skip_editor),
             levels: Vec::new(),
         });
         self.set_phase(st, Phase::Recording);
@@ -788,16 +827,18 @@ impl RecSession {
         self.set_phase(&mut st, Phase::Recording);
     }
 
-    /// Ends the take and opens the editor; a take still starting is cancelled instead.
-    pub fn stop(&self) -> anyhow::Result<EditorInit> {
+    /// Ends the take and opens the editor (or, picked with ⌥, exports it); a take still
+    /// starting is cancelled instead.
+    pub fn stop(&self) -> anyhow::Result<StopOutcome> {
         anyhow::ensure!(!self.cancel_start(), "The recording hadn't started yet: it's cancelled");
         let mut st = self.lock();
         self.stop_locked(&mut st)
     }
 
-    /// Ends the take and opens the editor. If the recorder can't stop, the record says why
-    /// and the session is Idle.
-    fn stop_locked(&self, st: &mut State) -> anyhow::Result<EditorInit> {
+    /// Ends the take and opens the editor, or for a take picked with ⌥ exports it at once in
+    /// the last format (MP4 for a GIF over [`MAX_GIF_MS`]). If the recorder can't stop, the
+    /// record says why and the session is Idle.
+    fn stop_locked(&self, st: &mut State) -> anyhow::Result<StopOutcome> {
         anyhow::ensure!(
             matches!(st.phase, Phase::Recording | Phase::Paused),
             "Nothing is recording"
@@ -829,6 +870,7 @@ impl RecSession {
                     file: None,
                     partial: false,
                     display,
+                    skipped_editor: false,
                 });
                 return Err(e);
             }
@@ -868,15 +910,25 @@ impl RecSession {
                 eprintln!("writing {LEVELS_FILE} failed: {e}");
             }
         }
+        st.disk_warning = false;
+        if take.skip_editor {
+            let mut format = self.settings.get().format;
+            if format == Format::Gif && info.duration_ms > MAX_GIF_MS {
+                format = Format::Mp4;
+            }
+            st.take = Some(take);
+            // Editing without telling anyone: the editor never opens (done_locked goes Idle).
+            st.phase = Phase::Editing;
+            return self.done_locked(st, format).map(StopOutcome::Exporting);
+        }
         // Ready to paste at once, as the take is; Done copies the trimmed export over it.
         if let Err(e) = self.deliver.clipboard_file(&info.path) {
             eprintln!("copying the take failed: {e:#}");
         }
         let init = take.init();
         st.take = Some(take);
-        st.disk_warning = false;
         self.set_phase(st, Phase::Editing);
-        Ok(init)
+        Ok(StopOutcome::Editing(init))
     }
 
     /// The editor's state while Editing (after an automatic stop too).
@@ -1209,12 +1261,14 @@ impl RecSession {
         self.latest.set(take.record.clone());
         let id = Self::new_job_id(st);
         let display = source_display(&take.media().source);
+        let skipped_editor = take.skip_editor;
         st.jobs.push(Job {
             id,
             dir: take.dir.clone(),
             format,
             pct: 0,
             display,
+            skipped_editor,
         });
         st.last = Some(take.dir.clone());
         self.set_phase(st, Phase::Idle);
@@ -1258,6 +1312,7 @@ impl RecSession {
                     file: None,
                     partial: false,
                     display,
+                    skipped_editor,
                 });
                 Err(e.into())
             }
@@ -1320,6 +1375,7 @@ impl RecSession {
             file,
             partial,
             display: job.display,
+            skipped_editor: job.skipped_editor,
         });
     }
 
@@ -1453,6 +1509,7 @@ impl RecSession {
             file: None,
             partial: false,
             display: job.display,
+            skipped_editor: job.skipped_editor,
         });
     }
 
@@ -1547,6 +1604,7 @@ impl RecSession {
             computer_audio_muted: false,
             tap: None,
             reopened: true,
+            skip_editor: false,
             levels: Vec::new(),
         };
         let init = take.init();
@@ -1872,7 +1930,7 @@ mod tests {
         r.rec.duration_ms.store(ms, Ordering::SeqCst);
         let dir = start(r);
         r.clock.advance(ms);
-        let init = r.s.stop().unwrap();
+        let init = r.s.stop().unwrap().editing();
         assert_eq!(r.s.phase(), Phase::Editing);
         (dir, init)
     }
@@ -2119,7 +2177,7 @@ mod tests {
         assert_eq!(r.s.phase(), Phase::Recording);
         assert_eq!(r.s.recording_mic(), Some(false));
         r.clock.advance(3_000);
-        let init = r.s.stop().unwrap();
+        let init = r.s.stop().unwrap().editing();
         // The take holds the mic up to the unplug; the record says when it stopped.
         assert!(init.mic);
         let m = record(&dir).media.unwrap();
@@ -2264,7 +2322,7 @@ mod tests {
             assert_eq!(opts.mic_device, None, "{perm:?}");
             assert_eq!(r.s.recording_mic(), Some(false));
             r.clock.advance(3_000);
-            let init = r.s.stop().unwrap();
+            let init = r.s.stop().unwrap().editing();
             assert!(!init.mic);
             assert_eq!(record(&dir).media.unwrap().audio, Audio::None);
             // The setting stays on, for when the permission is given.
@@ -3186,5 +3244,113 @@ mod tests {
                 end_ms: 21_000
             }
         );
+    }
+
+    /// A stopped take of `ms` held with ⌥ at pick time: exported at once; the job's id.
+    fn skipped_take(r: &Rig, ms: u64) -> (PathBuf, JobId) {
+        r.rec.duration_ms.store(ms, Ordering::SeqCst);
+        r.s.set_skip_editor(true);
+        let dir = start(r);
+        r.clock.advance(ms);
+        let StopOutcome::Exporting(id) = r.s.stop().unwrap() else {
+            panic!("a skipped take opened the editor");
+        };
+        (dir, id)
+    }
+
+    #[test]
+    fn a_skipped_take_exports_at_stop_in_the_last_format() {
+        let r = rig();
+        let ends = r.s.export_ends();
+        let (dir, id) = skipped_take(&r, 5_000);
+        assert_eq!(r.s.phase(), Phase::Idle);
+        r.s.wait_export();
+        let end = ends.try_recv().unwrap().job.unwrap();
+        assert_eq!((end.id, end.dir.clone()), (id, dir.clone()));
+        assert_eq!(end.format, r.settings.get().format);
+        assert_eq!(end.export, Export::Ready);
+        assert!(end.skipped_editor);
+        // Only the export is copied, not the untrimmed take first.
+        assert_eq!(*r.deliver.clipboard.lock().unwrap(), vec![dir.join("video.mp4")]);
+        // The next take, from anywhere else, opens the editor again.
+        take(&r, 5_000);
+    }
+
+    #[test]
+    fn skip_survives_a_countdown() {
+        for mode in [StartMode::Countdown, StartMode::Key] {
+            let r = rig();
+            r.settings.update(|c| c.start = mode).unwrap();
+            r.rec.duration_ms.store(5_000, Ordering::SeqCst);
+            r.s.set_skip_editor(true);
+            r.s.ready(src()).unwrap();
+            r.s.record().unwrap();
+            assert_eq!(r.s.phase(), Phase::Countdown);
+            r.s.record().unwrap();
+            assert_eq!(r.s.phase(), Phase::Recording);
+            assert!(matches!(r.s.stop().unwrap(), StopOutcome::Exporting(_)));
+            r.s.wait_export();
+        }
+    }
+
+    #[test]
+    fn a_normal_take_still_opens_the_editor() {
+        let r = rig();
+        let ends = r.s.export_ends();
+        r.rec.duration_ms.store(5_000, Ordering::SeqCst);
+        start(&r);
+        assert!(matches!(r.s.stop().unwrap(), StopOutcome::Editing(_)));
+        assert_eq!(r.s.phase(), Phase::Editing);
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert!(!ends.try_recv().unwrap().job.unwrap().skipped_editor);
+    }
+
+    #[test]
+    fn a_skipped_gif_over_30s_exports_mp4() {
+        let r = rig();
+        r.settings.update(|c| c.format = Format::Gif).unwrap();
+        let ends = r.s.export_ends();
+        skipped_take(&r, 31_000);
+        r.s.wait_export();
+        let end = ends.try_recv().unwrap().job.unwrap();
+        assert_eq!((end.format, end.export), (Format::Mp4, Export::Ready));
+        // The setting is left alone.
+        assert_eq!(r.settings.get().format, Format::Gif);
+    }
+
+    /// ⌥ is for the take picked with it: a pick cancelled, a take discarded or restarted
+    /// leaves the next take to the editor.
+    #[test]
+    fn skip_is_reset_when_the_pick_or_take_ends() {
+        let r = rig();
+        r.rec.duration_ms.store(5_000, Ordering::SeqCst);
+        // Cancelled while counting down.
+        r.settings.update(|c| c.start = StartMode::Countdown).unwrap();
+        r.s.set_skip_editor(true);
+        r.s.ready(src()).unwrap();
+        r.s.record().unwrap();
+        r.s.cancel_countdown();
+        r.settings.update(|c| c.start = StartMode::Now).unwrap();
+        start(&r);
+        assert!(matches!(r.s.stop().unwrap(), StopOutcome::Editing(_)));
+        r.s.esc();
+        assert_eq!(r.s.phase(), Phase::Idle);
+        // A restart is a new take, which opens the editor.
+        r.s.set_skip_editor(true);
+        start(&r);
+        r.s.restart();
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert!(matches!(r.s.stop().unwrap(), StopOutcome::Editing(_)));
+    }
+
+    #[test]
+    fn stop_outcome_reaches_the_page_as_editing_or_exporting() {
+        let r = rig();
+        let (_, init) = take(&r, 5_000);
+        let editing = serde_json::to_value(StopOutcome::Editing(init.clone())).unwrap();
+        assert_eq!(editing, serde_json::json!({ "editing": init }));
+        let exporting = serde_json::to_value(StopOutcome::Exporting(4)).unwrap();
+        assert_eq!(exporting, serde_json::json!({ "exporting": 4 }));
     }
 }

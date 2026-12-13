@@ -36,7 +36,7 @@ use crate::recording::recorder::{
     RECORDING_CONTROLS_TITLE,
 };
 use crate::recording::session::{
-    Ask, EditorInit, ExportEnd, ExportStatus, JobEnd, JobId, Phase, RecSession,
+    Ask, EditorInit, ExportEnd, ExportStatus, JobEnd, JobId, Phase, RecSession, StopOutcome,
 };
 use crate::recording::settings::{RecordingConfig, RecordingSettings, StartMode};
 use crate::recording::tray::{self, menu_model, TrayMenu};
@@ -636,7 +636,8 @@ pub fn tray_title(
 
 /// The record shortcut: Idle opens the picker in Video mode, Ready or Countdown goes back to
 /// nothing (the same shortcut closes what it opened), Recording or Paused stops (the editor
-/// then opens), Editing asks the editor to finish. Blocks while stopping.
+/// then opens, or for a take picked with ⌥ its export starts), Editing asks the editor to
+/// finish. Blocks while stopping.
 pub fn on_record_shortcut(session: &RecSession) -> ShortcutAction {
     if session.cancel_start() {
         return ShortcutAction::Cancelled;
@@ -1611,7 +1612,7 @@ fn export_card(status: &ExportStatus, video_ext: &str, folder: &str) -> Card {
 /// An ended export's card, or `None` for a cancel (its card just goes). Done says
 /// "GIF copied" and where it was saved. Half a delivery is a failure with no buttons, in the
 /// end's note, which names the missing half. Failed offers Try again, Open in editor, and for a
-/// GIF Save as MP4.
+/// GIF Save as MP4. Done offers Edit (Open in editor) when the take skipped the editor (⌥).
 fn end_card(end: &JobEnd, video_ext: &str) -> Option<Card> {
     let format = card_format_name(end.format, video_ext);
     let (status, title, detail, actions) = match &end.export {
@@ -1639,7 +1640,14 @@ fn end_card(end: &JobEnd, video_ext: &str) -> Option<Card> {
                 crate::card::place(&folder, &name)
             });
             let title = t("rec-card-copied", &[("format", format.into())]);
-            (CardStatus::Done, title, detail, Vec::new())
+            let actions = if end.skipped_editor {
+                vec![CardAction::OpenInEditor {
+                    dir: end.dir.clone(),
+                }]
+            } else {
+                Vec::new()
+            };
+            (CardStatus::Done, title, detail, actions)
         }
     };
     Some(Card {
@@ -2127,21 +2135,33 @@ async fn blocking<T: Send + 'static>(
 /// The picker's finish in Video mode: picking ends and the recording starts on `source`, after
 /// the countdown when it is on. `frame` is a picked window's frame (global points). Called again
 /// while ready or counting down, it changes the source (the area was resized). The ready
-/// control shows only when the start fails (its error and Record to try again).
+/// control shows only when the start fails (its error and Record to try again). `skip_editor`:
+/// the pick was made with ⌥, so Stop exports the take at once instead of opening the editor.
 #[tauri::command]
 pub async fn recording_ready(
     app: AppHandle,
     source: Source,
     frame: Option<Rect>,
+    skip_editor: Option<bool>,
 ) -> Result<(), String> {
+    let skip = skip_editor.unwrap_or(false);
     blocking(&app, |r| can_take_pick(r.supported(), r.session.phase())).await??;
     crate::screenshot::ui::end_pick_for_recording(&app);
     let resized = blocking(&app, move |r| {
         *r.picked_frame.lock().unwrap() = frame;
         match r.session.phase() {
-            Phase::Ready | Phase::Countdown => r.session.set_source(source).map(|()| true),
+            Phase::Ready | Phase::Countdown => r.session.set_source(source).map(|()| {
+                r.session.set_skip_editor(skip);
+                true
+            }),
             // One step: no frame of the ready control shows before the countdown or the take.
-            _ => r.session.ready(source).and_then(|()| r.session.record()).map(|()| false),
+            // ⌥ is set once ready (a failed ready leaves another take's alone), before the take.
+            _ => r
+                .session
+                .ready(source)
+                .map(|()| r.session.set_skip_editor(skip))
+                .and_then(|()| r.session.record())
+                .map(|()| false),
         }
         .map_err(|e| format!("{e:#}"))
     })
@@ -2199,7 +2219,7 @@ pub async fn recording_cancel_countdown(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn recording_stop(app: AppHandle) -> Result<EditorInit, String> {
+pub async fn recording_stop(app: AppHandle) -> Result<StopOutcome, String> {
     blocking(&app, |r| r.session.stop().map_err(|e| format!("{e:#}"))).await?
 }
 
@@ -3246,6 +3266,7 @@ mod tests {
             file: None,
             partial: false,
             display: None,
+            skipped_editor: false,
         }
     }
 
@@ -3293,6 +3314,7 @@ mod tests {
             file: None,
             partial: false,
             display: None,
+            skipped_editor: false,
         }
     }
 
@@ -3318,6 +3340,23 @@ mod tests {
         assert_eq!(card.display, None);
         e.display = Some(2);
         assert_eq!(end_card(&e, "mp4").unwrap().display, Some(2));
+    }
+
+    /// A take picked with ⌥ skipped the editor: its Done card offers Edit, which reopens it.
+    #[test]
+    fn end_card_of_a_skipped_take_offers_edit() {
+        let dir = PathBuf::from("/takes/a");
+        let mut e = gif_end(&dir, Export::Ready);
+        e.skipped_editor = true;
+        let card = end_card(&e, "mp4").unwrap();
+        assert_eq!(card.status, CardStatus::Done);
+        assert_eq!(card.actions, [CardAction::OpenInEditor { dir: dir.clone() }]);
+        // Half a delivery stays a failure with no buttons; a failure keeps its own.
+        e.partial = true;
+        assert!(end_card(&e, "mp4").unwrap().actions.is_empty());
+        let mut failed = gif_end(&dir, failed_with("disk full"));
+        failed.skipped_editor = true;
+        assert_eq!(end_card(&failed, "mp4").unwrap().actions.len(), 3);
     }
 
     /// A failed stop, or an export thread that never started: with cards off, one
@@ -3931,7 +3970,7 @@ mod tests {
         s.esc();
         // A fresh take has none.
         recording(&s);
-        let init = s.stop().unwrap();
+        let init = s.stop().unwrap().editing();
         assert_eq!(
             editor_view(init, &RecordingConfig::default(), None, "MP4").failed,
             None
