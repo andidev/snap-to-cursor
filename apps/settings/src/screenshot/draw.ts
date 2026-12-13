@@ -3,7 +3,8 @@
 import { paintHide } from "./hide";
 import { curveSegments, headFrom } from "./curve";
 import { markBounds } from "./gesture";
-import { arrowPoints, COLORS, normalizeBox, SIZE_SCALE, stepLabel, stepLabels, type ArrowMark, type Box, type Color, type Mark, type Measure, type Pt, type Size, type StepMark } from "./marks";
+import { groundBlend, MARKER_ALPHA } from "./marker";
+import { arrowPoints, COLORS, isHighlight, MARKER_COLORS, markerWidth, normalizeBox, SIZE_SCALE, stepLabel, stepLabels, type ArrowMark, type Box, type Color, type Mark, type Measure, type Pt, type Size, type StepMark } from "./marks";
 import { layoutText, LINE_HEIGHT } from "./text";
 
 const OUTLINE_DARK = "#15171c";
@@ -135,6 +136,24 @@ export function drawDoc(
     if (r) paintHide(ctx, img, m.id, m.look ?? "blur", r, frame.w, frame.h, density);
   }
 
+  // Highlights: right after Hide, under every other mark. Each picks its blend from the image and
+  // Hide under it, all before any is painted, so one highlight never sways another.
+  const highlights = marks.filter(isHighlight).filter((m) => MARKER_COLORS.includes(m.color));
+  const blends = highlights.map((m) => groundBlend(ctx, m, { w: frame.w, h: frame.h }));
+  highlights.forEach((m, i) => {
+    ctx.save();
+    ctx.globalCompositeOperation = blends[i];
+    ctx.globalAlpha = MARKER_ALPHA[blends[i]][m.color];
+    ctx.strokeStyle = COLORS[m.color];
+    ctx.lineWidth = markerWidth(density, m.size);
+    ctx.lineCap = "butt";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    smoothPath(ctx, m.points);
+    ctx.stroke();
+    ctx.restore();
+  });
+
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
 
@@ -170,7 +189,7 @@ export function drawDoc(
   }
 
   for (const m of marks) {
-    if (m.kind !== "pencil") continue;
+    if (m.kind !== "pencil" || isHighlight(m)) continue;
     const mw = widthOf(m, w);
     for (const p of passes(m.color, mw)) {
       ctx.strokeStyle = p.style;
@@ -282,8 +301,9 @@ export function exportRect(
   let y1 = height;
   for (const m of marks) {
     if (m.kind === "blur") continue; // only ever blurs the image itself
-    const b = markBounds(m, measureText);
-    const pad = widthOf(m, w) * 3;
+    const b = markBounds(m, measureText, density);
+    // A highlight's bounds already hold its band; it has no outline or heads to make room for.
+    const pad = isHighlight(m) ? 0 : widthOf(m, w) * 3;
     x0 = Math.min(x0, b.x - pad);
     y0 = Math.min(y0, b.y - pad);
     x1 = Math.max(x1, b.x + b.w + pad);
