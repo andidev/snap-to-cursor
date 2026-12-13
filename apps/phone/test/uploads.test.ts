@@ -202,6 +202,7 @@ describe("uploads in pieces", () => {
     expect(computer.finished).toHaveLength(1);
   });
 
+  // Four minutes of retries each encrypt a real 4 MiB piece: ~3 s here, longer on CI runners.
   it("after_a_drop_it_continues_from_the_missing_pieces", async () => {
     // Review Focus 2: Wi-Fi lost mid-video, then the screen locked; back within 10 minutes it
     // continues from the pieces the computer is missing, not from the start.
@@ -245,7 +246,7 @@ describe("uploads in pieces", () => {
     expect(computer.finished[0].bytes).toEqual(await bytesOf(f));
     expect(onWaiting).toHaveBeenLastCalledWith(false);
     expect(onProgress).toHaveBeenLastCalledWith(100);
-  });
+  }, 30_000);
 
   it("after_ten_minutes_it_offers_send_again", async () => {
     const onWaiting = vi.fn();
