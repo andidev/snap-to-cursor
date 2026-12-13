@@ -11,8 +11,9 @@ on:
         required: true
         type: string
 
-permissions:
-  contents: read
+# No permissions block here or on the job: a called workflow can only lower what its caller grants,
+# and asking for more than a caller gives fails the whole run at startup. So the token is exactly
+# what release.yml's calling job grants: read for a dry run, write for a v* tag.
 
 jobs:
   build:
@@ -28,10 +29,6 @@ jobs:
     # environment, so the dependencies it builds never see the real keys; it signs with
     # throwaway ones instead (docs/release.md, "The release environment").
     environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || '' }}
-    permissions:
-      # Create the draft release and upload to it. A dry run's caller grants read only, so its
-      # token can't write to the repository whatever runs during the build.
-      contents: write
     defaults:
       run:
         shell: bash
