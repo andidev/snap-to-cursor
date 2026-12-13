@@ -33,8 +33,22 @@ export type TextMark = { id: string; kind: "text"; at: Pt; text: string; width?:
 export type Heads = "end" | "both" | "none";
 /** An arrow: a smooth curve from `from` through its bends (`via`, in order) to `to`. */
 export type ArrowMark = { id: string; kind: "arrow"; from: Pt; to: Pt; via?: Pt[]; heads: Heads; color: Color; size?: Size };
-/** A freehand line (Figma's Pencil): the pointer's path, drawn smoothed. */
-export type PencilMark = { id: string; kind: "pencil"; points: Pt[]; color: Color; size?: Size };
+/**
+ * A freehand line (Figma's Pencil): the pointer's path, drawn smoothed. With `highlighter` it is a
+ * Marker highlight: a wide see-through band drawn under the other marks (see marker.ts).
+ */
+export type PencilMark = { id: string; kind: "pencil"; points: Pt[]; color: Color; size?: Size; highlighter?: true };
+/** A Marker highlight. */
+export type HighlightMark = PencilMark & { highlighter: true };
+export const isHighlight = (m: Mark): m is HighlightMark => m.kind === "pencil" && m.highlighter === true;
+/** The colours a highlight can have: black and white mean nothing as a highlight. */
+export const MARKER_COLORS: Color[] = ["yellow", "green", "blue", "red"];
+/** A highlight's band height in points, per size: sized to UI text. */
+export const MARKER_PT: Record<Size, number> = { s: 14, m: 20, l: 28 };
+/** A highlight's band height in image pixels. */
+export function markerWidth(density: number, size: Size = "m"): number {
+  return Math.round(MARKER_PT[size] * density * 100) / 100;
+}
 /** How a step badge is counted: 1, 2, 3 … or A, B, C …. */
 export type StepStyle = "number" | "letter";
 export const STEP_STYLES: StepStyle[] = ["number", "letter"];
@@ -53,12 +67,14 @@ export type Mark =
 
 /**
  * `selected`: the selected marks' ids (several with ⇧-click or ⌘A). `lastColor` and `lastSize`:
- * what the next mark gets (the last one picked).
+ * what the next mark gets (the last one picked). `lastMarker`: the next highlight's colour, kept
+ * apart from the other marks' (yellow when unset).
  */
 export type Doc = {
   marks: Mark[];
   selected: string[];
   lastColor: Color;
+  lastMarker?: Color;
   lastSize?: Size;
   lastHide?: HideLook;
   lastStep?: StepStyle;
@@ -103,6 +119,12 @@ export function stepSize(size: Size, by: 1 | -1): Size {
   return SIZES[Math.max(0, Math.min(SIZES.length - 1, SIZES.indexOf(size) + by))];
 }
 
+/** What a mark's new colour sets: the next highlight's colour, or the other marks' shared one. */
+function remembered(doc: Doc, m: Mark | undefined, color: Color | undefined): Pick<Doc, "lastColor" | "lastMarker"> {
+  if (!color) return { lastColor: doc.lastColor, lastMarker: doc.lastMarker };
+  return m && isHighlight(m) ? { lastColor: doc.lastColor, lastMarker: color } : { lastColor: color, lastMarker: doc.lastMarker };
+}
+
 export function reduce(doc: Doc, a: Action): Doc {
   switch (a.type) {
     case "add":
@@ -111,7 +133,7 @@ export function reduce(doc: Doc, a: Action): Doc {
         ...doc,
         marks: [...doc.marks, a.mark],
         selected: [a.mark.id],
-        lastColor: colorOf(a.mark) ?? doc.lastColor,
+        ...remembered(doc, a.mark, colorOf(a.mark)),
         lastSize: sizeOf(a.mark) ?? doc.lastSize,
         lastStep: a.mark.kind === "step" ? a.mark.style : doc.lastStep,
       };
@@ -121,7 +143,7 @@ export function reduce(doc: Doc, a: Action): Doc {
       const resized = before && sizeOf(before) !== sizeOf(a.mark) ? sizeOf(a.mark) : undefined;
       return {
         ...mapMark(doc, a.mark.id, () => a.mark),
-        lastColor: recoloured ?? doc.lastColor,
+        ...remembered(doc, a.mark, recoloured),
         lastSize: resized ?? doc.lastSize,
       };
     }
@@ -140,8 +162,11 @@ export function reduce(doc: Doc, a: Action): Doc {
     case "heads":
       return mapMark(doc, a.id, (m) => (m.kind === "arrow" ? { ...m, heads: a.heads } : m));
     case "color": {
+      const mark = doc.marks.find((m) => m.id === a.id);
+      // Black and white are not highlight colours: a highlight keeps its own.
+      if (mark && isHighlight(mark) && !MARKER_COLORS.includes(a.color)) return doc;
       const next = mapMark(doc, a.id, (m) => (m.kind === "blur" ? m : { ...m, color: a.color }));
-      return { ...next, lastColor: a.color };
+      return { ...next, ...remembered(doc, mark, a.color) };
     }
     case "size": {
       const next = mapMark(doc, a.id, (m) => withSize(m, a.size));
@@ -259,35 +284,44 @@ export function hitTest(
   p: Pt,
   tolerance: number,
   measureText: Measure,
+  density = 1,
 ): string | null {
-  for (let i = marks.length - 1; i >= 0; i--) {
-    const m = marks[i];
-    let hit = false;
-    switch (m.kind) {
-      case "arrow":
-        hit = distToPolyline(p, m.via?.length ? sampleCurve(arrowPoints(m)) : [m.from, m.to]) <= tolerance;
-        break;
-      case "pencil":
-        hit = distToPolyline(p, m.points) <= tolerance;
-        break;
-      case "box": {
-        const r = normalizeBox(m.rect);
-        hit =
-          inBox(p, r, tolerance) &&
-          !inBox(p, { x: r.x + tolerance, y: r.y + tolerance, w: r.w - 2 * tolerance, h: r.h - 2 * tolerance }, 0);
-        break;
-      }
-      case "blur":
-        hit = inBox(p, m.rect, 0);
-        break;
-      case "text":
-        hit = inBox(p, measureText(m), tolerance);
-        break;
-      case "step":
-        hit = Math.hypot(p.x - m.at.x, p.y - m.at.y) <= measureText(m).w / 2 + tolerance;
-        break;
+  // What is on top wins: the other marks, then highlights (painted under them), then Hide (under all).
+  const layers: ((m: Mark) => boolean)[] = [(m) => m.kind !== "blur" && !isHighlight(m), isHighlight, (m) => m.kind === "blur"];
+  for (const inLayer of layers) {
+    for (let i = marks.length - 1; i >= 0; i--) {
+      const m = marks[i];
+      if (inLayer(m) && hits(m, p, tolerance, measureText, density)) return m.id;
     }
-    if (hit) return m.id;
   }
   return null;
+}
+
+function hits(m: Mark, p: Pt, tolerance: number, measureText: Measure, density: number): boolean {
+  let hit = false;
+  switch (m.kind) {
+    case "arrow":
+      hit = distToPolyline(p, m.via?.length ? sampleCurve(arrowPoints(m)) : [m.from, m.to]) <= tolerance;
+      break;
+    case "pencil":
+      hit = distToPolyline(p, m.points) <= tolerance + (isHighlight(m) ? markerWidth(density, m.size) / 2 : 0);
+      break;
+    case "box": {
+      const r = normalizeBox(m.rect);
+      hit =
+        inBox(p, r, tolerance) &&
+        !inBox(p, { x: r.x + tolerance, y: r.y + tolerance, w: r.w - 2 * tolerance, h: r.h - 2 * tolerance }, 0);
+      break;
+    }
+    case "blur":
+      hit = inBox(p, m.rect, 0);
+      break;
+    case "text":
+      hit = inBox(p, measureText(m), tolerance);
+      break;
+    case "step":
+      hit = Math.hypot(p.x - m.at.x, p.y - m.at.y) <= measureText(m).w / 2 + tolerance;
+      break;
+  }
+  return hit;
 }
