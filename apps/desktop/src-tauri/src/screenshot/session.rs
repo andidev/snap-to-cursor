@@ -672,6 +672,33 @@ impl Session {
     /// The editor's Done with the annotated image. Copied or saved, it becomes the latest capture
     /// and the session ends; a failure keeps the editor open.
     pub fn done(&self, annotated_png: &[u8]) -> FinishOutcome {
+        self.finish(annotated_png, false)
+    }
+
+    /// ⌥ at the pick: Done at once with no marks, on the capture as saved. Its card offers Edit.
+    pub fn finish_unedited(&self) -> FinishOutcome {
+        let path = {
+            let st = self.lock();
+            match &st.phase {
+                Phase::Editing(Editing {
+                    record,
+                    source: Source::Capture { .. },
+                    ..
+                }) => record.path.clone(),
+                _ => return FinishOutcome::Failed(t("shot-not-editing", &[])),
+            }
+        };
+        match std::fs::read(&path) {
+            Ok(png) => self.finish(&png, true),
+            Err(e) => FinishOutcome::Failed(t(
+                "shot-save-failed-because",
+                &[("error", e.to_string().into())],
+            )),
+        }
+    }
+
+    /// Done's work; `editable` gives the saved card an Edit button.
+    fn finish(&self, annotated_png: &[u8], editable: bool) -> FinishOutcome {
         let mut st = self.lock();
         let Phase::Editing(ed) = &mut st.phase else {
             return FinishOutcome::Failed(t("shot-not-editing", &[]));
@@ -744,6 +771,7 @@ impl Session {
                         message.as_deref(),
                         file,
                         ed.display_id,
+                        editable,
                     );
                 }
                 saved
@@ -769,6 +797,7 @@ impl Session {
         message: Option<&str>,
         file: Option<PathBuf>,
         display: Option<u32>,
+        editable: bool,
     ) {
         let name = file
             .as_deref()
@@ -790,8 +819,11 @@ impl Session {
             title,
             detail: crate::card::place(folder, &name),
             thumb: file.as_deref().and_then(crate::card::thumb_data_url),
+            actions: match (&file, editable) {
+                (Some(f), true) => vec![crate::card::CardAction::Edit { file: f.clone() }],
+                _ => Vec::new(),
+            },
             file,
-            actions: Vec::new(),
             hint: None,
             display,
         };
@@ -1407,6 +1439,7 @@ mod tests {
             y,
             x2: end.map(|e| e.0),
             y2: end.map(|e| e.1),
+            skip_editor: false,
         }
     }
 
@@ -1446,6 +1479,54 @@ mod tests {
         let rec = pick(&f);
         assert!(rec.path.exists());
         assert_eq!(f.clipboard.pngs().len(), 1);
+    }
+
+    #[test]
+    fn finish_unedited_copies_saves_and_offers_edit() {
+        let f = fixture();
+        let rec = pick(&f);
+        let raw = std::fs::read(&rec.path).unwrap();
+        assert_eq!(
+            f.session.finish_unedited(),
+            FinishOutcome::Saved { folder: "Downloads".into(), message: None }
+        );
+        assert_eq!(f.clipboard.pngs().last(), Some(&raw));
+        assert_eq!(f.session.current(), None);
+        let saved = f.downloads.join("Screenshot 2026-12-01 at 23.20.03.png");
+        assert_eq!(std::fs::read(&saved).unwrap(), raw);
+        let cards = f.reporter.all();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].0.status, CardStatus::Done);
+        assert_eq!(
+            cards[0].0.actions,
+            vec![crate::card::CardAction::Edit { file: saved }]
+        );
+    }
+
+    #[test]
+    fn finish_unedited_without_an_editor_fails() {
+        let f = fixture();
+        assert!(matches!(f.session.finish_unedited(), FinishOutcome::Failed(_)));
+    }
+
+    #[test]
+    fn a_normal_done_card_has_no_edit() {
+        let f = fixture();
+        pick(&f);
+        f.session.done(&annotated());
+        assert!(f.reporter.all()[0].0.actions.is_empty());
+    }
+
+    #[test]
+    fn gesture_dto_reads_skip_editor() {
+        let d: GestureDto = serde_json::from_value(
+            serde_json::json!({"kind":"click","x":1.0,"y":2.0,"skipEditor":true}),
+        )
+        .unwrap();
+        assert!(d.skip_editor);
+        let d: GestureDto =
+            serde_json::from_value(serde_json::json!({"kind":"click","x":1.0,"y":2.0})).unwrap();
+        assert!(!d.skip_editor);
     }
 
     #[test]

@@ -1379,6 +1379,7 @@ pub async fn picker_finish(
     // The keyboard stays with us: the editor opens next.
     hide_overlays(&app, session.last_id(), false);
     let mouse = super::mouse_location();
+    let skip_editor = gesture.skip_editor;
     let s = session.clone();
     let result =
         tauri::async_runtime::spawn_blocking(move || s.finish_pick(display, gesture, mouse))
@@ -1387,7 +1388,19 @@ pub async fn picker_finish(
     match result {
         Ok(Some(_)) => {
             eprintln!("screenshot: mouse up→saved {} ms", ms(up));
-            open_editor(&app, &session);
+            if skip_editor {
+                // ⌥: Done with no marks, at once; the card offers Edit.
+                let s = session.clone();
+                let outcome = tauri::async_runtime::spawn_blocking(move || s.finish_unedited())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if let super::session::FinishOutcome::Failed(reason) = outcome {
+                    session.notify_failure(&reason);
+                }
+                release_keyboard_soon(&app);
+            } else {
+                open_editor(&app, &session);
+            }
             Ok(())
         }
         Ok(None) => {
