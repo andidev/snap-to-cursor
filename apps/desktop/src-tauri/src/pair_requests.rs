@@ -19,6 +19,8 @@ use base64::Engine;
 use rand::{Rng, RngExt};
 use serde::Serialize;
 
+pub use crate::phones::Device;
+
 /// An unanswered request lapses after this long.
 pub const REQUEST_TTL: Duration = Duration::from_secs(120);
 /// How long a phone the owner denied waits before it may ask again.
@@ -37,7 +39,7 @@ struct Entry {
     peer: IpAddr,
     id: String,
     code: String,
-    device: String,
+    device: Device,
     /// The phone's X25519 public key, for the key agreed once the owner allows it.
     phone_pub: [u8; 32],
     created: Instant,
@@ -74,7 +76,7 @@ pub enum Poll {
     /// The owner allowed it: the phone's public key and label, to pair it with.
     Allowed {
         phone_pub: [u8; 32],
-        device: String,
+        device: Device,
     },
     Denied,
     /// Unknown id: never made, lapsed, replaced, or already collected.
@@ -137,7 +139,7 @@ impl PairRequests {
     /// phone's is open, or soon after the owner denied `peer`, it is refused.
     pub fn create(
         &self,
-        device: String,
+        device: Device,
         peer: IpAddr,
         phone_pub: [u8; 32],
     ) -> Result<NewRequest, Busy> {
@@ -189,7 +191,7 @@ impl PairRequests {
             .filter(|e| e.answer == Answer::Pending)
             .map(|e| PairRequestView {
                 code: e.code.clone(),
-                device: e.device.clone(),
+                device: e.device.label_now(),
             })
     }
 
@@ -274,53 +276,16 @@ impl PairRequests {
 /// What a phone page may say about itself when it pairs: it runs as a Home Screen app.
 pub const HOME_SCREEN: &str = "home-screen";
 
-/// A phone's label from its User-Agent and the page's own `label`: "iPhone · Home Screen" when
-/// the page says [`HOME_SCREEN`], else [`device_label`]. Any other `label` is ignored, so no
-/// text a phone sends is ever stored or shown.
+/// A phone's label from its User-Agent and the page's own `label`, in the current language:
+/// "iPhone · Home Screen" when the page says [`HOME_SCREEN`], else such as "iPhone · Safari".
+/// Any other `label` is ignored, so no text a phone sends is ever stored or shown.
 pub fn phone_label(user_agent: &str, label: Option<&str>) -> String {
-    if label == Some(HOME_SCREEN) {
-        let home = crate::i18n::t("pair-device-home-screen", &[]);
-        format!("{} \u{b7} {home}", device_name(user_agent))
-    } else {
-        device_label(user_agent)
-    }
-}
-
-fn device_name(ua: &str) -> String {
-    if ua.contains("iPhone") {
-        "iPhone".to_string()
-    } else if ua.contains("iPad") {
-        "iPad".to_string()
-    } else if ua.contains("Android") {
-        crate::i18n::t("pair-device-android", &[])
-    } else if ua.contains("Macintosh") {
-        "Mac".to_string()
-    } else {
-        crate::i18n::t("pair-device-phone", &[])
-    }
+    Device::from_request(user_agent, label).label_now()
 }
 
 /// A short label for the phone from its User-Agent, such as "iPhone · Safari".
 pub fn device_label(user_agent: &str) -> String {
-    let ua = user_agent;
-    let device = device_name(ua);
-    let browser = if ua.contains("CriOS") {
-        Some("Chrome")
-    } else if ua.contains("FxiOS") || ua.contains("Firefox") {
-        Some("Firefox")
-    } else if ua.contains("EdgiOS") || ua.contains("EdgA") || ua.contains("Edg/") {
-        Some("Edge")
-    } else if ua.contains("Chrome") {
-        Some("Chrome")
-    } else if ua.contains("Safari") {
-        Some("Safari")
-    } else {
-        None
-    };
-    match browser {
-        Some(b) => format!("{device} \u{b7} {b}"),
-        None => device,
-    }
+    phone_label(user_agent, None)
 }
 
 #[cfg(test)]
@@ -331,18 +296,22 @@ mod tests {
     const P2: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 21));
     const PUB: [u8; 32] = [7; 32];
 
+    fn dev(ua: &str) -> Device {
+        Device::from_request(ua, None)
+    }
+
     fn allowed(device: &str) -> Poll {
         Poll::Allowed {
             phone_pub: PUB,
-            device: device.into(),
+            device: dev(device),
         }
     }
 
     #[test]
     fn another_phone_waits_while_a_request_is_open() {
         let r = PairRequests::default();
-        let a = r.create("iPhone".into(), P1, PUB).unwrap();
-        let busy = r.create("iPad".into(), P2, PUB).unwrap_err();
+        let a = r.create(dev("iPhone"), P1, PUB).unwrap();
+        let busy = r.create(dev("iPad"), P2, PUB).unwrap_err();
         assert!(busy.retry_after > Duration::ZERO && busy.retry_after <= REQUEST_TTL);
         assert_eq!(r.poll(&a.id), Poll::Pending, "the first request stays open");
         assert_eq!(r.pending().unwrap().device, "iPhone");
@@ -351,20 +320,20 @@ mod tests {
     #[test]
     fn another_phone_may_ask_once_the_request_is_answered() {
         let r = PairRequests::default();
-        let a = r.create("iPhone".into(), P1, PUB).unwrap();
+        let a = r.create(dev("iPhone"), P1, PUB).unwrap();
         assert!(r.answer(&a.code, true));
-        assert!(r.create("iPad".into(), P2, PUB).unwrap().first);
+        assert!(r.create(dev("iPad"), P2, PUB).unwrap().first);
     }
 
     #[test]
     fn denied_phone_waits_before_asking_again() {
         let r = PairRequests::default();
-        let a = r.create("iPhone".into(), P1, PUB).unwrap();
+        let a = r.create(dev("iPhone"), P1, PUB).unwrap();
         assert!(r.answer(&a.code, false));
-        let busy = r.create("iPhone".into(), P1, PUB).unwrap_err();
+        let busy = r.create(dev("iPhone"), P1, PUB).unwrap_err();
         assert!(busy.retry_after > Duration::ZERO && busy.retry_after <= DENIED_WAIT);
         assert!(
-            r.create("iPad".into(), P2, PUB).is_ok(),
+            r.create(dev("iPad"), P2, PUB).is_ok(),
             "other phones aren't held up"
         );
     }
@@ -372,17 +341,17 @@ mod tests {
     #[test]
     fn denied_phone_may_ask_again_later() {
         let r = PairRequests::with_limits(REQUEST_TTL, Duration::from_millis(1));
-        let a = r.create("iPhone".into(), P1, PUB).unwrap();
+        let a = r.create(dev("iPhone"), P1, PUB).unwrap();
         assert!(r.answer(&a.code, false));
         assert_eq!(r.poll(&a.id), Poll::Denied);
         std::thread::sleep(Duration::from_millis(5));
-        assert!(r.create("iPhone".into(), P1, PUB).is_ok());
+        assert!(r.create(dev("iPhone"), P1, PUB).is_ok());
     }
 
     #[test]
     fn allowed_request_is_collected_once() {
         let r = PairRequests::default();
-        let req = r.create("iPhone".into(), P1, PUB).unwrap();
+        let req = r.create(dev("iPhone"), P1, PUB).unwrap();
         assert!(req.first);
         assert_eq!(req.code.len(), 4);
         assert_eq!(
@@ -402,7 +371,7 @@ mod tests {
     #[test]
     fn denied_request_reports_denied() {
         let r = PairRequests::default();
-        let req = r.create("iPhone".into(), P1, PUB).unwrap();
+        let req = r.create(dev("iPhone"), P1, PUB).unwrap();
         assert!(r.answer(&req.code, false));
         assert_eq!(r.poll(&req.id), Poll::Denied);
         assert!(
@@ -414,15 +383,15 @@ mod tests {
     #[test]
     fn unknown_id_is_gone() {
         let r = PairRequests::default();
-        r.create("iPhone".into(), P1, PUB).unwrap();
+        r.create(dev("iPhone"), P1, PUB).unwrap();
         assert_eq!(r.poll("guess"), Poll::Gone);
     }
 
     #[test]
     fn same_phone_asking_again_replaces_its_request() {
         let r = PairRequests::default();
-        let a = r.create("iPhone".into(), P1, PUB).unwrap();
-        let b = r.create("iPad".into(), P1, PUB).unwrap();
+        let a = r.create(dev("iPhone"), P1, PUB).unwrap();
+        let b = r.create(dev("iPad"), P1, PUB).unwrap();
         assert!(!b.first);
         assert_eq!(r.poll(&a.id), Poll::Gone);
         assert_eq!(r.pending().unwrap().device, "iPad");
@@ -431,8 +400,8 @@ mod tests {
     #[test]
     fn answer_must_name_the_open_request() {
         let r = PairRequests::default();
-        let a = r.create("iPhone".into(), P1, PUB).unwrap();
-        let b = r.create("iPad".into(), P1, PUB).unwrap();
+        let a = r.create(dev("iPhone"), P1, PUB).unwrap();
+        let b = r.create(dev("iPad"), P1, PUB).unwrap();
         if a.code != b.code {
             assert!(
                 !r.answer(&a.code, true),
@@ -445,18 +414,18 @@ mod tests {
     #[test]
     fn unanswered_request_lapses() {
         let r = PairRequests::with_ttl(Duration::from_millis(1));
-        let req = r.create("iPhone".into(), P1, PUB).unwrap();
+        let req = r.create(dev("iPhone"), P1, PUB).unwrap();
         std::thread::sleep(Duration::from_millis(5));
         assert_eq!(r.pending(), None);
         assert!(!r.answer(&req.code, true));
         assert_eq!(r.poll(&req.id), Poll::Gone);
-        assert!(r.create("iPhone".into(), P1, PUB).unwrap().first);
+        assert!(r.create(dev("iPhone"), P1, PUB).unwrap().first);
     }
 
     #[tokio::test]
     async fn wait_returns_when_answered() {
         let r = std::sync::Arc::new(PairRequests::default());
-        let req = r.create("iPhone".into(), P1, PUB).unwrap();
+        let req = r.create(dev("iPhone"), P1, PUB).unwrap();
         let r2 = r.clone();
         let code = req.code.clone();
         tokio::spawn(async move {
@@ -472,7 +441,7 @@ mod tests {
     #[tokio::test]
     async fn wait_times_out_while_pending() {
         let r = PairRequests::default();
-        let req = r.create("iPhone".into(), P1, PUB).unwrap();
+        let req = r.create(dev("iPhone"), P1, PUB).unwrap();
         assert_eq!(
             r.wait(&req.id, Duration::from_millis(30)).await,
             Poll::Pending
@@ -497,5 +466,16 @@ mod tests {
             phone_label(android, Some("Pixel <script>")),
             "Android phone \u{b7} Chrome"
         );
+    }
+
+    #[test]
+    fn device_label_follows_the_language() {
+        let safari = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+        let android = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36";
+        let a = Device::from_request(android, None);
+        assert_eq!(a.label_in("en"), "Android phone \u{b7} Chrome");
+        assert_eq!(a.label_in("sv"), "Android-telefon \u{b7} Chrome");
+        let h = Device::from_request(safari, Some(HOME_SCREEN));
+        assert_eq!(h.label_in("sv"), "iPhone \u{b7} Hemskärm");
     }
 }
