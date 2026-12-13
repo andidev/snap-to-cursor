@@ -2,15 +2,15 @@
 // Coordinates are image pixels.
 import type { HideLook } from "./hide";
 import { sampleCurve } from "./curve";
-import { arrowPoints, normalizeBox, withSize, type ArrowMark, type Box, type Color, type Measure, type Mark, type Pt, type Size, type StepStyle } from "./marks";
+import { arrowPoints, isHighlight, markerWidth, normalizeBox, withSize, type ArrowMark, type Box, type Color, type Measure, type Mark, type Pt, type Size, type StepStyle } from "./marks";
 
-export type Tool = "arrow" | "box" | "text" | "step" | "pencil" | "blur";
+export type Tool = "arrow" | "box" | "text" | "step" | "pencil" | "marker" | "blur";
 
 /** A mouse-down on the image until its mouse-up. `down` is where it started. */
 export type Gesture =
   /**
    * Drawing a new mark. With Text, the drag sets the width of a new text box (`min` the narrowest);
-   * with Pencil, `points` collects the path after `down`.
+   * with Pencil and Marker, `points` collects the path after `down`.
    */
   | { kind: "draw"; tool: Tool; down: Pt; id: string; color: Color; size?: Size; min?: number; points?: Pt[]; look?: HideLook; style?: StepStyle }
   /**
@@ -212,6 +212,14 @@ function drawn(g: Extract<Gesture, { kind: "draw" }>, p: Pt, mods: Mods): Mark {
       if (last.x !== p.x || last.y !== p.y) pts.push(p);
       return { id: g.id, kind: "pencil", points: pts, color: g.color };
     }
+    case "marker": {
+      // ⇧: a straight line from the press, in 45° steps (Spectacle, Markup Hero); ⌥ does nothing.
+      if (mods.shift) return { id: g.id, kind: "pencil", points: [g.down, snap45(g.down, p)], color: g.color, highlighter: true };
+      const pts = [g.down, ...(g.points ?? [])];
+      const last = pts[pts.length - 1];
+      if (last.x !== p.x || last.y !== p.y) pts.push(p);
+      return { id: g.id, kind: "pencil", points: pts, color: g.color, highlighter: true };
+    }
     case "arrow":
       return { id: g.id, kind: "arrow", from: a, to: q, heads: "end", color: g.color };
     case "box":
@@ -247,8 +255,11 @@ export function withoutBend(m: ArrowMark, index: number): ArrowMark {
   return { ...m, via: (m.via ?? []).filter((_, i) => i !== index) };
 }
 
-/** The rectangle a mark covers, for placing its menu and selection outline. */
-export function markBounds(m: Mark, measureText: Measure): Box {
+/**
+ * The rectangle a mark covers, for placing its menu and selection outline. A highlight's takes in
+ * its whole band, whose height depends on `density`.
+ */
+export function markBounds(m: Mark, measureText: Measure, density = 1): Box {
   switch (m.kind) {
     case "arrow": {
       if (!m.via?.length) return between(m.from, m.to);
@@ -262,9 +273,10 @@ export function markBounds(m: Mark, measureText: Measure): Box {
     case "pencil": {
       const xs = m.points.map((q) => q.x);
       const ys = m.points.map((q) => q.y);
-      const x = Math.min(...xs);
-      const y = Math.min(...ys);
-      return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+      const half = isHighlight(m) ? markerWidth(density, m.size) / 2 : 0;
+      const x = Math.min(...xs) - half;
+      const y = Math.min(...ys) - half;
+      return { x, y, w: Math.max(...xs) + half - x, h: Math.max(...ys) + half - y };
     }
     case "box":
     case "blur":
