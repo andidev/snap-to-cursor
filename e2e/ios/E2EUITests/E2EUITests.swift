@@ -251,37 +251,30 @@ final class E2EUITests: XCTestCase {
         mark("free-paste-sent")
     }
 
-    /// Tap the folder side of the "Goes to" toggle. Nothing is sent; the orchestrator checks and
-    /// restores the mode.
+    /// Turn the "Paste at cursor" switch off (folder mode). Nothing is sent; the orchestrator
+    /// checks and restores the mode.
     func testPicker() {
         ensurePage()
-        // WebKit (Chrome on iOS) exposes each side of the toggle as an "Other" element labelled
-        // by its text, with value 1 when selected and 0 when not; its text is a StaticText
-        // child with the same label. The orchestrator's freefolder cleanup leaves no custom
-        // folder, so the folder side reads "Downloads".
-        let sides = browser.app.webViews.descendants(matching: .any)
-        let side = { (label: String) in
-            sides.matching(NSPredicate(
-                format: "label == %@ AND elementType != %d",
-                label, XCUIElement.ElementType.staticText.rawValue)).firstMatch
-        }
-        let paste = side("Paste")
-        let folder = side("Downloads")
-        let on = { (e: XCUIElement) in e.isSelected || "\(e.value ?? "")" == "1" }
-        step("Goes to shows Paste") {
-            waitFor(paste, "Goes to toggle", timeout: 20)
+        // The switch is a <button role="switch" aria-checked>; WebKit (Chrome on iOS) exposes it
+        // labelled "Paste at cursor", with value 1 when on and 0 when off. Its visible text is a
+        // StaticText with the same label, so that one is left out.
+        let pasteSwitch = browser.app.webViews.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ AND elementType != %d",
+            "Paste at cursor", XCUIElement.ElementType.staticText.rawValue)).firstMatch
+        let on = { "\(pasteSwitch.value ?? "")" == "1" || pasteSwitch.isSelected }
+        step("Paste at cursor is on") {
+            waitFor(pasteSwitch, "Paste at cursor switch", timeout: 20)
             let end = Date().addingTimeInterval(15)
-            while !on(paste) && Date() < end { usleep(300_000) }
-            XCTAssertTrue(on(paste), "Goes to did not show Paste")
+            while !on() && Date() < end { usleep(300_000) }
+            XCTAssertTrue(on(), "Paste at cursor is not on")
         }
-        step("tap the folder side once") {
-            XCTAssertTrue(folder.exists, "no folder side in Goes to")
-            folder.tap()
+        step("tap Paste at cursor once") {
+            pasteSwitch.tap()
         }
-        step("Goes to shows the folder") {
+        step("Paste at cursor is off") {
             let end = Date().addingTimeInterval(10)
-            while !on(folder) && Date() < end { usleep(300_000) }
-            XCTAssertTrue(on(folder), "Goes to did not switch to the folder")
+            while on() && Date() < end { usleep(300_000) }
+            XCTAssertFalse(on(), "Paste at cursor did not turn off")
         }
         mark("picked")
         sleep(UInt32(env["E2E_HOLD_SECS"].flatMap(UInt32.init) ?? 3))  // the orchestrator checks GET /debug/delivery
