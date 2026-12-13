@@ -391,7 +391,7 @@ export default function Ready() {
       {(!countdown || handles) && (
         <div
           data-testid="ready-label"
-          className="pointer-events-none absolute whitespace-nowrap rounded bg-black/75 px-1.5 py-0.5 font-mono text-[11px] text-white"
+          className="pointer-events-none absolute whitespace-nowrap rounded bg-black/75 px-1.5 py-0.5 font-mono text-[12px] text-white"
           style={{ left: above ? r.x : r.x + r.w / 2, top: labelTop, transform: above ? undefined : "translateX(-50%)" }}
         >
           {label}
@@ -429,8 +429,20 @@ export default function Ready() {
               {count ?? countdownS}
             </div>
           )}
-          <div className="whitespace-nowrap rounded-md bg-black/75 px-2 py-1 text-[11px] text-white/85">
+          <div className="whitespace-nowrap rounded-md bg-black/75 px-2 py-1 text-[12px] text-white/90">
             {!onKey ? t("rec-any-key-cancels") : focused ? t("rec-any-key-starts") : t("rec-keys-elsewhere")}
+          </div>
+          {/* What the take will hear, chosen in the picker: seen before it starts, not after. */}
+          <div data-testid="ready-sound" className="flex items-center gap-2 whitespace-nowrap rounded-md bg-black/75 px-2 py-1 text-[12px]">
+            <span className={`flex items-center gap-1 ${micOn ? "text-white/90" : "text-white/50"}`}>
+              {micOn ? I.mic : I.micOff}
+              {micOn ? t("rec-mic") : t("rec-mic-off-short")}
+            </span>
+            <span className="h-3 w-px bg-white/25" />
+            <span className={`flex items-center gap-1 ${audioOn ? "text-white/90" : "text-white/50"}`}>
+              {audioOn ? I.speaker : I.speakerOff}
+              {audioOn ? t("picker-computer-audio") : t("rec-computer-audio-off-short")}
+            </span>
           </div>
         </div>
       )}

@@ -73,6 +73,8 @@ settings-allow-ellipsis = Autoriser…
 
 settings-group-update = Mise à jour
 settings-group-phone = Téléphone
+settings-tab-capture = Capture
+settings-sections = Sections des réglages
 settings-group-saving = Fichiers
 settings-group-screenshots = Captures d’écran
 settings-group-recordings = Enregistrements d’écran
@@ -140,14 +142,11 @@ settings-screenshots-need-desktop = Les captures d’écran nécessitent une ses
 settings-format = Format
 settings-start-recording = Démarrer l’enregistrement
 # "T" is the key that switches the choice in the area picker; keep it as T.
-settings-start-recording-detail = Une fois la zone choisie ; T dans le sélecteur change le mode
+settings-start-recording-detail = T dans le sélecteur change le mode
 settings-start-now = Immédiatement
-settings-start-countdown = Après un compte à rebours
+settings-start-countdown-seconds = Après un compte à rebours de { $seconds } s
 settings-start-key = Sur une touche
-settings-count-down-from = Compte à rebours de
-# $seconds is a whole number.
-settings-countdown-seconds = { $seconds } s
-settings-computer-audio = Enregistrer l’audio de l’ordinateur
+settings-computer-audio = Audio de l’ordinateur
 settings-computer-audio-detail = Le son des apps, pas le micro
 settings-microphone = Micro
 settings-microphone-denied = L’accès au micro est désactivé ; les enregistrements n’ont pas de voix.
@@ -197,6 +196,14 @@ settings-confirm = Confirmer
 settings-cancel = Annuler
 # $date is a short date like "12 Dec"; $when is "now" or "5 minutes ago".
 settings-phones = Téléphones
+settings-phones-paired = { $count ->
+    [one] Un téléphone jumelé
+   *[other] { $count } téléphones jumelés
+}
+settings-connect-another-phone = Jumeler un autre téléphone…
+settings-permissions-all-allowed = Tout est autorisé
+settings-show-all = Tout afficher ›
+settings-show-less = Afficher moins
 settings-phone-paired = Jumelé le { $date }
 settings-phone-moved-over = transféré le { $date }
 settings-phone-seen = vu { $when }
@@ -256,6 +263,13 @@ editor-mark = Annotation
 editor-marks = { $count } annotations
 editor-delete = Supprimer
 editor-delete-all = Tout supprimer
+editor-discard = Supprimer
+editor-discard-hint = Supprimer (Esc)
+editor-discard-ask = Supprimer ?
+editor-undo = Annuler
+editor-undo-hint = Annuler ({ $keys })
+editor-redo = Rétablir
+editor-redo-hint = Rétablir ({ $keys })
 editor-tool-arrow = Flèche
 editor-tool-rectangle = Rectangle
 editor-tool-text = Texte
@@ -282,10 +296,10 @@ picker-hint = <b>Clic :</b> { $target ->
         [records] {" "}· puis l’enregistrement démarre
        *[nothing] {""}
     }
-picker-start-now = Maintenant
+picker-start-now = Immédiatement
 # $seconds is a whole number.
 picker-start-countdown = { $seconds } s
-picker-start-key = Sur touche
+picker-start-key = Sur une touche
 picker-start-now-hint = Enregistre dès la sélection (clic : compte à rebours d’abord)
 picker-start-countdown-hint = Compte { $seconds } s avant l’enregistrement ; toute touche annule (la durée se règle dans Réglages ; clic : démarrer sur une touche)
 picker-start-key-hint = Attend après la sélection : toute touche démarre, Esc annule (clic : enregistrer immédiatement)
@@ -311,7 +325,7 @@ picker-photo = Photo
 picker-video = Vidéo
 picker-full-screen = Plein écran
 picker-full-screen-hint = Capturer tout l’écran (F)
-picker-cancel = annuler
+picker-cancel = Annuler
 picker-cancel-hint = Annuler (Esc)
 
 ## Enregistrement : la zone avant le début, la pastille pendant l’enregistrement, et l’éditeur vidéo
@@ -329,6 +343,8 @@ rec-keys-elsewhere = Les touches vont à une autre app · cliquez ici
 rec-microphone = Micro
 # Short for microphone, on a small button.
 rec-mic = Micro
+rec-mic-off-short = Sans micro
+rec-computer-audio-off-short = Sans audio de l’ordinateur
 rec-mic-on = Micro activé (cliquez pour désactiver)
 rec-mic-off = Micro désactivé (cliquez pour activer)
 # After a button's name when the setting is off, like "Mic off".
@@ -353,7 +369,7 @@ rec-restart = Recommencer
 rec-go-back = Revenir
 rec-keep-recording = Continuer l’enregistrement
 # Keep <key> and </key> around the key's name.
-rec-esc-goes-back = <key>Esc</key> pour revenir
+rec-esc-goes-back = <key>Esc</key> pour rechoisir la zone
 rec-stop = Arrêter
 rec-low-disk = Peu d’espace
 rec-low-disk-hint = Espace disque faible : s’arrête de lui-même sous 500 Mo

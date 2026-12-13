@@ -128,7 +128,8 @@ describe("video editor", () => {
       fireEvent.click(screen.getByTestId("video-box"));
     });
     expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
-    expect(screen.getByTestId("play-big")).toBeTruthy();
+    // Once it has played, the big play sign stays away: it would cover the paused frame.
+    expect(screen.queryByTestId("play-big")).toBeNull();
     await act(async () => {
       fireEvent.click(screen.getByTestId("video-box"));
     });
@@ -182,6 +183,20 @@ describe("video editor", () => {
     await key("Escape");
     expect(calls("recording_esc")).toHaveLength(2);
     expect(screen.queryByRole("button", { name: /Done/ })).toBeNull();
+  });
+
+  it("the_discard_button_works_like_esc_and_asks_on_the_button", async () => {
+    await mount();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    });
+    expect(calls("recording_esc")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Discard" }).textContent).toBe("Discard?");
+    escAnswer = "none";
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    });
+    expect(calls("recording_esc")).toHaveLength(2);
   });
 
   it("esc_again_event_from_the_close_button_shows_the_warning", async () => {

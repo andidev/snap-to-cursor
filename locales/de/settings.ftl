@@ -73,6 +73,8 @@ settings-allow-ellipsis = Erlauben…
 
 settings-group-update = Update
 settings-group-phone = Handy
+settings-tab-capture = Aufnahme
+settings-sections = Bereiche der Einstellungen
 settings-group-saving = Speichern
 settings-group-screenshots = Screenshots
 settings-group-recordings = Aufzeichnungen
@@ -140,14 +142,11 @@ settings-screenshots-need-desktop = Screenshots erfordern eine Desktop-Sitzung.
 settings-format = Format
 settings-start-recording = Aufzeichnung starten
 # "T" is the key that switches the choice in the area picker; keep it as T.
-settings-start-recording-detail = Sobald der Bereich gewählt ist; T in der Auswahl wechselt
+settings-start-recording-detail = T in der Auswahl wechselt
 settings-start-now = Sofort
-settings-start-countdown = Nach Countdown
+settings-start-countdown-seconds = Nach { $seconds } s Countdown
 settings-start-key = Per Taste
-settings-count-down-from = Countdown ab
-# $seconds is a whole number.
-settings-countdown-seconds = { $seconds } s
-settings-computer-audio = Computer-Audio aufzeichnen
+settings-computer-audio = Computer-Audio
 settings-computer-audio-detail = Ton aus Apps, nicht das Mikrofon
 settings-microphone = Mikrofon
 settings-microphone-denied = Mikrofonzugriff ist aus; Aufzeichnungen haben keine Stimme.
@@ -197,6 +196,14 @@ settings-confirm = Bestätigen
 settings-cancel = Abbrechen
 # $date is a short date like "12 Dec"; $when is "now" or "5 minutes ago".
 settings-phones = Handys
+settings-phones-paired = { $count ->
+    [one] Ein Handy gekoppelt
+   *[other] { $count } Handys gekoppelt
+}
+settings-connect-another-phone = Weiteres Handy koppeln…
+settings-permissions-all-allowed = Alles erlaubt
+settings-show-all = Alle zeigen ›
+settings-show-less = Weniger zeigen
 settings-phone-paired = Gekoppelt { $date }
 settings-phone-moved-over = übernommen { $date }
 settings-phone-seen = zuletzt gesehen { $when }
@@ -256,6 +263,13 @@ editor-mark = Markierung
 editor-marks = { $count } Markierungen
 editor-delete = Löschen
 editor-delete-all = Alle löschen
+editor-discard = Verwerfen
+editor-discard-hint = Verwerfen (Esc)
+editor-discard-ask = Verwerfen?
+editor-undo = Widerrufen
+editor-undo-hint = Widerrufen ({ $keys })
+editor-redo = Wiederholen
+editor-redo-hint = Wiederholen ({ $keys })
 editor-tool-arrow = Pfeil
 editor-tool-rectangle = Rechteck
 editor-tool-text = Text
@@ -282,7 +296,7 @@ picker-hint = <b>Klick:</b> { $target ->
         [records] {" "}· dann wird aufgezeichnet
        *[nothing] {""}
     }
-picker-start-now = Jetzt
+picker-start-now = Sofort
 # $seconds is a whole number.
 picker-start-countdown = { $seconds } s
 picker-start-key = Per Taste
@@ -311,7 +325,7 @@ picker-photo = Foto
 picker-video = Video
 picker-full-screen = Vollbild
 picker-full-screen-hint = Ganzen Bildschirm aufnehmen (F)
-picker-cancel = abbrechen
+picker-cancel = Abbrechen
 picker-cancel-hint = Abbrechen (Esc)
 
 ## Aufzeichnung: the area before it starts, the pill while it records, and the video editor
@@ -329,6 +343,8 @@ rec-keys-elsewhere = Tasten gehen an eine andere App · hier klicken
 rec-microphone = Mikrofon
 # Short for microphone, on a small button.
 rec-mic = Mikro
+rec-mic-off-short = Kein Mikro
+rec-computer-audio-off-short = Kein Computer-Audio
 rec-mic-on = Mikrofon an (Klick zum Ausschalten)
 rec-mic-off = Mikrofon aus (Klick zum Einschalten)
 # After a button's name when the setting is off, like "Mic off".
@@ -353,7 +369,7 @@ rec-restart = Neu starten
 rec-go-back = Zurück
 rec-keep-recording = Weiter aufzeichnen
 # Keep <key> and </key> around the key's name.
-rec-esc-goes-back = <key>Esc</key> geht zurück
+rec-esc-goes-back = <key>Esc</key> zurück zur Bereichsauswahl
 rec-stop = Stopp
 rec-low-disk = Wenig Speicher
 rec-low-disk-hint = Wenig Speicherplatz: stoppt unter 500 MB von selbst

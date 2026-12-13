@@ -304,7 +304,9 @@ export const I = {
 export const DARK = "flex items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-hud p-1 text-[12.5px] text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,0.25)]";
 /** No background of its own (buttons are transparent by default): a second `bg-*` on the same
  *  button would lose or win by its place in the built CSS, not by the order of the classes. */
-export const DARK_BTN = "flex h-[26px] min-w-[26px] cursor-pointer items-center justify-center gap-[5px] rounded-md border-0 px-[7px] text-inherit hover:bg-hud-hover";
+// The ring only for the keyboard: the pill window takes focus when it opens, and a ring on Stop
+// from the first second looked like a selected button.
+export const DARK_BTN = "flex h-[26px] min-w-[26px] cursor-pointer items-center justify-center gap-[5px] rounded-md border-0 px-[7px] text-inherit outline-none hover:bg-hud-hover focus-visible:outline-2 focus-visible:outline-cursor";
 
 /**
  * The ready control's top: under the source, or inside its bottom when there's no room below
@@ -318,7 +320,8 @@ export function controlTop(r: { y: number; h: number }, bottom: number): number 
 }
 
 /** The countdown's circle and the hint under it, with a margin: an area at least this big holds it. */
-export const COUNTDOWN_SIZE = { w: 240, h: 170 };
+/** The countdown or key button, its hint and the sound line under it. */
+export const COUNTDOWN_SIZE = { w: 260, h: 200 };
 const COUNTDOWN_GAP = 14;
 
 /**

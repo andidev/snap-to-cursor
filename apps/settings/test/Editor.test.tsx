@@ -1124,6 +1124,45 @@ describe("screenshot editor", () => {
     expect(calls("screenshot_discard")).toEqual([]);
   });
 
+  it("undo_and_redo_buttons_step_through_the_marks", async () => {
+    const stage = await renderEditor();
+    const undo = () => screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement;
+    const redo = () => screen.getByRole("button", { name: "Redo" }) as HTMLButtonElement;
+    expect(undo().disabled).toBe(true);
+    expect(redo().disabled).toBe(true);
+    drag(stage, [100, 100], [300, 200]);
+    expect(undo().disabled).toBe(false);
+    fireEvent.click(undo());
+    expect(painted()).toEqual([]);
+    expect(redo().disabled).toBe(false);
+    fireEvent.click(redo());
+    expect(painted()).toHaveLength(1);
+  });
+
+  it("the_discard_button_asks_first_with_marks_and_discards_at_once_without", async () => {
+    const stage = await renderEditor();
+    const button = () => screen.getByRole("button", { name: "Discard" });
+    drag(stage, [100, 100], [300, 200]);
+    fireEvent.click(button());
+    expect(calls("screenshot_discard")).toEqual([]);
+    expect(button().textContent).toBe("Discard?");
+    fireEvent.click(button());
+    expect(calls("screenshot_discard")).toEqual([["screenshot_discard"]]);
+    cleanup();
+    vi.mocked(invoke).mockClear();
+    await renderEditor();
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(calls("screenshot_discard")).toEqual([["screenshot_discard"]]);
+  });
+
+  it("tools_are_icons_with_their_keys_and_names_in_tooltips", async () => {
+    await renderEditor();
+    const arrow = screen.getByRole("button", { name: "Arrow" });
+    expect(arrow.querySelector("svg")).not.toBeNull();
+    expect(arrow.textContent).toBe("A");
+    expect(arrow.getAttribute("title")).toBe("Arrow (A)");
+  });
+
   it("escape_calls_screenshot_discard", async () => {
     await renderEditor();
     key("Escape");

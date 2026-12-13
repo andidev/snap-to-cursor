@@ -79,6 +79,8 @@ export default function VideoEditor() {
   trimRef.current = trim;
   const [format, setFormat] = useState<Format>("mp4");
   const [playing, setPlaying] = useState(false);
+  /** It has played once: the big play sign has done its job and stays away after. */
+  const [played, setPlayed] = useState(false);
   const [playhead, setPlayhead] = useState(0);
   const playheadRef = useRef(0);
   playheadRef.current = playhead;
@@ -411,14 +413,17 @@ export default function VideoEditor() {
           preload="auto"
           playsInline
           className="block h-full w-full"
-          onPlay={() => setPlaying(true)}
+          onPlay={() => {
+            setPlaying(true);
+            setPlayed(true);
+          }}
           onPause={() => setPlaying(false)}
           onLoadedMetadata={(e) => {
             e.currentTarget.currentTime = trim.start / 1000;
             setPlayhead(trim.start);
           }}
         />
-        {!playing && (
+        {!playing && !played && (
           <div
             data-testid="play-big"
             aria-hidden="true"
@@ -507,6 +512,19 @@ export default function VideoEditor() {
           ) : null
         }
       >
+        <button
+          type="button"
+          aria-label={t("editor-discard")}
+          title={t("editor-discard-hint")}
+          onClick={() => void esc()}
+          className={escArmed ? `${toolButton(false)} !bg-danger font-semibold !text-white` : toolButton(false)}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+            <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />
+          </svg>
+          {escArmed && <span>{t("editor-discard-ask")}</span>}
+        </button>
+        <BarDivider />
         <div role="group" aria-label={t("settings-format")} className={TOOL_GROUP}>
           {(["mp4", "gif"] as const).map((f) => (
             <button

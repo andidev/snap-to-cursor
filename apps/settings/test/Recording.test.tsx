@@ -121,16 +121,22 @@ describe("ready control", () => {
     await mount(<Ready />);
     // 560 × 420 at (240, 96) in the window: in its middle.
     await push(state({ phase: "countdown" }));
-    expect(box()).toEqual(["true", `${240 + 280 - 120}px`, `${96 + 210 - 85}px`]);
+    expect(box()).toEqual(["true", `${240 + 280 - 130}px`, `${96 + 210 - 100}px`]);
     // 100 × 60 at (500, 400): above it, centred on it.
     await push(state({ phase: "countdown", frame: { x: 600, y: 500, w: 100, h: 60 } }));
-    expect(box()).toEqual(["false", `${550 - 120}px`, `${400 - 14 - 170}px`]);
+    expect(box()).toEqual(["false", `${550 - 130}px`, `${400 - 14 - 200}px`]);
     // At the top of the display: below it.
     await push(state({ phase: "countdown", frame: { x: 600, y: 110, w: 100, h: 60 } }));
-    expect(box()).toEqual(["false", `${550 - 120}px`, `${10 + 60 + 14}px`]);
+    expect(box()).toEqual(["false", `${550 - 130}px`, `${10 + 60 + 14}px`]);
     // As tall as the display and narrow: to its right.
     await push(state({ phase: "countdown", frame: { x: 600, y: 100, w: 100, h: 800 } }));
-    expect(box()).toEqual(["false", `${500 + 100 + 14}px`, `${400 - 85}px`]);
+    expect(box()).toEqual(["false", `${500 + 100 + 14}px`, `${400 - 100}px`]);
+  });
+
+  it("before_a_key_start_it_says_what_the_take_will_hear", async () => {
+    await mount(<Ready />);
+    await push(state({ phase: "countdown", start: "key", mic_wanted: true, computer_audio: false }));
+    expect(screen.getByTestId("ready-sound").textContent).toBe("MicNo computer audio");
   });
 
   it("the_wait_shows_the_size_and_that_corners_resize", async () => {
@@ -643,7 +649,7 @@ describe("recording pill", () => {
     const note = screen.getByTestId("esc-note");
     expect(note.getAttribute("role")).toBe("tooltip");
     expect(note.querySelector("kbd")?.textContent).toBe("Esc");
-    expect(note.textContent).toBe("Esc goes back");
+    expect(note.textContent).toBe("Esc back to picking the area");
     // A button's tip takes its place while the pointer is on it.
     fireEvent.mouseOver(screen.getByRole("button", { name: "Pause" }));
     expect(screen.queryByTestId("esc-note")).toBeNull();

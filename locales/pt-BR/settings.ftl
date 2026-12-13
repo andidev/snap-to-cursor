@@ -73,6 +73,8 @@ settings-allow-ellipsis = Permitir…
 
 settings-group-update = Atualização
 settings-group-phone = Celular
+settings-tab-capture = Captura
+settings-sections = Seções dos Ajustes
 settings-group-saving = Salvamento
 settings-group-screenshots = Capturas de tela
 settings-group-recordings = Gravações de tela
@@ -140,14 +142,11 @@ settings-screenshots-need-desktop = Capturas de tela requerem uma sessão de des
 settings-format = Formato
 settings-start-recording = Iniciar gravação
 # "T" is the key that switches the choice in the area picker; keep it as T.
-settings-start-recording-detail = Depois de escolher a área; T no seletor alterna
+settings-start-recording-detail = Pressione T no seletor para alternar
 settings-start-now = Imediatamente
-settings-start-countdown = Após contagem regressiva
+settings-start-countdown-seconds = Após contagem regressiva de { $seconds } s
 settings-start-key = Ao pressionar uma tecla
-settings-count-down-from = Contar a partir de
-# $seconds is a whole number.
-settings-countdown-seconds = { $seconds } s
-settings-computer-audio = Gravar áudio do computador
+settings-computer-audio = Áudio do computador
 settings-computer-audio-detail = Som dos apps, não do microfone
 settings-microphone = Microfone
 settings-microphone-denied = O acesso ao microfone está desativado; as gravações ficam sem voz.
@@ -197,6 +196,14 @@ settings-confirm = Confirmar
 settings-cancel = Cancelar
 # $date is a short date like "12 Dec"; $when is "now" or "5 minutes ago".
 settings-phones = Celulares
+settings-phones-paired = { $count ->
+    [one] Um celular pareado
+   *[other] { $count } celulares pareados
+}
+settings-connect-another-phone = Parear outro celular…
+settings-permissions-all-allowed = Tudo permitido
+settings-show-all = Mostrar tudo ›
+settings-show-less = Mostrar menos
 settings-phone-paired = Pareado em { $date }
 settings-phone-moved-over = migrado em { $date }
 settings-phone-seen = visto { $when }
@@ -256,6 +263,13 @@ editor-mark = Marcação
 editor-marks = { $count } marcações
 editor-delete = Excluir
 editor-delete-all = Excluir tudo
+editor-discard = Descartar
+editor-discard-hint = Descartar (Esc)
+editor-discard-ask = Descartar?
+editor-undo = Desfazer
+editor-undo-hint = Desfazer ({ $keys })
+editor-redo = Refazer
+editor-redo-hint = Refazer ({ $keys })
 editor-tool-arrow = Seta
 editor-tool-rectangle = Retângulo
 editor-tool-text = Texto
@@ -282,10 +296,10 @@ picker-hint = <b>Clique:</b> { $target ->
         [records] {" "}· depois grava
        *[nothing] {""}
     }
-picker-start-now = Agora
+picker-start-now = Imediatamente
 # $seconds is a whole number.
 picker-start-countdown = { $seconds } s
-picker-start-key = Com tecla
+picker-start-key = Ao pressionar uma tecla
 picker-start-now-hint = Grava assim que você escolher (clique: contagem regressiva antes)
 picker-start-countdown-hint = Faz contagem regressiva de { $seconds } s antes de gravar; qualquer tecla cancela (a duração fica nos Ajustes; clique: iniciar com uma tecla)
 picker-start-key-hint = Espera após a escolha: qualquer tecla inicia, Esc cancela (clique: gravar imediatamente)
@@ -311,7 +325,7 @@ picker-photo = Foto
 picker-video = Vídeo
 picker-full-screen = Tela inteira
 picker-full-screen-hint = Capturar a tela inteira (F)
-picker-cancel = cancelar
+picker-cancel = Cancelar
 picker-cancel-hint = Cancelar (Esc)
 
 ## Recording: the area before it starts, the pill while it records, and the video editor
@@ -329,6 +343,8 @@ rec-keys-elsewhere = As teclas vão para outro app · clique aqui
 rec-microphone = Microfone
 # Short for microphone, on a small button.
 rec-mic = Mic
+rec-mic-off-short = Sem microfone
+rec-computer-audio-off-short = Sem áudio do computador
 rec-mic-on = Microfone ativado (clique para Desativar)
 rec-mic-off = Microfone desativado (clique para ativar)
 # After a button's name when the setting is off, like "Mic off".
@@ -353,7 +369,7 @@ rec-restart = Recomeçar
 rec-go-back = Voltar
 rec-keep-recording = Continuar gravando
 # Keep <key> and </key> around the key's name.
-rec-esc-goes-back = <key>Esc</key> volta
+rec-esc-goes-back = <key>Esc</key> volta para escolher a área
 rec-stop = Parar
 rec-low-disk = Pouco espaço
 rec-low-disk-hint = Pouco espaço em disco: para sozinho abaixo de 500 MB
