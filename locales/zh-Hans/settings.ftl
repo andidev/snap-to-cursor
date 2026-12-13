@@ -315,6 +315,8 @@ picker-computer-audio = 电脑音频
 picker-computer-audio-on = 电脑音频已打开：录制应用的声音，例如通话中的其他人（点击关闭）
 picker-computer-audio-off = 电脑音频已关闭：点击以录制应用的声音，例如通话中的其他人
 picker-computer-audio-echo = 正在使用扬声器：麦克风也会录到通话声音，可能产生回声。请使用耳机
+# Under the Mic and Computer audio buttons when the Mac plays through speakers.
+rec-echo-note = 正在使用扬声器：可能有回声。请使用耳机
 picker-show-clicks = 显示点击
 picker-show-clicks-hint = 显示点击：在视频中你点击的位置画一个圆环。智能体始终会以文字形式收到点击信息。
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
@@ -340,15 +342,8 @@ rec-start-recording = 开始录制
 rec-any-key-cancels = 按任意键取消
 rec-any-key-starts = 按任意键开始 · 按 Esc 取消
 rec-keys-elsewhere = 按键正发送到其他应用 · 点击此处
-rec-microphone = 麦克风
 # Short for microphone, on a small button.
 rec-mic = 麦克风
-rec-mic-off-short = 无麦克风
-rec-computer-audio-off-short = 无电脑音频
-rec-mic-on = 麦克风已打开（点击关闭）
-rec-mic-off = 麦克风已关闭（点击打开）
-# After a button's name when the setting is off, like "Mic off".
-rec-off = 关
 rec-record = 录制
 rec-record-hint = 录制（Enter）
 # $error is the system's own error text, in English.

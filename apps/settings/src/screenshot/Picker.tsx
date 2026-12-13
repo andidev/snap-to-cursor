@@ -3,7 +3,7 @@ import { pickerMargin, pickerSize, setPickerMargin, toDisplay, type Margin } fro
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { PickerHighlight } from "./PickerHighlight";
-import { I, Icon, KEYBOARD, MIN_RECORD_PT, MicLevel, nextStart, useRecordingState, type Source, type StatePayload } from "../recording/state";
+import { EchoNote, HudToggle, I, Icon, KEYBOARD, MIN_RECORD_PT, micIcon, nextStart, useRecordingState, type Source, type StatePayload } from "../recording/state";
 import { shortcutSymbols } from "./shortcut";
 import { rich, type TFn } from "@snaptocursor/i18n";
 import { useT } from "../i18n";
@@ -664,73 +664,43 @@ function Toolbar({
       {label}
     </button>
   );
-  /** A setting that is on or off: on has the hover's colour, off is dimmed and says so. */
-  const toggle = (
-    key: string,
-    on: boolean,
-    icon: React.ReactNode,
-    label: string,
-    title: string,
-    onClick: () => void,
-    warn = false,
-    name?: string,
-  ) => (
-    <button
-      type="button"
-      tabIndex={-1}
-      aria-pressed={on}
-      aria-label={name}
-      title={t("picker-with-key", { text: title, key })}
-      onClick={onClick}
-      className={`flex h-[26px] cursor-pointer items-center gap-[5px] rounded-md px-[7px] hover:bg-hud-hover ${
-        warn ? "text-hud-warn" : on ? "bg-hud-lit text-hud-fg" : "text-hud-dim"
-      }`}
-    >
-      {icon}
-      {label}
-      <Cap k={key} />
-    </button>
-  );
   const recToggles = (s: StatePayload) => {
     const micDenied = s.mic_wanted && s.mic_permission === "denied";
+    const tip = (text: string, key: string) => t("picker-with-key", { text, key });
     return (
       <>
-        {toggle(
-          "M",
-          s.mic_wanted,
+        <HudToggle
+          on={s.mic_wanted}
+          tone={micDenied ? "warn" : undefined}
           // On and allowed: the live input level fills the icon.
-          s.mic ? <MicLevel /> : s.mic_wanted && !micDenied ? I.mic : I.micOff,
-          t("picker-mic"),
-          micDenied
-            ? t("picker-mic-denied")
-            : s.mic_wanted
-              ? t("picker-mic-on")
-              : t("picker-mic-off"),
-          toggleMic,
-          micDenied,
-        )}
-        {toggle(
-          "A",
-          s.computer_audio,
-          s.computer_audio ? I.speaker : I.speakerOff,
-          t("picker-computer-audio"),
-          s.speakers
-            ? t("picker-computer-audio-echo")
-            : s.computer_audio
-              ? t("picker-computer-audio-on")
-              : t("picker-computer-audio-off"),
-          toggleComputerAudio,
-          !!s.speakers,
-        )}
-        {s.clicks !== false &&
-          toggle(
-            "C",
-            s.show_clicks,
-            I.clicks,
-            t("picker-show-clicks"),
-            t("picker-show-clicks-hint"),
-            toggleClicks,
+          icon={micIcon(s.mic_wanted, micDenied, s.mic)}
+          label={t("picker-mic")}
+          title={tip(micDenied ? t("picker-mic-denied") : s.mic_wanted ? t("picker-mic-on") : t("picker-mic-off"), "M")}
+          onClick={toggleMic}
+          after={<Cap k="M" />}
+        />
+        <HudToggle
+          on={s.computer_audio}
+          tone={s.speakers ? "caution" : undefined}
+          icon={s.computer_audio ? I.speaker : I.speakerOff}
+          label={t("picker-computer-audio")}
+          title={tip(
+            s.speakers ? t("picker-computer-audio-echo") : s.computer_audio ? t("picker-computer-audio-on") : t("picker-computer-audio-off"),
+            "A",
           )}
+          onClick={toggleComputerAudio}
+          after={<Cap k="A" />}
+        />
+        {s.clicks !== false && (
+          <HudToggle
+            on={s.show_clicks}
+            icon={I.clicks}
+            label={t("picker-show-clicks")}
+            title={tip(t("picker-show-clicks-hint"), "C")}
+            onClick={toggleClicks}
+            after={<Cap k="C" />}
+          />
+        )}
         <span className="mx-1 h-4 w-px bg-hud-sep" />
         {/* Three choices in turn, not on or off: never lit, its label says which. */}
         <button
@@ -802,6 +772,10 @@ function Toolbar({
         </>,
       )}
       {video && mode === "video" && rec && bar("toolbar-options", TOOLBAR_BOTTOM + dock, recToggles(rec))}
+      {/* Speakers with mic and computer audio on: said in words above the toolbar. */}
+      {video && mode === "video" && rec?.speakers && (
+        <EchoNote className="pointer-events-none absolute -translate-x-1/2" style={{ left: "50%", bottom: TOOLBAR_BOTTOM + dock + OPTIONS_ROOM + 42 }} />
+      )}
     </>
   );
 }

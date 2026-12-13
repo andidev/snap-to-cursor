@@ -135,11 +135,16 @@ describe("ready control", () => {
 
   it("before_a_key_start_it_says_what_the_take_will_hear", async () => {
     await mount(<Ready />);
-    await push(state({ phase: "countdown", start: "key", mic_wanted: true, computer_audio: false }));
-    expect(screen.getByTestId("ready-sound").textContent).toBe("MicNo computer audio");
+    await push(state({ phase: "countdown", start: "key", mic: true, mic_wanted: true, computer_audio: false }));
+    // The picker's toggles, lit when on and dimmed when off, without its keys.
+    expect(screen.getByTestId("ready-sound").textContent).toBe("MicComputer audioShow clicks");
+    // The mic's icon shows the live level, as in the picker (Rust meters it before the take).
+    expect(screen.getByRole("button", { name: "Mic" }).querySelector('[data-testid="mic-level"]')).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Computer audio" }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("button", { name: "Computer audio" }).className).toMatch(/text-hud-dim/);
     // A click changes them (keys can't: any key starts the take).
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "No computer audio" }));
+      fireEvent.click(screen.getByRole("button", { name: "Computer audio" }));
     });
     expect(vi.mocked(invoke).mock.calls.some(([c]) => c === "recording_toggle_computer_audio")).toBe(true);
     await act(async () => {
@@ -313,13 +318,13 @@ describe("ready control", () => {
     await mount(<Ready />);
     const btn = () => screen.getByRole("button", { name: /Computer audio/ });
     expect(btn().getAttribute("aria-pressed")).toBe("false");
-    expect(btn().textContent).toMatch(/off/);
+    expect(btn().className).toMatch(/text-hud-dim/);
     await act(async () => {
       fireEvent.click(btn());
       await Promise.resolve();
     });
     expect(btn().getAttribute("aria-pressed")).toBe("true");
-    expect(btn().textContent).not.toMatch(/off/);
+    expect(btn().className).not.toMatch(/text-hud-dim/);
     expect(calls("recording_toggle_computer_audio")).toHaveLength(1);
   });
 
@@ -327,10 +332,11 @@ describe("ready control", () => {
     await mount(<Ready />);
     const btn = () => screen.getByRole("button", { name: /Computer audio/ });
     await push(state({ computer_audio: true, speakers: false }));
-    expect(btn().className).not.toMatch(/text-hud-warn/);
+    expect(btn().className).not.toMatch(/text-hud-caution/);
     await push(state({ computer_audio: true, speakers: true }));
-    expect(btn().className).toMatch(/text-hud-warn/);
+    expect(btn().className).toMatch(/text-hud-caution/);
     expect(btn().getAttribute("title")).toMatch(/Use headphones/);
+    expect(screen.getByTestId("echo-note").textContent).toBe("Speakers on: may echo. Use headphones");
   });
 
   it("enter_records_and_esc_cancels", async () => {
@@ -498,7 +504,7 @@ describe("ready control", () => {
 
   it("show_clicks_off_looks_off_even_under_the_mouse", async () => {
     // The owner's bug: On was the hover colour, so under the mouse a click changed nothing
-    // visible. Off now says so, like Mic.
+    // visible. Lit has its own, lighter hover, and off is dimmed.
     let on = true;
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
       if (cmd === "recording_state") return current;
@@ -508,47 +514,16 @@ describe("ready control", () => {
     await mount(<Ready />);
     const btn = () => screen.getByRole("button", { name: /Show clicks/ });
     expect(btn().getAttribute("aria-pressed")).toBe("true");
-    expect(btn().textContent).not.toMatch(/off/);
+    expect(btn().className).toContain("hover:!bg-hud-lit-hover");
+    expect(btn().className).not.toMatch(/text-hud-dim/);
     await act(async () => {
       fireEvent.click(btn());
       await Promise.resolve();
     });
     expect(btn().getAttribute("aria-pressed")).toBe("false");
-    expect(btn().textContent).toMatch(/Show clicks off/);
-    await act(async () => {
-      fireEvent.click(btn());
-      await Promise.resolve();
-    });
-    expect(btn().getAttribute("aria-pressed")).toBe("true");
-    expect(btn().textContent).not.toMatch(/off/);
+    expect(btn().className).not.toContain("bg-hud-lit");
+    expect(btn().className).toMatch(/text-hud-dim/);
   });
-
-  it("show_clicks_and_mic_keep_room_for_off_so_the_control_never_changes_width", async () => {
-    // The hands-on test: "off" coming and going moved the buttons by about 10 pt under the mouse.
-    let on = true;
-    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
-      if (cmd === "recording_state") return current;
-      if (cmd === "recording_toggle_clicks") return (on = !on);
-      return null;
-    });
-    await mount(<Ready />);
-    const tag = (name: RegExp) => screen.getByRole("button", { name }).querySelector('[data-testid="off-tag"]');
-    // On: the room is there, invisible, drawn by CSS rather than text.
-    expect(tag(/Show clicks/)?.className).toMatch(/\binvisible\b/);
-    expect(tag(/Show clicks/)?.className).toContain("after:content-[attr(data-off)]");
-    expect(tag(/Show clicks/)?.getAttribute("data-off")).toBe(" off");
-    expect(tag(/Show clicks/)?.textContent).toBe("");
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /Show clicks/ }));
-      await Promise.resolve();
-    });
-    // Off: the same slot shows "off".
-    expect(tag(/Show clicks/)?.className).not.toMatch(/\binvisible\b/);
-    expect(tag(/Show clicks/)?.textContent).toBe(" off");
-    // Mic keeps the same slot whichever way it is.
-    expect(tag(/Mic/)).toBeTruthy();
-  });
-
   it("ready_control_stays_above_the_dock", async () => {
     // The hands-on test: for a whole screen the control sat on the Dock's icons.
     const bar = () => screen.getByRole("button", { name: /Record/ }).parentElement as HTMLElement;

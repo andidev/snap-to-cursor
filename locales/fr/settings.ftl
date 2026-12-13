@@ -315,6 +315,8 @@ picker-computer-audio = Audio de l’ordinateur
 picker-computer-audio-on = Audio de l’ordinateur activé : le son des apps, comme les autres dans un appel (cliquez pour désactiver)
 picker-computer-audio-off = Audio de l’ordinateur désactivé : cliquez pour enregistrer le son des apps, comme les autres dans un appel
 picker-computer-audio-echo = Haut-parleurs actifs : le micro entend aussi l’appel, il peut y avoir de l’écho. Utilisez un casque
+# Under the Mic and Computer audio buttons when the Mac plays through speakers.
+rec-echo-note = Haut-parleurs actifs : risque d’écho. Utilisez un casque
 picker-show-clicks = Afficher les clics
 picker-show-clicks-hint = Afficher les clics : dessine un cercle dans la vidéo là où vous cliquez. Les agents reçoivent toujours les clics sous forme de texte.
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
@@ -340,15 +342,8 @@ rec-start-recording = Démarrer l’enregistrement
 rec-any-key-cancels = Toute touche annule
 rec-any-key-starts = Toute touche démarre · Esc annule
 rec-keys-elsewhere = Les touches vont à une autre app · cliquez ici
-rec-microphone = Micro
 # Short for microphone, on a small button.
 rec-mic = Micro
-rec-mic-off-short = Sans micro
-rec-computer-audio-off-short = Sans audio de l’ordinateur
-rec-mic-on = Micro activé (cliquez pour désactiver)
-rec-mic-off = Micro désactivé (cliquez pour activer)
-# After a button's name when the setting is off, like "Mic off".
-rec-off = désactivé
 rec-record = Enregistrer
 rec-record-hint = Enregistrer (Enter)
 # $error is the system's own error text, in English.

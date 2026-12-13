@@ -1,5 +1,5 @@
-//! The mic's live input level, for the Mic buttons: the picker's in Video mode and the
-//! recording pill's.
+//! The mic's live input level, for the Mic buttons: the picker's in Video mode, the ready
+//! screen's before a take starts, and the recording pill's.
 //!
 //! A meter thread opens the selected mic while a picker shows in Video mode with Mic on and
 //! allowed, and closes it as soon as any of that stops: the picker closing (a pick starts the
@@ -270,6 +270,7 @@ fn emit(app: &AppHandle, level: Option<f32>) {
         EventTarget::WebviewWindow { label } => {
             crate::screenshot::ui::display_of_label(label).is_some()
                 || label == crate::recording::ui::PILL_LABEL
+                || label == crate::recording::ui::READY_LABEL
         }
         _ => false,
     });

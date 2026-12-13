@@ -315,6 +315,8 @@ picker-computer-audio = Datorljud
 picker-computer-audio-on = Datorljud på: ljud från appar, som de andra i ett samtal (klicka för Av)
 picker-computer-audio-off = Datorljud av: klicka för att spela in ljud från appar, som de andra i ett samtal
 picker-computer-audio-echo = Högtalare på: mikrofonen hör samtalet också, så det kan eka. Använd hörlurar
+# Under the Mic and Computer audio buttons when the Mac plays through speakers.
+rec-echo-note = Högtalare på: kan eka. Använd hörlurar
 picker-show-clicks = Visa klick
 picker-show-clicks-hint = Visa klick: ritar en ring i videon där du klickar. Agenter får alltid klicken som text.
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
@@ -340,15 +342,8 @@ rec-start-recording = Starta inspelning
 rec-any-key-cancels = Valfri tangent avbryter
 rec-any-key-starts = Valfri tangent startar · Esc avbryter
 rec-keys-elsewhere = Tangenterna går till en annan app · klicka här
-rec-microphone = Mikrofon
 # Short for microphone, on a small button.
 rec-mic = Mick
-rec-mic-off-short = Ingen mick
-rec-computer-audio-off-short = Inget datorljud
-rec-mic-on = Mikrofon på (klicka för Av)
-rec-mic-off = Mikrofon av (klicka för att slå på)
-# After a button's name when the setting is off, like "Mic off".
-rec-off = av
 rec-record = Spela in
 rec-record-hint = Spela in (Enter)
 # $error is the system's own error text, in English.

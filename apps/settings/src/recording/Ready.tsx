@@ -6,12 +6,15 @@ import {
   countdownBox,
   DARK,
   DARK_BTN,
+  EchoNote,
+  HudToggle,
   I,
   Icon,
   isAreaSource,
   KEYBOARD,
   isWindowSource,
   localFrame,
+  micIcon,
   MIN_RECORD_PT,
   useRecordingState,
   type Rect,
@@ -299,6 +302,37 @@ export default function Ready() {
     }
   };
 
+  // Mic, computer audio and Show clicks: the picker's Video bar's toggles, without its keys.
+  const micDenied = micOn && (mic?.permission ?? s.mic_permission) === "denied";
+  const audioToggles = (
+    <>
+      <HudToggle
+        on={micOn}
+        tone={micDenied ? "warn" : undefined}
+        icon={micIcon(micOn, micDenied, mic?.mic ?? s.mic)}
+        label={t("rec-mic")}
+        title={micDenied ? t("picker-mic-denied") : micOn ? t("picker-mic-on") : t("picker-mic-off")}
+        onClick={() => void (micDenied ? (setPopDismissed(false), toggleMic()) : toggleMic())}
+      />
+      <HudToggle
+        on={audioOn}
+        tone={echo ? "caution" : undefined}
+        icon={audioOn ? I.speaker : I.speakerOff}
+        label={t("picker-computer-audio")}
+        title={echo ? t("picker-computer-audio-echo") : audioOn ? t("picker-computer-audio-on") : t("picker-computer-audio-off")}
+        onClick={() => void toggleAudio()}
+      />
+      {s.clicks !== false && (
+        <HudToggle
+          on={showClicks}
+          icon={I.clicks}
+          label={t("picker-show-clicks")}
+          title={t("picker-show-clicks-hint")}
+          onClick={() => void toggleClicks()}
+        />
+      )}
+    </>
+  );
   const cx = r.x + r.w / 2;
   // What the Dock leaves of this display: the control and its notes stay above it.
   const bottom = H - Math.max(0, s.dock ?? 0);
@@ -432,92 +466,18 @@ export default function Ready() {
           <div className="whitespace-nowrap rounded-md bg-black/75 px-2 py-1 text-[12px] text-white/90">
             {!onKey ? t("rec-any-key-cancels") : focused ? t("rec-any-key-starts") : t("rec-keys-elsewhere")}
           </div>
-          {/* What the take will hear, chosen in the picker: seen before it starts, not after. */}
-          {/* What the take will hear, chosen in the picker; changed here with a click (keys
-              can't: any key starts the take). */}
-          <div
-            data-testid="ready-sound"
-            className="pointer-events-auto flex items-center gap-0.5 whitespace-nowrap rounded-md bg-black/75 p-0.5 text-[12px]"
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-pressed={micOn}
-              title={micOn && (mic?.permission ?? s.mic_permission) === "denied" ? t("picker-mic-denied") : micOn ? t("picker-mic-on") : t("picker-mic-off")}
-              onClick={() => void toggleMic()}
-              className={`flex h-[22px] cursor-pointer items-center gap-1 rounded px-1.5 hover:bg-white/15 ${
-                micOn && (mic?.permission ?? s.mic_permission) === "denied" ? "text-hud-warn" : micOn ? "text-white/90" : "text-white/50"
-              }`}
-            >
-              {micOn && !(micOn && (mic?.permission ?? s.mic_permission) === "denied") ? I.mic : I.micOff}
-              {micOn ? t("rec-mic") : t("rec-mic-off-short")}
-            </button>
-            <span className="h-3 w-px bg-white/25" />
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-pressed={audioOn}
-              title={echo ? t("picker-computer-audio-echo") : audioOn ? t("picker-computer-audio-on") : t("picker-computer-audio-off")}
-              onClick={() => void toggleAudio()}
-              className={`flex h-[22px] cursor-pointer items-center gap-1 rounded px-1.5 hover:bg-white/15 ${
-                echo ? "text-hud-warn" : audioOn ? "text-white/90" : "text-white/50"
-              }`}
-            >
-              {audioOn ? I.speaker : I.speakerOff}
-              {audioOn ? t("picker-computer-audio") : t("rec-computer-audio-off-short")}
-            </button>
+          {/* What the take will hear, as the picker's Video bar shows it, changed here with a
+              click (keys can't: any key starts the take). */}
+          <div data-testid="ready-sound" className={`${DARK} pointer-events-auto`} onMouseDown={(e) => e.stopPropagation()}>
+            {audioToggles}
           </div>
+          {echo && <EchoNote />}
         </div>
       )}
 
       {!countdown && (
         <div className={`${DARK} absolute -translate-x-1/2`} style={{ left: cx, top: barTop }}>
-          {denied ? (
-            <button type="button" className={`${DARK_BTN} bg-hud-lit text-hud-warn`} title={t("rec-microphone")} onClick={toggleMic}>
-              {I.micOff}
-              {t("rec-mic")}
-            </button>
-          ) : (
-            <button
-              type="button"
-              aria-pressed={micOn}
-              title={micOn ? t("rec-mic-on") : t("rec-mic-off")}
-              className={`${DARK_BTN} ${micOn ? "bg-hud-lit" : ""}`}
-              onClick={toggleMic}
-            >
-              {micOn ? I.mic : I.micOff}
-              {t("rec-mic")}
-              <OffTag off={!micOn} />
-            </button>
-          )}
-          <button
-            type="button"
-            aria-pressed={audioOn}
-            title={
-              echo ? t("picker-computer-audio-echo") : audioOn ? t("picker-computer-audio-on") : t("picker-computer-audio-off")
-            }
-            className={`${DARK_BTN} ${audioOn ? "bg-hud-lit" : ""} ${echo ? "!text-hud-warn" : ""}`}
-            onClick={toggleAudio}
-          >
-            {audioOn ? I.speaker : I.speakerOff}
-            {t("picker-computer-audio")}
-            <OffTag off={!audioOn} />
-          </button>
-          {s.clicks !== false && (
-            <button
-              type="button"
-              aria-pressed={showClicks}
-              title={t("picker-show-clicks-hint")}
-              className={`${DARK_BTN} ${showClicks ? "bg-hud-lit" : ""}`}
-              onClick={toggleClicks}
-            >
-              {/* On has the hover's colour: under the mouse, only "off" shows that it changed. */}
-              {I.clicks}
-              {t("picker-show-clicks")}
-              <OffTag off={!showClicks} />
-            </button>
-          )}
+          {audioToggles}
           <span className="mx-0.5 h-4 w-px bg-hud-sep" />
           <button
             type="button"
@@ -538,6 +498,9 @@ export default function Ready() {
             {I.x}
           </button>
         </div>
+      )}
+      {!countdown && echo && !error && (
+        <EchoNote className="absolute -translate-x-1/2" style={{ left: cx, top: barTop + 44 > bottom - 40 ? Math.max(8, barTop - 34) : barTop + 44 }} />
       )}
       {!countdown && error && (
         <div
@@ -578,20 +541,3 @@ export default function Ready() {
   );
 }
 
-/**
- * A toggle's grey "off". When on, it keeps its room with an invisible "off" drawn by CSS (not
- * text, so the button's name and text don't say off), so the control's width never changes
- * and its buttons don't move under the mouse.
- */
-function OffTag({ off }: { off: boolean }) {
-  const t = useT();
-  return off ? (
-    <span data-testid="off-tag" className="text-hud-dim">
-      {" "}
-      {t("rec-off")}
-    </span>
-  ) : (
-    // The word is drawn by CSS, so it holds its width without joining the button's name.
-    <span data-testid="off-tag" data-off={` ${t("rec-off")}`} aria-hidden="true" className="invisible after:content-[attr(data-off)]" />
-  );
-}

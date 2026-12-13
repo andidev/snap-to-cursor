@@ -560,10 +560,14 @@ describe("picker overlay", () => {
       const btn = () => screen.getByRole("button", { name: /^Computer audio/ });
       await send("recording://state", { ...REC, computer_audio: true, mic_wanted: true });
       expect(btn().getAttribute("aria-pressed")).toBe("true");
-      expect(btn().className).not.toMatch(/text-hud-warn/);
+      expect(btn().className).not.toMatch(/text-hud-caution/);
+      expect(screen.queryByTestId("echo-note")).toBeNull();
       await send("recording://state", { ...REC, computer_audio: true, mic_wanted: true, speakers: true });
-      expect(btn().className).toMatch(/text-hud-warn/);
+      // Amber, a caution rather than the warning red, and said in words above the toolbar.
+      expect(btn().className).toMatch(/text-hud-caution/);
+      expect(btn().className).not.toMatch(/text-hud-warn/);
       expect(btn().getAttribute("title")).toMatch(/Use headphones/);
+      expect(screen.getByTestId("echo-note").textContent).toBe("Speakers on: may echo. Use headphones");
     });
 
     it("t_and_the_timer_cycle_now_countdown_key", async () => {

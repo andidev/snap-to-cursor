@@ -315,6 +315,8 @@ picker-computer-audio = コンピュータの音声
 picker-computer-audio-on = コンピュータの音声 オン：通話相手の声などアプリの音を録音（クリックでオフ）
 picker-computer-audio-off = コンピュータの音声 オフ：クリックすると通話相手の声などアプリの音を録音
 picker-computer-audio-echo = スピーカー使用中：マイクが通話音声も拾うため、エコーになることがあります。ヘッドホンを使ってください
+# Under the Mic and Computer audio buttons when the Mac plays through speakers.
+rec-echo-note = スピーカー使用中：エコーの可能性。ヘッドホンを使ってください
 picker-show-clicks = クリックを表示
 picker-show-clicks-hint = クリックを表示：クリックした場所にリングを描いてビデオに残します。エージェントには常にクリックがテキストで渡されます。
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
@@ -340,15 +342,8 @@ rec-start-recording = 録画を開始
 rec-any-key-cancels = どのキーでもキャンセル
 rec-any-key-starts = どのキーでも開始 · Esc でキャンセル
 rec-keys-elsewhere = キー入力が別のアプリに送られています · ここをクリック
-rec-microphone = マイク
 # Short for microphone, on a small button.
 rec-mic = マイク
-rec-mic-off-short = マイクなし
-rec-computer-audio-off-short = コンピュータの音声なし
-rec-mic-on = マイク オン（クリックでオフ）
-rec-mic-off = マイク オフ（クリックでオン）
-# After a button's name when the setting is off, like "Mic off".
-rec-off = オフ
 rec-record = 録画
 rec-record-hint = 録画（Enter）
 # $error is the system's own error text, in English.

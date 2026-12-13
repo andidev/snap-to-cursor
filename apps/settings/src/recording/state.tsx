@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { useT } from "../i18n";
 
 /** The smallest area worth recording, on either side (points): a smaller drag in the picker is a
  *  click, and a resize stops there. */
@@ -307,6 +308,72 @@ export const DARK = "flex items-center gap-0.5 whitespace-nowrap rounded-[10px] 
 // The ring only for the keyboard: the pill window takes focus when it opens, and a ring on Stop
 // from the first second looked like a selected button.
 export const DARK_BTN = "flex h-[26px] min-w-[26px] cursor-pointer items-center justify-center gap-[5px] rounded-md border-0 px-[7px] text-inherit outline-none hover:bg-hud-hover focus-visible:outline-2 focus-visible:outline-cursor";
+
+/** The mic's icon on its toggle: struck through when off or not allowed, else the live level
+ *  when the meter runs for it (`live`), else the plain mic. */
+export function micIcon(on: boolean, denied: boolean, live: boolean): React.ReactNode {
+  if (!on || denied) return I.micOff;
+  return live ? <MicLevel /> : I.mic;
+}
+
+/**
+ * Mic, Computer audio and Show clicks look the same on every screen that has them (the picker's
+ * Video bar, the ready screen before a take): lit when on, dimmed when off, in the warning colour
+ * when the mic isn't allowed, in amber when the speakers may echo. `after` is the picker's key.
+ */
+export function HudToggle({
+  on,
+  tone,
+  icon,
+  label,
+  title,
+  onClick,
+  name,
+  after,
+}: {
+  on: boolean;
+  tone?: "warn" | "caution";
+  icon: React.ReactNode;
+  label: string;
+  title: string;
+  onClick: () => void;
+  name?: string;
+  after?: React.ReactNode;
+}) {
+  const text = tone === "warn" ? "!text-hud-warn" : tone === "caution" ? "!text-hud-caution" : on ? "" : "!text-hud-dim";
+  return (
+    <button
+      type="button"
+      // Never in the Tab order: keys pick and start here, the mouse changes these.
+      tabIndex={-1}
+      aria-pressed={on}
+      aria-label={name}
+      title={title}
+      onClick={onClick}
+      className={`${DARK_BTN} ${on ? "bg-hud-lit hover:!bg-hud-lit-hover" : ""} ${text}`}
+    >
+      {icon}
+      {label}
+      {after}
+    </button>
+  );
+}
+
+/** Mic and computer audio on, through speakers: said in words, not only by the amber button. */
+export function EchoNote({ className = "", style }: { className?: string; style?: React.CSSProperties }) {
+  const t = useT();
+  return (
+    <div
+      data-testid="echo-note"
+      className={`flex items-center gap-1.5 whitespace-nowrap rounded-md bg-hud px-2 py-1 text-[12px] text-hud-caution shadow-[0_0_0_0.5px_var(--color-hud-edge)] ${className}`}
+      style={style}
+    >
+      <Icon d={HEADPHONES} />
+      {t("rec-echo-note")}
+    </div>
+  );
+}
+const HEADPHONES = <path d="M4 15v-3a8 8 0 0 1 16 0v3M4 15h3v5H5a1 1 0 0 1-1-1zM20 15h-3v5h2a1 1 0 0 0 1-1z" />;
 
 /**
  * The ready control's top: under the source, or inside its bottom when there's no room below
