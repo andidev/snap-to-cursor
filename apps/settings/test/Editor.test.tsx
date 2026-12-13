@@ -742,6 +742,41 @@ describe("screenshot editor", () => {
     expect(screen.queryByRole("button", { name: "Tint" })).toBeNull();
   });
 
+  it("a_wide_menu_stays_inside_the_window_by_its_real_width", async () => {
+    // jsdom lays nothing out: give the menu the width a rectangle's menu has.
+    const real = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+      configurable: true,
+      get() {
+        return (this as HTMLElement).getAttribute("role") === "toolbar" ? 360 : 0;
+      },
+    });
+    try {
+      const stage = await renderEditor();
+      key("r");
+      drag(stage, [10, 100], [60, 150]);
+      const menu = screen.getAllByRole("toolbar").find((el) => el.hasAttribute("data-editor-ui") && el.style.left)!;
+      // Centred on `left`: its left edge (left − 180) stays on screen.
+      expect(parseFloat(menu.style.left) - 180).toBeGreaterThanOrEqual(0);
+    } finally {
+      if (real) Object.defineProperty(HTMLElement.prototype, "offsetWidth", real);
+    }
+  });
+
+  it("solid_is_the_third_fill_choice", async () => {
+    localStorage.removeItem("snaptocursor.editor.box-fill");
+    const stage = await renderEditor();
+    key("r");
+    drag(stage, [100, 100], [300, 200]);
+    const solid = screen.getByRole("button", { name: "Solid" });
+    expect(solid.getAttribute("title")).toContain("covers");
+    fireEvent.click(solid);
+    expect(painted()[0]).toMatchObject({ kind: "box", fill: "solid" });
+    expect(solid.getAttribute("aria-pressed")).toBe("true");
+    expect(localStorage.getItem("snaptocursor.editor.box-fill")).toBe("solid");
+    localStorage.removeItem("snaptocursor.editor.box-fill");
+  });
+
   it("a_new_screenshot_starts_rectangles_in_the_last_fill_picked", async () => {
     localStorage.setItem("snaptocursor.editor.box-fill", "tint");
     const stage = await renderEditor();

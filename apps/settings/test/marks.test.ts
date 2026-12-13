@@ -266,4 +266,11 @@ describe("box fill", () => {
     expect(hitTest([box], inside, 4, measure)).toBeNull();
     expect(hitTest([tinted], inside, 4, measure)).toBe("b");
   });
+
+  it("solid_is_a_fill_kept_on_the_mark_and_hit_inside", () => {
+    const d = reduce(reduce(empty, { type: "add", mark: box }), { type: "fill", id: "b", fill: "solid" });
+    expect(d.marks[0]).toMatchObject({ fill: "solid" });
+    expect(d.lastFill).toBe("solid");
+    expect(hitTest(d.marks, { x: 50, y: 50 }, 4, measure)).toBe("b");
+  });
 });

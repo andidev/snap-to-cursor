@@ -391,7 +391,30 @@ describe("box tint", () => {
     expect(alpha("red")).toBe("rgba(229, 72, 77, 0.2)");
     // Yellow and white are faint on a light page, so they get more.
     expect(alpha("yellow")).toBe("rgba(245, 196, 0, 0.32)");
-    expect(alpha("white")).toBe("rgba(255, 255, 255, 0.55)");
+    // White only shows on a dark image (screen), where a light tint is plenty.
+    expect(alpha("white")).toBe("rgba(255, 255, 255, 0.25)");
+  });
+
+  it("the_tint_multiplies_on_a_light_image_so_dark_text_under_it_stays_dark", () => {
+    // No ground to read here, which counts as light.
+    const { ctx, calls, states } = fakeCtx();
+    drawDoc(ctx, img, [tinted("red")]);
+    const fill = calls.findIndex((c) => c.k === "fillRect");
+    expect(states[fill].op).toBe("multiply");
+    // The line after it is painted normally.
+    const line = calls.findIndex((c, i) => c.k === "strokeRect" && i > fill);
+    expect(states[line].op ?? "source-over").toBe("source-over");
+  });
+
+  it("a_solid_box_is_filled_with_its_colour_fully_under_its_line_with_the_outline_kept_outside", () => {
+    const { ctx, calls, states } = fakeCtx();
+    drawDoc(ctx, img, [{ id: "b", kind: "box", rect: { x: 10, y: 20, w: -8, h: 30 }, color: "blue", fill: "solid" } as Mark]);
+    const order = calls.map((c, i) => ({ ...c, i })).filter((c) => c.k === "strokeRect" || c.k === "fillRect");
+    expect(order.map((c) => c.k)).toEqual(["strokeRect", "fillRect", "strokeRect"]);
+    expect(states[order[1].i]).toMatchObject({ fill: "#3b5bff" });
+    expect(states[order[1].i].op ?? "source-over").toBe("source-over");
+    expect(order[1].args).toEqual([2, 20, 8, 30]);
+    expect(calls.some((c) => c.k === "clip")).toBe(true);
   });
 
   it("a_box_with_no_fill_paints_nothing_inside", () => {

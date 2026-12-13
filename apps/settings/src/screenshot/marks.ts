@@ -60,9 +60,9 @@ export type StepMark = { id: string; kind: "step"; at: Pt; style: StepStyle; col
 /** Measures the marks whose size depends on the canvas: text, and step badges. */
 export type Measure = (m: TextMark | StepMark) => Box;
 /** A rectangle's inside: nothing (left out of the mark) or its colour, seen through. */
-export type BoxFill = "none" | "tint";
-export const BOX_FILLS: BoxFill[] = ["none", "tint"];
-export type BoxMark = { id: string; kind: "box"; rect: Box; color: Color; size?: Size; fill?: "tint" };
+export type BoxFill = "none" | "tint" | "solid";
+export const BOX_FILLS: BoxFill[] = ["none", "tint", "solid"];
+export type BoxMark = { id: string; kind: "box"; rect: Box; color: Color; size?: Size; fill?: "tint" | "solid" };
 export type Mark =
   | ArrowMark
   | StepMark
@@ -332,10 +332,10 @@ function hits(m: Mark, p: Pt, tolerance: number, measureText: Measure, density: 
       break;
     case "box": {
       const r = normalizeBox(m.rect);
-      // A tinted one is hit anywhere on its colour; a plain one only near its line.
+      // A filled one is hit anywhere on its colour; a plain one only near its line.
       hit =
         inBox(p, r, tolerance) &&
-        (m.fill === "tint" || !inBox(p, { x: r.x + tolerance, y: r.y + tolerance, w: r.w - 2 * tolerance, h: r.h - 2 * tolerance }, 0));
+        (m.fill !== undefined || !inBox(p, { x: r.x + tolerance, y: r.y + tolerance, w: r.w - 2 * tolerance, h: r.h - 2 * tolerance }, 0));
       break;
     }
     case "blur":

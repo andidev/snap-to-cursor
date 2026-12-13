@@ -239,11 +239,13 @@ editor-hide-erase = Erase
 editor-hide-erase-hint = Erase: filled with the colour around it, as if nothing was there
 editor-hide-box = Box
 editor-hide-box-hint = Box: a solid box, hidden on purpose
-# The inside of a selected rectangle, in its menu: nothing, or its colour seen through.
+# The inside of a selected rectangle, in its menu: nothing, its colour seen through, or its colour covering what is under it.
 editor-fill-none = No fill
 editor-fill-none-hint = No fill: only the outline
 editor-fill-tint = Tint
 editor-fill-tint-hint = Tint: the rectangle's colour, see-through, so what is under it still shows
+editor-fill-solid = Solid
+editor-fill-solid-hint = Solid: the rectangle's colour, opaque, so it covers what is under it
 editor-step-numbers = Numbers: 1, 2, 3
 editor-step-letters = Letters: A, B, C
 editor-heads-end = Arrowhead at the end

@@ -120,6 +120,7 @@ const sizeNames = (t: TFn): Record<Size, string> => ({
 const fillNames = (t: TFn): Record<BoxFill, { label: string; title: string }> => ({
   none: { label: t("editor-fill-none"), title: t("editor-fill-none-hint") },
   tint: { label: t("editor-fill-tint"), title: t("editor-fill-tint-hint") },
+  solid: { label: t("editor-fill-solid"), title: t("editor-fill-solid-hint") },
 });
 const hideNames = (t: TFn): Record<HideLook, { label: string; title: string }> => ({
   blur: { label: t("editor-hide-blur"), title: t("editor-hide-blur-hint") },
@@ -995,12 +996,19 @@ const LIVE_COPY_MS = 400;
 /** How long the editor says how to draw, when it opens. */
 const START_HINT_MS = 3000;
 
-/** Above the mark, or below it when there is no room; kept inside the image sideways. */
-function menuPlace(b: Box, scale: number, stageW: number): { left: number; top: number } {
-  const half = Math.min(120, stageW / 2);
-  const left = Math.max(half, Math.min(stageW - half, (b.x + b.w / 2) * scale));
+/**
+ * Above the mark, or below it when there is no room; centred on the mark sideways. The menu keeps
+ * itself inside the image (`stageW`) by its own width (see MarkMenu).
+ */
+function menuPlace(b: Box, scale: number, stageW: number): { left: number; top: number; stageW: number } {
   const above = b.y * scale - 44;
-  return { left, top: above >= 8 ? above : (b.y + b.h) * scale + 12 };
+  return { left: (b.x + b.w / 2) * scale, top: above >= 8 ? above : (b.y + b.h) * scale + 12, stageW };
+}
+
+/** The centre for a menu `w` wide around `left`, kept 8 px inside 0…`stageW` where it fits. */
+function menuLeft(left: number, w: number, stageW: number): number {
+  const half = w / 2 + 8;
+  return stageW < 2 * half ? stageW / 2 : Math.max(half, Math.min(stageW - half, left));
 }
 
 /** A dashed outline a little outside a text box's letters or a pencil line. */
@@ -1171,7 +1179,7 @@ function shared<T>(xs: T[]): T | undefined {
 
 /**
  * The small dark menu of the selected marks: what any of them has. Colours and sizes for all but
- * Hide, Hide's look (Blur, Erase, Box), the rectangles' fill (No fill, Tint), ⇄ and the heads for
+ * Hide, Hide's look (Blur, Erase, Box), the rectangles' fill (No fill, Tint, Solid), ⇄ and the heads for
  * the arrows among them, and delete. A choice applies to every mark
  * that has it (one undo step); it shows as chosen only when they all share it.
  */
@@ -1181,10 +1189,17 @@ function MarkMenu({
   onActions,
 }: {
   marks: Mark[];
-  place: { left: number; top: number };
+  place: { left: number; top: number; stageW: number };
   onActions: (as: Action[]) => void;
 }) {
   const t = useT();
+  // Its own width, measured once laid out, keeps it on screen; 240 until then.
+  const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(240);
+  useLayoutEffect(() => {
+    const w = ref.current?.offsetWidth;
+    if (w && w !== width) setWidth(w);
+  });
   const styled = marks.filter((m): m is Exclude<Mark, { kind: "blur" }> => m.kind !== "blur");
   const arrows = marks.filter((m): m is ArrowMark => m.kind === "arrow");
   const color = shared(styled.map((m) => m.color));
@@ -1226,7 +1241,8 @@ function MarkMenu({
       data-editor-ui
       aria-label={marks.length > 1 ? t("editor-marks", { count: marks.length }) : t("editor-mark")}
       className="absolute flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-hud p-1 text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
-      style={{ left: place.left, top: place.top, cursor: "default" }}
+      ref={ref}
+      style={{ left: menuLeft(place.left, width, place.stageW), top: place.top, cursor: "default" }}
       onMouseDown={(e) => {
         e.stopPropagation();
         // Keeps the focus where it is: typing goes on after picking a colour.
@@ -1304,7 +1320,9 @@ function MarkMenu({
                 style={
                   fill === "tint"
                     ? { background: tintOf(boxColor), border: `1.5px solid ${COLORS[boxColor]}` }
-                    : { border: "1.5px solid currentColor" }
+                    : fill === "solid"
+                      ? { background: COLORS[boxColor], border: `1.5px solid ${COLORS[boxColor]}` }
+                      : { border: "1.5px solid currentColor" }
                 }
               />
               {fillNames(t)[fill].label}
