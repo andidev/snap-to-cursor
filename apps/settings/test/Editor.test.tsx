@@ -1307,6 +1307,17 @@ describe("marker", () => {
     expect(painted()).toEqual([]);
   });
 
+  it("a_shift_drag_back_to_its_start_adds_nothing", async () => {
+    // A straight band of no length paints nothing (flat ends), so it is not added.
+    const stage = await renderEditor();
+    key("m");
+    fireEvent.mouseDown(stage, { clientX: 300, clientY: 300, button: 0, shiftKey: true });
+    fireEvent.mouseMove(window, { clientX: 500, clientY: 300, shiftKey: true });
+    fireEvent.mouseMove(window, { clientX: 300, clientY: 300, shiftKey: true });
+    fireEvent.mouseUp(window, { clientX: 300, clientY: 300, button: 0, shiftKey: true });
+    expect(painted()).toEqual([]);
+  });
+
   it("the_marker_remembers_its_own_colour", async () => {
     let stage = await renderEditor();
     key("m");

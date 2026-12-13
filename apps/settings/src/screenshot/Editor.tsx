@@ -20,6 +20,7 @@ import {
   COLORS,
   History,
   hitTest,
+  isEmptyHighlight,
   isHighlight,
   MARKER_COLORS,
   SIZES,
@@ -725,7 +726,10 @@ function ScreenshotEditor() {
     if (g.kind === "move" && g.copies) {
       // The copies are added and selected, the originals stay.
       applyAll([...ms.map((m): Action => ({ type: "add", mark: m })), { type: "select", ids: g.copies }]);
-    } else if (g.kind === "draw") apply({ type: "add", mark: ms[0] });
+    } else if (g.kind === "draw") {
+      // A ⇧ band dragged back to its start has no length and would paint nothing.
+      if (!isEmptyHighlight(ms[0])) apply({ type: "add", mark: ms[0] });
+    }
     else applyAll(ms.map((m): Action => ({ type: "update", mark: m })));
   };
 
@@ -1165,10 +1169,10 @@ function MarkMenu({
   const look: SizeLook = allHighlights
     ? "band"
     : styled.every((m) => m.kind === "text")
-    ? "letter"
-    : styled.some((m) => m.kind === "text" || m.kind === "step")
-      ? "label"
-      : "line";
+      ? "letter"
+      : styled.some((m) => m.kind === "text" || m.kind === "step")
+        ? "label"
+        : "line";
   const item = (label: string, glyph: ReactNode, as: Action[]) => (
     <button
       type="button"

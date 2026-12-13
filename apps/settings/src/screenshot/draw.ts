@@ -152,7 +152,7 @@ export function drawDoc(
         }
       })
     : null;
-  const blends = highlights.map((m) => blendOf(ground, m));
+  const blends = highlights.map((m) => blendOf(ground, m, markerWidth(density, m.size) / 2));
   highlights.forEach((m, i) => {
     ctx.save();
     ctx.globalCompositeOperation = blends[i];

@@ -42,6 +42,9 @@ export type PencilMark = { id: string; kind: "pencil"; points: Pt[]; color: Colo
 export type HighlightMark = PencilMark & { highlighter: true };
 export const isHighlight = (m: Mark): m is HighlightMark => m.kind === "pencil" && m.highlighter === true;
 /** The colours a highlight can have: black and white mean nothing as a highlight. */
+/** A highlight that paints nothing: every point within a pixel of the first (flat ends draw no dot). */
+export const isEmptyHighlight = (m: Mark): boolean =>
+  isHighlight(m) && m.points.every((p) => Math.hypot(p.x - m.points[0].x, p.y - m.points[0].y) < 1);
 export const MARKER_COLORS: Color[] = ["yellow", "green", "blue", "red"];
 /** A highlight's band height in points, per size: sized to UI text. */
 export const MARKER_PT: Record<Size, number> = { s: 14, m: 20, l: 28 };

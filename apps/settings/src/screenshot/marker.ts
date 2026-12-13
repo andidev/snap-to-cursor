@@ -54,14 +54,23 @@ export function blendFor(lightness: number | null): MarkerBlend {
 
 /**
  * The blend for highlight `m`, read from `ground`: the image and any Hide, in image pixels (see
- * `groundFor`). Only points inside the `image` (w×h) count, one pixel each. Any failure gives multiply.
+ * `groundFor`), one pixel per sampled point. A point off the `image` (w×h) but within `reach` of it
+ * (half the band) reads the nearest edge pixel, since the band covers it; farther points don't count.
+ * Any failure gives multiply.
  */
-export function groundBlend(ground: CanvasRenderingContext2D, m: PencilMark, image: { w: number; h: number }): MarkerBlend {
+export function groundBlend(
+  ground: CanvasRenderingContext2D,
+  m: PencilMark,
+  image: { w: number; h: number },
+  reach = 0,
+): MarkerBlend {
   try {
     const pixels: number[] = [];
     for (const p of samplePoints(m.points)) {
-      if (p.x < 0 || p.y < 0 || p.x >= image.w || p.y >= image.h) continue;
-      const data = ground.getImageData(Math.floor(p.x), Math.floor(p.y), 1, 1)?.data;
+      const x = Math.min(Math.max(p.x, 0), image.w - 1);
+      const y = Math.min(Math.max(p.y, 0), image.h - 1);
+      if (Math.hypot(p.x - x, p.y - y) > reach) continue;
+      const data = ground.getImageData(Math.floor(x), Math.floor(y), 1, 1)?.data;
       if (!data) return "multiply";
       pixels.push(data[0], data[1], data[2], data[3]);
     }
@@ -78,11 +87,11 @@ const blends = new WeakMap<PencilMark, { ground: CanvasRenderingContext2D; blend
  * The blend for highlight `m` on `ground`, read once per highlight: marks are replaced, never
  * changed, so an unchanged highlight is the same object on the next redraw. No ground: multiply.
  */
-export function blendOf(ground: CanvasRenderingContext2D | null, m: PencilMark): MarkerBlend {
+export function blendOf(ground: CanvasRenderingContext2D | null, m: PencilMark, reach = 0): MarkerBlend {
   if (!ground) return "multiply";
   const kept = blends.get(m);
   if (kept && kept.ground === ground) return kept.blend;
-  const blend = groundBlend(ground, m, { w: ground.canvas.width, h: ground.canvas.height });
+  const blend = groundBlend(ground, m, { w: ground.canvas.width, h: ground.canvas.height }, reach);
   blends.set(m, { ground, blend });
   return blend;
 }

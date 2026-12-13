@@ -50,6 +50,18 @@ describe("marker blend", () => {
     expect(groundBlend(ctx, stroke([{ x: 5, y: 5 }, { x: 40, y: 5 }]), { w: 10, h: 10 })).toBe("screen");
   });
 
+  it("a_band_over_the_edge_reads_the_edge_its_centre_line_is_off", () => {
+    // A 10×10 black image; the centre line runs 3 px above it, the band (reach 5) overlaps it.
+    const data = new Uint8ClampedArray(10 * 10 * 4).map((_, i) => (i % 4 === 3 ? 255 : 0));
+    const ctx = {
+      getImageData: (x: number, y: number, w: number, h: number) => crop(data, 10, x, y, w, h),
+    } as unknown as CanvasRenderingContext2D;
+    const m = stroke([{ x: 1, y: -3 }, { x: 8, y: -3 }]);
+    expect(groundBlend(ctx, m, { w: 10, h: 10 }, 5)).toBe("screen");
+    // A band that does not reach the image reads nothing: multiply.
+    expect(groundBlend(ctx, m, { w: 10, h: 10 }, 2)).toBe("multiply");
+  });
+
   it("reads_light_ground_as_multiply", () => {
     const data = new Uint8ClampedArray(10 * 10 * 4).fill(255);
     const ctx = {
