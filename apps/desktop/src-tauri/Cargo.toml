@@ -25,7 +25,7 @@ mime_guess = "2"
 base64 = "0.23"
 subtle = "2"
 # Phone keys and encrypted phone traffic (phone_crypto.rs).
-x25519-dalek = { version = "2", features = ["static_secrets"] }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
 chacha20poly1305 = "0.10"
 hkdf = "0.12"
 hmac = "0.12"
