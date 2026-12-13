@@ -117,13 +117,18 @@ pub fn png_scale(png: &[u8]) -> Option<f64> {
     None
 }
 
-/// `<stem> edited.png`: the name an edited copy gets beside its original.
+/// `<stem> edited.jpg` for a JPEG original, `<stem> edited.png` for anything else: the name an
+/// edited copy gets beside its original.
 pub fn edited_name(original: &Path) -> String {
     let stem = original
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Image".into());
-    format!("{stem} edited.png")
+    let jpeg = original
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "jpg" | "jpeg"));
+    format!("{stem} edited.{}", if jpeg { "jpg" } else { "png" })
 }
 
 #[cfg(test)]
@@ -282,8 +287,15 @@ mod tests {
     }
 
     #[test]
+    fn edited_name_keeps_jpeg() {
+        assert_eq!(edited_name(Path::new("/d/IMG_1.JPG")), "IMG_1 edited.jpg");
+        assert_eq!(edited_name(Path::new("/d/b.jpeg")), "b edited.jpg");
+        assert_eq!(edited_name(Path::new("/d/a.png")), "a edited.png");
+    }
+
+    #[test]
     fn edited_name_cases() {
-        assert_eq!(edited_name(Path::new("/a/Photo.JPG")), "Photo edited.png");
+        assert_eq!(edited_name(Path::new("/a/Photo.JPG")), "Photo edited.jpg");
         assert_eq!(
             edited_name(Path::new("my shot.v2.png")),
             "my shot.v2 edited.png"

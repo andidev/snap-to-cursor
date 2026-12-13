@@ -10,6 +10,8 @@
 //! Linux's portal can't leave windows out of its image, so there the overlays show only once
 //! the grab is done (about 250 ms).
 
+use crate::card::ui::CardActions;
+use crate::card::CardAction;
 use crate::i18n::t;
 use std::sync::Arc;
 use std::time::Instant;
@@ -230,6 +232,29 @@ pub struct HidePayload {
 
 fn ms(since: Instant) -> u128 {
     since.elapsed().as_millis()
+}
+
+/// The screenshot side of the card buttons: Edit on a PNG or JPEG opens it in the photo editor.
+struct ScreenshotActions {
+    app: AppHandle,
+}
+
+impl CardActions for ScreenshotActions {
+    fn act(&self, action: &CardAction) -> Option<Result<(), String>> {
+        match action {
+            CardAction::Edit { file } if super::open::is_editable_image(file) => {
+                // A missing file or a busy editor is reported by `open_image` itself.
+                open_image(&self.app, file.clone(), true);
+                Some(Ok(()))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The screenshot cards' buttons, for the card window.
+pub fn card_actions(app: &AppHandle) -> Option<Arc<dyn CardActions>> {
+    Some(Arc::new(ScreenshotActions { app: app.clone() }))
 }
 
 fn session_state(app: &AppHandle) -> Option<Arc<Session>> {

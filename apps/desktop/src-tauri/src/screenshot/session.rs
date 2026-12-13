@@ -860,7 +860,32 @@ impl Session {
     /// overwriting. When that folder can't be written, the save folder instead, saying why.
     fn save_beside(&self, path: &Path, original: &Path) -> (FinishOutcome, Option<PathBuf>) {
         let dir = original.parent().unwrap_or(Path::new("."));
-        match delivery::copy_to_folder_as(path, dir, &super::open::edited_name(original)) {
+        let name = super::open::edited_name(original);
+        // A JPEG original stays a JPEG: re-encode the edited PNG into a temp file in the store.
+        let jpeg = if name.ends_with(".jpg") {
+            match png_to_jpeg_file(path) {
+                Ok(j) => Some(j),
+                Err(e) => {
+                    eprintln!("screenshot: JPEG encode for {} failed: {e}", original.display());
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let saved = match &jpeg {
+            Some(j) => delivery::copy_to_folder_as(j, dir, &name),
+            // The encode failed: a PNG beside it still keeps the edit.
+            None => delivery::copy_to_folder_as(
+                path,
+                dir,
+                &super::open::edited_name(&original.with_extension("png")),
+            ),
+        };
+        if let Some(j) = &jpeg {
+            let _ = std::fs::remove_file(j);
+        }
+        match saved {
             Ok(saved) => {
                 let folder = folder_display_name(dir);
                 (
@@ -931,6 +956,9 @@ impl Session {
                     return OpenOutcome::FinishingEditor;
                 }
             }
+        }
+        if !path.is_file() {
+            return OpenOutcome::Failed(t("card-capture-gone", &[]));
         }
         let loaded = match super::open::load_image(path) {
             Ok(l) => l,
@@ -1097,6 +1125,20 @@ fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         return Err(e);
     }
     Ok(())
+}
+
+/// The PNG at `png` as a quality-90 JPEG file beside it (named `<png>.jpg`); the caller removes it.
+fn png_to_jpeg_file(png: &Path) -> Result<PathBuf, String> {
+    let img = image::open(png).map_err(|e| e.to_string())?.to_rgb8();
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90)
+        .encode_image(&img)
+        .map_err(|e| e.to_string())?;
+    let mut out = png.as_os_str().to_owned();
+    out.push(".jpg");
+    let out = PathBuf::from(out);
+    std::fs::write(&out, bytes).map_err(|e| e.to_string())?;
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -2264,6 +2306,67 @@ mod tests {
         assert_eq!(std::fs::read(&latest).unwrap(), png);
         assert_ne!(latest, original);
         assert_eq!(std::fs::read(&original).unwrap(), before);
+    }
+
+    fn jpeg_file(dir: &Path, name: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join(name);
+        image::RgbImage::from_pixel(12, 8, image::Rgb([9, 9, 9]))
+            .save_with_format(&path, image::ImageFormat::Jpeg)
+            .unwrap();
+        path
+    }
+
+    #[test]
+    fn done_of_an_opened_jpeg_writes_a_jpeg_beside_it() {
+        let f = fixture();
+        f.settings.set_goes_to(GoesTo::Folder).unwrap();
+        let dir = f.dir.path().join("a");
+        let original = jpeg_file(&dir, "IMG_1.jpg");
+        let before = std::fs::read(&original).unwrap();
+        assert_eq!(
+            f.session.open_image(&original, true, screen(), 2.),
+            OpenOutcome::Editing
+        );
+        let png = marked(12, 8);
+        assert!(matches!(f.session.done(&png), FinishOutcome::Saved { .. }));
+        let edited = std::fs::read(dir.join("IMG_1 edited.jpg")).unwrap();
+        assert!(edited.starts_with(&[0xFF, 0xD8]));
+        assert!(!dir.join("IMG_1 edited.png").exists());
+        assert_eq!(std::fs::read(&original).unwrap(), before);
+        // The clipboard copy stays a PNG.
+        assert_eq!(f.clipboard.pngs(), vec![png]);
+        // No temp file is left in the folder.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_second_edit_of_the_same_file_does_not_overwrite() {
+        let f = fixture();
+        f.settings.set_goes_to(GoesTo::Folder).unwrap();
+        let dir = f.dir.path().join("a");
+        let original = jpeg_file(&dir, "x.jpg");
+        let before = std::fs::read(&original).unwrap();
+        f.session.open_image(&original, true, screen(), 2.);
+        f.session.done(&marked(12, 8));
+        let first = std::fs::read(dir.join("x edited.jpg")).unwrap();
+        f.session.open_image(&original, true, screen(), 2.);
+        f.session.done(&marked(12, 8));
+        assert!(dir.join("x edited (2).jpg").is_file());
+        assert_eq!(std::fs::read(dir.join("x edited.jpg")).unwrap(), first);
+        assert_eq!(std::fs::read(&original).unwrap(), before);
+    }
+
+    #[test]
+    fn edit_of_a_missing_file_fails_with_capture_gone() {
+        let f = fixture();
+        let gone = f.dir.path().join("gone.jpg");
+        assert_eq!(
+            f.session.open_image(&gone, true, screen(), 2.),
+            OpenOutcome::Failed(t("card-capture-gone", &[]))
+        );
+        assert!(f.session.current().is_none());
+        assert_eq!(store_files(&f), 0);
     }
 
     #[test]
