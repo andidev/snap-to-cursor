@@ -28,10 +28,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+          # Two deep, so HEAD^1 is the pull request's base (GitHub's merge commit's first parent).
+          fetch-depth: 2
+      # A pull request that changes only docs (scripts/ci/change-scope.sh) has nothing to scan, so it
+      # skips the scan but still reports, since main requires each analyze job by name. Pushes to
+      # main always scan, so every commit on main has an analysis for later pull requests to compare with.
+      - id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          scan=true
+          if [ "$EVENT" = pull_request ]; then
+            case "$(git diff --name-only HEAD^1 HEAD | bash scripts/ci/change-scope.sh)" in
+              docs | readme) scan=false ;;
+            esac
+          fi
+          echo "Scan: $scan."
+          echo "scan=$scan" >> "$GITHUB_OUTPUT"
+      - if: steps.scope.outputs.scan == 'true'
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
           build-mode: none
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - if: steps.scope.outputs.scan == 'true'
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:${{ matrix.language }}

@@ -1,18 +1,13 @@
 name: Test
 
-# Every pull request runs the tests, docs-only ones too: main requires the three test jobs, and a
-# skipped workflow would leave a docs pull request waiting for them forever.
-# A push to main can skip docs and the website: no test reads them (the release script test makes
-# its own sample CHANGELOG), and a push isn't held by required checks.
+# Every pull request and push runs the three test jobs: main requires them by name, and a workflow
+# skipped by a path filter would leave a docs pull request waiting for them forever. Instead each job
+# skips the slow steps a change doesn't need (scripts/ci/change-scope.sh): docs alone run
+# nothing, and a README change runs only the i18n test, which reads README.md, on Linux.
 on:
   pull_request:
   push:
     branches: [main]
-    paths-ignore:
-      - "**.md"
-      - docs/**
-      - site/**
-      - LICENSE
 
 permissions:
   contents: read
@@ -40,26 +35,56 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+          # Two deep, so HEAD^1 is the base: GitHub's merge commit on a pull request, the old main on a push.
+          fetch-depth: 2
+      # tests: full, i18n (the README test alone) or none.
+      - id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          scope=code
+          # A push of several commits at once (not a merge) is diffed whole only by its own range: run everything.
+          if [ "$EVENT" = pull_request ] || { [ "$EVENT" = push ] && [ "$(git rev-parse HEAD^1)" = "$BEFORE" ]; }; then
+            scope=$(git diff --name-only HEAD^1 HEAD | bash scripts/ci/change-scope.sh)
+          fi
+          case "$scope/$RUNNER_OS" in
+            code/*) tests=full ;;
+            readme/Linux) tests=i18n ;;
+            *) tests=none ;;
+          esac
+          echo "Changed: $scope. Tests here: $tests."
+          echo "tests=$tests" >> "$GITHUB_OUTPUT"
+      - if: steps.scope.outputs.tests != 'none'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - if: steps.scope.outputs.tests != 'none'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: pnpm
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      - if: steps.scope.outputs.tests == 'full'
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
-      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: steps.scope.outputs.tests == 'full'
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: apps/desktop/src-tauri
       - name: Linux build dependencies
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.scope.outputs.tests == 'full'
         run: |
           sudo apt-get update
           # The runner image has LLVM's libunwind-14-dev, which blocks libunwind-dev (needed by libgstreamer1.0-dev on 22.04).
           sudo apt-get remove -y libunwind-14-dev || true
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev pkg-config file ffmpeg libheif-examples
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm test
+      - if: steps.scope.outputs.tests != 'none'
+        run: pnpm install --frozen-lockfile
+      - if: steps.scope.outputs.tests == 'full'
+        run: pnpm test
+      - if: steps.scope.outputs.tests == 'i18n'
+        run: pnpm --filter ./packages/i18n test
+      - if: runner.os == 'Linux' && steps.scope.outputs.tests == 'full'
+        run: bash scripts/ci/test-change-scope.sh
       # The release scripts run on the macOS release job.
-      - if: runner.os == 'macOS'
+      - if: runner.os == 'macOS' && steps.scope.outputs.tests == 'full'
         run: bash scripts/test-release-scripts.sh
