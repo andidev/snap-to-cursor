@@ -42,7 +42,8 @@ const LIVENESS_PAUSE_SECS = 25;
 const UNPAIR_LIMIT_MS = 5000;
 const IMAGE_LONG_EDGE = 1568;
 const OUT_FOLDER = path.join(DATA_DIR, "e2e-out-folder"); // freefolder's custom folder, inside the dev data folder
-const SAVED_NAME = /^SnapToCursor \d{4}-\d{2}-\d{2} at \d{2}\.\d{2}\.\d{2}\.[a-z0-9]+$/i;
+// A phone photo saved to a folder, as delivery::capture_name names it.
+const SAVED_NAME = /^Phone Photo \d{4}-\d{2}-\d{2} at \d{2}\.\d{2}\.\d{2}\.[a-z0-9]+$/i;
 const COPIED_NO_TARGET = "Copied on your Mac. Press ⌘V to paste.";
 // Exact: with Paste at cursor off, the switch's hint already reads "Saved to e2e-out-folder on
 // your Mac and copied, ready to paste" before anything is sent, so a prefix would match it.
