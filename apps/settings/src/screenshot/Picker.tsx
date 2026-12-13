@@ -3,7 +3,7 @@ import { pickerMargin, pickerSize, setPickerMargin, toDisplay, type Margin } fro
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { PickerHighlight } from "./PickerHighlight";
-import { EchoNote, HudToggle, I, Icon, KEYBOARD, MIN_RECORD_PT, micIcon, nextStart, useRecordingState, type Source, type StatePayload } from "../recording/state";
+import { EchoNote, HudToggle, soundRows, I, Icon, KEYBOARD, MIN_RECORD_PT, micIcon, nextStart, useRecordingState, type Source, type StatePayload } from "../recording/state";
 import { shortcutSymbols } from "./shortcut";
 import { rich, type TFn } from "@snaptocursor/i18n";
 import { useT } from "../i18n";
@@ -756,7 +756,7 @@ function Toolbar({
     <>
       {bar(
         "toolbar",
-        TOOLBAR_BOTTOM + dock + (video ? OPTIONS_ROOM : 0),
+        video ? soundRows(dock).toggles + OPTIONS_ROOM : TOOLBAR_BOTTOM + dock,
         <>
           {video && (
             <>
@@ -771,10 +771,10 @@ function Toolbar({
           {action("Esc", t("picker-cancel"), t("picker-cancel-hint"), onCancel)}
         </>,
       )}
-      {video && mode === "video" && rec && bar("toolbar-options", TOOLBAR_BOTTOM + dock, recToggles(rec))}
-      {/* Speakers with mic and computer audio on: said in words above the toolbar. */}
+      {video && mode === "video" && rec && bar("toolbar-options", soundRows(dock).toggles, recToggles(rec))}
+      {/* Speakers with mic and computer audio on: said in words right under the toggles. */}
       {video && mode === "video" && rec?.speakers && (
-        <EchoNote className="pointer-events-none absolute -translate-x-1/2" style={{ left: "50%", bottom: TOOLBAR_BOTTOM + dock + OPTIONS_ROOM + 42 }} />
+        <EchoNote className="pointer-events-none absolute -translate-x-1/2" style={{ left: "50%", bottom: soundRows(dock).note }} />
       )}
     </>
   );

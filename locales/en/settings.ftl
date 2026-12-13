@@ -348,7 +348,6 @@ rec-whole-screen = Whole screen
 rec-follows-window = · follows the window
 rec-follows-window-area = · follows the window · drag it or a corner for an area
 rec-start-recording = Start recording
-rec-any-key-cancels = Any key cancels
 rec-any-key-starts = Any key starts · Esc cancels
 rec-keys-elsewhere = Keys go to another app · click here
 # Short for microphone, on a small button.

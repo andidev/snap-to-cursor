@@ -320,7 +320,7 @@ impl Recording {
             show_clicks: cfg.show_clicks,
             clicks: self.recorder.sees_clicks(),
             video_label: video_label(self.recorder.as_ref()),
-            // Back from a take started at once, the waiting screen waits for a key.
+            // Back from a take, the waiting screen waits for a key.
             start: if self.session.key_wait() {
                 StartMode::Key
             } else {

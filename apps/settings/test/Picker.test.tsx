@@ -523,8 +523,8 @@ describe("picker overlay", () => {
       fireEvent.keyDown(window, { key: "v" });
       await send("picker:mode", { session: 1, mode: "video" });
       expect(screen.getByTestId("toolbar").style.bottom).toBe(bottom);
-      // The options row sits under it, where the toolbar would be without recording.
-      expect(screen.getByTestId("toolbar-options").style.bottom).toBe("28px");
+      // The options row sits under it, with room under it for the echo note.
+      expect(screen.getByTestId("toolbar-options").style.bottom).toBe("44px");
     });
 
     it("m_a_c_and_t_toggle_in_video_mode_only", async () => {
@@ -819,13 +819,14 @@ describe("picker overlay", () => {
       await send("picker:show", {
         display: 1, session: 1, frame: FRAME, image: null, style: "glow", mode: "photo", video: true, mouse: true, dock: 70,
       });
-      // With recording offered, Video mode's options row goes under it: 42 pt more.
-      expect(screen.getByTestId("toolbar").style.bottom).toBe("140px");
-      // Without a Dock at the bottom: the same gap from the display's edge.
+      // With recording offered, Video mode's options row goes under it, 6 pt above the Dock, with
+      // the echo note's place 6 pt below the Dock's top edge.
+      expect(screen.getByTestId("toolbar").style.bottom).toBe("118px");
+      // Without a Dock at the bottom: the echo note's place 6 pt above the display's edge.
       await send("picker:show", {
         display: 1, session: 2, frame: FRAME, image: null, style: "glow", mode: "photo", video: true, mouse: true,
       });
-      expect(screen.getByTestId("toolbar").style.bottom).toBe("70px");
+      expect(screen.getByTestId("toolbar").style.bottom).toBe("86px");
     });
 
     it("a_magnifier_follows_the_mouse_while_an_area_is_dragged", async () => {

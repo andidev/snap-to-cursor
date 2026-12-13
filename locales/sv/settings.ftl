@@ -339,7 +339,6 @@ rec-whole-screen = Hela skärmen
 rec-follows-window = · följer fönstret
 rec-follows-window-area = · följer fönstret · dra det eller ett hörn för ett område
 rec-start-recording = Starta inspelning
-rec-any-key-cancels = Valfri tangent avbryter
 rec-any-key-starts = Valfri tangent startar · Esc avbryter
 rec-keys-elsewhere = Tangenterna går till en annan app · klicka här
 # Short for microphone, on a small button.
