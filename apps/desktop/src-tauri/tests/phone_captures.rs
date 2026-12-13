@@ -1154,10 +1154,12 @@ async fn another_phone_cannot_read_a_finished_upload() {
 #[tokio::test]
 async fn an_idle_upload_is_swept_after_ten_minutes() {
     assert_eq!(UPLOAD_IDLE, Duration::from_secs(600));
+    // Idle must outlast sending one encrypted 4 MiB piece, which takes over 400 ms on CI runners.
+    let idle = Duration::from_secs(3);
     let e = serve_full(Arc::new(FakeMedia), true, |s| {
         s.uploads = Arc::new(Uploads::with_timing(
             s.store.captures_dir().to_path_buf(),
-            Duration::from_millis(400),
+            idle,
             Duration::from_millis(50),
         ));
     })
@@ -1168,7 +1170,7 @@ async fn an_idle_upload_is_swept_after_ten_minutes() {
     // Touched just now: still there.
     assert_eq!(status_of(&e.phone, &id).await.status, 200);
     assert_eq!(parts(&e).len(), 1);
-    tokio::time::timeout(WAIT, async {
+    tokio::time::timeout(idle + WAIT, async {
         while !parts(&e).is_empty() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
