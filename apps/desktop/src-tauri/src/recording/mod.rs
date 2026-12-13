@@ -76,6 +76,15 @@ pub fn take_mime(path: &std::path::Path) -> &'static str {
     }
 }
 
+/// A video file the video editor opens from a card's Edit: `.mp4`, `.mov` or `.m4v`, any case.
+pub fn is_video_file(path: &std::path::Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["mp4", "mov", "m4v"]
+            .iter()
+            .any(|v| e.eq_ignore_ascii_case(v))
+    })
+}
+
 #[cfg(test)]
 mod take_path_tests {
     use super::*;

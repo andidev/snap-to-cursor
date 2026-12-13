@@ -1737,9 +1737,12 @@ enum Redo {
     Open,
 }
 
-/// The recording cards' buttons: Cancel Export, Try again, Save as MP4 and Open in editor.
+/// The recording cards' buttons: Cancel Export, Try again, Save as MP4 and Open in editor;
+/// and Edit on a phone video's card.
 struct RecordingActions {
     rec: Arc<Recording>,
+    /// Reads an edited video's length and size.
+    media: Arc<dyn crate::media::MediaBackend>,
     /// A take was exported again or opened, from its folder.
     on_redone: Box<dyn Fn(&Path) + Send + Sync>,
 }
@@ -1754,6 +1757,12 @@ impl CardActions for RecordingActions {
             CardAction::TryAgain { dir } => (dir, Redo::Retry),
             CardAction::SaveAsMp4 { dir } => (dir, Redo::AsMp4),
             CardAction::OpenInEditor { dir } => (dir, Redo::Open),
+            CardAction::Edit { file } if crate::recording::is_video_file(file) => {
+                // The editor opens on the phase change, as for Open in editor.
+                let opened = probe_video(self.media.as_ref(), file)
+                    .and_then(|probe| self.rec.session.open_video(file, probe));
+                return Some(opened.map(|_| ()).map_err(|e| format!("{e:#}")));
+            }
             CardAction::Paste { .. } | CardAction::Edit { .. } => return None,
         };
         let done = self.rec.redo(dir, how).map_err(|e| format!("{e:#}"));
@@ -1770,8 +1779,28 @@ pub fn card_actions(app: &AppHandle) -> Option<Arc<dyn CardActions>> {
     let handle = app.clone();
     Some(Arc::new(RecordingActions {
         rec,
+        media: Arc::new(crate::media::PlatformMedia),
         on_redone: Box::new(move |dir| expire_failed_cards(&handle, dir)),
     }))
+}
+
+/// A video's length, and its size from its first frame. A file that's gone says so.
+fn probe_video(
+    media: &dyn crate::media::MediaBackend,
+    file: &Path,
+) -> anyhow::Result<crate::recording::session::VideoProbe> {
+    anyhow::ensure!(file.is_file(), t("card-capture-gone", &[]));
+    let secs = media.video_duration_secs(file)?;
+    let frame = media
+        .video_frames(file, 1)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("the video has no frames"))?;
+    Ok(crate::recording::session::VideoProbe {
+        duration_ms: (secs * 1000.0).round() as u64,
+        width: frame.width(),
+        height: frame.height(),
+    })
 }
 
 fn take_size(init: &EditorInit) -> Option<(u32, u32)> {
@@ -2797,6 +2826,9 @@ mod tests {
         fn to_folder(&self, p: &Path) -> anyhow::Result<PathBuf> {
             Ok(p.to_path_buf())
         }
+        fn to_folder_as(&self, _: &Path, dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
+            Ok(dir.join(name))
+        }
     }
 
     fn session(dir: &Path, recorder: Arc<FakeRecorder>) -> Arc<RecSession> {
@@ -3533,6 +3565,7 @@ mod tests {
         let seen = redone.clone();
         let actions = RecordingActions {
             rec: rec.clone(),
+            media: Arc::new(FakeMedia(None)),
             on_redone: Box::new(move |dir: &Path| seen.lock().unwrap().push(dir.to_path_buf())),
         };
         let paste = CardAction::Paste {
@@ -3561,6 +3594,82 @@ mod tests {
         let other = d.path().join("rec_other");
         let err = actions
             .act(&CardAction::OpenInEditor { dir: other })
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err, "A recording is already open");
+    }
+
+    /// A video of 2.5 s at 320 × 180, or this error.
+    struct FakeMedia(Option<&'static str>);
+    impl crate::media::MediaBackend for FakeMedia {
+        fn decode(&self, _: &Path) -> anyhow::Result<image::DynamicImage> {
+            anyhow::bail!("not an image")
+        }
+        fn video_frames(&self, _: &Path, n: u32) -> anyhow::Result<Vec<image::DynamicImage>> {
+            if let Some(e) = self.0 {
+                anyhow::bail!("{e}");
+            }
+            Ok((0..n)
+                .map(|_| image::DynamicImage::new_rgb8(320, 180))
+                .collect())
+        }
+        fn frames_between(
+            &self,
+            _: &Path,
+            _: &[f64],
+        ) -> anyhow::Result<Vec<anyhow::Result<image::DynamicImage>>> {
+            anyhow::bail!("unused")
+        }
+        fn video_duration_secs(&self, _: &Path) -> anyhow::Result<f64> {
+            if let Some(e) = self.0 {
+                anyhow::bail!("{e}");
+            }
+            Ok(2.5)
+        }
+    }
+
+    fn edit(file: &Path) -> CardAction {
+        CardAction::Edit {
+            file: file.to_path_buf(),
+        }
+    }
+
+    #[test]
+    fn edit_opens_a_phone_video_in_the_editor() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = Arc::new(recording_for(d.path()));
+        let actions = |media| RecordingActions {
+            rec: rec.clone(),
+            media: Arc::new(media),
+            on_redone: Box::new(|_: &Path| panic!("not a take's folder")),
+        };
+        // Not a video: the screenshot side's, or nobody's.
+        assert_eq!(
+            actions(FakeMedia(None)).act(&edit(&d.path().join("a.png"))),
+            None
+        );
+        // Gone: the card says so.
+        assert_eq!(
+            actions(FakeMedia(None)).act(&edit(&d.path().join("gone.MOV"))),
+            Some(Err(t("card-capture-gone", &[])))
+        );
+        let file = d.path().join("IMG_2.MOV");
+        std::fs::write(&file, b"phone video").unwrap();
+        // Can't be read here: the card says why, and nothing opens.
+        let err = actions(FakeMedia(Some("no decoder")))
+            .act(&edit(&file))
+            .unwrap()
+            .unwrap_err();
+        assert!(err.contains("no decoder"), "{err}");
+        assert_eq!(rec.session.phase(), Phase::Idle);
+        assert_eq!(actions(FakeMedia(None)).act(&edit(&file)), Some(Ok(())));
+        let init = rec.session.editor_init().unwrap();
+        assert!(init.reopened);
+        assert_eq!(init.duration_ms, 2_500);
+        assert_eq!(take_size(&init), Some((320, 180)));
+        // The editor is open: a second Edit says so.
+        let err = actions(FakeMedia(None))
+            .act(&edit(&file))
             .unwrap()
             .unwrap_err();
         assert_eq!(err, "A recording is already open");

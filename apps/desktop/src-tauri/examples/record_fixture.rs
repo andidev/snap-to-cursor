@@ -58,6 +58,9 @@ mod mac {
         fn to_folder(&self, path: &Path) -> anyhow::Result<PathBuf> {
             Ok(path.to_path_buf())
         }
+        fn to_folder_as(&self, path: &Path, _dir: &Path, _name: &str) -> anyhow::Result<PathBuf> {
+            Ok(path.to_path_buf())
+        }
     }
 
     struct Args {

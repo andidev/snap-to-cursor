@@ -11,6 +11,7 @@
 //! click on that clock when it happens; the session's own clock only runs the pill's timer.
 
 use crate::i18n::t;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -100,6 +101,14 @@ pub struct EditorInit {
     pub mic: bool,
 }
 
+/// A video file's length and size, read before it opens in the editor ([`RecSession::open_video`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoProbe {
+    pub duration_ms: u64,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// What Stop led to: the editor, or (a take picked with ⌥) its export, at once.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -157,6 +166,9 @@ struct Take {
     /// session's, so the pill's ticker never waits on one. Emptied when the take stops.
     tap: Option<Arc<Mutex<Option<TapWriter>>>>,
     reopened: bool,
+    /// A video opened from a card's Edit: Done saves `<stem> edited.<ext>` beside this file
+    /// (and copies it) instead of saving to the save folder.
+    save_as: Option<PathBuf>,
     /// Picked with ⌥: Stop exports at once in the last format, with no editor.
     skip_editor: bool,
     /// The mic's level while it recorded, one byte (0–255) per [`LEVEL_SLOT_MS`] of take time;
@@ -229,6 +241,9 @@ struct State {
     /// The pick was made with ⌥: the next take skips the editor. Moves into that take when it
     /// starts, and is cleared whenever the session goes Idle.
     skip_editor: bool,
+    /// The takes made by [`RecSession::open_video`], by folder, and the file each was opened
+    /// from: a take reopened later (Try again) still saves beside it.
+    opened: HashMap<PathBuf, PathBuf>,
 }
 
 /// One export, from Done until it ends. Its id also names its part files.
@@ -381,6 +396,7 @@ impl RecSession {
                 key_wait: false,
                 takes: 0,
                 skip_editor: false,
+                opened: HashMap::new(),
             }),
             starting: Mutex::new(Starting::default()),
             phase_tx: watch::channel(Phase::Idle).0,
@@ -761,6 +777,7 @@ impl RecSession {
             computer_audio_muted: false,
             tap: None,
             reopened: false,
+            save_as: None,
             skip_editor: std::mem::take(&mut st.skip_editor),
             levels: Vec::new(),
         });
@@ -1262,6 +1279,7 @@ impl RecSession {
         let id = Self::new_job_id(st);
         let display = source_display(&take.media().source);
         let skipped_editor = take.skip_editor;
+        let save_as = take.save_as.clone();
         st.jobs.push(Job {
             id,
             dir: take.dir.clone(),
@@ -1281,7 +1299,7 @@ impl RecSession {
                 let (dir, record) = (dir.clone(), record.clone());
                 move || {
                     if let Some(s) = me.upgrade() {
-                        s.run_export(id, dir, record);
+                        s.run_export(id, dir, record, save_as.as_deref());
                     }
                 }
             });
@@ -1333,8 +1351,8 @@ impl RecSession {
 
     /// One job's export, on its own thread: the record says how it ended, the job leaves the
     /// list and its end is sent. A cancelled job's late result is dropped (Cancel did all that).
-    fn run_export(&self, id: JobId, dir: PathBuf, mut rec: CaptureRecord) {
-        let result = self.produce(id, &dir, &mut rec);
+    fn run_export(&self, id: JobId, dir: PathBuf, mut rec: CaptureRecord, save_as: Option<&Path>) {
+        let result = self.produce(id, &dir, &mut rec, save_as);
         // Whatever this export left under its own part names (all of it when it failed or
         // was cancelled; nothing once committed).
         for part in part_names(id, self.recorder.video_ext()) {
@@ -1379,8 +1397,9 @@ impl RecSession {
         });
     }
 
-    /// Export, then motion and the contact sheet, then delivery. Returns the toast, the saved
-    /// copy if saved, and whether only half of the delivery worked. Files are written under this job's own part names and renamed to
+    /// Export, then motion and the contact sheet, then delivery (beside `save_as` when given,
+    /// else to the save folder). Returns the toast, the saved copy if saved, and whether only
+    /// half of the delivery worked. Files are written under this job's own part names and renamed to
     /// `video.<ext>` and `contact.jpg` only while the job still runs, so a cancelled export
     /// that finishes late never touches a newer one's files.
     fn produce(
@@ -1388,6 +1407,7 @@ impl RecSession {
         id: JobId,
         dir: &Path,
         rec: &mut CaptureRecord,
+        save_as: Option<&Path>,
     ) -> anyhow::Result<(String, String, Option<PathBuf>, bool)> {
         let media = rec.media.as_mut().expect("media");
         let (trim, format) = (media.trim, media.format);
@@ -1441,7 +1461,14 @@ impl RecSession {
         // Both: copied as a file, ready to paste, and saved, ready to use. A failed half is said
         // in the note; only both failing fails the export.
         let copied = self.deliver.clipboard_file(&out);
-        let saved = self.deliver.to_folder(&out);
+        let saved = match save_as {
+            Some(original) => self.deliver.to_folder_as(
+                &out,
+                original.parent().unwrap_or(Path::new("")),
+                &edited_name(original, ext),
+            ),
+            None => self.deliver.to_folder(&out),
+        };
         let partial = copied.is_ok() != saved.is_ok();
         let (title, body, file) = match (copied, saved) {
             (Ok(()), Ok(saved)) => {
@@ -1590,6 +1617,7 @@ impl RecSession {
             .file_name()
             .map(|n| n.to_string_lossy().trim_start_matches("rec_").to_string())
             .unwrap_or_default();
+        let save_as = st.opened.get(&dir).cloned();
         let take = Take {
             id,
             dir,
@@ -1604,6 +1632,7 @@ impl RecSession {
             computer_audio_muted: false,
             tap: None,
             reopened: true,
+            save_as,
             skip_editor: false,
             levels: Vec::new(),
         };
@@ -1611,6 +1640,87 @@ impl RecSession {
         st.take = Some(take);
         self.set_phase(st, Phase::Editing);
         Ok(init)
+    }
+
+    /// Edit on a phone video's card: `file` opens in the editor as a reopened take, so Esc
+    /// leaves everything as it was and Done saves `<stem> edited.<ext>` beside it. The take is
+    /// a new folder in the store holding `file` hard-linked (copied where that fails) as
+    /// `take.mp4` or `take.mov`; `file` itself is never moved or changed.
+    pub fn open_video(&self, file: &Path, probe: VideoProbe) -> anyhow::Result<EditorInit> {
+        let mut st = self.lock();
+        anyhow::ensure!(st.phase == Phase::Idle, "A recording is already open");
+        anyhow::ensure!(file.is_file(), t("card-capture-gone", &[]));
+        let (id, dir) = self.store.new_recording_dir()?;
+        let opened = self.make_take(&dir, file, probe);
+        let record = match opened {
+            Ok(record) => record,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(e);
+            }
+        };
+        st.opened.insert(dir.clone(), file.to_path_buf());
+        let take = Take {
+            id,
+            dir,
+            record,
+            run_ms: 0,
+            running_since: None,
+            bounds: None,
+            mic: false,
+            mic_device: None,
+            mic_muted: false,
+            computer_audio: false,
+            computer_audio_muted: false,
+            tap: None,
+            reopened: true,
+            save_as: Some(file.to_path_buf()),
+            skip_editor: false,
+            levels: Vec::new(),
+        };
+        let init = take.init();
+        st.take = Some(take);
+        self.set_phase(&mut st, Phase::Editing);
+        Ok(init)
+    }
+
+    /// `file` as the take in `dir`, and its record: the whole video kept.
+    fn make_take(
+        &self,
+        dir: &Path,
+        file: &Path,
+        probe: VideoProbe,
+    ) -> anyhow::Result<CaptureRecord> {
+        let mp4 = file
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("mp4") || e.eq_ignore_ascii_case("m4v"));
+        let take = dir.join(if mp4 { "take.mp4" } else { "take.mov" });
+        if std::fs::hard_link(file, &take).is_err() {
+            std::fs::copy(file, &take)?;
+        }
+        // The display a phone's video was on isn't known: a window's source says so.
+        let source = Source::Window {
+            id: 0,
+            title: file
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        };
+        let mut record = new_record(dir, &source, Format::Mp4);
+        record.mime = crate::recording::take_mime(&take).into();
+        record.bytes = std::fs::metadata(&take).map_or(0, |m| m.len());
+        record.path = take;
+        let m = record.media.as_mut().expect("media");
+        m.duration_ms = probe.duration_ms;
+        m.width = probe.width;
+        m.height = probe.height;
+        m.trim = Trim {
+            start_ms: 0,
+            end_ms: probe.duration_ms,
+        };
+        self.store.write_recording_record(dir, &record)?;
+        Ok(record)
     }
 
     fn write_record(&self, dir: &Path, rec: &CaptureRecord) {
@@ -1651,6 +1761,15 @@ fn new_record(dir: &Path, source: &Source, format: Format) -> CaptureRecord {
             clicks_unseen: false,
         }),
     }
+}
+
+/// `<stem> edited.<ext>`: the name the edited copy of an opened video gets beside it.
+fn edited_name(original: &Path, ext: &str) -> String {
+    let stem = original
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    format!("{stem} edited.{ext}")
 }
 
 /// The files job `id` writes before it commits: video (MP4 or WebM), GIF, contact sheet.
@@ -1866,6 +1985,10 @@ mod tests {
             anyhow::ensure!(!self.fail_save.load(Ordering::SeqCst), "disk full");
             self.folder.lock().unwrap().push(path.to_path_buf());
             Ok(path.to_path_buf())
+        }
+        fn to_folder_as(&self, path: &Path, dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
+            anyhow::ensure!(!self.fail_save.load(Ordering::SeqCst), "disk full");
+            Ok(crate::delivery::copy_to_folder_as(path, dir, name)?)
         }
     }
 
@@ -3352,5 +3475,157 @@ mod tests {
         assert_eq!(editing, serde_json::json!({ "editing": init }));
         let exporting = serde_json::to_value(StopOutcome::Exporting(4)).unwrap();
         assert_eq!(exporting, serde_json::json!({ "exporting": 4 }));
+    }
+
+    /// A phone video in its own folder, as the phone server saves one; its path.
+    fn phone_video(r: &Rig, name: &str) -> PathBuf {
+        let dir = r._d.path().join("phone");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(name);
+        std::fs::write(&file, b"phone video").unwrap();
+        file
+    }
+
+    fn probe() -> VideoProbe {
+        VideoProbe {
+            duration_ms: 3_000,
+            width: 640,
+            height: 360,
+        }
+    }
+
+    /// The names in `dir`, sorted.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut n: Vec<String> = std::fs::read_dir(dir)
+            .map(|d| {
+                d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        n.sort();
+        n
+    }
+
+    #[test]
+    fn open_video_makes_a_reopened_take_and_done_saves_beside_it() {
+        let r = rig();
+        let file = phone_video(&r, "IMG_2.MOV");
+        let init = r.s.open_video(&file, probe()).unwrap();
+        assert_eq!(r.s.phase(), Phase::Editing);
+        assert!(init.reopened);
+        assert!(!init.mic);
+        assert_eq!(init.duration_ms, 3_000);
+        assert_eq!(
+            init.trim,
+            Trim {
+                start_ms: 0,
+                end_ms: 3_000
+            }
+        );
+        let dir = init.take.parent().unwrap().to_path_buf();
+        assert_eq!(init.take, dir.join("take.mov"));
+        let m = record(&dir).media.unwrap();
+        assert_eq!((m.width, m.height, m.duration_ms), (640, 360, 3_000));
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        let phone = file.parent().unwrap();
+        assert_eq!(names(phone), ["IMG_2 edited.mp4", "IMG_2.MOV"]);
+        assert_eq!(std::fs::read(&file).unwrap(), b"phone video");
+        assert_eq!(
+            std::fs::read(phone.join("IMG_2 edited.mp4")).unwrap(),
+            b"mp4"
+        );
+        // Copied, and not saved to the save folder.
+        assert_eq!(r.deliver.clipboard.lock().unwrap().len(), 1);
+        assert!(r.deliver.folder.lock().unwrap().is_empty());
+        // Edited again: a second copy, the first untouched.
+        r.s.open_video(&file, probe()).unwrap();
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert_eq!(
+            names(phone),
+            ["IMG_2 edited (2).mp4", "IMG_2 edited.mp4", "IMG_2.MOV"]
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), b"phone video");
+    }
+
+    #[test]
+    fn open_video_names_its_take_by_extension() {
+        let r = rig();
+        let init =
+            r.s.open_video(&phone_video(&r, "clip.m4v"), probe())
+                .unwrap();
+        assert_eq!(init.take.file_name().unwrap(), "take.mp4");
+        assert_eq!(record(init.take.parent().unwrap()).mime, "video/mp4");
+    }
+
+    #[test]
+    fn open_video_while_recording_says_one_is_open() {
+        let r = rig();
+        let file = phone_video(&r, "IMG_2.MOV");
+        start(&r);
+        let e = r.s.open_video(&file, probe()).unwrap_err();
+        assert!(format!("{e}").contains("already open"), "{e}");
+        assert_eq!(r.s.phase(), Phase::Recording);
+    }
+
+    #[test]
+    fn open_video_of_a_missing_file_says_it_is_gone() {
+        let r = rig();
+        let e =
+            r.s.open_video(&r._d.path().join("phone/gone.mov"), probe())
+                .unwrap_err();
+        assert_eq!(e.to_string(), t("card-capture-gone", &[]));
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert!(names(&r._d.path().join("captures")).is_empty());
+    }
+
+    #[test]
+    fn esc_on_an_opened_video_leaves_everything() {
+        let r = rig();
+        let file = phone_video(&r, "IMG_2.MOV");
+        r.s.open_video(&file, probe()).unwrap();
+        assert_eq!(r.s.esc(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Idle);
+        r.s.wait_export();
+        assert!(r.s.exports().is_empty());
+        assert!(r.rec.exported_from.lock().unwrap().is_none());
+        assert_eq!(names(file.parent().unwrap()), ["IMG_2.MOV"]);
+        assert_eq!(std::fs::read(&file).unwrap(), b"phone video");
+    }
+
+    #[test]
+    fn try_again_on_an_opened_video_still_saves_beside_it() {
+        let r = rig();
+        let file = phone_video(&r, "IMG_2.MOV");
+        *r.rec.fail_export.lock().unwrap() = Some("no encoder".into());
+        let dir =
+            r.s.open_video(&file, probe())
+                .unwrap()
+                .take
+                .parent()
+                .unwrap()
+                .to_path_buf();
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        *r.rec.fail_export.lock().unwrap() = None;
+        r.s.retry_export(&dir).unwrap();
+        r.s.wait_export();
+        assert_eq!(
+            names(file.parent().unwrap()),
+            ["IMG_2 edited.mp4", "IMG_2.MOV"]
+        );
+        assert!(r.deliver.folder.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn is_video_file_takes_phone_videos() {
+        use crate::recording::is_video_file;
+        for p in ["/a/b.mp4", "/a/IMG_2.MOV", "/a/c.M4v"] {
+            assert!(is_video_file(Path::new(p)), "{p}");
+        }
+        for p in ["/a/b.webm", "/a/c.jpg", "/a/noext", "/a/mov"] {
+            assert!(!is_video_file(Path::new(p)), "{p}");
+        }
     }
 }
