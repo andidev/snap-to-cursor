@@ -154,6 +154,26 @@ describe("ready control", () => {
     expect(vi.mocked(invoke).mock.calls.some(([c]) => c === "recording_record")).toBe(false);
   });
 
+  it("before_a_take_the_sound_toggles_sit_where_the_pickers_were", async () => {
+    await mount(<Ready />);
+    // Screen center, bottom: the picker's options row. Without a Dock, the echo note sits 6 pt
+    // above the screen's edge and the toggles over it.
+    await push(state({ phase: "countdown", start: "key", speakers: true, mic: true, computer_audio: true }));
+    const stack = () => screen.getByTestId("ready-sound");
+    expect(stack().style.left).toBe("640px");
+    expect(stack().style.bottom).toBe("44px");
+    // The echo note goes right under them, where the picker shows it.
+    expect(screen.getByTestId("echo-note").style.bottom).toBe("6px");
+    // The key's hint stays under the key, in the area.
+    expect(screen.getByTestId("countdown").textContent).toContain("Any key starts");
+    expect(stack().textContent).not.toContain("Any key");
+    // With a Dock: the toggles 6 pt above where it starts (a full-height window's bottom edge),
+    // the note 6 pt below that, over the Dock.
+    await push(state({ phase: "countdown", start: "key", dock: 70, speakers: true, mic: true, computer_audio: true }));
+    expect(stack().style.bottom).toBe("76px");
+    expect(screen.getByTestId("echo-note").style.bottom).toBe("38px");
+  });
+
   it("the_wait_shows_the_size_and_that_corners_resize", async () => {
     await mount(<Ready />);
     await push(state({ phase: "countdown", start: "key" }));
@@ -347,14 +367,22 @@ describe("ready control", () => {
     expect(calls("recording_discard")).toHaveLength(1);
   });
 
-  it("any_key_cancels_the_countdown", async () => {
+  it("the_countdown_takes_keys_as_the_key_start_does", async () => {
     await mount(<Ready />);
     await push(state({ phase: "countdown", start: "countdown", countdown_s: 3 }));
     expect(screen.getByTestId("count").textContent).toBe("3");
-    expect(screen.getByText("Any key cancels")).toBeTruthy();
-    fireEvent.keyDown(window, { key: "a" });
-    expect(calls("recording_cancel_countdown")).toHaveLength(1);
+    expect(screen.getByText("Any key starts · Esc cancels")).toBeTruthy();
+    // A modifier alone waits on; any other key starts at once, without waiting for the end.
+    fireEvent.keyDown(window, { key: "Shift" });
     expect(calls("recording_record")).toHaveLength(0);
+    fireEvent.keyDown(window, { key: "a" });
+    expect(calls("recording_record")).toHaveLength(1);
+    expect(calls("recording_cancel_countdown")).toHaveLength(0);
+    // Esc cancels.
+    await push(state({ phase: "idle" }));
+    await push(state({ phase: "countdown", start: "countdown", countdown_s: 3 }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(calls("recording_cancel_countdown")).toHaveLength(1);
   });
 
   it("waiting_for_a_key_starts_on_any_key_and_esc_cancels", async () => {
@@ -426,7 +454,7 @@ describe("ready control", () => {
       await push(state({ phase: "idle" }));
       await push(state({ phase: "countdown", start: "countdown", countdown_s: 3 }));
       await push(state({ phase: "countdown", start: "key", countdown_s: 3 }));
-      expect(screen.getByText("Any key cancels")).toBeTruthy();
+      expect(screen.getByTestId("count").textContent).toBe("3");
       await act(async () => {
         vi.advanceTimersByTime(3500);
       });

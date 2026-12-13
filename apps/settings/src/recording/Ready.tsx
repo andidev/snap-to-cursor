@@ -7,6 +7,7 @@ import {
   DARK,
   DARK_BTN,
   EchoNote,
+  soundRows,
   HudToggle,
   I,
   Icon,
@@ -124,8 +125,6 @@ export default function Ready() {
   else if (began.current === null) began.current = s?.start === "countdown" ? "timed" : "key";
   const onKey = countdown && began.current === "key";
   const timed = countdown && !onKey;
-  const onKeyRef = useRef(onKey);
-  onKeyRef.current = onKey;
   // Keys go elsewhere once the window loses the keyboard (a click on another display): the hint
   // says so, and a click here brings them back.
   const [focused, setFocused] = useState(() => document.hasFocus());
@@ -166,17 +165,15 @@ export default function Ready() {
       const onButton = e.target instanceof HTMLElement && e.target.closest("button") !== null;
       if (onButton && (e.key === "Enter" || e.key === " ")) return;
       const p = live.current.s?.phase;
-      if (p === "countdown" && onKeyRef.current) {
-        // Waiting for the key: Esc cancels, a modifier alone waits on (it may start a shortcut),
-        // any other key starts. The page takes the key, so it isn't in the recording.
+      if (p === "countdown") {
+        // Waiting for the key, or counting down (a key starts early): Esc cancels, a modifier
+        // alone waits on (it may start a shortcut), any other key starts. The page takes the
+        // key, so it isn't in the recording.
         if (e.key === "Escape") void invoke("recording_cancel_countdown").catch(() => {});
         else if (!MODIFIERS.has(e.key)) {
           e.preventDefault();
           record();
         }
-      } else if (p === "countdown") {
-        // Nothing is recorded: the countdown is all that shows of the ready step.
-        void invoke("recording_cancel_countdown").catch(() => {});
       } else if (p === "ready") {
         if (e.key === "Enter") record();
         else if (e.key === "Escape") void invoke("recording_discard").catch(() => {});
@@ -464,15 +461,27 @@ export default function Ready() {
             </div>
           )}
           <div className="whitespace-nowrap rounded-md bg-black/75 px-2 py-1 text-[12px] text-white/90">
-            {!onKey ? t("rec-any-key-cancels") : focused ? t("rec-any-key-starts") : t("rec-keys-elsewhere")}
+            {focused ? t("rec-any-key-starts") : t("rec-keys-elsewhere")}
           </div>
+        </div>
+      )}
+      {countdown && (
+        // Where the picker's Video bar had them, so the toggles hardly move between the two.
+        <>
           {/* What the take will hear, as the picker's Video bar shows it, changed here with a
               click (keys can't: any key starts the take). */}
-          <div data-testid="ready-sound" className={`${DARK} pointer-events-auto`} onMouseDown={(e) => e.stopPropagation()}>
+          <div
+            data-testid="ready-sound"
+            className={`${DARK} pointer-events-auto absolute -translate-x-1/2`}
+            style={{ left: W / 2, bottom: soundRows(H - bottom).toggles }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
             {audioToggles}
           </div>
-          {echo && <EchoNote />}
-        </div>
+          {echo && (
+            <EchoNote className="pointer-events-none absolute -translate-x-1/2" style={{ left: W / 2, bottom: soundRows(H - bottom).note }} />
+          )}
+        </>
       )}
 
       {!countdown && (

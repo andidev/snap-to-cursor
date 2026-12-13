@@ -339,7 +339,6 @@ rec-whole-screen = Ganzer Bildschirm
 rec-follows-window = · folgt dem Fenster
 rec-follows-window-area = · folgt dem Fenster · zieh es oder eine Ecke für einen Bereich
 rec-start-recording = Aufzeichnung starten
-rec-any-key-cancels = Jede Taste bricht ab
 rec-any-key-starts = Jede Taste startet · Esc bricht ab
 rec-keys-elsewhere = Tasten gehen an eine andere App · hier klicken
 # Short for microphone, on a small button.

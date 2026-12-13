@@ -363,6 +363,24 @@ export function HudToggle({
 }
 
 /** Mic and computer audio on, through speakers: said in words, not only by the amber button. */
+/** The echo note's height, and the gap between it and the sound toggles. */
+const NOTE_H = 26;
+const NOTE_GAP = 12;
+
+/**
+ * Where the sound toggles and the echo note under them sit, as `bottom` in points, above a Dock
+ * `dock` points tall (0 without one). A window as tall as the screen allows ends where the Dock
+ * starts: the toggles sit just above that edge and the note just below it, over the Dock, each
+ * half the gap away. Without room for that (no Dock, or a small one) the note sits 6 pt above
+ * the screen's edge with the toggles over it. The same whether the note shows or not, so nothing
+ * moves when it does.
+ */
+export function soundRows(dock: number): { toggles: number; note: number } {
+  const note = dock - NOTE_GAP / 2 - NOTE_H;
+  if (note >= 6) return { toggles: dock + NOTE_GAP / 2, note };
+  return { toggles: 6 + NOTE_H + NOTE_GAP, note: 6 };
+}
+
 export function EchoNote({ className = "", style }: { className?: string; style?: React.CSSProperties }) {
   const t = useT();
   return (

@@ -339,7 +339,6 @@ rec-whole-screen = 画面全体
 rec-follows-window = · ウインドウに追従
 rec-follows-window-area = · ウインドウに追従 · ドラッグするか角を動かして範囲を指定
 rec-start-recording = 録画を開始
-rec-any-key-cancels = どのキーでもキャンセル
 rec-any-key-starts = どのキーでも開始 · Esc でキャンセル
 rec-keys-elsewhere = キー入力が別のアプリに送られています · ここをクリック
 # Short for microphone, on a small button.

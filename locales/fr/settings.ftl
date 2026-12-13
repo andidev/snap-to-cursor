@@ -339,7 +339,6 @@ rec-whole-screen = Écran entier
 rec-follows-window = · suit la fenêtre
 rec-follows-window-area = · suit la fenêtre · glissez-la ou un coin pour une zone
 rec-start-recording = Démarrer l’enregistrement
-rec-any-key-cancels = Toute touche annule
 rec-any-key-starts = Toute touche démarre · Esc annule
 rec-keys-elsewhere = Les touches vont à une autre app · cliquez ici
 # Short for microphone, on a small button.

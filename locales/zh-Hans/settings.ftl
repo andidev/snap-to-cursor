@@ -339,7 +339,6 @@ rec-whole-screen = 整个屏幕
 rec-follows-window = · 跟随窗口
 rec-follows-window-area = · 跟随窗口 · 拖动它或某个角可改为区域
 rec-start-recording = 开始录制
-rec-any-key-cancels = 按任意键取消
 rec-any-key-starts = 按任意键开始 · 按 Esc 取消
 rec-keys-elsewhere = 按键正发送到其他应用 · 点击此处
 # Short for microphone, on a small button.

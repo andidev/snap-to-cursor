@@ -201,7 +201,7 @@ struct State {
     last: Option<PathBuf>,
     /// Every export thread not yet joined, a cancelled one still running included.
     exports: Vec<JoinHandle<()>>,
-    /// Back from a take started at once: this waiting screen waits for a key (Countdown only).
+    /// Back from a take: this waiting screen waits for a key whatever Start says (Countdown only).
     key_wait: bool,
     /// Takes started so far: a restart is a new take even where no other phase shows between.
     takes: u64,
@@ -914,8 +914,8 @@ impl RecSession {
 
     /// ⌃⌘Esc, or Esc in a take's first seconds. Recording or Paused: throws the take away and
     /// goes back to the waiting screen on the same source, asking first past 10 s (a second
-    /// press says yes). There it waits for a key when Start is Now, which has no waiting screen
-    /// of its own; the setting stays. Ready or Countdown: closes.
+    /// press says yes). There it waits for a key whatever Start says, so a countdown doesn't
+    /// run again before you're ready; the setting stays. Ready or Countdown: closes.
     pub fn back(&self) -> Ask {
         let mut st = self.lock();
         match st.phase {
@@ -939,7 +939,7 @@ impl RecSession {
         self.lock().ask
     }
 
-    /// The waiting screen waits for a key whatever Start says (back from a take started at once).
+    /// The waiting screen waits for a key whatever Start says (back from a take).
     /// Takes started so far (see [`State::takes`]).
     pub fn takes(&self) -> u64 {
         self.lock().takes
@@ -1014,7 +1014,7 @@ impl RecSession {
                 st.disk_warning = false;
                 st.source = Some(source);
                 self.set_phase(st, Phase::Countdown);
-                st.key_wait = !self.settings.get().waits();
+                st.key_wait = true;
             }
             (Ask::EscAgain, Phase::Editing) => self.drop_take(st),
             _ => {}
@@ -1958,7 +1958,7 @@ mod tests {
     }
 
     #[test]
-    fn back_with_a_countdown_counts_down_again_and_twice_closes() {
+    fn back_with_a_countdown_waits_for_a_key_and_twice_closes() {
         let r = rig();
         r.settings.update(|c| c.start = StartMode::Countdown).unwrap();
         r.s.ready(src()).unwrap();
@@ -1967,7 +1967,9 @@ mod tests {
         assert_eq!(r.s.phase(), Phase::Recording);
         assert_eq!(r.s.back(), Ask::None);
         assert_eq!(r.s.phase(), Phase::Countdown);
-        assert!(!r.s.key_wait());
+        // No new countdown: the key starts the next take, this once.
+        assert!(r.s.key_wait());
+        assert_eq!(r.settings.get().start, StartMode::Countdown);
         // Again on the waiting screen: the whole flow closes.
         assert_eq!(r.s.back(), Ask::None);
         assert_eq!(r.s.phase(), Phase::Idle);
