@@ -29,6 +29,14 @@
 </p>
 
 <p align="center">
+  <sub>Built with ❤️ using
+  <a href="https://claude.com/claude-code"><img src="site/media/built-with/claude.svg" width="14" height="14" alt=""> Claude Code</a>
+  and
+  <a href="https://github.com/obra/superpowers"><picture><source media="(prefers-color-scheme: dark)" srcset="site/media/built-with/superpowers-dark.svg"><img src="site/media/built-with/superpowers-light.svg" width="18" height="14" alt=""></picture> Superpowers</a>.
+  See <a href="CONTRIBUTING.md#code">how it's built</a>.</sub>
+</p>
+
+<p align="center">
   <img src="site/media/demo-paste.gif" width="960" alt="A photo of a printer label, taken on the phone, is pasted into a Claude chat on the computer, and Claude answers which paper rolls fit.">
 </p>
 
