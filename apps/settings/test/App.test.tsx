@@ -20,9 +20,22 @@ const MASKED1 = "http://Mac.local:47800/?t=••••••";
 const MASKED2 = "http://192.168.1.5:47800/?t=••••••";
 const MASKED_NEW = "http://Mac.local:47800/?t=••••••";
 
+interface Phone {
+  id: string;
+  label: string;
+  paired_at_ms: number;
+  moved_over_ms: number | null;
+  last_seen_ms: number | null;
+}
+const T0 = new Date(2026, 11, 12, 12, 0, 0).getTime();
+const IPHONE: Phone = { id: "a1", label: "iPhone · Safari", paired_at_ms: T0 - 86400000 * 3, moved_over_ms: null, last_seen_ms: T0 };
+const PIXEL: Phone = { id: "b2", label: "Pixel · Chrome", paired_at_ms: T0 - 86400000 * 5, moved_over_ms: T0 - 86400000 * 2, last_seen_ms: T0 - 5 * 60000 };
+
 const status = {
   pairing_urls: [URL1, URL2],
   phone_connected: false,
+  phones: [] as Phone[],
+  legacy_live: false,
   phone_server: { state: "on" } as { state: "off" | "on" | "failed"; message?: string },
   platform: undefined as "mac" | "windows" | "linux" | undefined,
   network_public: false,
@@ -295,11 +308,12 @@ describe("settings App", () => {
   });
 
   it("Unpair asks for confirmation, then revokes and refreshes the QR", async () => {
+    current = { ...status, phones: [IPHONE] };
     await renderApp();
-    fireEvent.click(screen.getByText("Unpair phone…"));
+    fireEvent.click(screen.getByText("Unpair all…"));
     expect(invoke).not.toHaveBeenCalledWith("revoke_pairing");
     expect(
-      screen.getByText("Unpair phone? This makes a new code; the paired phone stops working."),
+      screen.getByText("Unpair all phones? This makes a new code; every paired phone stops working."),
     ).toBeTruthy();
     await act(async () => {
       fireEvent.click(screen.getByText("Confirm"));
@@ -317,8 +331,9 @@ describe("settings App", () => {
       if (cmd === "revoke_pairing") throw "Could not create a new pairing code: disk full";
       return undefined;
     });
+    current = { ...status, phones: [IPHONE] };
     await renderApp();
-    fireEvent.click(screen.getByText("Unpair phone…"));
+    fireEvent.click(screen.getByText("Unpair all…"));
     await act(async () => {
       fireEvent.click(screen.getByText("Confirm"));
     });
@@ -330,11 +345,110 @@ describe("settings App", () => {
   });
 
   it("Cancel leaves pairing alone", async () => {
+    current = { ...status, phones: [IPHONE] };
     await renderApp();
-    fireEvent.click(screen.getByText("Unpair phone…"));
+    fireEvent.click(screen.getByText("Unpair all…"));
     fireEvent.click(screen.getByText("Cancel"));
     expect(invoke).not.toHaveBeenCalledWith("revoke_pairing");
-    expect(screen.getByText("Unpair phone…")).toBeTruthy();
+    expect(screen.getByText("Unpair all…")).toBeTruthy();
+  });
+
+  describe("phones list", () => {
+    beforeEach(() => vi.setSystemTime(T0));
+
+    it("lists phones and removes one", async () => {
+      current = { ...status, phones: [IPHONE, PIXEL] };
+      vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+        if (cmd === "get_status") return current;
+        if (cmd === "remove_phone") {
+          const id = (args as { id: string }).id;
+          current = { ...current, phones: current.phones.filter((p) => p.id !== id), pairing_urls: [NEW_URL] };
+        }
+        return undefined;
+      });
+      await renderApp();
+      expect(screen.getByText("Phones")).toBeTruthy();
+      expect(screen.getByText("iPhone · Safari")).toBeTruthy();
+      expect(screen.getByText("Paired 9 Dec · seen now")).toBeTruthy();
+      expect(screen.getByText("Paired 7 Dec · moved over 10 Dec · seen 5 minutes ago")).toBeTruthy();
+      expect(
+        screen.getByText("Removing a phone makes a new QR code. Your other phones keep working."),
+      ).toBeTruthy();
+      const row = screen.getByText("Pixel · Chrome").closest("[data-phone]") as HTMLElement;
+      await act(async () => {
+        fireEvent.click(within(row).getByRole("button", { name: "Remove Pixel · Chrome" }));
+      });
+      expect(invoke).toHaveBeenCalledWith("remove_phone", { id: "b2" });
+      expect(screen.queryByText("Pixel · Chrome")).toBeNull();
+      expect(screen.getByText("iPhone · Safari")).toBeTruthy();
+    });
+
+    it("the QR code changes after Remove", async () => {
+      current = { ...status, phones: [IPHONE] };
+      vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+        if (cmd === "get_status") return current;
+        if (cmd === "remove_phone") current = { ...current, phones: [], pairing_urls: [NEW_URL] };
+        return undefined;
+      });
+      await renderApp();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Remove iPhone · Safari" }));
+      });
+      expect((screen.getByAltText("Pairing QR code") as HTMLImageElement).src).toBe(
+        `data:image/png;base64,QR(${NEW_URL})`,
+      );
+    });
+
+    it("shows a failed Remove's error, and still refreshes (the phone is gone)", async () => {
+      current = { ...status, phones: [IPHONE] };
+      vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+        if (cmd === "get_status") return current;
+        if (cmd === "remove_phone") {
+          current = { ...current, phones: [] };
+          throw "Could not remove the phone: disk full";
+        }
+        return undefined;
+      });
+      await renderApp();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Remove iPhone · Safari" }));
+      });
+      expect(screen.getByText(/disk full/)).toBeTruthy();
+      expect(screen.queryByText("iPhone · Safari")).toBeNull();
+    });
+
+    it("hides the list and Unpair all with no phones", async () => {
+      await renderApp();
+      expect(screen.queryByText("Phones")).toBeNull();
+      expect(screen.queryByText("Unpair all…")).toBeNull();
+    });
+
+    it("offers Unpair all with no phones while the old token still pairs", async () => {
+      current = { ...status, legacy_live: true };
+      await renderApp();
+      expect(screen.queryByText("Phones")).toBeNull();
+      expect(
+        screen.queryByText("Removing a phone makes a new QR code. Your other phones keep working."),
+      ).toBeNull();
+      fireEvent.click(screen.getByText("Unpair all…"));
+      await act(async () => {
+        fireEvent.click(screen.getByText("Confirm"));
+      });
+      expect(invoke).toHaveBeenCalledWith("revoke_pairing");
+    });
+
+    it("names each Remove button after its phone", async () => {
+      current = { ...status, phones: [IPHONE, PIXEL] };
+      await renderApp();
+      expect(screen.getByRole("button", { name: "Remove iPhone · Safari" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Remove Pixel · Chrome" })).toBeTruthy();
+    });
+
+    it("has exactly one Unpair all", async () => {
+      current = { ...status, phones: [IPHONE, PIXEL] };
+      await renderApp();
+      expect(screen.getAllByText("Unpair all…")).toHaveLength(1);
+    });
   });
 
   it("polls status every 2 seconds", async () => {

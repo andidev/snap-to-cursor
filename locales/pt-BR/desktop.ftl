@@ -111,6 +111,7 @@ error-pair-request-closed = Esse pedido de pareamento não está mais aberto. Pe
 error-save-name = Não foi possível salvar o nome: { $error }
 error-read-status = Não foi possível ler o status: { $error }
 error-new-pairing-code = Não foi possível criar um novo código de pareamento: { $error }
+error-remove-phone = Não foi possível remover o celular: { $error }
 error-save-appearance = Não foi possível salvar a aparência: { $error }
 error-launch-at-login = Não foi possível alterar a abertura ao iniciar sessão: { $error }
 error-save-cleanup = Não foi possível salvar a configuração de limpeza: { $error }
@@ -125,6 +126,7 @@ error-name-too-long = Use no máximo { $max } caracteres no nome
 
 pair-device-android = Celular Android
 pair-device-phone = Celular
+pair-device-home-screen = Tela de Início
 
 ## Screenshots. $error is the system's own error text (English).
 
@@ -189,6 +191,11 @@ notify-agent-asks-video = Um agente está pedindo um vídeo
 notify-agent-asks-file = Um agente está pedindo um arquivo
 notify-agent-asks-screenshot = Um agente está pedindo uma captura de tela
 notify-agent-asks-recording = Um agente está pedindo uma gravação de tela
+notify-phone-paired-title = Novo celular pareado
+notify-phone-paired-body = { $label } agora pode enviar para este { $computer ->
+        [mac] Mac
+       *[pc] PC
+    }. Não foi você? Remova-o nos Ajustes.
 
 ## The card in the corner after a capture
 

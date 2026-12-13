@@ -111,6 +111,7 @@ error-pair-request-closed = Diese Kopplungsanfrage ist nicht mehr offen. Frag er
 error-save-name = Name konnte nicht gespeichert werden: { $error }
 error-read-status = Status konnte nicht gelesen werden: { $error }
 error-new-pairing-code = Neuer Kopplungscode konnte nicht erstellt werden: { $error }
+error-remove-phone = Handy konnte nicht entfernt werden: { $error }
 error-save-appearance = Erscheinungsbild konnte nicht gespeichert werden: { $error }
 error-launch-at-login = Start bei Anmeldung konnte nicht geändert werden: { $error }
 error-save-cleanup = Aufräum-Einstellung konnte nicht gespeichert werden: { $error }
@@ -125,6 +126,7 @@ error-name-too-long = Der Name darf höchstens { $max } Zeichen lang sein
 
 pair-device-android = Android-Handy
 pair-device-phone = Handy
+pair-device-home-screen = Home-Bildschirm
 
 ## Screenshots. $error is the system's own error text (English).
 
@@ -189,6 +191,11 @@ notify-agent-asks-video = Ein Agent möchte ein Video
 notify-agent-asks-file = Ein Agent möchte eine Datei
 notify-agent-asks-screenshot = Ein Agent möchte einen Screenshot
 notify-agent-asks-recording = Ein Agent möchte eine Bildschirmaufzeichnung
+notify-phone-paired-title = Neues Handy gekoppelt
+notify-phone-paired-body = { $label } kann jetzt an diesen { $computer ->
+        [mac] Mac
+       *[pc] PC
+    } senden. Nicht du? Entferne es in den Einstellungen.
 
 ## The card in the corner after a capture
 

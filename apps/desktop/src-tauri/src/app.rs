@@ -14,12 +14,12 @@ use crate::i18n::t;
 use crate::delivery::{DeliverySettings, LatestCapture, PlatformDelivery, PlatformPermissions};
 use crate::mcp_server::{self, McpDeps};
 use crate::media::PlatformMedia;
-use crate::notify::TauriNotifier;
+use crate::notify::{Notifier, TauriNotifier};
 use crate::pair_requests::PairRequests;
-use crate::pairing::Pairing;
 use crate::phone_name::PhoneName;
 use crate::phone_server::{DeliveryDeps, PhoneState, Presence};
 use crate::phone_service::PhoneService;
+use crate::phones::Phones;
 use crate::queue::Queue;
 use crate::store::{CaptureKind, Store};
 use crate::updates::{self, Phase, Updates};
@@ -415,8 +415,10 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
+            commands::report_csp_violation,
             commands::get_status,
             commands::revoke_pairing,
+            commands::remove_phone,
             commands::start_phone_server,
             commands::answer_pair_request,
             commands::set_launch_at_login,
@@ -541,7 +543,7 @@ pub fn run() {
                     &report_issue,
                     &request_feature,
                 ]);
-            let pairing = Arc::new(Pairing::load_or_create(&paths.token_file)?);
+            let phones = Arc::new(Phones::load_or_create(&paths.data_dir)?);
             // One queue and presence for the whole app, shared by the phone and MCP servers.
             let queue = Queue::new();
             tauri::async_runtime::spawn(queue.clone().run_expiry());
@@ -606,7 +608,7 @@ pub fn run() {
             let mut settings_state = SettingsState::new(
                 paths.clone(),
                 ports,
-                pairing.clone(),
+                phones.clone(),
                 presence.clone(),
                 delivery.clone(),
                 permissions,
@@ -748,7 +750,7 @@ pub fn run() {
             };
             let mut phone_state = PhoneState::new(
                 Arc::new(Store::new(paths.captures_dir.clone())),
-                pairing,
+                phones,
                 queue,
                 presence,
                 delivery_deps,
@@ -757,6 +759,12 @@ pub fn run() {
             phone_state.phone_name = phone_name;
             // A phone asking to pair: bring the window that shows the request forward.
             phone_state.on_pair_request = show_pairing_hook(app.handle());
+            // Every new pairing tells the owner, so one they didn't make shows at once.
+            let pair_notifier = TauriNotifier(app.handle().clone());
+            phone_state.on_phone_paired = Arc::new(move |label: &str| {
+                let (title, body) = crate::notify::phone_paired(label);
+                pair_notifier.notify(&title, &body);
+            });
             // Phone captures report to the card, and aren't pasted while a recording is on.
             phone_state.reporter = Arc::new(crate::card::ui::AppReporter(app.handle().clone()));
             let handle = app.handle().clone();

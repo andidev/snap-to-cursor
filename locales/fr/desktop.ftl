@@ -111,6 +111,7 @@ error-pair-request-closed = Cette demande de jumelage n’est plus ouverte. Rela
 error-save-name = Impossible d’enregistrer le nom : { $error }
 error-read-status = Impossible de lire l’état : { $error }
 error-new-pairing-code = Impossible de créer un nouveau code de jumelage : { $error }
+error-remove-phone = Impossible de retirer le téléphone : { $error }
 error-save-appearance = Impossible d’enregistrer l’apparence : { $error }
 error-launch-at-login = Impossible de modifier l’ouverture à la connexion : { $error }
 error-save-cleanup = Impossible d’enregistrer le réglage de nettoyage : { $error }
@@ -125,6 +126,7 @@ error-name-too-long = Le nom doit faire { $max } caractères au maximum
 
 pair-device-android = Téléphone Android
 pair-device-phone = Téléphone
+pair-device-home-screen = Écran d’accueil
 
 ## Captures d’écran. $error is the system's own error text (English).
 
@@ -189,6 +191,11 @@ notify-agent-asks-video = Un agent demande une vidéo
 notify-agent-asks-file = Un agent demande un fichier
 notify-agent-asks-screenshot = Un agent demande une capture d’écran
 notify-agent-asks-recording = Un agent demande un enregistrement d’écran
+notify-phone-paired-title = Nouveau téléphone jumelé
+notify-phone-paired-body = { $label } peut maintenant envoyer vers ce { $computer ->
+        [mac] Mac
+       *[pc] PC
+    }. Ce n’est pas vous ? Supprimez-le dans les Réglages.
 
 ## The card in the corner after a capture
 

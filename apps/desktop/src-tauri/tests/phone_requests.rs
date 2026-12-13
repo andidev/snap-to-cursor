@@ -3,14 +3,17 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use snaptocursor::pairing::Pairing;
+use reqwest::Method;
+use serde_json::json;
 use snaptocursor::phone_server::{router, PhoneState, Presence};
+use snaptocursor::phones::Phones;
 use snaptocursor::queue::{Outcome, PendingRequest, Queue, WaitResult};
 use snaptocursor::store::{CaptureKind, Store};
+use support::phone_client::{Answer, Events, PhoneClient};
 
 struct Env {
     base: String,
-    token: String,
+    phone: PhoneClient,
     queue: Arc<Queue>,
     presence: Arc<Presence>,
     dir: tempfile::TempDir,
@@ -19,13 +22,13 @@ struct Env {
 async fn serve_with_cap(cap: u64) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::new(dir.path().join("captures")));
-    let pairing = Arc::new(Pairing::load_or_create(&dir.path().join("pairing-token")).unwrap());
-    let token = pairing.token();
+    let phones = Arc::new(Phones::load_or_create(dir.path()).unwrap());
+    let secret = phones.secret();
     let queue = Queue::new();
     let presence = Arc::new(Presence::default());
     let mut state = PhoneState::new(
         store,
-        pairing,
+        phones,
         queue.clone(),
         presence.clone(),
         support::delivery_deps(dir.path(), Default::default()),
@@ -34,9 +37,11 @@ async fn serve_with_cap(cap: u64) -> Env {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
+    let base = format!("http://{addr}");
+    let phone = PhoneClient::pair(&base, &secret).await;
     Env {
-        base: format!("http://{addr}"),
-        token,
+        base,
+        phone,
         queue,
         presence,
         dir,
@@ -47,26 +52,18 @@ async fn serve() -> Env {
     serve_with_cap(1024).await
 }
 
-fn form(bytes: Vec<u8>, mime: &str, name: &str) -> reqwest::multipart::Form {
-    let part = reqwest::multipart::Part::bytes(bytes)
-        .file_name(name.to_string())
-        .mime_str(mime)
-        .unwrap();
-    reqwest::multipart::Form::new().part("file", part)
+/// Answers request `id` with a file, in pieces.
+async fn upload(e: &Env, id: &str, bytes: &[u8], mime: &str, name: &str) -> Answer {
+    e.phone.upload(name, mime, bytes, Some(id)).await
 }
 
-fn capture_url(e: &Env, id: &str) -> String {
-    format!("{}/api/requests/{id}/capture", e.base)
+async fn capture(e: &Env, id: &str, mime: &str) -> Answer {
+    upload(e, id, b"sample bytes", mime, "IMG_0001.JPG").await
 }
 
-async fn capture(e: &Env, id: &str, mime: &str) -> reqwest::Response {
-    reqwest::Client::new()
-        .post(capture_url(e, id))
-        .bearer_auth(&e.token)
-        .multipart(form(b"sample bytes".to_vec(), mime, "IMG_0001.JPG"))
-        .send()
-        .await
-        .unwrap()
+async fn decline(e: &Env, id: &str, body: serde_json::Value) -> Answer {
+    let path = format!("/api/requests/{id}/decline");
+    e.phone.send(Method::POST, &path, Some(body)).await
 }
 
 #[tokio::test]
@@ -76,9 +73,9 @@ async fn capture_resolves_request_and_saves_file() {
         .queue
         .create(CaptureKind::Photo, "the whiteboard".into(), None, 1);
     let res = capture(&e, &req.id, "image/jpeg").await;
-    assert_eq!(res.status(), 201);
-    let body: serde_json::Value = res.json().await.unwrap();
-    assert_eq!(body["ok"], true);
+    assert_eq!(res.status, 201);
+    assert!(res.sealed);
+    assert_eq!(res.json()["ok"], true);
     match e.queue.wait(&req.id, Duration::from_secs(1)).await.unwrap() {
         WaitResult::Resolved(Outcome::Captured(rec)) => {
             assert_eq!(rec.request_id.as_deref(), Some(req.id.as_str()));
@@ -92,15 +89,10 @@ async fn capture_resolves_request_and_saves_file() {
 #[tokio::test]
 async fn unknown_is_404() {
     let e = serve().await;
-    assert_eq!(capture(&e, "nope", "image/jpeg").await.status(), 404);
-    let res = reqwest::Client::new()
-        .post(format!("{}/api/requests/nope/decline", e.base))
-        .bearer_auth(&e.token)
-        .json(&serde_json::json!({}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(res.status(), 404);
+    assert_eq!(capture(&e, "nope", "image/jpeg").await.status, 404);
+    let res = decline(&e, "nope", json!({})).await;
+    assert_eq!(res.status, 404);
+    assert!(res.sealed, "a handler's 4xx is sealed too");
 }
 
 #[tokio::test]
@@ -110,15 +102,8 @@ async fn capture_for_declined_is_409() {
     e.queue
         .resolve(&req.id, Outcome::Declined { reason: None })
         .unwrap();
-    assert_eq!(capture(&e, &req.id, "image/jpeg").await.status(), 409);
-    let res = reqwest::Client::new()
-        .post(format!("{}/api/requests/{}/decline", e.base, req.id))
-        .bearer_auth(&e.token)
-        .json(&serde_json::json!({}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(res.status(), 409);
+    assert_eq!(capture(&e, &req.id, "image/jpeg").await.status, 409);
+    assert_eq!(decline(&e, &req.id, json!({})).await.status, 409);
 }
 
 /// The kind that actually arrived, from the resolved request's capture.
@@ -133,10 +118,7 @@ async fn answered_kind(e: &Env, id: &str) -> (CaptureKind, std::path::PathBuf) {
 async fn any_kind_answers_a_request_and_keeps_its_own_kind() {
     let e = serve().await;
     let photo = e.queue.create(CaptureKind::Photo, "x".into(), None, 1);
-    assert_eq!(
-        capture(&e, &photo.id, "video/quicktime").await.status(),
-        201
-    );
+    assert_eq!(capture(&e, &photo.id, "video/quicktime").await.status, 201);
     let (kind, path) = answered_kind(&e, &photo.id).await;
     assert_eq!(kind, CaptureKind::Video);
     assert!(
@@ -146,19 +128,13 @@ async fn any_kind_answers_a_request_and_keeps_its_own_kind() {
     );
 
     let video = e.queue.create(CaptureKind::Video, "x".into(), Some(10), 1);
-    assert_eq!(capture(&e, &video.id, "image/jpeg").await.status(), 201);
+    assert_eq!(capture(&e, &video.id, "image/jpeg").await.status, 201);
     assert_eq!(answered_kind(&e, &video.id).await.0, CaptureKind::Photo);
 
     // A file keeps its own (sanitized) name, as a free capture's does.
     let file = e.queue.create(CaptureKind::Photo, "x".into(), None, 1);
-    let res = reqwest::Client::new()
-        .post(capture_url(&e, &file.id))
-        .bearer_auth(&e.token)
-        .multipart(form(b"%PDF-1.7".to_vec(), "application/pdf", "notes.pdf"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(res.status(), 201);
+    let res = upload(&e, &file.id, b"%PDF-1.7", "application/pdf", "notes.pdf").await;
+    assert_eq!(res.status, 201);
     let (kind, path) = answered_kind(&e, &file.id).await;
     assert_eq!(kind, CaptureKind::File);
     assert!(
@@ -172,29 +148,46 @@ async fn any_kind_answers_a_request_and_keeps_its_own_kind() {
 async fn capture_over_cap_is_413_and_request_stays_pending() {
     let e = serve_with_cap(10).await;
     let req = e.queue.create(CaptureKind::Photo, "x".into(), None, 1);
-    let res = reqwest::Client::new()
-        .post(capture_url(&e, &req.id))
-        .bearer_auth(&e.token)
-        .multipart(form(vec![7u8; 11], "image/jpeg", "big.jpg"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(res.status(), 413);
+    let res = upload(&e, &req.id, &[7u8; 11], "image/jpeg", "big.jpg").await;
+    assert_eq!(res.status, 413);
     assert_eq!(e.queue.pending().len(), 1);
     let captures = e.dir.path().join("captures");
     assert!(std::fs::read_dir(captures).map(|d| d.count()).unwrap_or(0) == 0);
 }
 
 #[tokio::test]
-async fn declared_content_length_over_limit_is_413_without_body() {
+async fn declared_piece_length_over_limit_is_413_without_body() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let e = serve_with_cap(10).await;
     let req = e.queue.create(CaptureKind::Photo, "x".into(), None, 1);
+    let created = e
+        .phone
+        .create_upload("a.jpg", "image/jpeg", 10, Some(&req.id))
+        .await;
+    assert_eq!(created.status, 200);
+    let id = created.json()["upload_id"].as_str().unwrap().to_string();
     let addr = e.base.trim_start_matches("http://");
     let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let path = format!("/api/uploads/{id}/0");
+    let auth = e
+        .phone
+        .build_piece(
+            &id,
+            0,
+            true,
+            b"",
+            e.phone.time_ms(),
+            &support::phone_client::fresh_nonce(),
+        )
+        .build()
+        .unwrap();
+    let auth: String = ["X-Phone", "X-Time", "X-Nonce"]
+        .iter()
+        .map(|h| format!("{h}: {}\r\n", auth.headers()[*h].to_str().unwrap()))
+        .collect();
+    // One piece and its seal are a little over 4 MiB: 5 MB is refused before it is read.
     let head = format!(
-        "POST /api/requests/{}/capture HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {}\r\nContent-Type: multipart/form-data; boundary=x\r\nContent-Length: 5000000\r\nConnection: close\r\n\r\n",
-        req.id, e.token
+        "PUT {path} HTTP/1.1\r\nHost: {addr}\r\n{auth}Content-Type: application/octet-stream\r\nContent-Length: 5000000\r\nConnection: close\r\n\r\n",
     );
     conn.write_all(head.as_bytes()).await.unwrap();
     let mut buf = vec![0u8; 256];
@@ -210,14 +203,8 @@ async fn declared_content_length_over_limit_is_413_without_body() {
 async fn decline_resolves_with_reason() {
     let e = serve().await;
     let req = e.queue.create(CaptureKind::Photo, "x".into(), None, 1);
-    let res = reqwest::Client::new()
-        .post(format!("{}/api/requests/{}/decline", e.base, req.id))
-        .bearer_auth(&e.token)
-        .json(&serde_json::json!({ "reason": "not now" }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(res.status(), 204);
+    let res = decline(&e, &req.id, json!({ "reason": "not now" })).await;
+    assert_eq!(res.status, 204);
     assert_eq!(
         e.queue.wait(&req.id, Duration::from_secs(1)).await.unwrap(),
         WaitResult::Resolved(Outcome::Declined {
@@ -232,14 +219,8 @@ async fn decline_body_over_4_kib_is_413_and_request_stays_pending() {
     // up to it.
     let e = serve_with_cap(1 << 20).await;
     let req = e.queue.create(CaptureKind::Photo, "x".into(), None, 1);
-    let res = reqwest::Client::new()
-        .post(format!("{}/api/requests/{}/decline", e.base, req.id))
-        .bearer_auth(&e.token)
-        .json(&serde_json::json!({ "reason": "a".repeat(64 * 1024) }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(res.status(), 413);
+    let res = decline(&e, &req.id, json!({ "reason": "a".repeat(64 * 1024) })).await;
+    assert_eq!(res.status, 413);
     assert_eq!(e.queue.pending().len(), 1);
 }
 
@@ -249,54 +230,40 @@ async fn state_lists_pending() {
     let req = e
         .queue
         .create(CaptureKind::Video, "a clip".into(), Some(10), 1);
-    let res = reqwest::Client::new()
-        .get(format!("{}/api/state", e.base))
-        .bearer_auth(&e.token)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(res.status(), 200);
-    let v: serde_json::Value = res.json().await.unwrap();
+    let res = e.phone.get("/api/state").await;
+    assert_eq!(res.status, 200);
+    let v = res.json();
     assert_eq!(v["pending"][0]["id"], req.id.as_str());
     assert_eq!(v["pending"][0]["max_seconds"], 10);
 }
 
-/// Reads SSE chunks until one containing `needle` arrives; returns the accumulated text.
-async fn read_until(res: &mut reqwest::Response, needle: &str) -> String {
-    let mut acc = String::new();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !acc.contains(needle) {
-            let chunk = res.chunk().await.unwrap().expect("stream ended");
-            acc.push_str(&String::from_utf8_lossy(&chunk));
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("timed out waiting for {needle:?}; got {acc:?}"));
-    acc
+fn pending_list(v: &serde_json::Value) -> Vec<PendingRequest> {
+    serde_json::from_value(v.clone()).unwrap()
 }
 
-fn pending_from(sse: &str) -> Vec<PendingRequest> {
-    let line = sse.lines().rev().find(|l| l.starts_with("data:")).unwrap();
-    serde_json::from_str(line.trim_start_matches("data:").trim()).unwrap()
+async fn open_events(e: &Env) -> Events {
+    let res = e.phone.open_events().await;
+    assert_eq!(res.status(), 200);
+    Events::new(res)
 }
 
 #[tokio::test]
 async fn sse_sends_pending_on_connect_and_change() {
     let e = serve().await;
     let first = e.queue.create(CaptureKind::Photo, "first".into(), None, 1);
-    let mut res = reqwest::Client::new()
-        .get(format!("{}/api/events?t={}", e.base, e.token))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(res.status(), 200);
-    let text = read_until(&mut res, "first").await;
-    assert!(text.contains("event: pending"), "got {text:?}");
-    assert_eq!(pending_from(&text).len(), 1);
+    let mut events = open_events(&e).await;
+    let v = events
+        .until(&e.phone, "pending", Duration::from_secs(5), |_| true)
+        .await;
+    assert_eq!(pending_list(&v).len(), 1);
 
     let second = e.queue.create(CaptureKind::Photo, "second".into(), None, 1);
-    let text = read_until(&mut res, "second").await;
-    let list = pending_from(&text);
+    let v = events
+        .until(&e.phone, "pending", Duration::from_secs(5), |v| {
+            v.to_string().contains("second")
+        })
+        .await;
+    let list = pending_list(&v);
     assert_eq!(
         list.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
         vec![second.id.as_str(), first.id.as_str()]
@@ -307,14 +274,12 @@ async fn sse_sends_pending_on_connect_and_change() {
 async fn presence_true_while_sse_open_false_after() {
     let e = serve().await;
     assert!(!e.presence.connected());
-    let mut res = reqwest::Client::new()
-        .get(format!("{}/api/events?t={}", e.base, e.token))
-        .send()
-        .await
-        .unwrap();
-    read_until(&mut res, "event: pending").await;
+    let mut events = open_events(&e).await;
+    events
+        .until(&e.phone, "pending", Duration::from_secs(5), |_| true)
+        .await;
     assert!(e.presence.connected());
-    drop(res);
+    drop(events);
     tokio::time::timeout(Duration::from_secs(5), async {
         while e.presence.connected() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -325,7 +290,8 @@ async fn presence_true_while_sse_open_false_after() {
 }
 
 /// The page carries the build it was served from, and the event stream opens with the build the
-/// Mac serves now: a phone left open across an app update sees the two differ and reloads.
+/// Mac serves now (right after the time): a phone left open across an app update sees the two
+/// differ and reloads.
 #[tokio::test]
 async fn sse_opens_with_the_build_the_page_carries() {
     let e = serve().await;
@@ -343,15 +309,10 @@ async fn sse_opens_with_the_build_the_page_carries() {
     let page_build = &html[start..start + html[start..].find('"').unwrap()];
     assert!(!page_build.is_empty());
 
-    let mut res = reqwest::Client::new()
-        .get(format!("{}/api/events?t={}", e.base, e.token))
-        .send()
-        .await
-        .unwrap();
-    let text = read_until(&mut res, "event: pending").await;
-    let first = text.split("\n\n").next().unwrap();
-    assert!(first.contains("event: build"), "got {text:?}");
-    let data = first.lines().find(|l| l.starts_with("data:")).unwrap();
-    let sent: String = serde_json::from_str(data.trim_start_matches("data:").trim()).unwrap();
-    assert_eq!(sent, page_build);
+    let mut events = open_events(&e).await;
+    let (name, _) = events.next_raw(Duration::from_secs(5)).await.unwrap();
+    assert_eq!(name, "time");
+    let (name, data) = events.next_raw(Duration::from_secs(5)).await.unwrap();
+    assert_eq!(name, "build");
+    assert_eq!(e.phone.open_event("build", &data), page_build);
 }

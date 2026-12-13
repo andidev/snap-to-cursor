@@ -14,7 +14,21 @@
     "macOSPrivateApi": true,
     "withGlobalTauri": false,
     "security": {
-      "csp": null
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob: frozen: http://frozen.localhost rec: http://rec.localhost http://127.0.0.1:*",
+        "media-src": "'self' blob: frozen: http://frozen.localhost rec: http://rec.localhost http://127.0.0.1:*",
+        "connect-src": "'self' ipc: http://ipc.localhost frozen: http://frozen.localhost rec: http://rec.localhost http://127.0.0.1:*",
+        "font-src": "'self' data:",
+        "object-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'",
+        "frame-src": "'none'"
+      },
+      "devCsp": null,
+      "dangerousDisableAssetCspModification": ["style-src"]
     }
   },
   "bundle": {

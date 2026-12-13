@@ -192,10 +192,19 @@ settings-appearance-system = Système
 settings-appearance-light = Clair
 settings-appearance-dark = Sombre
 settings-open-at-login = Ouvrir à la connexion
-settings-unpair-confirm = Annuler le jumelage du téléphone ? Un nouveau code est créé ; le téléphone jumelé cesse de fonctionner.
+settings-unpair-confirm = Annuler le jumelage de tous les téléphones ? Un nouveau code est créé ; tous les téléphones jumelés cessent de fonctionner.
 settings-confirm = Confirmer
 settings-cancel = Annuler
-settings-unpair = Annuler le jumelage…
+# $date is a short date like "12 Dec"; $when is "now" or "5 minutes ago".
+settings-phones = Téléphones
+settings-phone-paired = Jumelé le { $date }
+settings-phone-moved-over = transféré le { $date }
+settings-phone-seen = vu { $when }
+settings-phone-remove = Retirer
+# Spoken name of a phone's Remove button; $label is the phone.
+settings-phone-remove-label = Retirer { $label }
+settings-remove-note = Retirer un téléphone crée un nouveau code QR. Vos autres téléphones continuent de fonctionner.
+settings-unpair-all = Tout dé-jumeler…
 settings-report-issue = Signaler un problème
 settings-request-feature = Suggérer une fonctionnalité
 

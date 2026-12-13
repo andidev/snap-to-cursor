@@ -192,10 +192,19 @@ settings-appearance-system = システム
 settings-appearance-light = ライト
 settings-appearance-dark = ダーク
 settings-open-at-login = ログイン時に開く
-settings-unpair-confirm = スマートフォンのペアリングを解除しますか？新しいコードが作成され、ペアリング済みのスマートフォンは使えなくなります。
+settings-unpair-confirm = すべてのスマートフォンのペアリングを解除しますか？新しいコードが作成され、ペアリング済みのスマートフォンはすべて使えなくなります。
 settings-confirm = 確認
 settings-cancel = キャンセル
-settings-unpair = スマートフォンのペアリングを解除…
+# $date is a short date like "12 Dec"; $when is "now" or "5 minutes ago".
+settings-phones = スマートフォン
+settings-phone-paired = { $date }にペアリング
+settings-phone-moved-over = { $date }に移行
+settings-phone-seen = 最終確認：{ $when }
+settings-phone-remove = 削除
+# Spoken name of a phone's Remove button; $label is the phone.
+settings-phone-remove-label = { $label }を削除
+settings-remove-note = スマートフォンを削除すると、新しいQRコードが作成されます。ほかのスマートフォンはそのまま使えます。
+settings-unpair-all = すべて解除…
 settings-report-issue = 問題を報告
 settings-request-feature = 機能をリクエスト
 

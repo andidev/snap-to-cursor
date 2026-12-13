@@ -13,16 +13,18 @@ export function MacButton({
   children,
   onClick,
   primary = false,
+  "aria-label": ariaLabel,
 }: {
   children: ReactNode;
   onClick: () => void;
   primary?: boolean;
+  "aria-label"?: string;
 }) {
   const look = primary
     ? "bg-cursor text-white"
     : "bg-card shadow-[0_0_0_0.5px_var(--color-edge-strong),0_1px_1px_rgba(0,0,0,.06)] active:bg-haze";
   return (
-    <button type="button" onClick={onClick} className={`h-6 shrink-0 rounded-md px-2.5 text-[13px] whitespace-nowrap ${look}`}>
+    <button type="button" aria-label={ariaLabel} onClick={onClick} className={`h-6 shrink-0 rounded-md px-2.5 text-[13px] whitespace-nowrap ${look}`}>
       {children}
     </button>
   );
@@ -151,6 +153,34 @@ export function checkedAgo(checkedAt: number | null, nowSeconds: number, t: TFn 
   if (ago < 3600) return t("settings-checked-minutes-ago", { count: Math.floor(ago / 60) });
   if (ago < 86400) return t("settings-checked-hours-ago", { count: Math.floor(ago / 3600) });
   return t("settings-checked-days-ago", { count: Math.floor(ago / 86400) });
+}
+
+/** A short local date, day and month ("12 Dec"), in the app's language. */
+export function shortDate(ms: number, locale: string): string {
+  const opts: Intl.DateTimeFormatOptions = { day: "numeric", month: "short" };
+  try {
+    // Plain "en" would give "Dec 12"; the design says day first ("12 Dec").
+    return new Intl.DateTimeFormat(locale === "en" ? "en-GB" : locale, opts).format(ms);
+  } catch {
+    return new Intl.DateTimeFormat("en", opts).format(ms);
+  }
+}
+
+/** When a phone was last seen, from unix milliseconds: "now" under a minute, then "5 minutes ago". */
+export function seenAgo(ms: number, nowMs: number, locale: string): string {
+  const ago = Math.max(0, Math.floor((nowMs - ms) / 1000));
+  const [value, unit]: [number, Intl.RelativeTimeFormatUnit] =
+    ago < 60 ? [0, "second"]
+    : ago < 3600 ? [-Math.floor(ago / 60), "minute"]
+    : ago < 86400 ? [-Math.floor(ago / 3600), "hour"]
+    : [-Math.floor(ago / 86400), "day"];
+  let fmt: Intl.RelativeTimeFormat;
+  try {
+    fmt = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+  } catch {
+    fmt = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+  }
+  return fmt.format(value, unit);
 }
 
 /** Whether the phone server is listening; it starts on demand, so a failure carries the reason. */

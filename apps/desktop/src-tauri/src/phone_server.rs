@@ -8,13 +8,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Multipart, Path, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use bytes::Bytes;
 use rust_embed::RustEmbed;
 
@@ -26,16 +28,17 @@ use crate::delivery::{
     DeliverySettings, DeliveryView, LatestCapture, PasteInput,
 };
 use crate::media::{to_agent_jpeg, MediaBackend};
-use crate::pair_requests::{device_label, PairRequests, Poll};
-use crate::pairing::Pairing;
-use crate::phone_name::PhoneName;
-use crate::queue::{Outcome, PendingRequest, Queue, QueueError};
-use crate::store::{
-    owner_extension, CaptureKind, CaptureRecord, Origin, SaveMeta, Store, StoreError,
+use crate::pair_requests::{phone_label, PairRequests, Poll};
+use crate::phone_auth::{
+    self, time_ms, verify_events, verify_piece_headers, verify_request, Replay, Verified,
+    SEALED_BODY_LIMIT,
 };
-
-/// Multipart framing overhead allowed on top of the file cap.
-const BODY_SLACK: u64 = 1 << 20;
+use crate::phone_crypto::{derive_phone_key, KeyPair};
+use crate::phone_name::PhoneName;
+use crate::phone_uploads::{self, Uploads, PIECE_BODY_LIMIT};
+use crate::phones::Phones;
+use crate::queue::{Outcome, Queue, QueueError};
+use crate::store::{owner_extension, CaptureKind, CaptureRecord, Store};
 
 #[derive(RustEmbed)]
 #[folder = "../../phone/dist"]
@@ -169,7 +172,7 @@ pub struct DeliveryDeps {
 pub struct PhoneState {
     pub store: Arc<Store>,
     pub max_upload_bytes: u64,
-    pub pairing: Arc<Pairing>,
+    pub phones: Arc<Phones>,
     pub queue: Arc<Queue>,
     pub presence: Arc<Presence>,
     /// `PING_INTERVAL` in the app; tests shorten it.
@@ -186,6 +189,9 @@ pub struct PhoneState {
     pub on_pair_request: Arc<dyn Fn() + Send + Sync>,
     /// How long `GET /pair/{id}` waits for an answer; tests shorten it.
     pub pair_wait: Duration,
+    /// Called with the new phone's label after every pairing (QR, Ask to pair, moving over): the
+    /// app notifies the owner, so a pairing they didn't make shows at once.
+    pub on_phone_paired: Arc<dyn Fn(&str) + Send + Sync>,
     /// This Mac's name on the phone: the Home Screen label and the page header.
     pub phone_name: Arc<PhoneName>,
     /// Where an owner capture's card goes.
@@ -198,6 +204,12 @@ pub struct PhoneState {
     pub before_paste: Arc<dyn Fn() + Send + Sync>,
     /// Captures copied but not pasted while recording, for their card's Paste.
     held: Arc<Held>,
+    /// Recent `/pair/key` answers, so a retried (or replayed) request gets the same phone.
+    recent_pairings: Arc<RecentPairings>,
+    /// Request nonces already used, so a captured request can't be sent again.
+    pub(crate) replay: Arc<Replay>,
+    /// Uploads under way; `.part` files in the store's folder.
+    pub uploads: Arc<Uploads>,
 }
 
 /// `PAIR_WAIT` in the app: under typical proxy and browser idle limits.
@@ -206,15 +218,16 @@ pub const PAIR_WAIT: Duration = Duration::from_secs(25);
 impl PhoneState {
     pub fn new(
         store: Arc<Store>,
-        pairing: Arc<Pairing>,
+        phones: Arc<Phones>,
         queue: Arc<Queue>,
         presence: Arc<Presence>,
         deps: DeliveryDeps,
     ) -> PhoneState {
         PhoneState {
+            uploads: Arc::new(Uploads::new(store.captures_dir().to_path_buf())),
             store,
             max_upload_bytes: MAX_UPLOAD_BYTES,
-            pairing,
+            phones,
             queue,
             presence,
             ping_every: PING_INTERVAL,
@@ -226,11 +239,14 @@ impl PhoneState {
             pair_requests: Arc::new(PairRequests::default()),
             on_pair_request: Arc::new(|| {}),
             pair_wait: PAIR_WAIT,
+            on_phone_paired: Arc::new(|_| {}),
             phone_name: Arc::new(PhoneName::in_memory(crate::phone_name::FALLBACK_NAME)),
             reporter: Arc::new(NoReporter),
             recording_busy: Arc::new(|| false),
             before_paste: Arc::new(|| {}),
             held: Arc::default(),
+            recent_pairings: Arc::default(),
+            replay: Arc::default(),
         }
     }
 
@@ -438,33 +454,179 @@ fn phone_card(c: &PhoneCard, r: &DeliveryResult, saved: Result<PathBuf, String>)
     })
 }
 
-/// `Authorization: Bearer <token>` or `?t=<token>` (EventSource cannot set headers).
-fn presented_token(req: &Request) -> Option<String> {
-    if let Some(v) = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-    {
-        if let Some(t) = v.strip_prefix("Bearer ") {
-            return Some(t.trim().to_string());
-        }
+/// Whether `host` (a request's `Host` header) is a name a phone reaches this computer by: an IP
+/// address, `localhost`, or a `.local` name, with or without a port. Refusing every other name
+/// stops DNS rebinding: a web page at `evil.example` whose name is re-pointed at this computer
+/// still sends `Host: evil.example`, and real domain names are the only way to do that. Nothing
+/// here depends on this computer's current names or addresses, so a VPN address, a renamed
+/// computer or a second network card never locks a phone out.
+pub fn host_allowed(host: Option<&str>) -> bool {
+    let Some(host) = host.map(str::trim) else {
+        return false;
+    };
+    // `[v6]` or `[v6]:port`.
+    if let Some(rest) = host.strip_prefix('[') {
+        let Some((ip, after)) = rest.split_once(']') else {
+            return false;
+        };
+        let port_ok = after.is_empty() || after.strip_prefix(':').is_some_and(valid_port);
+        let ip = ip.split('%').next().unwrap_or(ip);
+        return port_ok && ip.parse::<std::net::Ipv6Addr>().is_ok();
     }
-    req.uri().query().and_then(|q| {
-        q.split('&')
-            .find_map(|pair| pair.strip_prefix("t=").map(str::to_string))
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if valid_port(port) => name,
+        Some(_) => return false,
+        None => host,
+    };
+    let name = name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
+    if name.parse::<std::net::Ipv4Addr>().is_ok() || name == "localhost" {
+        return true;
+    }
+    name.strip_suffix(".local").is_some_and(|label| {
+        // Letters, digits, `-` and `_`; non-ASCII too, as a Windows computer name may have it.
+        !label.is_empty()
+            && label.split('.').all(|l| {
+                !l.is_empty()
+                    && l.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || !b.is_ascii()
+                    })
+            })
     })
 }
 
-/// Every `/api/*` request needs the current pairing token; everything else (page, assets) is open.
-async fn require_token(State(state): State<PhoneState>, req: Request, next: Next) -> Response {
-    let path = req.uri().path();
-    if path == "/api" || path.starts_with("/api/") {
-        let ok = presented_token(&req).is_some_and(|t| state.pairing.matches(&t));
-        if !ok {
-            return (StatusCode::UNAUTHORIZED, "This phone isn't paired").into_response();
-        }
+fn valid_port(p: &str) -> bool {
+    !p.is_empty() && p.parse::<u16>().is_ok()
+}
+
+/// Every request must name this computer the way a phone does ([`host_allowed`]). Every
+/// `/api/*` request but the event stream (which checks its own URL) must also come from a paired
+/// phone, sealed with its key ([`crate::phone_auth`] has the format): its body is opened for the
+/// route, and the route's answer sealed. An upload piece (`PUT /api/uploads/{id}/{n}`) only has
+/// its headers checked here: its route opens the body, which is its proof, and its answers are
+/// plain. The page and its assets need nothing.
+async fn require_phone(State(state): State<PhoneState>, req: Request, next: Next) -> Response {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| req.uri().authority().map(|a| a.as_str()));
+    if !host_allowed(host) {
+        return (
+            StatusCode::FORBIDDEN,
+            "Open this page by the address in SnapToCursor's QR code",
+        )
+            .into_response();
     }
-    next.run(req).await
+    let path = req.uri().path();
+    if !(path == "/api" || path.starts_with("/api/")) || path == "/api/events" {
+        return next.run(req).await;
+    }
+    let (mut parts, body) = req.into_parts();
+    let method = parts.method.as_str().to_string();
+    let path = parts.uri.path().to_string();
+    if parts.method == Method::PUT && is_piece_path(&path) {
+        // A piece's own seal proves the key; the route opens it once it knows the upload.
+        let auth = match verify_piece_headers(&state.phones, &parts.headers) {
+            Ok(auth) => auth,
+            Err(refusal) => return refusal.into_response(),
+        };
+        if declared_length(&parts.headers).is_some_and(|n| n > PIECE_BODY_LIMIT as u64) {
+            return (StatusCode::PAYLOAD_TOO_LARGE, "Too large").into_response();
+        }
+        parts.extensions.insert(auth);
+        return next.run(Request::from_parts(parts, body)).await;
+    }
+    let (sealed, body) = if parts.headers.contains_key("x-seal") {
+        // `X-Seal` seals an empty body: one that carries a body is refused.
+        if has_body(&parts.headers) {
+            return phone_auth::Refusal::BadSeal.into_response();
+        }
+        (None, body)
+    } else {
+        match axum::body::to_bytes(body, SEALED_BODY_LIMIT).await {
+            Ok(b) => (Some(b), Body::empty()),
+            Err(_) => return (StatusCode::PAYLOAD_TOO_LARGE, "Too large").into_response(),
+        }
+    };
+    let (verified, plain) = match verify_request(
+        &state.phones,
+        &state.replay,
+        &method,
+        &path,
+        &parts.headers,
+        sealed.as_deref(),
+    ) {
+        Ok(v) => v,
+        Err(refusal) => return refusal.into_response(),
+    };
+    state.phones.touch(&verified.phone);
+    parts.extensions.insert(PhoneId(verified.phone.clone()));
+    let body = if sealed.is_some() {
+        parts.headers.insert(
+            header::CONTENT_TYPE,
+            header::HeaderValue::from_static("application/json"),
+        );
+        parts
+            .headers
+            .insert(header::CONTENT_LENGTH, plain.len().into());
+        Body::from(plain)
+    } else {
+        body
+    };
+    let res = next.run(Request::from_parts(parts, body)).await;
+    seal_answer(&verified, res).await
+}
+
+/// The phone a sealed request proved, for the routes that need to know which (uploads).
+#[derive(Clone)]
+pub(crate) struct PhoneId(pub String);
+
+/// Whether the request declares a body.
+fn has_body(headers: &HeaderMap) -> bool {
+    headers.contains_key(header::TRANSFER_ENCODING)
+        || headers
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim() != "0")
+}
+
+/// The body length the request declares, if it does.
+fn declared_length(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse().ok())
+}
+
+/// `/api/uploads/{id}/{n}`: with `PUT`, a piece, whose body is sealed on its own.
+fn is_piece_path(path: &str) -> bool {
+    path.strip_prefix("/api/uploads/")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(id, n)| !id.is_empty() && !n.is_empty() && !n.contains('/'))
+}
+
+/// Seals a route's 2xx or 4xx answer that has a body; others go as they are.
+async fn seal_answer(verified: &Verified, res: Response) -> Response {
+    let status = res.status();
+    if !(status.is_success() || status.is_client_error()) {
+        return res;
+    }
+    let (mut parts, body) = res.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    if bytes.is_empty() {
+        return Response::from_parts(parts, Body::empty());
+    }
+    let sealed = verified.seal_answer(&bytes);
+    parts.headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("application/json"),
+    );
+    parts
+        .headers
+        .insert(header::CONTENT_LENGTH, sealed.len().into());
+    Response::from_parts(parts, Body::from(sealed))
 }
 
 /// Seconds of unacknowledged retransmission after which macOS drops a phone connection. The
@@ -566,37 +728,43 @@ pub async fn serve(listener: tokio::net::TcpListener, state: PhoneState) -> std:
     use axum::serve::ListenerExt;
     axum::serve(
         LocalPeers(listener).tap_io(drop_dead_connections),
-        router(state),
+        router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .await
 }
 
 pub fn router(state: PhoneState) -> Router {
-    // Multipart framing adds a little on top of the file itself; the store enforces the exact cap.
-    let body_limit =
-        usize::try_from(state.max_upload_bytes.saturating_add(BODY_SLACK)).unwrap_or(usize::MAX);
+    state.uploads.start_sweeper();
     Router::new()
         .route("/api/state", get(state_route))
         .route("/api/events", get(events))
-        .route("/api/captures", post(free_capture))
+        .route("/api/uploads", post(phone_uploads::create))
+        .route(
+            "/api/uploads/{id}",
+            get(phone_uploads::status).delete(phone_uploads::cancel),
+        )
+        .route("/api/uploads/{id}/{n}", put(phone_uploads::put_piece))
+        .route("/api/uploads/{id}/finish", post(phone_uploads::finish))
         .route(
             "/api/delivery",
             get(get_delivery)
                 .put(put_delivery)
                 .layer(DefaultBodyLimit::max(DELIVERY_BODY_LIMIT)),
         )
-        .route("/api/requests/{id}/capture", post(capture))
         .route(
             "/api/requests/{id}/decline",
             post(decline).layer(DefaultBodyLimit::max(DECLINE_BODY_LIMIT)),
         )
-        // Outside /api: an unpaired phone uses these to ask the owner for the token.
+        // Outside /api, needing no token: how a phone gets its key. The Host check still applies.
+        .route(
+            "/pair/key",
+            post(pair_key).layer(DefaultBodyLimit::max(PAIR_BODY_LIMIT)),
+        )
         .route("/pair", post(open_pair_request))
         .route("/pair/{id}", get(poll_pair_request))
         .route("/", get(static_asset))
         .fallback(get(static_asset))
-        .layer(DefaultBodyLimit::max(body_limit))
-        .layer(middleware::from_fn_with_state(state.clone(), require_token))
+        .layer(middleware::from_fn_with_state(state.clone(), require_phone))
         .with_state(state)
 }
 
@@ -704,50 +872,225 @@ fn escape_html(s: &str) -> String {
 const DELIVERY_BODY_LIMIT: usize = 4096;
 /// A decline carries at most a short reason; never buffer it up to the upload cap.
 const DECLINE_BODY_LIMIT: usize = 4096;
+/// `POST /pair` and `POST /pair/key`: a public key, a proof and a label are well under this.
+const PAIR_BODY_LIMIT: usize = 4096;
 
 const TOO_LARGE_MSG: &str = "File is larger than the upload limit";
 
-fn build_event() -> Event {
-    Event::default()
-        .event("build")
-        .json_data(page_build())
-        .expect("a string serializes")
+fn build_json() -> Vec<u8> {
+    serde_json::to_vec(&page_build()).expect("a string serializes")
 }
 
-fn pending_event(queue: &Queue) -> Event {
-    Event::default()
-        .event("pending")
-        .json_data(queue.pending())
-        .unwrap_or_else(|_| Event::default().event("pending").data("[]"))
+fn pending_json(queue: &Queue) -> Vec<u8> {
+    serde_json::to_vec(&queue.pending()).unwrap_or_else(|_| b"[]".to_vec())
 }
 
-fn delivery_event(cfg: &DeliveryConfig) -> Event {
-    Event::default()
-        .event("delivery")
-        .json_data(DeliveryView::from(cfg))
-        .expect("DeliveryView serializes")
+fn delivery_json(cfg: &DeliveryConfig) -> Vec<u8> {
+    serde_json::to_vec(&DeliveryView::from(cfg)).expect("DeliveryView serializes")
 }
 
-/// `POST /pair`: open a request for the owner to allow in Settings; returns its secret id and
-/// the code both screens show.
-async fn open_pair_request(State(state): State<PhoneState>, headers: HeaderMap) -> Response {
-    let ua = headers
+/// What `POST /pair/key` and `POST /pair` carry: the phone's X25519 public key, a proof that it
+/// knows the pairing secret or old token (`/pair/key` only), and optionally [`HOME_SCREEN`].
+///
+/// [`HOME_SCREEN`]: crate::pair_requests::HOME_SCREEN
+#[derive(serde::Deserialize)]
+struct PairBody {
+    phone_pub: String,
+    #[serde(default)]
+    proof: String,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+impl PairBody {
+    /// The body, with its public key decoded; None when either is malformed.
+    fn parse(bytes: &[u8]) -> Option<(PairBody, [u8; 32])> {
+        let body: PairBody = serde_json::from_slice(bytes).ok()?;
+        let phone_pub = URL_SAFE_NO_PAD
+            .decode(&body.phone_pub)
+            .ok()?
+            .try_into()
+            .ok()?;
+        Some((body, phone_pub))
+    }
+}
+
+/// A pairing that didn't happen (400, 401, or 500 when the phone couldn't be saved): only the
+/// time.
+fn pair_refused(status: StatusCode) -> Response {
+    no_store((status, Json(serde_json::json!({ "time_ms": time_ms() }))).into_response())
+}
+
+/// A fresh computer key pair for one phone, and the key agreed with it under `salt`. None when
+/// `phone_pub` is a low-order point.
+fn agree(phone_pub: &[u8; 32], salt: &[u8]) -> Option<([u8; 32], [u8; 32])> {
+    let mac = KeyPair::generate();
+    let key = derive_phone_key(&mac.secret, phone_pub, salt, phone_pub, &mac.public)?;
+    Some((key, mac.public))
+}
+
+/// Stores a phone with its agreed key and notifies the owner; returns the answer's
+/// `phone_id`, `mac_pub` and `time_ms`.
+fn add_phone(
+    state: &PhoneState,
+    key: [u8; 32],
+    mac_pub: &[u8; 32],
+    label: String,
+    moved_over: bool,
+) -> Result<serde_json::Value, Response> {
+    let entry = state.phones.add(key, label, moved_over).map_err(|e| {
+        eprintln!("could not save a paired phone: {e}");
+        pair_refused(StatusCode::INTERNAL_SERVER_ERROR)
+    })?;
+    (state.on_phone_paired)(&entry.label);
+    Ok(serde_json::json!({
+        "phone_id": entry.id,
+        "mac_pub": URL_SAFE_NO_PAD.encode(mac_pub),
+        "time_ms": time_ms(),
+    }))
+}
+
+fn user_agent(headers: &HeaderMap) -> &str {
+    headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let req = state.pair_requests.create(device_label(ua));
-    if req.first {
-        (state.on_pair_request)();
+        .unwrap_or("")
+}
+
+/// A `/pair/key` retry within this long gets the first answer again.
+const RECENT_PAIRING_FOR: Duration = Duration::from_secs(10 * 60);
+/// Recent pairings remembered at most; the oldest is forgotten first.
+const RECENT_PAIRINGS_MAX: usize = 64;
+
+struct RecentPairing {
+    phone_id: String,
+    mac_pub: [u8; 32],
+    moved_over: bool,
+    at: Instant,
+}
+
+/// `/pair/key` answers of the last [`RECENT_PAIRING_FOR`], by phone public key. A phone whose
+/// answer was lost asks again with the same key and proof; so may anyone who captured the
+/// request. Either way it gets the same phone id and computer key (so the same agreed key), and
+/// no second entry or notification.
+#[derive(Default)]
+struct RecentPairings(Mutex<HashMap<[u8; 32], RecentPairing>>);
+
+/// `POST /pair/key`: a phone holding the QR code's secret (or, for a year, the old token) agrees
+/// its key. The proof is `HMAC(secret, phone_pub)`; the secret that matched is the key's salt.
+/// 401 with the time when it matches neither.
+async fn pair_key(State(state): State<PhoneState>, headers: HeaderMap, body: Bytes) -> Response {
+    let Some((body, phone_pub)) = PairBody::parse(&body) else {
+        return pair_refused(StatusCode::BAD_REQUEST);
+    };
+    let Ok(proof) = URL_SAFE_NO_PAD.decode(&body.proof) else {
+        return pair_refused(StatusCode::BAD_REQUEST);
+    };
+    if agree(&phone_pub, &[]).is_none() {
+        return pair_refused(StatusCode::BAD_REQUEST);
     }
-    no_store(Json(serde_json::json!({ "id": req.id, "code": req.code })).into_response())
+    let mac = KeyPair::generate();
+    let Some((key, moved_over)) = state.phones.key_by_proof(&phone_pub, &proof, &mac) else {
+        return pair_refused(StatusCode::UNAUTHORIZED);
+    };
+    // Held across the check and the add, so two copies of one request make one phone.
+    let mut recent = state.recent_pairings.0.lock().unwrap();
+    recent.retain(|_, r| r.at.elapsed() < RECENT_PAIRING_FOR);
+    if let Some(r) = recent.get(&phone_pub) {
+        if r.moved_over == moved_over && state.phones.get(&r.phone_id).is_some() {
+            return no_store(
+                Json(serde_json::json!({
+                    "phone_id": r.phone_id,
+                    "mac_pub": URL_SAFE_NO_PAD.encode(r.mac_pub),
+                    "time_ms": time_ms(),
+                }))
+                .into_response(),
+            );
+        }
+    }
+    let label = phone_label(user_agent(&headers), body.label.as_deref());
+    let answer = match add_phone(&state, key, &mac.public, label, moved_over) {
+        Ok(answer) => answer,
+        Err(res) => return res,
+    };
+    if recent.len() >= RECENT_PAIRINGS_MAX {
+        if let Some(oldest) = recent.iter().min_by_key(|(_, r)| r.at).map(|(k, _)| *k) {
+            recent.remove(&oldest);
+        }
+    }
+    recent.insert(
+        phone_pub,
+        RecentPairing {
+            phone_id: answer["phone_id"].as_str().unwrap_or_default().to_string(),
+            mac_pub: mac.public,
+            moved_over,
+            at: Instant::now(),
+        },
+    );
+    no_store(Json(answer).into_response())
+}
+
+/// `POST /pair`: open a request for the owner to allow in Settings, holding the phone's public
+/// key; returns its secret id and the code both screens show.
+async fn open_pair_request(State(state): State<PhoneState>, req: Request) -> Response {
+    let peer = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|c| c.0.ip())
+        .unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into());
+    let ua = user_agent(req.headers()).to_string();
+    let Ok(bytes) = axum::body::to_bytes(req.into_body(), PAIR_BODY_LIMIT).await else {
+        return pair_refused(StatusCode::BAD_REQUEST);
+    };
+    let Some((body, phone_pub)) = PairBody::parse(&bytes) else {
+        return pair_refused(StatusCode::BAD_REQUEST);
+    };
+    // Refused now rather than after the owner allows it.
+    if agree(&phone_pub, &[]).is_none() {
+        return pair_refused(StatusCode::BAD_REQUEST);
+    }
+    match state
+        .pair_requests
+        .create(phone_label(&ua, body.label.as_deref()), peer, phone_pub)
+    {
+        Ok(req) => {
+            if req.first {
+                (state.on_pair_request)();
+            }
+            no_store(Json(serde_json::json!({ "id": req.id, "code": req.code })).into_response())
+        }
+        Err(busy) => {
+            let secs = busy.retry_after.as_secs().max(1);
+            let mut res = (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({ "status": "busy", "retry_after": secs })),
+            )
+                .into_response();
+            res.headers_mut()
+                .insert(header::RETRY_AFTER, header::HeaderValue::from(secs));
+            no_store(res)
+        }
+    }
 }
 
 /// `GET /pair/{id}`: waits up to `pair_wait` for the owner, then says where the request stands.
-/// An allowed request carries the pairing token, once.
+/// Once allowed, the phone is paired (salt empty) and the answer carries its id and the
+/// computer's public key, once.
 async fn poll_pair_request(State(state): State<PhoneState>, Path(id): Path<String>) -> Response {
     let body = match state.pair_requests.wait(&id, state.pair_wait).await {
         Poll::Pending => serde_json::json!({ "status": "pending" }),
-        Poll::Allowed => serde_json::json!({ "status": "allowed", "token": state.pairing.token() }),
+        Poll::Allowed { phone_pub, device } => {
+            let Some((key, mac_pub)) = agree(&phone_pub, &[]) else {
+                return pair_refused(StatusCode::BAD_REQUEST);
+            };
+            match add_phone(&state, key, &mac_pub, device, false) {
+                Ok(mut answer) => {
+                    answer["status"] = "allowed".into();
+                    answer
+                }
+                Err(res) => return res,
+            }
+        }
         Poll::Denied => serde_json::json!({ "status": "denied" }),
         Poll::Gone => {
             return no_store(
@@ -774,17 +1117,21 @@ async fn state_route(State(state): State<PhoneState>) -> Json<serde_json::Value>
     Json(serde_json::json!({ "pending": state.queue.pending() }))
 }
 
-/// Where an SSE stream is: the page build, its two opening snapshots, then live updates.
+/// Where an SSE stream is: the computer's time, the page build, its two opening snapshots,
+/// then live updates.
 #[derive(Clone, Copy)]
 enum Stage {
+    Time,
     Build,
     Pending,
     Delivery,
     Live,
 }
 
-/// What one SSE stream holds between events.
+/// What one phone's SSE stream holds between events.
 struct EventStream {
+    phones: Arc<Phones>,
+    phone: Arc<Verified>,
     queue: Arc<Queue>,
     changes: tokio::sync::broadcast::Receiver<()>,
     revocations: tokio::sync::watch::Receiver<u64>,
@@ -794,18 +1141,48 @@ struct EventStream {
     stage: Stage,
 }
 
-/// SSE: the build of the page this app serves (`page_build`) first, so a page left open across an
-/// update can reload, then the full pending list on connect and after every queue change, the delivery settings
-/// right after that and on every change, a `ping` every `ping_every`, and the end of the
-/// stream as soon as the pairing is revoked.
-async fn events(State(state): State<PhoneState>, req: Request) -> Response {
-    // Subscribe to revokes first, then check the token again. `Pairing::revoke` swaps the token
-    // before it notifies, so a revoke that lands after the middleware's check either notifies
-    // after this subscription (the stream ends) or swapped the token before this re-check (401).
-    let revocations = state.pairing.revocations();
-    if !presented_token(&req).is_some_and(|t| state.pairing.matches(&t)) {
-        return (StatusCode::UNAUTHORIZED, "This phone isn't paired").into_response();
+fn pings_every(every: Duration) -> tokio::time::Interval {
+    let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    pings
+}
+
+/// `GET /api/events`. For a phone (`?phone=…&time=…&nonce=…&mac=…`, see
+/// [`crate::phone_auth`]): the computer's time, the build of the page this app serves
+/// (`page_build`) so a page left open across an update can reload, the full pending list on
+/// connect and after every queue change, the delivery settings right after that and on every
+/// change, a `ping` every `ping_every`, every one sealed; the stream ends as soon as the phone
+/// is removed. For a page from before the update (`?t=<old token>`): only the build and pings,
+/// in clear.
+async fn events(
+    State(state): State<PhoneState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    // Subscribe to removals first, then look the phone up. `Phones` drops a phone before it
+    // notifies, so a removal that lands after the check either notifies after this
+    // subscription (the stream ends) or came before the check (401).
+    let revocations = state.phones.revocations();
+    let get = |k: &str| q.get(k).map(String::as_str);
+    if get("phone").is_none() {
+        return match get("t") {
+            Some(t) if state.phones.legacy_ok(t) => {
+                old_page_events(state, t.to_string(), revocations)
+            }
+            _ => phone_auth::Refusal::UnknownPhone.into_response(),
+        };
     }
+    let phone = match verify_events(
+        &state.phones,
+        &state.replay,
+        get("phone"),
+        get("time"),
+        get("nonce"),
+        get("mac"),
+    ) {
+        Ok(v) => Arc::new(v),
+        Err(refusal) => return refusal.into_response(),
+    };
+    state.phones.touch(&phone.phone);
     // Debug builds only: an injected outage holds back new streams too (e2e liveness check).
     #[cfg(debug_assertions)]
     crate::debug_hooks::sse_gate().await;
@@ -813,58 +1190,126 @@ async fn events(State(state): State<PhoneState>, req: Request) -> Response {
     // Subscribe before the first snapshot so a change in between is not lost.
     let changes = state.queue.subscribe();
     let delivery = state.delivery.subscribe();
-    let every = state.ping_every;
-    let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
-    pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let start = EventStream {
+        phones: state.phones.clone(),
+        phone,
         queue: state.queue.clone(),
         changes,
         revocations,
         delivery,
-        pings,
+        pings: pings_every(state.ping_every),
         guard,
-        stage: Stage::Build,
+        stage: Stage::Time,
     };
     let stream = futures_util::stream::unfold(start, |mut s| async move {
         use tokio::sync::broadcast::error::RecvError;
-        let event = match s.stage {
+        let (name, data) = match s.stage {
+            Stage::Time => {
+                s.stage = Stage::Build;
+                (
+                    "time",
+                    serde_json::to_vec(&serde_json::json!({ "time_ms": time_ms() })).expect("JSON"),
+                )
+            }
             Stage::Build => {
                 s.stage = Stage::Pending;
-                build_event()
+                ("build", build_json())
             }
             Stage::Pending => {
                 s.stage = Stage::Delivery;
-                pending_event(&s.queue)
+                ("pending", pending_json(&s.queue))
             }
             Stage::Delivery => {
                 s.stage = Stage::Live;
-                delivery_event(&s.delivery.borrow_and_update())
+                ("delivery", delivery_json(&s.delivery.borrow_and_update()))
             }
-            Stage::Live => tokio::select! {
-                // Checked first: once revoked, nothing more goes to the old token's holder.
-                biased;
-                _ = s.revocations.changed() => return None,
-                change = s.changes.recv() => match change {
-                    // Lagged: we missed some changes, but the snapshot is the full state.
-                    Ok(()) | Err(RecvError::Lagged(_)) => pending_event(&s.queue),
-                    Err(RecvError::Closed) => return None,
-                },
-                changed = s.delivery.changed() => match changed {
-                    Ok(()) => delivery_event(&s.delivery.borrow_and_update()),
-                    Err(_) => return None,
-                },
-                _ = s.pings.tick() => Event::default().event("ping").data("{}"),
+            Stage::Live => loop {
+                tokio::select! {
+                    // Checked first: once the phone is removed, nothing more goes to it.
+                    biased;
+                    changed = s.revocations.changed() => {
+                        if changed.is_err() || s.phones.get(&s.phone.phone).is_none() {
+                            return None;
+                        }
+                        // Another phone was removed: keep going.
+                    }
+                    change = s.changes.recv() => match change {
+                        // Lagged: we missed some changes, but the snapshot is the full state.
+                        Ok(()) | Err(RecvError::Lagged(_)) => {
+                            break ("pending", pending_json(&s.queue));
+                        }
+                        Err(RecvError::Closed) => return None,
+                    },
+                    changed = s.delivery.changed() => match changed {
+                        Ok(()) => {
+                            break ("delivery", delivery_json(&s.delivery.borrow_and_update()));
+                        }
+                        Err(_) => return None,
+                    },
+                    _ = s.pings.tick() => break ("ping", b"{}".to_vec()),
+                }
             },
         };
         #[cfg(debug_assertions)]
         crate::debug_hooks::sse_gate().await;
         s.guard.wrote();
+        let event = Event::default()
+            .event(name)
+            .data(s.phone.seal_event(name, &data));
         Some((Ok::<_, Infallible>(event), s))
     });
     Sse::new(stream).into_response()
 }
 
-fn queue_error(e: QueueError) -> Response {
+/// A page from before the update, still holding the old token: the build it should reload
+/// into, then pings, nothing else. Ends when the old token stops moving phones over.
+fn old_page_events(
+    state: PhoneState,
+    token: String,
+    revocations: tokio::sync::watch::Receiver<u64>,
+) -> Response {
+    struct Old {
+        phones: Arc<Phones>,
+        token: String,
+        revocations: tokio::sync::watch::Receiver<u64>,
+        pings: tokio::time::Interval,
+        built: bool,
+    }
+    let start = Old {
+        phones: state.phones.clone(),
+        token,
+        revocations,
+        pings: pings_every(state.ping_every),
+        built: false,
+    };
+    let stream = futures_util::stream::unfold(start, |mut s| async move {
+        if !s.built {
+            s.built = true;
+            let build = Event::default()
+                .event("build")
+                .json_data(page_build())
+                .expect("a string serializes");
+            return Some((Ok::<_, Infallible>(build), s));
+        }
+        loop {
+            tokio::select! {
+                biased;
+                changed = s.revocations.changed() => {
+                    if changed.is_err() || !s.phones.legacy_ok(&s.token) {
+                        return None;
+                    }
+                }
+                _ = s.pings.tick() => {
+                    let ping = Event::default().event("ping").data("{}");
+                    return Some((Ok(ping), s));
+                }
+            }
+        }
+    });
+    Sse::new(stream).into_response()
+}
+
+pub(crate) fn queue_error(e: QueueError) -> Response {
     match e {
         QueueError::Unknown => (StatusCode::NOT_FOUND, "This request is gone").into_response(),
         QueueError::AlreadyResolved => {
@@ -900,7 +1345,7 @@ fn bad_request(msg: &str) -> Response {
 /// What an upload is, from its MIME type alone. Only MIME types with a known extension are
 /// media; everything else is a file. The saved extension comes from that allow-list, never
 /// the filename.
-fn kind_of(mime: &str) -> CaptureKind {
+pub(crate) fn kind_of(mime: &str) -> CaptureKind {
     if mime.starts_with("image/") && owner_extension(mime).is_some() {
         CaptureKind::Photo
     } else if mime.starts_with("video/") && owner_extension(mime).is_some() {
@@ -910,118 +1355,15 @@ fn kind_of(mime: &str) -> CaptureKind {
     }
 }
 
-/// An upload refused before or while it is saved; becomes the HTTP response.
-type Refusal = (StatusCode, String);
-
-fn too_large() -> Refusal {
+/// 413, for an upload over the cap.
+pub(crate) fn too_large() -> (StatusCode, String) {
     (StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE_MSG.to_string())
 }
 
-/// 413 straight away when the declared body is over the cap, before any of it is read.
-fn check_declared_length(state: &PhoneState, headers: &HeaderMap) -> Result<(), Refusal> {
-    let declared = headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok());
-    if declared.is_some_and(|n| n > state.max_upload_bytes.saturating_add(BODY_SLACK)) {
-        return Err(too_large());
-    }
-    Ok(())
-}
-
-/// Finds the multipart `file` field, lets `meta_for(mime, original_name)` accept or refuse
-/// it, and streams it into the store under the size cap. A failed or interrupted upload
-/// leaves nothing behind (the store removes its `.part` file).
-async fn save_file_field(
-    state: &PhoneState,
-    multipart: &mut Multipart,
-    meta_for: impl FnOnce(String, String) -> Result<SaveMeta, Refusal>,
-) -> Result<CaptureRecord, Refusal> {
-    loop {
-        let field = match multipart.next_field().await {
-            Ok(Some(f)) => f,
-            Ok(None) => {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    "Missing multipart field \"file\"".to_string(),
-                ))
-            }
-            Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return Err(too_large()),
-            Err(e) => return Err((StatusCode::BAD_REQUEST, format!("Malformed upload: {e}"))),
-        };
-        if field.name() != Some("file") {
-            continue;
-        }
-        let original_name = field.file_name().unwrap_or("").to_string();
-        let mut mime = field.content_type().unwrap_or("").to_string();
-        if mime.is_empty() || mime == "application/octet-stream" {
-            if let Some(guess) = mime_guess::from_path(&original_name).first() {
-                mime = guess.essence_str().to_string();
-            }
-        }
-        let meta = meta_for(mime, original_name)?;
-        let stream = Box::pin(futures_util::stream::unfold(field, |mut f| async move {
-            // Debug builds only: an injected slow network (e2e cancel check).
-            #[cfg(debug_assertions)]
-            crate::debug_hooks::capture_gate().await;
-            match f.chunk().await {
-                Ok(Some(bytes)) => Some((Ok(bytes), f)),
-                Ok(None) => None,
-                Err(e) => Some((Err(e), f)),
-            }
-        }));
-        return match state
-            .store
-            .save_stream(meta, stream, state.max_upload_bytes)
-            .await
-        {
-            Ok(record) => Ok(record),
-            Err(StoreError::TooLarge) => Err(too_large()),
-            Err(StoreError::Aborted) => Err((
-                StatusCode::BAD_REQUEST,
-                "Upload was interrupted".to_string(),
-            )),
-            Err(StoreError::Io(e)) => Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Could not save file: {e}"),
-            )),
-        };
-    }
-}
-
-async fn capture(
-    State(state): State<PhoneState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    mut multipart: Multipart,
-) -> Response {
-    if let Err(r) = check_declared_length(&state, &headers) {
-        return r.into_response();
-    }
-    // Fail fast on a gone or answered request before accepting the body.
-    let request: PendingRequest = match state.queue.lookup(&id) {
-        Ok(r) => r,
-        Err(e) => return queue_error(e),
-    };
-    let record = match save_file_field(&state, &mut multipart, |mime, original_name| {
-        // Any kind answers a request: the owner may judge a video, or a file made earlier,
-        // the better answer. The agent is told what arrived.
-        Ok(SaveMeta {
-            request_id: Some(request.id.clone()),
-            kind: kind_of(&mime),
-            mime,
-            original_name,
-            prompt: Some(request.prompt.clone()),
-            origin: Origin::Agent,
-        })
-    })
-    .await
-    {
-        Ok(record) => record,
-        Err(r) => return r.into_response(),
-    };
+/// Answers request `id` with `record`, a capture just saved (`finish` of an upload).
+pub(crate) fn answer_request(state: &PhoneState, id: &str, record: CaptureRecord) -> Response {
     let path = record.path.clone();
-    match state.queue.resolve(&id, Outcome::Captured(record)) {
+    match state.queue.resolve(id, Outcome::Captured(record)) {
         Ok(()) => (StatusCode::CREATED, Json(serde_json::json!({ "ok": true }))).into_response(),
         Err(e) => {
             // The request was answered or expired while the file uploaded: drop the orphan.
@@ -1082,32 +1424,9 @@ async fn write_agent_jpeg(
     }
 }
 
-/// `POST /api/captures`: a photo, video or file the owner sends on their own. It is saved like an
-/// agent capture (with `origin: owner`), becomes the latest capture, and is delivered by the
-/// mode in effect when the upload finished saving.
-async fn free_capture(
-    State(state): State<PhoneState>,
-    headers: HeaderMap,
-    mut multipart: Multipart,
-) -> Response {
-    if let Err(r) = check_declared_length(&state, &headers) {
-        return r.into_response();
-    }
-    let record = match save_file_field(&state, &mut multipart, |mime, original_name| {
-        Ok(SaveMeta {
-            request_id: None,
-            kind: kind_of(&mime),
-            mime,
-            original_name,
-            prompt: None,
-            origin: Origin::Owner,
-        })
-    })
-    .await
-    {
-        Ok(record) => record,
-        Err(r) => return r.into_response(),
-    };
+/// A photo, video or file the owner sent on their own, just saved (`finish` of an upload, with
+/// `origin: owner`): it becomes the latest capture, and is delivered by the mode in effect now.
+pub(crate) async fn deliver_free(state: &PhoneState, record: CaptureRecord) -> Response {
     // The mode at the moment the capture is saved, even if the phone changed it mid-upload.
     let mut cfg = state.delivery.get();
     // While recording, a paste would land in the recording: copied and saved only.
@@ -1244,6 +1563,42 @@ mod listener_tests {
 
     fn v6(s: &str) -> std::net::Ipv6Addr {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn hosts_a_phone_can_use_are_let_in() {
+        for host in [
+            "192.168.1.5:47800",
+            "192.168.1.5",
+            "100.101.102.103:47800",
+            "[fe80::1c2d:3e4f:5a6b:7c8d]:47800",
+            "[::1]",
+            "localhost:47800",
+            "LOCALHOST",
+            "MacBook-Pro.local:47800",
+            "macbook-pro.LOCAL",
+            "Anders-PC.local.:47800",
+        ] {
+            assert!(host_allowed(Some(host)), "{host}");
+        }
+    }
+
+    #[test]
+    fn other_hosts_are_refused() {
+        for host in [
+            "evil.example:47800",
+            "evil.example",
+            "local",
+            ".local",
+            "x.local.evil.example",
+            "localhost.evil.example",
+            "127.0.0.1.nip.io:47800",
+            "[not-an-ip]:47800",
+            "",
+        ] {
+            assert!(!host_allowed(Some(host)), "{host}");
+        }
+        assert!(!host_allowed(None), "a request without a Host");
     }
 
     #[test]

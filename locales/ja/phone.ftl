@@ -23,6 +23,7 @@ phone-error-pair-too-old = { $computer ->
         [mac] Mac
        *[pc] PC
     }のSnapToCursorが古いため、この方法ではペアリングできません。アップデートするか、その設定にあるQRコードをスキャンしてください。
+phone-error-pair-busy = 別のスマートフォンが現在ペアリングを求めているか、このスマートフォンが拒否されたところです。数分後にもう一度お試しいただくか、SnapToCursor の設定にある QR コードを読み取ってください。
 phone-error-pair-failed = { $computer ->
         [mac] Mac
        *[pc] PC
@@ -78,6 +79,19 @@ phone-other-tab = SnapToCursorは別のタブで開いています。このタ�
 phone-use-this-tab = このタブを使う
 # $percent is a whole number.
 phone-sending = 送信中… { $percent }%
+# While sending waits for the computer to answer again. $pct is a whole number.
+phone-sending-waiting = ネットワークを待っています…
+phone-sending-waiting-detail = { $pct }%はすでに{ $computer ->
+        [mac] Mac
+       *[pc] PC
+    }に届いています。送信は自動的に続きます。
+# When the computer couldn't be reached for 10 minutes and the upload was dropped.
+phone-sending-expired = 送信を完了できませんでした
+phone-sending-expired-detail = { $computer ->
+        [mac] Mac
+       *[pc] PC
+    }に10分以上接続できませんでした。
+phone-send-again = もう一度送信
 phone-paste-again = もう一度ペースト
 phone-ok = OK
 # Above a request when several wait. $count is how many.

@@ -111,6 +111,7 @@ error-pair-request-closed = 该配对请求已失效。请在手机上重新发�
 error-save-name = 无法保存名称：{ $error }
 error-read-status = 无法读取状态：{ $error }
 error-new-pairing-code = 无法生成新的配对码：{ $error }
+error-remove-phone = 无法移除手机：{ $error }
 error-save-appearance = 无法保存外观：{ $error }
 error-launch-at-login = 无法更改登录时启动：{ $error }
 error-save-cleanup = 无法保存清理设置：{ $error }
@@ -125,6 +126,7 @@ error-name-too-long = 名称不能超过 { $max } 个字符
 
 pair-device-android = Android 手机
 pair-device-phone = 手机
+pair-device-home-screen = 主屏幕
 
 ## Screenshots. $error is the system's own error text (English).
 
@@ -189,6 +191,11 @@ notify-agent-asks-video = 有智能体在请求一段视频
 notify-agent-asks-file = 有智能体在请求一个文件
 notify-agent-asks-screenshot = 有智能体在请求一张截图
 notify-agent-asks-recording = 有智能体在请求一段录屏
+notify-phone-paired-title = 已配对新手机
+notify-phone-paired-body = { $label } 现在可以向这台{ $computer ->
+        [mac] Mac
+       *[pc] PC
+    }发送内容。不是你？请在设置中将其移除。
 
 ## The card in the corner after a capture
 

@@ -99,8 +99,8 @@ impl PhoneService {
 pub(crate) mod tests {
     use super::*;
     use crate::delivery::{Delivery, DeliveryResult, DeliverySettings, PasteInput};
-    use crate::pairing::Pairing;
     use crate::phone_server::DeliveryDeps;
+    use crate::phones::Phones;
     use crate::store::Store;
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
@@ -134,7 +134,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap().keep();
         let state = PhoneState::new(
             Arc::new(Store::new(dir.join("captures"))),
-            Arc::new(Pairing::load_or_create(&dir.join("pairing-token")).unwrap()),
+            Arc::new(Phones::load_or_create(&dir).unwrap()),
             crate::queue::Queue::new(),
             Default::default(),
             DeliveryDeps {

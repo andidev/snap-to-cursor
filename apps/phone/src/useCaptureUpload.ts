@@ -5,8 +5,10 @@ export const MAX_UPLOAD_BYTES = 1_073_741_824;
 
 export type UploadPhase<T> =
   | { kind: "idle" }
-  | { kind: "uploading"; file: File; url: string; percent: number }
-  | { kind: "failed"; file: File; url: string }
+  /** `waiting`: the computer is out of reach; sending goes on by itself when it answers. */
+  | { kind: "uploading"; file: File; url: string; percent: number; waiting: boolean }
+  /** `expired`: out of reach for 10 minutes, or the computer dropped it; offer Send again. */
+  | { kind: "failed"; file: File; url: string; expired: boolean }
   | { kind: "sent"; file: File; url: string; result: T };
 
 function messageOf(err: unknown): string {
@@ -18,7 +20,12 @@ function messageOf(err: unknown): string {
  * Each hook instance has its own state, so several can be in flight together.
  */
 export function useCaptureUpload<T>(
-  upload: (file: File, onProgress: (pct: number) => void, signal: AbortSignal) => Promise<T>,
+  upload: (
+    file: File,
+    onProgress: (pct: number) => void,
+    signal: AbortSignal,
+    onWaiting: (waiting: boolean) => void,
+  ) => Promise<T>,
   opts: {
     onTouched?: () => void;
     onSent?: (result: T) => void;
@@ -44,14 +51,11 @@ export function useCaptureUpload<T>(
     inFlight.current = controller;
     const current = () => inFlight.current === controller;
     setError(null);
-    setPhase({ kind: "uploading", file, url, percent: 0 });
-    upload(
-      file,
-      (percent) => {
-        if (current()) setPhase({ kind: "uploading", file, url, percent });
-      },
-      controller.signal,
-    )
+    setPhase({ kind: "uploading", file, url, percent: 0, waiting: false });
+    const update = (change: { percent?: number; waiting?: boolean }) => {
+      if (current()) setPhase((p) => (p.kind === "uploading" ? { ...p, ...change } : p));
+    };
+    upload(file, (percent) => update({ percent }), controller.signal, (waiting) => update({ waiting }))
       .then((result) => {
         if (!current()) return;
         inFlight.current = null;
@@ -62,7 +66,7 @@ export function useCaptureUpload<T>(
         if (!current()) return;
         inFlight.current = null;
         setError(err instanceof ApiError && opts.describe ? opts.describe(err.failure) : messageOf(err));
-        setPhase({ kind: "failed", file, url });
+        setPhase({ kind: "failed", file, url, expired: err instanceof ApiError && err.failure.expired === true });
       });
   };
 
@@ -76,6 +80,7 @@ export function useCaptureUpload<T>(
     send(file, URL.createObjectURL(file));
   };
 
+  /** Try again, or Send again: the whole upload again, from the same file. */
   const retry = () => {
     if (phase.kind === "failed") send(phase.file, phase.url);
   };
@@ -85,7 +90,7 @@ export function useCaptureUpload<T>(
     if (phase.kind === "sent") send(phase.file, phase.url);
   };
 
-  // Aborting the XHR cuts the stream; the Mac discards the partial file.
+  // Aborting stops the pieces in flight and asks the computer to drop what it has.
   const cancel = () => {
     inFlight.current?.abort();
     inFlight.current = null;

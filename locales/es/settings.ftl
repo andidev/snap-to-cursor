@@ -192,10 +192,19 @@ settings-appearance-system = Sistema
 settings-appearance-light = Claro
 settings-appearance-dark = Oscuro
 settings-open-at-login = Abrir al iniciar sesión
-settings-unpair-confirm = ¿Desvincular el teléfono? Esto crea un código nuevo; el teléfono vinculado deja de funcionar.
+settings-unpair-confirm = ¿Desvincular todos los teléfonos? Esto crea un código nuevo; todos los teléfonos vinculados dejan de funcionar.
 settings-confirm = Confirmar
 settings-cancel = Cancelar
-settings-unpair = Desvincular teléfono…
+# $date is a short date like "12 Dec"; $when is "now" or "5 minutes ago".
+settings-phones = Teléfonos
+settings-phone-paired = Vinculado { $date }
+settings-phone-moved-over = migrado { $date }
+settings-phone-seen = visto { $when }
+settings-phone-remove = Quitar
+# Spoken name of a phone's Remove button; $label is the phone.
+settings-phone-remove-label = Quitar { $label }
+settings-remove-note = Al quitar un teléfono se crea un código QR nuevo. Tus otros teléfonos siguen funcionando.
+settings-unpair-all = Desvincular todos…
 settings-report-issue = Informar un problema
 settings-request-feature = Sugerir una función
 

@@ -111,6 +111,7 @@ error-pair-request-closed = Den parkopplingsförfrågan är inte längre öppen.
 error-save-name = Det gick inte att spara namnet: { $error }
 error-read-status = Det gick inte att läsa status: { $error }
 error-new-pairing-code = Det gick inte att skapa en ny parkopplingskod: { $error }
+error-remove-phone = Det gick inte att ta bort telefonen: { $error }
 error-save-appearance = Det gick inte att spara utseendet: { $error }
 error-launch-at-login = Det gick inte att ändra start vid inloggning: { $error }
 error-save-cleanup = Det gick inte att spara inställningen för rensning: { $error }
@@ -125,6 +126,7 @@ error-name-too-long = Namnet får vara högst { $max } tecken
 
 pair-device-android = Android-telefon
 pair-device-phone = Telefon
+pair-device-home-screen = Hemskärm
 
 ## Skärmbilder. $error is the system's own error text (English).
 
@@ -189,6 +191,11 @@ notify-agent-asks-video = En agent ber om en video
 notify-agent-asks-file = En agent ber om en fil
 notify-agent-asks-screenshot = En agent ber om en skärmbild
 notify-agent-asks-recording = En agent ber om en skärminspelning
+notify-phone-paired-title = Ny telefon parkopplad
+notify-phone-paired-body = { $label } kan nu skicka till { $computer ->
+        [mac] den här Macen
+       *[pc] den här datorn
+    }. Inte du? Ta bort den i inställningarna.
 
 ## The card in the corner after a capture
 

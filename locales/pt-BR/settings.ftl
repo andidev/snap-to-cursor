@@ -192,10 +192,19 @@ settings-appearance-system = Sistema
 settings-appearance-light = Clara
 settings-appearance-dark = Escura
 settings-open-at-login = Abrir ao iniciar sessão
-settings-unpair-confirm = Desparear o celular? Isso cria um novo código; o celular pareado deixa de funcionar.
+settings-unpair-confirm = Desparear todos os celulares? Isso cria um novo código; todos os celulares pareados deixam de funcionar.
 settings-confirm = Confirmar
 settings-cancel = Cancelar
-settings-unpair = Desparear celular…
+# $date is a short date like "12 Dec"; $when is "now" or "5 minutes ago".
+settings-phones = Celulares
+settings-phone-paired = Pareado em { $date }
+settings-phone-moved-over = migrado em { $date }
+settings-phone-seen = visto { $when }
+settings-phone-remove = Remover
+# Spoken name of a phone's Remove button; $label is the phone.
+settings-phone-remove-label = Remover { $label }
+settings-remove-note = Remover um celular cria um novo QR code. Seus outros celulares continuam funcionando.
+settings-unpair-all = Desparear todos…
 settings-report-issue = Relatar um problema
 settings-request-feature = Sugerir um recurso
 

@@ -17,10 +17,11 @@ use crate::delivery::{
 use crate::hostname;
 use crate::notify::NoNotifier;
 use crate::pair_requests::{PairRequestView, PairRequests};
-use crate::pairing::{pairing_urls, Pairing};
+use crate::pairing::pairing_urls;
 use crate::phone_name::{PhoneName, FALLBACK_NAME, MAX_NAME_CHARS};
 use crate::phone_server::Presence;
 use crate::phone_service::{PhoneService, PhoneServiceView};
+use crate::phones::Phones;
 use crate::queue::Queue;
 use crate::screenshot::settings::{ScreenshotConfig, ScreenshotSettings};
 use crate::screenshot::{CapturePermission, ScreenGrabber};
@@ -31,7 +32,7 @@ use crate::updates::{UpdateView, Updates};
 pub struct SettingsState {
     pub paths: Paths,
     pub ports: Ports,
-    pub pairing: Arc<Pairing>,
+    pub phones: Arc<Phones>,
     pub presence: Arc<Presence>,
     pub delivery: Arc<DeliverySettings>,
     pub permissions: Arc<dyn Permissions>,
@@ -56,7 +57,7 @@ impl SettingsState {
     pub fn new(
         paths: Paths,
         ports: Ports,
-        pairing: Arc<Pairing>,
+        phones: Arc<Phones>,
         presence: Arc<Presence>,
         delivery: Arc<DeliverySettings>,
         permissions: Arc<dyn Permissions>,
@@ -71,7 +72,7 @@ impl SettingsState {
         SettingsState {
             paths,
             ports,
-            pairing,
+            phones,
             presence,
             delivery,
             permissions,
@@ -380,6 +381,11 @@ pub struct PermissionsView {
 pub struct Status {
     pub pairing_urls: Vec<String>,
     pub phone_connected: bool,
+    /// The paired phones, for the list under the QR code.
+    pub phones: Vec<crate::phones::PhoneView>,
+    /// The old (0.5 and earlier) token still pairs phones: Settings offers Unpair all even
+    /// while no phone is listed.
+    pub legacy_live: bool,
     pub mcp_url: String,
     pub stdio_command: String,
     pub launch_at_login: bool,
@@ -455,8 +461,10 @@ pub(crate) fn build_status(
     stdio_command: &str,
 ) -> Status {
     Status {
-        pairing_urls: pairing_urls(host, ip, s.ports.phone, &s.pairing.token()),
+        pairing_urls: pairing_urls(host, ip, s.ports.phone, &s.phones.secret()),
         phone_connected: s.presence.connected(),
+        phones: s.phones.list(),
+        legacy_live: s.phones.legacy_live(),
         mcp_url: format!("http://127.0.0.1:{}/mcp", s.ports.mcp),
         stdio_command: stdio_command.to_string(),
         launch_at_login,
@@ -499,6 +507,14 @@ pub(crate) fn build_status(
 }
 
 /// Install the offered update and restart (asks first when an agent is waiting).
+/// A window's Content-Security-Policy blocked something: log it, so a missing source shows up
+/// in the app's output instead of as a blank image.
+#[tauri::command]
+pub fn report_csp_violation(directive: String, blocked: String) {
+    let cut = |s: &str| s.chars().take(200).collect::<String>();
+    eprintln!("csp: blocked {} ({})", cut(&blocked), cut(&directive));
+}
+
 #[tauri::command]
 pub fn install_update(app: AppHandle, state: State<'_, Arc<SettingsState>>) -> Result<(), String> {
     let s = state.inner();
@@ -533,15 +549,15 @@ pub fn request_feature() {
     crate::report_issue::open_feature_request();
 }
 
-/// Rotate the pairing token and return the new URLs.
+/// Unpair all: a new pairing secret, no phones; returns the new URLs.
 fn revoke_urls(
     s: &SettingsState,
     host: Option<&str>,
     ip: Option<IpAddr>,
 ) -> std::io::Result<Vec<String>> {
-    s.pairing.revoke()?;
+    s.phones.unpair_all()?;
     s.presence.forget();
-    Ok(pairing_urls(host, ip, s.ports.phone, &s.pairing.token()))
+    Ok(pairing_urls(host, ip, s.ports.phone, &s.phones.secret()))
 }
 
 /// Async so it never runs on the main thread: the notification check blocks for up to 2 s and
@@ -597,6 +613,20 @@ pub fn answer_pair_request(
 #[tauri::command]
 pub fn start_phone_server(state: State<'_, Arc<SettingsState>>) -> Result<(), String> {
     start_phone(&state)
+}
+
+/// Remove one phone: it stops working and the QR code changes. A secret that could not be
+/// written is an error, but the phone is gone all the same.
+pub(crate) fn remove_phone_by_id(s: &SettingsState, id: &str) -> Result<(), String> {
+    s.phones
+        .remove(id)
+        .map(|_| ())
+        .map_err(|e| t("error-remove-phone", &[("error", e.to_string().into())]))
+}
+
+#[tauri::command]
+pub fn remove_phone(state: State<'_, Arc<SettingsState>>, id: String) -> Result<(), String> {
+    remove_phone_by_id(&state, &id)
 }
 
 #[tauri::command]
@@ -934,14 +964,14 @@ mod tests {
 
     fn state(dir: &std::path::Path) -> SettingsState {
         let paths = Paths::under(dir);
-        let pairing = Arc::new(Pairing::load_or_create(&paths.token_file).unwrap());
+        let phones = Arc::new(Phones::load_or_create(dir).unwrap());
         SettingsState::new(
             paths,
             Ports {
                 phone: 47800,
                 mcp: 47801,
             },
-            pairing,
+            phones,
             Arc::new(Presence::default()),
             DeliverySettings::load(&dir.join("delivery.json")),
             Arc::new(FakePermissions),
@@ -1028,7 +1058,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = state(dir.path());
         assert_eq!(build_status(&s, None, None, false, "x").pair_request, None);
-        let req = s.pair_requests.create("iPhone".into());
+        let req = s.pair_requests
+            .create("iPhone".into(), std::net::Ipv4Addr::LOCALHOST.into(), [7; 32])
+            .unwrap();
         let shown = build_status(&s, None, None, false, "x")
             .pair_request
             .unwrap();
@@ -1082,6 +1114,27 @@ mod tests {
     }
 
     #[test]
+    fn status_says_whether_the_old_token_is_still_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pairing-token"), "old").unwrap();
+        let s = state(dir.path());
+        let st = build_status(&s, None, None, false, "x");
+        assert!(st.phones.is_empty());
+        assert!(st.legacy_live, "Unpair all stays reachable");
+        let v = serde_json::to_value(&st).unwrap();
+        assert_eq!(v["legacy_live"], true);
+        assert!(!v.to_string().contains("\"old\""), "the token never leaves");
+        s.phones.unpair_all().unwrap();
+        assert!(!build_status(&s, None, None, false, "x").legacy_live);
+    }
+
+    #[test]
+    fn a_fresh_install_has_no_live_old_token() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!build_status(&state(dir.path()), None, None, false, "x").legacy_live);
+    }
+
+    #[test]
     fn status_serializes_the_keyboard_and_session_as_snake_case() {
         let dir = tempfile::tempdir().unwrap();
         let mut st = build_status(&state(dir.path()), None, None, false, "x");
@@ -1099,7 +1152,7 @@ mod tests {
     fn status_contains_mcp_url_and_urls() {
         let dir = tempfile::tempdir().unwrap();
         let s = state(dir.path());
-        let token = s.pairing.token();
+        let secret = s.phones.secret();
         let st = build_status(
             &s,
             Some("Mac"),
@@ -1111,8 +1164,8 @@ mod tests {
         assert_eq!(
             st.pairing_urls,
             vec![
-                format!("http://Mac.local:47800/?t={token}"),
-                format!("http://192.168.1.5:47800/?t={token}")
+                format!("http://Mac.local:47800/#p={secret}"),
+                format!("http://192.168.1.5:47800/#p={secret}")
             ]
         );
         assert!(!st.phone_connected);
@@ -1170,13 +1223,31 @@ mod tests {
     fn revoke_returns_new_urls() {
         let dir = tempfile::tempdir().unwrap();
         let s = state(dir.path());
-        let old = s.pairing.token();
+        let old = s.phones.secret();
+        s.phones.add([1; 32], "iPhone · Safari".into(), false).unwrap();
         let urls = revoke_urls(&s, Some("Mac"), None).unwrap();
-        assert_ne!(s.pairing.token(), old);
+        assert_ne!(s.phones.secret(), old);
+        assert!(s.phones.list().is_empty());
         assert_eq!(
             urls,
-            vec![format!("http://Mac.local:47800/?t={}", s.pairing.token())]
+            vec![format!("http://Mac.local:47800/#p={}", s.phones.secret())]
         );
+    }
+
+    #[test]
+    fn remove_phone_removes_and_rotates_the_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = state(dir.path());
+        let a = s.phones.add([1; 32], "iPhone".into(), false).unwrap();
+        let b = s.phones.add([2; 32], "Pixel".into(), false).unwrap();
+        let old = s.phones.secret();
+        assert_eq!(build_status(&s, None, None, false, "x").phones.len(), 2);
+        remove_phone_by_id(&s, &a.id).unwrap();
+        assert_ne!(s.phones.secret(), old);
+        let left = build_status(&s, None, None, false, "x").phones;
+        assert_eq!(left.iter().map(|p| p.id.clone()).collect::<Vec<_>>(), vec![b.id]);
+        // Already gone: nothing to do, no error.
+        remove_phone_by_id(&s, &a.id).unwrap();
     }
 
     #[test]

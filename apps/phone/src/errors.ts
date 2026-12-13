@@ -5,11 +5,14 @@ import { computerKind, pasteKeys } from "./platform";
 export interface Failure {
   status?: number;
   network?: boolean;
+  /** An upload the computer couldn't be reached for 10 minutes, or that it dropped. */
+  expired?: boolean;
 }
 
 /** On-screen wording for every way talking to the computer can fail. */
 export function describeFailure(f: Failure, t: TFn = tNow): string {
   const computer = computerKind();
+  if (f.expired) return t("phone-sending-expired");
   if (f.network) return t("phone-error-unreachable", { computer });
   switch (f.status) {
     case 401:
@@ -38,6 +41,8 @@ export function describePairFailure(f: Failure, t: TFn = tNow): string {
   const computer = computerKind();
   // A Mac app from before this flow has no /pair route.
   if (f.status === 404 || f.status === 405) return t("phone-error-pair-too-old", { computer });
+  // One request at a time: another phone's is open, or the owner just denied this one.
+  if (f.status === 429) return t("phone-error-pair-busy");
   return t("phone-error-pair-failed", { computer, status: String(f.status) });
 }
 

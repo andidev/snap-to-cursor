@@ -23,10 +23,11 @@ use snaptocursor::delivery::LatestCapture;
 use snaptocursor::mcp_server::{self, McpDeps};
 use snaptocursor::media::MediaBackend;
 use snaptocursor::notify::Notifier;
-use snaptocursor::pairing::Pairing;
 use snaptocursor::phone_server::{self, PhoneState, Presence};
+use snaptocursor::phones::Phones;
 use snaptocursor::queue::{Outcome, PendingRequest, Queue};
 use snaptocursor::store::{CaptureKind, CaptureRecord, Store};
+use support::phone_client::PhoneClient;
 
 #[derive(Default)]
 struct FakeMedia {
@@ -550,12 +551,12 @@ async fn notifies_when_no_phone_connected() {
 async fn does_not_notify_when_connected() {
     let e = start().await;
     // A real phone page connection: the phone server's SSE stream on the shared presence.
-    let pairing = Arc::new(Pairing::load_or_create(&e.dir.path().join("pairing-token")).unwrap());
-    let token = pairing.token();
+    let phones = Arc::new(Phones::load_or_create(e.dir.path()).unwrap());
+    let token = phones.secret();
     let store = Arc::new(Store::new(e.dir.path().join("captures")));
     let state = PhoneState::new(
         store,
-        pairing,
+        phones,
         e.queue.clone(),
         e.presence.clone(),
         support::delivery_deps(e.dir.path(), e.latest.clone()),
@@ -567,11 +568,8 @@ async fn does_not_notify_when_connected() {
             .await
             .unwrap()
     });
-    let _sse = reqwest::Client::new()
-        .get(format!("http://{phone}/api/events?t={token}"))
-        .send()
-        .await
-        .unwrap();
+    let paired = PhoneClient::pair(&format!("http://{phone}"), &token).await;
+    let _sse = paired.open_events().await;
     tokio::time::timeout(Duration::from_secs(5), async {
         while !e.presence.connected() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -974,11 +972,11 @@ async fn latest_file_capture_is_path_only() {
 async fn latest_ignores_agent_captures() {
     let e = start().await;
     // The real phone server, sharing the MCP server's LatestCapture.
-    let pairing = Arc::new(Pairing::load_or_create(&e.dir.path().join("pairing-token")).unwrap());
-    let token = pairing.token();
+    let phones = Arc::new(Phones::load_or_create(e.dir.path()).unwrap());
+    let token = phones.secret();
     let state = PhoneState::new(
         Arc::new(Store::new(e.dir.path().join("captures"))),
-        pairing,
+        phones,
         e.queue.clone(),
         e.presence.clone(),
         support::delivery_deps(e.dir.path(), e.latest.clone()),
@@ -996,18 +994,11 @@ async fn latest_ignores_agent_captures() {
         call("request_photo", serde_json::json!({"prompt": "x"})),
     );
     let req = next_pending(&e.queue).await;
-    let part = reqwest::multipart::Part::bytes(b"photo bytes".to_vec())
-        .file_name("a.jpg")
-        .mime_str("image/jpeg")
-        .unwrap();
-    let res = reqwest::Client::new()
-        .post(format!("http://{phone}/api/requests/{}/capture", req.id))
-        .bearer_auth(&token)
-        .multipart(reqwest::multipart::Form::new().part("file", part))
-        .send()
-        .await
-        .unwrap();
-    assert!(res.status().is_success(), "{}", res.status());
+    let paired = PhoneClient::pair(&format!("http://{phone}"), &token).await;
+    let res = paired
+        .upload("a.jpg", "image/jpeg", b"photo bytes", Some(&req.id))
+        .await;
+    assert_eq!(res.status, 201);
     let answered = task.await.unwrap();
     assert_eq!(images(&answered).len(), 1);
 
@@ -1102,11 +1093,11 @@ async fn free_capture_through_phone_server_is_the_latest() {
         media: e.media.clone(),
         downloads_dir: Some(downloads),
     };
-    let pairing = Arc::new(Pairing::load_or_create(&e.dir.path().join("pairing-token")).unwrap());
-    let token = pairing.token();
+    let phones = Arc::new(Phones::load_or_create(e.dir.path()).unwrap());
+    let token = phones.secret();
     let state = PhoneState::new(
         Arc::new(Store::new(e.dir.path().join("captures"))),
-        pairing,
+        phones,
         e.queue.clone(),
         e.presence.clone(),
         deps,
@@ -1118,19 +1109,12 @@ async fn free_capture_through_phone_server_is_the_latest() {
             .await
             .unwrap()
     });
-    let part = reqwest::multipart::Part::bytes(b"photo bytes".to_vec())
-        .file_name("IMG_0001.JPG")
-        .mime_str("image/jpeg")
-        .unwrap();
-    let res = reqwest::Client::new()
-        .post(format!("http://{phone}/api/captures"))
-        .bearer_auth(&token)
-        .multipart(reqwest::multipart::Form::new().part("file", part))
-        .send()
-        .await
-        .unwrap();
-    assert!(res.status().is_success(), "{}", res.status());
-    let body: serde_json::Value = res.json().await.unwrap();
+    let paired = PhoneClient::pair(&format!("http://{phone}"), &token).await;
+    let res = paired
+        .upload("IMG_0001.JPG", "image/jpeg", b"photo bytes", None)
+        .await;
+    assert_eq!(res.status, 200);
+    let body = res.json();
     // Paste at cursor off: saved and copied.
     assert_eq!(body["delivery"]["result"], "copied", "{body}");
     assert_eq!(body["delivery"]["folder"], "Downloads", "{body}");

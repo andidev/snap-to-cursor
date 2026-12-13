@@ -102,6 +102,8 @@ export function RequestPrompt({
           aria-label={t("phone-reason")}
           placeholder={t("phone-reason")}
           enterKeyHint="send"
+          // Chrome on the iPhone otherwise opens its saved-cards sheet over the field and the buttons.
+          autoComplete="off"
           // The computer takes at most 4 KiB for a decline; 500 characters fits with room to spare.
           maxLength={500}
           value={reason}

@@ -23,6 +23,7 @@ phone-error-pair-too-old = SnapToCursor på { $computer ->
         [mac] din Mac
        *[pc] din dator
     } är för gammal för att parkoppla så här. Uppdatera den, eller skanna QR-koden i dess inställningar.
+phone-error-pair-busy = En annan telefon ber om att parkoppla just nu, eller så nekades den här nyss. Försök igen om ett par minuter, eller skanna QR-koden i SnapToCursors inställningar.
 phone-error-pair-failed = { $computer ->
         [mac] Din Mac
        *[pc] Din dator
@@ -78,6 +79,19 @@ phone-other-tab = SnapToCursor är öppet i en annan flik. Du kan stänga den h�
 phone-use-this-tab = Använd den här fliken
 # $percent is a whole number.
 phone-sending = Skickar… { $percent } %
+# While sending waits for the computer to answer again. $pct is a whole number.
+phone-sending-waiting = Väntar på nätverket…
+phone-sending-waiting-detail = { $pct } % finns redan på { $computer ->
+        [mac] din Mac
+       *[pc] din dator
+    }. Skickandet fortsätter av sig självt.
+# When the computer couldn't be reached for 10 minutes and the upload was dropped.
+phone-sending-expired = Det gick inte att skicka klart
+phone-sending-expired-detail = { $computer ->
+        [mac] Din Mac
+       *[pc] Din dator
+    } gick inte att nå på mer än 10 minuter.
+phone-send-again = Skicka igen
 phone-paste-again = Klistra in igen
 phone-ok = OK
 # Above a request when several wait. $count is how many.

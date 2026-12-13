@@ -111,6 +111,7 @@ error-pair-request-closed = Esa solicitud de vinculación ya no está abierta. V
 error-save-name = No se pudo guardar el nombre: { $error }
 error-read-status = No se pudo leer el estado: { $error }
 error-new-pairing-code = No se pudo crear un nuevo código de vinculación: { $error }
+error-remove-phone = No se pudo quitar el teléfono: { $error }
 error-save-appearance = No se pudo guardar la apariencia: { $error }
 error-launch-at-login = No se pudo cambiar el inicio al iniciar sesión: { $error }
 error-save-cleanup = No se pudo guardar el ajuste de limpieza: { $error }
@@ -125,6 +126,7 @@ error-name-too-long = Usa un nombre de { $max } caracteres o menos
 
 pair-device-android = Teléfono Android
 pair-device-phone = Teléfono
+pair-device-home-screen = Pantalla de inicio
 
 ## Capturas de pantalla. $error is the system's own error text (English).
 
@@ -189,6 +191,11 @@ notify-agent-asks-video = Un agente pide un video
 notify-agent-asks-file = Un agente pide un archivo
 notify-agent-asks-screenshot = Un agente pide una captura de pantalla
 notify-agent-asks-recording = Un agente pide una grabación de pantalla
+notify-phone-paired-title = Nuevo teléfono vinculado
+notify-phone-paired-body = { $label } ya puede enviar a este { $computer ->
+        [mac] Mac
+       *[pc] PC
+    }. ¿No has sido tú? Quítalo en Configuración.
 
 ## The card in the corner after a capture
 

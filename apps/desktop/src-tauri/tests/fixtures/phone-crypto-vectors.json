@@ -1,0 +1,116 @@
+{
+  "about": "SnapToCursor phone crypto test vectors. Byte fields are lowercase hex; envelope n and c are base64url without padding. key = HKDF-SHA256(ikm = X25519(shared), salt, info = \"snaptocursor phone key v1\" || phone_pub || mac_pub), 32 bytes (empty salt = HKDF's default zero salt). proof = HMAC-SHA256(key = salt bytes, msg = phone_pub). mac_of_plaintext = HMAC-SHA256(key, plaintext). aad = aad_parts joined with \"\\n\". sealed = nonce || XChaCha20-Poly1305 ciphertext || tag; envelope = {v: 1, n: nonce, c: ciphertext || tag}. Written by `UPDATE_VECTORS=1 cargo test --lib phone_crypto`.",
+  "vectors": [
+    {
+      "inputs": {
+        "aad_parts": [
+          "PUT",
+          "/api/delivery",
+          "1765500000",
+          "bm9uY2U"
+        ],
+        "mac_pub": "85e457812947492eee6498f51be61560fed2c7a4f0be91e9b292b8b1a035dc7d",
+        "mac_secret": "81868b90959a9fa4a9aeb3b8bdc2c7ccd1d6dbe0e5eaeff4f9fe03080d12171c",
+        "nonce": "41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2",
+        "phone_pub": "c37077fb432d19c51d6a8c6fdf9dbf06f8471cf12edb1cadab76aeac29917a1e",
+        "phone_secret": "0104070a0d101316191c1f2225282b2e3134373a3d404346494c4f5255585b5e",
+        "plaintext": "7b2274657874223a2268656c6c6f227d",
+        "salt": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"
+      },
+      "name": "pairing secret salt",
+      "outputs": {
+        "aad": "5055540a2f6170692f64656c69766572790a313736353530303030300a626d3975593255",
+        "envelope": {
+          "c": "laZj89aQDp56ZKPmgr15b3bqmHfLAblSS3LqTS5gPMc",
+          "n": "QUhPVl1ka3J5gIeOlZyjqrG4v8bN1Nvi",
+          "v": 1
+        },
+        "key": "544944287f42c69e7de619ed34c9cf2fa965def2524a8792f50ee70f45e6ba71",
+        "mac_of_plaintext": "629c2ebca47ac1d251419122ac22def9df9833606f2115e1a35afb7458571d63",
+        "proof": "1863cdf785eea712883c5f465e8f359b38d8d303bb2c80c518870465baed08b2",
+        "sealed": "41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe295a663f3d6900e9e7a64a3e682bd796f76ea9877cb01b9524b72ea4d2e603cc7"
+      }
+    },
+    {
+      "inputs": {
+        "aad_parts": [
+          "GET",
+          "/api/delivery"
+        ],
+        "mac_pub": "5c74251e1312522dd8ce202776d3b76266886e5b0fea4a02a72ca4984aa27c22",
+        "mac_secret": "b1b6bbc0c5cacfd4d9dee3e8edf2f7fc01060b10151a1f24292e33383d42474c",
+        "nonce": "71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b12",
+        "phone_pub": "8cbcc47b2c265e7ec4b2ff70eb25dccde709f96d3ebb4917203de809e973e56d",
+        "phone_secret": "3134373a3d404346494c4f5255585b5e6164676a6d707376797c7f8285888b8e",
+        "plaintext": "78",
+        "salt": ""
+      },
+      "name": "ask to pair (empty salt)",
+      "outputs": {
+        "aad": "4745540a2f6170692f64656c6976657279",
+        "envelope": {
+          "c": "WiwFzoC_jahW8XsRM94OflE",
+          "n": "cXh_ho2Um6KpsLe-xczT2uHo7_b9BAsS",
+          "v": 1
+        },
+        "key": "5558d50913e323b6502762ccb4fe6b57a837aa5f15b02264b4819ace910e51f0",
+        "mac_of_plaintext": "75b147d61ea62e855a6d38527e7290737c128d6e7a124c912ca1402b6a7818b9",
+        "proof": "79021ebde5b2a63860252d589d9b886fb0a27d1e248fdf8a0d4bb299d821c72b",
+        "sealed": "71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b125a2c05ce80bf8da856f17b1133de0e7e51"
+      }
+    },
+    {
+      "inputs": {
+        "aad_parts": [
+          "PUT",
+          "/api/uploads/abc/pieces/0"
+        ],
+        "mac_pub": "251e3f885bb5216e62228485c5abec2fd9ccea2a4b4efd918759bc8053ee6000",
+        "mac_secret": "e1e6ebf0f5faff04090e13181d22272c31363b40454a4f54595e63686d72777c",
+        "nonce": "a1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b42",
+        "phone_pub": "97c5ab307d71ed1f888e2e56a311e6eb7ffe4339390828bd8930071e3030a504",
+        "phone_secret": "6164676a6d707376797c7f8285888b8e9194979a9da0a3a6a9acafb2b5b8bbbe",
+        "plaintext": "00070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51",
+        "salt": "5059626b747d868f98a1aab3bcc5ced7e0e9f2fb040d161f28313a434c555e677079828b949da6afb8c1ca"
+      },
+      "name": "long plaintext",
+      "outputs": {
+        "aad": "5055540a2f6170692f75706c6f6164732f6162632f7069656365732f30",
+        "envelope": {
+          "c": "MkeBdYeqvkPf6flcQqWxznG-PjNB-L5UKUHL9Z7nethYH4ZSUfyOnj4--CPei8IicibNW8ANfXsHcNBPbgM1ry-TFNvYLQZdO9h-bIw1CSUb2GMkM-fezKixKCMSUy_5UMfWfOlqcBTh2AiTm0o6O37c6bUkujwO4wt1I-O87Wn5Z5dNIALC3zjMnAwgD6U-Bpiq37H8q5VGtNY_TAe6nDJGqDAcCqCl8waeMO4ns6OiRUjPjnH6b56C5xL97IZr4sa0lhA3cItmVvIAO3gPV1YU0RcMtrUNj0oFT_8B0PtAFqRCYj2ehndgDt0GtGe8Imw-XrrDdPheA1N5EAKBtoqW-fRmSTkZNY2JLiAXlH8JsCDM8hTqZJGWoOyq6a7spJgrU35rOiMBJ45myW718DXLRqCd04KW9Fx4O7YFWS3LN6hajNgrnxQTFmiPiRGR1EovATE6l0OZJP7cB139ZvcCnMuPO0juw8U-dSDcL9moBZ9oQplP9ldnWXxsD4YzdugQ3hOm94_BOxmwmUe5nr_1lWHF69H4gw8nOxww4H1thL6ztYPL7edHjgTkA3dhrF-LIJYS8tsitGR2bUKvCrr_0iKBTnQMmrjHbZAXxns-xSCLsyqiP_ZXjInoORy4GvdC1i9i-LddsmsaYFRBbKjz9-elMf5vYItfzuTUSQdGyB22X2fSB2NT7AEXtm5fZkoQki-cR86AyX2GL-Xv-UYE-HKdaoE2TZVZ6bRSYTAbQuBf-JbyjMPq7LzeqH6rKKPnffVLIbPtWl9G7YDglb_kEQSEovdmrZiXkvPlXrnN0MCiF6mROZxdXHRonY1j6pLPGTujMNVA1D5-pw84fl6budfg9p550auuY7tBVVODjMtUymLUkja2q-_DapzgtJOIqBTuWZX9fCBBvRh4eb607fMzAIiblBoR-xBuL53U4rCijjiCYtacSBx9y-cIxtPBxQZ9E-WzoLNk1i1sisHXXFyQsLt646fCIyPyXYWHmnObFkdM70Tc6F3U1jsh7CaJMjqILSFmSg1sVYenjAAZxfpi5mzH-8bzTL-J7Lf37kHgY35hj0PZ0tJxGEDYJXlviGMgMJzWEporvHTpe0W2I8QClMNe45NO13X4XgO9mcgpRsVhIGU_w8ydFdEkmwzApl-3RbyCttkNyHygXv6ZTOtwJhUTIlB0s16l-MQHWX1QMSm8ulk43iWfodF-dEq1xsbOLVRlfnZCxZjK1awkUD1KEcDzulRgndPmAcR0zInN31ddlFIr42xZA1KBJvAg7R04MaYsbHY7Ikj-0HEmornp4qhyIsaIvSZzBW2jWSDUIZQ8bWr755GZ-2cFNIauvL0CJIo",
+          "n": "oaivtr3Ey9LZ4Ofu9fwDChEYHyYtNDtC",
+          "v": 1
+        },
+        "key": "fc91b0e02c3183827e7db585fc0bf8afb2fb63b1788c31096d8cf29e11303240",
+        "mac_of_plaintext": "225508196073e12052c5026a913107b043e1fbcad9290fe40e42a7896cd11bb4",
+        "proof": "3c08c98e43d1e604d58fc911e24aa4ce6970ee1e7d764041b303d232f0cc5814",
+        "sealed": "a1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b423247817587aabe43dfe9f95c42a5b1ce71be3e3341f8be542941cbf59ee77ad8581f865251fc8e9e3e3ef823de8bc2227226cd5bc00d7d7b0770d04f6e0335af2f9314dbd82d065d3bd87e6c8c3509251bd8632433e7decca8b1282312532ff950c7d67ce96a7014e1d808939b4a3a3b7edce9b524ba3c0ee30b7523e3bced69f967974d2002c2df38cc9c0c200fa53e0698aadfb1fcab9546b4d63f4c07ba9c3246a8301c0aa0a5f3069e30ee27b3a3a24548cf8e71fa6f9e82e712fdec866be2c6b4961037708b6656f2003b780f575614d1170cb6b50d8f4a054fff01d0fb4016a442623d9e8677600edd06b467bc226c3e5ebac374f85e035379100281b68a96f9f466493919358d892e2017947f09b020ccf214ea649196a0ecaae9aeeca4982b537e6b3a2301278e66c96ef5f035cb46a09dd38296f45c783bb605592dcb37a85a8cd82b9f141316688f891191d44a2f01313a97439924fedc075dfd66f7029ccb8f3b48eec3c53e7520dc2fd9a8059f6842994ff65767597c6c0f863376e810de13a6f78fc13b19b09947b99ebff59561c5ebd1f8830f273b1c30e07d6d84beb3b583cbede7478e04e4037761ac5f8b209612f2db22b464766d42af0abaffd222814e740c9ab8c76d9017c67b3ec5208bb32aa23ff6578c89e8391cb81af742d62f62f8b75db26b1a6054416ca8f3f7e7a531fe6f608b5fcee4d4490746c81db65f67d2076353ec0117b66e5f664a10922f9c47ce80c97d862fe5eff94604f8729d6a81364d9559e9b45261301b42e05ff896f28cc3eaecbcdea87eab28a3e77df54b21b3ed5a5f46ed80e095bfe4110484a2f766ad989792f3e55eb9cdd0c0a217a991399c5d5c74689d8d63ea92cf193ba330d540d43e7ea70f387e5e9bb9d7e0f69e79d1abae63bb415553838ccb54ca62d49236b6abefc36a9ce0b49388a814ee5995fd7c2041bd187879beb4edf33300889b941a11fb106e2f9dd4e2b0a28e388262d69c481c7dcbe708c6d3c1c5067d13e5b3a0b364d62d6c8ac1d75c5c90b0bb7ae3a7c22323f25d85879a739b16474cef44dce85dd4d63b21ec2689323a882d21664a0d6c5587a78c0019c5fa62e66cc7fbc6f34cbf89ecb7f7ee41e0637e618f43d9d2d2711840d825796f886320309cd6129a2bbc74e97b45b623c40294c35ee3934ed775f85e03bd99c82946c56120653fc3cc9d15d1249b0cc0a65fb745bc82b6d90dc87ca05efe994ceb70261513225074b35ea5f8c407597d503129bcba5938de259fa1d17e744ab5c6c6ce2d54657e7642c598cad5ac24503d4a11c0f3ba54609dd3e601c474cc89cddf575d94522be36c5903528126f020ed1d3831a62c6c763b2248fed07126a2b9e9e2a87222c688bd2673056da35920d421943c6d6afbe79199fb67053486aebcbd02248a"
+      }
+    },
+    {
+      "inputs": {
+        "aad_parts": [],
+        "mac_pub": "cecf11e7772bdc280ceb0245f2448223180a469274f7c9e6d2a958e7fa9ccb49",
+        "mac_secret": "11161b20252a2f34393e43484d52575c61666b70757a7f84898e93989da2a7ac",
+        "nonce": "d1d8dfe6edf4fb020910171e252c333a41484f565d646b72",
+        "phone_pub": "71b6e5d34f19bc94fc42df325f623b2d13ce6802ed43e99f13b7b5969aa0ec4a",
+        "phone_secret": "9194979a9da0a3a6a9acafb2b5b8bbbec1c4c7cacdd0d3d6d9dcdfe2e5e8ebee",
+        "plaintext": "",
+        "salt": "10121416181a1c1e20222426282a2c2e30323436383a3c3e40424446484a4c4e"
+      },
+      "name": "empty plaintext and aad",
+      "outputs": {
+        "aad": "",
+        "envelope": {
+          "c": "Aphg5CGgx6brzATUNUli7Q",
+          "n": "0djf5u30-wIJEBceJSwzOkFIT1ZdZGty",
+          "v": 1
+        },
+        "key": "ef6eb89e53960ebb09019ce78b0393d81f871a85934028d0edb204e5096e8fab",
+        "mac_of_plaintext": "28c1366b5c207ac5495efdbc81e2e39511eea2342faa23f02c7c9e807412841b",
+        "proof": "1a5295881be589dd28e83dab2371d785fe551499d4ff73edc3a47a8e86998eb5",
+        "sealed": "d1d8dfe6edf4fb020910171e252c333a41484f565d646b72029860e421a0c7a6ebcc04d4354962ed"
+      }
+    }
+  ]
+}

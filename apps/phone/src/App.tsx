@@ -1,12 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  connectEvents,
-  tokenWasPresented,
-  uploadCapture,
-  uploadFreeCapture,
-  type ConnectionState,
-  type PendingRequest,
-} from "./api";
+import { connectEvents, uploadCapture, uploadFreeCapture, type ConnectionState, type PendingRequest } from "./api";
 import { ConnectionBadge } from "./ConnectionBadge";
 import { DestinationPicker } from "./DestinationPicker";
 import { InstallHint } from "./InstallHint";
@@ -27,6 +20,7 @@ import { useCaptureUpload } from "./useCaptureUpload";
 import { useNewestTab } from "./newestTab";
 import { computerKind } from "./platform";
 import { useT } from "./i18n";
+import { wasRevoked } from "./session";
 import { needsReload, reloadFor } from "./build";
 
 /** How long an answered request, or a delivered capture, stays on screen. A result that asks
@@ -86,6 +80,11 @@ export default function App() {
   const linger = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => () => clearTimeout(linger.current), []);
+  // A focused field that is removed (its request answered elsewhere, or gone) fires no blur in
+  // WebKit, so the capture buttons would stay hidden: let go once the field has left the page.
+  useEffect(() => {
+    if (typing && !(document.activeElement instanceof HTMLInputElement)) setTyping(false);
+  });
 
   const touch = (req: PendingRequest) =>
     setTouched((t) => (t.some((r) => r.id === req.id) ? t : [...t, req]));
@@ -96,13 +95,13 @@ export default function App() {
   };
 
   const upload = useCaptureUpload<Outcome>(
-    async (file, onProgress, signal) => {
+    async (file, onProgress, signal, onWaiting) => {
       const to = target.current;
       if (to.kind === "request") {
-        await uploadCapture(to.request.id, file, onProgress, signal);
+        await uploadCapture(to.request.id, file, onProgress, signal, onWaiting);
         return { kind: "request", id: to.request.id };
       }
-      const res = await uploadFreeCapture(file, onProgress, signal);
+      const res = await uploadFreeCapture(file, onProgress, signal, onWaiting);
       // The Mac has it, but couldn't paste or save it: show it like a failed send, with
       // Try again, rather than pointing at a folder the owner never sees.
       if (res.delivery.result === "failed") throw new Error(describeDelivery(res.delivery, t));
@@ -201,14 +200,23 @@ export default function App() {
       </div>
     );
   } else if (unpaired) {
-    // Paired again: start over with the new token, as if the fresh link had been opened.
-    stage = <PairPanel revoked={tokenWasPresented()} onPaired={() => window.location.reload()} />;
+    // Paired again: start over with the new key, as if the page had just been opened.
+    stage = <PairPanel revoked={wasRevoked()} onPaired={() => window.location.reload()} />;
   } else if (sending) {
     stage = (
       <>
         {to.kind === "request" && answering(to.request, true)}
         <Preview url={phase.url} file={phase.file} />
-        <p className="text-center text-[15px]">{t("phone-sending", { percent: phase.percent })}</p>
+        {phase.waiting ? (
+          <div role="status" className="text-center text-[15px] leading-[1.4]">
+            <p className="font-semibold">{t("phone-sending-waiting")}</p>
+            <p className="text-muted">
+              {t("phone-sending-waiting-detail", { pct: phase.percent, computer: computerKind() })}
+            </p>
+          </div>
+        ) : (
+          <p className="text-center text-[15px]">{t("phone-sending", { percent: phase.percent })}</p>
+        )}
       </>
     );
   } else if (failedRequestGone && to.kind === "request") {
@@ -235,6 +243,11 @@ export default function App() {
         {upload.error && (
           <p role="alert" className="text-center text-[15px] leading-[1.4] text-danger">
             {upload.error}
+          </p>
+        )}
+        {phase.expired && (
+          <p className="text-center text-[15px] leading-[1.4] text-muted">
+            {t("phone-sending-expired-detail", { computer: computerKind() })}
           </p>
         )}
       </>
@@ -371,7 +384,7 @@ export default function App() {
               disabled={offline}
               className="h-[42px] rounded-full bg-ink px-6 text-[15px] font-semibold text-paper disabled:opacity-40"
             >
-              {t("phone-try-again")}
+              {phase.kind === "failed" && phase.expired ? t("phone-send-again") : t("phone-try-again")}
             </button>
           ) : (
             <DestinationPicker

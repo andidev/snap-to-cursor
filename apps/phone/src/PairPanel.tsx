@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { askToPair, awaitPairAnswer, type PairTicket } from "./api";
+import { askToPair, awaitPairAnswer, type PairTicket } from "./session";
 import { ApiError, describePairFailure } from "./errors";
 import { useT } from "./i18n";
 import { computerKind } from "./platform";
@@ -19,7 +19,7 @@ const quiet = "text-[15px] text-muted underline underline-offset-2";
 
 /**
  * Shown when the Mac rejects this phone: one tap asks the Mac to pair it, the owner allows it in
- * Settings, and `onPaired` runs with the new token saved.
+ * Settings, and `onPaired` runs with the agreed key saved.
  */
 export function PairPanel({ revoked, onPaired }: { revoked: boolean; onPaired: () => void }) {
   const t = useT();

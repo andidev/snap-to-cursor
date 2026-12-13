@@ -10,7 +10,9 @@ vi.mock("../src/api", () => ({
   putDelivery: vi.fn(),
   getDelivery: vi.fn(),
   decline: vi.fn(),
-  tokenWasPresented: vi.fn(() => false),
+}));
+vi.mock("../src/session", () => ({
+  wasRevoked: vi.fn(() => false),
   askToPair: vi.fn(),
   awaitPairAnswer: vi.fn(),
 }));
@@ -20,17 +22,8 @@ vi.mock("../src/build", async (importOriginal) => ({
 }));
 import App from "../src/App";
 import { reloadFor } from "../src/build";
-import {
-  askToPair,
-  awaitPairAnswer,
-  connectEvents,
-  decline,
-  getDelivery,
-  putDelivery,
-  tokenWasPresented,
-  uploadCapture,
-  uploadFreeCapture,
-} from "../src/api";
+import { connectEvents, decline, getDelivery, putDelivery, uploadCapture, uploadFreeCapture } from "../src/api";
+import { askToPair, awaitPairAnswer, wasRevoked } from "../src/session";
 import { ApiError } from "../src/errors";
 
 const photoReq: PendingRequest = {
@@ -140,7 +133,7 @@ describe("an agent's request", () => {
     setup([photoReq]);
     const file = pickPhoto();
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
-    expect(uploadCapture).toHaveBeenCalledWith("abc12345", file, expect.any(Function), expect.any(AbortSignal));
+    expect(uploadCapture).toHaveBeenCalledWith("abc12345", file, expect.any(Function), expect.any(AbortSignal), expect.any(Function));
     expect(uploadFreeCapture).not.toHaveBeenCalled();
     expect(screen.getByRole("img").getAttribute("src")).toBe("blob:preview");
     expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
@@ -154,7 +147,7 @@ describe("an agent's request", () => {
   it("the other buttons answer it too", async () => {
     setup([photoReq]);
     const file = pickVideo();
-    expect(uploadCapture).toHaveBeenCalledWith("abc12345", file, expect.any(Function), expect.any(AbortSignal));
+    expect(uploadCapture).toHaveBeenCalledWith("abc12345", file, expect.any(Function), expect.any(AbortSignal), expect.any(Function));
     expect(uploadFreeCapture).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.getByText("Sent to the agent")).toBeTruthy());
   });
@@ -209,6 +202,45 @@ describe("an agent's request", () => {
     expect(vi.mocked(uploadCapture).mock.calls[1][1]).toBe(file);
   });
 
+  it("while the computer is out of reach it says sending waits, and goes on", async () => {
+    let report: (pct: number) => void = () => {};
+    let wait: (waiting: boolean) => void = () => {};
+    let finish: () => void = () => {};
+    vi.mocked(uploadCapture).mockImplementation(
+      (_id, _file, onProgress, _signal, onWaiting) =>
+        new Promise<void>((resolve) => {
+          report = onProgress;
+          wait = onWaiting!;
+          finish = resolve;
+        }),
+    );
+    setup([photoReq]);
+    pickPhoto();
+    act(() => report(40));
+    act(() => wait(true));
+    expect(screen.getByText("Waiting for the network…")).toBeTruthy();
+    expect(screen.getByText("40% is already on your Mac. Sending continues on its own.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+    act(() => wait(false));
+    expect(screen.queryByText("Waiting for the network…")).toBeNull();
+    expect(screen.getByText("Sending… 40%")).toBeTruthy();
+    act(() => finish());
+    await waitFor(() => expect(screen.getByText("Sent to the agent")).toBeTruthy());
+  });
+
+  it("after 10 minutes out of reach it offers Send again, from the same file", async () => {
+    vi.mocked(uploadCapture).mockRejectedValueOnce(new ApiError({ expired: true })).mockResolvedValueOnce();
+    setup([photoReq]);
+    const file = pickPhoto();
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Couldn't finish sending"));
+    expect(screen.getByText("Your Mac was out of reach for more than 10 minutes.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    await waitFor(() => expect(screen.getByText("Sent to the agent")).toBeTruthy());
+    expect(uploadCapture).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(uploadCapture).mock.calls[1][1]).toBe(file);
+  });
+
   it("shows the 409 copy when the request was already answered", async () => {
     vi.mocked(uploadCapture).mockRejectedValue(new ApiError({ status: 409 }));
     setup([photoReq]);
@@ -253,9 +285,9 @@ describe("an agent's request", () => {
     setup([photoReq]);
     fireEvent.click(screen.getByRole("button", { name: "Decline" }));
     const field = screen.getByLabelText("Reason (optional)");
-    fireEvent.focus(field);
+    act(() => field.focus());
     expect(screen.queryByRole("button", { name: "Take photo" })).toBeNull();
-    fireEvent.blur(field);
+    act(() => field.blur());
     expect(screen.getByRole("button", { name: "Take photo" })).toBeTruthy();
   });
 
@@ -300,6 +332,23 @@ describe("an agent's request", () => {
     expect(screen.getByText("This request is gone — the agent may have stopped waiting.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(screen.getByText(HINT)).toBeTruthy();
+  });
+
+  it("the capture buttons come back when the request goes away while a reason is typed", () => {
+    // WebKit fires no blur when a focused field is removed, so the page cannot wait for one.
+    setup([photoReq, videoReq]);
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    act(() => screen.getByLabelText("Reason (optional)").focus());
+    expect(screen.queryByRole("button", { name: "Take photo" })).toBeNull();
+    act(() => push([videoReq]));
+    expect(screen.queryByLabelText("Reason (optional)")).toBeNull();
+    expect(screen.getByRole("button", { name: "Take photo" })).toBeTruthy();
+  });
+
+  it("the reason field asks the browser not to offer saved cards or addresses", () => {
+    setup([photoReq]);
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    expect(screen.getByLabelText("Reason (optional)").getAttribute("autocomplete")).toBe("off");
   });
 
   it("shows how many requests wait", () => {
@@ -496,7 +545,7 @@ describe("the File button", () => {
     setup([photoReq]);
     const shot = new File(["x"], "shot.png", { type: "image/png" });
     fireEvent.change(fileInput(), { target: { files: [shot] } });
-    expect(uploadCapture).toHaveBeenCalledWith("abc12345", shot, expect.any(Function), expect.any(AbortSignal));
+    expect(uploadCapture).toHaveBeenCalledWith("abc12345", shot, expect.any(Function), expect.any(AbortSignal), expect.any(Function));
     expect(uploadFreeCapture).not.toHaveBeenCalled();
   });
 });
@@ -561,12 +610,12 @@ describe("pairing", () => {
   const ticket = { id: "secret", code: "4712" };
 
   function unpaired(revoked: boolean) {
-    vi.mocked(tokenWasPresented).mockReturnValue(revoked);
+    vi.mocked(wasRevoked).mockReturnValue(revoked);
     render(<App />);
     act(() => setConn("unpaired"));
   }
 
-  it("a rejected token says so and offers to ask the Mac", () => {
+  it("a phone the computer forgot says so and offers to ask the Mac", () => {
     unpaired(true);
     expect(screen.getByText("This phone isn't paired anymore.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Ask your Mac to pair" })).toBeTruthy();
@@ -574,12 +623,12 @@ describe("pairing", () => {
     expect(screen.queryByRole("button", { name: "Take photo" })).toBeNull();
   });
 
-  it("no token says not paired yet", () => {
+  it("a phone never paired says not paired yet", () => {
     unpaired(false);
     expect(screen.getByText("This phone isn't paired yet.")).toBeTruthy();
   });
 
-  it("asking shows the code, and an allow reloads the page with the new token", async () => {
+  it("asking shows the code, and an allow reloads the page with the new key", async () => {
     const reload = vi.fn();
     Object.defineProperty(window, "location", { value: { ...window.location, reload }, configurable: true });
     vi.mocked(askToPair).mockResolvedValue(ticket);

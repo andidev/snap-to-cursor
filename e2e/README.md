@@ -10,7 +10,7 @@ e2e/run.sh photo video                      # some scenarios (pair always runs f
 
 `run.sh` does the following:
 1. Builds the phone page and `cargo build`.
-2. Starts `target/debug/snaptocursor` with `SNAPTOCURSOR_LANG=en`, unless a debug app already answers on `127.0.0.1:47801/debug/status`. The checks match English text, so an app you start yourself needs `SNAPTOCURSOR_LANG=en` too, and the phone's own language should be English.
+2. Starts `target/debug/snaptocursor` with `SNAPTOCURSOR_LANG=en`, unless a debug app already answers on `127.0.0.1:47801/debug/status`. The checks match English text, so an app you start yourself needs `SNAPTOCURSOR_LANG=en` too. The phone page is opened with `?lang=en`, so the phone itself can be set to any language.
 3. Builds the UI tests with `xcodebuild build-for-testing -allowProvisioningUpdates`.
 4. Runs the scenarios, prints a summary, and stops the app.
 
@@ -29,11 +29,11 @@ Every external command is bounded with `perl -e 'alarm N; exec …'`. Output goe
 | cancel | Take photo → shutter → Use Photo → Cancel while sending; card is back at Take photo; then Decline | capture bodies are stalled (`/debug/capture-stall`) so Cancel lands mid-upload; after Cancel the call hasn't returned, the request is still pending and no `.part` file is left; result is `The person declined: <reason>` |
 | video | Record video → about 3 s → stop → Use Video; sending starts at once | `request_video` returns 6 JPEG frames and "Video saved at … (n s)" |
 | liveness | badge goes "Reconnecting…", then "Connected" again | SSE writes are paused for 25 s; presence goes false, then true |
-| freefolder | "Take photo" with no request open → shutter → Use Photo; shows "Saved to e2e-out-folder" | creates `<dev data>/e2e-out-folder`, sets it with `/debug/delivery-folder` and `PUT /api/delivery` mode `folder` (and checks both took before the phone sends); a file named `SnapToCursor YYYY-MM-DD at HH.MM.SS.<ext>` is there; cleanup removes the folder, sets the folder to null and restores the mode |
+| freefolder | "Take photo" with no request open → shutter → Use Photo; shows "Saved to e2e-out-folder" | creates `<dev data>/e2e-out-folder`, sets it with `/debug/delivery-folder` and `PUT /debug/delivery` mode `folder` (and checks both took before the phone sends); a file named `SnapToCursor YYYY-MM-DD at HH.MM.SS.<ext>` is there; cleanup removes the folder, sets the folder to null and restores the mode |
 | latest | none (runs after freefolder) | MCP `get_latest_capture` returns 1 JPEG image block |
 | freepaste | as freefolder; shows exactly "Copied on your Mac. Press ⌘V to paste." | `/debug/delivery-dry-run` on, mode `paste`; the clipboard is set to text first, then `osascript -e 'clipboard info'` lists JPEG or TIFF (only the type list is read); cleanup turns dry-run off and restores the mode |
-| picker | "Goes to" shows Paste; one tap on the folder side selects it | sets mode `paste` first; `GET /api/delivery` gives mode `folder`; restores the previous mode. Nothing is sent |
-| unpair | "This phone isn't paired anymore." is shown, badge "Not paired"; taps "Ask your Mac to pair", reports the 4-digit code, and is "Connected" again after Allow | revoke (the settings command path); message within 5 s; presence drops; `/debug/status` shows the same `pair_code`; `/debug/pair-answer` allows it; presence comes back |
+| picker | "Goes to" shows Paste; one tap on the folder side selects it | sets mode `paste` first; `GET /debug/delivery` gives mode `folder`; restores the previous mode. Nothing is sent |
+| unpair | "This phone isn't paired anymore." is shown, badge "Not paired"; taps "Ask your Mac to pair", reports the 4-digit code, and is "Connected" again after Allow | revoke (Settings' **Unpair all…** path: a new pairing secret, no phones left); message within 5 s; presence drops; `/debug/status` shows the same `pair_code`; `/debug/pair-answer` allows it; presence comes back |
 
 Default order: pair, photo, decline, cancel, video, liveness, freefolder, latest, freepaste, picker, unpair.
 
@@ -50,10 +50,13 @@ Each scenario is its own UI test, `E2EUITests/test<Name>`, so it can run alone. 
   - Chrome opens the URL through `googlechrome://`. Safari has no http scheme, and the phone's default browser is Chrome, so the URL is typed into Safari's address bar.
 - `mac/orchestrator.mjs` is Node with built-ins only, and runs on Node 22 and 24. It talks to the app over:
   - MCP at `http://127.0.0.1:47801/mcp`
-  - the phone API (`/api/state` and `/api/delivery`, with the token)
   - the debug hooks (see below)
 
-  It reads the pairing token from `~/Library/Application Support/SnapToCursor-dev/pairing-token`. Debug builds use `SnapToCursor-dev`; only the release app uses `SnapToCursor`, so a run never touches the owner's pairing or captures. A phone paired with the release app has to pair again with the debug app. Failure screenshots can show the token.. It builds the URL the way the app does: `http://<LocalHostName>.local:47800/?t=…`. Set `E2E_PAIRING_HOST` to use an IP instead.
+  It never calls the phone API (`/api/*`): that answers only sealed requests from a paired phone. What it used to read and set there (pending requests, the "Goes to" mode, declining a leftover request) goes through debug hooks that answer the same JSON.
+
+  It reads the pairing secret from `~/Library/Application Support/SnapToCursor-dev/pairing-secret`. Debug builds use `SnapToCursor-dev`; only the release app uses `SnapToCursor`, so a run never touches the owner's pairing or captures. A phone paired with the release app has to pair again with the debug app. Failure screenshots can show the secret. It builds the URL the way the app does: `http://<LocalHostName>.local:47800/#p=…`. Set `E2E_PAIRING_HOST` to use an IP instead.
+
+  Each browser pairs as its own phone, with its own key, so the debug app's **Phones** list grows by one per browser. The unpair scenario ends with Unpair all and a fresh pairing by Ask your Mac.
 - Debug hooks live in `apps/desktop/src-tauri/src/debug_hooks.rs` and exist only under `cfg(debug_assertions)`. They're served on the loopback MCP listener, never on the phone port. Any request with an `Origin` header is refused.
   - `POST /debug/sse-pause?secs=N`
   - `POST /debug/capture-stall?secs=N` (0 ends it)
@@ -63,12 +66,27 @@ Each scenario is its own UI test, `E2EUITests/test<Name>`, so it can run alone. 
   - `POST /debug/pair-answer` `{"code": string, "allow": bool}`: Settings' Allow/Deny
   - `POST /debug/delivery-folder` `{"path": string|null}`: set or clear the custom folder
   - `POST /debug/delivery-dry-run` `{"on": bool}`: paste mode copies but never posts a keystroke
+  - `GET /debug/delivery`, `PUT /debug/delivery` `{"mode": "paste"|"folder"}`: the "Goes to" setting, `{"mode", "folder_name"}`, as a phone sees it
+  - `GET /debug/state`: `{"pending": [...]}`, the agents' open requests
+  - `POST /debug/decline/{id}` `{"reason"?}`: decline a request, as the phone's Decline does
 
-## The token
+## The pairing secret
 
-The orchestrator never prints the pairing token. Every line it prints or writes passes through a redactor (`t=…redacted`).
+The orchestrator never prints the pairing secret. Every line it prints or writes passes through a redactor (`#p=…redacted`, and `t=…redacted` for an old token).
 
-XCUITest itself logs the URL it opens for Chrome, token included, in the xcresult bundle. It truncates typed text, so the URL typed into Safari isn't logged in full. The orchestrator deletes each xcresult after exporting the failure attachments, and drops screen recordings from the export. Set `E2E_KEEP_XCRESULT=1` to keep them for debugging. Treat kept bundles as secret, and unpair afterwards.
+XCUITest itself logs the URL it opens for Chrome, secret included, in the xcresult bundle. It truncates typed text, so the URL typed into Safari isn't logged in full. The orchestrator deletes each xcresult after exporting the failure attachments, and drops screen recordings from the export. Set `E2E_KEEP_XCRESULT=1` to keep them for debugging. Treat kept bundles as secret, and unpair afterwards.
+
+## Moving over from an old build (by hand)
+
+Phones paired before per-phone keys carry the old shared token (`?t=` in the URL, or saved in the page). They move over to their own key by themselves, without scanning. Check it once per release that changes pairing, by hand:
+
+0. Start from a dev data folder that has never run this build: quit SnapToCursor and delete `legacy.json`, `pairing-secret` and `phones.json` from `~/Library/Application Support/SnapToCursor-dev` (or choose **Unpair all…** in this build first). Otherwise the old token may never move over, and the check fails falsely.
+1. Build and run the previous release's debug build in its own worktree, leaving this one as it is: `git worktree add ../stc-prev v0.5.0`, then in `../stc-prev` run `e2e/run.sh pair` (or start `../stc-prev/apps/desktop/src-tauri/target/debug/snaptocursor` with `SNAPTOCURSOR_LANG=en` and scan its QR code). The phone pairs the old way (`?t=` URL).
+2. Quit it. In this worktree, build and start this build: `cargo build` in `apps/desktop/src-tauri`, then `SNAPTOCURSOR_LANG=en apps/desktop/src-tauri/target/debug/snaptocursor`. Afterwards, `git worktree remove ../stc-prev`.
+3. On the phone, go back to the open page (or reopen the saved link). Without scanning, it shows "Connected"; a "New phone paired" notification names it, and it is in Settings' **Phones** list.
+4. Take a photo from the page: it arrives.
+
+Record the result (phone, browser, both builds) in the pull request.
 
 ## Other env vars
 
