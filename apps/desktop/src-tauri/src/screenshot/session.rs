@@ -1510,6 +1510,22 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_finish_unedited_leaves_the_editor_session_recoverable() {
+        let f = fixture();
+        let rec = pick(&f);
+        let raw = std::fs::read(&rec.path).unwrap();
+        // Make the capture unreadable as a file: a directory in its place.
+        std::fs::remove_file(&rec.path).unwrap();
+        std::fs::create_dir(&rec.path).unwrap();
+        assert!(matches!(f.session.finish_unedited(), FinishOutcome::Failed(_)));
+        // Still editing, so the editor can open and Done/Esc work.
+        assert!(f.session.current().is_some());
+        std::fs::remove_dir(&rec.path).unwrap();
+        std::fs::write(&rec.path, &raw).unwrap();
+        assert!(matches!(f.session.done(&raw), FinishOutcome::Saved { .. }));
+    }
+
+    #[test]
     fn a_normal_done_card_has_no_edit() {
         let f = fixture();
         pick(&f);

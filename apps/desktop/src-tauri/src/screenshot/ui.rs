@@ -1395,9 +1395,13 @@ pub async fn picker_finish(
                     .await
                     .map_err(|e| e.to_string())?;
                 if let super::session::FinishOutcome::Failed(reason) = outcome {
+                    // Still editing, capture intact: open the editor so Done retries and Esc
+                    // ends it, rather than leaving a session no one can finish.
                     session.notify_failure(&reason);
+                    open_editor(&app, &session);
+                } else {
+                    release_keyboard_soon(&app);
                 }
-                release_keyboard_soon(&app);
             } else {
                 open_editor(&app, &session);
             }
