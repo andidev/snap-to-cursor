@@ -257,6 +257,8 @@ editor-tool-step = 步骤
 # (N) is the tool's key: keep it.
 editor-tool-step-hint = 步骤（N）：每次点击添加下一个编号。选中步骤后可选择 1 或 A
 editor-tool-pencil = 铅笔
+editor-tool-marker = 荧光笔
+editor-tool-marker-hint = 荧光笔 (M)：拖动以高亮。按住 ⇧ 画直线
 editor-tool-hide = 隐藏
 # (H) is the tool's key: keep it.
 editor-tool-hide-hint = 隐藏（H）：永久遮盖。下方内容不会保留，因此无法被还原

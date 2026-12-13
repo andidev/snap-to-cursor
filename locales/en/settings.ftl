@@ -257,6 +257,8 @@ editor-tool-step = Step
 # (N) is the tool's key: keep it.
 editor-tool-step-hint = Step (N): each click adds the next number. Pick 1 or A on a selected step
 editor-tool-pencil = Pencil
+editor-tool-marker = Marker
+editor-tool-marker-hint = Marker (M): drag to highlight. Hold ⇧ for a straight line
 editor-tool-hide = Hide
 # (H) is the tool's key: keep it.
 editor-tool-hide-hint = Hide (H): covers it for good. Nothing under it is kept, so it can't be unblurred

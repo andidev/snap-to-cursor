@@ -257,6 +257,8 @@ editor-tool-step = Étape
 # (N) is the tool's key: keep it.
 editor-tool-step-hint = Étape (N) : chaque clic ajoute le numéro suivant. Choisissez 1 ou A sur une étape sélectionnée
 editor-tool-pencil = Crayon
+editor-tool-marker = Surligneur
+editor-tool-marker-hint = Surligneur (M) : faites glisser pour surligner. Maintenez ⇧ pour une ligne droite
 editor-tool-hide = Masquer
 # (H) is the tool's key: keep it.
 editor-tool-hide-hint = Masquer (H) : le cache définitivement. Rien de ce qui est dessous n’est conservé, donc impossible à déflouter

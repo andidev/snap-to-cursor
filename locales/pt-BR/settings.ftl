@@ -257,6 +257,8 @@ editor-tool-step = Passo
 # (N) is the tool's key: keep it.
 editor-tool-step-hint = Passo (N): cada clique adiciona o próximo número. Escolha 1 ou A em um passo selecionado
 editor-tool-pencil = Lápis
+editor-tool-marker = Marca-texto
+editor-tool-marker-hint = Marca-texto (M): arraste para destacar. Segure ⇧ para uma linha reta
 editor-tool-hide = Ocultar
 # (H) is the tool's key: keep it.
 editor-tool-hide-hint = Ocultar (H): cobre de vez. Nada embaixo é mantido, então não pode ser revelado

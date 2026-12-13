@@ -20,6 +20,9 @@ import {
   COLORS,
   History,
   hitTest,
+  isEmptyHighlight,
+  isHighlight,
+  MARKER_COLORS,
   SIZES,
   sizeOf,
   stepSize,
@@ -122,8 +125,10 @@ const hideNames = (t: TFn): Record<HideLook, { label: string; title: string }> =
 const SIZE_LINE: Record<Size, number> = { s: 1.5, m: 2.5, l: 4 };
 const SIZE_LETTER: Record<Size, number> = { s: 10, m: 13, l: 17 };
 
-/** How the size buttons look: lines (shapes), A's (text) or S, M and L (both selected). */
-type SizeLook = "line" | "letter" | "label";
+/** How the size buttons look: lines (shapes), A's (text), S, M and L (both selected), or bands (highlights). */
+type SizeLook = "line" | "letter" | "label" | "band";
+/** The band heights the menu shows for a highlight's sizes, in points. */
+const SIZE_BAND: Record<Size, number> = { s: 3, m: 5, l: 7 };
 const sizeLabels = (t: TFn): Record<Size, string> => ({
   s: t("editor-size-s"),
   m: t("editor-size-m"),
@@ -145,6 +150,7 @@ function SizeIcon({ size, look }: { size: Size; look: SizeLook }) {
         {t("editor-size-sample")}
       </span>
     );
+  if (look === "band") return <span aria-hidden="true" className="block w-3.5 bg-current" style={{ height: SIZE_BAND[size] }} />;
   return <span aria-hidden="true" className="block w-3.5 rounded-full bg-current" style={{ height: SIZE_LINE[size] }} />;
 }
 
@@ -176,6 +182,24 @@ function rememberedHide(): HideLook {
 function rememberHide(look: HideLook) {
   try {
     localStorage.setItem(HIDE_KEY, look);
+  } catch {
+    // Only the next screenshot's default.
+  }
+}
+
+/** The Marker's last colour, kept like Hide's look, apart from the other marks'; yellow until one is picked. */
+const MARKER_KEY = "snaptocursor.editor.marker-color";
+function rememberedMarker(): Color {
+  try {
+    const v = localStorage.getItem(MARKER_KEY);
+    return MARKER_COLORS.includes(v as Color) ? (v as Color) : "yellow";
+  } catch {
+    return "yellow";
+  }
+}
+function rememberMarker(color: Color) {
+  try {
+    localStorage.setItem(MARKER_KEY, color);
   } catch {
     // Only the next screenshot's default.
   }
@@ -237,7 +261,7 @@ function ScreenshotEditor() {
   const [init, setInit] = useState<EditorInit | null>(null);
   const [bitmap, setBitmap] = useState<ImageBitmap | null>(null);
   const [ready] = useState(() => deferred<ImageBitmap>());
-  const history = useRef(new History({ marks: [], selected: [], lastColor: "red", lastSize: "m", lastHide: rememberedHide(), lastStep: rememberedStep() }));
+  const history = useRef(new History({ marks: [], selected: [], lastColor: "red", lastSize: "m", lastHide: rememberedHide(), lastStep: rememberedStep(), lastMarker: rememberedMarker() }));
   const [doc, setDoc] = useState<Doc>(history.current.doc);
   const [tool, setTool] = useState<Tool>("arrow");
   /** Where the pointer rests over empty image with the Step tool: the preview badge goes there. */
@@ -323,6 +347,11 @@ function ScreenshotEditor() {
   useEffect(() => {
     if (doc.lastHide) rememberHide(doc.lastHide);
   }, [doc.lastHide]);
+
+  // The Marker's colour, for the next screenshot too.
+  useEffect(() => {
+    if (doc.lastMarker) rememberMarker(doc.lastMarker);
+  }, [doc.lastMarker]);
 
   // The step style, for the next screenshot too.
   useEffect(() => {
@@ -481,7 +510,7 @@ function ScreenshotEditor() {
         if (!live || !i) return;
         // Marks start in the colour and size the last screenshot's had.
         const remembered = rememberedStyle(i);
-        history.current = new History({ marks: [], selected: [], ...remembered, lastHide: rememberedHide(), lastStep: rememberedStep() });
+        history.current = new History({ marks: [], selected: [], ...remembered, lastHide: rememberedHide(), lastStep: rememberedStep(), lastMarker: rememberedMarker() });
         setDoc(history.current.doc);
         savedStyle.current = remembered;
         // A new screenshot: its pick's copy is the clipboard's.
@@ -522,7 +551,7 @@ function ScreenshotEditor() {
     return { x, y };
   };
   const tolerance = HIT_PT / scale + strokeWidth(density) / 2;
-  const hitAt = (p: Pt) => hitTest(history.current.doc.marks, p, tolerance, measure);
+  const hitAt = (p: Pt) => hitTest(history.current.doc.marks, p, tolerance, measure, density);
 
   /** The selected arrow's bend spot (middle of a stretch) under `p`, as the index a new bend
    *  takes in its `via`; -1 if none. */
@@ -596,7 +625,7 @@ function ScreenshotEditor() {
       tool,
       down: p,
       id: newId(),
-      color: d.lastColor,
+      color: tool === "marker" ? (d.lastMarker ?? "yellow") : d.lastColor,
       size: d.lastSize,
       select: hit ?? undefined,
       look: tool === "blur" ? d.lastHide : undefined,
@@ -654,8 +683,8 @@ function ScreenshotEditor() {
       if (!g.moved) return;
     }
     g.last = p;
-    // Pencil keeps the path, a point every couple of points' travel.
-    if (g.kind === "draw" && g.tool === "pencil") {
+    // Pencil and Marker keep the path, a point every couple of points' travel.
+    if (g.kind === "draw" && (g.tool === "pencil" || g.tool === "marker")) {
       const pts = (g.points ??= []);
       const prev = pts[pts.length - 1] ?? g.down;
       if (Math.hypot(p.x - prev.x, p.y - prev.y) * scale >= PENCIL_STEP_PT) pts.push(p);
@@ -697,7 +726,10 @@ function ScreenshotEditor() {
     if (g.kind === "move" && g.copies) {
       // The copies are added and selected, the originals stay.
       applyAll([...ms.map((m): Action => ({ type: "add", mark: m })), { type: "select", ids: g.copies }]);
-    } else if (g.kind === "draw") apply({ type: "add", mark: ms[0] });
+    } else if (g.kind === "draw") {
+      // A ⇧ band dragged back to its start has no length and would paint nothing.
+      if (!isEmptyHighlight(ms[0])) apply({ type: "add", mark: ms[0] });
+    }
     else applyAll(ms.map((m): Action => ({ type: "update", mark: m })));
   };
 
@@ -818,7 +850,7 @@ function ScreenshotEditor() {
   // The selected marks, in drawing order; none while a drag or typing is going on.
   const selected = !live.length && !edit ? doc.marks.filter((m) => doc.selected.includes(m.id)) : [];
   /** The box around all of them, for the menu. */
-  const selectedBounds = selected.length ? unionBox(selected.map((m) => markBounds(m, measure))) : null;
+  const selectedBounds = selected.length ? unionBox(selected.map((m) => markBounds(m, measure, density))) : null;
 
   return (
     // The whole window is for drawing: marks may go past the image's edges, and the finished
@@ -857,11 +889,11 @@ function ScreenshotEditor() {
             <DashedOutline box={measure(live[0])} scale={scale} />
           )}
           {selected.length === 1 && (
-            <Selection mark={selected[0]} scale={scale} bounds={markBounds(selected[0], measure)} measure={measure} />
+            <Selection mark={selected[0]} scale={scale} bounds={markBounds(selected[0], measure, density)} measure={measure} />
           )}
           {selected.length > 1 &&
             // Several: each outlined, with no handles (they only move together).
-            selected.map((m) => <DashedOutline key={m.id} box={markBounds(m, measure)} scale={scale} />)}
+            selected.map((m) => <DashedOutline key={m.id} box={markBounds(m, measure, density)} scale={scale} />)}
           {edit && (
             <TextField
               edit={edit}
@@ -1130,11 +1162,17 @@ function MarkMenu({
   // Sizes as lines for lines, letters for text; S, M and L when both are selected.
   const steps = marks.filter((m): m is StepMark => m.kind === "step");
   const stepStyle = shared(steps.map((m) => m.style));
-  const look: SizeLook = styled.every((m) => m.kind === "text")
-    ? "letter"
-    : styled.some((m) => m.kind === "text" || m.kind === "step")
-      ? "label"
-      : "line";
+  // Highlights only: their four colours, and sizes as bands. With other marks, all six colours;
+  // black and white then recolour only the others (a highlight is never black or white).
+  const allHighlights = styled.length > 0 && styled.every(isHighlight);
+  const swatches = allHighlights ? SWATCHES.filter((c) => MARKER_COLORS.includes(c)) : SWATCHES;
+  const look: SizeLook = allHighlights
+    ? "band"
+    : styled.every((m) => m.kind === "text")
+      ? "letter"
+      : styled.some((m) => m.kind === "text" || m.kind === "step")
+        ? "label"
+        : "line";
   const item = (label: string, glyph: ReactNode, as: Action[]) => (
     <button
       type="button"
@@ -1161,14 +1199,20 @@ function MarkMenu({
       onDoubleClick={(e) => e.stopPropagation()}
     >
       {styled.length > 0 &&
-        SWATCHES.map((c) => (
+        swatches.map((c) => (
           <button
             key={c}
             type="button"
             aria-label={colorNames(t)[c]}
             aria-pressed={color === c}
             title={colorNames(t)[c]}
-            onClick={() => onActions(styled.map((m): Action => ({ type: "color", id: m.id, color: c })))}
+            onClick={() =>
+              onActions(
+                styled
+                  .filter((m) => MARKER_COLORS.includes(c) || !isHighlight(m))
+                  .map((m): Action => ({ type: "color", id: m.id, color: c })),
+              )
+            }
             className="flex h-[26px] w-[22px] items-center justify-center"
           >
             <span
@@ -1296,6 +1340,7 @@ const tools = (t: TFn): { tool: Tool; glyph: string; label: string; key: string;
   { tool: "text", glyph: "T", label: t("editor-tool-text"), key: "T" },
   { tool: "step", glyph: "①", label: t("editor-tool-step"), key: "N", title: t("editor-tool-step-hint") },
   { tool: "pencil", glyph: "✎", label: t("editor-tool-pencil"), key: "P" },
+  { tool: "marker", glyph: "▬", label: t("editor-tool-marker"), key: "M", title: t("editor-tool-marker-hint") },
   { tool: "blur", glyph: "▦", label: t("editor-tool-hide"), key: "H", title: t("editor-tool-hide-hint") },
 ];
 

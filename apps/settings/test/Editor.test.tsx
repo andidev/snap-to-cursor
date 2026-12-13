@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -1270,5 +1270,87 @@ describe("screenshot editor", () => {
     expect(fetch).toHaveBeenCalledWith("frozen://capture");
     expect(flatten).toHaveBeenCalledWith(BITMAP, [], 2);
     expect(calls("screenshot_done")).toEqual([["screenshot_done", PNG]]);
+  });
+});
+
+describe("marker", () => {
+  const KEY = "snaptocursor.editor.marker-color";
+  beforeEach(() => localStorage.removeItem(KEY));
+  afterEach(() => localStorage.removeItem(KEY));
+  // The mark menu, named "Mark" for one mark and "N marks" for several.
+  const swatchNames = () =>
+    within(screen.getByRole("toolbar", { name: /mark/i }))
+      .getAllByRole("button")
+      .map((b) => b.getAttribute("aria-label"))
+      .filter((n) => ["Red", "Yellow", "Blue", "Green", "Black", "White"].includes(n ?? ""));
+
+  it("marker_is_on_the_bar_with_key_m_between_pencil_and_hide", async () => {
+    await renderEditor();
+    key("m");
+    expect(screen.getByRole("button", { name: "Marker" }).getAttribute("aria-pressed")).toBe("true");
+    const names = screen.getAllByRole("button").map((b) => b.getAttribute("aria-label"));
+    const order = ["Arrow", "Rectangle", "Text", "Step", "Pencil", "Marker", "Hide"];
+    expect(names.filter((n) => order.includes(n ?? ""))).toEqual(order);
+  });
+
+  it("a_marker_drag_adds_a_yellow_highlight", async () => {
+    const stage = await renderEditor({ mark_color: "red" });
+    key("m");
+    drag(stage, [100, 100], [300, 100]);
+    expect(painted()).toEqual([expect.objectContaining({ kind: "pencil", highlighter: true, color: "yellow" })]);
+  });
+
+  it("a_marker_click_adds_nothing", async () => {
+    const stage = await renderEditor();
+    key("m");
+    click(stage, 500, 500);
+    expect(painted()).toEqual([]);
+  });
+
+  it("a_shift_drag_back_to_its_start_adds_nothing", async () => {
+    // A straight band of no length paints nothing (flat ends), so it is not added.
+    const stage = await renderEditor();
+    key("m");
+    fireEvent.mouseDown(stage, { clientX: 300, clientY: 300, button: 0, shiftKey: true });
+    fireEvent.mouseMove(window, { clientX: 500, clientY: 300, shiftKey: true });
+    fireEvent.mouseMove(window, { clientX: 300, clientY: 300, shiftKey: true });
+    fireEvent.mouseUp(window, { clientX: 300, clientY: 300, button: 0, shiftKey: true });
+    expect(painted()).toEqual([]);
+  });
+
+  it("the_marker_remembers_its_own_colour", async () => {
+    let stage = await renderEditor();
+    key("m");
+    drag(stage, [100, 100], [300, 100]);
+    fireEvent.click(screen.getByRole("button", { name: "Blue" }));
+    expect(painted()[0]).toMatchObject({ color: "blue" });
+    expect(localStorage.getItem(KEY)).toBe("blue");
+    key("a");
+    drag(stage, [100, 400], [300, 400]);
+    expect(painted()[1]).toMatchObject({ kind: "arrow", color: "red" });
+    cleanup();
+    stage = await renderEditor();
+    key("m");
+    drag(stage, [100, 100], [300, 100]);
+    expect(painted()[0]).toMatchObject({ highlighter: true, color: "blue" });
+  });
+
+  it("a_highlight_s_menu_shows_four_colours", async () => {
+    const stage = await renderEditor();
+    key("m");
+    drag(stage, [100, 100], [300, 100]);
+    expect(swatchNames().sort()).toEqual(["Blue", "Green", "Red", "Yellow"]);
+  });
+
+  it("black_on_a_mixed_selection_leaves_the_highlight", async () => {
+    const stage = await renderEditor();
+    key("m");
+    drag(stage, [100, 100], [300, 100]);
+    key("a");
+    drag(stage, [100, 400], [300, 400]);
+    key("a", { metaKey: true });
+    expect(swatchNames()).toContain("Black");
+    fireEvent.click(screen.getByRole("button", { name: "Black" }));
+    expect(painted()).toMatchObject([{ highlighter: true, color: "yellow" }, { kind: "arrow", color: "black" }]);
   });
 });

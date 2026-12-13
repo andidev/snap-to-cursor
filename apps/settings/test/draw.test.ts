@@ -13,11 +13,22 @@ function fakeCtx(width = 3000, filter: "supported" | "ignored" | "sticky" = "sup
   const log: string[] = [];
   const calls: { k: string; args: unknown[] }[] = [];
   // The paint state at each call, parallel to `calls`.
-  const states: { fill: unknown; stroke: unknown; alpha: unknown }[] = [];
+  const states: { fill: unknown; stroke: unknown; alpha: unknown; op: unknown; cap: unknown; width: unknown }[] = [];
   const styles: string[] = [];
   const target: Record<string, unknown> = Object.create(filterSupported ? { filter: "none" } : {});
   target.canvas = { width, height: 2000 };
   target.measureText = (s: string) => ({ width: s.length * 10 });
+  // save/restore keep the paint state like a real context, so a test can see what is left set.
+  const kept = ["globalCompositeOperation", "globalAlpha", "lineCap", "lineJoin", "lineWidth", "strokeStyle", "fillStyle"];
+  const stack: Record<string, unknown>[] = [];
+  target.save = () => {
+    log.push("save");
+    stack.push(Object.fromEntries(kept.map((k) => [k, target[k]])));
+  };
+  target.restore = () => {
+    log.push("restore");
+    Object.assign(target, stack.pop() ?? {});
+  };
   const ctx = new Proxy(target, {
     get(t, k: string) {
       if (k === "filter" && !filterSupported) return filter === "sticky" ? t.filter ?? undefined : "none";
@@ -25,7 +36,7 @@ function fakeCtx(width = 3000, filter: "supported" | "ignored" | "sticky" = "sup
       return (...args: unknown[]) => {
         log.push(k === "drawImage" ? "image" : k);
         calls.push({ k, args });
-        states.push({ fill: t.fillStyle, stroke: t.strokeStyle, alpha: t.globalAlpha });
+        states.push({ fill: t.fillStyle, stroke: t.strokeStyle, alpha: t.globalAlpha, op: t.globalCompositeOperation, cap: t.lineCap, width: t.lineWidth });
         if (k === "stroke" || k === "strokeRect" || k === "strokeText") styles.push(String(t.strokeStyle));
       };
     },
@@ -162,12 +173,13 @@ describe("drawDoc", () => {
   });
 
   it("hide_box_is_a_solid_rounded_box_in_the_ink", () => {
-    const { ctx, calls } = fakeCtx();
-    const t = ctx as unknown as Record<string, unknown>;
+    const { ctx, calls, states } = fakeCtx();
     drawDoc(ctx, img, [{ id: "u", kind: "blur", rect: { x: 10, y: 20, w: 400, h: 200 }, look: "box" }]);
     expect(calls.some((c) => c.k === "roundRect" || c.k === "rect")).toBe(true);
-    expect(calls.some((c) => c.k === "fill")).toBe(true);
-    expect(t.fillStyle).toBe(HIDE_BOX);
+    const fill = calls.findIndex((c) => c.k === "fill");
+    expect(fill).toBeGreaterThanOrEqual(0);
+    // The ink at the fill itself (the fake now restores state on restore(), like a real context).
+    expect(states[fill].fill).toBe(HIDE_BOX);
   });
 
   it("white_marks_get_a_dark_outline", () => {
@@ -290,5 +302,45 @@ describe("step badges", () => {
     const r = exportRect([{ ...step("s"), at: { x: 0, y: 0 } }], 100, 100, measure, 1);
     expect(r.x).toBeLessThanOrEqual(-20);
     expect(r.y).toBeLessThanOrEqual(-20);
+  });
+});
+
+describe("highlights", () => {
+  const hl: Mark = { id: "h", kind: "pencil", points: [{ x: 0, y: 5 }, { x: 50, y: 5 }, { x: 100, y: 5 }], color: "yellow", highlighter: true };
+  const measure = (m: Extract<Mark, { kind: "text" } | { kind: "step" }>) => ({ x: m.at.x, y: m.at.y, w: 100, h: 50 });
+
+  it("a_highlight_is_one_stroke_with_no_halo_flat_ends_and_its_band_width", () => {
+    const f = fakeCtx();
+    drawDoc(f.ctx, img, [hl], undefined, 2);
+    const strokes = f.calls.filter((c) => c.k === "stroke");
+    expect(strokes).toHaveLength(1);
+    const s = f.states[f.calls.findIndex((c) => c.k === "stroke")];
+    expect(s).toMatchObject({ stroke: "#f5c400", op: "multiply", cap: "butt", width: 40 });
+  });
+
+  it("highlights_are_painted_before_every_other_mark_but_after_hide", () => {
+    const f = fakeCtx();
+    const arrowFirst: Mark = { id: "a", kind: "arrow", from: { x: 0, y: 0 }, to: { x: 10, y: 0 }, heads: "end", color: "red" };
+    drawDoc(f.ctx, img, [arrowFirst, hl], undefined, 1);
+    const firstStroke = f.states[f.calls.findIndex((c) => c.k === "stroke")];
+    expect(firstStroke.stroke).toBe("#f5c400");
+  });
+
+  it("the_context_is_left_as_it_was_after_a_highlight", () => {
+    const f = fakeCtx();
+    drawDoc(f.ctx, img, [hl], undefined, 1);
+    expect(f.ctx.globalCompositeOperation ?? "source-over").toBe("source-over");
+    expect(f.ctx.globalAlpha ?? 1).toBe(1);
+  });
+
+  it("a_black_highlight_is_not_painted", () => {
+    const f = fakeCtx();
+    drawDoc(f.ctx, img, [{ ...hl, color: "black" } as Mark], undefined, 1);
+    expect(f.calls.filter((c) => c.k === "stroke")).toHaveLength(0);
+  });
+
+  it("the_export_grows_to_take_in_a_band_drawn_past_the_edge", () => {
+    const off: Mark = { ...hl, points: [{ x: 0, y: 0 }, { x: 100, y: 0 }], size: "l" } as Mark;
+    expect(exportRect([off], 100, 100, measure, 1).y).toBeLessThanOrEqual(-14);
   });
 });

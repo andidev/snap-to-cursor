@@ -197,3 +197,40 @@ describe("steps", () => {
     expect(hitTest([s], { x: 130, y: 100 }, 2, m)).toBeNull();
   });
 });
+
+describe("highlights", () => {
+  const hl: Mark = { id: "h", kind: "pencil", points: [{ x: 0, y: 50 }, { x: 100, y: 50 }], color: "yellow", highlighter: true };
+
+  it("adding_a_highlight_sets_last_marker_not_last_color", () => {
+    const d = reduce({ ...empty, lastColor: "red" }, { type: "add", mark: { ...hl, color: "green" } as Mark });
+    expect(d.lastMarker).toBe("green");
+    expect(d.lastColor).toBe("red");
+  });
+
+  it("recolouring_a_highlight_sets_last_marker_only", () => {
+    const d = reduce({ ...empty, marks: [hl, arrow] }, { type: "color", id: "h", color: "blue" });
+    expect(d.marks[0]).toMatchObject({ color: "blue" });
+    expect(d.lastMarker).toBe("blue");
+    expect(d.lastColor).toBe("red");
+  });
+
+  it("a_highlight_ignores_black_and_white", () => {
+    const d = reduce({ ...empty, marks: [hl] }, { type: "all", actions: [{ type: "color", id: "h", color: "black" }] });
+    expect(d.marks[0]).toMatchObject({ color: "yellow" });
+    expect(d.lastMarker).toBeUndefined();
+    expect(d.lastColor).toBe("red");
+  });
+
+  it("a_highlight_is_hit_within_half_its_band", () => {
+    // Medium band at density 2 is 40 px: hit at 20 + tolerance from the line, missed beyond.
+    expect(hitTest([hl], { x: 50, y: 50 + 22 }, 4, measure, 2)).toBe("h");
+    expect(hitTest([hl], { x: 50, y: 50 + 25 }, 4, measure, 2)).toBeNull();
+  });
+
+  it("other_marks_win_over_a_highlight_and_a_highlight_wins_over_hide", () => {
+    const hide: Mark = { id: "x", kind: "blur", rect: { x: 0, y: 0, w: 100, h: 100 } };
+    const a: Mark = { ...arrow, from: { x: 0, y: 50 }, to: { x: 100, y: 50 } } as Mark;
+    expect(hitTest([a, hl], { x: 50, y: 50 }, 4, measure)).toBe("a");
+    expect(hitTest([hl, hide], { x: 50, y: 50 }, 4, measure)).toBe("h");
+  });
+});

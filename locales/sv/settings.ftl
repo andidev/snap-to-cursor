@@ -257,6 +257,8 @@ editor-tool-step = Steg
 # (N) is the tool's key: keep it.
 editor-tool-step-hint = Steg (N): varje klick lägger till nästa nummer. Välj 1 eller A på ett markerat steg
 editor-tool-pencil = Penna
+editor-tool-marker = Överstrykningspenna
+editor-tool-marker-hint = Överstrykningspenna (M): dra för att markera. Håll ned ⇧ för en rak linje
 editor-tool-hide = Dölj
 # (H) is the tool's key: keep it.
 editor-tool-hide-hint = Dölj (H): täcker över för gott. Inget under sparas, så det kan inte göras skarpt igen

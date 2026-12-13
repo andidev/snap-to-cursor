@@ -257,6 +257,8 @@ editor-tool-step = Schritt
 # (N) is the tool's key: keep it.
 editor-tool-step-hint = Schritt (N): Jeder Klick fügt die nächste Nummer hinzu. Bei einem markierten Schritt 1 oder A wählen
 editor-tool-pencil = Stift
+editor-tool-marker = Textmarker
+editor-tool-marker-hint = Textmarker (M): Ziehen zum Markieren. ⇧ halten für eine gerade Linie
 editor-tool-hide = Verdecken
 # (H) is the tool's key: keep it.
 editor-tool-hide-hint = Verdecken (H): deckt es dauerhaft ab. Darunter bleibt nichts erhalten, daher nicht wiederherstellbar
