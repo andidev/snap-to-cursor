@@ -1,4 +1,4 @@
-import { useRef, useState, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { useT } from "./i18n";
 import { decline, type PendingRequest } from "./api";
 import { ApiError, describeFailure } from "./errors";
@@ -39,6 +39,34 @@ export function RequestPrompt({
   const [declining, setDeclining] = useState(false);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // iOS scrolls only the focused field above the keyboard, leaving Decline and Keep under it (in
+  // Chrome, under its keyboard toolbar, whose card button a tap there opens). While the reason has
+  // focus, scroll whenever the visible area changes so the buttons sit just above the keyboard.
+  const buttonsRow = useRef<HTMLDivElement>(null);
+  const unfollow = useRef<(() => void) | null>(null);
+  const stopKeepingButtonsInView = () => {
+    unfollow.current?.();
+    unfollow.current = null;
+  };
+  const keepButtonsInView = () => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    stopKeepingButtonsInView();
+    const fit = () => {
+      const row = buttonsRow.current;
+      if (!row) return;
+      const over = row.getBoundingClientRect().bottom + 12 - (vv.offsetTop + vv.height);
+      if (over > 0) window.scrollBy({ top: over });
+    };
+    vv.addEventListener("resize", fit);
+    vv.addEventListener("scroll", fit);
+    unfollow.current = () => {
+      vv.removeEventListener("resize", fit);
+      vv.removeEventListener("scroll", fit);
+    };
+    fit();
+  };
+  useEffect(() => stopKeepingButtonsInView, []);
   const isVideo = request.kind === "video";
   const ask = isVideo
     ? request.max_seconds
@@ -102,15 +130,17 @@ export function RequestPrompt({
           aria-label={t("phone-reason")}
           placeholder={t("phone-reason")}
           enterKeyHint="send"
-          // Chrome on the iPhone otherwise opens its saved-cards sheet over the field and the buttons.
+          // A free-text reason: no saved addresses or cards.
           autoComplete="off"
+          onFocus={keepButtonsInView}
+          onBlur={stopKeepingButtonsInView}
           // The computer takes at most 4 KiB for a decline; 500 characters fits with room to spare.
           maxLength={500}
           value={reason}
           onChange={(e) => setReason(e.target.value)}
           className="h-11 rounded-xl border border-line px-3 text-base outline-none focus:border-cursor"
         />
-        <div className="flex gap-2">
+        <div ref={buttonsRow} className="flex gap-2">
           <button type="button" {...onTap(send)} className="h-11 rounded-full bg-ink px-5 text-[15px] font-semibold text-paper">
             {t("phone-decline")}
           </button>

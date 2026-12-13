@@ -345,6 +345,37 @@ describe("an agent's request", () => {
     expect(screen.getByRole("button", { name: "Take photo" })).toBeTruthy();
   });
 
+  it("the Decline and Keep buttons scroll above the keyboard while a reason is typed", () => {
+    // iOS scrolls only the focused field above the keyboard, which left the buttons under it
+    // (and under Chrome's keyboard toolbar, whose card button a tap there opens).
+    const listeners: Record<string, () => void> = {};
+    const vv = {
+      height: 800,
+      offsetTop: 0,
+      addEventListener: (type: string, fn: () => void) => (listeners[type] = fn),
+      removeEventListener: (type: string) => delete listeners[type],
+    };
+    vi.stubGlobal("visualViewport", vv);
+    const scrollBy = vi.fn();
+    vi.stubGlobal("scrollBy", scrollBy);
+    try {
+      setup([photoReq]);
+      fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+      const keep = screen.getByRole("button", { name: "Keep" });
+      const row = keep.parentElement!;
+      row.getBoundingClientRect = () => ({ top: 359, bottom: 404 }) as DOMRect;
+      act(() => screen.getByLabelText("Reason (optional)").focus());
+      expect(scrollBy).not.toHaveBeenCalled(); // the buttons fit: nothing to do
+      vv.height = 354; // the keyboard comes up
+      act(() => listeners.resize());
+      expect(scrollBy).toHaveBeenCalledWith({ top: 404 + 12 - 354 });
+      act(() => screen.getByLabelText("Reason (optional)").blur());
+      expect(listeners.resize).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("the reason field asks the browser not to offer saved cards or addresses", () => {
     setup([photoReq]);
     fireEvent.click(screen.getByRole("button", { name: "Decline" }));
