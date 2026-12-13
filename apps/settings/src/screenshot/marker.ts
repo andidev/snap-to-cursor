@@ -11,7 +11,7 @@ export const MARKER_ALPHA: Record<MarkerBlend, Record<Color, number>> = {
   screen: { yellow: 0.55, green: 0.5, blue: 0.6, red: 0.55, black: 0, white: 0 },
 };
 
-/** Below this average lightness (0–1) the ground counts as dark. */
+/** Below this lightness (0–1) the ground counts as dark. */
 const DARK_BELOW = 0.45;
 
 /** Up to `max` points spread evenly along the polyline, both ends included. */
@@ -35,16 +35,20 @@ export function samplePoints(points: Pt[], max = 64): Pt[] {
   return out;
 }
 
-/** The mean relative luminance (0–1) of the RGBA pixels at byte offsets `at`; see-through ones skipped. */
-export function averageLightness(pixels: ArrayLike<number>, at: number[]): number | null {
-  let sum = 0;
-  let n = 0;
-  for (const i of at) {
+/**
+ * The ground's lightness (0–1): the median relative luminance of the RGBA `pixels`, see-through ones
+ * skipped. The median follows the background, so letters crossing the band don't sway it.
+ */
+export function groundLightness(pixels: ArrayLike<number>): number | null {
+  const ls: number[] = [];
+  for (let i = 0; i + 3 < pixels.length; i += 4) {
     if (pixels[i + 3] === 0) continue;
-    sum += (0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2]) / 255;
-    n++;
+    ls.push((0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2]) / 255);
   }
-  return n ? sum / n : null;
+  if (!ls.length) return null;
+  ls.sort((x, y) => x - y);
+  const mid = ls.length >> 1;
+  return ls.length % 2 ? ls[mid] : (ls[mid - 1] + ls[mid]) / 2;
 }
 
 /** Screen on dark ground, multiply on light ground (and when nothing could be read). */
@@ -52,11 +56,14 @@ export function blendFor(lightness: number | null): MarkerBlend {
   return lightness !== null && lightness < DARK_BELOW ? "screen" : "multiply";
 }
 
+/** Where across the band each sampled point is read, as fractions of half the band. */
+const ACROSS = [-0.8, -0.4, 0, 0.4, 0.8];
+
 /**
  * The blend for highlight `m`, read from `ground`: the image and any Hide, in image pixels (see
- * `groundFor`), one pixel per sampled point. A point off the `image` (w×h) but within `reach` of it
- * (half the band) reads the nearest edge pixel, since the band covers it; farther points don't count.
- * Any failure gives multiply.
+ * `groundFor`). Each sampled point is read at five places across the band, out to most of `reach`
+ * (half the band), so the background between and around letters counts, not just the centre line.
+ * Places off the `image` (w×h) don't count. Any failure gives multiply.
  */
 export function groundBlend(
   ground: CanvasRenderingContext2D,
@@ -65,16 +72,25 @@ export function groundBlend(
   reach = 0,
 ): MarkerBlend {
   try {
+    const pts = samplePoints(m.points);
     const pixels: number[] = [];
-    for (const p of samplePoints(m.points)) {
-      const x = Math.min(Math.max(p.x, 0), image.w - 1);
-      const y = Math.min(Math.max(p.y, 0), image.h - 1);
-      if (Math.hypot(p.x - x, p.y - y) > reach) continue;
-      const data = ground.getImageData(Math.floor(x), Math.floor(y), 1, 1)?.data;
-      if (!data) return "multiply";
-      pixels.push(data[0], data[1], data[2], data[3]);
+    for (let i = 0; i < pts.length; i++) {
+      // Across the stroke here: perpendicular to its direction between the neighbouring samples.
+      const a = pts[Math.max(0, i - 1)];
+      const b = pts[Math.min(pts.length - 1, i + 1)];
+      const len = Math.hypot(b.x - a.x, b.y - a.y);
+      const nx = len ? -(b.y - a.y) / len : 0;
+      const ny = len ? (b.x - a.x) / len : 1;
+      for (const f of reach > 0 ? ACROSS : [0]) {
+        const x = pts[i].x + nx * f * reach;
+        const y = pts[i].y + ny * f * reach;
+        if (x < 0 || y < 0 || x >= image.w || y >= image.h) continue;
+        const data = ground.getImageData(Math.floor(x), Math.floor(y), 1, 1)?.data;
+        if (!data) return "multiply";
+        pixels.push(data[0], data[1], data[2], data[3]);
+      }
     }
-    return blendFor(averageLightness(pixels, pixels.map((_, i) => i).filter((i) => i % 4 === 0)));
+    return blendFor(groundLightness(pixels));
   } catch {
     return "multiply";
   }

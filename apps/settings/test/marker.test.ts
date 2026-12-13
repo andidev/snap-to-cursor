@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { averageLightness, blendFor, blendOf, groundBlend, groundFor, samplePoints } from "../src/screenshot/marker";
+import { blendFor, groundLightness, blendOf, groundBlend, groundFor, samplePoints } from "../src/screenshot/marker";
 import type { PencilMark } from "../src/screenshot/marks";
 
 const identity = () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
@@ -26,8 +26,14 @@ describe("marker blend", () => {
 
   it("transparent_pixels_do_not_count", () => {
     const px = [0, 0, 0, 255, 255, 255, 255, 0]; // one black pixel, one transparent white
-    expect(averageLightness(px, [0, 4])).toBe(0);
-    expect(averageLightness(px, [4])).toBeNull();
+    expect(groundLightness(px)).toBe(0);
+    expect(groundLightness(px.slice(4))).toBeNull();
+  });
+
+  it("the_ground_is_the_median_so_a_few_letters_do_not_sway_it", () => {
+    // Three dark pixels, two white ones (letters): the ground is dark.
+    const px = [0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255];
+    expect(groundLightness(px)).toBe(0);
   });
 
   it("a_canvas_that_cannot_read_pixels_falls_back_to_multiply", () => {
@@ -60,6 +66,26 @@ describe("marker blend", () => {
     expect(groundBlend(ctx, m, { w: 10, h: 10 }, 5)).toBe("screen");
     // A band that does not reach the image reads nothing: multiply.
     expect(groundBlend(ctx, m, { w: 10, h: 10 }, 2)).toBe("multiply");
+  });
+
+  /** A 40×20 ground in `bg` with a line of text in `fg` on rows 8–12, as getImageData gives it. */
+  function textGround(bg: number, fg: number) {
+    const data = new Uint8ClampedArray(40 * 20 * 4);
+    for (let i = 0; i < 40 * 20; i++) {
+      const v = Math.floor(i / 40) >= 8 && Math.floor(i / 40) <= 12 ? fg : bg;
+      data.set([v, v, v, 255], i * 4);
+    }
+    return { getImageData: (x: number, y: number, w: number, h: number) => crop(data, 40, x, y, w, h) } as unknown as CanvasRenderingContext2D;
+  }
+  // The centre line runs through the letters (row 10); the band (reach 6) covers rows 4–16.
+  const throughText = stroke([{ x: 2, y: 10 }, { x: 37, y: 10 }]);
+
+  it("light_text_on_dark_ground_screens_even_when_the_centre_line_runs_through_it", () => {
+    expect(groundBlend(textGround(0x1f, 0xe8), throughText, { w: 40, h: 20 }, 6)).toBe("screen");
+  });
+
+  it("dark_text_on_light_ground_multiplies_even_when_the_centre_line_runs_through_it", () => {
+    expect(groundBlend(textGround(0xff, 0x15), throughText, { w: 40, h: 20 }, 6)).toBe("multiply");
   });
 
   it("reads_light_ground_as_multiply", () => {
