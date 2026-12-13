@@ -214,6 +214,7 @@ card-photo-failed = Não foi possível copiar a foto de { $device }
 card-video-failed = Não foi possível copiar o vídeo de { $device }
 card-held = Não foi colado enquanto você grava. Está na área de transferência.
 card-paste = Colar
+card-edit = Editar
 card-capture-gone = Esta captura não está mais disponível.
 card-paste-not-trusted = O SnapToCursor precisa de acesso à Acessibilidade para colar.
 card-paste-no-target = Nenhum app para colar. Está na área de transferência.

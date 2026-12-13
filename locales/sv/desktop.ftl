@@ -214,6 +214,7 @@ card-photo-failed = Kunde inte kopiera fotot från { $device }
 card-video-failed = Kunde inte kopiera videon från { $device }
 card-held = Klistras inte in medan du spelar in. Den ligger i urklipp.
 card-paste = Klistra in
+card-edit = Redigera
 card-capture-gone = Den här bilden eller videon finns inte längre.
 card-paste-not-trusted = SnapToCursor behöver åtkomst till Hjälpmedel för att klistra in.
 card-paste-no-target = Det finns ingen app att klistra in i. Den ligger i urklipp.

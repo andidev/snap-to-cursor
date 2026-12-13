@@ -93,6 +93,8 @@ pub enum CardAction {
     OpenInEditor { dir: PathBuf },
     /// Paste the capture now.
     Paste { capture: PathBuf },
+    /// Open the capture in its editor.
+    Edit { file: PathBuf },
 }
 
 impl CardAction {
@@ -102,8 +104,9 @@ impl CardAction {
             CardAction::CancelExport { .. } => "rec-menu-cancel-export",
             CardAction::TryAgain { .. } => "rec-menu-try-again",
             CardAction::SaveAsMp4 { .. } => "rec-card-save-as-mp4",
-            CardAction::OpenInEditor { .. } => "rec-menu-open-in-editor",
+            CardAction::OpenInEditor { .. } => "card-edit",
             CardAction::Paste { .. } => "card-paste",
+            CardAction::Edit { .. } => "card-edit",
         };
         crate::i18n::t(id, &[])
     }
@@ -401,6 +404,26 @@ mod tests {
 
     fn json<T: Serialize>(v: &T) -> serde_json::Value {
         serde_json::to_value(v).unwrap()
+    }
+
+    #[test]
+    fn edit_round_trips_and_is_labelled_edit() {
+        let a = CardAction::Edit {
+            file: "/c/a.jpg".into(),
+        };
+        assert_eq!(
+            json(&a),
+            serde_json::json!({"kind": "edit", "file": "/c/a.jpg"})
+        );
+        let back: CardAction =
+            serde_json::from_value(serde_json::json!({"kind": "edit", "file": "/c/a.jpg"}))
+                .unwrap();
+        assert_eq!(back, a);
+        assert_eq!(a.label(), "Edit");
+        assert_eq!(
+            CardAction::OpenInEditor { dir: "/r".into() }.label(),
+            "Edit"
+        );
     }
 
     #[test]

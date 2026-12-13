@@ -214,6 +214,7 @@ card-photo-failed = Foto von { $device } konnte nicht kopiert werden
 card-video-failed = Video von { $device } konnte nicht kopiert werden
 card-held = Während der Aufnahme nicht eingefügt. Es liegt in der Zwischenablage.
 card-paste = Einfügen
+card-edit = Bearbeiten
 card-capture-gone = Diese Aufnahme ist nicht mehr verfügbar.
 card-paste-not-trusted = SnapToCursor braucht Zugriff auf die Bedienungshilfen, um einzufügen.
 card-paste-no-target = Keine App zum Einfügen. Es liegt in der Zwischenablage.

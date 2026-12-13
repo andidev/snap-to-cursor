@@ -214,6 +214,7 @@ card-photo-failed = 无法复制来自{ $device }的照片
 card-video-failed = 无法复制来自{ $device }的视频
 card-held = 录制期间未粘贴，已在剪贴板中。
 card-paste = 粘贴
+card-edit = 编辑
 card-capture-gone = 此捕获已不再可用。
 card-paste-not-trusted = SnapToCursor 需要辅助功能权限才能粘贴。
 card-paste-no-target = 没有可粘贴的应用，已在剪贴板中。

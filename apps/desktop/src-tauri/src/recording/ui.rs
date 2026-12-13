@@ -1746,7 +1746,7 @@ impl CardActions for RecordingActions {
             CardAction::TryAgain { dir } => (dir, Redo::Retry),
             CardAction::SaveAsMp4 { dir } => (dir, Redo::AsMp4),
             CardAction::OpenInEditor { dir } => (dir, Redo::Open),
-            CardAction::Paste { .. } => return None,
+            CardAction::Paste { .. } | CardAction::Edit { .. } => return None,
         };
         let done = self.rec.redo(dir, how).map_err(|e| format!("{e:#}"));
         if done.is_ok() {

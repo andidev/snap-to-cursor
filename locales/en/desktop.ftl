@@ -218,6 +218,7 @@ card-photo-failed = Couldn't copy the photo from { $device }
 card-video-failed = Couldn't copy the video from { $device }
 card-held = Not pasted while you record. It's on the clipboard.
 card-paste = Paste
+card-edit = Edit
 # A held phone capture's Paste, when the capture has gone from the store.
 card-capture-gone = This capture is no longer available.
 # Why a card's Paste didn't paste.

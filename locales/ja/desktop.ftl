@@ -214,6 +214,7 @@ card-photo-failed = { $device } の写真をコピーできませんでした
 card-video-failed = { $device } のビデオをコピーできませんでした
 card-held = 録画中のため貼り付けていません。クリップボードにあります。
 card-paste = 貼り付け
+card-edit = 編集
 card-capture-gone = このキャプチャは利用できなくなりました。
 card-paste-not-trusted = ペーストするには SnapToCursor にアクセシビリティのアクセス権が必要です。
 card-paste-no-target = ペースト先のアプリがありません。クリップボードにあります。
