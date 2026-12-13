@@ -296,6 +296,13 @@ picker-hint = <b>点击：</b>{ $target ->
         [records] {" "}· 然后开始录制
        *[nothing] {""}
     }
+# Under the hint. $key is the Option key as this OS writes it (⌥ or Alt). Keep <b> and </b> around it.
+picker-skip-hint = <b>{ $key }:</b> 跳过编辑器
+# Shown instead while that key is down. $then: "records" when the pick starts a recording, else "nothing".
+picker-skip-held = { $then ->
+        [records] 松开开始录制，之后不打开编辑器
+       *[nothing] 松开即复制，不打开编辑器
+    }
 picker-start-now = 立即
 # $seconds is a whole number.
 picker-start-countdown = { $seconds } 秒

@@ -296,6 +296,13 @@ picker-hint = <b>Clique:</b> { $target ->
         [records] {" "}· depois grava
        *[nothing] {""}
     }
+# Under the hint. $key is the Option key as this OS writes it (⌥ or Alt). Keep <b> and </b> around it.
+picker-skip-hint = <b>{ $key }:</b> pular o editor
+# Shown instead while that key is down. $then: "records" when the pick starts a recording, else "nothing".
+picker-skip-held = { $then ->
+        [records] Solte para gravar, sem editor depois
+       *[nothing] Solte para copiar, sem editor
+    }
 picker-start-now = Imediatamente
 # $seconds is a whole number.
 picker-start-countdown = { $seconds } s

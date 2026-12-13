@@ -108,6 +108,10 @@ export default function Picker({ display }: { display: number }) {
   const [at, setAt] = useState<Pt | null>(null);
   /** Space held while dragging: the whole area follows the mouse. */
   const [moving, setMoving] = useState(false);
+  /** ⌥ (Alt) down: letting go of the pick skips the editor. Read at the release, this only
+   *  drives the hint. */
+  const [alt, setAlt] = useState(false);
+  const altRef = useRef(false);
   /** The overlay's reach past the display (see edge.ts), kept here to redraw when it changes. */
   const [margin, setMargin] = useState<Margin>(pickerMargin);
   const mouse = useRef<Pt | null>(null);
@@ -224,24 +228,24 @@ export default function Picker({ display }: { display: number }) {
   }, [display, close, applyMode]);
 
   const finish = useCallback(
-    (gesture: Gesture) => {
+    (gesture: Gesture, skipEditor: boolean) => {
       if (done.current) return;
       const hovered = hoverRaw.current;
       close();
       // A failure is already logged by the app, and the overlay is closed either way.
       if (pick.current.mode === "video" && pick.current.video) {
         const { source, frame } = toSource(gesture, display, pick.current.frame, hovered);
-        invoke("recording_ready", { source, frame }).catch(() => {});
-      } else invoke("picker_finish", { display, gesture }).catch(() => {});
+        invoke("recording_ready", { source, frame, skipEditor }).catch(() => {});
+      } else invoke("picker_finish", { display, gesture: { ...gesture, skipEditor } }).catch(() => {});
     },
     [display, close],
   );
 
   /** Enter, F or the toolbar's F: the whole display. Without a mouse move yet, the overlay
    *  holding the keyboard is the one under the mouse. */
-  const wholeDisplay = useCallback(() => {
+  const wholeDisplay = useCallback((skipEditor = altRef.current) => {
     const p = mouse.current ?? { x: pickerSize().w / 2, y: pickerSize().h / 2 };
-    finish({ kind: "enter", x: p.x, y: p.y });
+    finish({ kind: "enter", x: p.x, y: p.y }, skipEditor);
   }, [finish]);
 
   /**
@@ -251,13 +255,13 @@ export default function Picker({ display }: { display: number }) {
    * one acts only when Rust says it's this one (or can't tell).
    */
   const wholeDisplayKey = useCallback(
-    (key: "Enter" | "f") => {
+    (key: "Enter" | "f", skipEditor: boolean) => {
       if (done.current) return;
       invoke<boolean>("picker_key_elsewhere", { display, key })
         .then((sent) => {
-          if (!sent) wholeDisplay();
+          if (!sent) wholeDisplay(skipEditor);
         })
-        .catch(() => wholeDisplay());
+        .catch(() => wholeDisplay(skipEditor));
     },
     [display, wholeDisplay],
   );
@@ -270,12 +274,17 @@ export default function Picker({ display }: { display: number }) {
   }, [close]);
 
   useEffect(() => {
+    const syncAlt = (on: boolean) => {
+      altRef.current = on;
+      setAlt(on);
+    };
     const onKey = (e: KeyboardEvent) => {
+      if (e.altKey !== altRef.current) syncAlt(e.altKey);
       const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
       if (e.key === "Escape") {
         cancel();
       } else if (e.key === "Enter" || (plain && e.key.toLowerCase() === "f" && !down.current)) {
-        wholeDisplayKey(e.key === "Enter" ? "Enter" : "f");
+        wholeDisplayKey(e.key === "Enter" ? "Enter" : "f", e.altKey);
       } else if (plain && (e.key.toLowerCase() === "p" || e.key.toLowerCase() === "v")) {
         // Either key flips the mode: the segment shows the global shortcuts, these are the
         // quick way to switch. A held key flips once.
@@ -294,10 +303,13 @@ export default function Picker({ display }: { display: number }) {
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
+      if (e.altKey !== altRef.current) syncAlt(e.altKey);
       if (e.code === "Space" || e.key === " ") setMoving(false);
     };
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onKeyUp);
+    const onBlur = () => syncAlt(false);
+    window.addEventListener("blur", onBlur);
     // Linux: the window takes Enter and F from the page (WebKitGTK may drop them) and sends them.
     // Also an Enter or F that another overlay had the keyboard for (`picker_key_elsewhere`).
     const unlisten = listen<string>("picker:key", (e) => {
@@ -306,6 +318,7 @@ export default function Picker({ display }: { display: number }) {
     return () => {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
       void unlisten.then((f) => f());
     };
   }, [wholeDisplay, wholeDisplayKey, cancel, chooseMode]);
@@ -371,8 +384,8 @@ export default function Picker({ display }: { display: number }) {
     const end = point(e);
     down.current = null;
     setMoving(false);
-    if (isDrag(start, end)) finish({ kind: "drag", x: start.x, y: start.y, x2: end.x, y2: end.y });
-    else finish({ kind: "click", x: end.x, y: end.y });
+    if (isDrag(start, end)) finish({ kind: "drag", x: start.x, y: start.y, x2: end.x, y2: end.y }, e.altKey);
+    else finish({ kind: "click", x: end.x, y: end.y }, e.altKey);
   };
 
   // Moves and the release are followed on the whole window, not just the picker: once a drag
@@ -450,7 +463,7 @@ export default function Picker({ display }: { display: number }) {
           {image && at && !moving && <Loupe image={image} at={at} size={pickerSize()} />}
         </>
       )}
-      {!area && at && !onBar && !done.current && <Hint at={at} window={hover !== null} video={mode === "video"} />}
+      {!area && at && !onBar && !done.current && <Hint at={at} window={hover !== null} video={mode === "video"} alt={alt} />}
       {!area && here && !done.current && session.current > closed.current && (
         <Toolbar
           mode={mode}
@@ -459,7 +472,7 @@ export default function Picker({ display }: { display: number }) {
           shortcuts={shortcuts}
           onMode={chooseMode}
           rec={rec}
-          onWhole={wholeDisplay}
+          onWhole={() => wholeDisplay()}
           onCancel={cancel}
           onOver={(over) => {
             onBarRef.current = over;
@@ -482,7 +495,7 @@ const sizeStyle = (z: { w: number; h: number }) => ({ width: z.w, height: z.h })
 const LABEL_ROOM = { w: 250, h: 24 };
 
 /** Room the hint needs beside the mouse before it flips to the other side. */
-const HINT_ROOM = { w: 340, h: 40 };
+const HINT_ROOM = { w: 340, h: 56 };
 
 /** The picker's gesture as what Rust's recording takes (global points). */
 function toSource(
@@ -510,7 +523,7 @@ function toSource(
 }
 
 /** What a click and a drag take, next to the mouse. */
-function Hint({ at, window: overWindow, video }: { at: Pt; window: boolean; video: boolean }) {
+function Hint({ at, window: overWindow, video, alt }: { at: Pt; window: boolean; video: boolean; alt: boolean }) {
   const t = useT();
   const flipX = at.x + 16 + HINT_ROOM.w > pickerSize().w;
   const flipY = at.y + 20 + HINT_ROOM.h > pickerSize().h;
@@ -528,6 +541,13 @@ function Hint({ at, window: overWindow, video }: { at: Pt; window: boolean; vide
         t("picker-hint", { target: overWindow ? "window" : "screen", then: video ? "records" : "nothing" }),
         { b: (c) => <b className="font-semibold text-white">{c}</b> },
       )}
+      <div>
+        {alt
+          ? t("picker-skip-held", { then: video ? "records" : "nothing" })
+          : rich(t("picker-skip-hint", { key: shortcutSymbols("Alt") }), {
+              b: (c) => <b className="font-semibold text-white">{c}</b>,
+            })}
+      </div>
     </div>
   );
 }

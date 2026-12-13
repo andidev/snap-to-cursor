@@ -296,6 +296,13 @@ picker-hint = <b>Klicka:</b> { $target ->
         [records] {" "}· sedan spelas det in
        *[nothing] {""}
     }
+# Under the hint. $key is the Option key as this OS writes it (⌥ or Alt). Keep <b> and </b> around it.
+picker-skip-hint = <b>{ $key }:</b> hoppa över redigeraren
+# Shown instead while that key is down. $then: "records" when the pick starts a recording, else "nothing".
+picker-skip-held = { $then ->
+        [records] Släpp för att spela in, ingen redigerare efteråt
+       *[nothing] Släpp för att kopiera, ingen redigerare
+    }
 picker-start-now = Direkt
 # $seconds is a whole number.
 picker-start-countdown = { $seconds } s
