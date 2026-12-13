@@ -1,0 +1,3 @@
+# KDE Spectacle — Highlighter
+- Separate freehand Highlighter tool alongside Freehand (observed, itsfoss). Rect/ellipse markers lost in 23.04 annotation rewrite; users want them back; "a mode overlay that gives superior results to just reducing the alpha" (observed, https://discuss.kde.org/t/spectacle-highlighter-missing-rectangle-and-ellipse-marker/21608).
+- Plasma 6.4: Shift snaps Freehand and Highlighter to straight lines; commit: "Doesn't fix the lack of a true rectangle highlighter" (documented, https://bugs.kde.org/show_bug.cgi?id=498327, https://bugs.kde.org/show_bug.cgi?id=504958; screenshot spectacle-bug-498327-shift-straight.jpg). Complaint: wobbly freehand highlights.
