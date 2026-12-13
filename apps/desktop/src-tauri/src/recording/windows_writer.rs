@@ -32,6 +32,8 @@ pub(super) enum WriterMsg {
     DropMic,
     /// The mic muted (`true`) or unmuted: muted stretches are silent.
     MuteMic(bool),
+    /// Computer audio muted (`true`) or unmuted: muted stretches are silent.
+    MuteComputer(bool),
     /// Ends the take at take ms and answers with what was written.
     Stop(u64, Sender<anyhow::Result<Written>>),
 }
@@ -386,6 +388,11 @@ pub(super) fn spawn_writer(
                     Ok(WriterMsg::MuteMic(muted)) => {
                         if let Some(a) = w.audio.as_mut() {
                             a.set_mic_muted(muted);
+                        }
+                    }
+                    Ok(WriterMsg::MuteComputer(muted)) => {
+                        if let Some(a) = w.audio.as_mut() {
+                            a.set_computer_audio_muted(muted);
                         }
                     }
                     Ok(WriterMsg::Stop(end, reply)) => {

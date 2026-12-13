@@ -371,6 +371,9 @@ pub struct Mixer {
     queues: Vec<VecDeque<f32>>,
     /// Muted sources: what they push is dropped, so the mix has silence in their place.
     muted: Vec<bool>,
+    /// Every source but this one (the mic) is muted: computer audio, which may span several
+    /// sources and gain more while muted.
+    others_muted_but: Option<usize>,
 }
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -379,6 +382,7 @@ impl Mixer {
         Mixer {
             queues: (0..sources).map(|_| VecDeque::new()).collect(),
             muted: vec![false; sources],
+            others_muted_but: None,
         }
     }
 
@@ -387,7 +391,7 @@ impl Mixer {
         let Some(q) = self.queues.get_mut(source) else {
             return;
         };
-        if self.muted[source] {
+        if self.muted[source] || self.others_muted_but.is_some_and(|keep| keep != source) {
             return;
         }
         q.extend(samples);
@@ -434,6 +438,20 @@ impl Mixer {
             *m = muted;
             if muted {
                 self.queues[source].clear();
+            }
+        }
+    }
+
+    /// Mutes or unmutes every source but `keep` (the mic): computer audio, however many output
+    /// devices it records, and any added while muted. Muting drops what they have queued too;
+    /// `keep`'s own mute is left as it is.
+    pub fn set_others_muted(&mut self, keep: usize, muted: bool) {
+        self.others_muted_but = muted.then_some(keep);
+        if muted {
+            for (i, q) in self.queues.iter_mut().enumerate() {
+                if i != keep {
+                    q.clear();
+                }
             }
         }
     }
@@ -770,6 +788,27 @@ mod tests {
         m.push(extra, &[0.5, 0.5]);
         m.clear_source(extra);
         assert_eq!(m.take(1), vec![0, 0]);
+    }
+
+    #[test]
+    fn mixer_mutes_every_source_but_the_mic() {
+        let mut m = Mixer::new(2);
+        m.push(0, &[0.5, 0.5]);
+        m.set_others_muted(1, true);
+        // What computer audio had queued is gone, and what it pushes now too, on a device
+        // added while muted as well; the mic goes on.
+        let extra = m.add_source();
+        m.push(0, &[0.5, 0.5]);
+        m.push(extra, &[0.5, 0.5]);
+        m.push(1, &[0.25, 0.25]);
+        assert_eq!(m.take(1), [8192, 8192]);
+        // The mic's own mute stays apart: unmuting computer audio leaves it muted.
+        m.set_muted(1, true);
+        m.set_others_muted(1, false);
+        m.push(0, &[0.25, 0.25]);
+        m.push(extra, &[0.25, 0.25]);
+        m.push(1, &[0.25, 0.25]);
+        assert_eq!(m.take(1), [16384, 16384]);
     }
 
     #[test]

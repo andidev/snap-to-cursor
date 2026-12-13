@@ -386,6 +386,12 @@ impl AudioCapture {
         self.mixer.lock().unwrap_or_else(|e| e.into_inner()).set_muted(MIC, muted);
     }
 
+    /// Mutes or unmutes computer audio (every sink's monitor): while muted its samples are
+    /// dropped and the mix has silence in their place; the mic goes on.
+    pub fn set_computer_audio_muted(&mut self, muted: bool) {
+        self.mixer.lock().unwrap_or_else(|e| e.into_inner()).set_others_muted(MIC, muted);
+    }
+
     /// Stops capturing the mic and drops what it had queued; computer audio goes on.
     pub fn drop_mic(&mut self) {
         self.mic = None;

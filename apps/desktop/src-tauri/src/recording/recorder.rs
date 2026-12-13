@@ -94,6 +94,12 @@ pub trait Recorder: Send + Sync {
         let _ = muted;
         anyhow::bail!("muting the mic isn't supported here")
     }
+    /// Mutes computer audio (`true`) or unmutes it while the take goes on, as
+    /// [`Recorder::set_mic_muted`] does the mic: muted stretches are silent, the mic goes on.
+    fn set_computer_audio_muted(&self, muted: bool) -> anyhow::Result<()> {
+        let _ = muted;
+        anyhow::bail!("muting computer audio isn't supported here")
+    }
     /// Ends the take; segments are joined into the take (`dir/take.mov` on the Mac, `dir/take.mp4` on Windows).
     fn stop(&self) -> anyhow::Result<TakeInfo>;
     fn discard(&self);

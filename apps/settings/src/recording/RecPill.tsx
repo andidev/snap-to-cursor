@@ -283,9 +283,17 @@ export default function RecPill() {
               </button>
             )}
             {s.computer_audio && (
-              <span data-tip={t("rec-recording-computer-audio")} className="flex h-[26px] min-w-[26px] items-center justify-center text-hud-dim">
-                {I.speaker}
-              </span>
+              // Mute computer audio while recording, as the mic: the take goes on with silence.
+              <button
+                type="button"
+                aria-label={s.computer_audio_muted ? t("rec-unmute-computer-audio") : t("rec-mute-computer-audio")}
+                aria-pressed={!!s.computer_audio_muted}
+                data-tip={s.computer_audio_muted ? t("rec-unmute-computer-audio") : t("rec-mute-computer-audio")}
+                className={`${DARK_BTN} ${s.computer_audio_muted ? "!text-hud-warn" : ""}`}
+                onClick={() => run("recording_toggle_computer_audio_mute")}
+              >
+                {s.computer_audio_muted ? I.speakerOff : I.speaker}
+              </button>
             )}
             <span className="mx-0.5 h-4 w-px bg-hud-sep" />
             <button

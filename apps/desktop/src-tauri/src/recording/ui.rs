@@ -88,7 +88,11 @@ pub struct StatePayload {
     pub mic_muted: bool,
     /// `not_asked`, `allowed` or `denied`.
     pub mic_permission: &'static str,
+    /// Computer audio is (or will be) recorded; while recording, what the take has.
     pub computer_audio: bool,
+    /// The take's computer audio is muted (the pill's Speaker button); false with no take
+    /// recording.
+    pub computer_audio_muted: bool,
     /// Mic and computer audio are both on and the output is speakers: the call may echo.
     pub speakers: bool,
     pub show_clicks: bool,
@@ -305,7 +309,8 @@ impl Recording {
             mic_wanted: cfg.mic_device.is_some(),
             mic_muted: self.session.recording_mic_muted(),
             mic_permission: self.mic_permission_name(),
-            computer_audio: cfg.computer_audio,
+            computer_audio: self.session.recording_computer_audio().unwrap_or(cfg.computer_audio),
+            computer_audio_muted: self.session.recording_computer_audio_muted(),
             // Asked only when it matters: off the recording, with both sources on. The countdown
             // too: a key start waits in it, with the same Mic and Computer audio buttons.
             speakers: cfg.computer_audio
@@ -2423,6 +2428,22 @@ pub async fn recording_toggle_mic_mute(app: AppHandle) -> Result<bool, String> {
     Ok(muted)
 }
 
+/// The pill's Speaker button: mutes or unmutes the take's computer audio. The pages get the
+/// state at once (the tick would take up to 250 ms).
+#[tauri::command]
+pub async fn recording_toggle_computer_audio_mute(app: AppHandle) -> Result<bool, String> {
+    let emit_to = app.clone();
+    let muted = blocking(&app, |r| {
+        r.session.toggle_computer_audio_mute().map_err(|e| format!("{e:#}"))
+    })
+    .await??;
+    if let Some(r) = state(&emit_to) {
+        let st = r.state(&crate::screenshot::display_frames());
+        let _ = emit_to.emit(STATE_EVENT, &st);
+    }
+    Ok(muted)
+}
+
 /// The pointer over the pill, in the pill window's points, or `None` once it left.
 pub const PILL_POINTER_EVENT: &str = "recording://pill-pointer";
 
@@ -3760,6 +3781,7 @@ mod tests {
             mic_muted: false,
             mic_permission: "allowed",
             computer_audio: false,
+            computer_audio_muted: false,
             speakers: false,
             show_clicks: true,
             clicks: true,
@@ -3787,6 +3809,7 @@ mod tests {
             "mic_muted",
             "mic_permission",
             "computer_audio",
+            "computer_audio_muted",
             "speakers",
         ] {
             assert!(v.get(k).is_some(), "{k}");
