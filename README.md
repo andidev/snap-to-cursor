@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/andidev/snap-to-cursor/actions/workflows/test.yml"><img src="https://github.com/andidev/snap-to-cursor/actions/workflows/test.yml/badge.svg?branch=main" alt="Tests"></a>
+  <a href="https://github.com/andidev/snap-to-cursor/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/andidev/snap-to-cursor/test.yml?branch=main&label=tests%3A%20macOS%20%C2%B7%20Windows%20%C2%B7%20Linux" alt="Tests on macOS, Windows and Linux"></a>
   <a href="https://github.com/andidev/snap-to-cursor/actions/workflows/security.yml"><img src="https://github.com/andidev/snap-to-cursor/actions/workflows/security.yml/badge.svg?branch=main" alt="Security checks"></a>
   <a href="https://github.com/andidev/snap-to-cursor/actions/workflows/codeql.yml"><img src="https://github.com/andidev/snap-to-cursor/actions/workflows/codeql.yml/badge.svg?branch=main" alt="CodeQL"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/andidev/snap-to-cursor"><img src="https://api.scorecard.dev/projects/github.com/andidev/snap-to-cursor/badge" alt="OpenSSF Scorecard"></a>
