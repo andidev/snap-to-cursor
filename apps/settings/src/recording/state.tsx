@@ -42,7 +42,10 @@ export interface StatePayload {
   /** While recording: the take's mic is muted (the pill's Mic button). Absent: no. */
   mic_muted?: boolean;
   mic_permission: "not_asked" | "allowed" | "denied";
+  /** Computer audio is (or will be) recorded; while recording, what the take has. */
   computer_audio: boolean;
+  /** While recording: the take's computer audio is muted (the pill's Speaker button). Absent: no. */
+  computer_audio_muted?: boolean;
   /** Mic and computer audio are on and the output is speakers: the call may echo. */
   speakers?: boolean;
   show_clicks: boolean;

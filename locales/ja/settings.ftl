@@ -359,7 +359,8 @@ rec-low-disk = 容量不足
 rec-low-disk-hint = ディスクの空き容量が不足しています：500 MB を下回ると自動的に停止します
 rec-mute = マイクをミュート
 rec-unmute = マイクのミュートを解除
-rec-recording-computer-audio = コンピュータの音声を録音中
+rec-mute-computer-audio = コンピュータの音声をミュート
+rec-unmute-computer-audio = コンピュータの音声のミュートを解除
 rec-pause = 一時停止
 rec-resume = 再開
 # $error is the system's own error text, in English.

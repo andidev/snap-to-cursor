@@ -130,6 +130,10 @@ struct Take {
     mic_device: Option<String>,
     /// The mic is muted (the pill's Mic button): the take goes on with silence.
     mic_muted: bool,
+    /// Computer audio is being recorded (on when the take started).
+    computer_audio: bool,
+    /// Computer audio is muted (the pill's Speaker button): the take goes on with silence.
+    computer_audio_muted: bool,
     /// The tap's writer, under its own lock: a frame is converted and written without the
     /// session's, so the pill's ticker never waits on one. Emptied when the take stops.
     tap: Option<Arc<Mutex<Option<TapWriter>>>>,
@@ -544,6 +548,45 @@ impl RecSession {
         Ok(muted)
     }
 
+    /// Whether the take being recorded has computer audio: `None` with no take recording.
+    pub fn recording_computer_audio(&self) -> Option<bool> {
+        let st = self.lock();
+        match st.phase {
+            Phase::Recording | Phase::Paused => st.take.as_ref().map(|t| t.computer_audio),
+            _ => None,
+        }
+    }
+
+    /// Whether the take being recorded has its computer audio muted (false with no take, or
+    /// none recorded).
+    pub fn recording_computer_audio_muted(&self) -> bool {
+        let st = self.lock();
+        match st.phase {
+            Phase::Recording | Phase::Paused => st
+                .take
+                .as_ref()
+                .is_some_and(|t| t.computer_audio && t.computer_audio_muted),
+            _ => false,
+        }
+    }
+
+    /// The pill's Speaker button: mutes the take's computer audio, or unmutes it, while
+    /// recording or paused. Returns whether it is muted now. A take without computer audio
+    /// refuses.
+    pub fn toggle_computer_audio_mute(&self) -> anyhow::Result<bool> {
+        let mut st = self.lock();
+        anyhow::ensure!(
+            matches!(st.phase, Phase::Recording | Phase::Paused),
+            "Nothing is recording"
+        );
+        let t = st.take.as_mut().ok_or_else(|| anyhow::anyhow!("Nothing is recording"))?;
+        anyhow::ensure!(t.computer_audio, "The recording has no computer audio");
+        let muted = !t.computer_audio_muted;
+        self.recorder.set_computer_audio_muted(muted)?;
+        t.computer_audio_muted = muted;
+        Ok(muted)
+    }
+
     /// The ready state's area resized (Ready or Countdown only).
     pub fn set_source(&self, source: Source) -> anyhow::Result<()> {
         let mut st = self.lock();
@@ -676,6 +719,8 @@ impl RecSession {
             mic,
             mic_device,
             mic_muted: false,
+            computer_audio: cfg.computer_audio,
+            computer_audio_muted: false,
             tap: None,
             reopened: false,
             levels: Vec::new(),
@@ -1498,6 +1543,8 @@ impl RecSession {
             mic: false,
             mic_device: None,
             mic_muted: false,
+            computer_audio: false,
+            computer_audio_muted: false,
             tap: None,
             reopened: true,
             levels: Vec::new(),
@@ -1599,6 +1646,8 @@ mod tests {
         dropped_mic: AtomicUsize,
         /// Each `set_mic_muted` call, in order.
         muted: Mutex<Vec<bool>>,
+        /// Each `set_computer_audio_muted` call, in order.
+        computer_muted: Mutex<Vec<bool>>,
         /// Write `take.mp4` (the Windows recorder) instead of `take.mov`.
         mp4: std::sync::atomic::AtomicBool,
         /// Export WebM (`video_ext` is `webm`).
@@ -1650,6 +1699,10 @@ mod tests {
         }
         fn set_mic_muted(&self, muted: bool) -> anyhow::Result<()> {
             self.muted.lock().unwrap().push(muted);
+            Ok(())
+        }
+        fn set_computer_audio_muted(&self, muted: bool) -> anyhow::Result<()> {
+            self.computer_muted.lock().unwrap().push(muted);
             Ok(())
         }
         fn stop(&self) -> anyhow::Result<TakeInfo> {
@@ -2101,6 +2154,40 @@ mod tests {
         assert_eq!(r.s.metered_mic(), None);
         r.s.stop().unwrap();
         assert!(!r.s.recording_mic_muted());
+    }
+
+    #[test]
+    fn computer_audio_mutes_and_unmutes_while_recording() {
+        let r = rig();
+        // No take: nothing to mute.
+        assert!(r.s.toggle_computer_audio_mute().is_err());
+        assert_eq!(r.s.recording_computer_audio(), None);
+        // A take without computer audio refuses.
+        let plain = rig();
+        start(&plain);
+        assert_eq!(plain.s.recording_computer_audio(), Some(false));
+        assert!(plain.s.toggle_computer_audio_mute().is_err());
+        assert!(plain.rec.computer_muted.lock().unwrap().is_empty());
+        r.settings.update(|c| c.computer_audio = true).unwrap();
+        r.settings.update(|c| c.mic_device = Some("usb-1".into())).unwrap();
+        start(&r);
+        assert_eq!(r.s.recording_computer_audio(), Some(true));
+        assert!(!r.s.recording_computer_audio_muted());
+        assert!(r.s.toggle_computer_audio_mute().unwrap());
+        assert!(r.s.recording_computer_audio_muted());
+        // The mic is its own: still unmuted and metered.
+        assert!(!r.s.recording_mic_muted());
+        assert_eq!(r.s.metered_mic().as_deref(), Some("usb-1"));
+        // Paused: it can be unmuted for the resume.
+        r.s.pause();
+        assert!(!r.s.toggle_computer_audio_mute().unwrap());
+        r.s.resume();
+        assert!(r.s.toggle_computer_audio_mute().unwrap());
+        assert_eq!(*r.rec.computer_muted.lock().unwrap(), vec![true, false, true]);
+        assert!(r.rec.muted.lock().unwrap().is_empty());
+        r.s.stop().unwrap();
+        assert!(!r.s.recording_computer_audio_muted());
+        assert_eq!(r.s.recording_computer_audio(), None);
     }
 
     #[test]

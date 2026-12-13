@@ -377,6 +377,8 @@ enum WriterMsg {
     DropMic,
     /// The mic muted (`true`) or unmuted: muted stretches are silent.
     MuteMic(bool),
+    /// Computer audio muted (`true`) or unmuted: muted stretches are silent.
+    MuteComputer(bool),
     /// Ends the take at take ms and answers with what was written.
     Stop(u64, Sender<anyhow::Result<Written>>),
 }
@@ -519,6 +521,8 @@ trait MixSource {
     fn drop_mic(&mut self);
     /// Mutes or unmutes the mic (a test's audio may ignore it).
     fn set_mic_muted(&mut self, _muted: bool) {}
+    /// Mutes or unmutes computer audio (a test's audio may ignore it).
+    fn set_computer_audio_muted(&mut self, _muted: bool) {}
 }
 
 impl MixSource for AudioCapture {
@@ -536,6 +540,10 @@ impl MixSource for AudioCapture {
 
     fn set_mic_muted(&mut self, muted: bool) {
         AudioCapture::set_mic_muted(self, muted)
+    }
+
+    fn set_computer_audio_muted(&mut self, muted: bool) {
+        AudioCapture::set_computer_audio_muted(self, muted)
     }
 }
 
@@ -782,6 +790,12 @@ impl<T: TakeSink, A: MixSource> Writer<T, A> {
         }
     }
 
+    fn set_computer_audio_muted(&mut self, muted: bool) {
+        if let Some(a) = self.audio.as_mut() {
+            a.set_computer_audio_muted(muted);
+        }
+    }
+
     fn finish(&mut self, end_ms: u64) -> anyhow::Result<Written> {
         if let Some(why) = &self.broken {
             bail!("{why}");
@@ -847,6 +861,7 @@ fn spawn_writer(
                     Recv::Msg(WriterMsg::Pause(t)) => w.pause(t),
                     Recv::Msg(WriterMsg::DropMic) => w.drop_mic(),
                     Recv::Msg(WriterMsg::MuteMic(muted)) => w.set_mic_muted(muted),
+                    Recv::Msg(WriterMsg::MuteComputer(muted)) => w.set_computer_audio_muted(muted),
                     Recv::Msg(WriterMsg::Stop(end, reply)) => {
                         let _ = reply.send(w.finish(end));
                         return;
@@ -1114,6 +1129,15 @@ impl Recorder for LinuxRecorder {
             .as_ref()
             .ok_or_else(|| anyhow!("Nothing is recording"))?;
         anyhow::ensure!(a.queue.push(WriterMsg::MuteMic(muted)), "the recording writer ended");
+        Ok(())
+    }
+
+    fn set_computer_audio_muted(&self, muted: bool) -> anyhow::Result<()> {
+        let guard = self.lock();
+        let a = guard
+            .as_ref()
+            .ok_or_else(|| anyhow!("Nothing is recording"))?;
+        anyhow::ensure!(a.queue.push(WriterMsg::MuteComputer(muted)), "the recording writer ended");
         Ok(())
     }
 

@@ -476,6 +476,7 @@ pub fn run() {
             crate::recording::ui::recording_done,
             crate::recording::ui::recording_toggle_mic,
             crate::recording::ui::recording_toggle_mic_mute,
+            crate::recording::ui::recording_toggle_computer_audio_mute,
             crate::recording::ui::recording_pill_drag,
             crate::recording::ui::recording_toggle_clicks,
             crate::recording::ui::recording_toggle_computer_audio,

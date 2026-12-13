@@ -877,6 +877,29 @@ describe("recording pill", () => {
     expect(calls("recording_toggle_mic_mute")).toHaveLength(2);
   });
 
+  it("pill_mutes_and_unmutes_computer_audio", async () => {
+    current = state({ phase: "recording", elapsed_ms: 5000, mic: true, mic_wanted: true, computer_audio: true });
+    await mount(<RecPill />);
+    const mute = screen.getByRole("button", { name: "Mute computer audio" });
+    expect(mute.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(mute);
+    expect(calls("recording_toggle_computer_audio_mute")).toHaveLength(1);
+    // The mic is its own: not touched.
+    expect(calls("recording_toggle_mic_mute")).toHaveLength(0);
+    await push(state({ phase: "recording", elapsed_ms: 5000, mic: true, mic_wanted: true, computer_audio: true, computer_audio_muted: true }));
+    const unmute = screen.getByRole("button", { name: "Unmute computer audio" });
+    expect(unmute.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Mute microphone" })).toBeTruthy();
+    fireEvent.click(unmute);
+    expect(calls("recording_toggle_computer_audio_mute")).toHaveLength(2);
+  });
+
+  it("pill_without_computer_audio_has_no_speaker_button", async () => {
+    current = state({ phase: "recording", elapsed_ms: 5000, computer_audio: false });
+    await mount(<RecPill />);
+    expect(screen.queryByRole("button", { name: /computer audio/ })).toBeNull();
+  });
+
   it("pill_without_the_mic_has_no_mic_button", async () => {
     current = state({ phase: "recording", elapsed_ms: 5000, mic: false, mic_wanted: true });
     await mount(<RecPill />);

@@ -107,6 +107,8 @@ struct Active {
     audio: Audio,
     /// The mic while it is muted: later segments leave it out until it is unmuted.
     muted_mic: Option<String>,
+    /// Computer audio is muted: later segments leave it out until it is unmuted.
+    muted_computer: bool,
     next: u32,
     clicks: ClickMonitor,
 }
@@ -229,6 +231,7 @@ fn start_take(
         done: Vec::new(),
         audio,
         muted_mic: None,
+        muted_computer: false,
         next: 2,
         clicks,
     };
@@ -409,6 +412,26 @@ impl Recorder for MacRecorder {
         // (the device chosen at the start stays set). The join leaves silence where it was out.
         unsafe { a.capture.config.setCaptureMicrophone(!muted) };
         next_segment(a, if muted { "the mic was muted" } else { "the mic was unmuted" })
+    }
+
+    fn set_computer_audio_muted(&self, muted: bool) -> anyhow::Result<()> {
+        let mut guard = self.lock();
+        let a = guard
+            .as_mut()
+            .ok_or_else(|| anyhow!("Nothing is recording"))?;
+        // A take without computer audio, or one already so, stays as it is.
+        if muted == a.muted_computer || !(a.opts.computer_audio || a.muted_computer) {
+            return Ok(());
+        }
+        a.muted_computer = muted;
+        a.opts.computer_audio = !muted;
+        // As the mic: a new segment without (or with) the audio output; the join leaves
+        // silence where it was out.
+        unsafe { a.capture.config.setCapturesAudio(!muted) };
+        next_segment(
+            a,
+            if muted { "computer audio was muted" } else { "computer audio was unmuted" },
+        )
     }
 
     fn stop(&self) -> anyhow::Result<TakeInfo> {
@@ -610,6 +633,61 @@ mod tests {
         assert!(*frames.last().unwrap() <= info.duration_ms + 100);
         assert!(!dir.path().join("segment_1.mov").exists());
         assert!(!dir.path().join("segment_2.mov").exists());
+    }
+
+    /// A 440 Hz tone of `secs` as a 48 kHz mono 16-bit WAV.
+    fn tone_wav(path: &Path, secs: u32) {
+        let n = 48_000 * secs;
+        let mut b = Vec::with_capacity(44 + n as usize * 2);
+        b.extend(b"RIFF");
+        b.extend((36 + n * 2).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        b.extend(16u32.to_le_bytes());
+        b.extend(1u16.to_le_bytes());
+        b.extend(1u16.to_le_bytes());
+        b.extend(48_000u32.to_le_bytes());
+        b.extend(96_000u32.to_le_bytes());
+        b.extend(2u16.to_le_bytes());
+        b.extend(16u16.to_le_bytes());
+        b.extend(b"data");
+        b.extend((n * 2).to_le_bytes());
+        for i in 0..n {
+            let v = (i as f64 * 440.0 * std::f64::consts::TAU / 48_000.0).sin() * 12_000.0;
+            b.extend((v as i16).to_le_bytes());
+        }
+        std::fs::write(path, b).unwrap();
+    }
+
+    /// Plays a tone with `afplay` while recording computer audio: 2 s on, 2 s muted, 2 s on.
+    /// The take is kept and its path printed, to check with
+    /// `ffmpeg -i take.mov -map 0:a -af astats=reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level -f null -`.
+    #[test]
+    #[ignore = "plays a tone and records the Mac's audio output"]
+    fn mac_computer_audio_mutes_into_silence() {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let wav = dir.join("tone.wav");
+        tone_wav(&wav, 9);
+        let mut play = std::process::Command::new("afplay").arg(&wav).spawn().expect("afplay");
+        std::thread::sleep(Duration::from_millis(300));
+        let r = MacRecorder::new();
+        let (tx, rx) = mpsc::channel();
+        let mut opts = main_display();
+        opts.computer_audio = true;
+        r.start(&dir, opts, tx).expect("start");
+        std::thread::sleep(Duration::from_millis(2000));
+        r.set_computer_audio_muted(true).expect("mute");
+        // Again is nothing.
+        r.set_computer_audio_muted(true).expect("mute again");
+        std::thread::sleep(Duration::from_millis(2000));
+        r.set_computer_audio_muted(false).expect("unmute");
+        std::thread::sleep(Duration::from_millis(2000));
+        let info = r.stop().expect("stop");
+        let _ = play.kill();
+        let _ = play.wait();
+        let (_, _, other) = drain(&rx);
+        assert!(other.is_empty(), "unexpected events: {other:?}");
+        assert_eq!(info.audio, Audio::Computer);
+        eprintln!("take {} ({} ms)", info.path.display(), info.duration_ms);
     }
 
     #[test]

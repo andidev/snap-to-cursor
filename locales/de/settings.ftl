@@ -359,7 +359,8 @@ rec-low-disk = Wenig Speicher
 rec-low-disk-hint = Wenig Speicherplatz: stoppt unter 500 MB von selbst
 rec-mute = Mikrofon stummschalten
 rec-unmute = Mikrofon einschalten
-rec-recording-computer-audio = Computer-Audio wird aufgezeichnet
+rec-mute-computer-audio = Computer-Audio stummschalten
+rec-unmute-computer-audio = Computer-Audio einschalten
 rec-pause = Pause
 rec-resume = Fortsetzen
 # $error is the system's own error text, in English.

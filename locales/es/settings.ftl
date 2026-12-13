@@ -359,7 +359,8 @@ rec-low-disk = Poco espacio
 rec-low-disk-hint = Poco espacio en disco: se detiene sola por debajo de 500 MB
 rec-mute = Silenciar micrófono
 rec-unmute = Activar micrófono
-rec-recording-computer-audio = Grabando audio de la computadora
+rec-mute-computer-audio = Silenciar audio de la computadora
+rec-unmute-computer-audio = Activar audio de la computadora
 rec-pause = Pausar
 rec-resume = Reanudar
 # $error is the system's own error text, in English.

@@ -359,7 +359,8 @@ rec-low-disk = Lite utrymme
 rec-low-disk-hint = Lite ledigt utrymme: stoppar av sig själv under 500 MB
 rec-mute = Stäng av mikrofonen
 rec-unmute = Slå på mikrofonen
-rec-recording-computer-audio = Spelar in datorljud
+rec-mute-computer-audio = Stäng av datorljudet
+rec-unmute-computer-audio = Slå på datorljudet
 rec-pause = Pausa
 rec-resume = Fortsätt
 # $error is the system's own error text, in English.

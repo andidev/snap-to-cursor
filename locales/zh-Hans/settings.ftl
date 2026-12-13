@@ -359,7 +359,8 @@ rec-low-disk = 空间不足
 rec-low-disk-hint = 磁盘空间不足：低于 500 MB 时会自动停止
 rec-mute = 麦克风静音
 rec-unmute = 取消麦克风静音
-rec-recording-computer-audio = 正在录制电脑音频
+rec-mute-computer-audio = 电脑音频静音
+rec-unmute-computer-audio = 取消电脑音频静音
 rec-pause = 暂停
 rec-resume = 继续
 # $error is the system's own error text, in English.
