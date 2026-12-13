@@ -53,24 +53,73 @@ export function blendFor(lightness: number | null): MarkerBlend {
 }
 
 /**
- * The blend for highlight `m`, from what `ctx` holds under it now (the image and any Hide). Only
- * points inside the `image` (w×h, in the marks' pixels) count. Any failure gives multiply.
+ * The blend for highlight `m`, read from `ground`: the image and any Hide, in image pixels (see
+ * `groundFor`). Only points inside the `image` (w×h) count, one pixel each. Any failure gives multiply.
  */
-export function groundBlend(ctx: CanvasRenderingContext2D, m: PencilMark, image: { w: number; h: number }): MarkerBlend {
+export function groundBlend(ground: CanvasRenderingContext2D, m: PencilMark, image: { w: number; h: number }): MarkerBlend {
   try {
-    const t = ctx.getTransform?.() ?? { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
-    const device = samplePoints(m.points)
-      .filter((p) => p.x >= 0 && p.y >= 0 && p.x < image.w && p.y < image.h)
-      .map((p) => ({ x: Math.floor(t.a * p.x + t.c * p.y + t.e), y: Math.floor(t.b * p.x + t.d * p.y + t.f) }));
-    if (!device.length) return "multiply";
-    const x0 = Math.min(...device.map((p) => p.x));
-    const y0 = Math.min(...device.map((p) => p.y));
-    const w = Math.max(...device.map((p) => p.x)) - x0 + 1;
-    const h = Math.max(...device.map((p) => p.y)) - y0 + 1;
-    const data = ctx.getImageData(x0, y0, w, h)?.data;
-    if (!data) return "multiply";
-    return blendFor(averageLightness(data, device.map((p) => ((p.y - y0) * w + (p.x - x0)) * 4)));
+    const pixels: number[] = [];
+    for (const p of samplePoints(m.points)) {
+      if (p.x < 0 || p.y < 0 || p.x >= image.w || p.y >= image.h) continue;
+      const data = ground.getImageData(Math.floor(p.x), Math.floor(p.y), 1, 1)?.data;
+      if (!data) return "multiply";
+      pixels.push(data[0], data[1], data[2], data[3]);
+    }
+    return blendFor(averageLightness(pixels, pixels.map((_, i) => i).filter((i) => i % 4 === 0)));
   } catch {
     return "multiply";
   }
+}
+
+/** Each highlight's blend, kept while the highlight and the ground under it stay the same. */
+const blends = new WeakMap<PencilMark, { ground: CanvasRenderingContext2D; blend: MarkerBlend }>();
+
+/**
+ * The blend for highlight `m` on `ground`, read once per highlight: marks are replaced, never
+ * changed, so an unchanged highlight is the same object on the next redraw. No ground: multiply.
+ */
+export function blendOf(ground: CanvasRenderingContext2D | null, m: PencilMark): MarkerBlend {
+  if (!ground) return "multiply";
+  const kept = blends.get(m);
+  if (kept && kept.ground === ground) return kept.blend;
+  const blend = groundBlend(ground, m, { w: ground.canvas.width, h: ground.canvas.height });
+  blends.set(m, { ground, blend });
+  return blend;
+}
+
+function scratchCanvas(w: number, h: number): CanvasRenderingContext2D | null {
+  if (typeof document === "undefined") return null;
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(w));
+  c.height = Math.max(1, Math.round(h));
+  try {
+    return c.getContext("2d", { willReadFrequently: true });
+  } catch {
+    return null;
+  }
+}
+
+/** Each image's ground, for the Hide marks it was painted with (`key`). */
+const grounds = new WeakMap<object, { key: string; ctx: CanvasRenderingContext2D | null }>();
+
+/**
+ * The image with its Hide marks painted on a w×h canvas kept for reading pixels, in image pixels,
+ * whatever the editor's zoom or offset, so the editor and the export read the same pixels.
+ * `paint` draws them; it runs again only when `img` or the Hide marks (`key`) change.
+ */
+export function groundFor(
+  img: object,
+  key: string,
+  w: number,
+  h: number,
+  paint: (ground: CanvasRenderingContext2D) => void,
+  make: (w: number, h: number) => CanvasRenderingContext2D | null = scratchCanvas,
+): CanvasRenderingContext2D | null {
+  const full = `${w}x${h}:${key}`;
+  const kept = grounds.get(img);
+  if (kept && kept.key === full) return kept.ctx;
+  const ctx = make(w, h);
+  if (ctx) paint(ctx);
+  grounds.set(img, { key: full, ctx });
+  return ctx;
 }

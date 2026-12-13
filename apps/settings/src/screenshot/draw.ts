@@ -3,7 +3,7 @@
 import { paintHide } from "./hide";
 import { curveSegments, headFrom } from "./curve";
 import { markBounds } from "./gesture";
-import { groundBlend, MARKER_ALPHA } from "./marker";
+import { blendOf, groundFor, MARKER_ALPHA } from "./marker";
 import { arrowPoints, COLORS, isHighlight, MARKER_COLORS, markerWidth, normalizeBox, SIZE_SCALE, stepLabel, stepLabels, type ArrowMark, type Box, type Color, type Mark, type Measure, type Pt, type Size, type StepMark } from "./marks";
 import { layoutText, LINE_HEIGHT } from "./text";
 
@@ -138,8 +138,21 @@ export function drawDoc(
 
   // Highlights: right after Hide, under every other mark. Each picks its blend from the image and
   // Hide under it, all before any is painted, so one highlight never sways another.
+  // The ground they read is kept apart from this canvas (see marker.ts), so a redraw reads nothing
+  // for highlights that have not changed.
   const highlights = marks.filter(isHighlight).filter((m) => MARKER_COLORS.includes(m.color));
-  const blends = highlights.map((m) => groundBlend(ctx, m, { w: frame.w, h: frame.h }));
+  const hides = marks.filter((m) => m.kind === "blur");
+  const ground = highlights.length
+    ? groundFor(img, JSON.stringify(hides), frame.w, frame.h, (g) => {
+        g.drawImage(img, 0, 0);
+        for (const m of hides) {
+          if (m.kind !== "blur") continue;
+          const r = clampToCanvas(normalizeBox(m.rect), frame.w, frame.h);
+          if (r) paintHide(g, img, m.id, m.look ?? "blur", r, frame.w, frame.h, density);
+        }
+      })
+    : null;
+  const blends = highlights.map((m) => blendOf(ground, m));
   highlights.forEach((m, i) => {
     ctx.save();
     ctx.globalCompositeOperation = blends[i];

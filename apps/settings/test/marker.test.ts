@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { averageLightness, blendFor, groundBlend, samplePoints } from "../src/screenshot/marker";
+import { averageLightness, blendFor, blendOf, groundBlend, groundFor, samplePoints } from "../src/screenshot/marker";
 import type { PencilMark } from "../src/screenshot/marks";
 
 const identity = () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
@@ -57,5 +57,54 @@ describe("marker blend", () => {
       getTransform: identity,
     } as unknown as CanvasRenderingContext2D;
     expect(groundBlend(ctx, stroke([{ x: 1, y: 1 }, { x: 8, y: 8 }]), { w: 10, h: 10 })).toBe("multiply");
+  });
+});
+
+describe("marker blend caching", () => {
+  /** A ground that counts its pixel reads: every pixel black. */
+  function countingGround() {
+    let reads = 0;
+    const ctx = {
+      canvas: { width: 10, height: 10 },
+      getImageData: (_x: number, _y: number, w: number, h: number) => {
+        reads++;
+        return { data: new Uint8ClampedArray(w * h * 4).map((_, i) => (i % 4 === 3 ? 255 : 0)), width: w, height: h };
+      },
+    } as unknown as CanvasRenderingContext2D;
+    return { ctx, reads: () => reads };
+  }
+
+  it("blendOf_reads_a_highlight_once_until_it_changes", () => {
+    const g = countingGround();
+    const m = stroke([{ x: 1, y: 1 }, { x: 8, y: 1 }]);
+    expect(blendOf(g.ctx, m)).toBe("screen");
+    const first = g.reads();
+    expect(first).toBeGreaterThan(0);
+    expect(blendOf(g.ctx, m)).toBe("screen");
+    expect(g.reads()).toBe(first);
+    blendOf(g.ctx, { ...m });
+    expect(g.reads()).toBeGreaterThan(first);
+  });
+
+  it("blendOf_without_a_ground_is_multiply", () => {
+    expect(blendOf(null, stroke([{ x: 1, y: 1 }, { x: 8, y: 1 }]))).toBe("multiply");
+  });
+
+  it("groundFor_paints_once_per_image_and_hide_set", () => {
+    const img = {};
+    let made = 0;
+    let painted = 0;
+    const make = () => {
+      made++;
+      return { canvas: { width: 10, height: 10 } } as unknown as CanvasRenderingContext2D;
+    };
+    const paint = () => {
+      painted++;
+    };
+    const a = groundFor(img, "hides-a", 10, 10, paint, make);
+    expect(groundFor(img, "hides-a", 10, 10, paint, make)).toBe(a);
+    expect([made, painted]).toEqual([1, 1]);
+    groundFor(img, "hides-b", 10, 10, paint, make);
+    expect(painted).toBe(2);
   });
 });
