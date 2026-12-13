@@ -26,15 +26,126 @@ const LEGACY_FOR: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 /// `touch` writes `phones.json` at most this often; last-seen times in between live in memory.
 const TOUCH_WRITE_EVERY: Duration = Duration::from_secs(60);
 
+/// What a phone is, as neutral codes (never client text): the label is built from these in the
+/// owner's current language whenever it is shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Device {
+    pub kind: DeviceKind,
+    /// One of [`BROWSERS`]; anything else is never stored or shown.
+    #[serde(default)]
+    pub browser: Option<String>,
+    /// The page runs as a Home Screen app.
+    #[serde(default)]
+    pub home_screen: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceKind {
+    Iphone,
+    Ipad,
+    Android,
+    Mac,
+    #[serde(other)]
+    Phone,
+}
+
+/// A bare User-Agent, no page `label`.
+impl From<&str> for Device {
+    fn from(user_agent: &str) -> Device {
+        Device::from_request(user_agent, None)
+    }
+}
+
+const BROWSERS: [&str; 4] = ["Chrome", "Firefox", "Edge", "Safari"];
+
+impl Device {
+    /// From a User-Agent and the page's own `label` (only `home_screen` is honoured).
+    pub fn from_request(user_agent: &str, label: Option<&str>) -> Device {
+        let ua = user_agent;
+        let kind = if ua.contains("iPhone") {
+            DeviceKind::Iphone
+        } else if ua.contains("iPad") {
+            DeviceKind::Ipad
+        } else if ua.contains("Android") {
+            DeviceKind::Android
+        } else if ua.contains("Macintosh") {
+            DeviceKind::Mac
+        } else {
+            DeviceKind::Phone
+        };
+        let browser = if ua.contains("CriOS") {
+            Some("Chrome")
+        } else if ua.contains("FxiOS") || ua.contains("Firefox") {
+            Some("Firefox")
+        } else if ua.contains("EdgiOS") || ua.contains("EdgA") || ua.contains("Edg/") {
+            Some("Edge")
+        } else if ua.contains("Chrome") {
+            Some("Chrome")
+        } else if ua.contains("Safari") {
+            Some("Safari")
+        } else {
+            None
+        };
+        Device {
+            kind,
+            browser: browser.map(str::to_string),
+            home_screen: label == Some(crate::pair_requests::HOME_SCREEN),
+        }
+    }
+
+    /// The label in the owner's current language.
+    pub fn label_now(&self) -> String {
+        self.label_in(&crate::i18n::current())
+    }
+
+    /// The label in language `tag`, such as "iPhone \u{b7} Safari".
+    pub fn label_in(&self, tag: &str) -> String {
+        let t = |id: &str| crate::i18n::format_in(tag, id, &[]);
+        let name = match self.kind {
+            DeviceKind::Iphone => "iPhone".to_string(),
+            DeviceKind::Ipad => "iPad".to_string(),
+            DeviceKind::Android => t("pair-device-android"),
+            DeviceKind::Mac => "Mac".to_string(),
+            DeviceKind::Phone => t("pair-device-phone"),
+        };
+        if self.home_screen {
+            return format!("{name} \u{b7} {}", t("pair-device-home-screen"));
+        }
+        match self.browser.as_deref().filter(|b| BROWSERS.contains(b)) {
+            Some(b) => format!("{name} \u{b7} {b}"),
+            None => name,
+        }
+    }
+}
+
 /// One paired phone. `Debug` leaves the key out.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PhoneEntry {
     pub id: String,
     pub key: [u8; 32],
+    /// Rendered when it paired (or as stored, for a phone without a `device`); show
+    /// [`PhoneEntry::label_in`] instead.
     pub label: String,
+    pub device: Option<Device>,
     pub paired_at: SystemTime,
     pub moved_over: Option<SystemTime>,
     pub last_seen: Option<SystemTime>,
+}
+
+impl PhoneEntry {
+    /// The label in language `tag`: built from `device`, else the stored text.
+    pub fn label_in(&self, tag: &str) -> String {
+        match &self.device {
+            Some(d) => d.label_in(tag),
+            None => self.label.clone(),
+        }
+    }
+
+    /// The label in the owner's current language.
+    pub fn label_now(&self) -> String {
+        self.label_in(&crate::i18n::current())
+    }
 }
 
 impl fmt::Debug for PhoneEntry {
@@ -76,6 +187,9 @@ struct StoredPhone {
     /// base64url.
     key: String,
     label: String,
+    /// Neutral codes the label is built from; absent in files an older version wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device: Option<Device>,
     paired_at_ms: u64,
     moved_over_ms: Option<u64>,
     last_seen_ms: Option<u64>,
@@ -167,6 +281,7 @@ impl StoredPhone {
             id: self.id.clone(),
             key,
             label: self.label.clone(),
+            device: self.device.clone(),
             paired_at: from_ms(self.paired_at_ms),
             moved_over: self.moved_over_ms.map(from_ms),
             last_seen: self.last_seen_ms.map(from_ms),
@@ -178,6 +293,7 @@ impl StoredPhone {
             id: e.id.clone(),
             key: URL_SAFE_NO_PAD.encode(e.key),
             label: e.label.clone(),
+            device: e.device.clone(),
             paired_at_ms: to_ms(e.paired_at),
             moved_over_ms: e.moved_over.map(to_ms),
             last_seen_ms: e.last_seen.map(to_ms),
@@ -359,11 +475,34 @@ impl Phones {
 
     /// Adds a phone with its agreed key. `moved_over`: it paired with the old token.
     pub fn add(&self, key: [u8; 32], label: String, moved_over: bool) -> io::Result<PhoneEntry> {
+        self.add_phone(key, label, None, moved_over)
+    }
+
+    /// Like [`Phones::add`], for a phone described by neutral codes: its label follows the
+    /// owner's language. Stored `label` is the current rendering, for older versions.
+    pub fn add_device(
+        &self,
+        key: [u8; 32],
+        device: Device,
+        moved_over: bool,
+    ) -> io::Result<PhoneEntry> {
+        let label = device.label_in(&crate::i18n::current());
+        self.add_phone(key, label, Some(device), moved_over)
+    }
+
+    fn add_phone(
+        &self,
+        key: [u8; 32],
+        label: String,
+        device: Option<Device>,
+        moved_over: bool,
+    ) -> io::Result<PhoneEntry> {
         let now = SystemTime::now();
         let entry = PhoneEntry {
             id: random_b64(12),
             key,
             label,
+            device,
             paired_at: now,
             moved_over: moved_over.then_some(now),
             last_seen: None,
@@ -384,13 +523,18 @@ impl Phones {
 
     /// The phones in the order they paired.
     pub fn list(&self) -> Vec<PhoneView> {
+        self.list_in(&crate::i18n::current())
+    }
+
+    /// [`Phones::list`] with labels in language `tag`.
+    pub fn list_in(&self, tag: &str) -> Vec<PhoneView> {
         let inner = self.inner.lock().unwrap();
         inner
             .phones
             .iter()
             .map(|p| PhoneView {
                 id: p.id.clone(),
-                label: p.label.clone(),
+                label: p.label_in(tag),
                 paired_at_ms: to_ms(p.paired_at),
                 moved_over_ms: p.moved_over.map(to_ms),
                 last_seen_ms: p.last_seen.map(to_ms),
@@ -837,5 +981,60 @@ mod tests {
         assert!(printed.contains("iPhone · Safari"));
         // `[171, 171, …]` is how a derived Debug would print the key.
         assert!(!printed.contains("171, 171"), "{printed}");
+    }
+
+    const UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile/15E148 Safari/537.36";
+
+    #[test]
+    fn a_phones_label_follows_the_language_and_no_user_agent_is_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phones::load_or_create(dir.path()).unwrap();
+        p.add_device([3; 32], Device::from_request(UA, None), false)
+            .unwrap();
+        assert_eq!(p.list_in("en")[0].label, "Android phone \u{b7} Chrome");
+        assert_eq!(p.list_in("sv")[0].label, "Android-telefon \u{b7} Chrome");
+        let raw = std::fs::read_to_string(dir.path().join("phones.json")).unwrap();
+        assert!(
+            !raw.contains("Mobile/15E148") && !raw.contains("Pixel"),
+            "{raw}"
+        );
+        drop(p);
+        let p = Phones::load_or_create(dir.path()).unwrap();
+        assert_eq!(p.list_in("sv")[0].label, "Android-telefon \u{b7} Chrome");
+    }
+
+    #[test]
+    fn a_phone_stored_without_a_device_keeps_its_label() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phones::load_or_create(dir.path()).unwrap();
+        let a = p.add([4; 32], "Old Label".into(), false).unwrap();
+        drop(p);
+        // The previous version's file: no `device` field at all.
+        let mut json = on_disk(dir.path());
+        assert!(json["phones"][0].get("device").is_none());
+        json["phones"][0]["label"] = "Android phone \u{b7} Chrome".into();
+        std::fs::write(dir.path().join("phones.json"), json.to_string()).unwrap();
+        let p = Phones::load_or_create(dir.path()).unwrap();
+        assert_eq!(p.get(&a.id).unwrap().device, None);
+        assert_eq!(p.list_in("sv")[0].label, "Android phone \u{b7} Chrome");
+    }
+
+    #[test]
+    fn legacy_live_ends_at_until() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |until: SystemTime| {
+            std::fs::write(
+                dir.path().join("legacy.json"),
+                format!(r#"{{"token":"old","until":{}}}"#, ms(until)),
+            )
+            .unwrap();
+        };
+        write(SystemTime::now() + DAY);
+        let p = Phones::load_or_create(dir.path()).unwrap();
+        assert!(p.legacy_live());
+        // Time passes: the stored end is now behind us.
+        p.inner.lock().unwrap().legacy.as_mut().unwrap().until = ms(SystemTime::now() - DAY);
+        assert!(!p.legacy_live());
+        assert!(!dir.path().join("legacy.json").exists());
     }
 }

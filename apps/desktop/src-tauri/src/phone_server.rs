@@ -28,7 +28,7 @@ use crate::delivery::{
     DeliverySettings, DeliveryView, LatestCapture, PasteInput,
 };
 use crate::media::{to_agent_jpeg, MediaBackend};
-use crate::pair_requests::{phone_label, PairRequests, Poll};
+use crate::pair_requests::{Device, PairRequests, Poll};
 use crate::phone_auth::{
     self, time_ms, verify_events, verify_piece_headers, verify_request, Replay, Verified,
     SEALED_BODY_LIMIT,
@@ -935,14 +935,17 @@ fn add_phone(
     state: &PhoneState,
     key: [u8; 32],
     mac_pub: &[u8; 32],
-    label: String,
+    device: Device,
     moved_over: bool,
 ) -> Result<serde_json::Value, Response> {
-    let entry = state.phones.add(key, label, moved_over).map_err(|e| {
-        eprintln!("could not save a paired phone: {e}");
-        pair_refused(StatusCode::INTERNAL_SERVER_ERROR)
-    })?;
-    (state.on_phone_paired)(&entry.label);
+    let entry = state
+        .phones
+        .add_device(key, device, moved_over)
+        .map_err(|e| {
+            eprintln!("could not save a paired phone: {e}");
+            pair_refused(StatusCode::INTERNAL_SERVER_ERROR)
+        })?;
+    (state.on_phone_paired)(&entry.label_now());
     Ok(serde_json::json!({
         "phone_id": entry.id,
         "mac_pub": URL_SAFE_NO_PAD.encode(mac_pub),
@@ -1008,8 +1011,8 @@ async fn pair_key(State(state): State<PhoneState>, headers: HeaderMap, body: Byt
             );
         }
     }
-    let label = phone_label(user_agent(&headers), body.label.as_deref());
-    let answer = match add_phone(&state, key, &mac.public, label, moved_over) {
+    let device = Device::from_request(user_agent(&headers), body.label.as_deref());
+    let answer = match add_phone(&state, key, &mac.public, device, moved_over) {
         Ok(answer) => answer,
         Err(res) => return res,
     };
@@ -1049,10 +1052,11 @@ async fn open_pair_request(State(state): State<PhoneState>, req: Request) -> Res
     if agree(&phone_pub, &[]).is_none() {
         return pair_refused(StatusCode::BAD_REQUEST);
     }
-    match state
-        .pair_requests
-        .create(phone_label(&ua, body.label.as_deref()), peer, phone_pub)
-    {
+    match state.pair_requests.create(
+        Device::from_request(&ua, body.label.as_deref()),
+        peer,
+        phone_pub,
+    ) {
         Ok(req) => {
             if req.first {
                 (state.on_pair_request)();

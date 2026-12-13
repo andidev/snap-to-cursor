@@ -159,7 +159,8 @@ export class FakeComputer {
     const count = Math.ceil(upload.size / PIECE_BYTES);
     if (!(n < count)) return new Response("Past the end", { status: 400 });
     const last = n === count - 1 ? "1" : "0";
-    if (h["X-Seal"] || !(body instanceof Uint8Array)) return json(400, { reason: "bad_piece" });
+    // Like the real route, an `X-Seal` header on a piece is not looked at.
+    if (!(body instanceof Uint8Array)) return json(400, { reason: "bad_piece" });
     const plain = openRaw(key, aad(["piece", id, String(n), last, h["X-Time"], h["X-Nonce"]]), body);
     if (!plain) return json(400, { reason: "bad_piece" });
     if (plain.length !== Math.min(PIECE_BYTES, upload.size - n * PIECE_BYTES)) {
