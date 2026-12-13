@@ -73,6 +73,8 @@ settings-allow-ellipsis = 許可…
 
 settings-group-update = アップデート
 settings-group-phone = スマートフォン
+settings-tab-capture = キャプチャ
+settings-sections = 設定のセクション
 settings-group-saving = 保存
 settings-group-screenshots = スクリーンショット
 settings-group-recordings = 画面録画
@@ -140,14 +142,11 @@ settings-screenshots-need-desktop = スクリーンショットにはデスク�
 settings-format = フォーマット
 settings-start-recording = 録画の開始
 # "T" is the key that switches the choice in the area picker; keep it as T.
-settings-start-recording-detail = 範囲を選んだ後。範囲選択中は T で切り替え
+settings-start-recording-detail = 範囲選択中は T で切り替え
 settings-start-now = すぐに
-settings-start-countdown = カウントダウン後
+settings-start-countdown-seconds = { $seconds } 秒のカウントダウン後
 settings-start-key = キーを押したとき
-settings-count-down-from = カウントダウン
-# $seconds is a whole number.
-settings-countdown-seconds = { $seconds } 秒
-settings-computer-audio = コンピュータの音声を録音
+settings-computer-audio = コンピュータの音声
 settings-computer-audio-detail = マイクではなく、アプリからの音
 settings-microphone = マイク
 settings-microphone-denied = マイクへのアクセスがオフのため、録画に声は入りません。
@@ -197,6 +196,14 @@ settings-confirm = 確認
 settings-cancel = キャンセル
 # $date is a short date like "12 Dec"; $when is "now" or "5 minutes ago".
 settings-phones = スマートフォン
+settings-phones-paired = { $count ->
+    [one] { $count } 台のスマートフォンをペアリング済み
+   *[other] { $count } 台のスマートフォンをペアリング済み
+}
+settings-connect-another-phone = 別のスマートフォンを接続…
+settings-permissions-all-allowed = すべて許可済み
+settings-show-all = すべて表示 ›
+settings-show-less = 表示を減らす
 settings-phone-paired = { $date }にペアリング
 settings-phone-moved-over = { $date }に移行
 settings-phone-seen = 最終確認：{ $when }
@@ -256,6 +263,13 @@ editor-mark = マーク
 editor-marks = { $count } 個のマーク
 editor-delete = 削除
 editor-delete-all = すべて削除
+editor-discard = 破棄
+editor-discard-hint = 破棄 (Esc)
+editor-discard-ask = 破棄しますか？
+editor-undo = 取り消す
+editor-undo-hint = 取り消す ({ $keys })
+editor-redo = やり直す
+editor-redo-hint = やり直す ({ $keys })
 editor-tool-arrow = 矢印
 editor-tool-rectangle = 四角形
 editor-tool-text = テキスト
@@ -282,10 +296,10 @@ picker-hint = <b>クリック：</b>{ $target ->
         [records] {" "}· その後録画
        *[nothing] {""}
     }
-picker-start-now = すぐ
+picker-start-now = すぐに
 # $seconds is a whole number.
 picker-start-countdown = { $seconds } 秒
-picker-start-key = キーで
+picker-start-key = キーを押したとき
 picker-start-now-hint = 選んだらすぐに録画します（クリック：先にカウントダウン）
 picker-start-countdown-hint = 録画前に { $seconds } 秒カウントダウンします。どのキーでもキャンセル（長さは設定で変更。クリック：キーで開始）
 picker-start-key-hint = 選んだ後に待機します。どのキーでも開始、Esc でキャンセル（クリック：すぐに録画）
@@ -301,6 +315,8 @@ picker-computer-audio = コンピュータの音声
 picker-computer-audio-on = コンピュータの音声 オン：通話相手の声などアプリの音を録音（クリックでオフ）
 picker-computer-audio-off = コンピュータの音声 オフ：クリックすると通話相手の声などアプリの音を録音
 picker-computer-audio-echo = スピーカー使用中：マイクが通話音声も拾うため、エコーになることがあります。ヘッドホンを使ってください
+# Under the Mic and Computer audio buttons when the Mac plays through speakers.
+rec-echo-note = スピーカー使用中：エコーの可能性。ヘッドホンを使ってください
 picker-show-clicks = クリックを表示
 picker-show-clicks-hint = クリックを表示：クリックした場所にリングを描いてビデオに残します。エージェントには常にクリックがテキストで渡されます。
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
@@ -326,13 +342,8 @@ rec-start-recording = 録画を開始
 rec-any-key-cancels = どのキーでもキャンセル
 rec-any-key-starts = どのキーでも開始 · Esc でキャンセル
 rec-keys-elsewhere = キー入力が別のアプリに送られています · ここをクリック
-rec-microphone = マイク
 # Short for microphone, on a small button.
 rec-mic = マイク
-rec-mic-on = マイク オン（クリックでオフ）
-rec-mic-off = マイク オフ（クリックでオン）
-# After a button's name when the setting is off, like "Mic off".
-rec-off = オフ
 rec-record = 録画
 rec-record-hint = 録画（Enter）
 # $error is the system's own error text, in English.
@@ -353,7 +364,7 @@ rec-restart = やり直す
 rec-go-back = 戻る
 rec-keep-recording = 録画を続ける
 # Keep <key> and </key> around the key's name.
-rec-esc-goes-back = <key>Esc</key> で戻る
+rec-esc-goes-back = <key>Esc</key> で範囲の選択に戻る
 rec-stop = 停止
 rec-low-disk = 容量不足
 rec-low-disk-hint = ディスクの空き容量が不足しています：500 MB を下回ると自動的に停止します

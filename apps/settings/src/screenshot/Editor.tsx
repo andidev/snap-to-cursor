@@ -306,6 +306,9 @@ function ScreenshotEditor() {
   /** Done is running, or the editor is going away: input is ignored. */
   const finishing = useRef(false);
   const [cursor, setCursor] = useState("crosshair");
+  /** The Discard button was clicked once: a second click, while it says "Discard?", discards. */
+  const [discardAsked, setDiscardAsked] = useState(false);
+  const discardTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** Esc was pressed once with marks drawn: a second Esc, while this shows, discards. */
   const [escArmed, setEscArmed] = useState(false);
   // How to draw, for the first seconds of each screenshot: gone sooner at the first mark.
@@ -981,6 +984,22 @@ function ScreenshotEditor() {
       <EditorBar
         tool={tool}
         onTool={setTool}
+        canUndo={history.current.canUndo && !edit}
+        canRedo={history.current.canRedo && !edit}
+        onUndo={() => setDoc(history.current.undo())}
+        onRedo={() => setDoc(history.current.redo())}
+        armed={discardAsked}
+        onDiscard={() => {
+          // A click always asks first (the button turns red and says "Discard?"); the second,
+          // within a few seconds, discards. Esc keeps its own rule (asks only with marks).
+          if (discardAsked) {
+            discard();
+            return;
+          }
+          setDiscardAsked(true);
+          if (discardTimer.current) clearTimeout(discardTimer.current);
+          discardTimer.current = setTimeout(() => setDiscardAsked(false), ESC_AGAIN_MS);
+        }}
         folderName={init?.folder_name ?? t("settings-downloads")}
         error={error}
         busy={busy}
@@ -1415,22 +1434,65 @@ function TrashIcon() {
   );
 }
 
-/** The bar's tools, each with the letter key that picks it. */
+/** A 16 pt line icon on the 24 grid, in the button's colour. */
+function ToolIcon({ d }: { d: ReactNode }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {d}
+    </svg>
+  );
+}
+
+const TOOL_ICONS: Record<Tool, ReactNode> = {
+  arrow: <path d="M6 18L18 6M9.5 6H18v8.5" />,
+  box: <rect x="4" y="5.5" width="16" height="13" rx="2" />,
+  text: <path d="M5.5 7V5.5h13V7M12 5.5v13M9 18.5h6" />,
+  step: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M10.5 9.5L12.5 8v8" />
+    </>
+  ),
+  pencil: <path d="M4.5 19.5l1-4L16 5l3 3L8.5 18.5zM14 7l3 3" />,
+  marker: <path d="M4 20h8M8.5 15.5L16.5 5l3 3-9.5 8.5H8.5z" />,
+  blur: (
+    <>
+      <rect x="4" y="4" width="16" height="16" rx="2" />
+      <path d="M4 9.5h16M4 14.5h16M9.5 4v16M14.5 4v16" />
+    </>
+  ),
+};
+
+const UNDO_ICON = <path d="M9 14L4.5 9.5 9 5M4.5 9.5H14a5.5 5.5 0 0 1 0 11h-3" />;
+const REDO_ICON = <path d="M15 14l4.5-4.5L15 5M19.5 9.5H10a5.5 5.5 0 0 0 0 11h3" />;
+/** A trash can, as on the recording pill and the mark menu: Discard deletes the capture. */
+const DISCARD_ICON = <path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13" />;
+
 /** The tools, each with its key; Arrow also answers to Figma's L (line) and ⇧L (arrow). */
-const tools = (t: TFn): { tool: Tool; glyph: string; label: string; key: string; alias?: string; title?: string }[] => [
-  { tool: "arrow", glyph: "↗", label: t("editor-tool-arrow"), key: "A", alias: "L" },
-  { tool: "box", glyph: "▢", label: t("editor-tool-rectangle"), key: "R" },
-  { tool: "text", glyph: "T", label: t("editor-tool-text"), key: "T" },
-  { tool: "step", glyph: "①", label: t("editor-tool-step"), key: "N", title: t("editor-tool-step-hint") },
-  { tool: "pencil", glyph: "✎", label: t("editor-tool-pencil"), key: "P" },
-  { tool: "marker", glyph: "▬", label: t("editor-tool-marker"), key: "M", title: t("editor-tool-marker-hint") },
-  { tool: "blur", glyph: "▦", label: t("editor-tool-hide"), key: "H", title: t("editor-tool-hide-hint") },
+const tools = (t: TFn): { tool: Tool; label: string; key: string; alias?: string; title?: string }[] => [
+  { tool: "arrow", label: t("editor-tool-arrow"), key: "A", alias: "L" },
+  { tool: "box", label: t("editor-tool-rectangle"), key: "R" },
+  { tool: "text", label: t("editor-tool-text"), key: "T" },
+  { tool: "step", label: t("editor-tool-step"), key: "N", title: t("editor-tool-step-hint") },
+  { tool: "pencil", label: t("editor-tool-pencil"), key: "P" },
+  { tool: "marker", label: t("editor-tool-marker"), key: "M", title: t("editor-tool-marker-hint") },
+  { tool: "blur", label: t("editor-tool-hide"), key: "H", title: t("editor-tool-hide-hint") },
 ];
 
-/** The floating bar: tools and Done. Drag it by its background. */
+/**
+ * The floating bar: Discard, the tools, Undo and Redo, and Done. Drag it by its background. The
+ * tools are icons with their keys; each name is in its tooltip, so the bar stays the same width
+ * whichever tool is picked and has room for more.
+ */
 function EditorBar({
   tool,
   onTool,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+  armed,
+  onDiscard,
   folderName,
   error,
   busy,
@@ -1438,6 +1500,13 @@ function EditorBar({
 }: {
   tool: Tool;
   onTool: (t: Tool) => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
+  /** A first click on Discard asked: the next discards. */
+  armed: boolean;
+  onDiscard: () => void;
   folderName: string;
   error: string | null;
   busy: boolean;
@@ -1446,6 +1515,17 @@ function EditorBar({
   const t = useT();
   return (
     <FrostedBar error={error}>
+      <button
+        type="button"
+        aria-label={t("editor-discard")}
+        title={t("editor-discard-hint")}
+        onClick={onDiscard}
+        className={armed ? `${toolButton(false)} !bg-danger font-semibold !text-white` : toolButton(false)}
+      >
+        <ToolIcon d={DISCARD_ICON} />
+        {armed && <span>{t("editor-discard-ask")}</span>}
+      </button>
+      <BarDivider />
       <div className={TOOL_GROUP}>
         {tools(t).map((b) => (
           <button
@@ -1458,15 +1538,20 @@ function EditorBar({
             onClick={() => onTool(b.tool)}
             className={toolButton(tool === b.tool)}
           >
-            <span aria-hidden="true">{b.glyph}</span>
-            {/* In a narrow window only the icon and key stay; the name is in the tooltip. */}
-            <span className="max-[720px]:hidden">{b.label}</span>
+            <ToolIcon d={TOOL_ICONS[b.tool]} />
             <kbd aria-hidden="true" className={keyCap(tool === b.tool)}>
               {b.key}
             </kbd>
           </button>
         ))}
       </div>
+      <BarDivider />
+      <button type="button" aria-label={t("editor-undo")} title={t("editor-undo-hint", { keys: `${modPrefix()}Z` })} disabled={!canUndo} onClick={onUndo} className={toolButton(false)}>
+        <ToolIcon d={UNDO_ICON} />
+      </button>
+      <button type="button" aria-label={t("editor-redo")} title={t("editor-redo-hint", { keys: `${shiftPrefix()}${modPrefix()}Z` })} disabled={!canRedo} onClick={onRedo} className={toolButton(false)}>
+        <ToolIcon d={REDO_ICON} />
+      </button>
       <DoneButton busy={busy} onDone={onDone} folder={folderName} />
     </FrostedBar>
   );

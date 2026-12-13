@@ -73,6 +73,8 @@ settings-allow-ellipsis = Tillåt…
 
 settings-group-update = Uppdatering
 settings-group-phone = Telefon
+settings-tab-capture = Bild och video
+settings-sections = Inställningarnas delar
 settings-group-saving = Spara
 settings-group-screenshots = Skärmbilder
 settings-group-recordings = Skärminspelningar
@@ -140,14 +142,11 @@ settings-screenshots-need-desktop = Skärmbilder kräver en skrivbordssession.
 settings-format = Format
 settings-start-recording = Starta inspelning
 # "T" is the key that switches the choice in the area picker; keep it as T.
-settings-start-recording-detail = När området är valt; T i väljaren växlar
+settings-start-recording-detail = T i väljaren växlar
 settings-start-now = Direkt
-settings-start-countdown = Efter nedräkning
+settings-start-countdown-seconds = Efter { $seconds } s nedräkning
 settings-start-key = Vid tangenttryck
-settings-count-down-from = Räkna ned från
-# $seconds is a whole number.
-settings-countdown-seconds = { $seconds } s
-settings-computer-audio = Spela in datorljud
+settings-computer-audio = Datorljud
 settings-computer-audio-detail = Ljud från appar, inte mikrofonen
 settings-microphone = Mikrofon
 settings-microphone-denied = Mikrofonåtkomst är av; inspelningarna saknar röst.
@@ -197,6 +196,14 @@ settings-confirm = Bekräfta
 settings-cancel = Avbryt
 # $date is a short date like "12 Dec"; $when is "now" or "5 minutes ago".
 settings-phones = Telefoner
+settings-phones-paired = { $count ->
+    [one] En telefon parkopplad
+   *[other] { $count } telefoner parkopplade
+}
+settings-connect-another-phone = Parkoppla en till telefon…
+settings-permissions-all-allowed = Allt tillåtet
+settings-show-all = Visa alla ›
+settings-show-less = Visa färre
 settings-phone-paired = Parkopplad { $date }
 settings-phone-moved-over = flyttad hit { $date }
 settings-phone-seen = sedd { $when }
@@ -256,6 +263,13 @@ editor-mark = Markering
 editor-marks = { $count } markeringar
 editor-delete = Radera
 editor-delete-all = Radera alla
+editor-discard = Släng
+editor-discard-hint = Släng (Esc)
+editor-discard-ask = Släng?
+editor-undo = Ångra
+editor-undo-hint = Ångra ({ $keys })
+editor-redo = Gör om
+editor-redo-hint = Gör om ({ $keys })
 editor-tool-arrow = Pil
 editor-tool-rectangle = Rektangel
 editor-tool-text = Text
@@ -282,10 +296,10 @@ picker-hint = <b>Klicka:</b> { $target ->
         [records] {" "}· sedan spelas det in
        *[nothing] {""}
     }
-picker-start-now = Nu
+picker-start-now = Direkt
 # $seconds is a whole number.
 picker-start-countdown = { $seconds } s
-picker-start-key = Vid tangent
+picker-start-key = Vid tangenttryck
 picker-start-now-hint = Spelar in så fort du har valt (klicka: räkna ned först)
 picker-start-countdown-hint = Räknar ned { $seconds } s innan inspelningen; valfri tangent avbryter (längden ställer du in i Inställningar; klicka: starta med en tangent)
 picker-start-key-hint = Väntar efter valet: valfri tangent startar, Esc avbryter (klicka: spela in direkt)
@@ -301,6 +315,8 @@ picker-computer-audio = Datorljud
 picker-computer-audio-on = Datorljud på: ljud från appar, som de andra i ett samtal (klicka för Av)
 picker-computer-audio-off = Datorljud av: klicka för att spela in ljud från appar, som de andra i ett samtal
 picker-computer-audio-echo = Högtalare på: mikrofonen hör samtalet också, så det kan eka. Använd hörlurar
+# Under the Mic and Computer audio buttons when the Mac plays through speakers.
+rec-echo-note = Högtalare på: kan eka. Använd hörlurar
 picker-show-clicks = Visa klick
 picker-show-clicks-hint = Visa klick: ritar en ring i videon där du klickar. Agenter får alltid klicken som text.
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
@@ -311,7 +327,7 @@ picker-photo = Foto
 picker-video = Video
 picker-full-screen = Hela skärmen
 picker-full-screen-hint = Ta hela skärmen (F)
-picker-cancel = avbryt
+picker-cancel = Avbryt
 picker-cancel-hint = Avbryt (Esc)
 
 ## Inspelning: området innan den startar, pillret medan den spelar in, och videoredigeraren
@@ -326,13 +342,8 @@ rec-start-recording = Starta inspelning
 rec-any-key-cancels = Valfri tangent avbryter
 rec-any-key-starts = Valfri tangent startar · Esc avbryter
 rec-keys-elsewhere = Tangenterna går till en annan app · klicka här
-rec-microphone = Mikrofon
 # Short for microphone, on a small button.
 rec-mic = Mick
-rec-mic-on = Mikrofon på (klicka för Av)
-rec-mic-off = Mikrofon av (klicka för att slå på)
-# After a button's name when the setting is off, like "Mic off".
-rec-off = av
 rec-record = Spela in
 rec-record-hint = Spela in (Enter)
 # $error is the system's own error text, in English.
@@ -353,7 +364,7 @@ rec-restart = Börja om
 rec-go-back = Gå tillbaka
 rec-keep-recording = Fortsätt spela in
 # Keep <key> and </key> around the key's name.
-rec-esc-goes-back = <key>Esc</key> går tillbaka
+rec-esc-goes-back = <key>Esc</key> tillbaka till att välja området
 rec-stop = Stoppa
 rec-low-disk = Lite utrymme
 rec-low-disk-hint = Lite ledigt utrymme: stoppar av sig själv under 500 MB

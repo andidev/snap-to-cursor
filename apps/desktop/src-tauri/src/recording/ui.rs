@@ -306,10 +306,11 @@ impl Recording {
             mic_muted: self.session.recording_mic_muted(),
             mic_permission: self.mic_permission_name(),
             computer_audio: cfg.computer_audio,
-            // Asked only when it matters: off the recording, with both sources on.
+            // Asked only when it matters: off the recording, with both sources on. The countdown
+            // too: a key start waits in it, with the same Mic and Computer audio buttons.
             speakers: cfg.computer_audio
                 && cfg.mic_device.is_some()
-                && matches!(phase, Phase::Idle | Phase::Ready)
+                && matches!(phase, Phase::Idle | Phase::Ready | Phase::Countdown)
                 && self.recorder.output_is_speakers(),
             show_clicks: cfg.show_clicks,
             clicks: self.recorder.sees_clicks(),
@@ -914,18 +915,21 @@ fn set_up_controls(app: &AppHandle, rec: Arc<Recording>) {
 }
 
 /// The mic the level meter opens now: the take's while it records the mic unmuted (for the
-/// pill), else the picker's (see [`crate::recording::meter::wanted`]) while idle.
+/// pill); before a take starts (the ready screen and its countdown), the one it will record, so
+/// its Mic button shows the level as the picker's does; else the picker's (see
+/// [`crate::recording::meter::wanted`]) while idle.
 fn meter_wants(rec: &Recording) -> Option<String> {
     if let Some(mic) = rec.session.metered_mic() {
         return Some(mic);
     }
+    let before_take = matches!(rec.session.current_phase(), Phase::Ready | Phase::Countdown);
     let video = crate::screenshot::ui::picking_video();
-    if !video || rec.session.current_phase() != Phase::Idle {
+    if !before_take && (!video || rec.session.current_phase() != Phase::Idle) {
         return None;
     }
     let cfg = rec.settings.get();
     let permission = rec.recorder.mic_permission();
-    crate::recording::meter::wanted(video, cfg.mic_device.as_deref(), permission)
+    crate::recording::meter::wanted(true, cfg.mic_device.as_deref(), permission)
 }
 
 fn register_shortcut(app: &AppHandle, rec: &Recording) {
@@ -2398,6 +2402,8 @@ pub async fn recording_toggle_mic(app: AppHandle) -> Result<MicState, String> {
         if cfg.mic_device.is_some() && r.recorder.mic_permission() == Permission::NotAsked {
             r.recorder.request_mic();
         }
+        // The ready screen's Mic shows the level: the meter opens or closes the mic now.
+        crate::recording::meter::kick();
         Ok(r.mic_state())
     })
     .await?

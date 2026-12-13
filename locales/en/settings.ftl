@@ -73,6 +73,10 @@ settings-allow-ellipsis = Allow…
 
 settings-group-update = Update
 settings-group-phone = Phone
+# The Settings window's sections, as tabs at its top (Phone, Agents and General reuse the group names).
+settings-tab-capture = Capture
+# Accessibility name of the row of tabs.
+settings-sections = Settings sections
 settings-group-saving = Saving
 settings-group-screenshots = Screenshots
 settings-group-recordings = Screen recordings
@@ -140,14 +144,12 @@ settings-screenshots-need-desktop = Screenshots need a desktop session.
 settings-format = Format
 settings-start-recording = Start recording
 # "T" is the key that switches the choice in the area picker; keep it as T.
-settings-start-recording-detail = Once the area is picked; T in the picker switches
+settings-start-recording-detail = Press T in the picker to switch
 settings-start-now = Right away
-settings-start-countdown = After countdown
+# $seconds is 3, 5 or 10: one choice of the Start recording menu.
+settings-start-countdown-seconds = After a { $seconds } s countdown
 settings-start-key = On a key
-settings-count-down-from = Count down from
-# $seconds is a whole number.
-settings-countdown-seconds = { $seconds } s
-settings-computer-audio = Record computer audio
+settings-computer-audio = Computer audio
 settings-computer-audio-detail = Sound from apps, not the microphone
 settings-microphone = Microphone
 settings-microphone-denied = Microphone access is off; recordings have no voice.
@@ -197,6 +199,16 @@ settings-confirm = Confirm
 settings-cancel = Cancel
 # $date is a short date like "12 Dec"; $when is "now" or "5 minutes ago".
 settings-phones = Phones
+# Shown instead of the QR code once a phone is paired; the button brings the code back.
+settings-phones-paired = { $count ->
+    [one] One phone paired
+   *[other] { $count } phones paired
+}
+settings-connect-another-phone = Connect another phone…
+# The Permissions group, folded when every permission is allowed; "Show all" opens the list.
+settings-permissions-all-allowed = All allowed
+settings-show-all = Show all ›
+settings-show-less = Show less
 settings-phone-paired = Paired { $date }
 settings-phone-moved-over = moved over { $date }
 settings-phone-seen = seen { $when }
@@ -257,6 +269,16 @@ editor-mark = Mark
 editor-marks = { $count } marks
 editor-delete = Delete
 editor-delete-all = Delete all
+# The editor bar's first button: throws the screenshot and its marks away. With marks drawn, the
+# first click asks (editor-discard-ask, on the button), the second discards.
+editor-discard = Discard
+editor-discard-hint = Discard (Esc)
+editor-discard-ask = Discard?
+# $keys is the shortcut, like ⌘Z or Ctrl+Z.
+editor-undo = Undo
+editor-undo-hint = Undo ({ $keys })
+editor-redo = Redo
+editor-redo-hint = Redo ({ $keys })
 editor-tool-arrow = Arrow
 editor-tool-rectangle = Rectangle
 editor-tool-text = Text
@@ -283,10 +305,10 @@ picker-hint = <b>Click:</b> { $target ->
         [records] {" "}· then it records
        *[nothing] {""}
     }
-picker-start-now = Now
+picker-start-now = Right away
 # $seconds is a whole number.
 picker-start-countdown = { $seconds } s
-picker-start-key = On key
+picker-start-key = On a key
 picker-start-now-hint = Records as soon as you pick (click: count down first)
 picker-start-countdown-hint = Counts down { $seconds } s before recording; any key cancels (the length is in Settings; click: start on a key)
 picker-start-key-hint = Waits after the pick: any key starts, Esc cancels (click: record right away)
@@ -302,6 +324,8 @@ picker-computer-audio = Computer audio
 picker-computer-audio-on = Computer audio on: sound from apps, like the others in a call (click for off)
 picker-computer-audio-off = Computer audio off: click to record sound from apps, like the others in a call
 picker-computer-audio-echo = Speakers on: the mic hears the call too, so it may echo. Use headphones
+# Under the Mic and Computer audio buttons when the Mac plays through speakers.
+rec-echo-note = Speakers on: may echo. Use headphones
 picker-show-clicks = Show clicks
 picker-show-clicks-hint = Show clicks: draws a ring where you click into the video. Agents always get the clicks as text.
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
@@ -312,7 +336,7 @@ picker-photo = Photo
 picker-video = Video
 picker-full-screen = Full screen
 picker-full-screen-hint = Take the full screen (F)
-picker-cancel = cancel
+picker-cancel = Cancel
 picker-cancel-hint = Cancel (Esc)
 
 ## Recording: the area before it starts, the pill while it records, and the video editor
@@ -327,13 +351,8 @@ rec-start-recording = Start recording
 rec-any-key-cancels = Any key cancels
 rec-any-key-starts = Any key starts · Esc cancels
 rec-keys-elsewhere = Keys go to another app · click here
-rec-microphone = Microphone
 # Short for microphone, on a small button.
 rec-mic = Mic
-rec-mic-on = Microphone on (click for Off)
-rec-mic-off = Microphone off (click to turn on)
-# After a button's name when the setting is off, like "Mic off".
-rec-off = off
 rec-record = Record
 rec-record-hint = Record (Enter)
 # $error is the system's own error text, in English.
@@ -354,7 +373,7 @@ rec-restart = Restart
 rec-go-back = Go back
 rec-keep-recording = Keep recording
 # Keep <key> and </key> around the key's name.
-rec-esc-goes-back = <key>Esc</key> goes back
+rec-esc-goes-back = <key>Esc</key> back to picking the area
 rec-stop = Stop
 rec-low-disk = Low disk
 rec-low-disk-hint = Low disk space: stops on its own below 500 MB
