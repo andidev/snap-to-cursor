@@ -234,3 +234,43 @@ describe("highlights", () => {
     expect(hitTest([hl, hide], { x: 50, y: 50 }, 4, measure)).toBe("h");
   });
 });
+
+describe("box fill", () => {
+  const tinted = { ...box, fill: "tint" } as Mark;
+
+  it("fill_tints_a_box_and_sets_last_fill", () => {
+    const d = reduce(reduce(empty, { type: "add", mark: box }), { type: "fill", id: "b", fill: "tint" });
+    expect(d.marks[0]).toMatchObject({ fill: "tint" });
+    expect(d.lastFill).toBe("tint");
+  });
+
+  it("no_fill_leaves_the_field_out", () => {
+    const d = reduce(reduce(empty, { type: "add", mark: tinted }), { type: "fill", id: "b", fill: "none" });
+    expect(d.marks[0]).toEqual(box);
+    expect(d.lastFill).toBe("none");
+  });
+
+  it("fill_leaves_other_kinds_alone", () => {
+    const d = reduce(empty, { type: "add", mark: arrow });
+    expect(reduce(d, { type: "fill", id: "a", fill: "tint" }).marks[0]).toEqual(arrow);
+  });
+
+  it("adding_a_box_makes_its_fill_the_next_ones", () => {
+    expect(reduce(empty, { type: "add", mark: tinted }).lastFill).toBe("tint");
+    expect(reduce({ ...empty, lastFill: "tint" }, { type: "add", mark: box }).lastFill).toBe("none");
+    expect(reduce({ ...empty, lastFill: "tint" }, { type: "add", mark: arrow }).lastFill).toBe("tint");
+  });
+
+  it("a_tinted_box_is_hit_inside_a_plain_one_only_on_its_edge", () => {
+    const inside = { x: 50, y: 50 };
+    expect(hitTest([box], inside, 4, measure)).toBeNull();
+    expect(hitTest([tinted], inside, 4, measure)).toBe("b");
+  });
+
+  it("solid_is_a_fill_kept_on_the_mark_and_hit_inside", () => {
+    const d = reduce(reduce(empty, { type: "add", mark: box }), { type: "fill", id: "b", fill: "solid" });
+    expect(d.marks[0]).toMatchObject({ fill: "solid" });
+    expect(d.lastFill).toBe("solid");
+    expect(hitTest(d.marks, { x: 50, y: 50 }, 4, measure)).toBe("b");
+  });
+});

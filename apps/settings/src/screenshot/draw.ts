@@ -3,7 +3,7 @@
 import { paintHide } from "./hide";
 import { curveSegments, headFrom } from "./curve";
 import { markBounds } from "./gesture";
-import { blendOf, groundFor, MARKER_ALPHA } from "./marker";
+import { blendOf, boxBlendOf, groundFor, MARKER_ALPHA } from "./marker";
 import { arrowPoints, COLORS, isHighlight, MARKER_COLORS, markerWidth, normalizeBox, SIZE_SCALE, stepLabel, stepLabels, type ArrowMark, type Box, type Color, type Mark, type Measure, type Pt, type Size, type StepMark } from "./marks";
 import { layoutText, LINE_HEIGHT } from "./text";
 
@@ -54,6 +54,18 @@ const widthOf = (m: { size?: Size }, w: number) => hundredths(w * SIZE_SCALE[m.s
 
 /** The outline that keeps a mark readable on any image: dark around white, white around the rest. */
 const outlineOf = (c: Color) => (c === "white" ? OUTLINE_DARK : OUTLINE_LIGHT);
+
+/**
+ * How much of its colour a tinted rectangle shows: more for yellow, faint on a light page. White only
+ * shows on a dark image (it is screened there and multiplied, so unseen, on a light one).
+ */
+const TINT_ALPHA: Record<Color, number> = { red: 0.2, yellow: 0.32, blue: 0.2, green: 0.2, black: 0.2, white: 0.25 };
+
+/** A tinted rectangle's inside: its colour, seen through. */
+export function tintOf(c: Color): string {
+  const n = parseInt(COLORS[c].slice(1), 16);
+  return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${TINT_ALPHA[c]})`;
+}
 
 const HEAD_ANGLE = Math.PI / 7;
 
@@ -142,7 +154,8 @@ export function drawDoc(
   // for highlights that have not changed.
   const highlights = marks.filter(isHighlight).filter((m) => MARKER_COLORS.includes(m.color));
   const hides = marks.filter((m) => m.kind === "blur");
-  const ground = highlights.length
+  const tintedBoxes = marks.some((m) => m.kind === "box" && m.fill === "tint");
+  const ground = highlights.length || tintedBoxes
     ? groundFor(img, JSON.stringify(hides), frame.w, frame.h, (g) => {
         g.drawImage(img, 0, 0);
         for (const m of hides) {
@@ -173,11 +186,34 @@ export function drawDoc(
   for (const m of marks) {
     if (m.kind !== "box") continue;
     const mw = widthOf(m, w);
-    for (const p of passes(m.color, mw)) {
+    // Filled (tint or solid): the outline stays outside, and the fill goes between it and the line.
+    const tinted = m.fill !== undefined;
+    const r = normalizeBox(m.rect);
+    passes(m.color, mw).forEach((p, i) => {
+      // A tinted box's outline stays outside it: the tint is see-through, so an outline under it
+      // would show as a pale band on a dark image. The tint then meets the line with nothing
+      // between them.
+      if (i === 0 && tinted) {
+        const pad = 2 * mw + 1;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(r.x - pad, r.y - pad, r.w + 2 * pad, r.h + 2 * pad);
+        ctx.rect(r.x, r.y, r.w, r.h);
+        ctx.clip("evenodd");
+      }
+      if (i === 1 && tinted) {
+        ctx.restore();
+        // Like a highlight: multiply on a light image, so dark text under it stays dark; screen
+        // on a dark one, so light text stays light.
+        ctx.globalCompositeOperation = m.fill === "solid" ? "source-over" : boxBlendOf(ground, m);
+        ctx.fillStyle = m.fill === "solid" ? COLORS[m.color] : tintOf(m.color);
+        ctx.fillRect(r.x, r.y, r.w, r.h);
+        ctx.globalCompositeOperation = "source-over";
+      }
       ctx.strokeStyle = p.style;
       ctx.lineWidth = mw + p.extra;
       ctx.strokeRect(m.rect.x, m.rect.y, m.rect.w, m.rect.h);
-    }
+    });
   }
 
   for (const m of marks) {

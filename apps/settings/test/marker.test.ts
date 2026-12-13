@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { blendFor, groundLightness, blendOf, groundBlend, groundFor, samplePoints } from "../src/screenshot/marker";
-import type { PencilMark } from "../src/screenshot/marks";
+import { blendFor, boxBlend, boxBlendOf, groundLightness, blendOf, groundBlend, groundFor, samplePoints } from "../src/screenshot/marker";
+import type { BoxMark, PencilMark } from "../src/screenshot/marks";
 
 const identity = () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
 const stroke = (pts: { x: number; y: number }[]): PencilMark => ({ id: "h", kind: "pencil", points: pts, color: "yellow", highlighter: true });
@@ -144,5 +144,54 @@ describe("marker blend caching", () => {
     expect([made, painted]).toEqual([1, 1]);
     groundFor(img, "hides-b", 10, 10, paint, make);
     expect(painted).toBe(2);
+  });
+});
+
+describe("tinted rectangle blend", () => {
+  /** A 40×20 ground in `bg` with two lines of text in `fg` (rows 4–6 and 12–14), as getImageData gives it. */
+  function textGround(bg: number, fg: number) {
+    const data = new Uint8ClampedArray(40 * 20 * 4);
+    for (let i = 0; i < 40 * 20; i++) {
+      const row = Math.floor(i / 40);
+      const v = (row >= 4 && row <= 6) || (row >= 12 && row <= 14) ? fg : bg;
+      data.set([v, v, v, 255], i * 4);
+    }
+    return {
+      canvas: { width: 40, height: 20 },
+      getImageData: (x: number, y: number, w: number, h: number) => crop(data, 40, x, y, w, h),
+    } as unknown as CanvasRenderingContext2D;
+  }
+  const box = (rect: BoxMark["rect"]): BoxMark => ({ id: "b", kind: "box", rect, color: "red", fill: "tint" });
+
+  it("a_rectangle_over_light_text_on_dark_ground_screens", () => {
+    expect(boxBlend(textGround(0x1f, 0xe8), { x: 2, y: 2, w: 36, h: 16 }, { w: 40, h: 20 })).toBe("screen");
+  });
+
+  it("a_rectangle_over_dark_text_on_light_ground_multiplies", () => {
+    expect(boxBlend(textGround(0xff, 0x15), { x: 2, y: 2, w: 36, h: 16 }, { w: 40, h: 20 })).toBe("multiply");
+  });
+
+  it("a_reverse_drag_reads_the_same_pixels", () => {
+    expect(boxBlend(textGround(0x1f, 0xe8), { x: 38, y: 18, w: -36, h: -16 }, { w: 40, h: 20 })).toBe("screen");
+  });
+
+  it("the_part_off_the_image_does_not_count_and_none_on_it_multiplies", () => {
+    expect(boxBlend(textGround(0x1f, 0xe8), { x: 20, y: 0, w: 400, h: 400 }, { w: 40, h: 20 })).toBe("screen");
+    expect(boxBlend(textGround(0x1f, 0xe8), { x: 100, y: 100, w: 10, h: 10 }, { w: 40, h: 20 })).toBe("multiply");
+  });
+
+  it("boxBlendOf_reads_a_rectangle_once_until_it_changes_and_needs_a_ground", () => {
+    const g = textGround(0x1f, 0xe8);
+    let reads = 0;
+    const read = g.getImageData.bind(g);
+    (g as unknown as { getImageData: typeof read }).getImageData = (...a: Parameters<typeof read>) => (reads++, read(...a));
+    const m = box({ x: 2, y: 2, w: 36, h: 16 });
+    expect(boxBlendOf(g, m)).toBe("screen");
+    const first = reads;
+    expect(boxBlendOf(g, m)).toBe("screen");
+    expect(reads).toBe(first);
+    boxBlendOf(g, { ...m });
+    expect(reads).toBeGreaterThan(first);
+    expect(boxBlendOf(null, m)).toBe("multiply");
   });
 });

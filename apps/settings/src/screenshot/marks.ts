@@ -59,19 +59,23 @@ export const STEP_STYLES: StepStyle[] = ["number", "letter"];
 export type StepMark = { id: string; kind: "step"; at: Pt; style: StepStyle; color: Color; size?: Size };
 /** Measures the marks whose size depends on the canvas: text, and step badges. */
 export type Measure = (m: TextMark | StepMark) => Box;
+/** A rectangle's inside: nothing (left out of the mark) or its colour, seen through. */
+export type BoxFill = "none" | "tint" | "solid";
+export const BOX_FILLS: BoxFill[] = ["none", "tint", "solid"];
+export type BoxMark = { id: string; kind: "box"; rect: Box; color: Color; size?: Size; fill?: "tint" | "solid" };
 export type Mark =
   | ArrowMark
   | StepMark
   | PencilMark
-  | { id: string; kind: "box"; rect: Box; color: Color; size?: Size }
+  | BoxMark
   | TextMark
   /** Hide (the tool once called Blur, hence its kind): `look` is how, blur when left out. */
   | { id: string; kind: "blur"; rect: Box; look?: HideLook };
 
 /**
  * `selected`: the selected marks' ids (several with ⇧-click or ⌘A). `lastColor` and `lastSize`:
- * what the next mark gets (the last one picked). `lastMarker`: the next highlight's colour, kept
- * apart from the other marks' (yellow when unset).
+ * what the next mark gets (the last one picked); `lastFill` what the next rectangle gets.
+ * `lastMarker`: the next highlight's colour, kept apart from the other marks' (yellow when unset).
  */
 export type Doc = {
   marks: Mark[];
@@ -81,6 +85,7 @@ export type Doc = {
   lastSize?: Size;
   lastHide?: HideLook;
   lastStep?: StepStyle;
+  lastFill?: BoxFill;
 };
 
 export type Action =
@@ -96,6 +101,8 @@ export type Action =
   | { type: "look"; id: string; look: HideLook }
   /** A step badge's style; the next one gets it too. */
   | { type: "style"; id: string; style: StepStyle }
+  /** A rectangle's fill; the next rectangle gets it too. */
+  | { type: "fill"; id: string; fill: BoxFill }
   /** Several actions as one undo step: an edit to every selected mark. */
   | { type: "all"; actions: Action[] };
 
@@ -115,6 +122,15 @@ export function withSize<M extends Mark>(m: M, size: Size): M {
   if (m.kind === "blur") return m;
   const { size: _old, ...rest } = m as M & { size?: Size };
   return (size === "m" ? rest : { ...rest, size }) as M;
+}
+
+/** A rectangle's fill: none when left out. */
+export const fillOf = (m: BoxMark): BoxFill => m.fill ?? "none";
+
+/** `m` with `fill` (none is left out, as the default). */
+export function withFill(m: BoxMark, fill: BoxFill): BoxMark {
+  const { fill: _old, ...rest } = m;
+  return fill === "none" ? rest : { ...rest, fill };
 }
 
 /** The size one step bigger (`by` 1) or smaller (-1), staying within small…large. */
@@ -139,6 +155,7 @@ export function reduce(doc: Doc, a: Action): Doc {
         ...remembered(doc, a.mark, colorOf(a.mark)),
         lastSize: sizeOf(a.mark) ?? doc.lastSize,
         lastStep: a.mark.kind === "step" ? a.mark.style : doc.lastStep,
+        lastFill: a.mark.kind === "box" ? fillOf(a.mark) : doc.lastFill,
       };
     case "update": {
       const before = doc.marks.find((m) => m.id === a.mark.id);
@@ -182,6 +199,10 @@ export function reduce(doc: Doc, a: Action): Doc {
     case "style": {
       const next = mapMark(doc, a.id, (m) => (m.kind === "step" ? { ...m, style: a.style } : m));
       return { ...next, lastStep: a.style };
+    }
+    case "fill": {
+      const next = mapMark(doc, a.id, (m) => (m.kind === "box" ? withFill(m, a.fill) : m));
+      return { ...next, lastFill: a.fill };
     }
     case "all":
       return a.actions.reduce(reduce, doc);
@@ -311,9 +332,10 @@ function hits(m: Mark, p: Pt, tolerance: number, measureText: Measure, density: 
       break;
     case "box": {
       const r = normalizeBox(m.rect);
+      // A filled one is hit anywhere on its colour; a plain one only near its line.
       hit =
         inBox(p, r, tolerance) &&
-        !inBox(p, { x: r.x + tolerance, y: r.y + tolerance, w: r.w - 2 * tolerance, h: r.h - 2 * tolerance }, 0);
+        (m.fill !== undefined || !inBox(p, { x: r.x + tolerance, y: r.y + tolerance, w: r.w - 2 * tolerance, h: r.h - 2 * tolerance }, 0));
       break;
     }
     case "blur":

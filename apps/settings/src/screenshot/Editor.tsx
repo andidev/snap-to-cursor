@@ -10,14 +10,16 @@ import {
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { drawDoc, drawPreview, flatten, fontSize, stepBox, strokeWidth, textFont } from "./draw";
+import { drawDoc, drawPreview, flatten, fontSize, stepBox, strokeWidth, textFont, tintOf } from "./draw";
 import { layoutText, LINE_HEIGHT } from "./text";
 import { gestureMark, gestureMarks, handleAt, handleCursor, handles, markBounds, moveBy, withoutBend, type Gesture, type Mods, type Tool } from "./gesture";
 import { bendSpots } from "./curve";
 import { modPrefix, shiftPrefix } from "./platform";
 import {
   arrowPoints,
+  BOX_FILLS,
   COLORS,
+  fillOf,
   History,
   hitTest,
   isEmptyHighlight,
@@ -30,6 +32,8 @@ import {
   type Action,
   type ArrowMark,
   type Box,
+  type BoxFill,
+  type BoxMark,
   type Color,
   type Doc,
   type Heads,
@@ -112,6 +116,11 @@ const sizeNames = (t: TFn): Record<Size, string> => ({
   s: t("editor-size-small"),
   m: t("editor-size-medium"),
   l: t("editor-size-large"),
+});
+const fillNames = (t: TFn): Record<BoxFill, { label: string; title: string }> => ({
+  none: { label: t("editor-fill-none"), title: t("editor-fill-none-hint") },
+  tint: { label: t("editor-fill-tint"), title: t("editor-fill-tint-hint") },
+  solid: { label: t("editor-fill-solid"), title: t("editor-fill-solid-hint") },
 });
 const hideNames = (t: TFn): Record<HideLook, { label: string; title: string }> => ({
   blur: { label: t("editor-hide-blur"), title: t("editor-hide-blur-hint") },
@@ -205,6 +214,24 @@ function rememberMarker(color: Color) {
   }
 }
 
+/** Rectangles' last fill, kept like Hide's look; no fill until one is picked. */
+const FILL_KEY = "snaptocursor.editor.box-fill";
+function rememberedFill(): BoxFill {
+  try {
+    const v = localStorage.getItem(FILL_KEY);
+    return BOX_FILLS.includes(v as BoxFill) ? (v as BoxFill) : "none";
+  } catch {
+    return "none";
+  }
+}
+function rememberFill(fill: BoxFill) {
+  try {
+    localStorage.setItem(FILL_KEY, fill);
+  } catch {
+    // Only the next screenshot's default.
+  }
+}
+
 /** The step badges' last style, kept like Hide's look; numbers until one is picked. */
 const STEP_KEY = "snaptocursor.editor.step-style";
 function rememberedStep(): StepStyle {
@@ -261,7 +288,7 @@ function ScreenshotEditor() {
   const [init, setInit] = useState<EditorInit | null>(null);
   const [bitmap, setBitmap] = useState<ImageBitmap | null>(null);
   const [ready] = useState(() => deferred<ImageBitmap>());
-  const history = useRef(new History({ marks: [], selected: [], lastColor: "red", lastSize: "m", lastHide: rememberedHide(), lastStep: rememberedStep(), lastMarker: rememberedMarker() }));
+  const history = useRef(new History({ marks: [], selected: [], lastColor: "red", lastSize: "m", lastHide: rememberedHide(), lastStep: rememberedStep(), lastMarker: rememberedMarker(), lastFill: rememberedFill() }));
   const [doc, setDoc] = useState<Doc>(history.current.doc);
   const [tool, setTool] = useState<Tool>("arrow");
   /** Where the pointer rests over empty image with the Step tool: the preview badge goes there. */
@@ -357,6 +384,11 @@ function ScreenshotEditor() {
   useEffect(() => {
     if (doc.lastStep) rememberStep(doc.lastStep);
   }, [doc.lastStep]);
+
+  // Rectangles' fill, for the next screenshot too.
+  useEffect(() => {
+    if (doc.lastFill) rememberFill(doc.lastFill);
+  }, [doc.lastFill]);
 
   /** The colour and size the app has on file; a change is saved for the next screenshot. */
   const savedStyle = useRef<{ lastColor: Color; lastSize: Size } | null>(null);
@@ -510,7 +542,7 @@ function ScreenshotEditor() {
         if (!live || !i) return;
         // Marks start in the colour and size the last screenshot's had.
         const remembered = rememberedStyle(i);
-        history.current = new History({ marks: [], selected: [], ...remembered, lastHide: rememberedHide(), lastStep: rememberedStep(), lastMarker: rememberedMarker() });
+        history.current = new History({ marks: [], selected: [], ...remembered, lastHide: rememberedHide(), lastStep: rememberedStep(), lastMarker: rememberedMarker(), lastFill: rememberedFill() });
         setDoc(history.current.doc);
         savedStyle.current = remembered;
         // A new screenshot: its pick's copy is the clipboard's.
@@ -630,6 +662,7 @@ function ScreenshotEditor() {
       select: hit ?? undefined,
       look: tool === "blur" ? d.lastHide : undefined,
       style: tool === "step" ? (d.lastStep ?? "number") : undefined,
+      fill: tool === "box" ? d.lastFill : undefined,
     };
   };
 
@@ -963,12 +996,19 @@ const LIVE_COPY_MS = 400;
 /** How long the editor says how to draw, when it opens. */
 const START_HINT_MS = 3000;
 
-/** Above the mark, or below it when there is no room; kept inside the image sideways. */
-function menuPlace(b: Box, scale: number, stageW: number): { left: number; top: number } {
-  const half = Math.min(120, stageW / 2);
-  const left = Math.max(half, Math.min(stageW - half, (b.x + b.w / 2) * scale));
+/**
+ * Above the mark, or below it when there is no room; centred on the mark sideways. The menu keeps
+ * itself inside the image (`stageW`) by its own width (see MarkMenu).
+ */
+function menuPlace(b: Box, scale: number, stageW: number): { left: number; top: number; stageW: number } {
   const above = b.y * scale - 44;
-  return { left, top: above >= 8 ? above : (b.y + b.h) * scale + 12 };
+  return { left: (b.x + b.w / 2) * scale, top: above >= 8 ? above : (b.y + b.h) * scale + 12, stageW };
+}
+
+/** The centre for a menu `w` wide around `left`, kept 8 px inside 0…`stageW` where it fits. */
+function menuLeft(left: number, w: number, stageW: number): number {
+  const half = w / 2 + 8;
+  return stageW < 2 * half ? stageW / 2 : Math.max(half, Math.min(stageW - half, left));
 }
 
 /** A dashed outline a little outside a text box's letters or a pencil line. */
@@ -1139,7 +1179,8 @@ function shared<T>(xs: T[]): T | undefined {
 
 /**
  * The small dark menu of the selected marks: what any of them has. Colours and sizes for all but
- * Hide, Hide's look (Blur, Erase, Box), ⇄ and the heads for the arrows among them, and delete. A choice applies to every mark
+ * Hide, Hide's look (Blur, Erase, Box), the rectangles' fill (No fill, Tint, Solid), ⇄ and the heads for
+ * the arrows among them, and delete. A choice applies to every mark
  * that has it (one undo step); it shows as chosen only when they all share it.
  */
 function MarkMenu({
@@ -1148,10 +1189,17 @@ function MarkMenu({
   onActions,
 }: {
   marks: Mark[];
-  place: { left: number; top: number };
+  place: { left: number; top: number; stageW: number };
   onActions: (as: Action[]) => void;
 }) {
   const t = useT();
+  // Its own width, measured once laid out, keeps it on screen; 240 until then.
+  const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(240);
+  useLayoutEffect(() => {
+    const w = ref.current?.offsetWidth;
+    if (w && w !== width) setWidth(w);
+  });
   const styled = marks.filter((m): m is Exclude<Mark, { kind: "blur" }> => m.kind !== "blur");
   const arrows = marks.filter((m): m is ArrowMark => m.kind === "arrow");
   const color = shared(styled.map((m) => m.color));
@@ -1159,6 +1207,9 @@ function MarkMenu({
   const arrowHeads = shared(arrows.map((m) => m.heads));
   const hides = marks.filter((m): m is Extract<Mark, { kind: "blur" }> => m.kind === "blur");
   const hideLook = shared(hides.map((m) => m.look ?? "blur"));
+  const boxes = marks.filter((m): m is BoxMark => m.kind === "box");
+  const boxFill = shared(boxes.map(fillOf));
+  const boxColor = shared(boxes.map((m) => m.color)) ?? "white";
   // Sizes as lines for lines, letters for text; S, M and L when both are selected.
   const steps = marks.filter((m): m is StepMark => m.kind === "step");
   const stepStyle = shared(steps.map((m) => m.style));
@@ -1190,7 +1241,8 @@ function MarkMenu({
       data-editor-ui
       aria-label={marks.length > 1 ? t("editor-marks", { count: marks.length }) : t("editor-mark")}
       className="absolute flex -translate-x-1/2 items-center gap-0.5 whitespace-nowrap rounded-[10px] bg-hud p-1 text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
-      style={{ left: place.left, top: place.top, cursor: "default" }}
+      ref={ref}
+      style={{ left: menuLeft(place.left, width, place.stageW), top: place.top, cursor: "default" }}
       onMouseDown={(e) => {
         e.stopPropagation();
         // Keeps the focus where it is: typing goes on after picking a colour.
@@ -1243,6 +1295,37 @@ function MarkMenu({
               }`}
             >
               <SizeIcon size={sz} look={look} />
+            </button>
+          ))}
+          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-hud-sep" />
+        </>
+      )}
+      {boxes.length > 0 && (
+        <>
+          {BOX_FILLS.map((fill) => (
+            <button
+              key={fill}
+              type="button"
+              aria-label={fillNames(t)[fill].label}
+              aria-pressed={boxFill === fill}
+              title={fillNames(t)[fill].title}
+              onClick={() => onActions(boxes.map((m): Action => ({ type: "fill", id: m.id, fill })))}
+              className={`flex h-[26px] items-center gap-1.5 rounded-md px-2 text-[12px] ${
+                boxFill === fill ? "bg-hud-on font-semibold text-hud-on-fg" : "hover:bg-hud-hover"
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className="block h-3 w-3 rounded-[2px]"
+                style={
+                  fill === "tint"
+                    ? { background: tintOf(boxColor), border: `1.5px solid ${COLORS[boxColor]}` }
+                    : fill === "solid"
+                      ? { background: COLORS[boxColor], border: `1.5px solid ${COLORS[boxColor]}` }
+                      : { border: "1.5px solid currentColor" }
+                }
+              />
+              {fillNames(t)[fill].label}
             </button>
           ))}
           <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-hud-sep" />

@@ -1,7 +1,7 @@
 // The Marker's look: each highlight picks multiply (light ground) or screen (dark ground) from the
 // pixels under it, so text stays readable on light and dark screenshots alike. Nothing is stored:
 // the choice is made each time the highlight is drawn, the same way in the editor and the export.
-import type { Color, PencilMark, Pt } from "./marks";
+import type { Box, BoxMark, Color, PencilMark, Pt } from "./marks";
 
 export type MarkerBlend = "multiply" | "screen";
 
@@ -109,6 +109,51 @@ export function blendOf(ground: CanvasRenderingContext2D | null, m: PencilMark, 
   if (kept && kept.ground === ground) return kept.blend;
   const blend = groundBlend(ground, m, { w: ground.canvas.width, h: ground.canvas.height }, reach);
   blends.set(m, { ground, blend });
+  return blend;
+}
+
+/** How many points a side a tinted rectangle's ground is read at. */
+const GRID = 8;
+
+/**
+ * The blend for a tinted rectangle over `rect`, read from `ground` like a highlight's (see
+ * `groundBlend`): a GRID×GRID spread of points over the part of it on the `image` (w×h), by their
+ * median lightness, so text inside doesn't sway it. Nothing on the image, or any failure: multiply.
+ */
+export function boxBlend(ground: CanvasRenderingContext2D, rect: Box, image: { w: number; h: number }): MarkerBlend {
+  try {
+    // Only the part on the image, so a rectangle hanging off it is still read across what it covers.
+    const x0 = Math.max(0, Math.min(rect.x, rect.x + rect.w));
+    const y0 = Math.max(0, Math.min(rect.y, rect.y + rect.h));
+    const x1 = Math.min(image.w, Math.max(rect.x, rect.x + rect.w));
+    const y1 = Math.min(image.h, Math.max(rect.y, rect.y + rect.h));
+    if (x1 <= x0 || y1 <= y0) return "multiply";
+    const pixels: number[] = [];
+    for (let i = 0; i < GRID; i++) {
+      for (let j = 0; j < GRID; j++) {
+        const x = x0 + ((x1 - x0) * (i + 0.5)) / GRID;
+        const y = y0 + ((y1 - y0) * (j + 0.5)) / GRID;
+        const data = ground.getImageData(Math.floor(x), Math.floor(y), 1, 1)?.data;
+        if (!data) return "multiply";
+        pixels.push(data[0], data[1], data[2], data[3]);
+      }
+    }
+    return blendFor(groundLightness(pixels));
+  } catch {
+    return "multiply";
+  }
+}
+
+/** Each tinted rectangle's blend, kept while the rectangle and the ground under it stay the same. */
+const boxBlends = new WeakMap<BoxMark, { ground: CanvasRenderingContext2D; blend: MarkerBlend }>();
+
+/** The blend for tinted rectangle `m` on `ground`, read once per rectangle, like `blendOf`. No ground: multiply. */
+export function boxBlendOf(ground: CanvasRenderingContext2D | null, m: BoxMark): MarkerBlend {
+  if (!ground) return "multiply";
+  const kept = boxBlends.get(m);
+  if (kept && kept.ground === ground) return kept.blend;
+  const blend = boxBlend(ground, m.rect, { w: ground.canvas.width, h: ground.canvas.height });
+  boxBlends.set(m, { ground, blend });
   return blend;
 }
 

@@ -344,3 +344,82 @@ describe("highlights", () => {
     expect(exportRect([off], 100, 100, measure, 1).y).toBeLessThanOrEqual(-14);
   });
 });
+
+describe("box tint", () => {
+  const tinted = (color: Mark extends infer M ? (M extends { kind: "box"; color: infer C } ? C : never) : never): Mark =>
+    ({ id: "b", kind: "box", rect: { x: 10, y: 20, w: -8, h: 30 }, color, fill: "tint" }) as Mark;
+
+  it("the_tint_goes_between_the_halo_and_the_line_so_no_white_shows_inside", () => {
+    const { ctx, calls, states } = fakeCtx();
+    drawDoc(ctx, img, [tinted("red")]);
+    const order = calls.map((c, i) => ({ ...c, i })).filter((c) => c.k === "strokeRect" || c.k === "fillRect");
+    expect(order.map((c) => c.k)).toEqual(["strokeRect", "fillRect", "strokeRect"]);
+    expect(states[order[0].i].stroke).toBe("#ffffff");
+    expect(states[order[2].i].stroke).toBe("#e5484d");
+    // The whole rectangle, reverse drags included, up to the middle of the line.
+    expect(order[1].args).toEqual([2, 20, 8, 30]);
+  });
+
+  it("the_outline_of_a_tinted_box_is_kept_outside_it_so_it_never_shows_through_the_tint", () => {
+    // The tint is see-through: an outline under it would show as a pale band on a dark image.
+    const { ctx, calls } = fakeCtx();
+    drawDoc(ctx, img, [tinted("red")]);
+    const at = (k: string) => calls.findIndex((c) => c.k === k);
+    const halo = at("strokeRect");
+    const clip = calls.findIndex((c, i) => c.k === "clip" && i < halo);
+    expect(clip).toBeGreaterThan(-1);
+    expect(calls[clip].args).toContain("evenodd");
+    // The hole is the rectangle itself, reverse drags included.
+    expect(calls.slice(0, clip).filter((c) => c.k === "rect").map((c) => c.args)).toContainEqual([2, 20, 8, 30]);
+    // Unclipped again before the tint and the line.
+    const restore = calls.findIndex((c, i) => c.k === "restore" && i > halo);
+    expect(restore).toBeLessThan(at("fillRect"));
+  });
+
+  it("a_box_with_no_fill_keeps_its_outline_on_both_sides", () => {
+    const { ctx, calls } = fakeCtx();
+    drawDoc(ctx, img, [{ id: "b", kind: "box", rect: { x: 1, y: 1, w: 10, h: 10 }, color: "red" }]);
+    expect(calls.some((c) => c.k === "clip")).toBe(false);
+  });
+
+  it("the_tint_is_the_marks_colour_seen_through", () => {
+    const alpha = (color: "red" | "yellow" | "white") => {
+      const { ctx, calls, states } = fakeCtx();
+      drawDoc(ctx, img, [tinted(color)]);
+      return String(states[calls.findIndex((c) => c.k === "fillRect")].fill);
+    };
+    expect(alpha("red")).toBe("rgba(229, 72, 77, 0.2)");
+    // Yellow and white are faint on a light page, so they get more.
+    expect(alpha("yellow")).toBe("rgba(245, 196, 0, 0.32)");
+    // White only shows on a dark image (screen), where a light tint is plenty.
+    expect(alpha("white")).toBe("rgba(255, 255, 255, 0.25)");
+  });
+
+  it("the_tint_multiplies_on_a_light_image_so_dark_text_under_it_stays_dark", () => {
+    // No ground to read here, which counts as light.
+    const { ctx, calls, states } = fakeCtx();
+    drawDoc(ctx, img, [tinted("red")]);
+    const fill = calls.findIndex((c) => c.k === "fillRect");
+    expect(states[fill].op).toBe("multiply");
+    // The line after it is painted normally.
+    const line = calls.findIndex((c, i) => c.k === "strokeRect" && i > fill);
+    expect(states[line].op ?? "source-over").toBe("source-over");
+  });
+
+  it("a_solid_box_is_filled_with_its_colour_fully_under_its_line_with_the_outline_kept_outside", () => {
+    const { ctx, calls, states } = fakeCtx();
+    drawDoc(ctx, img, [{ id: "b", kind: "box", rect: { x: 10, y: 20, w: -8, h: 30 }, color: "blue", fill: "solid" } as Mark]);
+    const order = calls.map((c, i) => ({ ...c, i })).filter((c) => c.k === "strokeRect" || c.k === "fillRect");
+    expect(order.map((c) => c.k)).toEqual(["strokeRect", "fillRect", "strokeRect"]);
+    expect(states[order[1].i]).toMatchObject({ fill: "#3b5bff" });
+    expect(states[order[1].i].op ?? "source-over").toBe("source-over");
+    expect(order[1].args).toEqual([2, 20, 8, 30]);
+    expect(calls.some((c) => c.k === "clip")).toBe(true);
+  });
+
+  it("a_box_with_no_fill_paints_nothing_inside", () => {
+    const { ctx, calls } = fakeCtx();
+    drawDoc(ctx, img, [{ id: "b", kind: "box", rect: { x: 1, y: 1, w: 10, h: 10 }, color: "red" }]);
+    expect(calls.some((c) => c.k === "fillRect")).toBe(false);
+  });
+});
