@@ -1097,6 +1097,38 @@ mod tests {
         m.set_muted(5, true);
     }
 
+    /// A source added mid-take (an output device plugged in) is computer audio from its first
+    /// push, beside the sources there before; muted computer audio covers it too.
+    #[test]
+    fn a_source_added_mid_take_is_computer_audio() {
+        // 0 computer audio, 1 the mic.
+        let mut m = Mixer::new(2);
+        m.push(0, &[0.25, 0.25]);
+        m.push(1, &[0.5, 0.5]);
+        let pcm = |v: f32| (v * i16::MAX as f32).round() as i16;
+        let (q, h) = (pcm(0.25), pcm(0.5));
+        assert_eq!(m.take_split(1, 1).computer, [q, q]);
+        let added = m.add_source();
+        assert_eq!(added, 2);
+        m.push(0, &[0.125, 0.125]);
+        m.push(1, &[0.5, 0.5]);
+        m.push(added, &[0.125, 0.125]);
+        let s = m.take_split(1, 1);
+        assert_eq!(s.computer, [q, q], "both output devices, summed");
+        assert_eq!(s.mic, [h, h], "the mic alone");
+        assert_eq!(s.mix, [pcm(0.75), pcm(0.75)]);
+        // Computer audio muted: the added one too, and one added while muted.
+        m.set_others_muted(1, true);
+        let later = m.add_source();
+        for src in [0, added, later] {
+            m.push(src, &[0.5, 0.5]);
+        }
+        m.push(1, &[0.25, 0.25]);
+        let s = m.take_split(1, 1);
+        assert_eq!(s.computer, [0, 0]);
+        assert_eq!(s.mic, [q, q]);
+    }
+
     /// A sidecar sink that logs what it is given, made to fail where asked.
     struct FakeSink {
         track: Track,
