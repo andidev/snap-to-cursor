@@ -357,6 +357,18 @@ fn lx_click_during_a_grab_is_reported() {
 }
 
 /// Whether a file has an audio stream, by GStreamer's Discoverer.
+/// The length of a sound file (a sidecar) in ms, as the Discoverer reads it.
+fn sound_ms(path: &Path) -> u64 {
+    use gstreamer_pbutils as pbutils;
+    crate::recording::linux_gst::init().unwrap();
+    let uri = gstreamer::glib::filename_to_uri(path, None).unwrap();
+    let info = pbutils::Discoverer::new(gstreamer::ClockTime::from_seconds(10))
+        .unwrap()
+        .discover_uri(&uri)
+        .expect("a readable sound");
+    info.duration().expect("a sound with a length").nseconds() / 1_000_000
+}
+
 fn has_audio_stream(path: &Path) -> bool {
     use gstreamer_pbutils as pbutils;
     crate::recording::linux_gst::init().unwrap();
@@ -487,6 +499,12 @@ fn lx_both_sources_write_sidecars() {
     for t in [".mic.webm.part", ".computer.webm.part"] {
         assert!(!dir.path().join(t).exists(), "{t} is left");
     }
+    // Each lasts as the take, paused time left out.
+    for t in [Track::Mic, Track::Computer] {
+        let ms = sound_ms(&path(dir.path(), t).unwrap());
+        let want = info.duration_ms;
+        assert!(ms.abs_diff(want) <= 100, "the {t:?} sidecar holds {ms} ms, not {want}");
+    }
     let computer = path(dir.path(), Track::Computer).unwrap();
     let out = dir.path().join(format!("out.{}", r.video_ext()));
     let trim = Trim {
@@ -499,6 +517,16 @@ fn lx_both_sources_write_sidecars() {
     let want = info.duration_ms - 400;
     assert!(ms.abs_diff(want) <= 100, "the export holds {ms} ms, not {want}");
     assert!(has_audio_stream(&out), "the export has no sound");
+
+    // Computer audio without the mic: no sidecars.
+    let dir = tempfile::tempdir().unwrap();
+    let mut alone = opts.clone();
+    alone.mic_device = None;
+    let (info, _) = record(&r, dir.path(), alone, &[(800, false)]);
+    assert_eq!(info.audio, Audio::Computer);
+    for t in [Track::Mic, Track::Computer] {
+        assert!(path(dir.path(), t).is_none(), "a {t:?} sidecar without the mic");
+    }
 
     // Discarded: nothing is left, sidecars included.
     let dir = tempfile::tempdir().unwrap();
