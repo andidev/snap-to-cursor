@@ -132,6 +132,22 @@ impl StopOutcome {
     }
 }
 
+/// No thread could start for job `id`'s export ([`RecSession::done`]): the record says it
+/// failed and its end was sent.
+#[derive(Debug)]
+struct SpawnFailed {
+    id: JobId,
+    error: std::io::Error,
+}
+
+impl std::fmt::Display for SpawnFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.error)
+    }
+}
+
+impl std::error::Error for SpawnFailed {}
+
 /// Milliseconds from any fixed point; injectable so tests don't sleep.
 pub trait Clock: Send + Sync {
     fn now_ms(&self) -> u64;
@@ -945,7 +961,24 @@ impl RecSession {
             st.take = Some(take);
             // Editing without telling anyone: the editor never opens (done_locked goes Idle).
             st.phase = Phase::Editing;
-            return self.done_locked(st, format).map(StopOutcome::Exporting);
+            match self.done_locked(st, format) {
+                Ok(id) => return Ok(StopOutcome::Exporting(id)),
+                // The take went to export, and its end, failed, was the one report: the stop
+                // itself worked.
+                Err(e) if e.is::<SpawnFailed>() => {
+                    let id = e.downcast_ref::<SpawnFailed>().map_or(0, |f| f.id);
+                    eprintln!("recording: {e:#}");
+                    return Ok(StopOutcome::Exporting(id));
+                }
+                Err(e) => {
+                    // done_locked fails only in its checks, before it takes the take: the take
+                    // is still here and the phase still the unpublished Editing. The editor
+                    // opens instead (set_phase below publishes it), never a hidden Editing.
+                    eprintln!("exporting the take at once failed, opening the editor: {e:#}");
+                    take = st.take.take().expect("done_locked keeps the take when it fails");
+                    take.skip_editor = false;
+                }
+            }
         }
         // Ready to paste at once, as the take is; Done copies the trimmed export over it.
         if let Err(e) = self.deliver.clipboard_file(&info.path) {
@@ -1361,7 +1394,7 @@ impl RecSession {
                     display,
                     skipped_editor,
                 });
-                Err(e.into())
+                Err(SpawnFailed { id, error: e }.into())
             }
         }
     }
