@@ -55,10 +55,13 @@ export function useSeparateSound(video: RefObject<HTMLVideoElement | null>, want
     };
   }, [wanted, takeId]);
 
-  // Follow the video: muted, and the sound starts where its picture does.
+  // Follow the video: muted, and the sound starts where its picture does. Keyed on `wanted`
+  // too, so letting go (to the sidecars) unmutes and stops in the same commit, before the
+  // sidecars mute the video again, never a commit later.
+  const live = ready && wanted;
   useEffect(() => {
     const v = video.current;
-    if (!ready || !v) return;
+    if (!live || !v) return;
     v.muted = true;
     const start = () => {
       stop();
@@ -95,9 +98,9 @@ export function useSeparateSound(video: RefObject<HTMLVideoElement | null>, want
       stop();
       v.muted = false;
     };
-  }, [ready, video]);
+  }, [live, video]);
 
-  return { separate: ready };
+  return { separate: live };
 }
 
 /** The level scale of the waveform lanes (Rust's `wave_level_of_db`): −60 dB is 0, −6 dB is 255. */

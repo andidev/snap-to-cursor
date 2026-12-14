@@ -233,3 +233,42 @@ describe("the mic and computer sidecars", () => {
     expect(sidecar).toEqual({ ready: false, levels: null });
   });
 });
+
+describe("the take's sound handing over to the sidecars", () => {
+  function Both() {
+    const ref = useRef<HTMLVideoElement>(null);
+    sidecar = useSidecarSound(ref, URLS, { mic: false, computer: false });
+    // As the editor: the take's own sound until the sidecars are ready.
+    useSeparateSound(ref, !sidecar.ready, "abc");
+    return <video ref={(v) => { ref.current = v; video = v; }} />;
+  }
+
+  it("the_takes_sound_ready_first_stops_and_the_video_stays_muted", async () => {
+    // The sidecars come late: the take's sound is ready and playing before them.
+    let release = () => {};
+    const late = new Promise<void>((r) => (release = r));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === URLS.mic || url === URLS.computer) await late;
+        return { ok: true, arrayBuffer: async () => new ArrayBuffer(8) };
+      }),
+    );
+    render(<Both />);
+    await settle();
+    expect(sidecar!.ready).toBe(false);
+    expect(video!.muted).toBe(true);
+    paused = false;
+    video!.currentTime = 1;
+    await fire("playing");
+    expect(started).toEqual([1]);
+    release();
+    await settle();
+    await settle();
+    expect(sidecar!.ready).toBe(true);
+    // The take's own source stopped; both sidecars play; the video makes no sound of its own.
+    expect(stopped).toBe(1);
+    expect(started).toEqual([1, 1, 1]);
+    expect(video!.muted).toBe(true);
+  });
+});
