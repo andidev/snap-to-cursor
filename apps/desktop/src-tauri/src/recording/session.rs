@@ -11,7 +11,6 @@
 //! click on that clock when it happens; the session's own clock only runs the pill's timer.
 
 use crate::i18n::t;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -169,12 +168,6 @@ struct Take {
     /// session's, so the pill's ticker never waits on one. Emptied when the take stops.
     tap: Option<Arc<Mutex<Option<TapWriter>>>>,
     reopened: bool,
-    /// A video opened from a card's Edit: Done saves `<stem> edited.<ext>` beside this file
-    /// (and copies it) instead of saving to the save folder.
-    save_as: Option<PathBuf>,
-    /// Made by [`RecSession::open_video`] and not exported since: its folder only holds a link
-    /// to (or a copy of) the file, so Esc removes it.
-    scratch: bool,
     /// Picked with ⌥: Stop exports at once in the last format, with no editor.
     skip_editor: bool,
     /// The mic's level while it recorded, one byte (0–255) per [`LEVEL_SLOT_MS`] of take time;
@@ -195,6 +188,18 @@ impl Take {
             .expect("a recording record has media")
     }
 
+    /// A video opened from a card's Edit (the record's [`Media::opened_from`]): Done saves
+    /// `<stem> edited.<ext>` beside this file (and copies it) instead of saving to the save
+    /// folder.
+    fn save_as(&self) -> Option<&Path> {
+        self.record.media.as_ref()?.opened_from.as_deref()
+    }
+
+    /// Made by [`RecSession::open_video`] and not exported since ([`Media::scratch`]).
+    fn scratch(&self) -> bool {
+        self.record.media.as_ref().is_some_and(|m| m.scratch)
+    }
+
     fn elapsed(&self, now: u64) -> u64 {
         self.run_ms + self.running_since.map_or(0, |s| now.saturating_sub(s))
     }
@@ -212,7 +217,7 @@ impl Take {
             trim: m.trim,
             reopened: self.reopened,
             mic: matches!(m.audio, Audio::Mic | Audio::Both),
-            gif: self.save_as.is_none(),
+            gif: self.save_as().is_none(),
         }
     }
 }
@@ -248,9 +253,6 @@ struct State {
     /// The pick was made with ⌥: the next take skips the editor. Moves into that take when it
     /// starts, and is cleared whenever the session goes Idle.
     skip_editor: bool,
-    /// The takes made by [`RecSession::open_video`], by folder, and the file each was opened
-    /// from: a take reopened later (Try again) still saves beside it.
-    opened: HashMap<PathBuf, PathBuf>,
 }
 
 /// One export, from Done until it ends. Its id also names its part files.
@@ -403,7 +405,6 @@ impl RecSession {
                 key_wait: false,
                 takes: 0,
                 skip_editor: false,
-                opened: HashMap::new(),
             }),
             starting: Mutex::new(Starting::default()),
             phase_tx: watch::channel(Phase::Idle).0,
@@ -784,8 +785,6 @@ impl RecSession {
             computer_audio_muted: false,
             tap: None,
             reopened: false,
-            save_as: None,
-            scratch: false,
             skip_editor: std::mem::take(&mut st.skip_editor),
             levels: Vec::new(),
         });
@@ -1244,9 +1243,7 @@ impl RecSession {
             return Ask::None;
         }
         let take = st.take.as_ref().expect("a take while editing");
-        if take.scratch {
-            let dir = take.dir.clone();
-            st.opened.remove(&dir);
+        if take.scratch() {
             self.drop_take(&mut st);
             return Ask::None;
         }
@@ -1280,16 +1277,21 @@ impl RecSession {
         anyhow::ensure!(st.phase == Phase::Editing, "No recording is open");
         let take = st.take.as_mut().expect("a take while editing");
         let trim = take.media().trim;
-        if format == Format::Gif && take.save_as.is_some() {
+        if format == Format::Gif && take.save_as().is_some() {
             anyhow::bail!("GIFs are made from screen recordings only");
         }
         if format == Format::Gif && trim.end_ms - trim.start_ms > MAX_GIF_MS {
             anyhow::bail!("GIFs are kept under 30 s; trim to enable");
         }
         let mut take = st.take.take().expect("a take while editing");
+        let skip_editor = take.skip_editor;
         let m = take.media();
         m.format = format;
         m.export = Export::Pending;
+        // Exported now: no longer a scratch copy, and a later Try again of a take that skipped
+        // the editor still offers Edit on its Done card.
+        m.scratch = false;
+        m.skipped_editor = skip_editor;
         take.record.captured_at = Utc::now();
         self.write_record(&take.dir, &take.record);
         // Agents see it at once, as still being saved (the record on disk says how it ends).
@@ -1297,7 +1299,7 @@ impl RecSession {
         let id = Self::new_job_id(st);
         let display = source_display(&take.media().source);
         let skipped_editor = take.skip_editor;
-        let save_as = take.save_as.clone();
+        let save_as = take.save_as().map(Path::to_path_buf);
         st.jobs.push(Job {
             id,
             dir: take.dir.clone(),
@@ -1573,6 +1575,10 @@ impl RecSession {
     fn reexport(&self, dir: &Path, format: Option<Format>) -> anyhow::Result<JobId> {
         let mut st = self.lock();
         self.reopen_locked(&mut st, dir.to_path_buf())?;
+        // Not edited this time either: a take that skipped the editor keeps its Edit.
+        if let Some(t) = st.take.as_mut() {
+            t.skip_editor = t.record.media.as_ref().is_some_and(|m| m.skipped_editor);
+        }
         let format = format.unwrap_or_else(|| {
             st.take
                 .as_ref()
@@ -1635,7 +1641,6 @@ impl RecSession {
             .file_name()
             .map(|n| n.to_string_lossy().trim_start_matches("rec_").to_string())
             .unwrap_or_default();
-        let save_as = st.opened.get(&dir).cloned();
         let take = Take {
             id,
             dir,
@@ -1650,8 +1655,6 @@ impl RecSession {
             computer_audio_muted: false,
             tap: None,
             reopened: true,
-            save_as,
-            scratch: false,
             skip_editor: false,
             levels: Vec::new(),
         };
@@ -1678,7 +1681,6 @@ impl RecSession {
                 return Err(e);
             }
         };
-        st.opened.insert(dir.clone(), file.to_path_buf());
         let take = Take {
             id,
             dir,
@@ -1693,8 +1695,6 @@ impl RecSession {
             computer_audio_muted: false,
             tap: None,
             reopened: true,
-            save_as: Some(file.to_path_buf()),
-            scratch: true,
             skip_editor: false,
             levels: Vec::new(),
         };
@@ -1739,6 +1739,8 @@ impl RecSession {
             start_ms: 0,
             end_ms: probe.duration_ms,
         };
+        m.opened_from = Some(file.to_path_buf());
+        m.scratch = true;
         self.store.write_recording_record(dir, &record)?;
         Ok(record)
     }
@@ -1779,6 +1781,9 @@ fn new_record(dir: &Path, source: &Source, format: Format) -> CaptureRecord {
             clicks: vec![],
             motion: vec![],
             clicks_unseen: false,
+            opened_from: None,
+            scratch: false,
+            skipped_editor: false,
         }),
     }
 }
@@ -3656,6 +3661,72 @@ mod tests {
             ["IMG_2 edited.mp4", "IMG_2.MOV"]
         );
         assert!(r.deliver.folder.lock().unwrap().is_empty());
+    }
+
+    /// The app quit and started again: a new session on the same captures.
+    fn relaunched(r: &Rig) -> Arc<RecSession> {
+        RecSession::with_hooks(
+            Arc::new(Store::new(r._d.path().join("captures"))),
+            r.settings.clone(),
+            r.rec.clone(),
+            r.disk.clone(),
+            Arc::new(LatestCapture::default()),
+            r.deliver.clone(),
+            r.clock.clone(),
+            None,
+        )
+    }
+
+    #[test]
+    fn an_opened_video_still_saves_beside_it_after_a_restart() {
+        let r = rig();
+        let file = phone_video(&r, "IMG_2.MOV");
+        *r.rec.fail_export.lock().unwrap() = Some("no encoder".into());
+        let dir =
+            r.s.open_video(&file, probe())
+                .unwrap()
+                .take
+                .parent()
+                .unwrap()
+                .to_path_buf();
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        *r.rec.fail_export.lock().unwrap() = None;
+        let s = relaunched(&r);
+        // Edit Last Capture after the restart: still no GIF.
+        assert!(!s.reopen(&dir).unwrap().gif);
+        s.esc();
+        // Try again: beside the original, not in the save folder.
+        s.retry_export(&dir).unwrap();
+        s.wait_export();
+        assert_eq!(
+            names(file.parent().unwrap()),
+            ["IMG_2 edited.mp4", "IMG_2.MOV"]
+        );
+        assert!(r.deliver.folder.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn try_again_on_a_failed_skipped_take_still_offers_edit() {
+        let r = rig();
+        let ends = r.s.export_ends();
+        *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
+        let (dir, _) = skipped_take(&r, 5_000);
+        r.s.wait_export();
+        let end = ends.try_recv().unwrap().job.unwrap();
+        assert!(matches!(end.export, Export::Failed { .. }));
+        assert!(end.skipped_editor);
+        *r.rec.fail_export.lock().unwrap() = None;
+        r.s.retry_export(&dir).unwrap();
+        r.s.wait_export();
+        let end = ends.try_recv().unwrap().job.unwrap();
+        assert_eq!(end.export, Export::Ready);
+        assert!(end.skipped_editor);
+        // Done in the editor: it was edited after all.
+        r.s.reopen(&dir).unwrap();
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert!(!ends.try_recv().unwrap().job.unwrap().skipped_editor);
     }
 
     #[test]
