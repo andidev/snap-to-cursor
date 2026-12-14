@@ -1467,7 +1467,6 @@ impl RecSession {
             }
             Err(e) => {
                 let reason = format!("{e:#}");
-                self.forget_muted_take(&dir, rec.media.as_ref().expect("media").muted);
                 rec.media.as_mut().expect("media").export = Export::Failed {
                     reason: reason.clone(),
                 };
@@ -1477,6 +1476,11 @@ impl RecSession {
             }
         };
         drop(st);
+        // Outside the session lock: clearing the clipboard can wait on it a second or two.
+        let media = rec.media.as_ref().expect("media");
+        if matches!(media.export, Export::Failed { .. }) {
+            self.forget_muted_take(&dir, media);
+        }
         let export = rec.media.map(|m| m.export).unwrap_or(Export::Ready);
         self.export_ended(JobEnd {
             id,
@@ -1491,10 +1495,12 @@ impl RecSession {
         });
     }
 
-    /// A take with a source muted whose export didn't reach the clipboard: the clipboard gives
-    /// up the untrimmed take copied at Stop (if it still holds it), which has every sound in it.
-    fn forget_muted_take(&self, dir: &Path, muted: Muted) {
-        if muted.is_none() {
+    /// A take with a source muted ([`Media::effective_muted`]) whose export didn't reach the
+    /// clipboard (failed, cancelled, or not copied): the clipboard gives up the untrimmed take
+    /// copied at Stop (if it still holds it), which has every sound in it. Called outside the
+    /// session lock.
+    fn forget_muted_take(&self, dir: &Path, media: &Media) {
+        if media.effective_muted().is_none() {
             return;
         }
         if let Err(e) = self
@@ -1576,7 +1582,7 @@ impl RecSession {
         // in the note; only both failing fails the export.
         let copied = self.deliver.clipboard_file(&out);
         if copied.is_err() {
-            self.forget_muted_take(dir, rec.media.as_ref().expect("media").muted);
+            self.forget_muted_take(dir, rec.media.as_ref().expect("media"));
         }
         let saved = match save_as {
             Some(original) => self.deliver.to_folder_as(
@@ -1636,14 +1642,21 @@ impl RecSession {
         let cancelled = Export::Failed {
             reason: "cancelled".into(),
         };
+        let mut media = None;
         if let Ok(mut rec) = Store::read_recording_record(&job.dir) {
             if let Some(m) = rec.media.as_mut() {
                 m.export = cancelled.clone();
             }
             self.write_record(&job.dir, &rec);
             self.set_latest_unless_newer(&job.dir, &rec);
+            media = rec.media;
         }
         drop(st);
+        // Cancelled counts as failed: a muted take leaves the clipboard. The export thread's
+        // late result is dropped, so this is the only time.
+        if let Some(m) = &media {
+            self.forget_muted_take(&job.dir, m);
+        }
         self.export_ended(JobEnd {
             id,
             dir: job.dir,
@@ -2869,19 +2882,30 @@ mod tests {
         assert_eq!(record(&dir).media.unwrap().muted, m);
     }
 
+    /// A take with both sources and both sidecars beside it, in the editor.
+    fn both_sources_take(r: &Rig) -> PathBuf {
+        r.settings.update(|c| c.computer_audio = true).unwrap();
+        r.settings
+            .update(|c| c.mic_device = Some("usb-1".into()))
+            .unwrap();
+        let (dir, _) = take(r, 5_000);
+        assert_eq!(record(&dir).media.unwrap().audio, Audio::Both);
+        std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
+        std::fs::write(dir.join("computer.m4a"), b"x").unwrap();
+        dir
+    }
+
     /// A muted take whose export fails: the clipboard (holding the untrimmed take since Stop,
     /// with every sound in it) gives the take up; the failure is said as ever.
     #[test]
     fn a_muted_takes_failed_export_takes_it_off_the_clipboard() {
         let r = rig();
         *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
-        let (dir, _) = take(&r, 5_000);
+        let dir = both_sources_take(&r);
         assert_eq!(
             *r.deliver.clipboard.lock().unwrap(),
             vec![dir.join("take.mov")]
         );
-        std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
-        std::fs::write(dir.join("computer.m4a"), b"x").unwrap();
         r.s.set_muted(Muted {
             mic: true,
             computer: false,
@@ -2906,9 +2930,7 @@ mod tests {
     #[test]
     fn a_muted_takes_failed_copy_takes_it_off_the_clipboard() {
         let r = rig();
-        let (dir, _) = take(&r, 5_000);
-        std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
-        std::fs::write(dir.join("computer.m4a"), b"x").unwrap();
+        let dir = both_sources_take(&r);
         r.s.set_muted(Muted {
             mic: false,
             computer: true,
@@ -2922,6 +2944,53 @@ mod tests {
             vec![dir.join("take.mov")]
         );
         assert_eq!(record(&dir).media.unwrap().export, Export::Ready);
+    }
+
+    /// A cancelled export counts as failed: a muted take gives the clipboard's take up too.
+    #[test]
+    fn a_muted_takes_cancelled_export_takes_it_off_the_clipboard() {
+        let r = rig();
+        let (open, gate) = mpsc::channel();
+        r.rec.gates.lock().unwrap().push_back(gate);
+        let dir = both_sources_take(&r);
+        r.s.set_muted(Muted {
+            mic: true,
+            computer: false,
+        })
+        .unwrap();
+        let id = r.s.done(Format::Mp4).unwrap();
+        r.s.cancel_export(id);
+        assert_eq!(
+            *r.deliver.cleared.lock().unwrap(),
+            vec![dir.join("take.mov")]
+        );
+        open.send(()).unwrap();
+        r.s.wait_export();
+        // Once: the late result is dropped.
+        assert_eq!(r.deliver.cleared.lock().unwrap().len(), 1);
+    }
+
+    /// A mute of a source the take never had is a stray (as the agent is told): the clipboard
+    /// keeps the take.
+    #[test]
+    fn a_stray_mute_keeps_the_clipboard() {
+        let r = rig();
+        *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
+        r.settings
+            .update(|c| c.mic_device = Some("usb-1".into()))
+            .unwrap();
+        let (dir, _) = take(&r, 5_000);
+        assert_eq!(record(&dir).media.unwrap().audio, Audio::Mic);
+        std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
+        std::fs::write(dir.join("computer.m4a"), b"x").unwrap();
+        r.s.set_muted(Muted {
+            mic: false,
+            computer: true,
+        })
+        .unwrap();
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert!(r.deliver.cleared.lock().unwrap().is_empty());
     }
 
     /// Nothing muted: a failed export leaves the clipboard's take, as before.
