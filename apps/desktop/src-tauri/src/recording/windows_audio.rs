@@ -8,6 +8,7 @@
 //! the default one only, a call playing to a headset that isn't the default was lost.
 
 use std::collections::HashMap;
+use std::mem::ManuallyDrop;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -318,7 +319,7 @@ impl IAgileObject_Impl for Activated_Impl {}
 /// An IAudioClient on the process-loopback virtual device, set to every process but ours and
 /// its children (the WebView2 pages, whose sounds are ours too). Fails before Windows 11.
 unsafe fn activate_apps_loopback() -> windows::core::Result<IAudioClient> {
-    let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
+    let mut params = Box::new(AUDIOCLIENT_ACTIVATION_PARAMS {
         ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
         Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
             ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
@@ -326,16 +327,16 @@ unsafe fn activate_apps_loopback() -> windows::core::Result<IAudioClient> {
                 ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
             },
         },
-    };
-    // A VT_BLOB pointing at `params`, which outlives the call; nothing in it is owned, so it is
-    // not cleared.
-    let mut prop = PROPVARIANT::default();
+    });
+    // A VT_BLOB borrowing `params`. The windows crate's PROPVARIANT clears itself on drop, which
+    // would CoTaskMemFree the borrowed pointer and corrupt the heap, so it is never dropped.
+    let mut prop = Box::new(ManuallyDrop::new(PROPVARIANT::default()));
     {
         let inner = &mut *prop.Anonymous.Anonymous;
         inner.vt = VT_BLOB;
         inner.Anonymous.blob = BLOB {
             cbSize: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
-            pBlobData: &mut params as *mut AUDIOCLIENT_ACTIVATION_PARAMS as *mut u8,
+            pBlobData: &mut *params as *mut AUDIOCLIENT_ACTIVATION_PARAMS as *mut u8,
         };
     }
     let (done, finished) = mpsc::channel();
@@ -344,12 +345,15 @@ unsafe fn activate_apps_loopback() -> windows::core::Result<IAudioClient> {
     let operation = ActivateAudioInterfaceAsync(
         VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
         &IAudioClient::IID,
-        Some(&prop),
+        Some(&**prop),
         &handler,
     )?;
-    finished
-        .recv_timeout(ACTIVATE_TIMEOUT)
-        .map_err(|_| windows::core::Error::from(E_FAIL))?;
+    if finished.recv_timeout(ACTIVATE_TIMEOUT).is_err() {
+        // Windows may still read the parameters after we give up: leak them rather than free.
+        Box::leak(prop);
+        Box::leak(params);
+        return Err(E_FAIL.into());
+    }
     let mut result = HRESULT(0);
     let mut activated = None;
     operation.GetActivateResult(&mut result, &mut activated)?;
@@ -436,6 +440,19 @@ impl AudioCapture {
     /// but this one, or before Windows 11 every output device. A mic that can't open (E_ACCESSDENIED from privacy settings, a missing id) is
     /// not an error: `mic_ok()` is false and the rest records.
     pub fn start(mic: Option<&str>, loopback: bool) -> anyhow::Result<AudioCapture> {
+        Self::start_with(mic, loopback, true)
+    }
+
+    /// Like `start`, but computer audio is every output device's loopback, this process's
+    /// sounds included: for tests that play what they listen for.
+    #[cfg(test)]
+    pub(crate) fn start_device_loopback(mic: Option<&str>) -> anyhow::Result<AudioCapture> {
+        Self::start_with(mic, true, false)
+    }
+
+    /// `apps`: computer audio from every app but this one where Windows has it; false, every
+    /// output device's loopback.
+    fn start_with(mic: Option<&str>, loopback: bool, apps: bool) -> anyhow::Result<AudioCapture> {
         let shared = Arc::new(Shared {
             mixer: Mutex::new(Mixer::new(2)),
             stop: AtomicBool::new(false),
@@ -447,7 +464,7 @@ impl AudioCapture {
         let thread_shared = shared.clone();
         let thread = std::thread::Builder::new()
             .name("audio-capture".into())
-            .spawn(move || capture_thread(mic, loopback, thread_shared, tx))
+            .spawn(move || capture_thread(mic, loopback, apps, thread_shared, tx))
             .context("audio capture thread")?;
         let mic_ok = match rx.recv() {
             Ok(Ok(mic_ok)) => mic_ok,
@@ -524,9 +541,18 @@ impl Drop for AudioCapture {
 fn capture_thread(
     mic: Option<String>,
     loopback: bool,
+    apps: bool,
     shared: Arc<Shared>,
     started: mpsc::Sender<anyhow::Result<bool>>,
 ) {
+    let open_apps = || {
+        if apps {
+            // SAFETY: called on this thread, after COM is initialised.
+            unsafe { Stream::open_apps() }
+        } else {
+            Err(windows::core::Error::new(E_FAIL, "device loopback asked for"))
+        }
+    };
     let _com = match Com::init() {
         Ok(c) => c,
         Err(e) => {
@@ -547,7 +573,7 @@ fn capture_thread(
         let want_loopback = loopback;
         let mut device_sources = HashMap::new();
         let mut loopback = if want_loopback {
-            match Stream::open_apps() {
+            match open_apps() {
                 Ok(s) => Some(Computer::Apps(s)),
                 Err(e) => {
                     eprintln!(
@@ -602,7 +628,7 @@ fn capture_thread(
                     Some(Computer::Devices(open)) => {
                         follow_devices(&enumerator, open, &mut device_sources, &shared)
                     }
-                    None => match Stream::open_apps() {
+                    None => match open_apps() {
                         Ok(s) => {
                             eprintln!("snaptocursor: computer audio re-opened");
                             loopback = Some(Computer::Apps(s));
