@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import { useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { useSeparateSound } from "../src/recording/sound";
+import { levelsOf, useSeparateSound, useSidecarSound } from "../src/recording/sound";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -12,9 +12,19 @@ let stopped = 0;
 let resumed = 0;
 let closed = 0;
 
+/** The gain nodes made, in order, each with where its sources went. */
+let gains: FakeGain[] = [];
+class FakeGain {
+  gain = { value: 1 };
+  sources: FakeSource[] = [];
+  connect() {}
+  disconnect() {}
+}
 class FakeSource {
   buffer: unknown = null;
-  connect() {}
+  connect(to: unknown) {
+    if (to instanceof FakeGain) to.sources.push(this);
+  }
   disconnect() {}
   start(_when: number, offset: number) {
     started.push(offset);
@@ -25,11 +35,17 @@ class FakeSource {
 }
 class FakeContext {
   destination = {};
+  currentTime = 0;
   createBufferSource() {
     return new FakeSource();
   }
+  createGain() {
+    const g = new FakeGain();
+    gains.push(g);
+    return g;
+  }
   async decodeAudioData() {
-    return { duration: 10 };
+    return fakeBuffer([new Float32Array(48_000 * 10)]);
   }
   async resume() {
     resumed += 1;
@@ -37,6 +53,17 @@ class FakeContext {
   async close() {
     closed += 1;
   }
+}
+
+/** An `AudioBuffer` of these channels at 48 kHz. */
+function fakeBuffer(channels: Float32Array[], sampleRate = 48_000) {
+  return {
+    duration: channels[0].length / sampleRate,
+    length: channels[0].length,
+    sampleRate,
+    numberOfChannels: channels.length,
+    getChannelData: (i: number) => channels[i],
+  } as unknown as AudioBuffer;
 }
 
 let video: HTMLVideoElement | null = null;
@@ -60,6 +87,7 @@ const fire = async (type: string) => {
 
 beforeEach(() => {
   started = [];
+  gains = [];
   stopped = resumed = closed = 0;
   paused = true;
   vi.stubGlobal("AudioContext", FakeContext);
@@ -121,5 +149,87 @@ describe("the editor's sound beside the muted video", () => {
     render(<Editor wanted />);
     await settle();
     expect(video!.muted).toBe(false);
+  });
+});
+
+const URLS = { mic: "rec://localhost/rec_abc/mic.m4a", computer: "rec://localhost/rec_abc/computer.m4a" };
+let sidecar: ReturnType<typeof useSidecarSound> | null = null;
+function Sidecars({ urls, muted }: { urls: typeof URLS | null; muted: { mic: boolean; computer: boolean } }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  sidecar = useSidecarSound(ref, urls, muted);
+  return <video ref={(v) => { ref.current = v; video = v; }} />;
+}
+
+describe("levels of a decoded sound", () => {
+  it("levels_of_a_loud_slot_then_silence", () => {
+    // 50 ms at −6 dBFS on the second channel only, then 150 ms of silence: 50 ms slots.
+    const loud = new Float32Array(9_600);
+    loud.fill(0.5011872, 0, 2_400);
+    const b = fakeBuffer([new Float32Array(9_600), loud]);
+    expect(levelsOf(b)).toEqual([255, 0, 0, 0]);
+    // −30 dBFS: 30 of the 54 dB up.
+    const mid = new Float32Array(2_400).fill(10 ** (-30 / 20));
+    expect(levelsOf(fakeBuffer([mid]))).toEqual([142]);
+  });
+});
+
+describe("the mic and computer sidecars", () => {
+  it("plays_both_from_the_videos_time_and_a_mute_silences_its_own_at_once", async () => {
+    const { rerender } = render(<Sidecars urls={URLS} muted={{ mic: false, computer: false }} />);
+    await settle();
+    expect(fetch).toHaveBeenCalledWith(URLS.mic);
+    expect(fetch).toHaveBeenCalledWith(URLS.computer);
+    expect(invoke).not.toHaveBeenCalledWith("recording_editor_audio");
+    expect(sidecar!.ready).toBe(true);
+    expect(sidecar!.levels!.mic).toHaveLength(200);
+    expect(sidecar!.levels!.computer).toHaveLength(200);
+    expect(video!.muted).toBe(true);
+    expect(gains).toHaveLength(2);
+    paused = false;
+    video!.currentTime = 2.5;
+    await fire("playing");
+    expect(started).toEqual([2.5, 2.5]);
+    expect(gains[0].sources).toHaveLength(1);
+    expect(gains[1].sources).toHaveLength(1);
+    expect(gains.map((g) => g.gain.value)).toEqual([1, 1]);
+    // Muted while playing: its gain is 0 now, the other plays on, nothing restarts.
+    rerender(<Sidecars urls={URLS} muted={{ mic: false, computer: true }} />);
+    await settle();
+    expect(gains.map((g) => g.gain.value)).toEqual([1, 0]);
+    expect(started).toHaveLength(2);
+    await fire("pause");
+    expect(stopped).toBe(2);
+    cleanup();
+    expect(closed).toBe(1);
+  });
+
+  it("a_saved_mute_is_silent_from_the_start", async () => {
+    render(<Sidecars urls={URLS} muted={{ mic: true, computer: false }} />);
+    await settle();
+    expect(gains.map((g) => g.gain.value)).toEqual([0, 1]);
+  });
+
+  it("without_sidecars_it_does_nothing", async () => {
+    render(<Sidecars urls={null} muted={{ mic: false, computer: false }} />);
+    await settle();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(sidecar).toEqual({ ready: false, levels: null });
+    expect(video!.muted).toBe(false);
+  });
+
+  it("a_sidecar_that_cant_be_read_is_not_ready", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => (url === URLS.computer ? { ok: false, status: 404 } : { ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    render(<Sidecars urls={URLS} muted={{ mic: false, computer: false }} />);
+    await settle();
+    expect(sidecar).toEqual({ ready: false, levels: null });
+    expect(video!.muted).toBe(false);
+    cleanup();
+    // One that fetches but can't be decoded: the same.
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+    vi.spyOn(FakeContext.prototype, "decodeAudioData").mockRejectedValue(new Error("bad"));
+    render(<Sidecars urls={URLS} muted={{ mic: false, computer: false }} />);
+    await settle();
+    expect(sidecar).toEqual({ ready: false, levels: null });
   });
 });

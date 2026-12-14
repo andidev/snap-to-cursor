@@ -3,7 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { BarDivider, DARK_PILL, DoneButton, EDITOR_BACKDROP, EditorChrome, FrostedBar, TITLE_PT, TOOL_GROUP, toolButton } from "../screenshot/FrostedBar";
 import { modPrefix } from "../screenshot/platform";
-import { useSeparateSound } from "./sound";
+import { useSeparateSound, useSidecarSound } from "./sound";
+import { I } from "./state";
 import { clampTrim, estimateBytes, fmtTenths, formatEstimate, formatRange, MAX_GIF_MS, MIN_KEPT_MS, type Format } from "./trim";
 import { rich } from "@snaptocursor/i18n";
 import { useT } from "../i18n";
@@ -33,7 +34,15 @@ export interface EditorView {
   video_label?: string;
   /** The mic's level, 0–255 per `LEVEL_SLOT_MS` of take time; empty without the mic. */
   levels?: number[];
+  /** The take's mic and computer audio apart (`rec://` URLs), when it has both; else null. */
+  sidecars?: Muted<string> | null;
+  /** What is left out of the export (saved with the take). */
+  muted?: Muted<boolean>;
 }
+
+/** One value for each source of a take with both. */
+type Muted<T> = { mic: T; computer: T };
+const NONE_MUTED: Muted<boolean> = { mic: false, computer: false };
 
 interface Trim {
   start: number;
@@ -54,9 +63,11 @@ const SIDE_PT = 24;
 const THUMB_H = 52;
 const LABELS_H = 32;
 const STRIP_MAX_W = 640;
-/** The mic's waveform lane under the frames, and the gap above it. */
+/** The mic's waveform lane under the frames (two lanes with computer audio), and the gap above each. */
 const WAVE_H = 28;
 const WAVE_GAP = 4;
+/** Room left of the lanes for their mute buttons (and as much right, to stay centred). */
+const LANE_BTN_PT = 34;
 /** One mic level per this much take time (Rust's `LEVEL_SLOT_MS`). */
 const LEVEL_SLOT_MS = 50;
 /** A trim handle's arrow-key step, and with Shift, in ms. */
@@ -99,8 +110,15 @@ export default function VideoEditor() {
   const [gone, setGone] = useState(false);
   const [view, setView] = useState({ w: window.innerWidth, h: window.innerHeight });
   const video = useRef<HTMLVideoElement>(null);
+  /** The sources left out of the export: shown at once, then saved (and flipped back if refused). */
+  const [muted, setMutedState] = useState<Muted<boolean>>(NONE_MUTED);
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+  const sidecars = init?.video_url ? (init.sidecars ?? null) : null;
+  // Both sources apart, each with its mute; else the take's sound as one.
+  const side = useSidecarSound(video, sidecars, muted);
   // The take's sound beside the muted video, so its picture doesn't stop as the sound starts.
-  useSeparateSound(video, !!init?.mic && !!init?.video_url, init?.id);
+  useSeparateSound(video, !!init?.mic && !!init?.video_url && !side.ready, init?.id);
   /** The trims sent to the app, in order; Done waits for the last. */
   const saving = useRef<Promise<unknown>>(Promise.resolve());
   const trimSeq = useRef(0);
@@ -114,6 +132,7 @@ export default function VideoEditor() {
         setTrimState({ start: i.trim.start_ms, end: i.trim.end_ms });
         setPlayhead(i.trim.start_ms);
         setFormat(i.format);
+        setMutedState(i.muted ?? NONE_MUTED);
         if (i.failed) setError(t("rec-save-failed", { error: i.failed }));
       })
       .catch((e) => setError(String(e)));
@@ -279,6 +298,29 @@ export default function VideoEditor() {
     return { start: Math.round(start), end: Math.round(end) };
   };
 
+  // ---- Mutes ------------------------------------------------------------------------------
+
+  const toggleMute = (which: keyof Muted<boolean>) => {
+    const from = mutedRef.current;
+    const next = { ...from, [which]: !from[which] };
+    mutedRef.current = next;
+    setMutedState(next);
+    // The app forgets a pending second Esc when the edit changes.
+    setEscArmed(false);
+    const p = saving.current
+      .catch(() => {})
+      .then(() => invoke("recording_set_muted", next))
+      .catch((e) => {
+        // Refused: back to what it was, unless another mute came since.
+        if (mutedRef.current === next) {
+          mutedRef.current = from;
+          setMutedState(from);
+        }
+        console.warn("recording_set_muted", e);
+      });
+    saving.current = p;
+  };
+
   // ---- Done and Esc -------------------------------------------------------------------------
 
   // thenPick: the record shortcut asked for Done, and the Video picker opens after.
@@ -415,13 +457,22 @@ export default function VideoEditor() {
   const pxH = init.height || video.current?.videoHeight || 10;
   const availW = Math.max(40, view.w - 2 * SIDE_PT);
   const levels = init.levels ?? [];
-  const wave = levels.some((l) => l > 0);
-  const trackH = THUMB_H + (wave ? WAVE_GAP + WAVE_H : 0);
+  // Both sources apart: two lanes, each with its mute. Until the sidecars are decoded (or when
+  // they can't be), the mic lane draws from the app's levels and computer audio's lies flat.
+  const lanes: Lane[] | null = sidecars
+    ? [
+        { which: "mic", label: t("rec-mic"), levels: side.levels?.mic ?? levels, muted: muted.mic },
+        { which: "computer", label: t("picker-computer-audio"), levels: side.levels?.computer ?? [], muted: muted.computer },
+      ]
+    : null;
+  const wave = !lanes && levels.some((l) => l > 0);
+  const laneCount = lanes ? lanes.length : wave ? 1 : 0;
+  const trackH = THUMB_H + laneCount * (WAVE_GAP + WAVE_H);
   const availH = Math.max(40, view.h - TOP_PT - FILM_GAP_PT - trackH - LABELS_H - BAR_ROOM_PT);
   const k = Math.min(availW / pxW, availH / pxH, 1 / (window.devicePixelRatio || 1));
   const vw = pxW * k;
   const vh = pxH * k;
-  const stripW = Math.min(STRIP_MAX_W, view.w - 2 * SIDE_PT);
+  const stripW = Math.min(STRIP_MAX_W, view.w - 2 * SIDE_PT - (lanes ? 2 * LANE_BTN_PT : 0));
   const label = formatRange(trim.start, trim.end, total, t);
   const [times, keptText] = label.range.split(" · ");
   void label.of;
@@ -476,6 +527,8 @@ export default function VideoEditor() {
         trim={trim}
         playhead={playhead}
         levels={wave ? levels : null}
+        lanes={lanes}
+        onMute={toggleMute}
         // How to trim, while the whole take is still kept (any drag or trim changes that).
         hint={trim.start <= 0 && trim.end >= total}
         onScrub={(ms) => {
@@ -604,6 +657,9 @@ function Filmstrip(p: {
   trim: Trim;
   playhead: number;
   levels: number[] | null;
+  /** Mic and computer audio apart, each with its mute (instead of `levels`). */
+  lanes: Lane[] | null;
+  onMute: (which: Lane["which"]) => void;
   hint: boolean;
   onScrub: (ms: number) => void;
   onSkim: (ms: number | null) => void;
@@ -620,7 +676,8 @@ function Filmstrip(p: {
   const t = useT();
   const [hover, setHover] = useState<number | null>(null);
   const [scrubbing, setScrubbing] = useState(false);
-  const trackH = THUMB_H + (p.levels ? WAVE_GAP + WAVE_H : 0);
+  const laneCount = p.lanes ? p.lanes.length : p.levels ? 1 : 0;
+  const trackH = THUMB_H + laneCount * (WAVE_GAP + WAVE_H);
   const px = (ms: number) => (p.total > 0 ? (ms / p.total) * p.width : 0);
   const msAt = (e: { clientX: number }, strip: HTMLElement) => {
     const r = strip.getBoundingClientRect();
@@ -725,7 +782,32 @@ function Filmstrip(p: {
       >
         <Thumbs url={p.url} width={p.width} aspect={p.aspect} total={p.total} />
         {p.levels && <Wave levels={p.levels} width={p.width} total={p.total} trim={p.trim} />}
+        {p.lanes?.map((l, i) => (
+          <Wave key={l.which} levels={l.levels} width={p.width} total={p.total} trim={p.trim} lane={i} label={l.label} muted={l.muted} />
+        ))}
       </div>
+      {p.lanes?.map((l, i) => {
+        const name =
+          l.which === "mic"
+            ? t(l.muted ? "rec-unmute" : "rec-mute")
+            : t(l.muted ? "rec-unmute-computer-audio" : "rec-mute-computer-audio");
+        return (
+          <button
+            key={l.which}
+            type="button"
+            aria-label={name}
+            aria-pressed={l.muted}
+            title={name}
+            className={`absolute flex h-[26px] w-[26px] cursor-default items-center justify-center rounded-md hover:bg-page-fg/10 ${
+              l.muted ? "text-page-dim" : "text-page-fg"
+            }`}
+            style={{ left: -LANE_BTN_PT, top: laneTop(i) + (WAVE_H - 26) / 2 }}
+            onClick={() => p.onMute(l.which)}
+          >
+            {l.which === "mic" ? (l.muted ? I.micOff : I.mic) : l.muted ? I.speakerOff : I.speaker}
+          </button>
+        );
+      })}
       <div
         className="pointer-events-none absolute top-0 rounded-l-[6px] bg-[rgba(21,23,28,.55)]"
         style={{ left: 0, width: a, height: THUMB_H }}
@@ -792,11 +874,38 @@ function Filmstrip(p: {
   );
 }
 
+/** A waveform lane under the frames: its source, levels and mute. */
+interface Lane {
+  which: "mic" | "computer";
+  label: string;
+  levels: number[];
+  muted: boolean;
+}
+
+/** Where lane `i` (0 the first) starts under the frames. */
+const laneTop = (i: number) => THUMB_H + WAVE_GAP + i * (WAVE_H + WAVE_GAP);
+
 /**
- * The mic's waveform: one bar per few points, the loudest level the take had in its time, white
- * inside the kept range and grey outside.
+ * A waveform: one bar per few points, the loudest level the take had in its time, white inside
+ * the kept range and grey outside. The mic's alone, or one of two named lanes, greyed when muted.
  */
-function Wave({ levels, width, total, trim }: { levels: number[]; width: number; total: number; trim: Trim }) {
+function Wave({
+  levels,
+  width,
+  total,
+  trim,
+  lane = 0,
+  label,
+  muted = false,
+}: {
+  levels: number[];
+  width: number;
+  total: number;
+  trim: Trim;
+  lane?: number;
+  label?: string;
+  muted?: boolean;
+}) {
   const n = Math.max(1, Math.floor(width / 3));
   const bw = width / n;
   const bars: { x: number; h: number; inside: boolean }[] = [];
@@ -810,12 +919,11 @@ function Wave({ levels, width, total, trim }: { levels: number[]; width: number;
   }
   return (
     <svg
-      data-testid="wave"
-      aria-hidden="true"
+      {...(label ? { role: "img", "aria-label": label, "data-muted": String(muted) } : { "data-testid": "wave", "aria-hidden": true })}
       className="absolute left-0 rounded-[5px] bg-hud/85"
       width={width}
       height={WAVE_H}
-      style={{ top: THUMB_H + WAVE_GAP }}
+      style={{ top: laneTop(lane) }}
     >
       {bars.map((r, i) => (
         <rect
@@ -825,7 +933,7 @@ function Wave({ levels, width, total, trim }: { levels: number[]; width: number;
           width={bw * 0.64}
           height={r.h}
           rx={Math.min(1, bw * 0.3)}
-          className={r.inside ? "fill-[#eef1f5]" : "fill-white/25"}
+          className={muted ? "fill-hud-off" : r.inside ? "fill-[#eef1f5]" : "fill-white/25"}
         />
       ))}
     </svg>

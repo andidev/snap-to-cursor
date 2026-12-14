@@ -99,3 +99,163 @@ export function useSeparateSound(video: RefObject<HTMLVideoElement | null>, want
 
   return { separate: ready };
 }
+
+/** The level scale of the waveform lanes (Rust's `wave_level_of_db`): −60 dB is 0, −6 dB is 255. */
+const WAVE_FLOOR_DB = -60;
+const WAVE_FULL_DB = -6;
+
+/**
+ * A decoded sound's waveform levels, as the app's `levels.bin` holds the mic's: one per `slotMs`
+ * of sound, the loudest sample over all channels in dBFS, −60…−6 dB mapped to 0…255.
+ */
+export function levelsOf(buffer: AudioBuffer, slotMs = 50): number[] {
+  const per = Math.max(1, Math.round((buffer.sampleRate * slotMs) / 1000));
+  const n = Math.ceil(buffer.length / per);
+  const peaks = new Array<number>(n).fill(0);
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    const d = buffer.getChannelData(c);
+    for (let i = 0; i < d.length; i++) {
+      const a = Math.abs(d[i]);
+      const s = (i / per) | 0;
+      if (a > peaks[s]) peaks[s] = a;
+    }
+  }
+  return peaks.map((p) => {
+    if (!(p > 0)) return 0;
+    const db = 20 * Math.log10(p);
+    const x = Math.max(0, Math.min(1, (db - WAVE_FLOOR_DB) / (WAVE_FULL_DB - WAVE_FLOOR_DB)));
+    return Math.round(x * 255);
+  });
+}
+
+type Pair<T> = { mic: T; computer: T };
+
+/**
+ * The mic and computer audio of a take that has both apart (its sidecars), played beside the
+ * muted `<video>` as `useSeparateSound` plays the take's sound: both start together at the
+ * video's time, each through its own gain, which a mute sets to 0 at once, playing or not.
+ * Their levels draw the editor's two lanes. Not `ready` without sidecars or when either can't
+ * be fetched or decoded: the editor then plays the take's own sound.
+ */
+export function useSidecarSound(
+  video: RefObject<HTMLVideoElement | null>,
+  urls: Pair<string> | null,
+  muted: Pair<boolean>,
+): { ready: boolean; levels: Pair<number[]> | null } {
+  const [ready, setReady] = useState(false);
+  const [levels, setLevels] = useState<Pair<number[]> | null>(null);
+  const ctx = useRef<AudioContext | null>(null);
+  const buffers = useRef<Pair<AudioBuffer> | null>(null);
+  const gains = useRef<Pair<GainNode> | null>(null);
+  const nodes = useRef<AudioBufferSourceNode[]>([]);
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+
+  const stop = () => {
+    const ns = nodes.current;
+    nodes.current = [];
+    for (const n of ns) {
+      try {
+        n.stop();
+      } catch {
+        /* not started */
+      }
+      n.disconnect();
+    }
+  };
+
+  const micUrl = urls?.mic;
+  const computerUrl = urls?.computer;
+  // Fetch and decode both, once per pair.
+  useEffect(() => {
+    setReady(false);
+    setLevels(null);
+    if (!micUrl || !computerUrl || typeof AudioContext === "undefined") return;
+    let gone = false;
+    const c = new AudioContext();
+    ctx.current = c;
+    const load = async (url: string) => {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return c.decodeAudioData(await res.arrayBuffer());
+    };
+    (async () => {
+      const [mic, computer] = await Promise.all([load(micUrl), load(computerUrl)]);
+      if (gone) return;
+      const gain = (muted: boolean) => {
+        const g = c.createGain();
+        g.gain.value = muted ? 0 : 1;
+        g.connect(c.destination);
+        return g;
+      };
+      buffers.current = { mic, computer };
+      gains.current = { mic: gain(mutedRef.current.mic), computer: gain(mutedRef.current.computer) };
+      setLevels({ mic: levelsOf(mic), computer: levelsOf(computer) });
+      setReady(true);
+    })().catch((e) => console.warn("editor sound: the sidecars can't be played, playing the take's", e));
+    return () => {
+      gone = true;
+      stop();
+      gains.current?.mic.disconnect();
+      gains.current?.computer.disconnect();
+      gains.current = null;
+      buffers.current = null;
+      ctx.current = null;
+      void c.close().catch(() => {});
+    };
+  }, [micUrl, computerUrl]);
+
+  // A mute is heard at once.
+  useEffect(() => {
+    const g = gains.current;
+    if (!g) return;
+    g.mic.gain.value = muted.mic ? 0 : 1;
+    g.computer.gain.value = muted.computer ? 0 : 1;
+  }, [ready, muted.mic, muted.computer]);
+
+  // Follow the video: muted, and both start where its picture does.
+  useEffect(() => {
+    const v = video.current;
+    if (!ready || !v) return;
+    v.muted = true;
+    const start = () => {
+      stop();
+      const c = ctx.current;
+      const b = buffers.current;
+      const g = gains.current;
+      if (!c || !b || !g || v.paused) return;
+      void c.resume();
+      const at = v.currentTime;
+      for (const which of ["mic", "computer"] as const) {
+        if (at >= b[which].duration) continue;
+        const n = c.createBufferSource();
+        n.buffer = b[which];
+        n.connect(g[which]);
+        n.start(0, at);
+        nodes.current.push(n);
+      }
+    };
+    const warm = () => void ctx.current?.resume();
+    v.addEventListener("playing", start);
+    v.addEventListener("seeked", start);
+    v.addEventListener("pause", stop);
+    v.addEventListener("seeking", stop);
+    v.addEventListener("ended", stop);
+    window.addEventListener("pointerdown", warm, true);
+    window.addEventListener("keydown", warm, true);
+    if (!v.paused) start();
+    return () => {
+      v.removeEventListener("playing", start);
+      v.removeEventListener("seeked", start);
+      v.removeEventListener("pause", stop);
+      v.removeEventListener("seeking", stop);
+      v.removeEventListener("ended", stop);
+      window.removeEventListener("pointerdown", warm, true);
+      window.removeEventListener("keydown", warm, true);
+      stop();
+      v.muted = false;
+    };
+  }, [ready, video]);
+
+  return { ready, levels };
+}

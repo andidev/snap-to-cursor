@@ -28,12 +28,14 @@ const INIT = {
 let init: typeof INIT = INIT;
 let escAnswer = "esc_again";
 let doneError: string | null = null;
+let mutedError: string | null = null;
 
 beforeEach(() => {
   handlers = {};
   init = { ...INIT };
   escAnswer = "esc_again";
   doneError = null;
+  mutedError = null;
   vi.mocked(listen).mockImplementation(async (event: string, h: unknown) => {
     (handlers[event] ??= []).push(h as Handler);
     return () => {};
@@ -46,6 +48,10 @@ beforeEach(() => {
       return { start_ms: a.startMs, end_ms: a.endMs };
     }
     if (cmd === "recording_done" && doneError) throw doneError;
+    if (cmd === "recording_set_muted") {
+      if (mutedError) throw mutedError;
+      return args;
+    }
     return null;
   });
   // jsdom has no media playback: play and pause fire their events.
@@ -623,6 +629,106 @@ describe("video editor", () => {
       // Outside the kept range: faint; inside: white.
       expect(bars[0].getAttribute("class")).toContain("fill-white/25");
       expect(bars[100].getAttribute("class")).toContain("fill-[#eef1f5]");
+    });
+  });
+
+  describe("mic and computer audio lanes", () => {
+    const SIDECARS = { mic: "rec://localhost/rec_abc/mic.m4a", computer: "rec://localhost/rec_abc/computer.m4a" };
+    const both = (muted = { mic: false, computer: false }) =>
+      ({ ...INIT, mic: true, levels: [...Array(20).fill(255), ...Array(408).fill(0)], sidecars: SIDECARS, muted }) as typeof INIT;
+    const lane = (name: string) => screen.getByRole("img", { name });
+
+    it("a_take_with_both_sidecars_has_two_lanes_each_with_its_mute", async () => {
+      init = both();
+      await mount();
+      expect(screen.queryByTestId("wave")).toBeNull();
+      // Mic on top, computer audio under it.
+      const mic = lane("Mic");
+      const computer = lane("Computer audio");
+      expect(parseFloat(mic.style.top)).toBeLessThan(parseFloat(computer.style.top));
+      expect(mic.getAttribute("data-muted")).toBe("false");
+      expect(computer.getAttribute("data-muted")).toBe("false");
+      // The track is two lanes tall.
+      expect(parseFloat(screen.getByTestId("track").style.height)).toBe(52 + 2 * (4 + 28));
+      expect(screen.getByRole("button", { name: "Mute microphone" }).getAttribute("aria-pressed")).toBe("false");
+      const mute = screen.getByRole("button", { name: "Mute computer audio" });
+      await act(async () => {
+        fireEvent.click(mute);
+      });
+      await settle();
+      expect(calls("recording_set_muted")).toEqual([["recording_set_muted", { mic: false, computer: true }]]);
+      expect(lane("Computer audio").getAttribute("data-muted")).toBe("true");
+      expect(lane("Mic").getAttribute("data-muted")).toBe("false");
+      // Greyed, still drawn.
+      expect(lane("Computer audio").querySelectorAll("rect").length).toBeGreaterThan(0);
+      const unmute = screen.getByRole("button", { name: "Unmute computer audio" });
+      expect(unmute.getAttribute("aria-pressed")).toBe("true");
+      // Pressing it doesn't move the play head or trim.
+      expect(calls("recording_set_trim")).toHaveLength(0);
+    });
+
+    it("saved_mutes_show_on_open", async () => {
+      init = both({ mic: true, computer: false });
+      await mount();
+      expect(lane("Mic").getAttribute("data-muted")).toBe("true");
+      expect(lane("Computer audio").getAttribute("data-muted")).toBe("false");
+      expect(screen.getByRole("button", { name: "Unmute microphone" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Mute computer audio" })).toBeTruthy();
+    });
+
+    it("a_mute_the_app_refuses_flips_back", async () => {
+      init = both();
+      mutedError = "no sidecars";
+      await mount();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Mute microphone" }));
+      });
+      await settle();
+      expect(calls("recording_set_muted")).toHaveLength(1);
+      expect(lane("Mic").getAttribute("data-muted")).toBe("false");
+      expect(screen.getByRole("button", { name: "Mute microphone" })).toBeTruthy();
+    });
+
+    it("without_sidecars_the_mic_lane_alone_and_no_mute_buttons", async () => {
+      init = { ...INIT, mic: true, levels: [...Array(20).fill(255), ...Array(408).fill(0)], sidecars: null, muted: { mic: false, computer: false } } as typeof INIT;
+      await mount();
+      expect(screen.getByTestId("wave")).toBeTruthy();
+      expect(screen.queryByRole("img", { name: "Mic" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Mute|Unmute/ })).toBeNull();
+      expect(parseFloat(screen.getByTestId("track").style.height)).toBe(52 + 4 + 28);
+    });
+
+    it("sidecars_that_cant_be_played_fall_back_to_the_takes_sound_and_mutes_still_save", async () => {
+      class Ctx {
+        destination = {};
+        currentTime = 0;
+        createGain() {
+          return { gain: { value: 1 }, connect() {}, disconnect() {} };
+        }
+        async decodeAudioData() {
+          return { duration: 21.4, length: 1, sampleRate: 48_000, numberOfChannels: 1, getChannelData: () => new Float32Array(1) };
+        }
+        async resume() {}
+        async close() {}
+      }
+      vi.stubGlobal("AudioContext", Ctx);
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.stubGlobal("fetch", vi.fn(async (url: string) => (url.endsWith("/computer.m4a") ? { ok: false, status: 404 } : { ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+      init = both();
+      try {
+        await mount();
+        await settle();
+        // Today's sound: the take's own, beside the muted video.
+        expect(calls("recording_editor_audio")).toHaveLength(1);
+        await act(async () => {
+          fireEvent.click(screen.getByRole("button", { name: "Mute computer audio" }));
+        });
+        await settle();
+        expect(calls("recording_set_muted")).toEqual([["recording_set_muted", { mic: false, computer: true }]]);
+        expect(lane("Computer audio").getAttribute("data-muted")).toBe("true");
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
   });
 });
