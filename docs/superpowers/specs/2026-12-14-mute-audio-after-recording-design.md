@@ -99,11 +99,10 @@ range. No recorder documents a two-colour wave; separate lanes follow the multit
 
 ### Levels for the second lane
 
-- `levels.bin` stays the mic. Add `computer_levels.bin` the same way: one byte per
-  `LEVEL_SLOT_MS`, peak per slot, from computer audio while it's recorded and unmuted, zero
-  otherwise.
-- *Builder's call:* computing it from the sidecar after stop instead of metering live, if that's
-  simpler on a platform. Either way it's ready when the editor opens.
+- `levels.bin` stays the mic, for takes without sidecars. A take with sidecars draws **both**
+  lanes from the decoded sidecars in the editor (peak per 50 ms slot, the same −60…−6 dB mapping
+  as `wave_level_of_db`), so both lanes share one scale and no platform needs a live
+  computer-audio meter. *(Planner's call; replaces a `computer_levels.bin`.)*
 
 ### Editor
 
