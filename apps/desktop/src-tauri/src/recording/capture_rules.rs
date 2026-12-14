@@ -599,7 +599,7 @@ impl<S: SidecarSink> Sidecars<S> {
 /// The silence that ends a sidecar at take time `end_ms` once `written` frames are in, so it
 /// lasts as the take: chunks of at most a second, each right after the last, as (take ms,
 /// frames).
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 pub fn sidecar_padding(end_ms: u64, written: u64) -> Vec<(u64, usize)> {
     let mut due = frames_due(end_ms, written);
     let mut at = written;

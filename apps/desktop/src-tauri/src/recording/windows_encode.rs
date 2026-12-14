@@ -29,7 +29,7 @@ use windows::Win32::System::Com::StructuredStorage::{
 };
 use windows::Win32::System::Variant::VT_I8;
 
-use super::capture_rules::{frames_due, pcm_cut, PcmCut, MIX_RATE};
+use super::capture_rules::{pcm_cut, sidecar_padding, PcmCut};
 use crate::media::windows::mf_started;
 use crate::platform::Com;
 use crate::recording::model::Trim;
@@ -443,12 +443,8 @@ impl AudioFileWriter {
     /// Ends the file at take time `end_ms` (silence up to it, so it lasts as the take) and
     /// renames it into place.
     pub fn finish(mut self, end_ms: u64) -> anyhow::Result<()> {
-        let mut due = frames_due(end_ms, self.frames);
-        while due > 0 {
-            let n = due.min(MIX_RATE as usize);
-            let at = self.frames * 1000 / MIX_RATE;
+        for (at, n) in sidecar_padding(end_ms, self.frames) {
             self.write(at, &vec![0; n * 2])?;
-            due -= n;
         }
         let writer = self.writer.take().ok_or_else(|| anyhow!("the sound is finished"))?;
         // SAFETY: a live sink writer.
