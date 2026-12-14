@@ -3807,6 +3807,36 @@ mod tests {
         r.s.wait_export();
     }
 
+    /// ⌥ is also reset by Back from the waiting screen and by the tray's Discard.
+    #[test]
+    fn skip_is_reset_by_back_and_the_trays_discard() {
+        let r = rig();
+        r.rec.duration_ms.store(5_000, Ordering::SeqCst);
+        let editor_next = || {
+            start(&r);
+            assert!(matches!(r.s.stop().unwrap(), StopOutcome::Editing(_)));
+            r.s.esc();
+            assert_eq!(r.s.phase(), Phase::Idle);
+        };
+        // Back from Ready.
+        r.s.set_skip_editor(true);
+        r.s.ready(src()).unwrap();
+        assert_eq!(r.s.back(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Idle);
+        editor_next();
+        // The tray's Discard from Ready.
+        r.s.set_skip_editor(true);
+        r.s.ready(src()).unwrap();
+        assert_eq!(r.s.discard(), Ask::None);
+        editor_next();
+        // The tray's Discard of a take in its first seconds.
+        r.s.set_skip_editor(true);
+        start(&r);
+        assert_eq!(r.s.discard(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Idle);
+        editor_next();
+    }
+
     #[test]
     fn is_video_file_takes_phone_videos() {
         use crate::recording::is_video_file;
