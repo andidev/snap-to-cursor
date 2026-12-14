@@ -691,6 +691,8 @@ impl SidecarSound {
                 self.done = true;
                 break;
             }
+            // No sample and no end: a gap (a stream tick) or a format change. The reader is
+            // synchronous, so each `ReadSample` blocks until it moves on: this can't spin.
             let Some(sample) = sample else { continue };
             self.at = stamp;
             self.done = cut_audio(writer, &sample, stamp, start, end, ms)?;
@@ -804,6 +806,7 @@ fn export_to(
         if is_video && flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
             shape = layout(&reader)?;
         }
+        // No sample: a gap or a format change; the synchronous reader has moved on (no spin).
         let Some(sample) = sample else { continue };
         if is_video {
             if video_done {
