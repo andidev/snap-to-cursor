@@ -297,7 +297,7 @@ picker-hint = <b>クリック：</b>{ $target ->
        *[nothing] {""}
     }
 # Under the hint. $key is the Option key as this OS writes it (⌥ or Alt). Keep <b> and </b> around it.
-picker-skip-hint = <b>{ $key }:</b> エディタを開かない
+picker-skip-hint = <b>{ $key }：</b>エディタを開かない
 # Shown instead while that key is down. $then: "records" when the pick starts a recording, else "nothing".
 picker-skip-held = { $then ->
         [records] 離すと録画、その後エディタなし
