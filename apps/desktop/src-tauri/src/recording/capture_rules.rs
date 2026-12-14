@@ -413,7 +413,8 @@ impl Mixer {
         }
     }
 
-    /// The next `frames` stereo frames, interleaved.
+    /// The next `frames` stereo frames, interleaved. Recording uses `take_split`.
+    #[cfg(test)]
     pub fn take(&mut self, frames: usize) -> Vec<i16> {
         self.take_split(frames, usize::MAX).mix
     }
