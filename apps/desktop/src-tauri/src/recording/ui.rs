@@ -1771,8 +1771,13 @@ impl CardActions for RecordingActions {
             CardAction::SaveAsMp4 { dir } => (dir, Redo::AsMp4),
             CardAction::OpenInEditor { dir } => (dir, Redo::Open),
             CardAction::Edit { file } if crate::recording::is_video_file(file) => {
-                // The editor opens on the phase change, as for Open in editor.
-                let opened = probe_video(self.media.as_ref(), file)
+                // The editor opens on the phase change, as for Open in editor. A recording busy
+                // says so before the file is read (open_video checks again).
+                let opened = self
+                    .rec
+                    .session
+                    .ensure_idle()
+                    .and_then(|()| probe_video(self.media.as_ref(), file))
                     .and_then(|probe| self.rec.session.open_video(file, probe));
                 return Some(opened.map(|_| ()).map_err(|e| format!("{e:#}")));
             }
@@ -3682,6 +3687,24 @@ mod tests {
             .unwrap()
             .unwrap_err();
         assert_eq!(err, "A recording is already open");
+    }
+
+    /// A recording busy: Edit says so before reading the file, even one that can't be read.
+    #[test]
+    fn edit_while_recording_says_one_is_open_before_probing() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = Arc::new(recording_for(d.path()));
+        let actions = RecordingActions {
+            rec: rec.clone(),
+            media: Arc::new(FakeMedia(Some("no decoder"))),
+            on_redone: Box::new(|_: &Path| panic!("not a take's folder")),
+        };
+        let file = d.path().join("IMG_2.MOV");
+        std::fs::write(&file, b"phone video").unwrap();
+        recording(&rec.session);
+        let err = actions.act(&edit(&file)).unwrap().unwrap_err();
+        assert_eq!(err, "A recording is already open");
+        assert_eq!(rec.session.phase(), Phase::Recording);
     }
 
     /// The format a phone video exports in (MP4, no GIF) is not the owner's choice for later
