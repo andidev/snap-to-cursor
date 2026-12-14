@@ -951,11 +951,28 @@ mod tests {
         for f in ["mic.m4a", "computer.m4a", "mic.m4a.part", "computer.m4a.part"] {
             assert!(!dir.join(f).exists(), "{f} is left");
         }
-        // A source never heard can't be written either: neither is kept.
+    }
+
+    #[test]
+    fn a_source_never_heard_is_a_silent_sidecar() {
+        use super::export::fixtures::{audio_track, tone_m4a};
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        // Nothing played on the computer (or it was muted) for the whole take.
         let mic1 = tone_m4a(dir, "mic_1", 1000, 48_000, 2);
-        write_sidecars(dir, &[done("segment_1.mov", Some([Some(mic1), None]))], &[1000]);
-        assert!(!dir.join("mic.m4a").exists());
-        assert!(!dir.join("computer.m4a").exists());
+        let mic2 = tone_m4a(dir, "mic_2", 600, 48_000, 2);
+        let segments = [
+            done("segment_1.mov", Some([Some(mic1), None])),
+            done("segment_2.mov", Some([Some(mic2), None])),
+        ];
+        write_sidecars(dir, &segments, &[1000, 600]);
+        for t in ["mic", "computer"] {
+            let (secs, rate) = audio_track(&dir.join(format!("{t}.m4a"))).expect(t);
+            assert!((secs - 1.6).abs() < 0.03, "{t} lasts {secs} s");
+            assert_eq!(rate, 48_000);
+            assert!(!dir.join(format!("{t}.m4a.part")).exists());
+        }
+        assert!(!dir.join("computer.m4a.silence.wav").exists());
     }
 
     #[test]

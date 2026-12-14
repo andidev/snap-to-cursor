@@ -252,11 +252,14 @@ fn write_silence(path: &Path) -> anyhow::Result<()> {
 
 /// Joins a source's per-segment parts into its sidecar `out` (AAC in an M4A, re-encoded at
 /// the parts' own rate and channels): each part for its segment's length (cut, or padded
-/// with silence), silence where a segment has none. At least one part must have sound.
+/// with silence), silence where a segment has none. A source never heard (muted or lost for
+/// the whole take) is silence as long as the take.
 pub(super) fn join_sidecar(steps: &[JoinStep], out: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(
-        steps.iter().any(|s| matches!(s, JoinStep::Insert(..))),
-        "the source was never recorded"
+        steps.iter().any(|s| match s {
+            JoinStep::Insert(_, ms) | JoinStep::Empty(ms) => *ms > 0,
+        }),
+        "nothing was recorded"
     );
     let silence_file = out.with_extension("silence.wav");
     let result = join_sidecar_with(steps, out, &silence_file);
@@ -618,8 +621,14 @@ mod tests {
         join_sidecar(&[JoinStep::Insert(a, 600)], &cut).expect("joined");
         let ms = duration_ms(&cut).expect("a sidecar");
         assert!((570..=630).contains(&ms), "cut to {ms} ms");
-        // Nothing but silence can't be written.
-        assert!(join_sidecar(&[JoinStep::Empty(500)], &d.path().join("none.m4a")).is_err());
+        // A source never heard is silence as long as the take.
+        let silent = d.path().join("silent.m4a");
+        join_sidecar(&[JoinStep::Empty(7000), JoinStep::Empty(500)], &silent).expect("joined");
+        let ms = duration_ms(&silent).expect("a sidecar");
+        assert!((7470..=7530).contains(&ms), "silence of {ms} ms");
+        assert_eq!(audio_track(&silent).map(|t| t.1), Some(48_000));
+        // Nothing at all can't be written.
+        assert!(join_sidecar(&[], &d.path().join("none.m4a")).is_err());
     }
 
     fn trim(start_ms: u64, end_ms: u64) -> Trim {
