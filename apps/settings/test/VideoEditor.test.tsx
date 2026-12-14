@@ -700,6 +700,23 @@ describe("video editor", () => {
       expect(calls("recording_set_muted")).toHaveLength(1);
       expect(lane("Mic").getAttribute("data-muted")).toBe("false");
       expect(screen.getByRole("button", { name: "Mute microphone" })).toBeTruthy();
+      // The user is told, inline.
+      expect(screen.getByText(/no sidecars/)).toBeTruthy();
+    });
+
+    it("two_refused_mutes_end_at_the_last_state_the_app_confirmed", async () => {
+      init = both({ mic: false, computer: true });
+      mutedError = "no sidecars";
+      await mount();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Mute microphone" }));
+        fireEvent.click(screen.getByRole("button", { name: "Unmute computer audio" }));
+      });
+      await settle();
+      await settle();
+      expect(calls("recording_set_muted")).toHaveLength(2);
+      expect(lane("Mic").getAttribute("data-muted")).toBe("false");
+      expect(lane("Computer audio").getAttribute("data-muted")).toBe("true");
     });
 
     it("without_sidecars_the_mic_lane_alone_and_no_mute_buttons", async () => {

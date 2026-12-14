@@ -2,12 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import { useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { levelsOf, useSeparateSound, useSidecarSound } from "../src/recording/sound";
+import { levelsOf, levelsOfAsync, useSeparateSound, useSidecarSound } from "../src/recording/sound";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 /** What the fake audio engine did: sources started (at what offset) and stopped. */
 let started: number[] = [];
+/** The context time each source was told to start at. */
+let whens: number[] = [];
 let stopped = 0;
 let resumed = 0;
 let closed = 0;
@@ -26,7 +28,8 @@ class FakeSource {
     if (to instanceof FakeGain) to.sources.push(this);
   }
   disconnect() {}
-  start(_when: number, offset: number) {
+  start(when: number, offset: number) {
+    whens.push(when);
     started.push(offset);
   }
   stop() {
@@ -93,6 +96,8 @@ const webkitUnmutes = async () => {
 
 beforeEach(() => {
   started = [];
+  video = null;
+  whens = [];
   gains = [];
   stopped = resumed = closed = 0;
   paused = true;
@@ -175,10 +180,10 @@ describe("the editor's sound beside the muted video", () => {
 
 const URLS = { mic: "rec://localhost/rec_abc/mic.m4a", computer: "rec://localhost/rec_abc/computer.m4a" };
 let sidecar: ReturnType<typeof useSidecarSound> | null = null;
-function Sidecars({ urls, muted }: { urls: typeof URLS | null; muted: { mic: boolean; computer: boolean } }) {
+function Sidecars({ urls, muted, withVideo = true }: { urls: typeof URLS | null; muted: { mic: boolean; computer: boolean }; withVideo?: boolean }) {
   const ref = useRef<HTMLVideoElement>(null);
   sidecar = useSidecarSound(ref, urls, muted);
-  return <video ref={(v) => { ref.current = v; video = v; }} />;
+  return withVideo ? <video ref={(v) => { ref.current = v; video = v; }} /> : null;
 }
 
 describe("levels of a decoded sound", () => {
@@ -194,7 +199,61 @@ describe("levels of a decoded sound", () => {
   });
 });
 
+describe("levels computed in chunks", () => {
+  it("levels_of_async_matches_levels_of_and_yields_on_long_sounds", async () => {
+    const d = new Float32Array(48_000 * 3);
+    for (let i = 0; i < d.length; i += 7) d[i] = ((i % 1000) + 1) / 1000;
+    const b = fakeBuffer([d, new Float32Array(d.length).fill(0.01)]);
+    expect(await levelsOfAsync(b, 50, 20_000)).toEqual(levelsOf(b));
+    // Gone between chunks: stops early.
+    let calls = 0;
+    const r = await levelsOfAsync(b, 50, 20_000, () => ++calls > 1);
+    expect(r).toBeNull();
+  });
+});
+
 describe("the mic and computer sidecars", () => {
+  it("both_start_at_one_context_time", async () => {
+    render(<Sidecars urls={URLS} muted={{ mic: false, computer: false }} />);
+    await settle();
+    paused = false;
+    video!.currentTime = 1;
+    await fire("playing");
+    expect(whens).toHaveLength(2);
+    expect(whens[0]).toBe(whens[1]);
+  });
+
+  it("the_loading_mute_holds_when_the_video_mounts_after_the_sidecars", async () => {
+    let fail = () => {};
+    const late = new Promise<never>((_, no) => (fail = () => no(new Error("gone"))));
+    vi.stubGlobal("fetch", vi.fn(() => late));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { rerender } = render(<Sidecars urls={URLS} muted={{ mic: true, computer: false }} withVideo={false} />);
+    await settle();
+    expect(video).toBeNull();
+    rerender(<Sidecars urls={URLS} muted={{ mic: true, computer: false }} />);
+    await settle();
+    expect([video!.muted, video!.volume]).toEqual([true, 0]);
+    await webkitUnmutes();
+    expect([video!.muted, video!.volume]).toEqual([true, 0]);
+    fail();
+    await settle();
+    expect([video!.muted, video!.volume]).toEqual([false, 1]);
+  });
+
+  it("a_video_mounting_after_they_are_ready_still_follows", async () => {
+    const { rerender } = render(<Sidecars urls={URLS} muted={{ mic: false, computer: false }} withVideo={false} />);
+    await settle();
+    expect(sidecar!.ready).toBe(true);
+    rerender(<Sidecars urls={URLS} muted={{ mic: false, computer: false }} />);
+    await settle();
+    expect(video!.muted).toBe(true);
+    paused = false;
+    video!.currentTime = 2;
+    await fire("playing");
+    expect(started).toEqual([2, 2]);
+  });
+
   it("plays_both_from_the_videos_time_and_a_mute_silences_its_own_at_once", async () => {
     const { rerender } = render(<Sidecars urls={URLS} muted={{ mic: false, computer: false }} />);
     await settle();

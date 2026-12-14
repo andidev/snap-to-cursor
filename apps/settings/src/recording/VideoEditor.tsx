@@ -116,6 +116,8 @@ export default function VideoEditor() {
   const [muted, setMutedState] = useState<Muted<boolean>>(NONE_MUTED);
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
+  /** The mutes the app last confirmed (or opened with): what a refused save goes back to. */
+  const confirmedMuted = useRef<Muted<boolean>>(NONE_MUTED);
   const sidecars = init?.video_url ? (init.sidecars ?? null) : null;
   // Both sources apart, each with its mute; else the take's sound as one.
   const side = useSidecarSound(video, sidecars, muted);
@@ -136,6 +138,7 @@ export default function VideoEditor() {
         setPlayhead(i.trim.start_ms);
         setFormat(i.format);
         setMutedState(i.muted ?? NONE_MUTED);
+        confirmedMuted.current = i.muted ?? NONE_MUTED;
         if (i.failed) setError(t("rec-save-failed", { error: i.failed }));
       })
       .catch((e) => setError(String(e)));
@@ -317,13 +320,16 @@ export default function VideoEditor() {
     const p = saving.current
       .catch(() => {})
       .then(() => invoke("recording_set_muted", next))
+      .then(() => {
+        confirmedMuted.current = next;
+      })
       .catch((e) => {
-        // Refused: back to what it was, unless another mute came since.
+        // Refused: back to what the app last confirmed, unless another mute came since.
         if (mutedRef.current === next) {
-          mutedRef.current = from;
-          setMutedState(from);
+          mutedRef.current = confirmedMuted.current;
+          setMutedState(confirmedMuted.current);
         }
-        console.warn("recording_set_muted", e);
+        setError(String(e));
       });
     saving.current = p;
   };
@@ -464,7 +470,8 @@ export default function VideoEditor() {
   const pxH = init.height || video.current?.videoHeight || 10;
   const availW = Math.max(40, view.w - 2 * SIDE_PT);
   const levels = init.levels ?? [];
-  // Both sources apart: two lanes, each with its mute. Until the sidecars are decoded (or when
+  // Both sources apart: two lanes, each with its mute, both drawn from a peak per 50 ms slot (the
+  // app's mic levels and the sidecars' `levelsOf` alike), so they read on one scale. Until the sidecars are decoded (or when
   // they can't be), the mic lane draws from the app's levels and computer audio's lies flat.
   const lanes: Lane[] | null = sidecars
     ? [

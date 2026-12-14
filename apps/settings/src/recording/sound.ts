@@ -22,6 +22,64 @@ function keepSilent(v: HTMLVideoElement): () => void {
 }
 
 /**
+ * The `<video>` element once it is mounted, as state: the hooks below act on it when it appears
+ * (or is replaced), not only when their own inputs change. A ref alone raises no render.
+ */
+function useVideoElement(video: RefObject<HTMLVideoElement | null>): HTMLVideoElement | null {
+  const [el, setEl] = useState<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    if (video.current !== el) setEl(video.current);
+  });
+  return el;
+}
+
+/**
+ * While `active`: keeps the video silent and calls `play` (the sound's start, at the video's
+ * time) whenever its picture starts moving, `stop` on pause and seek, and warms the audio
+ * output on the first press anywhere so the first play needs no wait. Everything is undone, the
+ * video unmuted again, when `active` ends or the video goes.
+ */
+function useFollowVideo(
+  video: RefObject<HTMLVideoElement | null>,
+  active: boolean,
+  hooks: { play: (v: HTMLVideoElement) => void; stop: () => void; warm: () => void },
+) {
+  const el = useVideoElement(video);
+  const latest = useRef(hooks);
+  latest.current = hooks;
+  useEffect(() => {
+    const v = el;
+    if (!active || !v) return;
+    const loud = keepSilent(v);
+    const stop = () => latest.current.stop();
+    const start = () => {
+      stop();
+      if (!v.paused) latest.current.play(v);
+    };
+    const warm = () => latest.current.warm();
+    v.addEventListener("playing", start);
+    v.addEventListener("seeked", start);
+    v.addEventListener("pause", stop);
+    v.addEventListener("seeking", stop);
+    v.addEventListener("ended", stop);
+    window.addEventListener("pointerdown", warm, true);
+    window.addEventListener("keydown", warm, true);
+    if (!v.paused) start();
+    return () => {
+      v.removeEventListener("playing", start);
+      v.removeEventListener("seeked", start);
+      v.removeEventListener("pause", stop);
+      v.removeEventListener("seeking", stop);
+      v.removeEventListener("ended", stop);
+      window.removeEventListener("pointerdown", warm, true);
+      window.removeEventListener("keydown", warm, true);
+      stop();
+      loud();
+    };
+  }, [active, el]);
+}
+
+/**
  * The editor's sound, played beside a muted `<video>`.
  *
  * A `<video>` with sound holds its picture while the audio output starts, on every play: about
@@ -79,15 +137,11 @@ export function useSeparateSound(video: RefObject<HTMLVideoElement | null>, want
   // too, so letting go (to the sidecars) unmutes and stops in the same commit, before the
   // sidecars mute the video again, never a commit later.
   const live = ready && wanted;
-  useEffect(() => {
-    const v = video.current;
-    if (!live || !v) return;
-    const loud = keepSilent(v);
-    const start = () => {
-      stop();
+  useFollowVideo(video, live, {
+    play: (v) => {
       const c = ctx.current;
       const b = buffer.current;
-      if (!c || !b || v.paused) return;
+      if (!c || !b) return;
       void c.resume();
       const at = v.currentTime;
       if (at >= b.duration) return;
@@ -96,29 +150,10 @@ export function useSeparateSound(video: RefObject<HTMLVideoElement | null>, want
       n.connect(c.destination);
       n.start(0, at);
       node.current = n;
-    };
-    // The output starts on the first press anywhere, before the first play needs it.
-    const warm = () => void ctx.current?.resume();
-    v.addEventListener("playing", start);
-    v.addEventListener("seeked", start);
-    v.addEventListener("pause", stop);
-    v.addEventListener("seeking", stop);
-    v.addEventListener("ended", stop);
-    window.addEventListener("pointerdown", warm, true);
-    window.addEventListener("keydown", warm, true);
-    if (!v.paused) start();
-    return () => {
-      v.removeEventListener("playing", start);
-      v.removeEventListener("seeked", start);
-      v.removeEventListener("pause", stop);
-      v.removeEventListener("seeking", stop);
-      v.removeEventListener("ended", stop);
-      window.removeEventListener("pointerdown", warm, true);
-      window.removeEventListener("keydown", warm, true);
-      stop();
-      loud();
-    };
-  }, [live, video]);
+    },
+    stop,
+    warm: () => void ctx.current?.resume(),
+  });
 
   return { separate: live };
 }
@@ -129,20 +164,56 @@ const WAVE_FULL_DB = -6;
 
 /**
  * A decoded sound's waveform levels, as the app's `levels.bin` holds the mic's: one per `slotMs`
- * of sound, the loudest sample over all channels in dBFS, −60…−6 dB mapped to 0…255.
- */
+ * of sound, the loudest sample over all channels in dBFS, −60…−6 dB mapped to 0…255. A peak, not
+ * an RMS, on both editor lanes: the mic's `levels.bin` is a peak per slot too (the meter's
+ * reading), so the two lanes read on one scale and a quiet source isn't drawn flatter than the
+ * other. */
 export function levelsOf(buffer: AudioBuffer, slotMs = 50): number[] {
-  const per = Math.max(1, Math.round((buffer.sampleRate * slotMs) / 1000));
-  const n = Math.ceil(buffer.length / per);
-  const peaks = new Array<number>(n).fill(0);
+  const per = slotLength(buffer, slotMs);
+  const peaks = new Array<number>(Math.ceil(buffer.length / per)).fill(0);
+  for (let c = 0; c < buffer.numberOfChannels; c++) peakInto(peaks, buffer.getChannelData(c), per, 0, buffer.length);
+  return toLevels(peaks);
+}
+
+/**
+ * `levelsOf` without holding the main thread on a long take: the samples are scanned `chunk` at a
+ * time with a turn handed back between (a short sound is done without waiting). `null` when
+ * `abandoned()` says so between chunks.
+ */
+export async function levelsOfAsync(
+  buffer: AudioBuffer,
+  slotMs = 50,
+  chunk = 1 << 20,
+  abandoned: () => boolean = () => false,
+): Promise<number[] | null> {
+  const per = slotLength(buffer, slotMs);
+  const peaks = new Array<number>(Math.ceil(buffer.length / per)).fill(0);
+  // A multiple of the slot, so a chunk never splits one.
+  const step = Math.max(per, Math.floor(chunk / per) * per);
   for (let c = 0; c < buffer.numberOfChannels; c++) {
     const d = buffer.getChannelData(c);
-    for (let i = 0; i < d.length; i++) {
-      const a = Math.abs(d[i]);
-      const s = (i / per) | 0;
-      if (a > peaks[s]) peaks[s] = a;
+    for (let from = 0; from < d.length; from += step) {
+      if (from > 0) {
+        await new Promise<void>((r) => setTimeout(r, 0));
+        if (abandoned()) return null;
+      }
+      peakInto(peaks, d, per, from, Math.min(d.length, from + step));
     }
   }
+  return toLevels(peaks);
+}
+
+const slotLength = (b: AudioBuffer, slotMs: number) => Math.max(1, Math.round((b.sampleRate * slotMs) / 1000));
+
+function peakInto(peaks: number[], d: Float32Array, per: number, from: number, to: number) {
+  for (let i = from; i < to; i++) {
+    const a = Math.abs(d[i]);
+    const s = (i / per) | 0;
+    if (a > peaks[s]) peaks[s] = a;
+  }
+}
+
+function toLevels(peaks: number[]): number[] {
   return peaks.map((p) => {
     if (!(p > 0)) return 0;
     const db = 20 * Math.log10(p);
@@ -220,8 +291,13 @@ export function useSidecarSound(
       };
       buffers.current = { mic, computer };
       gains.current = { mic: gain(mutedRef.current.mic), computer: gain(mutedRef.current.computer) };
-      setLevels({ mic: levelsOf(mic), computer: levelsOf(computer) });
       setReady(true);
+      // After the sound is ready: a long take's scan goes in chunks and plays meanwhile.
+      const [lm, lc] = await Promise.all([
+        levelsOfAsync(mic, 50, undefined, () => gone),
+        levelsOfAsync(computer, 50, undefined, () => gone),
+      ]);
+      if (!gone && lm && lc) setLevels({ mic: lm, computer: lc });
     })().catch((e) => {
       console.warn("editor sound: the sidecars can't be played, playing the take's", e);
       if (!gone) setFailed(true);
@@ -240,11 +316,11 @@ export function useSidecarSound(
 
   // Loading: the video makes no sound of its own meanwhile (a saved mute must not be heard).
   const loading = !!micUrl && !!computerUrl && !ready && !failed;
+  const el = useVideoElement(video);
   useEffect(() => {
-    const v = video.current;
-    if (!loading || !v) return;
-    return keepSilent(v);
-  }, [loading, video]);
+    if (!loading || !el) return;
+    return keepSilent(el);
+  }, [loading, el]);
 
   // A mute is heard at once.
   useEffect(() => {
@@ -255,48 +331,28 @@ export function useSidecarSound(
   }, [ready, muted.mic, muted.computer]);
 
   // Follow the video: muted, and both start where its picture does.
-  useEffect(() => {
-    const v = video.current;
-    if (!ready || !v) return;
-    const loud = keepSilent(v);
-    const start = () => {
-      stop();
+  useFollowVideo(video, ready, {
+    play: (v) => {
       const c = ctx.current;
       const b = buffers.current;
       const g = gains.current;
-      if (!c || !b || !g || v.paused) return;
+      if (!c || !b || !g) return;
       void c.resume();
       const at = v.currentTime;
+      // One context time for both, so they can't start apart.
+      const when = c.currentTime;
       for (const which of ["mic", "computer"] as const) {
         if (at >= b[which].duration) continue;
         const n = c.createBufferSource();
         n.buffer = b[which];
         n.connect(g[which]);
-        n.start(0, at);
+        n.start(when, at);
         nodes.current.push(n);
       }
-    };
-    const warm = () => void ctx.current?.resume();
-    v.addEventListener("playing", start);
-    v.addEventListener("seeked", start);
-    v.addEventListener("pause", stop);
-    v.addEventListener("seeking", stop);
-    v.addEventListener("ended", stop);
-    window.addEventListener("pointerdown", warm, true);
-    window.addEventListener("keydown", warm, true);
-    if (!v.paused) start();
-    return () => {
-      v.removeEventListener("playing", start);
-      v.removeEventListener("seeked", start);
-      v.removeEventListener("pause", stop);
-      v.removeEventListener("seeking", stop);
-      v.removeEventListener("ended", stop);
-      window.removeEventListener("pointerdown", warm, true);
-      window.removeEventListener("keydown", warm, true);
-      stop();
-      loud();
-    };
-  }, [ready, video]);
+    },
+    stop,
+    warm: () => void ctx.current?.resume(),
+  });
 
   return { ready, failed, levels };
 }
