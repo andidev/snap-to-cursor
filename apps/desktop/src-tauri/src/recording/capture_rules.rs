@@ -503,7 +503,7 @@ pub fn frames_due(t_ms: u64, emitted: u64) -> usize {
 /// One source's file beside the take (a sidecar) as a recorder writes it: beside, as
 /// `<name>.part`, until `finish` renames it to [`SidecarSink::path`]. Dropped unfinished, or
 /// failing to finish, it leaves nothing.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 pub trait SidecarSink {
     /// 16-bit interleaved stereo PCM at 48 kHz starting at take time `start_ms`.
     fn write(&mut self, start_ms: u64, pcm: &[i16]) -> anyhow::Result<()>;
@@ -518,7 +518,7 @@ pub trait SidecarSink {
 /// A take's two sidecars, `mic` and `computer`, each its source alone at the mix's take time.
 /// Only a take with both sources has them. Either one failing (to open, write or finish)
 /// leaves both out; the take goes on.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 pub struct Sidecars<S: SidecarSink> {
     /// (mic, computer), while both are written.
     pair: Option<(S, S)>,
@@ -530,7 +530,7 @@ impl<S: SidecarSink> Default for Sidecars<S> {
     }
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 impl<S: SidecarSink> Sidecars<S> {
     /// Sidecars made by `make` when both sources opened; else none.
     pub fn open(
@@ -593,6 +593,23 @@ impl<S: SidecarSink> Sidecars<S> {
             }
         }
     }
+}
+
+/// The silence that ends a sidecar at take time `end_ms` once `written` frames are in, so it
+/// lasts as the take: chunks of at most a second, each right after the last, as (take ms,
+/// frames).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn sidecar_padding(end_ms: u64, written: u64) -> Vec<(u64, usize)> {
+    let mut due = frames_due(end_ms, written);
+    let mut at = written;
+    let mut chunks = Vec::new();
+    while due > 0 {
+        let n = due.min(MIX_RATE as usize);
+        chunks.push((at * 1000 / MIX_RATE, n));
+        at += n as u64;
+        due -= n;
+    }
+    chunks
 }
 
 /// What an export keeps of a decoded chunk of 48 kHz audio.
@@ -1253,5 +1270,21 @@ mod tests {
         );
         // A trim shorter than a frame keeps nothing.
         assert_eq!(pcm_cut(hns(400), 96_000, start, start + 100), PcmCut::Skip);
+    }
+
+    /// A sidecar is padded with silence up to the take's end, a second at most at a time,
+    /// each chunk right after what was written.
+    #[test]
+    fn sidecar_padding_reaches_the_end() {
+        // Nothing written (a source never heard): silence the take's length.
+        assert_eq!(sidecar_padding(2500, 0), [(0, 48_000), (1000, 48_000), (2000, 24_000)]);
+        // After 100 ms written.
+        assert_eq!(sidecar_padding(120, 4800), [(100, 960)]);
+        // At or past the end already: nothing.
+        assert!(sidecar_padding(100, 4800).is_empty());
+        assert!(sidecar_padding(100, 9600).is_empty());
+        // The chunks add up to exactly what is due.
+        let total: usize = sidecar_padding(61_234, 1234).iter().map(|c| c.1).sum();
+        assert_eq!(total, frames_due(61_234, 1234));
     }
 }

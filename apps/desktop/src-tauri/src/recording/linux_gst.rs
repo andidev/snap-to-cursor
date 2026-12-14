@@ -1,6 +1,7 @@
 //! GStreamer on Linux: initialisation, element lookup, the AppImage's switch to the system's
-//! GStreamer, the take writer (VP8 + Opus in WebM), the trimmed export (MP4 with H.264 when
-//! there is an encoder we may use, else WebM), and frame stepping.
+//! GStreamer, the take writer (VP8 + Opus in WebM), each source's sound apart (Opus in an
+//! audio-only WebM), the trimmed export (MP4 with H.264 when there is an encoder we may use,
+//! else WebM; its sound the take's, one sidecar's or none), and frame stepping.
 //!
 //! All calls block the current thread; async callers should use `spawn_blocking`.
 
@@ -8,7 +9,9 @@ use super::linux_rules::{
     drop_video_frame, encoder_choice, export_is_mp4, h264_bitrate, h264_extra_properties,
     mp4_audio_encoder, reexec_program, system_gst_plan, vp8_threads, VideoEncoder,
 };
+use super::capture_rules::sidecar_padding;
 use crate::recording::model::Trim;
+use crate::recording::sidecar::ExportAudio;
 use anyhow::{anyhow, bail, ensure, Context};
 use gst::prelude::*;
 use gst_video::prelude::*;
@@ -178,6 +181,9 @@ const CLOSING_FRAME_MS: u64 = 1;
 const WAIT: gst::ClockTime = gst::ClockTime::from_seconds(10);
 /// Raw frames the export lets wait in front of the encoder before it holds the decoder back.
 const EXPORT_QUEUE_FRAMES: u64 = 8;
+/// Decoded buffers (Opus: 20 ms each) a sound file's decoder holds before it holds back: no
+/// video does it, so it would otherwise decode the whole file ahead.
+const SOUND_QUEUE_BUFFERS: u32 = 100;
 
 /// The text of a GStreamer error message.
 fn error_text(e: &gst::message::Error) -> String {
@@ -296,6 +302,46 @@ fn audio_encoder(container: Container) -> anyhow::Result<gst::Element> {
         .with_context(|| format!("GStreamer has no {name}"))
 }
 
+/// The caps of the PCM we write and decode: 48 kHz stereo S16LE.
+fn pcm_caps() -> anyhow::Result<gst::Caps> {
+    gst_audio::AudioInfo::builder(
+        gst_audio::AudioFormat::S16le,
+        AUDIO_RATE as u32,
+        AUDIO_CHANNELS,
+    )
+    .build()
+    .context("bad audio format")?
+    .to_caps()
+    .context("bad audio format")
+}
+
+/// 16-bit interleaved stereo PCM at 48 kHz starting at `t_ms`, into `src` of `pipeline`.
+fn push_pcm(
+    pipeline: &gst::Pipeline,
+    src: &gst_app::AppSrc,
+    t_ms: u64,
+    pcm: &[i16],
+) -> anyhow::Result<()> {
+    ensure!(pcm.len() % 2 == 0, "stereo audio needs an even sample count");
+    if pcm.is_empty() {
+        return Ok(());
+    }
+    let frames = (pcm.len() / 2) as u64;
+    let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let mut buffer = gst::Buffer::from_slice(bytes);
+    {
+        let b = buffer.make_mut();
+        b.set_pts(ms(t_ms));
+        b.set_duration(gst::ClockTime::from_nseconds(frames * 1_000_000_000 / AUDIO_RATE));
+    }
+    if let Some(e) = bus_error(pipeline) {
+        bail!("cannot write audio: {e}");
+    }
+    src.push_buffer(buffer)
+        .map_err(|f| failed(pipeline, "cannot write audio", &format!("{f:?}")))?;
+    Ok(())
+}
+
 /// What a writer does when raw frames pile up in front of the encoder.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Backlog {
@@ -385,15 +431,7 @@ impl TakeWriter {
         mux.link(&sink).context("cannot link the muxer")?;
 
         let audio = if audio {
-            let caps = gst_audio::AudioInfo::builder(
-                gst_audio::AudioFormat::S16le,
-                AUDIO_RATE as u32,
-                AUDIO_CHANNELS,
-            )
-            .build()
-            .context("bad audio format")?
-            .to_caps()
-            .context("bad audio format")?;
+            let caps = pcm_caps()?;
             let src = gst_app::AppSrc::builder()
                 .caps(&caps)
                 .format(gst::Format::Time)
@@ -476,24 +514,7 @@ impl TakeWriter {
         let Some(src) = &self.audio else {
             bail!("this take has no audio track")
         };
-        ensure!(pcm.len() % 2 == 0, "stereo audio needs an even sample count");
-        if pcm.is_empty() {
-            return Ok(());
-        }
-        let frames = (pcm.len() / 2) as u64;
-        let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
-        let mut buffer = gst::Buffer::from_slice(bytes);
-        {
-            let b = buffer.make_mut();
-            b.set_pts(ms(t_ms));
-            b.set_duration(gst::ClockTime::from_nseconds(frames * 1_000_000_000 / AUDIO_RATE));
-        }
-        if let Some(e) = bus_error(&self.pipeline) {
-            bail!("cannot write audio: {e}");
-        }
-        src.push_buffer(buffer)
-            .map_err(|f| failed(&self.pipeline, "cannot write audio", &format!("{f:?}")))?;
-        Ok(())
+        push_pcm(&self.pipeline, src, t_ms, pcm)
     }
 
     /// Ends the take at `end_ms`: the last frame lasts until then and is written once more
@@ -547,6 +568,108 @@ impl TakeWriter {
 impl Drop for TakeWriter {
     fn drop(&mut self) {
         let _ = self.pipeline.set_state(gst::State::Null);
+    }
+}
+
+/// Writes one source of a take alone (a sidecar): Opus 128 kbit/s from 48 kHz stereo 16-bit
+/// PCM, in an audio-only WebM. Written beside as [`temp_path`]'s `.<name>.part` and renamed
+/// onto `path` by `finish`; dropped unfinished, or failing, it removes that part file.
+pub struct AudioFileWriter {
+    pipeline: gst::Pipeline,
+    src: gst_app::AppSrc,
+    path: PathBuf,
+    part: PathBuf,
+    /// The frames written so far, from take time 0.
+    frames: u64,
+}
+
+impl AudioFileWriter {
+    /// The sound file `path` (`mic.webm`, `computer.webm`), written beside until finished.
+    pub fn create(path: &Path) -> anyhow::Result<AudioFileWriter> {
+        init()?;
+        let part = temp_path(path);
+        let _ = std::fs::remove_file(&part);
+        let location = part
+            .to_str()
+            .ok_or_else(|| anyhow!("{} isn't a UTF-8 path", part.display()))?;
+        let pipeline = gst::Pipeline::new();
+        let caps = pcm_caps()?;
+        let src = gst_app::AppSrc::builder()
+            .caps(&caps)
+            .format(gst::Format::Time)
+            .is_live(false)
+            .do_timestamp(false)
+            .build();
+        let convert = make("audioconvert")?;
+        let enc = audio_encoder(Container::Webm)?;
+        let mux = make("webmmux")?;
+        let sink = gst::ElementFactory::make("filesink")
+            .property("location", location)
+            .build()
+            .context("GStreamer has no filesink")?;
+        pipeline.add_many([src.upcast_ref(), &convert, &enc, &mux, &sink])?;
+        gst::Element::link_many([src.upcast_ref(), &convert, &enc, &mux])
+            .context("cannot link the audio encoder")?;
+        mux.link(&sink).context("cannot link the muxer")?;
+        let writer = AudioFileWriter {
+            pipeline,
+            src,
+            path: path.to_path_buf(),
+            part,
+            frames: 0,
+        };
+        // Failing here, the writer is dropped: its part file goes.
+        if writer.pipeline.set_state(gst::State::Playing).is_err() {
+            return Err(failed(
+                &writer.pipeline,
+                &format!("cannot write {}", path.display()),
+                "the pipeline didn't start",
+            ));
+        }
+        Ok(writer)
+    }
+
+    /// 16-bit interleaved stereo PCM at 48 kHz starting at take time `start_ms`, right after
+    /// what was written before.
+    pub fn write(&mut self, start_ms: u64, pcm: &[i16]) -> anyhow::Result<()> {
+        push_pcm(&self.pipeline, &self.src, start_ms, pcm)?;
+        self.frames += pcm.len() as u64 / 2;
+        Ok(())
+    }
+
+    /// Ends the file at take time `end_ms` (silence up to it, so it lasts as the take), waits
+    /// (up to 10 s) for it to be finalised and renames it into place.
+    pub fn finish(mut self, end_ms: u64) -> anyhow::Result<()> {
+        for (at, n) in sidecar_padding(end_ms, self.frames) {
+            self.write(at, &vec![0; n * 2])?;
+        }
+        let _ = self.src.end_of_stream();
+        let bus = self.pipeline.bus().context("the pipeline has no bus")?;
+        match bus.timed_pop_filtered(WAIT, &[gst::MessageType::Eos, gst::MessageType::Error]) {
+            None => bail!("cannot finish the sound: GStreamer timed out"),
+            Some(msg) => {
+                if let gst::MessageView::Error(e) = msg.view() {
+                    bail!("cannot finish the sound: {}", error_text(e));
+                }
+            }
+        }
+        // Closed before the rename.
+        let _ = self.pipeline.set_state(gst::State::Null);
+        std::fs::rename(&self.part, &self.path)
+            .with_context(|| format!("cannot write {}", self.path.display()))
+    }
+
+    /// Where the finished file is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for AudioFileWriter {
+    fn drop(&mut self) {
+        // The pipeline first, so the file is closed; then the part file, unless it was renamed.
+        let _ = self.pipeline.set_state(gst::State::Null);
+        let _ = std::fs::remove_file(&self.part);
     }
 }
 
@@ -611,10 +734,11 @@ pub fn duration_secs(path: &Path) -> anyhow::Result<f64> {
 }
 
 /// A file decoded to raw video (in `format`) and optionally raw 48 kHz stereo S16LE audio,
-/// each into an appsink.
+/// each into an appsink; or a sound file (a sidecar) decoded to that audio alone.
 struct Decoder {
     pipeline: gst::Pipeline,
-    video: gst_app::AppSink,
+    /// None for a sound file.
+    video: Option<gst_app::AppSink>,
     audio: Option<gst_app::AppSink>,
 }
 
@@ -626,37 +750,53 @@ impl Decoder {
         audio: bool,
         video_queue: u32,
     ) -> anyhow::Result<Decoder> {
+        Decoder::build(path, Some((format, video_queue)), audio)
+    }
+
+    /// A sound file (a sidecar) decoded to 48 kHz stereo S16LE alone.
+    fn sound(path: &Path) -> anyhow::Result<Decoder> {
+        Decoder::build(path, None, true)
+    }
+
+    fn build(
+        path: &Path,
+        video: Option<(gst_video::VideoFormat, u32)>,
+        audio: bool,
+    ) -> anyhow::Result<Decoder> {
         init()?;
         let pipeline = gst::Pipeline::new();
         let src = gst::ElementFactory::make("uridecodebin")
             .property("uri", uri(path)?)
             .build()
             .context("GStreamer has no uridecodebin")?;
-        let vconvert = make("videoconvert")?;
-        let vcaps = gst::Caps::builder("video/x-raw")
-            .field("format", format.to_str())
-            .build();
-        let vsink = gst_app::AppSink::builder()
-            .caps(&vcaps)
-            .max_buffers(video_queue)
-            .sync(false)
-            .build();
-        pipeline.add_many([&src, &vconvert, vsink.upcast_ref()])?;
-        vconvert.link(&vsink).context("cannot link the video decoder")?;
-        let vpad = vconvert.static_pad("sink").context("no video pad")?;
+        pipeline.add(&src)?;
+        let (vsink, vpad) = match video {
+            Some((format, video_queue)) => {
+                let vconvert = make("videoconvert")?;
+                let vcaps = gst::Caps::builder("video/x-raw")
+                    .field("format", format.to_str())
+                    .build();
+                let vsink = gst_app::AppSink::builder()
+                    .caps(&vcaps)
+                    .max_buffers(video_queue)
+                    .sync(false)
+                    .build();
+                pipeline.add_many([&vconvert, vsink.upcast_ref()])?;
+                vconvert.link(&vsink).context("cannot link the video decoder")?;
+                let vpad = vconvert.static_pad("sink").context("no video pad")?;
+                (Some(vsink), Some(vpad))
+            }
+            None => (None, None),
+        };
         let (asink, apad) = if audio {
             let convert = make("audioconvert")?;
             let resample = make("audioresample")?;
-            let caps = gst_audio::AudioInfo::builder(
-                gst_audio::AudioFormat::S16le,
-                AUDIO_RATE as u32,
-                AUDIO_CHANNELS,
-            )
-            .build()
-            .context("bad audio format")?
-            .to_caps()
-            .context("bad audio format")?;
-            let sink = gst_app::AppSink::builder().caps(&caps).sync(false).build();
+            let caps = pcm_caps()?;
+            let mut sink = gst_app::AppSink::builder().caps(&caps).sync(false);
+            if vsink.is_none() {
+                sink = sink.max_buffers(SOUND_QUEUE_BUFFERS);
+            }
+            let sink = sink.build();
             pipeline.add_many([&convert, &resample, sink.upcast_ref()])?;
             gst::Element::link_many([&convert, &resample, sink.upcast_ref()])
                 .context("cannot link the audio decoder")?;
@@ -673,7 +813,7 @@ impl Decoder {
                 .map(|s| s.name().to_string())
                 .unwrap_or_default();
             let target = if kind.starts_with("video/") {
-                Some(&vpad)
+                vpad.as_ref()
             } else if kind.starts_with("audio/") {
                 apad.as_ref()
             } else {
@@ -812,6 +952,8 @@ fn frame_at(decoder: &Decoder, t: f64) -> anyhow::Result<image::DynamicImage> {
     decoder.seek(at, None)?;
     let sample = decoder
         .video
+        .as_ref()
+        .context("no video")?
         .try_pull_preroll(WAIT)
         .ok_or_else(|| anyhow!("no frame there"))?;
     let caps = sample.caps().context("a frame without caps")?;
@@ -822,9 +964,9 @@ fn frame_at(decoder: &Decoder, t: f64) -> anyhow::Result<image::DynamicImage> {
     Ok(image::DynamicImage::ImageRgba8(img))
 }
 
-/// Where `export_range` writes before renaming onto `out`: the same folder, so the rename
-/// doesn't copy.
-fn temp_path(out: &Path) -> PathBuf {
+/// Where `export_range` (and [`AudioFileWriter`]) writes before renaming onto `out`: the same
+/// folder, so the rename doesn't copy.
+pub(crate) fn temp_path(out: &Path) -> PathBuf {
     let name = out
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -835,11 +977,13 @@ fn temp_path(out: &Path) -> PathBuf {
 /// Re-encodes `trim` of `take` into `out`, frame-accurately: the frame shown at
 /// `trim.start_ms` comes first, and the video ends at `trim.end_ms`. `out` ending in `.mp4`
 /// is H.264 in MP4 (an error when GStreamer has no H.264 encoder we may use: see
-/// `video_ext`); anything else is a WebM like the take. Reports progress 0..=100. `out` only
+/// `video_ext`); anything else is a WebM like the take. Its sound is `audio`'s: the take's
+/// own, one sidecar's (trimmed the same), or none. Reports progress 0..=100. `out` only
 /// appears when the export succeeded.
 pub fn export_range(
     take: &Path,
     trim: Trim,
+    audio: &ExportAudio,
     out: &Path,
     progress: &dyn Fn(u8),
 ) -> anyhow::Result<()> {
@@ -847,7 +991,7 @@ pub fn export_range(
         bail!("{} is a folder", out.display());
     }
     let tmp = temp_path(out);
-    let result = export_to(take, trim, &tmp, export_is_mp4(out), progress).and_then(|()| {
+    let result = export_to(take, trim, audio, &tmp, export_is_mp4(out), progress).and_then(|()| {
         std::fs::rename(&tmp, out).with_context(|| format!("cannot write {}", out.display()))
     });
     if result.is_err() {
@@ -876,6 +1020,7 @@ fn pts_ns(sample: &gst::Sample) -> Option<u64> {
 fn export_to(
     take: &Path,
     trim: Trim,
+    audio: &ExportAudio,
     tmp: &Path,
     mp4: bool,
     progress: &dyn Fn(u8),
@@ -896,32 +1041,49 @@ fn export_to(
     };
     // The H.264 encoders need even sizes.
     let (w, h) = (info.width & !1, info.height & !1);
-    let mut writer = TakeWriter::open(tmp, w, h, info.fps, info.audio, container, true)?;
-    let decoder = Decoder::open(take, gst_video::VideoFormat::Bgrx, info.audio, 4)?;
-    decoder.seek(
-        gst::ClockTime::from_nseconds(start),
-        Some(gst::ClockTime::from_nseconds(end)),
-    )?;
-    if decoder.pipeline.set_state(gst::State::Playing).is_err() {
-        return Err(failed(&decoder.pipeline, "cannot read the take", "it didn't play"));
+    // One source muted: the other's sidecar is the sound, trimmed the same. The take's own
+    // sound only when nothing is muted.
+    let sidecar = match audio {
+        ExportAudio::Only(p) => Some(Decoder::sound(p)?),
+        ExportAudio::Take | ExportAudio::Silent => None,
+    };
+    let take_audio = matches!(audio, ExportAudio::Take) && info.audio;
+    let has_audio = take_audio || sidecar.is_some();
+    let mut writer = TakeWriter::open(tmp, w, h, info.fps, has_audio, container, true)?;
+    let decoder = Decoder::open(take, gst_video::VideoFormat::Bgrx, take_audio, 4)?;
+    let video = decoder.video.as_ref().context("no video")?;
+    for (d, what) in [(Some(&decoder), "the take"), (sidecar.as_ref(), "the sound")] {
+        let Some(d) = d else { continue };
+        d.seek(
+            gst::ClockTime::from_nseconds(start),
+            Some(gst::ClockTime::from_nseconds(end)),
+        )?;
+        if d.pipeline.set_state(gst::State::Playing).is_err() {
+            return Err(failed(&d.pipeline, &format!("cannot read {what}"), "it didn't play"));
+        }
     }
+    // Where the sound comes from: the sidecar's decoder, or the take's.
+    let sound = match &sidecar {
+        Some(s) => s.audio.as_ref().map(|sink| (s, sink)),
+        None => decoder.audio.as_ref().map(|sink| (&decoder, sink)),
+    };
     progress(0);
     let mut reported = 0u8;
     // Audio goes in up to this far ahead of the video, so the muxer never waits on us.
     const AUDIO_AHEAD_NS: u64 = 1_000_000_000;
     let mut next_audio: Option<gst::Sample> = None;
-    let mut audio_done = decoder.audio.is_none();
+    let mut audio_done = sound.is_none();
     let write_audio = |writer: &mut TakeWriter,
                            upto: Option<u64>,
                            next_audio: &mut Option<gst::Sample>,
                            audio_done: &mut bool|
      -> anyhow::Result<()> {
-        let Some(sink) = decoder.audio.as_ref() else {
+        let Some((source, sink)) = sound else {
             return Ok(());
         };
         while !*audio_done {
             if next_audio.is_none() {
-                *next_audio = decoder.next(sink)?;
+                *next_audio = source.next(sink)?;
                 if next_audio.is_none() {
                     *audio_done = true;
                     break;
@@ -960,7 +1122,7 @@ fn export_to(
     // The last frame before the start: it is on screen at the start.
     let mut carry: Option<Vec<u8>> = None;
     let mut wrote_video = false;
-    while let Some(sample) = decoder.next(&decoder.video)? {
+    while let Some(sample) = decoder.next(video)? {
         let Some(at) = pts_ns(&sample) else { continue };
         if at >= end {
             break;
@@ -990,6 +1152,7 @@ fn export_to(
         writer.video(0, &first)?;
     }
     drop(decoder);
+    drop(sidecar);
     writer.finish(to_ms(end))
 }
 
@@ -1156,7 +1319,7 @@ mod tests {
             start_ms: 500,
             end_ms: 1500,
         };
-        export_range(&take, trim, &out, &|p| seen.borrow_mut().push(p)).unwrap();
+        export_range(&take, trim, &ExportAudio::Take, &out, &|p| seen.borrow_mut().push(p)).unwrap();
         let d = duration_secs(&out).unwrap();
         assert!((d - 1.0).abs() <= 0.07, "{d}");
         let first = frames_between(&out, &[0.0]).unwrap();
@@ -1189,7 +1352,7 @@ mod tests {
             start_ms: 0,
             end_ms: 2000,
         };
-        export_range(&take, trim, &out, &|_| {}).unwrap();
+        export_range(&take, trim, &ExportAudio::Take, &out, &|_| {}).unwrap();
         let d = duration_secs(&out).unwrap();
         assert!((d - 2.0).abs() <= 0.1, "{d}");
         let f = frames_between(&out, &[1.0]).unwrap();
@@ -1197,7 +1360,7 @@ mod tests {
         assert!(near(centre_grey(&f), 30 * 4), "grey {}", centre_grey(&f));
         // An MP4 can't be made here, and says so.
         let mp4 = dir.path().join("video.mp4");
-        let err = export_range(&take, trim, &mp4, &|_| {}).unwrap_err();
+        let err = export_range(&take, trim, &ExportAudio::Take, &mp4, &|_| {}).unwrap_err();
         assert!(err.to_string().contains("H.264"), "{err:#}");
         assert!(!mp4.exists());
     }
@@ -1249,13 +1412,149 @@ mod tests {
             start_ms: 500,
             end_ms: 1500,
         };
-        assert!(export_range(&take, trim, &out, &|_| {}).is_err());
+        assert!(export_range(&take, trim, &ExportAudio::Take, &out, &|_| {}).is_err());
         let mut names: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         names.sort();
         assert_eq!(names, ["out.webm", "take.webm"]);
+    }
+
+    /// The file names in `dir`, sorted.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A sidecar `<name>.webm` in `dir`: the 2 s tone, or 2 s of silence.
+    fn sidecar(dir: &Path, name: &str, tone_on: bool) -> PathBuf {
+        let path = dir.join(format!("{name}.webm"));
+        let mut w = AudioFileWriter::create(&path).unwrap();
+        if tone_on {
+            for (at, pcm) in tone() {
+                w.write(at, &pcm).unwrap();
+            }
+        }
+        // Silence up to the end when nothing was written.
+        w.finish(2000).unwrap();
+        path
+    }
+
+    /// How many audio streams `path` has.
+    fn audio_streams(path: &Path) -> usize {
+        init().unwrap();
+        gst_pbutils::Discoverer::new(WAIT)
+            .unwrap()
+            .discover_uri(&uri(path).unwrap())
+            .unwrap()
+            .audio_streams()
+            .len()
+    }
+
+    /// The sound of `path`, decoded to 48 kHz stereo 16-bit PCM.
+    fn decoded_audio(path: &Path) -> Vec<i16> {
+        let d = Decoder::sound(path).unwrap();
+        assert!(d.pipeline.set_state(gst::State::Playing).is_ok());
+        let sink = d.audio.as_ref().unwrap();
+        let mut pcm = Vec::new();
+        while let Some(s) = d.next(sink).unwrap() {
+            pcm.extend(sample_pcm(&s).unwrap());
+        }
+        pcm
+    }
+
+    /// The RMS level of `pcm` in dBFS.
+    fn rms_dbfs(pcm: &[i16]) -> f64 {
+        let sum: f64 = pcm.iter().map(|&s| (s as f64 / 32768.0).powi(2)).sum();
+        20.0 * (sum / pcm.len().max(1) as f64).sqrt().max(1e-9).log10()
+    }
+
+    #[test]
+    #[ignore = "needs GStreamer's opusenc and webmmux"]
+    fn lx_audio_file_writer_lasts_the_take_and_leaves_no_part() {
+        let dir = tempfile::tempdir().unwrap();
+        // A source never heard: silence as long as the take.
+        let silent = sidecar(dir.path(), "computer", false);
+        let secs = decoded_audio(&silent).len() as f64 / 2.0 / 48_000.0;
+        assert!((secs - 2.0).abs() <= 0.06, "{secs} s");
+        let mic = sidecar(dir.path(), "mic", true);
+        assert!(rms_dbfs(&decoded_audio(&mic)) > -30.0);
+        assert_eq!(names(dir.path()), ["computer.webm", "mic.webm"]);
+        // Dropped unfinished (a discarded take): nothing is left of it.
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = AudioFileWriter::create(&dir.path().join("mic.webm")).unwrap();
+        w.write(0, &tone()[0].1).unwrap();
+        assert_eq!(names(dir.path()), [".mic.webm.part"]);
+        drop(w);
+        assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));
+    }
+
+    /// One source muted: the export's only sound is the other's sidecar, trimmed as the video.
+    #[test]
+    #[ignore = "needs GStreamer's vp8enc, opusenc and webmmux"]
+    fn lx_export_only_uses_the_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let take = two_second_take(dir.path());
+        let trim = Trim {
+            start_ms: 500,
+            end_ms: 1500,
+        };
+        let computer = sidecar(dir.path(), "computer", false);
+        let out = dir.path().join(format!("out.{}", video_ext()));
+        export_range(&take, trim, &ExportAudio::Only(computer), &out, &|_| {}).unwrap();
+        let d = duration_secs(&out).unwrap();
+        assert!((d - 1.0).abs() <= 0.07, "{d}");
+        assert_eq!(audio_streams(&out), 1);
+        let pcm = decoded_audio(&out);
+        let secs = pcm.len() as f64 / 2.0 / 48_000.0;
+        assert!((secs - 1.0).abs() <= 0.07, "{secs} s of sound");
+        let db = rms_dbfs(&pcm);
+        assert!(db < -50.0, "the take's tone is in the export: {db:.1} dBFS");
+
+        // The tone's sidecar: it is what plays.
+        let mic = sidecar(dir.path(), "mic", true);
+        let out_mic = dir.path().join(format!("out-mic.{}", video_ext()));
+        export_range(&take, trim, &ExportAudio::Only(mic), &out_mic, &|_| {}).unwrap();
+        assert_eq!(audio_streams(&out_mic), 1);
+        let db = rms_dbfs(&decoded_audio(&out_mic));
+        assert!(db > -30.0, "the sidecar's tone is missing: {db:.1} dBFS");
+        let ext = video_ext();
+        assert_eq!(
+            names(dir.path()),
+            [
+                "computer.webm".to_string(),
+                "mic.webm".into(),
+                format!("out-mic.{ext}"),
+                format!("out.{ext}"),
+                "take.webm".into(),
+            ]
+        );
+    }
+
+    /// Both sources muted: the export has no sound track.
+    #[test]
+    #[ignore = "needs GStreamer's vp8enc, opusenc and webmmux"]
+    fn lx_export_silent_has_no_audio_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let take = two_second_take(dir.path());
+        let out = dir.path().join(format!("out.{}", video_ext()));
+        let trim = Trim {
+            start_ms: 500,
+            end_ms: 1500,
+        };
+        export_range(&take, trim, &ExportAudio::Silent, &out, &|_| {}).unwrap();
+        let d = duration_secs(&out).unwrap();
+        assert!((d - 1.0).abs() <= 0.07, "{d}");
+        assert!(!has_audio(&out));
+        assert_eq!(audio_streams(&out), 0);
+        let first = frames_between(&out, &[0.0]).unwrap();
+        let g = centre_grey(&first.into_iter().next().unwrap().unwrap());
+        assert!(near(g, 15 * 4), "first frame grey {g}");
     }
 
     #[test]
