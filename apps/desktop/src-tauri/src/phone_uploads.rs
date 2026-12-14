@@ -550,7 +550,7 @@ async fn save_and_deliver(
     let answer = match state.store.adopt_file(meta, &part) {
         Ok(record) => match request_id {
             Some(request) => answer_request(&state, &request, record),
-            None => deliver_free(&state, record).await,
+            None => deliver_free(&state, record, &phone).await,
         },
         // Not saved: the phone hears it, and may send the file again.
         Err(e) => (

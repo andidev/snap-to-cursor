@@ -30,26 +30,28 @@ pub fn image_in_args<S: AsRef<std::ffi::OsStr>>(
 
 /// Photos the phone delivered that a card offers Edit on, newest last: the editor is titled
 /// after where an opened file came from, and the file alone doesn't say.
-static PHONE_PHOTOS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+static PHONE_PHOTOS: std::sync::Mutex<Vec<(std::path::PathBuf, Option<String>)>> =
+    std::sync::Mutex::new(Vec::new());
 const PHONE_PHOTOS_KEPT: usize = 32;
 
-/// Notes that `path` is a photo from the phone (its card offers Edit).
-pub fn note_phone_photo(path: &Path) {
+/// Notes that `path` is a photo from the phone named `device` (its card offers Edit).
+pub fn note_phone_photo(path: &Path, device: Option<&str>) {
     let mut v = PHONE_PHOTOS.lock().unwrap_or_else(|e| e.into_inner());
-    v.retain(|p| p != path);
-    v.push(path.to_path_buf());
+    v.retain(|(p, _)| p != path);
+    v.push((path.to_path_buf(), device.map(str::to_string)));
     if v.len() > PHONE_PHOTOS_KEPT {
         v.remove(0);
     }
 }
 
-/// Whether `path` was noted as a photo from the phone.
-pub fn is_phone_photo(path: &Path) -> bool {
+/// If `path` was noted as a photo from the phone: the phone's name, when it was known.
+pub fn phone_photo(path: &Path) -> Option<Option<String>> {
     PHONE_PHOTOS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .any(|p| p == path)
+        .find(|(p, _)| p == path)
+        .map(|(_, d)| d.clone())
 }
 
 /// Whether the file is a PNG or JPEG by its extension (any case).
@@ -160,13 +162,16 @@ mod tests {
     #[test]
     fn a_noted_phone_photo_is_known_and_the_list_is_bounded() {
         let p = Path::new("/x/phone-photo-test-1.jpg");
-        assert!(!is_phone_photo(p));
-        note_phone_photo(p);
-        assert!(is_phone_photo(p));
+        assert_eq!(phone_photo(p), None);
+        note_phone_photo(p, Some("iPhone"));
+        assert_eq!(phone_photo(p), Some(Some("iPhone".to_string())));
+        let unnamed = Path::new("/x/phone-photo-test-unnamed.jpg");
+        note_phone_photo(unnamed, None);
+        assert_eq!(phone_photo(unnamed), Some(None));
         for i in 0..PHONE_PHOTOS_KEPT {
-            note_phone_photo(Path::new(&format!("/x/phone-photo-test-more-{i}.jpg")));
+            note_phone_photo(Path::new(&format!("/x/phone-photo-test-more-{i}.jpg")), None);
         }
-        assert!(!is_phone_photo(p));
+        assert_eq!(phone_photo(p), None);
     }
 
     use super::*;

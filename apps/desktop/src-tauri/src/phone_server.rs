@@ -368,6 +368,9 @@ struct PhoneCard {
     card_on: bool,
     /// The saved file is a photo or video this computer can open in an editor: the card offers Edit.
     editable: bool,
+    /// The phone's own name ("iPhone") when known; the editor's title uses it (the cards say
+    /// `card-device-fallback`, lower case in a sentence).
+    device: Option<String>,
 }
 
 /// The video export passes the phone's track through with its rotation (macOS). Windows and
@@ -467,7 +470,7 @@ fn phone_card(c: &PhoneCard, r: &DeliveryResult, saved: Result<PathBuf, String>)
     if c.editable && status != CardStatus::Failed {
         if let Some(file) = &file {
             if kind == CardKind::Photo {
-                crate::screenshot::open::note_phone_photo(file);
+                crate::screenshot::open::note_phone_photo(file, c.device.as_deref());
             }
             actions.push(CardAction::Edit { file: file.clone() });
         }
@@ -1465,7 +1468,12 @@ async fn write_agent_jpeg(
 
 /// A photo, video or file the owner sent on their own, just saved (`finish` of an upload, with
 /// `origin: owner`): it becomes the latest capture, and is delivered by the mode in effect now.
-pub(crate) async fn deliver_free(state: &PhoneState, record: CaptureRecord) -> Response {
+pub(crate) async fn deliver_free(
+    state: &PhoneState,
+    record: CaptureRecord,
+    phone: &str,
+) -> Response {
+    let device = state.phones.get(phone).and_then(|p| p.device_name_now());
     // The mode at the moment the capture is saved, even if the phone changed it mid-upload.
     let mut cfg = state.delivery.get();
     // While recording, a paste would land in the recording: copied and saved only.
@@ -1501,6 +1509,7 @@ pub(crate) async fn deliver_free(state: &PhoneState, record: CaptureRecord) -> R
                     held,
                     card_on: crate::card::ui::cards_on(cfg.card),
                     editable: false,
+                    device,
                 };
                 let why = delivery.message.clone().unwrap_or_default();
                 if let Some(card) = phone_card(&c, &delivery, Err(why)) {
@@ -1528,6 +1537,7 @@ pub(crate) async fn deliver_free(state: &PhoneState, record: CaptureRecord) -> R
         held,
         card_on: crate::card::ui::cards_on(cfg.card),
         editable: false,
+        device,
     };
     let media = state.media.clone();
     let reporter = state.reporter.clone();
@@ -1751,6 +1761,7 @@ mod phone_card_tests {
             held,
             card_on: true,
             editable,
+            device: None,
         };
         let r = DeliveryResult {
             mode: DeliveryMode::Folder,
@@ -1762,6 +1773,39 @@ mod phone_card_tests {
             kind: None,
         };
         phone_card(&c, &r, saved).unwrap()
+    }
+
+    #[test]
+    fn an_edit_remembers_the_phone_name_when_known() {
+        let r = DeliveryResult {
+            mode: DeliveryMode::Folder,
+            result: DeliveryOutcome::Copied,
+            app: None,
+            folder: Some("/d".into()),
+            message: None,
+            reason: None,
+            kind: None,
+        };
+        let mut c = PhoneCard {
+            kind: CaptureKind::Photo,
+            capture: PathBuf::from("/store/IMG.jpg"),
+            agent_jpeg: None,
+            held: false,
+            card_on: true,
+            editable: true,
+            device: Some("iPhone".into()),
+        };
+        phone_card(&c, &r, Ok("/d/phone-named-test.jpg".into())).unwrap();
+        assert_eq!(
+            crate::screenshot::open::phone_photo(FsPath::new("/d/phone-named-test.jpg")),
+            Some(Some("iPhone".to_string()))
+        );
+        c.device = None;
+        phone_card(&c, &r, Ok("/d/phone-unnamed-test.jpg".into())).unwrap();
+        assert_eq!(
+            crate::screenshot::open::phone_photo(FsPath::new("/d/phone-unnamed-test.jpg")),
+            Some(None)
+        );
     }
 
     fn edit() -> CardAction {
@@ -1870,6 +1914,7 @@ mod phone_card_tests {
             held,
             card_on,
             editable: false,
+            device: None,
         }
     }
 

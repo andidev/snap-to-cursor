@@ -1126,12 +1126,11 @@ pub fn editor_chrome<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
 
 /// The editor window's title: where the image came from. The Mac hides the title bar, but
 /// Windows, Linux and screen readers use it.
-fn editor_title(from_phone: bool) -> String {
-    if from_phone {
-        t(
-            "window-photo-from-phone",
-            &[("device", t("card-device-fallback", &[]).into())],
-        )
+/// `from_phone` is the phone's name when it is known (`Some(None)`: a phone, unnamed).
+fn editor_title(from_phone: Option<Option<&str>>) -> String {
+    if let Some(device) = from_phone {
+        let device = device.map_or_else(|| t("card-device-fallback", &[]), str::to_string);
+        t("window-photo-from-phone", &[("device", device.into())])
     } else {
         t("window-screenshot-editor", &[])
     }
@@ -1183,11 +1182,10 @@ fn open_editor(app: &AppHandle, session: &Arc<Session>) {
     let Some(frame) = session.editor_frame() else {
         return;
     };
-    let title = editor_title(
-        session
-            .opened_file()
-            .is_some_and(|f| super::open::is_phone_photo(&f)),
-    );
+    let phone = session
+        .opened_file()
+        .and_then(|f| super::open::phone_photo(&f));
+    let title = editor_title(phone.as_ref().map(|d| d.as_deref()));
     let (handle, session) = (app.clone(), session.clone());
     let _ = app.run_on_main_thread(move || {
         // A just-closed editor is hidden and waits to be destroyed; the new one has its own
@@ -1602,8 +1600,8 @@ mod tests {
 
     #[test]
     fn the_editor_is_titled_by_its_source() {
-        assert_eq!(editor_title(false), t("window-screenshot-editor", &[]));
-        let phone = editor_title(true);
+        assert_eq!(editor_title(None), t("window-screenshot-editor", &[]));
+        let phone = editor_title(Some(None));
         assert_eq!(
             phone,
             t(
@@ -1612,7 +1610,14 @@ mod tests {
             )
         );
         assert!(phone.contains(&t("card-device-fallback", &[])), "{phone}");
-        assert_ne!(phone, editor_title(false));
+        assert_ne!(phone, editor_title(None));
+        // A phone with a name is titled by it.
+        let named = editor_title(Some(Some("iPhone")));
+        assert_eq!(
+            named,
+            t("window-photo-from-phone", &[("device", "iPhone".into())])
+        );
+        assert!(named.contains("iPhone") && !named.contains(&t("card-device-fallback", &[])));
     }
 
     #[test]
