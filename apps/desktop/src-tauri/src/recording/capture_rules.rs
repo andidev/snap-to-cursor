@@ -363,6 +363,16 @@ const MIX_QUEUE_FRAMES: usize = 2 * MIX_RATE as usize;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub const MIX_KEEP_FRAMES: usize = MIX_RATE as usize * 150 / 1000;
 
+/// What the mixer hands out for a stretch of the take: the mix, and each source alone
+/// (interleaved stereo i16, equal lengths).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[derive(Debug, Default, PartialEq)]
+pub struct Split {
+    pub mix: Vec<i16>,
+    pub mic: Vec<i16>,
+    pub computer: Vec<i16>,
+}
+
 /// Mixes queued float stereo 48 kHz from each source into `n` frames, zero-filling a source
 /// that is short, and clamps to i16.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -404,11 +414,21 @@ impl Mixer {
 
     /// The next `frames` stereo frames, interleaved.
     pub fn take(&mut self, frames: usize) -> Vec<i16> {
+        self.take_split(frames, usize::MAX).mix
+    }
+
+    /// The next `frames` stereo frames as the mix, the `mic` source alone, and every other
+    /// source summed (computer audio). Drains and keeps exactly as `take` does.
+    pub fn take_split(&mut self, frames: usize, mic: usize) -> Split {
         let mut mix = vec![0f32; frames * 2];
-        for q in &mut self.queues {
+        let mut mic_pcm = vec![0f32; frames * 2];
+        let mut computer = vec![0f32; frames * 2];
+        for (i, q) in self.queues.iter_mut().enumerate() {
             let n = q.len().min(mix.len());
-            for (m, s) in mix.iter_mut().zip(q.drain(..n)) {
+            let apart = if i == mic { &mut mic_pcm } else { &mut computer };
+            for ((m, a), s) in mix.iter_mut().zip(apart.iter_mut()).zip(q.drain(..n)) {
                 *m += s;
+                *a += s;
             }
         }
         // What's left is ahead of the take clock. A device clock that runs faster than the
@@ -420,9 +440,10 @@ impl Mixer {
                 q.drain(..extra);
             }
         }
-        mix.into_iter()
-            .map(|s| (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16)
-            .collect()
+        let pcm = |v: Vec<f32>| -> Vec<i16> {
+            v.into_iter().map(|s| (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16).collect()
+        };
+        Split { mix: pcm(mix), mic: pcm(mic_pcm), computer: pcm(computer) }
     }
 
     /// Drops everything queued (a pause).
@@ -757,6 +778,58 @@ mod tests {
         // After a still stretch the grid stays where it was: 1000 is slot 30, 1017 slot 31.
         let mut p = Pacer::new(30);
         assert_eq!(admitted(&mut p, [0, 1000, 1010, 1017, 1040, 1051]), [0, 1000, 1017, 1051]);
+    }
+
+    #[test]
+    fn split_mix_equals_take() {
+        let (mut a, mut b) = (Mixer::new(2), Mixer::new(2));
+        for m in [&mut a, &mut b] {
+            m.push(0, &vec![0.25; 200]);
+            m.push(1, &vec![0.5; 200]);
+        }
+        assert_eq!(a.take_split(100, 1).mix, b.take(100));
+    }
+
+    #[test]
+    fn split_keeps_sources_apart() {
+        let mut m = Mixer::new(2);
+        m.push(0, &vec![0.25; 200]);
+        m.push(1, &vec![0.5; 200]);
+        let s = m.take_split(100, 1);
+        let q = |v: f32| (v * i16::MAX as f32).round() as i16;
+        assert_eq!(s.mic.len(), 200);
+        assert_eq!(s.computer.len(), 200);
+        assert!(s.mic.iter().all(|&x| x == q(0.5)));
+        assert!(s.computer.iter().all(|&x| x == q(0.25)));
+    }
+
+    #[test]
+    fn split_silences_a_muted_source() {
+        let mut m = Mixer::new(2);
+        m.set_muted(1, true);
+        m.push(0, &vec![0.25; 200]);
+        m.push(1, &vec![0.5; 200]);
+        let s = m.take_split(100, 1);
+        assert!(s.mic.iter().all(|&x| x == 0));
+        assert!(s.computer.iter().any(|&x| x != 0));
+        m.set_muted(1, false);
+        m.set_others_muted(1, true);
+        m.push(0, &vec![0.25; 200]);
+        m.push(1, &vec![0.5; 200]);
+        let s = m.take_split(100, 1);
+        assert!(s.computer.iter().all(|&x| x == 0));
+        assert!(s.mic.iter().any(|&x| x != 0));
+    }
+
+    #[test]
+    fn split_short_source_zero_fills() {
+        let mut m = Mixer::new(2);
+        m.push(0, &vec![0.25; 60]);
+        m.push(1, &vec![0.5; 200]);
+        let s = m.take_split(100, 1);
+        assert_eq!((s.mix.len(), s.mic.len(), s.computer.len()), (200, 200, 200));
+        assert!(s.computer[..60].iter().all(|&x| x != 0));
+        assert!(s.computer[60..].iter().all(|&x| x == 0));
     }
 
     #[test]

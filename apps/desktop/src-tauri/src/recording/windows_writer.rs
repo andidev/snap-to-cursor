@@ -14,7 +14,7 @@ use anyhow::{anyhow, bail, Context};
 use super::windows_audio::AudioCapture;
 use super::windows_capture::{lock, qpc_seconds, Shared};
 use super::windows_encode::TakeWriter;
-use super::capture_rules::{Pacer, MIX_RATE};
+use super::capture_rules::{Pacer, Split, MIX_RATE};
 use crate::recording::recorder::RecorderEvent;
 
 /// The bounded queue between the frame callback and the writer: when the encoder lags, the
@@ -74,12 +74,12 @@ impl TakeSink for TakeWriter {
 
 /// The audio the writer mixes in: WASAPI's [`AudioCapture`], or a test's.
 pub(super) trait MixSource {
-    fn pull(&mut self, t_ms: u64, paused: bool) -> Vec<i16>;
+    fn pull(&mut self, t_ms: u64, paused: bool) -> Split;
     fn mic_lost(&self) -> bool;
 }
 
 impl MixSource for AudioCapture {
-    fn pull(&mut self, t_ms: u64, paused: bool) -> Vec<i16> {
+    fn pull(&mut self, t_ms: u64, paused: bool) -> Split {
         AudioCapture::pull(self, t_ms, paused)
     }
 
@@ -286,7 +286,7 @@ impl<T: TakeSink, A: MixSource> Writer<T, A> {
             return;
         };
         let start_ms = self.audio_frames * 1000 / MIX_RATE;
-        let pcm = audio.pull(t_ms, false);
+        let pcm = audio.pull(t_ms, false).mix;
         if pcm.is_empty() {
             return;
         }
@@ -419,7 +419,7 @@ mod tests {
 
     use super::*;
     use crate::recording::windows_capture::Geometry;
-    use crate::recording::capture_rules::{frames_due, Mixer};
+    use crate::recording::capture_rules::{frames_due, Mixer, Split};
     use crate::screenshot::Rect;
 
     /// What a fake take file was given.
@@ -458,15 +458,15 @@ mod tests {
     }
 
     impl MixSource for FakeAudio {
-        fn pull(&mut self, t_ms: u64, paused: bool) -> Vec<i16> {
+        fn pull(&mut self, t_ms: u64, paused: bool) -> Split {
             let mut mixer = self.mixer.lock().unwrap();
             if paused {
                 mixer.clear();
-                return Vec::new();
+                return Split::default();
             }
             let n = frames_due(t_ms, self.emitted);
             self.emitted += n as u64;
-            mixer.take(n)
+            mixer.take_split(n, 1)
         }
 
         fn mic_lost(&self) -> bool {

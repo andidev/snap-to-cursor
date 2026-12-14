@@ -42,7 +42,7 @@ use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_R
 
 use crate::platform::Com;
 use crate::recording::recorder::Permission;
-use crate::recording::capture_rules::{frames_due, Mixer, MIX_RATE};
+use crate::recording::capture_rules::{frames_due, Mixer, Split, MIX_RATE};
 use crate::recording::windows_rules::consent;
 
 const CONSENT_KEY: &str =
@@ -472,18 +472,18 @@ impl AudioCapture {
         self.mic_ok
     }
 
-    /// The mixed PCM (interleaved stereo i16, 48 kHz) due by take time `t_ms`: exactly the
+    /// The mixed PCM (interleaved stereo i16, 48 kHz), with the mic and computer audio apart, due by take time `t_ms`: exactly the
     /// frames since the last call, silence where a source had nothing. While paused, drains
     /// and drops what was captured and returns nothing.
-    pub fn pull(&mut self, t_ms: u64, paused: bool) -> Vec<i16> {
+    pub fn pull(&mut self, t_ms: u64, paused: bool) -> Split {
         let mut mixer = self.shared.mixer.lock().unwrap_or_else(|e| e.into_inner());
         if paused {
             mixer.clear();
-            return Vec::new();
+            return Split::default();
         }
         let n = frames_due(t_ms, self.emitted);
         self.emitted += n as u64;
-        mixer.take(n)
+        mixer.take_split(n, MIC)
     }
 
     /// The mic went away while recording (AUDCLNT_E_DEVICE_INVALIDATED: unplugged or
@@ -700,7 +700,7 @@ mod tests {
     fn win_loopback_runs() {
         let mut cap = AudioCapture::start(None, true).unwrap();
         std::thread::sleep(Duration::from_millis(500));
-        let pcm = cap.pull(500, false);
+        let pcm = cap.pull(500, false).mix;
         assert!(pcm.len().abs_diff(48_000) <= 2_400, "{} samples", pcm.len());
     }
 
@@ -710,12 +710,12 @@ mod tests {
         let mut cap = AudioCapture::start(Some("default"), true).unwrap();
         eprintln!("mic_ok {}", cap.mic_ok());
         std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(cap.pull(300, false).len(), 300 * 96);
+        assert_eq!(cap.pull(300, false).mix.len(), 300 * 96);
         // Paused: drained, nothing out, and take time doesn't advance.
-        assert!(cap.pull(300, true).is_empty());
+        assert!(cap.pull(300, true).mix.is_empty());
         cap.drop_mic();
         std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(cap.pull(400, false).len(), 100 * 96);
+        assert_eq!(cap.pull(400, false).mix.len(), 100 * 96);
         assert!(!cap.mic_lost());
 
         let cap = AudioCapture::start(Some("no such endpoint"), false).unwrap();
