@@ -296,6 +296,13 @@ picker-hint = <b>Klick:</b> { $target ->
         [records] {" "}· dann wird aufgezeichnet
        *[nothing] {""}
     }
+# Under the hint. $key is the Option key as this OS writes it (⌥ or Alt). Keep <b> and </b> around it.
+picker-skip-hint = <b>{ $key }:</b> Editor überspringen
+# Shown instead while that key is down. $then: "records" when the pick starts a recording, else "nothing".
+picker-skip-held = { $then ->
+        [records] Loslassen zum Aufnehmen, danach kein Editor
+       *[nothing] Loslassen zum Kopieren, kein Editor
+    }
 picker-start-now = Sofort
 # $seconds is a whole number.
 picker-start-countdown = { $seconds } s
@@ -377,6 +384,7 @@ rec-resume = Fortsetzen
 rec-save-failed = Aufzeichnung konnte nicht gespeichert werden: { $error }.
 rec-esc-again = Drück erneut <b>Esc</b>, um diese Aufzeichnung zu verwerfen
 rec-gif-limit = GIFs bleiben unter 30 s; kürze, um es zu aktivieren
+rec-gif-unavailable = GIFs entstehen nur aus Bildschirmaufnahmen
 rec-gif-hint = GIF: läuft überall, ohne Ton
 # $format is MP4 or WebM.
 rec-video-hint = { $format }: klein, mit Ton

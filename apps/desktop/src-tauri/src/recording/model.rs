@@ -88,4 +88,16 @@ pub struct Media {
     /// The recorder can't see clicks (Wayland): none seen doesn't mean none happened.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clicks_unseen: bool,
+    /// A video opened from a card's Edit: the file it was opened from. Its exports (Try again
+    /// too, after a restart) are saved beside that file, and it can't become a GIF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_from: Option<std::path::PathBuf>,
+    /// Opened from a file and not exported since: the folder only holds a link to (or a copy
+    /// of) the file, so Esc, or the next launch, removes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scratch: bool,
+    /// Picked with ⌥ and exported without the editor: its Done card (after Try again too)
+    /// offers Edit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skipped_editor: bool,
 }

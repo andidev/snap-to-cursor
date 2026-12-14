@@ -366,6 +366,36 @@ struct PhoneCard {
     held: bool,
     /// The setting: with it off, a capture that went as asked sends no notification.
     card_on: bool,
+    /// The saved file is a photo or video this computer can open in an editor: the card offers Edit.
+    editable: bool,
+    /// The phone's own name ("iPhone") when known; the editor's title uses it (the cards say
+    /// `card-device-fallback`, lower case in a sentence).
+    device: Option<String>,
+}
+
+/// The video export passes the phone's track through with its rotation (macOS). Windows and
+/// Linux re-encode the frames unrotated, so a turned video would come out sideways.
+const EXPORT_KEEPS_ROTATION: bool = cfg!(target_os = "macos");
+
+/// Whether the card for `phone`, saved as `saved`, offers Edit. A video is probed only when a
+/// card can show: it plays when a frame comes out, and where the export drops the rotation
+/// (`keeps_rotation` false) it must be known to be upright.
+fn can_edit(
+    phone: &PhoneCard,
+    saved: &FsPath,
+    media: &dyn MediaBackend,
+    keeps_rotation: bool,
+) -> bool {
+    match phone.kind {
+        CaptureKind::Photo => crate::screenshot::open::is_editable_image(saved),
+        CaptureKind::Video => {
+            (phone.held || phone.card_on)
+                && crate::recording::is_video_file(saved)
+                && (keeps_rotation || media.video_rotation(saved) == Some(0))
+                && media.video_frames(saved, 1).is_ok_and(|f| !f.is_empty())
+        }
+        _ => false,
+    }
 }
 
 /// The card for a phone capture delivered as `r`, saved as `saved` (or why it wasn't). `None`:
@@ -430,13 +460,21 @@ fn phone_card(c: &PhoneCard, r: &DeliveryResult, saved: Result<PathBuf, String>)
         Some(stem) => format!("phone-{}", stem.to_string_lossy()),
         None => format!("phone-{}", chrono::Local::now().format("%Y%m%d-%H%M%S%.3f")),
     };
-    let actions = if can_paste {
-        vec![CardAction::Paste {
+    let mut actions = Vec::new();
+    if can_paste {
+        actions.push(CardAction::Paste {
             capture: c.capture.clone(),
-        }]
-    } else {
-        Vec::new()
-    };
+        });
+    }
+    // Edit opens the file in the folder, the one the owner sees.
+    if c.editable && status != CardStatus::Failed {
+        if let Some(file) = &file {
+            if kind == CardKind::Photo {
+                crate::screenshot::open::note_phone_photo(file, c.device.as_deref());
+            }
+            actions.push(CardAction::Edit { file: file.clone() });
+        }
+    }
     Some(Card {
         id,
         kind,
@@ -1430,7 +1468,12 @@ async fn write_agent_jpeg(
 
 /// A photo, video or file the owner sent on their own, just saved (`finish` of an upload, with
 /// `origin: owner`): it becomes the latest capture, and is delivered by the mode in effect now.
-pub(crate) async fn deliver_free(state: &PhoneState, record: CaptureRecord) -> Response {
+pub(crate) async fn deliver_free(
+    state: &PhoneState,
+    record: CaptureRecord,
+    phone: &str,
+) -> Response {
+    let device = state.phones.get(phone).and_then(|p| p.device_name_now());
     // The mode at the moment the capture is saved, even if the phone changed it mid-upload.
     let mut cfg = state.delivery.get();
     // While recording, a paste would land in the recording: copied and saved only.
@@ -1465,6 +1508,8 @@ pub(crate) async fn deliver_free(state: &PhoneState, record: CaptureRecord) -> R
                     agent_jpeg: None,
                     held,
                     card_on: crate::card::ui::cards_on(cfg.card),
+                    editable: false,
+                    device,
                 };
                 let why = delivery.message.clone().unwrap_or_default();
                 if let Some(card) = phone_card(&c, &delivery, Err(why)) {
@@ -1485,13 +1530,16 @@ pub(crate) async fn deliver_free(state: &PhoneState, record: CaptureRecord) -> R
     };
     let deliverer = state.deliverer.clone();
     let downloads = state.downloads_dir.clone();
-    let phone = PhoneCard {
+    let mut phone = PhoneCard {
         kind: record.kind,
         capture: record.path.clone(),
         agent_jpeg: input.agent_jpeg.clone(),
         held,
         card_on: crate::card::ui::cards_on(cfg.card),
+        editable: false,
+        device,
     };
+    let media = state.media.clone();
     let reporter = state.reporter.clone();
     let held_store = state.held.clone();
     let delivery = tokio::task::spawn_blocking(move || {
@@ -1502,8 +1550,15 @@ pub(crate) async fn deliver_free(state: &PhoneState, record: CaptureRecord) -> R
             downloads.as_deref(),
             chrono::Local::now(),
         );
+        if let Ok(saved) = &file {
+            phone.editable = can_edit(&phone, saved, &*media, EXPORT_KEEPS_ROTATION);
+        }
         if let Some(card) = phone_card(&phone, &r, file) {
-            if !card.actions.is_empty() {
+            if card
+                .actions
+                .iter()
+                .any(|a| matches!(a, CardAction::Paste { .. }))
+            {
                 held_store.add(HeldCapture {
                     capture: input.original,
                     kind: input.kind,
@@ -1685,6 +1740,266 @@ mod tests {
         };
         assert_eq!(rc, 0, "getsockopt: {}", std::io::Error::last_os_error());
         assert_eq!(value, want);
+    }
+}
+
+#[cfg(test)]
+mod phone_card_tests {
+    use super::*;
+    use crate::delivery::DeliveryOutcome;
+
+    fn card_for(
+        held: bool,
+        editable: bool,
+        outcome: DeliveryOutcome,
+        saved: Result<PathBuf, String>,
+    ) -> Card {
+        let c = PhoneCard {
+            kind: CaptureKind::Photo,
+            capture: PathBuf::from("/store/IMG.jpg"),
+            agent_jpeg: None,
+            held,
+            card_on: true,
+            editable,
+            device: None,
+        };
+        let r = DeliveryResult {
+            mode: DeliveryMode::Folder,
+            result: outcome,
+            app: None,
+            folder: Some("/d".into()),
+            message: None,
+            reason: None,
+            kind: None,
+        };
+        phone_card(&c, &r, saved).unwrap()
+    }
+
+    #[test]
+    fn an_edit_remembers_the_phone_name_when_known() {
+        let r = DeliveryResult {
+            mode: DeliveryMode::Folder,
+            result: DeliveryOutcome::Copied,
+            app: None,
+            folder: Some("/d".into()),
+            message: None,
+            reason: None,
+            kind: None,
+        };
+        let mut c = PhoneCard {
+            kind: CaptureKind::Photo,
+            capture: PathBuf::from("/store/IMG.jpg"),
+            agent_jpeg: None,
+            held: false,
+            card_on: true,
+            editable: true,
+            device: Some("iPhone".into()),
+        };
+        phone_card(&c, &r, Ok("/d/phone-named-test.jpg".into())).unwrap();
+        assert_eq!(
+            crate::screenshot::open::phone_photo(FsPath::new("/d/phone-named-test.jpg")),
+            Some(Some("iPhone".to_string()))
+        );
+        c.device = None;
+        phone_card(&c, &r, Ok("/d/phone-unnamed-test.jpg".into())).unwrap();
+        assert_eq!(
+            crate::screenshot::open::phone_photo(FsPath::new("/d/phone-unnamed-test.jpg")),
+            Some(None)
+        );
+    }
+
+    fn edit() -> CardAction {
+        CardAction::Edit {
+            file: PathBuf::from("/d/IMG.jpg"),
+        }
+    }
+
+    #[test]
+    fn a_pasted_photo_card_offers_edit() {
+        let card = card_for(
+            false,
+            true,
+            DeliveryOutcome::Copied,
+            Ok("/d/IMG.jpg".into()),
+        );
+        assert_eq!(card.actions, vec![edit()]);
+    }
+
+    #[test]
+    fn a_held_photo_card_offers_paste_then_edit() {
+        let card = card_for(true, true, DeliveryOutcome::Copied, Ok("/d/IMG.jpg".into()));
+        assert_eq!(
+            card.actions,
+            vec![
+                CardAction::Paste {
+                    capture: "/store/IMG.jpg".into()
+                },
+                edit()
+            ]
+        );
+    }
+
+    #[test]
+    fn no_edit_when_not_editable_or_failed() {
+        let c = card_for(
+            false,
+            false,
+            DeliveryOutcome::Copied,
+            Ok("/d/IMG.jpg".into()),
+        );
+        assert!(c.actions.is_empty());
+        let c = card_for(
+            false,
+            true,
+            DeliveryOutcome::Failed,
+            Ok("/d/IMG.jpg".into()),
+        );
+        assert!(c.actions.is_empty());
+        let c = card_for(
+            false,
+            true,
+            DeliveryOutcome::Copied,
+            Err("disk full".into()),
+        );
+        assert!(c.actions.is_empty());
+    }
+
+    /// A video that plays, turned by `rotation` (`None`: the backend can't tell); counts probes.
+    struct Probe {
+        rotation: Option<u32>,
+        probes: std::sync::atomic::AtomicU32,
+    }
+    impl Probe {
+        fn new(rotation: Option<u32>) -> Probe {
+            Probe {
+                rotation,
+                probes: Default::default(),
+            }
+        }
+        fn probes(&self) -> u32 {
+            self.probes.load(Ordering::SeqCst)
+        }
+    }
+    impl MediaBackend for Probe {
+        fn decode(&self, _: &FsPath) -> anyhow::Result<image::DynamicImage> {
+            anyhow::bail!("unused")
+        }
+        fn video_frames(&self, _: &FsPath, n: u32) -> anyhow::Result<Vec<image::DynamicImage>> {
+            self.probes.fetch_add(1, Ordering::SeqCst);
+            Ok((0..n)
+                .map(|_| image::DynamicImage::new_rgb8(4, 4))
+                .collect())
+        }
+        fn frames_between(
+            &self,
+            _: &FsPath,
+            _: &[f64],
+        ) -> anyhow::Result<Vec<anyhow::Result<image::DynamicImage>>> {
+            anyhow::bail!("unused")
+        }
+        fn video_duration_secs(&self, _: &FsPath) -> anyhow::Result<f64> {
+            Ok(1.0)
+        }
+        fn video_rotation(&self, _: &FsPath) -> Option<u32> {
+            self.probes.fetch_add(1, Ordering::SeqCst);
+            self.rotation
+        }
+    }
+
+    fn video(held: bool, card_on: bool) -> PhoneCard {
+        PhoneCard {
+            kind: CaptureKind::Video,
+            capture: PathBuf::from("/store/IMG.mov"),
+            agent_jpeg: None,
+            held,
+            card_on,
+            editable: false,
+            device: None,
+        }
+    }
+
+    #[test]
+    fn a_portrait_video_is_editable_where_the_export_keeps_its_rotation() {
+        let media = Probe::new(Some(90));
+        let saved = FsPath::new("/d/IMG.mov");
+        assert!(can_edit(&video(false, true), saved, &media, true));
+        assert!(!can_edit(&video(false, true), saved, &media, false));
+    }
+
+    #[test]
+    fn an_upright_video_is_editable_everywhere() {
+        let media = Probe::new(Some(0));
+        let saved = FsPath::new("/d/IMG.mov");
+        assert!(can_edit(&video(false, true), saved, &media, false));
+        assert!(can_edit(&video(false, true), saved, &media, true));
+    }
+
+    #[test]
+    fn a_video_of_unknown_rotation_is_not_editable_where_the_export_drops_it() {
+        let media = Probe::new(None);
+        let saved = FsPath::new("/d/IMG.mov");
+        assert!(!can_edit(&video(false, true), saved, &media, false));
+        assert!(can_edit(&video(false, true), saved, &media, true));
+    }
+
+    #[test]
+    fn no_probe_when_no_card_shows() {
+        let media = Probe::new(Some(0));
+        let saved = FsPath::new("/d/IMG.mov");
+        assert!(!can_edit(&video(false, false), saved, &media, true));
+        assert!(!can_edit(&video(false, false), saved, &media, false));
+        assert_eq!(media.probes(), 0);
+        // Held, the card shows even with cards off.
+        assert!(can_edit(&video(true, false), saved, &media, true));
+    }
+
+    /// An upright video whose first frame comes out as `frames` says.
+    struct Frames(fn() -> anyhow::Result<Vec<image::DynamicImage>>);
+    impl MediaBackend for Frames {
+        fn decode(&self, _: &FsPath) -> anyhow::Result<image::DynamicImage> {
+            anyhow::bail!("unused")
+        }
+        fn video_frames(&self, _: &FsPath, _: u32) -> anyhow::Result<Vec<image::DynamicImage>> {
+            (self.0)()
+        }
+        fn frames_between(
+            &self,
+            _: &FsPath,
+            _: &[f64],
+        ) -> anyhow::Result<Vec<anyhow::Result<image::DynamicImage>>> {
+            anyhow::bail!("unused")
+        }
+        fn video_duration_secs(&self, _: &FsPath) -> anyhow::Result<f64> {
+            Ok(1.0)
+        }
+        fn video_rotation(&self, _: &FsPath) -> Option<u32> {
+            Some(0)
+        }
+    }
+
+    #[test]
+    fn a_video_that_does_not_decode_is_not_editable() {
+        let saved = FsPath::new("/d/IMG.mov");
+        let broken = Frames(|| anyhow::bail!("no decoder"));
+        let empty = Frames(|| Ok(vec![]));
+        let plays = Frames(|| Ok(vec![image::DynamicImage::new_rgb8(2, 2)]));
+        for keeps in [true, false] {
+            assert!(!can_edit(&video(false, true), saved, &broken, keeps));
+            assert!(!can_edit(&video(false, true), saved, &empty, keeps));
+            assert!(can_edit(&video(false, true), saved, &plays, keeps));
+        }
+    }
+
+    #[test]
+    fn a_photo_needs_no_probe() {
+        let media = Probe::new(None);
+        let photo = PhoneCard {
+            kind: CaptureKind::Photo,
+            ..video(false, true)
+        };
+        assert!(can_edit(&photo, FsPath::new("/d/IMG.jpg"), &media, false));
+        assert!(!can_edit(&photo, FsPath::new("/d/IMG.heic"), &media, false));
+        assert_eq!(media.probes(), 0);
     }
 }
 

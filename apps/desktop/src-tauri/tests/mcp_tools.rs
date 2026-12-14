@@ -1176,6 +1176,9 @@ fn recording_in(e: &Env, export: Export) -> PathBuf {
                 rect: (10, 20, 300, 200),
             }],
             clicks_unseen: false,
+            opened_from: None,
+            scratch: false,
+            skipped_editor: false,
         }),
     };
     store.write_recording_record(&dir, &rec).unwrap();

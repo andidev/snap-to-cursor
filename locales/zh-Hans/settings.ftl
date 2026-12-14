@@ -296,6 +296,13 @@ picker-hint = <b>点击：</b>{ $target ->
         [records] {" "}· 然后开始录制
        *[nothing] {""}
     }
+# Under the hint. $key is the Option key as this OS writes it (⌥ or Alt). Keep <b> and </b> around it.
+picker-skip-hint = <b>{ $key }：</b>跳过编辑器
+# Shown instead while that key is down. $then: "records" when the pick starts a recording, else "nothing".
+picker-skip-held = { $then ->
+        [records] 松开开始录制，之后不打开编辑器
+       *[nothing] 松开即复制，不打开编辑器
+    }
 picker-start-now = 立即
 # $seconds is a whole number.
 picker-start-countdown = { $seconds } 秒
@@ -377,6 +384,7 @@ rec-resume = 继续
 rec-save-failed = 无法保存录屏：{ $error }。
 rec-esc-again = 再按一次 <b>Esc</b> 将丢弃此录屏
 rec-gif-limit = GIF 需短于 30 秒；请裁剪后再启用
+rec-gif-unavailable = GIF 只能由屏幕录制生成
 rec-gif-hint = GIF：随处可播放，无声音
 # $format is MP4 or WebM.
 rec-video-hint = { $format }：体积小，有声音

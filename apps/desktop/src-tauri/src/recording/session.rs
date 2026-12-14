@@ -98,7 +98,53 @@ pub struct EditorInit {
     pub trim: Trim,
     pub reopened: bool,
     pub mic: bool,
+    /// A GIF can be made: false for a video opened from a card ([`RecSession::open_video`]),
+    /// which has no frames for one.
+    pub gif: bool,
 }
+
+/// A video file's length and size, read before it opens in the editor ([`RecSession::open_video`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoProbe {
+    pub duration_ms: u64,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// What Stop led to: the editor, or (a take picked with ⌥) its export, at once.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopOutcome {
+    Editing(EditorInit),
+    Exporting(JobId),
+}
+
+#[cfg(test)]
+impl StopOutcome {
+    /// The editor's init; panics on an export.
+    pub fn editing(self) -> EditorInit {
+        match self {
+            StopOutcome::Editing(init) => init,
+            StopOutcome::Exporting(id) => panic!("expected the editor, got export {id}"),
+        }
+    }
+}
+
+/// No thread could start for job `id`'s export ([`RecSession::done`]): the record says it
+/// failed and its end was sent.
+#[derive(Debug)]
+struct SpawnFailed {
+    id: JobId,
+    error: std::io::Error,
+}
+
+impl std::fmt::Display for SpawnFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.error)
+    }
+}
+
+impl std::error::Error for SpawnFailed {}
 
 /// Milliseconds from any fixed point; injectable so tests don't sleep.
 pub trait Clock: Send + Sync {
@@ -138,6 +184,8 @@ struct Take {
     /// session's, so the pill's ticker never waits on one. Emptied when the take stops.
     tap: Option<Arc<Mutex<Option<TapWriter>>>>,
     reopened: bool,
+    /// Picked with ⌥: Stop exports at once in the last format, with no editor.
+    skip_editor: bool,
     /// The mic's level while it recorded, one byte (0–255) per [`LEVEL_SLOT_MS`] of take time;
     /// saved as [`LEVELS_FILE`] when the take stops, for the editor's waveform.
     levels: Vec<u8>,
@@ -154,6 +202,18 @@ impl Take {
             .media
             .as_mut()
             .expect("a recording record has media")
+    }
+
+    /// A video opened from a card's Edit (the record's [`Media::opened_from`]): Done saves
+    /// `<stem> edited.<ext>` beside this file (and copies it) instead of saving to the save
+    /// folder.
+    fn save_as(&self) -> Option<&Path> {
+        self.record.media.as_ref()?.opened_from.as_deref()
+    }
+
+    /// Made by [`RecSession::open_video`] and not exported since ([`Media::scratch`]).
+    fn scratch(&self) -> bool {
+        self.record.media.as_ref().is_some_and(|m| m.scratch)
     }
 
     fn elapsed(&self, now: u64) -> u64 {
@@ -173,6 +233,7 @@ impl Take {
             trim: m.trim,
             reopened: self.reopened,
             mic: matches!(m.audio, Audio::Mic | Audio::Both),
+            gif: self.save_as().is_none(),
         }
     }
 }
@@ -205,6 +266,9 @@ struct State {
     key_wait: bool,
     /// Takes started so far: a restart is a new take even where no other phase shows between.
     takes: u64,
+    /// The pick was made with ⌥: the next take skips the editor. Moves into that take when it
+    /// starts, and is cleared whenever the session goes Idle.
+    skip_editor: bool,
 }
 
 /// One export, from Done until it ends. Its id also names its part files.
@@ -219,6 +283,8 @@ struct Job {
     pct: u8,
     /// The display the take was on ([`source_display`]).
     display: Option<u32>,
+    /// The take skipped the editor ([`JobEnd::skipped_editor`]).
+    skipped_editor: bool,
 }
 
 /// An export still running, for the UI.
@@ -277,6 +343,8 @@ pub struct JobEnd {
     pub partial: bool,
     /// The display the take was on ([`source_display`]).
     pub display: Option<u32>,
+    /// The take was picked with ⌥ and went straight to export: its Done card offers Edit.
+    pub skipped_editor: bool,
 }
 
 pub struct RecSession {
@@ -352,6 +420,7 @@ impl RecSession {
                 exports: Vec::new(),
                 key_wait: false,
                 takes: 0,
+                skip_editor: false,
             }),
             starting: Mutex::new(Starting::default()),
             phase_tx: watch::channel(Phase::Idle).0,
@@ -384,6 +453,9 @@ impl RecSession {
         }
         if phase != Phase::Editing {
             st.ask = Ask::None;
+        }
+        if phase == Phase::Idle {
+            st.skip_editor = false;
         }
         self.phase_tx.send_replace(phase);
     }
@@ -605,11 +677,17 @@ impl RecSession {
         Store::read_recording_record(&dir).ok()
     }
 
+    /// The pick was made with ⌥ (or not): the take it starts skips the editor. Cleared when the
+    /// take starts and whenever the session goes Idle, so every other start opens the editor.
+    pub fn set_skip_editor(&self, skip: bool) {
+        self.lock().skip_editor = skip;
+    }
+
     /// A pick in Video mode: shows the ready state for `source`.
     pub fn ready(&self, source: Source) -> anyhow::Result<()> {
         anyhow::ensure!(self.recorder.supported(), unsupported());
         let mut st = self.lock();
-        anyhow::ensure!(st.phase == Phase::Idle, "A recording is already open");
+        anyhow::ensure!(st.phase == Phase::Idle, t("error-recording-open", &[]));
         st.source = Some(source);
         self.set_phase(&mut st, Phase::Ready);
         Ok(())
@@ -723,6 +801,7 @@ impl RecSession {
             computer_audio_muted: false,
             tap: None,
             reopened: false,
+            skip_editor: std::mem::take(&mut st.skip_editor),
             levels: Vec::new(),
         });
         self.set_phase(st, Phase::Recording);
@@ -788,16 +867,18 @@ impl RecSession {
         self.set_phase(&mut st, Phase::Recording);
     }
 
-    /// Ends the take and opens the editor; a take still starting is cancelled instead.
-    pub fn stop(&self) -> anyhow::Result<EditorInit> {
+    /// Ends the take and opens the editor (or, picked with ⌥, exports it); a take still
+    /// starting is cancelled instead.
+    pub fn stop(&self) -> anyhow::Result<StopOutcome> {
         anyhow::ensure!(!self.cancel_start(), "The recording hadn't started yet: it's cancelled");
         let mut st = self.lock();
         self.stop_locked(&mut st)
     }
 
-    /// Ends the take and opens the editor. If the recorder can't stop, the record says why
-    /// and the session is Idle.
-    fn stop_locked(&self, st: &mut State) -> anyhow::Result<EditorInit> {
+    /// Ends the take and opens the editor, or for a take picked with ⌥ exports it at once in
+    /// the last format (MP4 for a GIF over [`MAX_GIF_MS`]). If the recorder can't stop, the
+    /// record says why and the session is Idle.
+    fn stop_locked(&self, st: &mut State) -> anyhow::Result<StopOutcome> {
         anyhow::ensure!(
             matches!(st.phase, Phase::Recording | Phase::Paused),
             "Nothing is recording"
@@ -829,6 +910,7 @@ impl RecSession {
                     file: None,
                     partial: false,
                     display,
+                    skipped_editor: false,
                 });
                 return Err(e);
             }
@@ -868,15 +950,44 @@ impl RecSession {
                 eprintln!("writing {LEVELS_FILE} failed: {e}");
             }
         }
+        st.disk_warning = false;
+        if take.skip_editor {
+            let mut format = self.settings.get().format;
+            if format == Format::Gif && info.duration_ms > MAX_GIF_MS {
+                format = Format::Mp4;
+            }
+            st.take = Some(take);
+            // Editing without telling anyone: the editor never opens (done_locked goes Idle).
+            st.phase = Phase::Editing;
+            match self.done_locked(st, format) {
+                Ok(id) => return Ok(StopOutcome::Exporting(id)),
+                // The take went to export, and its end, failed, was the one report: the stop
+                // itself worked.
+                Err(e) => match e.downcast::<SpawnFailed>() {
+                    Ok(failed) => {
+                        eprintln!("recording: {failed:#}");
+                        return Ok(StopOutcome::Exporting(failed.id));
+                    }
+                    Err(e) => {
+                        // done_locked fails only in its checks, before it takes the take: the
+                        // take is still here and the phase still the unpublished Editing. The
+                        // editor opens instead (set_phase below publishes it), never a hidden
+                        // Editing.
+                        eprintln!("exporting the take at once failed, opening the editor: {e:#}");
+                        take = st.take.take().expect("done_locked keeps the take when it fails");
+                        take.skip_editor = false;
+                    }
+                },
+            }
+        }
         // Ready to paste at once, as the take is; Done copies the trimmed export over it.
         if let Err(e) = self.deliver.clipboard_file(&info.path) {
             eprintln!("copying the take failed: {e:#}");
         }
         let init = take.init();
         st.take = Some(take);
-        st.disk_warning = false;
         self.set_phase(st, Phase::Editing);
-        Ok(init)
+        Ok(StopOutcome::Editing(init))
     }
 
     /// The editor's state while Editing (after an automatic stop too).
@@ -1158,7 +1269,8 @@ impl RecSession {
         m.trim
     }
 
-    /// Esc (or the close button) in the editor. A reopened recording just closes. A fresh
+    /// Esc (or the close button) in the editor. A video just opened from a card goes, with its
+    /// folder (the file itself is left alone). A reopened recording just closes. A fresh
     /// take is discarded at once when 10 s or shorter and untrimmed; otherwise on a second Esc.
     pub fn esc(&self) -> Ask {
         let mut st = self.lock();
@@ -1166,6 +1278,10 @@ impl RecSession {
             return Ask::None;
         }
         let take = st.take.as_ref().expect("a take while editing");
+        if take.scratch() {
+            self.drop_take(&mut st);
+            return Ask::None;
+        }
         if take.reopened {
             st.take = None;
             self.set_phase(&mut st, Phase::Idle);
@@ -1188,33 +1304,51 @@ impl RecSession {
     /// Done in the editor: the export runs on its own thread as a job, and the session is Idle
     /// at once, so a new recording can start while it runs.
     pub fn done(&self, format: Format) -> anyhow::Result<JobId> {
+        self.done_opened(format).map(|(id, _)| id)
+    }
+
+    /// [`Self::done`], and whether the take was a video opened from a file (whose format is
+    /// not the owner's choice for later recordings), read under the same lock.
+    pub fn done_opened(&self, format: Format) -> anyhow::Result<(JobId, bool)> {
         let mut st = self.lock();
-        self.done_locked(&mut st, format)
+        let opened = st.take.as_ref().is_some_and(|t| t.save_as().is_some());
+        self.done_locked(&mut st, format).map(|id| (id, opened))
     }
 
     fn done_locked(&self, st: &mut State, format: Format) -> anyhow::Result<JobId> {
         anyhow::ensure!(st.phase == Phase::Editing, "No recording is open");
         let take = st.take.as_mut().expect("a take while editing");
         let trim = take.media().trim;
+        if format == Format::Gif && take.save_as().is_some() {
+            anyhow::bail!(t("rec-gif-only-screen", &[]));
+        }
         if format == Format::Gif && trim.end_ms - trim.start_ms > MAX_GIF_MS {
-            anyhow::bail!("GIFs are kept under 30 s; trim to enable");
+            anyhow::bail!(t("rec-gif-too-long", &[]));
         }
         let mut take = st.take.take().expect("a take while editing");
+        let skip_editor = take.skip_editor;
         let m = take.media();
         m.format = format;
         m.export = Export::Pending;
+        // Exported now: no longer a scratch copy, and a later Try again of a take that skipped
+        // the editor still offers Edit on its Done card.
+        m.scratch = false;
+        m.skipped_editor = skip_editor;
         take.record.captured_at = Utc::now();
         self.write_record(&take.dir, &take.record);
         // Agents see it at once, as still being saved (the record on disk says how it ends).
         self.latest.set(take.record.clone());
         let id = Self::new_job_id(st);
         let display = source_display(&take.media().source);
+        let skipped_editor = take.skip_editor;
+        let save_as = take.save_as().map(Path::to_path_buf);
         st.jobs.push(Job {
             id,
             dir: take.dir.clone(),
             format,
             pct: 0,
             display,
+            skipped_editor,
         });
         st.last = Some(take.dir.clone());
         self.set_phase(st, Phase::Idle);
@@ -1227,7 +1361,7 @@ impl RecSession {
                 let (dir, record) = (dir.clone(), record.clone());
                 move || {
                     if let Some(s) = me.upgrade() {
-                        s.run_export(id, dir, record);
+                        s.run_export(id, dir, record, save_as.as_deref());
                     }
                 }
             });
@@ -1258,8 +1392,9 @@ impl RecSession {
                     file: None,
                     partial: false,
                     display,
+                    skipped_editor,
                 });
-                Err(e.into())
+                Err(SpawnFailed { id, error: e }.into())
             }
         }
     }
@@ -1278,8 +1413,8 @@ impl RecSession {
 
     /// One job's export, on its own thread: the record says how it ended, the job leaves the
     /// list and its end is sent. A cancelled job's late result is dropped (Cancel did all that).
-    fn run_export(&self, id: JobId, dir: PathBuf, mut rec: CaptureRecord) {
-        let result = self.produce(id, &dir, &mut rec);
+    fn run_export(&self, id: JobId, dir: PathBuf, mut rec: CaptureRecord, save_as: Option<&Path>) {
+        let result = self.produce(id, &dir, &mut rec, save_as);
         // Whatever this export left under its own part names (all of it when it failed or
         // was cancelled; nothing once committed).
         for part in part_names(id, self.recorder.video_ext()) {
@@ -1320,11 +1455,13 @@ impl RecSession {
             file,
             partial,
             display: job.display,
+            skipped_editor: job.skipped_editor,
         });
     }
 
-    /// Export, then motion and the contact sheet, then delivery. Returns the toast, the saved
-    /// copy if saved, and whether only half of the delivery worked. Files are written under this job's own part names and renamed to
+    /// Export, then motion and the contact sheet, then delivery (beside `save_as` when given,
+    /// else to the save folder). Returns the toast, the saved copy if saved, and whether only
+    /// half of the delivery worked. Files are written under this job's own part names and renamed to
     /// `video.<ext>` and `contact.jpg` only while the job still runs, so a cancelled export
     /// that finishes late never touches a newer one's files.
     fn produce(
@@ -1332,6 +1469,7 @@ impl RecSession {
         id: JobId,
         dir: &Path,
         rec: &mut CaptureRecord,
+        save_as: Option<&Path>,
     ) -> anyhow::Result<(String, String, Option<PathBuf>, bool)> {
         let media = rec.media.as_mut().expect("media");
         let (trim, format) = (media.trim, media.format);
@@ -1385,7 +1523,14 @@ impl RecSession {
         // Both: copied as a file, ready to paste, and saved, ready to use. A failed half is said
         // in the note; only both failing fails the export.
         let copied = self.deliver.clipboard_file(&out);
-        let saved = self.deliver.to_folder(&out);
+        let saved = match save_as {
+            Some(original) => self.deliver.to_folder_as(
+                &out,
+                original.parent().unwrap_or(Path::new("")),
+                &edited_name(original, ext),
+            ),
+            None => self.deliver.to_folder(&out),
+        };
         let partial = copied.is_ok() != saved.is_ok();
         let (title, body, file) = match (copied, saved) {
             (Ok(()), Ok(saved)) => {
@@ -1453,6 +1598,7 @@ impl RecSession {
             file: None,
             partial: false,
             display: job.display,
+            skipped_editor: job.skipped_editor,
         });
     }
 
@@ -1471,6 +1617,10 @@ impl RecSession {
     fn reexport(&self, dir: &Path, format: Option<Format>) -> anyhow::Result<JobId> {
         let mut st = self.lock();
         self.reopen_locked(&mut st, dir.to_path_buf())?;
+        // Not edited this time either: a take that skipped the editor keeps its Edit.
+        if let Some(t) = st.take.as_mut() {
+            t.skip_editor = t.record.media.as_ref().is_some_and(|m| m.skipped_editor);
+        }
         let format = format.unwrap_or_else(|| {
             st.take
                 .as_ref()
@@ -1518,7 +1668,7 @@ impl RecSession {
 
     /// Opens the untrimmed take in `dir` with its trim; not while it is being saved.
     fn reopen_locked(&self, st: &mut State, dir: PathBuf) -> anyhow::Result<EditorInit> {
-        anyhow::ensure!(st.phase == Phase::Idle, "A recording is already open");
+        anyhow::ensure!(st.phase == Phase::Idle, t("error-recording-open", &[]));
         anyhow::ensure!(
             !st.jobs.iter().any(|j| j.dir == dir),
             t("error-recording-still-saving", &[])
@@ -1547,12 +1697,110 @@ impl RecSession {
             computer_audio_muted: false,
             tap: None,
             reopened: true,
+            skip_editor: false,
             levels: Vec::new(),
         };
         let init = take.init();
         st.take = Some(take);
         self.set_phase(st, Phase::Editing);
         Ok(init)
+    }
+
+    /// Edit on a phone video's card: `file` opens in the editor as a reopened take, so Esc
+    /// leaves everything as it was and Done saves `<stem> edited.<ext>` beside it. The take is
+    /// a new folder in the store holding `file` hard-linked (copied where that fails) as
+    /// `take.mp4` or `take.mov`; `file` itself is never moved or changed.
+    pub fn open_video(&self, file: &Path, probe: VideoProbe) -> anyhow::Result<EditorInit> {
+        self.ensure_idle()?;
+        anyhow::ensure!(file.is_file(), t("card-capture-gone", &[]));
+        // Linked, or copied, without the lock: a copy of a long video must not stall the pill.
+        let (id, dir) = self.store.new_recording_dir()?;
+        let record = match self.make_take(&dir, file, probe) {
+            Ok(record) => record,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(e);
+            }
+        };
+        let mut st = self.lock();
+        // Something else opened meanwhile: this folder goes.
+        if st.phase != Phase::Idle {
+            drop(st);
+            let _ = std::fs::remove_dir_all(&dir);
+            anyhow::bail!(t("error-recording-open", &[]));
+        }
+        let take = Take {
+            id,
+            dir,
+            record,
+            run_ms: 0,
+            running_since: None,
+            bounds: None,
+            mic: false,
+            mic_device: None,
+            mic_muted: false,
+            computer_audio: false,
+            computer_audio_muted: false,
+            tap: None,
+            reopened: true,
+            skip_editor: false,
+            levels: Vec::new(),
+        };
+        let init = take.init();
+        st.take = Some(take);
+        self.set_phase(&mut st, Phase::Editing);
+        Ok(init)
+    }
+
+    /// Fails with the "recording is already open" error unless the session is Idle (Edit on a card
+    /// checks this before reading the file).
+    pub fn ensure_idle(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.lock().phase == Phase::Idle,
+            t("error-recording-open", &[])
+        );
+        Ok(())
+    }
+
+    /// `file` as the take in `dir`, and its record: the whole video kept.
+    fn make_take(
+        &self,
+        dir: &Path,
+        file: &Path,
+        probe: VideoProbe,
+    ) -> anyhow::Result<CaptureRecord> {
+        let mp4 = file
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("mp4") || e.eq_ignore_ascii_case("m4v"));
+        let take = dir.join(if mp4 { "take.mp4" } else { "take.mov" });
+        if std::fs::hard_link(file, &take).is_err() {
+            std::fs::copy(file, &take)?;
+        }
+        // The display a phone's video was on isn't known: a window's source says so.
+        let source = Source::Window {
+            id: 0,
+            title: file
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        };
+        let mut record = new_record(dir, &source, Format::Mp4);
+        record.mime = crate::recording::take_mime(&take).into();
+        record.bytes = std::fs::metadata(&take).map_or(0, |m| m.len());
+        record.path = take;
+        let m = record.media.as_mut().expect("media");
+        m.duration_ms = probe.duration_ms;
+        m.width = probe.width;
+        m.height = probe.height;
+        m.trim = Trim {
+            start_ms: 0,
+            end_ms: probe.duration_ms,
+        };
+        m.opened_from = Some(file.to_path_buf());
+        m.scratch = true;
+        self.store.write_recording_record(dir, &record)?;
+        Ok(record)
     }
 
     fn write_record(&self, dir: &Path, rec: &CaptureRecord) {
@@ -1591,8 +1839,20 @@ fn new_record(dir: &Path, source: &Source, format: Format) -> CaptureRecord {
             clicks: vec![],
             motion: vec![],
             clicks_unseen: false,
+            opened_from: None,
+            scratch: false,
+            skipped_editor: false,
         }),
     }
+}
+
+/// `<stem> edited.<ext>`: the name the edited copy of an opened video gets beside it.
+fn edited_name(original: &Path, ext: &str) -> String {
+    let stem = original
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    format!("{stem} edited.{ext}")
 }
 
 /// The files job `id` writes before it commits: video (MP4 or WebM), GIF, contact sheet.
@@ -1809,6 +2069,10 @@ mod tests {
             self.folder.lock().unwrap().push(path.to_path_buf());
             Ok(path.to_path_buf())
         }
+        fn to_folder_as(&self, path: &Path, dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
+            anyhow::ensure!(!self.fail_save.load(Ordering::SeqCst), "disk full");
+            Ok(crate::delivery::copy_to_folder_as(path, dir, name)?)
+        }
     }
 
     struct Rig {
@@ -1872,7 +2136,7 @@ mod tests {
         r.rec.duration_ms.store(ms, Ordering::SeqCst);
         let dir = start(r);
         r.clock.advance(ms);
-        let init = r.s.stop().unwrap();
+        let init = r.s.stop().unwrap().editing();
         assert_eq!(r.s.phase(), Phase::Editing);
         (dir, init)
     }
@@ -2119,7 +2383,7 @@ mod tests {
         assert_eq!(r.s.phase(), Phase::Recording);
         assert_eq!(r.s.recording_mic(), Some(false));
         r.clock.advance(3_000);
-        let init = r.s.stop().unwrap();
+        let init = r.s.stop().unwrap().editing();
         // The take holds the mic up to the unplug; the record says when it stopped.
         assert!(init.mic);
         let m = record(&dir).media.unwrap();
@@ -2264,7 +2528,7 @@ mod tests {
             assert_eq!(opts.mic_device, None, "{perm:?}");
             assert_eq!(r.s.recording_mic(), Some(false));
             r.clock.advance(3_000);
-            let init = r.s.stop().unwrap();
+            let init = r.s.stop().unwrap().editing();
             assert!(!init.mic);
             assert_eq!(record(&dir).media.unwrap().audio, Audio::None);
             // The setting stays on, for when the permission is given.
@@ -3186,5 +3450,404 @@ mod tests {
                 end_ms: 21_000
             }
         );
+    }
+
+    /// A stopped take of `ms` held with ⌥ at pick time: exported at once; the job's id.
+    fn skipped_take(r: &Rig, ms: u64) -> (PathBuf, JobId) {
+        r.rec.duration_ms.store(ms, Ordering::SeqCst);
+        r.s.set_skip_editor(true);
+        let dir = start(r);
+        r.clock.advance(ms);
+        let StopOutcome::Exporting(id) = r.s.stop().unwrap() else {
+            panic!("a skipped take opened the editor");
+        };
+        (dir, id)
+    }
+
+    #[test]
+    fn a_skipped_take_exports_at_stop_in_the_last_format() {
+        let r = rig();
+        let ends = r.s.export_ends();
+        let (dir, id) = skipped_take(&r, 5_000);
+        assert_eq!(r.s.phase(), Phase::Idle);
+        r.s.wait_export();
+        let end = ends.try_recv().unwrap().job.unwrap();
+        assert_eq!((end.id, end.dir.clone()), (id, dir.clone()));
+        assert_eq!(end.format, r.settings.get().format);
+        assert_eq!(end.export, Export::Ready);
+        assert!(end.skipped_editor);
+        // Only the export is copied, not the untrimmed take first.
+        assert_eq!(*r.deliver.clipboard.lock().unwrap(), vec![dir.join("video.mp4")]);
+        // The next take, from anywhere else, opens the editor again.
+        take(&r, 5_000);
+    }
+
+    #[test]
+    fn skip_survives_a_countdown() {
+        for mode in [StartMode::Countdown, StartMode::Key] {
+            let r = rig();
+            r.settings.update(|c| c.start = mode).unwrap();
+            r.rec.duration_ms.store(5_000, Ordering::SeqCst);
+            r.s.set_skip_editor(true);
+            r.s.ready(src()).unwrap();
+            r.s.record().unwrap();
+            assert_eq!(r.s.phase(), Phase::Countdown);
+            r.s.record().unwrap();
+            assert_eq!(r.s.phase(), Phase::Recording);
+            assert!(matches!(r.s.stop().unwrap(), StopOutcome::Exporting(_)));
+            r.s.wait_export();
+        }
+    }
+
+    #[test]
+    fn a_normal_take_still_opens_the_editor() {
+        let r = rig();
+        let ends = r.s.export_ends();
+        r.rec.duration_ms.store(5_000, Ordering::SeqCst);
+        start(&r);
+        assert!(matches!(r.s.stop().unwrap(), StopOutcome::Editing(_)));
+        assert_eq!(r.s.phase(), Phase::Editing);
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert!(!ends.try_recv().unwrap().job.unwrap().skipped_editor);
+    }
+
+    #[test]
+    fn a_skipped_gif_over_30s_exports_mp4() {
+        let r = rig();
+        r.settings.update(|c| c.format = Format::Gif).unwrap();
+        let ends = r.s.export_ends();
+        skipped_take(&r, 31_000);
+        r.s.wait_export();
+        let end = ends.try_recv().unwrap().job.unwrap();
+        assert_eq!((end.format, end.export), (Format::Mp4, Export::Ready));
+        // The setting is left alone.
+        assert_eq!(r.settings.get().format, Format::Gif);
+    }
+
+    /// ⌥ is for the take picked with it: a pick cancelled, a take discarded or restarted
+    /// leaves the next take to the editor.
+    #[test]
+    fn skip_is_reset_when_the_pick_or_take_ends() {
+        let r = rig();
+        r.rec.duration_ms.store(5_000, Ordering::SeqCst);
+        // Cancelled while counting down.
+        r.settings.update(|c| c.start = StartMode::Countdown).unwrap();
+        r.s.set_skip_editor(true);
+        r.s.ready(src()).unwrap();
+        r.s.record().unwrap();
+        r.s.cancel_countdown();
+        r.settings.update(|c| c.start = StartMode::Now).unwrap();
+        start(&r);
+        assert!(matches!(r.s.stop().unwrap(), StopOutcome::Editing(_)));
+        r.s.esc();
+        assert_eq!(r.s.phase(), Phase::Idle);
+        // A restart is a new take, which opens the editor.
+        r.s.set_skip_editor(true);
+        start(&r);
+        r.s.restart();
+        assert_eq!(r.s.phase(), Phase::Recording);
+        assert!(matches!(r.s.stop().unwrap(), StopOutcome::Editing(_)));
+    }
+
+    #[test]
+    fn stop_outcome_reaches_the_page_as_editing_or_exporting() {
+        let r = rig();
+        let (_, init) = take(&r, 5_000);
+        let editing = serde_json::to_value(StopOutcome::Editing(init.clone())).unwrap();
+        assert_eq!(editing, serde_json::json!({ "editing": init }));
+        let exporting = serde_json::to_value(StopOutcome::Exporting(4)).unwrap();
+        assert_eq!(exporting, serde_json::json!({ "exporting": 4 }));
+    }
+
+    /// A phone video in its own folder, as the phone server saves one; its path.
+    fn phone_video(r: &Rig, name: &str) -> PathBuf {
+        let dir = r._d.path().join("phone");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(name);
+        std::fs::write(&file, b"phone video").unwrap();
+        file
+    }
+
+    fn probe() -> VideoProbe {
+        VideoProbe {
+            duration_ms: 3_000,
+            width: 640,
+            height: 360,
+        }
+    }
+
+    /// The names in `dir`, sorted.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut n: Vec<String> = std::fs::read_dir(dir)
+            .map(|d| {
+                d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        n.sort();
+        n
+    }
+
+    #[test]
+    fn open_video_makes_a_reopened_take_and_done_saves_beside_it() {
+        let r = rig();
+        let file = phone_video(&r, "IMG_2.MOV");
+        let init = r.s.open_video(&file, probe()).unwrap();
+        assert_eq!(r.s.phase(), Phase::Editing);
+        assert!(init.reopened);
+        assert!(!init.mic);
+        assert_eq!(init.duration_ms, 3_000);
+        assert_eq!(
+            init.trim,
+            Trim {
+                start_ms: 0,
+                end_ms: 3_000
+            }
+        );
+        let dir = init.take.parent().unwrap().to_path_buf();
+        assert_eq!(init.take, dir.join("take.mov"));
+        let m = record(&dir).media.unwrap();
+        assert_eq!((m.width, m.height, m.duration_ms), (640, 360, 3_000));
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        let phone = file.parent().unwrap();
+        assert_eq!(names(phone), ["IMG_2 edited.mp4", "IMG_2.MOV"]);
+        assert_eq!(std::fs::read(&file).unwrap(), b"phone video");
+        assert_eq!(
+            std::fs::read(phone.join("IMG_2 edited.mp4")).unwrap(),
+            b"mp4"
+        );
+        // Copied, and not saved to the save folder.
+        assert_eq!(r.deliver.clipboard.lock().unwrap().len(), 1);
+        assert!(r.deliver.folder.lock().unwrap().is_empty());
+        // Edited again: a second copy, the first untouched.
+        r.s.open_video(&file, probe()).unwrap();
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert_eq!(
+            names(phone),
+            ["IMG_2 edited (2).mp4", "IMG_2 edited.mp4", "IMG_2.MOV"]
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), b"phone video");
+    }
+
+    #[test]
+    fn open_video_names_its_take_by_extension() {
+        let r = rig();
+        let init =
+            r.s.open_video(&phone_video(&r, "clip.m4v"), probe())
+                .unwrap();
+        assert_eq!(init.take.file_name().unwrap(), "take.mp4");
+        assert_eq!(record(init.take.parent().unwrap()).mime, "video/mp4");
+    }
+
+    #[test]
+    fn open_video_while_recording_says_one_is_open() {
+        let r = rig();
+        let file = phone_video(&r, "IMG_2.MOV");
+        start(&r);
+        let e = r.s.open_video(&file, probe()).unwrap_err();
+        assert_eq!(format!("{e}"), t("error-recording-open", &[]));
+        assert_eq!(r.s.phase(), Phase::Recording);
+    }
+
+    #[test]
+    fn open_video_of_a_missing_file_says_it_is_gone() {
+        let r = rig();
+        let e =
+            r.s.open_video(&r._d.path().join("phone/gone.mov"), probe())
+                .unwrap_err();
+        assert_eq!(e.to_string(), t("card-capture-gone", &[]));
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert!(names(&r._d.path().join("captures")).is_empty());
+    }
+
+    #[test]
+    fn esc_on_an_opened_video_leaves_everything() {
+        let r = rig();
+        let file = phone_video(&r, "IMG_2.MOV");
+        r.s.open_video(&file, probe()).unwrap();
+        assert_eq!(r.s.esc(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Idle);
+        r.s.wait_export();
+        assert!(r.s.exports().is_empty());
+        assert!(r.rec.exported_from.lock().unwrap().is_none());
+        assert_eq!(names(file.parent().unwrap()), ["IMG_2.MOV"]);
+        assert_eq!(std::fs::read(&file).unwrap(), b"phone video");
+        // Its take folder held only a link to the file: it goes.
+        assert!(names(&r._d.path().join("captures")).is_empty());
+    }
+
+    #[test]
+    fn an_opened_video_offers_no_gif() {
+        let r = rig();
+        let file = phone_video(&r, "IMG_2.MOV");
+        let init = r.s.open_video(&file, probe()).unwrap();
+        assert!(!init.gif);
+        let e = r.s.done(Format::Gif).unwrap_err();
+        assert_eq!(e.to_string(), t("rec-gif-only-screen", &[]));
+        assert_eq!(e.to_string(), "GIFs are made from screen recordings only");
+        assert_eq!(r.s.phase(), Phase::Editing);
+        // Screen recordings, fresh or reopened, still offer one.
+        r.s.esc();
+        let (_, init) = take(&r, 5_000);
+        assert!(init.gif);
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert!(r.s.reopen_last().unwrap().gif);
+    }
+
+    #[test]
+    fn try_again_on_an_opened_video_still_saves_beside_it() {
+        let r = rig();
+        let file = phone_video(&r, "IMG_2.MOV");
+        *r.rec.fail_export.lock().unwrap() = Some("no encoder".into());
+        let dir =
+            r.s.open_video(&file, probe())
+                .unwrap()
+                .take
+                .parent()
+                .unwrap()
+                .to_path_buf();
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        *r.rec.fail_export.lock().unwrap() = None;
+        r.s.retry_export(&dir).unwrap();
+        r.s.wait_export();
+        assert_eq!(
+            names(file.parent().unwrap()),
+            ["IMG_2 edited.mp4", "IMG_2.MOV"]
+        );
+        assert!(r.deliver.folder.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_gif_over_30s_is_refused_in_the_owners_language() {
+        let r = rig();
+        take(&r, 31_000);
+        let e = r.s.done(Format::Gif).unwrap_err();
+        assert_eq!(e.to_string(), t("rec-gif-too-long", &[]));
+        assert_eq!(e.to_string(), "GIFs are kept under 30 s; trim to enable");
+        assert_eq!(r.s.phase(), Phase::Editing);
+    }
+
+    /// The app quit and started again: a new session on the same captures.
+    fn relaunched(r: &Rig) -> Arc<RecSession> {
+        RecSession::with_hooks(
+            Arc::new(Store::new(r._d.path().join("captures"))),
+            r.settings.clone(),
+            r.rec.clone(),
+            r.disk.clone(),
+            Arc::new(LatestCapture::default()),
+            r.deliver.clone(),
+            r.clock.clone(),
+            None,
+        )
+    }
+
+    #[test]
+    fn an_opened_video_still_saves_beside_it_after_a_restart() {
+        let r = rig();
+        let file = phone_video(&r, "IMG_2.MOV");
+        *r.rec.fail_export.lock().unwrap() = Some("no encoder".into());
+        let dir =
+            r.s.open_video(&file, probe())
+                .unwrap()
+                .take
+                .parent()
+                .unwrap()
+                .to_path_buf();
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        *r.rec.fail_export.lock().unwrap() = None;
+        let s = relaunched(&r);
+        // Edit Last Capture after the restart: still no GIF.
+        assert!(!s.reopen(&dir).unwrap().gif);
+        s.esc();
+        // Try again: beside the original, not in the save folder.
+        s.retry_export(&dir).unwrap();
+        s.wait_export();
+        assert_eq!(
+            names(file.parent().unwrap()),
+            ["IMG_2 edited.mp4", "IMG_2.MOV"]
+        );
+        assert!(r.deliver.folder.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn try_again_on_a_failed_skipped_take_still_offers_edit() {
+        let r = rig();
+        let ends = r.s.export_ends();
+        *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
+        let (dir, _) = skipped_take(&r, 5_000);
+        r.s.wait_export();
+        let end = ends.try_recv().unwrap().job.unwrap();
+        assert!(matches!(end.export, Export::Failed { .. }));
+        assert!(end.skipped_editor);
+        *r.rec.fail_export.lock().unwrap() = None;
+        r.s.retry_export(&dir).unwrap();
+        r.s.wait_export();
+        let end = ends.try_recv().unwrap().job.unwrap();
+        assert_eq!(end.export, Export::Ready);
+        assert!(end.skipped_editor);
+        // Done in the editor: it was edited after all.
+        r.s.reopen(&dir).unwrap();
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert!(!ends.try_recv().unwrap().job.unwrap().skipped_editor);
+    }
+
+    #[test]
+    fn done_says_whether_the_take_was_opened_from_a_file() {
+        let r = rig();
+        let file = phone_video(&r, "IMG_2.MOV");
+        r.s.open_video(&file, probe()).unwrap();
+        assert!(r.s.done_opened(Format::Mp4).unwrap().1);
+        r.s.wait_export();
+        take(&r, 5_000);
+        assert!(!r.s.done_opened(Format::Mp4).unwrap().1);
+        r.s.wait_export();
+    }
+
+    /// ⌥ is also reset by Back from the waiting screen and by the tray's Discard.
+    #[test]
+    fn skip_is_reset_by_back_and_the_trays_discard() {
+        let r = rig();
+        r.rec.duration_ms.store(5_000, Ordering::SeqCst);
+        let editor_next = || {
+            start(&r);
+            assert!(matches!(r.s.stop().unwrap(), StopOutcome::Editing(_)));
+            r.s.esc();
+            assert_eq!(r.s.phase(), Phase::Idle);
+        };
+        // Back from Ready.
+        r.s.set_skip_editor(true);
+        r.s.ready(src()).unwrap();
+        assert_eq!(r.s.back(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Idle);
+        editor_next();
+        // The tray's Discard from Ready.
+        r.s.set_skip_editor(true);
+        r.s.ready(src()).unwrap();
+        assert_eq!(r.s.discard(), Ask::None);
+        editor_next();
+        // The tray's Discard of a take in its first seconds.
+        r.s.set_skip_editor(true);
+        start(&r);
+        assert_eq!(r.s.discard(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Idle);
+        editor_next();
+    }
+
+    #[test]
+    fn is_video_file_takes_phone_videos() {
+        use crate::recording::is_video_file;
+        for p in ["/a/b.mp4", "/a/IMG_2.MOV", "/a/c.M4v"] {
+            assert!(is_video_file(Path::new(p)), "{p}");
+        }
+        for p in ["/a/b.webm", "/a/c.jpg", "/a/noext", "/a/mov"] {
+            assert!(!is_video_file(Path::new(p)), "{p}");
+        }
     }
 }

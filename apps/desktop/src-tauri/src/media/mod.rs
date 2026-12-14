@@ -56,6 +56,11 @@ pub trait MediaBackend: Send + Sync {
         times_s: &[f64],
     ) -> anyhow::Result<Vec<anyhow::Result<DynamicImage>>>;
     fn video_duration_secs(&self, path: &Path) -> anyhow::Result<f64>;
+    /// The clockwise turn (degrees) a video asks for on display, such as a portrait phone video's
+    /// 90. `None`: unreadable, or this backend can't tell.
+    fn video_rotation(&self, _path: &Path) -> Option<u32> {
+        None
+    }
 }
 
 /// JPEG (quality 85) with the long edge at most `IMAGE_LONG_EDGE`; never upscales.

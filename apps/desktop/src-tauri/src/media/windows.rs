@@ -175,6 +175,11 @@ impl MediaBackend for WinMedia {
         let _com = Com::init()?;
         Video::open(path)?.duration_secs()
     }
+
+    fn video_rotation(&self, path: &Path) -> Option<u32> {
+        let _com = Com::init().ok()?;
+        Video::open(path).ok().map(|v| v.rotation)
+    }
 }
 
 pub(crate) fn mf_started() -> anyhow::Result<()> {

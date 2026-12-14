@@ -8,6 +8,8 @@ error-unknown-language = SnapToCursor doesn't offer the language "{ $language }"
 window-settings = SnapToCursor Settings
 window-connect-phone = Connect a Phone
 window-screenshot-editor = SnapToCursor Screenshot
+# The photo editor's window title for a photo that came from the phone. $device is the paired phone, or card-device-fallback.
+window-photo-from-phone = Photo from { $device }
 window-recording-editor = SnapToCursor Recording
 
 ## Tray menu
@@ -173,6 +175,9 @@ rec-saved-not-copied = Recording saved, not copied
 rec-saved-not-copied-text = Saved to { $folder }. Couldn't copy it: { $error }
 rec-reopen-failed-title = Couldn't open the recording
 rec-cannot-record-title = Can't record the screen
+# Done in the editor, refused: a GIF of a video opened from a file, or longer than 30 s.
+rec-gif-only-screen = GIFs are made from screen recordings only
+rec-gif-too-long = GIFs are kept under 30 s; trim to enable
 error-save-microphone = Could not save the microphone: { $error }
 error-recording-open = A recording is already open
 error-recording-still-saving = That recording is still being saved
@@ -218,6 +223,8 @@ card-photo-failed = Couldn't copy the photo from { $device }
 card-video-failed = Couldn't copy the video from { $device }
 card-held = Not pasted while you record. It's on the clipboard.
 card-paste = Paste
+# Button on a capture card that opens it in the editor.
+card-edit = Edit
 # A held phone capture's Paste, when the capture has gone from the store.
 card-capture-gone = This capture is no longer available.
 # Why a card's Paste didn't paste.

@@ -8,6 +8,7 @@ error-unknown-language = SnapToCursor finns inte på språket ”{ $language }�
 window-settings = SnapToCursor – inställningar
 window-connect-phone = Anslut en telefon
 window-screenshot-editor = SnapToCursor – skärmbild
+window-photo-from-phone = Foto från { $device }
 window-recording-editor = SnapToCursor – inspelning
 
 ## Menyn i menyraden
@@ -172,6 +173,8 @@ rec-saved-not-copied = Inspelningen sparades men kopierades inte
 rec-saved-not-copied-text = Sparad i { $folder }. Det gick inte att kopiera den: { $error }
 rec-reopen-failed-title = Det gick inte att öppna inspelningen
 rec-cannot-record-title = Det går inte att spela in skärmen
+rec-gif-only-screen = GIF:ar görs bara av skärminspelningar
+rec-gif-too-long = GIF:ar hålls under 30 s; trimma för att aktivera
 error-save-microphone = Det gick inte att spara mikrofonen: { $error }
 error-recording-open = En inspelning är redan öppen
 error-recording-still-saving = Den inspelningen sparas fortfarande
@@ -214,6 +217,7 @@ card-photo-failed = Kunde inte kopiera fotot från { $device }
 card-video-failed = Kunde inte kopiera videon från { $device }
 card-held = Klistras inte in medan du spelar in. Den ligger i urklipp.
 card-paste = Klistra in
+card-edit = Redigera
 card-capture-gone = Den här bilden eller videon finns inte längre.
 card-paste-not-trusted = SnapToCursor behöver åtkomst till Hjälpmedel för att klistra in.
 card-paste-no-target = Det finns ingen app att klistra in i. Den ligger i urklipp.

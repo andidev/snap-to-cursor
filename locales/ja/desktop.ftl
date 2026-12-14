@@ -8,6 +8,7 @@ error-unknown-language = SnapToCursorは「{ $language }」という言語に対
 window-settings = SnapToCursor 設定
 window-connect-phone = スマートフォンを接続
 window-screenshot-editor = SnapToCursor スクリーンショット
+window-photo-from-phone = { $device } の写真
 window-recording-editor = SnapToCursor 録画
 
 ## Tray menu
@@ -172,6 +173,8 @@ rec-saved-not-copied = 録画を保存しました（コピーはされていま
 rec-saved-not-copied-text = { $folder } に保存しました。コピーできませんでした：{ $error }
 rec-reopen-failed-title = 録画を開けませんでした
 rec-cannot-record-title = 画面を録画できません
+rec-gif-only-screen = GIFは画面収録からのみ作成できます
+rec-gif-too-long = GIFは30秒未満に限られます。トリミングすると選べます
 error-save-microphone = マイクを保存できませんでした：{ $error }
 error-recording-open = 録画がすでに開いています
 error-recording-still-saving = その録画はまだ保存中です
@@ -214,6 +217,7 @@ card-photo-failed = { $device } の写真をコピーできませんでした
 card-video-failed = { $device } のビデオをコピーできませんでした
 card-held = 録画中のため貼り付けていません。クリップボードにあります。
 card-paste = 貼り付け
+card-edit = 編集
 card-capture-gone = このキャプチャは利用できなくなりました。
 card-paste-not-trusted = ペーストするには SnapToCursor にアクセシビリティのアクセス権が必要です。
 card-paste-no-target = ペースト先のアプリがありません。クリップボードにあります。

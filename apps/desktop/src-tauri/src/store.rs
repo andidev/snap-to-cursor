@@ -190,7 +190,8 @@ impl Store {
 
     /// At launch: every recording whose export never finished (`Pending`, or a folder with a
     /// take but no record) becomes `Failed { reason: "interrupted" }`, written back. Returns
-    /// the recordings it marked.
+    /// the recordings it marked. A video opened from a card and never exported (`scratch`) is
+    /// removed instead.
     pub fn recover_recordings(&self) -> Vec<CaptureRecord> {
         let Ok(entries) = std::fs::read_dir(&self.captures_dir) else {
             return vec![];
@@ -206,6 +207,14 @@ impl Store {
                 continue;
             }
             let rec = match Store::read_recording_record(&dir) {
+                Ok(rec) if rec.media.as_ref().is_some_and(|m| m.scratch) => {
+                    // A video opened from a card and never exported: the folder only holds a
+                    // link to (or a copy of) the file, which is elsewhere.
+                    if let Err(e) = std::fs::remove_dir_all(&dir) {
+                        eprintln!("removing {} failed: {e}", dir.display());
+                    }
+                    continue;
+                }
                 Ok(mut rec) => match rec.media.as_mut() {
                     Some(m) if m.export == Export::Pending => {
                         m.export = interrupted.clone();
@@ -261,6 +270,9 @@ impl Store {
                 clicks: vec![],
                 motion: vec![],
                 clicks_unseen: false,
+                opened_from: None,
+                scratch: false,
+                skipped_editor: false,
             }),
         })
     }
@@ -801,6 +813,9 @@ pub(crate) mod tests {
                     rect: (1, 2, 3, 4),
                 }],
                 clicks_unseen: false,
+                opened_from: None,
+                scratch: false,
+                skipped_editor: false,
             }),
         }
     }
@@ -854,6 +869,55 @@ pub(crate) mod tests {
         assert_eq!(media.export, Export::Ready);
         // Recovering again changes nothing.
         assert!(store.recover_recordings().is_empty());
+    }
+
+    /// A video opened from a card and never exported only holds a link to (or a copy of) the
+    /// file: recovery takes its folder away instead of showing a failed recording. Once
+    /// exported, it is a recording like any other.
+    #[test]
+    fn startup_removes_unsaved_opened_videos() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::new(d.path().to_path_buf());
+        let opened = |scratch: bool| {
+            let mut rec = recording(Export::Pending);
+            let m = rec.media.as_mut().unwrap();
+            m.opened_from = Some(PathBuf::from("/phone/IMG_2.MOV"));
+            m.scratch = scratch;
+            rec
+        };
+        let (_, unsaved) = store.new_recording_dir().unwrap();
+        std::fs::write(unsaved.join("take.mov"), b"mov").unwrap();
+        store.write_recording_record(&unsaved, &opened(true)).unwrap();
+        let (_, exporting) = store.new_recording_dir().unwrap();
+        store
+            .write_recording_record(&exporting, &opened(false))
+            .unwrap();
+
+        let recovered = store.recover_recordings();
+        assert_eq!(recovered.len(), 1);
+        assert!(!unsaved.exists());
+        let media = Store::read_recording_record(&exporting)
+            .unwrap()
+            .media
+            .unwrap();
+        assert_eq!(
+            media.export,
+            Export::Failed {
+                reason: "interrupted".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_record_from_before_opened_videos_still_loads() {
+        let mut json = serde_json::to_value(recording(Export::Ready)).unwrap();
+        let media = json["media"].as_object_mut().unwrap();
+        assert!(!media.contains_key("opened_from"));
+        assert!(!media.contains_key("scratch"));
+        assert!(!media.contains_key("skipped_editor"));
+        let rec: CaptureRecord = serde_json::from_value(json).unwrap();
+        let m = rec.media.unwrap();
+        assert_eq!((m.opened_from, m.scratch, m.skipped_editor), (None, false, false));
     }
 
     #[test]
