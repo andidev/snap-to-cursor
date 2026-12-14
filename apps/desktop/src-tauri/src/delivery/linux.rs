@@ -193,7 +193,8 @@ pub fn write_file_clipboard(path: &Path) -> anyhow::Result<()> {
         ));
     }
     let (owner, last) = owner.as_mut().ok_or_else(|| anyhow!("no clipboard"))?;
-    *last = None;
+    // A failed set leaves the owner serving what it served (its generation unchanged): the
+    // file copied before stays remembered, still ours to clear.
     owner
         .set(targets)
         .context("could not put the recording on the clipboard")?;

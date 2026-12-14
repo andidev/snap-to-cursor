@@ -437,10 +437,12 @@ static LAST_FILE: Mutex<Option<(String, u32)>> = Mutex::new(None);
 pub fn write_file_clipboard(path: &Path) -> anyhow::Result<()> {
     let path = absolute(path);
     let mut last = LAST_FILE.lock().unwrap_or_else(|e| e.into_inner());
-    *last = None;
     let cb = Clipboard::open()?;
     // SAFETY: the clipboard is open.
     unsafe { EmptyClipboard() }.context("could not clear the clipboard")?;
+    // Only now is the file copied before gone; until here (the clipboard busy, say) it is
+    // still there and still ours to clear.
+    *last = None;
     cb.set(u32::from(CF_HDROP.0), &win_rules::hdrop(&[&path]))
         .context("could not write the file to the clipboard")?;
     cb.set(u32::from(CF_UNICODETEXT.0), &win_rules::unicode_text(&path))
