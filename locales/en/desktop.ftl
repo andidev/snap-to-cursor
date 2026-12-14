@@ -8,6 +8,8 @@ error-unknown-language = SnapToCursor doesn't offer the language "{ $language }"
 window-settings = SnapToCursor Settings
 window-connect-phone = Connect a Phone
 window-screenshot-editor = SnapToCursor Screenshot
+# The photo editor's window title for a photo that came from the phone. $device is the paired phone, or card-device-fallback.
+window-photo-from-phone = Photo from { $device }
 window-recording-editor = SnapToCursor Recording
 
 ## Tray menu
@@ -221,6 +223,7 @@ card-photo-failed = Couldn't copy the photo from { $device }
 card-video-failed = Couldn't copy the video from { $device }
 card-held = Not pasted while you record. It's on the clipboard.
 card-paste = Paste
+# Button on a capture card that opens it in the editor.
 card-edit = Edit
 # A held phone capture's Paste, when the capture has gone from the store.
 card-capture-gone = This capture is no longer available.

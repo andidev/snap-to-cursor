@@ -8,6 +8,7 @@ error-unknown-language = SnapToCursor bietet die Sprache „{ $language }“ nic
 window-settings = SnapToCursor-Einstellungen
 window-connect-phone = Handy verbinden
 window-screenshot-editor = SnapToCursor-Screenshot
+window-photo-from-phone = Foto von { $device }
 window-recording-editor = SnapToCursor-Aufzeichnung
 
 ## Menü in der Menüleiste

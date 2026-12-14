@@ -677,6 +677,8 @@ impl Session {
 
     /// ⌥ at the pick: Done at once with no marks, on the capture as saved. Its card offers Edit.
     pub fn finish_unedited(&self) -> FinishOutcome {
+        // The lock is dropped at the end of this block: `finish` takes it again, and the file
+        // read in between needs no lock. A change in between only makes `finish` fail.
         let path = {
             let st = self.lock();
             match &st.phase {
@@ -703,8 +705,8 @@ impl Session {
         let Phase::Editing(ed) = &mut st.phase else {
             return FinishOutcome::Failed(t("shot-not-editing", &[]));
         };
-        // Only a Done that succeeds runs what waits for it.
-        let after_done = ed.after_done.take();
+        // Only a Done that succeeds runs what waits for it: it is taken at the end, so a failure
+        // leaves it for the next Done.
         if !annotated_png.starts_with(PNG_SIGNATURE) {
             return FinishOutcome::Failed(t("shot-markup-not-png", &[]));
         }
@@ -780,6 +782,7 @@ impl Session {
         let Phase::Editing(mut ed) = std::mem::replace(&mut st.phase, Phase::Idle) else {
             unreachable!()
         };
+        let after_done = ed.after_done.take();
         // Its time is Done's, not the pick's: a long edit stays within get_latest_capture's window.
         ed.record.captured_at = chrono::Utc::now();
         self.latest.set(ed.record);
@@ -1063,6 +1066,17 @@ impl Session {
         }
     }
 
+    /// The file the open editor was opened on (an opened image), if any.
+    pub fn opened_file(&self) -> Option<PathBuf> {
+        match &self.lock().phase {
+            Phase::Editing(Editing {
+                source: Source::File { original, .. },
+                ..
+            }) => Some(original.clone()),
+            _ => None,
+        }
+    }
+
     pub fn current(&self) -> Option<EditorInit> {
         let st = self.lock();
         let Phase::Editing(ed) = &st.phase else {
@@ -1161,7 +1175,14 @@ fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// The PNG at `png` as a quality-90 JPEG file beside it (named `<png>.jpg`); the caller removes it.
 fn png_to_jpeg_file(png: &Path) -> Result<PathBuf, String> {
-    let img = image::open(png).map_err(|e| e.to_string())?.to_rgb8();
+    // JPEG has no alpha: composite onto opaque white, not onto whatever the hidden RGB was.
+    let rgba = image::open(png).map_err(|e| e.to_string())?.to_rgba8();
+    let mut img = image::RgbImage::new(rgba.width(), rgba.height());
+    for (x, y, p) in rgba.enumerate_pixels() {
+        let a = u32::from(p[3]);
+        let over = |c: u8| ((u32::from(c) * a + 255 * (255 - a) + 127) / 255) as u8;
+        img.put_pixel(x, y, image::Rgb([over(p[0]), over(p[1]), over(p[2])]));
+    }
     let mut bytes = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90)
         .encode_image(&img)
@@ -1507,6 +1528,39 @@ mod tests {
     fn finish_unedited_without_an_editor_fails() {
         let f = fixture();
         assert!(matches!(f.session.finish_unedited(), FinishOutcome::Failed(_)));
+    }
+
+    #[test]
+    fn finish_unedited_of_an_opened_file_is_rejected() {
+        let f = fixture();
+        let original = image_file(f.dir.path(), "Shot.png", 10, 10, false);
+        assert_eq!(
+            f.session.open_image(&original, true, screen(), 2.),
+            OpenOutcome::Editing
+        );
+        assert_eq!(
+            f.session.finish_unedited(),
+            FinishOutcome::Failed(t("shot-not-editing", &[]))
+        );
+        // Still editing.
+        assert!(f.session.current().is_some());
+    }
+
+    #[test]
+    fn a_failed_done_keeps_what_waits_for_it() {
+        let f = fixture();
+        pick(&f);
+        assert_eq!(
+            press(&f, PickerMode::Video, true),
+            StartOutcome::FinishingEditor
+        );
+        assert!(matches!(f.session.done(b"not a png"), FinishOutcome::Failed(_)));
+        assert_eq!(f.session.take_pending(), None);
+        assert!(matches!(f.session.done(&annotated()), FinishOutcome::Saved { .. }));
+        assert_eq!(
+            f.session.take_pending(),
+            Some(Pending::Pick(PickerMode::Video))
+        );
     }
 
     #[test]
@@ -2448,6 +2502,36 @@ mod tests {
         assert_eq!(f.clipboard.pngs(), vec![png]);
         // No temp file is left in the folder.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_jpeg_is_composited_onto_white_not_the_hidden_color() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("t.png");
+        let mut img = image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 255, 255, 255]));
+        // Fully transparent black: dropping alpha would give black.
+        for x in 0..8 {
+            img.put_pixel(x, 0, image::Rgba([0, 0, 0, 0]));
+        }
+        img.save(&png).unwrap();
+        let jpeg = png_to_jpeg_file(&png).unwrap();
+        let back = image::open(&jpeg).unwrap().to_rgb8();
+        let p = back.get_pixel(4, 0);
+        assert!(p.0.iter().all(|&c| c >= 250), "{p:?}");
+    }
+
+    #[test]
+    fn a_semi_transparent_pixel_blends_with_white_in_a_jpeg() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("t.png");
+        // Half-transparent black over the whole image: about mid grey on white.
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 0, 0, 128]))
+            .save(&png)
+            .unwrap();
+        let jpeg = png_to_jpeg_file(&png).unwrap();
+        let back = image::open(&jpeg).unwrap().to_rgb8();
+        let p = back.get_pixel(8, 8);
+        assert!(p.0.iter().all(|&c| (120..=135).contains(&c)), "{p:?}");
     }
 
     #[test]

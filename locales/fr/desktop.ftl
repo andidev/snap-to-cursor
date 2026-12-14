@@ -8,6 +8,7 @@ error-unknown-language = SnapToCursor ne propose pas la langue « { $language 
 window-settings = Réglages de SnapToCursor
 window-connect-phone = Connecter un téléphone
 window-screenshot-editor = SnapToCursor – Capture d’écran
+window-photo-from-phone = Photo de { $device }
 window-recording-editor = SnapToCursor – Enregistrement
 
 ## Menu de la barre des tâches

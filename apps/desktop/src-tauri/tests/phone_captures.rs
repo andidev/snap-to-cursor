@@ -764,6 +764,28 @@ async fn a_capture_when_idle_pastes_and_reports_done() {
 }
 
 #[tokio::test]
+async fn an_idle_editable_card_is_not_held() {
+    let e = serve().await;
+    e.deliverer.pastes.store(true, Ordering::SeqCst);
+    json(send(&e, "image/jpeg", "IMG_0001.JPG").await).await;
+    let card = cards(&e).remove(0);
+    // It has Edit but no Paste: the paste already happened.
+    assert!(matches!(card.actions.as_slice(), [CardAction::Edit { .. }]));
+    let calls = e.deliverer.calls.lock().unwrap().len();
+    // Nothing in the store is held for a later Paste.
+    let mut tried = 0;
+    for entry in std::fs::read_dir(&e.captures).unwrap().flatten() {
+        let paste = CardAction::Paste {
+            capture: entry.path(),
+        };
+        assert!(matches!(e.actions.act(&paste), Some(Err(_))), "{:?}", entry.path());
+        tried += 1;
+    }
+    assert!(tried > 0);
+    assert_eq!(e.deliverer.calls.lock().unwrap().len(), calls);
+}
+
+#[tokio::test]
 async fn a_video_capture_reports_a_video_card() {
     let e = serve().await;
     json(send(&e, "video/quicktime", "IMG_0002.MOV").await).await;

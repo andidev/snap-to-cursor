@@ -8,6 +8,7 @@ error-unknown-language = SnapToCursor 不提供“{ $language }”语言。
 window-settings = SnapToCursor 设置
 window-connect-phone = 连接手机
 window-screenshot-editor = SnapToCursor 截图
+window-photo-from-phone = 来自{ $device }的照片
 window-recording-editor = SnapToCursor 录屏
 
 ## Tray menu

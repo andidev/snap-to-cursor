@@ -466,6 +466,9 @@ fn phone_card(c: &PhoneCard, r: &DeliveryResult, saved: Result<PathBuf, String>)
     // Edit opens the file in the folder, the one the owner sees.
     if c.editable && status != CardStatus::Failed {
         if let Some(file) = &file {
+            if kind == CardKind::Photo {
+                crate::screenshot::open::note_phone_photo(file);
+            }
             actions.push(CardAction::Edit { file: file.clone() });
         }
     }
@@ -1903,6 +1906,43 @@ mod phone_card_tests {
         assert_eq!(media.probes(), 0);
         // Held, the card shows even with cards off.
         assert!(can_edit(&video(true, false), saved, &media, true));
+    }
+
+    /// An upright video whose first frame comes out as `frames` says.
+    struct Frames(fn() -> anyhow::Result<Vec<image::DynamicImage>>);
+    impl MediaBackend for Frames {
+        fn decode(&self, _: &FsPath) -> anyhow::Result<image::DynamicImage> {
+            anyhow::bail!("unused")
+        }
+        fn video_frames(&self, _: &FsPath, _: u32) -> anyhow::Result<Vec<image::DynamicImage>> {
+            (self.0)()
+        }
+        fn frames_between(
+            &self,
+            _: &FsPath,
+            _: &[f64],
+        ) -> anyhow::Result<Vec<anyhow::Result<image::DynamicImage>>> {
+            anyhow::bail!("unused")
+        }
+        fn video_duration_secs(&self, _: &FsPath) -> anyhow::Result<f64> {
+            Ok(1.0)
+        }
+        fn video_rotation(&self, _: &FsPath) -> Option<u32> {
+            Some(0)
+        }
+    }
+
+    #[test]
+    fn a_video_that_does_not_decode_is_not_editable() {
+        let saved = FsPath::new("/d/IMG.mov");
+        let broken = Frames(|| anyhow::bail!("no decoder"));
+        let empty = Frames(|| Ok(vec![]));
+        let plays = Frames(|| Ok(vec![image::DynamicImage::new_rgb8(2, 2)]));
+        for keeps in [true, false] {
+            assert!(!can_edit(&video(false, true), saved, &broken, keeps));
+            assert!(!can_edit(&video(false, true), saved, &empty, keeps));
+            assert!(can_edit(&video(false, true), saved, &plays, keeps));
+        }
     }
 
     #[test]

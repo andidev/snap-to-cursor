@@ -8,6 +8,7 @@ error-unknown-language = SnapToCursor finns inte på språket ”{ $language }�
 window-settings = SnapToCursor – inställningar
 window-connect-phone = Anslut en telefon
 window-screenshot-editor = SnapToCursor – skärmbild
+window-photo-from-phone = Foto från { $device }
 window-recording-editor = SnapToCursor – inspelning
 
 ## Menyn i menyraden

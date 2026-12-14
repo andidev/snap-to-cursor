@@ -8,6 +8,7 @@ error-unknown-language = SnapToCursorは「{ $language }」という言語に対
 window-settings = SnapToCursor 設定
 window-connect-phone = スマートフォンを接続
 window-screenshot-editor = SnapToCursor スクリーンショット
+window-photo-from-phone = { $device } の写真
 window-recording-editor = SnapToCursor 録画
 
 ## Tray menu

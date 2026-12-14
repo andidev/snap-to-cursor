@@ -28,6 +28,30 @@ pub fn image_in_args<S: AsRef<std::ffi::OsStr>>(
         .map(|p| if p.is_absolute() { p } else { cwd.join(p) })
 }
 
+/// Photos the phone delivered that a card offers Edit on, newest last: the editor is titled
+/// after where an opened file came from, and the file alone doesn't say.
+static PHONE_PHOTOS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+const PHONE_PHOTOS_KEPT: usize = 32;
+
+/// Notes that `path` is a photo from the phone (its card offers Edit).
+pub fn note_phone_photo(path: &Path) {
+    let mut v = PHONE_PHOTOS.lock().unwrap_or_else(|e| e.into_inner());
+    v.retain(|p| p != path);
+    v.push(path.to_path_buf());
+    if v.len() > PHONE_PHOTOS_KEPT {
+        v.remove(0);
+    }
+}
+
+/// Whether `path` was noted as a photo from the phone.
+pub fn is_phone_photo(path: &Path) -> bool {
+    PHONE_PHOTOS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|p| p == path)
+}
+
 /// Whether the file is a PNG or JPEG by its extension (any case).
 pub fn is_editable_image(path: &Path) -> bool {
     path.extension()
@@ -133,6 +157,18 @@ pub fn edited_name(original: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_noted_phone_photo_is_known_and_the_list_is_bounded() {
+        let p = Path::new("/x/phone-photo-test-1.jpg");
+        assert!(!is_phone_photo(p));
+        note_phone_photo(p);
+        assert!(is_phone_photo(p));
+        for i in 0..PHONE_PHOTOS_KEPT {
+            note_phone_photo(Path::new(&format!("/x/phone-photo-test-more-{i}.jpg")));
+        }
+        assert!(!is_phone_photo(p));
+    }
+
     use super::*;
 
     const SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
