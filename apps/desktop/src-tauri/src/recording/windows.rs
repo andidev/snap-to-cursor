@@ -24,7 +24,7 @@ use super::windows_audio;
 use super::windows_capture::{
     lock, monitors, on_frame, plan, qpc_seconds, Shared,
 };
-use super::windows_encode::export_range;
+use super::windows_encode::{export_range, temp_path};
 use super::windows_hooks::{ClickHook, Exclusion, Poll};
 use super::windows_writer::{spawn_writer, Opened, WriterMsg};
 use crate::recording::model::{Audio, Trim};
@@ -37,9 +37,9 @@ const TAKE: &str = "take.mp4";
 /// Removes the take's sidecars, finished or not (a take discarded or failed to start).
 fn remove_sidecars(dir: &Path) {
     for t in [Track::Mic, Track::Computer] {
-        for ext in ["m4a", "m4a.part"] {
-            let _ = std::fs::remove_file(dir.join(format!("{}.{ext}", stem(t))));
-        }
+        let done = dir.join(format!("{}.m4a", stem(t)));
+        let _ = std::fs::remove_file(temp_path(&done));
+        let _ = std::fs::remove_file(done);
     }
 }
 

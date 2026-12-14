@@ -550,7 +550,7 @@ mod tests {
         Shared::with(tx, geometry, Some(SIZE), None, Vec::new(), false)
     }
 
-    /// A fake sidecar: `<stem>.m4a.part` in its folder while written, renamed by `finish`,
+    /// A fake sidecar: its part file (as `AudioFileWriter` names it) while written, renamed by `finish`,
     /// removed when dropped unfinished; writes logged, failing when told to.
     struct FakeSidecar {
         path: PathBuf,
@@ -593,7 +593,7 @@ mod tests {
         let dir = dir.to_path_buf();
         let make: MakeSidecar<FakeSidecar> = Box::new(move |t| {
             let path = dir.join(format!("{}.m4a", stem(t)));
-            let part = path.with_extension("m4a.part");
+            let part = crate::recording::windows_encode::temp_path(&path);
             std::fs::write(&part, b"")?;
             Ok(FakeSidecar { path, part, log: to.clone(), track: t, fail: fail == Some(t) })
         });

@@ -653,7 +653,7 @@ fn win_both_sources_write_sidecars() {
         return;
     }
     assert!(both(dir.path()), "{:?}", std::fs::read_dir(dir.path()).unwrap().collect::<Vec<_>>());
-    for t in ["mic.m4a.part", "computer.m4a.part"] {
+    for t in [".mic.m4a.part.mp4", ".computer.m4a.part.mp4"] {
         assert!(!dir.path().join(t).exists(), "{t} is left");
     }
     let computer = path(dir.path(), Track::Computer).unwrap();

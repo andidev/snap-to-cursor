@@ -349,8 +349,9 @@ fn write_pcm(writer: &IMFSinkWriter, stream: u32, t_ms: u64, pcm: &[i16]) -> any
 }
 
 /// Writes one source of a take alone (a sidecar): AAC 48 kHz stereo 160 kbit/s from 16-bit
-/// PCM, in an M4A. Written beside as `path.with_extension("m4a.part")` and renamed onto `path`
-/// by `finish`; dropped unfinished, or failing, it removes the `.part`.
+/// PCM, in an M4A. Written beside as [`temp_path`]'s `.<name>.part.mp4` (the extension last,
+/// as for the export) and renamed onto `path` by `finish`; dropped unfinished, or failing, it
+/// removes that part file.
 pub struct AudioFileWriter {
     /// Until finished.
     writer: Option<IMFSinkWriter>,
@@ -368,7 +369,7 @@ impl AudioFileWriter {
     pub fn create(path: &Path) -> anyhow::Result<AudioFileWriter> {
         let com = Com::init()?;
         mf_started()?;
-        let part = path.with_extension("m4a.part");
+        let part = temp_path(path);
         let _ = std::fs::remove_file(&part);
         let (writer, stream) = match AudioFileWriter::open(&part) {
             Ok(w) => w,
@@ -397,7 +398,6 @@ impl AudioFileWriter {
             let mut attrs = None;
             MFCreateAttributes(&mut attrs, 1)?;
             let attrs = attrs.ok_or_else(|| anyhow!("no attributes"))?;
-            // Named, as `.part` is no extension Media Foundation picks a container by.
             attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
             let writer = MFCreateSinkWriterFromURL(PCWSTR(url.as_ptr()), None, &attrs)
                 .with_context(|| format!("cannot write {}", part.display()))?;
@@ -455,9 +455,10 @@ impl Drop for AudioFileWriter {
     }
 }
 
-/// Where `export_range` writes before renaming onto `out`: the same folder, so the rename
-/// doesn't copy; `.mp4` last, as Media Foundation picks the container by the extension.
-fn temp_path(out: &Path) -> PathBuf {
+/// Where `export_range` (and [`AudioFileWriter`]) writes before renaming onto `out`: the same
+/// folder, so the rename doesn't copy; `.mp4` last, as Media Foundation picks the container by
+/// the extension.
+pub(crate) fn temp_path(out: &Path) -> PathBuf {
     let name = out
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -1164,7 +1165,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut w = AudioFileWriter::create(&dir.path().join("mic.m4a")).unwrap();
         w.write(0, &tone()[0].1).unwrap();
-        assert_eq!(names(dir.path()), ["mic.m4a.part"]);
+        assert_eq!(names(dir.path()), [".mic.m4a.part.mp4"]);
         drop(w);
         assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));
     }
