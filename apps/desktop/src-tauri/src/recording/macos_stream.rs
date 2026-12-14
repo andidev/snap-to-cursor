@@ -1,6 +1,7 @@
 //! The Mac recorder's ScreenCaptureKit side: the content filter and stream settings for a
 //! source, the stream's sample and error callbacks (tap frames, cursor box, followed-window
-//! bounds, lost sources), the `SCRecordingOutput` segments and the global click monitor.
+//! bounds, lost sources), the `SCRecordingOutput` segments, each source's sound of a segment
+//! written apart (`SegmentAudio`) and the global click monitor.
 //!
 //! Everything here only sends on the session's channel; nothing calls back into the session.
 
@@ -19,6 +20,9 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass};
 use objc2_app_kit::{NSCursor, NSEvent, NSEventMask};
+use objc2_av_foundation::{
+    AVAssetWriter, AVAssetWriterInput, AVAssetWriterStatus, AVFileTypeAppleM4A, AVMediaTypeAudio,
+};
 use objc2_core_foundation::{CFDictionary, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     kCGColorSpaceSRGB, CGDisplayBounds, CGMainDisplayID, CGRectMakeWithDictionaryRepresentation,
@@ -38,12 +42,14 @@ use objc2_screen_capture_kit::{
     SCWindow,
 };
 
+use super::macos_export::{file_url, finish_writer};
 use super::macos_rules::{
-    cursor_box, downscale_bgra, flip_cocoa, recording_size, stream_loss, windows_to_exclude,
-    StreamLoss, TakeClock, TAP_MAX_EDGE,
+    audio_part_name, cursor_box, downscale_bgra, flip_cocoa, recording_size, stream_loss,
+    windows_to_exclude, StreamLoss, TakeClock, TAP_MAX_EDGE,
 };
 use crate::recording::model::Source;
 use crate::recording::recorder::{RecorderEvent, StartOptions};
+use crate::recording::sidecar::Track;
 use crate::recording::tap::TapFrame;
 use crate::screenshot::{Point, Rect};
 
@@ -98,6 +104,8 @@ pub(super) struct Shared {
     pub clock: Mutex<TakeClock>,
     pub geometry: Mutex<Geometry>,
     last: Mutex<Option<Arc<SmallFrame>>>,
+    /// Each source's sound of the segment being written, apart (takes with both sources).
+    pub audio: Mutex<Option<SegmentAudio>>,
 }
 
 impl Shared {
@@ -109,6 +117,7 @@ impl Shared {
             clock: Mutex::new(TakeClock::new()),
             geometry: Mutex::new(geometry),
             last: Mutex::new(None),
+            audio: Mutex::new(None),
         })
     }
 
@@ -326,11 +335,16 @@ define_class!(
             sample: &CMSampleBuffer,
             kind: SCStreamOutputType,
         ) {
-            if kind != SCStreamOutputType::Screen {
-                return;
-            }
             let shared = self.ivars();
-            let _ = std::panic::catch_unwind(AssertUnwindSafe(|| on_screen_sample(shared, sample)));
+            let _ = std::panic::catch_unwind(AssertUnwindSafe(|| match kind {
+                SCStreamOutputType::Screen => {
+                    start_segment_audio(shared, sample);
+                    on_screen_sample(shared, sample);
+                }
+                SCStreamOutputType::Audio => on_audio_sample(shared, Track::Computer, sample),
+                SCStreamOutputType::Microphone => on_audio_sample(shared, Track::Mic, sample),
+                _ => {}
+            }));
         }
     }
 
@@ -388,6 +402,30 @@ fn frame_info(sample: &CMSampleBuffer) -> FrameInfo {
         }
     }
     info
+}
+
+/// The segment's first complete frame starts its sources' sound files, at its time.
+fn start_segment_audio(shared: &Shared, sample: &CMSampleBuffer) {
+    let mut slot = lock(&shared.audio);
+    let Some(audio) = slot.as_mut().filter(|a| !a.started) else {
+        return;
+    };
+    let complete = match frame_info(sample).status.map(SCFrameStatus) {
+        Some(s) => s == SCFrameStatus::Complete,
+        None => unsafe { sample.image_buffer() }.is_some(),
+    };
+    if complete {
+        audio.start(unsafe { sample.presentation_time_stamp() });
+    }
+}
+
+/// A source's sound: to its file for the segment (dropped before the segment's first frame).
+/// Kept while stopping: the segment's movie goes on until its output is removed, and the
+/// join cuts each part to its segment.
+fn on_audio_sample(shared: &Shared, track: Track, sample: &CMSampleBuffer) {
+    if let Some(audio) = lock(&shared.audio).as_mut() {
+        audio.append(track, sample);
+    }
 }
 
 /// One screen frame: take time, followed-window bounds, and a tap frame at ≤15 fps.
@@ -662,6 +700,183 @@ impl Segment {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Each source's sound of a segment
+
+/// One source's sound file for a segment.
+struct TrackWriter {
+    path: PathBuf,
+    writer: Retained<AVAssetWriter>,
+    input: Retained<AVAssetWriterInput>,
+    wrote: bool,
+}
+
+/// Each source's sound of one segment, written apart as AAC: `mic_<n>.m4a` and
+/// `computer_<n>.m4a`, from the stream's own sample buffers. Both files start at the segment's
+/// first screen frame, as the segment's movie does; sound before it is dropped.
+pub(super) struct SegmentAudio {
+    /// Mic, computer.
+    writers: [Option<TrackWriter>; 2],
+    started: bool,
+    failed: Option<String>,
+}
+
+// SAFETY: AVAssetWriter and its input may be used from any thread; the segment audio is only
+// used behind its mutex.
+unsafe impl Send for SegmentAudio {}
+
+fn slot(t: Track) -> usize {
+    match t {
+        Track::Mic => 0,
+        Track::Computer => 1,
+    }
+}
+
+/// AAC at `rate` with `channels`, as the take's own sound.
+fn aac_settings(rate: f64, channels: usize) -> Retained<NSDictionary<NSString, AnyObject>> {
+    // kAudioFormatMPEG4AAC, 'aac '.
+    let format = NSNumber::new_u32(u32::from_be_bytes(*b"aac "));
+    let rate = NSNumber::new_f64(rate);
+    let channels = NSNumber::new_usize(channels);
+    let keys = [
+        NSString::from_str("AVFormatIDKey"),
+        NSString::from_str("AVSampleRateKey"),
+        NSString::from_str("AVNumberOfChannelsKey"),
+    ];
+    let keys: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
+    let values: [&AnyObject; 3] = [&format, &rate, &channels];
+    NSDictionary::from_slices(&keys, &values)
+}
+
+impl SegmentAudio {
+    /// The files for segment `n` in `dir`, for both sources, AAC at `rate` with `channels`.
+    pub fn new(dir: &Path, n: u32, rate: f64, channels: usize) -> anyhow::Result<SegmentAudio> {
+        let m4a = unsafe { AVFileTypeAppleM4A }.ok_or_else(|| anyhow!("M4A isn't available"))?;
+        let audio = unsafe { AVMediaTypeAudio }.ok_or_else(|| anyhow!("audio isn't available"))?;
+        let settings = aac_settings(rate, channels);
+        let open = |t: Track| -> anyhow::Result<TrackWriter> {
+            let path = dir.join(audio_part_name(t, n));
+            let _ = std::fs::remove_file(&path);
+            let writer = unsafe {
+                AVAssetWriter::initWithURL_fileType_error(
+                    AVAssetWriter::alloc(),
+                    &file_url(&path),
+                    m4a,
+                )
+            }
+            .map_err(|e| anyhow!("writing {}: {}", path.display(), e.localizedDescription()))?;
+            let input = unsafe {
+                AVAssetWriterInput::initWithMediaType_outputSettings(
+                    AVAssetWriterInput::alloc(),
+                    audio,
+                    Some(&settings),
+                )
+            };
+            unsafe {
+                input.setExpectsMediaDataInRealTime(true);
+                anyhow::ensure!(writer.canAddInput(&input), "{} can't take AAC", path.display());
+                writer.addInput(&input);
+            }
+            Ok(TrackWriter { path, writer, input, wrote: false })
+        };
+        Ok(SegmentAudio {
+            writers: [Some(open(Track::Mic)?), Some(open(Track::Computer)?)],
+            started: false,
+            failed: None,
+        })
+    }
+
+    /// Starts both files at `at`, the segment's first frame.
+    pub fn start(&mut self, at: CMTime) {
+        self.started = true;
+        for w in self.writers.iter().flatten() {
+            let ok = unsafe { w.writer.startWriting() };
+            if !ok {
+                self.failed.get_or_insert_with(|| writer_error(&w.writer, &w.path));
+                continue;
+            }
+            unsafe { w.writer.startSessionAtSourceTime(at) };
+        }
+    }
+
+    /// Adds a sample of `track`'s sound; dropped before the start, or when the encoder is
+    /// behind.
+    pub fn append(&mut self, track: Track, sample: &CMSampleBuffer) {
+        if !self.started || self.failed.is_some() {
+            return;
+        }
+        let Some(w) = self.writers[slot(track)].as_mut() else {
+            return;
+        };
+        if unsafe { w.writer.status() } != AVAssetWriterStatus::Writing
+            || !unsafe { w.input.isReadyForMoreMediaData() }
+        {
+            return;
+        }
+        if unsafe { w.input.appendSampleBuffer(sample) } {
+            w.wrote = true;
+        } else {
+            self.failed = Some(writer_error(&w.writer, &w.path));
+        }
+    }
+
+    /// Waits until `track`'s encoder takes more (tests feed faster than real time).
+    #[cfg(test)]
+    pub fn wait_ready(&self, track: Track) {
+        if let Some(w) = &self.writers[slot(track)] {
+            for _ in 0..500 {
+                if unsafe { w.input.isReadyForMoreMediaData() } {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+
+    /// Completes the files: (mic, computer), `None` for a source with no sound in the
+    /// segment (its file removed). An error when a file couldn't be written.
+    pub fn finish(mut self) -> anyhow::Result<[Option<PathBuf>; 2]> {
+        let mut out: [Option<PathBuf>; 2] = [None, None];
+        let mut error = self.failed.take().map(|e| anyhow!(e));
+        for (i, w) in self.writers.iter_mut().enumerate() {
+            let Some(w) = w.take() else { continue };
+            let written = w.wrote && error.is_none() && {
+                unsafe { w.input.markAsFinished() };
+                match finish_writer(&w.writer) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        error = Some(e.context(format!("writing {}", w.path.display())));
+                        false
+                    }
+                }
+            };
+            if written {
+                out[i] = Some(w.path);
+            } else {
+                if unsafe { w.writer.status() } == AVAssetWriterStatus::Writing {
+                    unsafe { w.writer.cancelWriting() };
+                }
+                let _ = std::fs::remove_file(&w.path);
+            }
+        }
+        match error {
+            Some(e) => {
+                for p in out.iter().flatten() {
+                    let _ = std::fs::remove_file(p);
+                }
+                Err(e)
+            }
+            None => Ok(out),
+        }
+    }
+}
+
+fn writer_error(writer: &AVAssetWriter, path: &Path) -> String {
+    let why = unsafe { writer.error() }
+        .map_or_else(|| "no reason given".to_string(), |e| e.localizedDescription().to_string());
+    format!("writing {}: {why}", path.display())
+}
+
+// ---------------------------------------------------------------------------------------------
 // The stream
 
 /// Waits for a ScreenCaptureKit call that answers through an error-only completion handler.
@@ -767,5 +982,72 @@ impl ClickMonitor {
                 unsafe { NSEvent::removeMonitor(&token.0) };
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2_av_foundation::{
+        AVAssetReader, AVAssetReaderTrackOutput, AVMediaTypeAudio, AVURLAsset,
+    };
+    use objc2_core_media::kCMTimeZero;
+
+    use super::*;
+    use crate::recording::macos_export::fixtures::{audio_track, tone_wav};
+
+    /// The WAV's sound as the stream hands it out: uncompressed sample buffers.
+    fn sample_buffers(wav: &Path) -> Vec<Retained<CMSampleBuffer>> {
+        unsafe {
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&wav.to_string_lossy()));
+            let asset = AVURLAsset::URLAssetWithURL_options(&url, None);
+            #[allow(deprecated)]
+            let track = asset
+                .tracksWithMediaType(AVMediaTypeAudio.unwrap())
+                .firstObject()
+                .expect("a sound track");
+            let reader = AVAssetReader::initWithAsset_error(AVAssetReader::alloc(), &asset)
+                .expect("a reader");
+            let output = AVAssetReaderTrackOutput::initWithTrack_outputSettings(
+                AVAssetReaderTrackOutput::alloc(),
+                &track,
+                None,
+            );
+            reader.addOutput(&output);
+            assert!(reader.startReading());
+            std::iter::from_fn(|| output.copyNextSampleBuffer()).collect()
+        }
+    }
+
+    #[test]
+    fn segment_audio_writes_each_source_apart() {
+        let d = tempfile::tempdir().unwrap();
+        let wav = d.path().join("mic.wav");
+        tone_wav(&wav, 1000, 48_000, 1);
+        let samples = sample_buffers(&wav);
+        assert!(!samples.is_empty());
+        let mut audio = SegmentAudio::new(d.path(), 1, 48_000.0, 2).expect("writers");
+        // Before the segment's first frame: dropped.
+        audio.append(Track::Mic, &samples[0]);
+        audio.start(unsafe { kCMTimeZero });
+        for s in &samples {
+            audio.wait_ready(Track::Mic);
+            audio.append(Track::Mic, s);
+        }
+        let [mic, computer] = audio.finish().expect("finished");
+        assert_eq!(mic, Some(d.path().join("mic_1.m4a")));
+        assert_eq!(computer, None, "no samples, no part");
+        assert!(!d.path().join("computer_1.m4a").exists());
+        let (secs, rate) = audio_track(&d.path().join("mic_1.m4a")).expect("the mic part");
+        assert!((secs - 1.0).abs() < 0.05, "mic part of {secs} s");
+        assert_eq!(rate, 48_000);
+    }
+
+    #[test]
+    fn segment_audio_without_a_first_frame_writes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let audio = SegmentAudio::new(d.path(), 2, 48_000.0, 2).expect("writers");
+        assert_eq!(audio.finish().expect("finished"), [None, None]);
+        assert!(!d.path().join("mic_2.m4a").exists());
+        assert!(!d.path().join("computer_2.m4a").exists());
     }
 }
