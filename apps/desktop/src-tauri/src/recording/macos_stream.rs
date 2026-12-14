@@ -720,6 +720,9 @@ pub(super) struct SegmentAudio {
     failed: Option<String>,
     /// Samples dropped because the encoder wasn't ready for them: mic, computer.
     dropped: [u64; 2],
+    /// Tests: the encoder of each source says it isn't ready (mic, computer).
+    #[cfg(test)]
+    busy: [bool; 2],
 }
 
 /// What is logged at a segment's finish when it dropped samples (`None` when none).
@@ -795,6 +798,8 @@ impl SegmentAudio {
             started: false,
             failed: None,
             dropped: [0, 0],
+            #[cfg(test)]
+            busy: [false, false],
         })
     }
 
@@ -823,7 +828,11 @@ impl SegmentAudio {
         if unsafe { w.writer.status() } != AVAssetWriterStatus::Writing {
             return;
         }
-        if !unsafe { w.input.isReadyForMoreMediaData() } {
+        #[cfg(test)]
+        let busy = self.busy[slot(track)];
+        #[cfg(not(test))]
+        let busy = false;
+        if busy || !unsafe { w.input.isReadyForMoreMediaData() } {
             self.dropped[slot(track)] += 1;
             return;
         }
@@ -1069,8 +1078,31 @@ mod tests {
             Some("recording: a segment's sound dropped 3 mic and 0 computer samples (the encoder was behind)")
         );
         let d = tempfile::tempdir().unwrap();
-        let audio = SegmentAudio::new(d.path(), 3, 48_000.0, 2).expect("writers");
+        let wav = d.path().join("computer.wav");
+        tone_wav(&wav, 1000, 48_000, 1);
+        let samples = sample_buffers(&wav);
+        let mut audio = SegmentAudio::new(d.path(), 3, 48_000.0, 2).expect("writers");
         assert_eq!(audio.dropped, [0, 0]);
+        audio.start(unsafe { kCMTimeZero });
+        // The computer's encoder is behind for two samples: those are dropped and counted for
+        // it alone; once it catches up, the samples are written.
+        audio.busy = [false, true];
+        audio.append(Track::Computer, &samples[0]);
+        audio.append(Track::Computer, &samples[0]);
+        assert_eq!(audio.dropped, [0, 2]);
+        audio.busy = [false, false];
+        for s in &samples {
+            audio.wait_ready(Track::Computer);
+            audio.append(Track::Computer, s);
+        }
+        assert_eq!(audio.dropped, [0, 2]);
+        assert_eq!(
+            dropped_note(audio.dropped).as_deref(),
+            Some("recording: a segment's sound dropped 0 mic and 2 computer samples (the encoder was behind)")
+        );
+        let [mic, computer] = audio.finish().expect("finished");
+        assert_eq!(mic, None);
+        assert_eq!(computer, Some(d.path().join("computer_3.m4a")));
     }
 
     #[test]
