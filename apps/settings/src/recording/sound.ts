@@ -137,15 +137,17 @@ type Pair<T> = { mic: T; computer: T };
  * The mic and computer audio of a take that has both apart (its sidecars), played beside the
  * muted `<video>` as `useSeparateSound` plays the take's sound: both start together at the
  * video's time, each through its own gain, which a mute sets to 0 at once, playing or not.
- * Their levels draw the editor's two lanes. Not `ready` without sidecars or when either can't
- * be fetched or decoded: the editor then plays the take's own sound.
+ * Their levels draw the editor's two lanes. `failed` when either can't be fetched or decoded
+ * (or there is no Web Audio): the editor then plays the take's own sound. While they load the
+ * video stays muted: a moment of silence, never the take's whole mix with a muted source in it.
  */
 export function useSidecarSound(
   video: RefObject<HTMLVideoElement | null>,
   urls: Pair<string> | null,
   muted: Pair<boolean>,
-): { ready: boolean; levels: Pair<number[]> | null } {
+): { ready: boolean; failed: boolean; levels: Pair<number[]> | null } {
   const [ready, setReady] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [levels, setLevels] = useState<Pair<number[]> | null>(null);
   const ctx = useRef<AudioContext | null>(null);
   const buffers = useRef<Pair<AudioBuffer> | null>(null);
@@ -172,8 +174,13 @@ export function useSidecarSound(
   // Fetch and decode both, once per pair.
   useEffect(() => {
     setReady(false);
+    setFailed(false);
     setLevels(null);
-    if (!micUrl || !computerUrl || typeof AudioContext === "undefined") return;
+    if (!micUrl || !computerUrl) return;
+    if (typeof AudioContext === "undefined") {
+      setFailed(true);
+      return;
+    }
     let gone = false;
     const c = new AudioContext();
     ctx.current = c;
@@ -195,7 +202,10 @@ export function useSidecarSound(
       gains.current = { mic: gain(mutedRef.current.mic), computer: gain(mutedRef.current.computer) };
       setLevels({ mic: levelsOf(mic), computer: levelsOf(computer) });
       setReady(true);
-    })().catch((e) => console.warn("editor sound: the sidecars can't be played, playing the take's", e));
+    })().catch((e) => {
+      console.warn("editor sound: the sidecars can't be played, playing the take's", e);
+      if (!gone) setFailed(true);
+    });
     return () => {
       gone = true;
       stop();
@@ -207,6 +217,17 @@ export function useSidecarSound(
       void c.close().catch(() => {});
     };
   }, [micUrl, computerUrl]);
+
+  // Loading: the video makes no sound of its own meanwhile (a saved mute must not be heard).
+  const loading = !!micUrl && !!computerUrl && !ready && !failed;
+  useEffect(() => {
+    const v = video.current;
+    if (!loading || !v) return;
+    v.muted = true;
+    return () => {
+      v.muted = false;
+    };
+  }, [loading, video]);
 
   // A mute is heard at once.
   useEffect(() => {
@@ -260,5 +281,5 @@ export function useSidecarSound(
     };
   }, [ready, video]);
 
-  return { ready, levels };
+  return { ready, failed, levels };
 }

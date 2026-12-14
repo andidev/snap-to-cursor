@@ -650,7 +650,7 @@ describe("video editor", () => {
       expect(computer.getAttribute("data-muted")).toBe("false");
       // The track is two lanes tall.
       expect(parseFloat(screen.getByTestId("track").style.height)).toBe(52 + 2 * (4 + 28));
-      expect(screen.getByRole("button", { name: "Mute microphone" }).getAttribute("aria-pressed")).toBe("false");
+      expect(screen.getByRole("button", { name: "Mute microphone" }).hasAttribute("aria-pressed")).toBe(false);
       const mute = screen.getByRole("button", { name: "Mute computer audio" });
       await act(async () => {
         fireEvent.click(mute);
@@ -662,7 +662,8 @@ describe("video editor", () => {
       // Greyed, still drawn.
       expect(lane("Computer audio").querySelectorAll("rect").length).toBeGreaterThan(0);
       const unmute = screen.getByRole("button", { name: "Unmute computer audio" });
-      expect(unmute.getAttribute("aria-pressed")).toBe("true");
+      // The label carries the state: no toggle state beside it.
+      expect(unmute.hasAttribute("aria-pressed")).toBe(false);
       // Pressing it doesn't move the play head or trim.
       expect(calls("recording_set_trim")).toHaveLength(0);
     });
@@ -696,6 +697,53 @@ describe("video editor", () => {
       expect(screen.queryByRole("img", { name: "Mic" })).toBeNull();
       expect(screen.queryByRole("button", { name: /Mute|Unmute/ })).toBeNull();
       expect(parseFloat(screen.getByTestId("track").style.height)).toBe(52 + 4 + 28);
+    });
+
+    /** An audio engine that decodes anything and plays nothing. */
+    class QuietCtx {
+      destination = {};
+      currentTime = 0;
+      createGain() {
+        return { gain: { value: 1 }, connect() {}, disconnect() {} };
+      }
+      createBufferSource() {
+        return { buffer: null, connect() {}, disconnect() {}, start() {}, stop() {} };
+      }
+      async decodeAudioData() {
+        return { duration: 21.4, length: 1, sampleRate: 48_000, numberOfChannels: 1, getChannelData: () => new Float32Array(1) };
+      }
+      async resume() {}
+      async close() {}
+    }
+
+    it("with_sidecars_the_takes_own_sound_is_never_made", async () => {
+      vi.stubGlobal("AudioContext", QuietCtx);
+      vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
+      init = both({ mic: true, computer: false });
+      try {
+        await mount();
+        await settle();
+        expect(calls("recording_editor_audio")).toHaveLength(0);
+        expect((screen.getByTestId("video") as HTMLVideoElement).muted).toBe(true);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("while_the_sidecars_load_the_video_is_silent", async () => {
+      vi.stubGlobal("AudioContext", QuietCtx);
+      // The sidecars never come in this test.
+      vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+      init = both({ mic: true, computer: false });
+      try {
+        await mount();
+        await settle();
+        // A saved mute: the take's whole mix (the muted mic in it) is never heard meanwhile.
+        expect((screen.getByTestId("video") as HTMLVideoElement).muted).toBe(true);
+        expect(calls("recording_editor_audio")).toHaveLength(0);
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
 
     it("sidecars_that_cant_be_played_fall_back_to_the_takes_sound_and_mutes_still_save", async () => {

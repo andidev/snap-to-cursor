@@ -118,7 +118,8 @@ export default function VideoEditor() {
   // Both sources apart, each with its mute; else the take's sound as one.
   const side = useSidecarSound(video, sidecars, muted);
   // The take's sound beside the muted video, so its picture doesn't stop as the sound starts.
-  useSeparateSound(video, !!init?.mic && !!init?.video_url && !side.ready, init?.id);
+  // Only without sidecars, or when they fail: never made (nor its whole mix heard) beside them.
+  useSeparateSound(video, !!init?.mic && !!init?.video_url && (!sidecars || side.failed), init?.id);
   /** The trims sent to the app, in order; Done waits for the last. */
   const saving = useRef<Promise<unknown>>(Promise.resolve());
   const trimSeq = useRef(0);
@@ -796,7 +797,6 @@ function Filmstrip(p: {
             key={l.which}
             type="button"
             aria-label={name}
-            aria-pressed={l.muted}
             title={name}
             className={`absolute flex h-[26px] w-[26px] cursor-default items-center justify-center rounded-md hover:bg-page-fg/10 ${
               l.muted ? "text-page-dim" : "text-page-fg"

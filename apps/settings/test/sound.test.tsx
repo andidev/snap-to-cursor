@@ -213,7 +213,7 @@ describe("the mic and computer sidecars", () => {
     render(<Sidecars urls={null} muted={{ mic: false, computer: false }} />);
     await settle();
     expect(fetch).not.toHaveBeenCalled();
-    expect(sidecar).toEqual({ ready: false, levels: null });
+    expect(sidecar).toEqual({ ready: false, failed: false, levels: null });
     expect(video!.muted).toBe(false);
   });
 
@@ -222,7 +222,7 @@ describe("the mic and computer sidecars", () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) => (url === URLS.computer ? { ok: false, status: 404 } : { ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
     render(<Sidecars urls={URLS} muted={{ mic: false, computer: false }} />);
     await settle();
-    expect(sidecar).toEqual({ ready: false, levels: null });
+    expect(sidecar).toEqual({ ready: false, failed: true, levels: null });
     expect(video!.muted).toBe(false);
     cleanup();
     // One that fetches but can't be decoded: the same.
@@ -230,7 +230,23 @@ describe("the mic and computer sidecars", () => {
     vi.spyOn(FakeContext.prototype, "decodeAudioData").mockRejectedValue(new Error("bad"));
     render(<Sidecars urls={URLS} muted={{ mic: false, computer: false }} />);
     await settle();
-    expect(sidecar).toEqual({ ready: false, levels: null });
+    expect(sidecar).toEqual({ ready: false, failed: true, levels: null });
+  });
+
+  it("while_they_load_the_video_stays_muted_then_unmutes_if_they_fail", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let fail = () => {};
+    const late = new Promise<never>((_, no) => (fail = () => no(new Error("gone"))));
+    vi.stubGlobal("fetch", vi.fn(() => late));
+    render(<Sidecars urls={URLS} muted={{ mic: true, computer: false }} />);
+    await settle();
+    // Not ready yet: silence, never the take's whole mix.
+    expect(sidecar).toEqual({ ready: false, failed: false, levels: null });
+    expect(video!.muted).toBe(true);
+    fail();
+    await settle();
+    expect(sidecar).toEqual({ ready: false, failed: true, levels: null });
+    expect(video!.muted).toBe(false);
   });
 });
 
@@ -238,7 +254,8 @@ describe("the take's sound handing over to the sidecars", () => {
   function Both() {
     const ref = useRef<HTMLVideoElement>(null);
     sidecar = useSidecarSound(ref, URLS, { mic: false, computer: false });
-    // As the editor: the take's own sound until the sidecars are ready.
+    // The take's own sound wanted until the sidecars are ready (the editor wants it only
+    // without sidecars or when they fail; this is the handover should both ever be live).
     useSeparateSound(ref, !sidecar.ready, "abc");
     return <video ref={(v) => { ref.current = v; video = v; }} />;
   }
