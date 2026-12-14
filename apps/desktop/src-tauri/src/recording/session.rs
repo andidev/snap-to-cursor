@@ -99,6 +99,9 @@ pub struct EditorInit {
     pub trim: Trim,
     pub reopened: bool,
     pub mic: bool,
+    /// What is muted for the export: the take's own, as set in this editing session (saved in
+    /// its record only at Done; a reopened take brings its saved ones).
+    pub muted: Muted,
 }
 
 /// Milliseconds from any fixed point; injectable so tests don't sleep.
@@ -174,6 +177,7 @@ impl Take {
             trim: m.trim,
             reopened: self.reopened,
             mic: matches!(m.audio, Audio::Mic | Audio::Both),
+            muted: m.muted,
         }
     }
 }
@@ -2572,6 +2576,34 @@ mod tests {
             Some(ExportAudio::Only(dir.join("computer.m4a")))
         );
         assert_eq!(record(&dir).media.unwrap().muted, m);
+    }
+
+    /// A take reopened after a failed export keeps its saved mute: the next Done exports
+    /// without that source, and the editor opens showing it.
+    #[test]
+    fn a_reopened_take_exports_with_its_saved_mute() {
+        let r = rig();
+        *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
+        let (dir, _) = take(&r, 5_000);
+        std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
+        std::fs::write(dir.join("computer.m4a"), b"x").unwrap();
+        let m = Muted {
+            mic: false,
+            computer: true,
+        };
+        r.s.set_muted(m).unwrap();
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        *r.rec.fail_export.lock().unwrap() = None;
+        *r.rec.exported_audio.lock().unwrap() = None;
+        let init = r.s.reopen_last().unwrap();
+        assert_eq!(init.muted, m);
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert_eq!(
+            r.rec.exported_audio.lock().unwrap().clone(),
+            Some(ExportAudio::Only(dir.join("mic.m4a")))
+        );
     }
 
     #[test]

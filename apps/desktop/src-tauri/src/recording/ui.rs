@@ -2261,8 +2261,6 @@ pub struct EditorView {
     /// The mic and computer sound each alone, when the take has both beside it (else `None`:
     /// no mute buttons).
     pub sidecars: Option<SidecarUrls>,
-    /// What is muted for the export (saved in the take's record).
-    pub muted: Muted,
 }
 
 /// Where the editor plays a take's two sources from.
@@ -2318,14 +2316,9 @@ pub fn editor_view(
             computer: url(sidecar::Track::Computer)?,
         })
     });
-    let muted = dir
-        .and_then(|d| Store::read_recording_record(d).ok())
-        .and_then(|r| r.media)
-        .map_or_else(Muted::default, |m| m.muted);
     EditorView {
         init,
         sidecars,
-        muted,
         levels,
         video_url,
         width,
@@ -2787,6 +2780,7 @@ mod tests {
             trim: Trim { start_ms: 0, end_ms: 1_000 },
             reopened: false,
             mic,
+            muted: Muted::default(),
         };
         let rec = FakeRecorder::default();
         // Unsupported here: the video's own sound.
@@ -3914,6 +3908,7 @@ mod tests {
             trim: Trim { start_ms: 0, end_ms: 21_400 },
             reopened: false,
             mic: true,
+            muted: Muted::default(),
         };
         let cfg = RecordingConfig {
             format: Format::Gif,
@@ -3952,6 +3947,7 @@ mod tests {
             trim: Trim { start_ms: 0, end_ms: 21_400 },
             reopened: false,
             mic: false,
+            muted: Muted::default(),
         };
         assert_eq!(
             editor_view(init, &RecordingConfig::default(), None, "MP4").take_bytes,
@@ -4013,7 +4009,7 @@ mod tests {
             crate::recording::serve::rec_path(&urls.computer),
             Some(format!("{name}/computer.m4a"))
         );
-        assert_eq!(v.muted, Muted::default());
+        assert_eq!(v.init.muted, Muted::default());
         let json = serde_json::to_value(&v).unwrap();
         assert_eq!(json["muted"]["mic"], false);
         assert!(json["sidecars"]["computer"].is_string());
@@ -4023,6 +4019,21 @@ mod tests {
         let v = editor_view(init, &RecordingConfig::default(), None, "MP4");
         assert_eq!(v.sidecars, None);
         assert!(serde_json::to_value(&v).unwrap()["sidecars"].is_null());
+    }
+
+    /// A mute set in this editing session (saved only at Done) still shows when the page
+    /// asks for its init again (a reload).
+    #[test]
+    fn editor_view_shows_a_mute_not_yet_saved() {
+        let (_d, _rec, s) = take_with_sidecars(&["mic.m4a", "computer.m4a"]);
+        s.set_muted(Muted {
+            mic: false,
+            computer: true,
+        })
+        .unwrap();
+        let v = editor_view(s.editor_init().unwrap(), &RecordingConfig::default(), None, "MP4");
+        assert!(!v.init.muted.mic && v.init.muted.computer);
+        assert_eq!(serde_json::to_value(&v).unwrap()["muted"]["computer"], true);
     }
 
     /// Reopened after a failed export: the lanes come back with the same mutes.
@@ -4039,7 +4050,7 @@ mod tests {
         s.wait_export();
         let init = s.reopen_last().unwrap();
         let v = editor_view(init, &RecordingConfig::default(), None, "MP4");
-        assert!(v.muted.mic && !v.muted.computer);
+        assert!(v.init.muted.mic && !v.init.muted.computer);
         assert!(v.sidecars.is_some());
     }
 }
