@@ -37,10 +37,19 @@ pub const HIDE_EVENT: &str = "picker:hide";
 /// Rust → overlays: the open picker's mode changed (P or V on one overlay, or the other mode's
 /// shortcut); every overlay shows it.
 pub const MODE_EVENT: &str = "picker:mode";
-/// Rust → overlay: Enter or F for this overlay; the page takes the whole display. On Linux the
+/// Rust → overlay: Enter or F for this overlay (a [`KeyPayload`]); the page takes the whole
+/// display, with ⌥'s state as it was when the key was pressed. On Linux the
 /// window takes them from the page (see `linux_overlay::handle_keys`); everywhere, another
 /// overlay that had the keyboard hands them over (`picker_key_elsewhere`).
 pub const KEY_EVENT: &str = "picker:key";
+
+/// The `picker:key` event's payload: `{"key":"Enter","alt":true}`. ⌥ rides along because the
+/// overlay that gets the event never saw the key press.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct KeyPayload {
+    pub key: String,
+    pub alt: bool,
+}
 /// Rust → editor: ⌘⇧1 while editing; finish as if Done were pressed.
 pub const FINISH_REQUEST_EVENT: &str = "screenshot:finish-request";
 /// The custom scheme serving the frozen display images (`frozen://<display id>?s=<session>`) and
@@ -239,11 +248,23 @@ struct ScreenshotActions {
     app: AppHandle,
 }
 
+/// Edit needs the file: a file that has gone is the card's to say, not a notification later.
+fn edit_precheck(file: &std::path::Path) -> Result<(), String> {
+    if file.is_file() {
+        Ok(())
+    } else {
+        Err(t("card-capture-gone", &[]))
+    }
+}
+
 impl CardActions for ScreenshotActions {
     fn act(&self, action: &CardAction) -> Option<Result<(), String>> {
         match action {
             CardAction::Edit { file } if super::open::is_editable_image(file) => {
-                // A missing file or a busy editor is reported by `open_image` itself.
+                if let Err(e) = edit_precheck(file) {
+                    return Some(Err(e));
+                }
+                // A busy editor is reported by `open_image` itself.
                 open_image(&self.app, file.clone(), true);
                 Some(Ok(()))
             }
@@ -459,7 +480,7 @@ fn build_overlay(
         let app = app.clone();
         move |key| match key {
             super::linux_overlay::Key::Escape => cancel_pick(&app),
-            super::linux_overlay::Key::Page(name) => {
+            super::linux_overlay::Key::Page(name, alt) => {
                 // The keyboard's overlay need not be the pointer's: on a second display F took
                 // the first (and the recording's ready control showed on the other).
                 let under = super::linux_overlay::display_under_pointer(&app);
@@ -467,7 +488,11 @@ fn build_overlay(
                     app.get_webview_window(&label(d))
                         .is_some_and(|w| w.is_visible().unwrap_or(false))
                 });
-                let _ = app.emit_to(EventTarget::webview_window(label(to)), KEY_EVENT, name);
+                let _ = app.emit_to(
+                    EventTarget::webview_window(label(to)),
+                    KEY_EVENT,
+                    KeyPayload { key: name.into(), alt },
+                );
             }
         }
     });
@@ -1099,10 +1124,23 @@ pub fn editor_chrome<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
     b
 }
 
-fn build_editor(app: &AppHandle, frame: Rect) -> tauri::Result<tauri::WebviewWindow> {
+/// The editor window's title: where the image came from. The Mac hides the title bar, but
+/// Windows, Linux and screen readers use it.
+fn editor_title(from_phone: bool) -> String {
+    if from_phone {
+        t(
+            "window-photo-from-phone",
+            &[("device", t("card-device-fallback", &[]).into())],
+        )
+    } else {
+        t("window-screenshot-editor", &[])
+    }
+}
+
+fn build_editor(app: &AppHandle, frame: Rect, title: &str) -> tauri::Result<tauri::WebviewWindow> {
     let label = next_editor_label();
     let w = editor_chrome(WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html#editor".into())))
-        .title(t("window-screenshot-editor", &[]))
+        .title(title)
         .minimizable(false)
         .visible(false)
         .position(frame.x, frame.y)
@@ -1145,6 +1183,11 @@ fn open_editor(app: &AppHandle, session: &Arc<Session>) {
     let Some(frame) = session.editor_frame() else {
         return;
     };
+    let title = editor_title(
+        session
+            .opened_file()
+            .is_some_and(|f| super::open::is_phone_photo(&f)),
+    );
     let (handle, session) = (app.clone(), session.clone());
     let _ = app.run_on_main_thread(move || {
         // A just-closed editor is hidden and waits to be destroyed; the new one has its own
@@ -1152,7 +1195,7 @@ fn open_editor(app: &AppHandle, session: &Arc<Session>) {
         if let Some(old) = editor_window(&handle) {
             let _ = old.destroy();
         }
-        match build_editor(&handle, frame) {
+        match build_editor(&handle, frame, &title) {
             Ok(w) => {
                 editor_findable(&handle, true);
                 let _ = w.show();
@@ -1328,9 +1371,9 @@ fn key_receiver(own: u32, under: Option<u32>, shown: impl Fn(u32) -> bool) -> u3
 /// Enter or F in an overlay the mouse isn't known to be over: the overlay holding the keyboard
 /// can be on another display than the mouse. Sends the key to the overlay under the mouse
 /// (`picker:key`, which takes the whole display there) and says whether it did; when not, the
-/// asking overlay acts itself.
+/// asking overlay acts itself. `alt`: ⌥ was held, which the other overlay never saw.
 #[tauri::command]
-pub async fn picker_key_elsewhere(app: AppHandle, display: u32, key: String) -> bool {
+pub async fn picker_key_elsewhere(app: AppHandle, display: u32, key: String, alt: bool) -> bool {
     if key != "Enter" && key != "f" {
         return false;
     }
@@ -1348,7 +1391,11 @@ pub async fn picker_key_elsewhere(app: AppHandle, display: u32, key: String) -> 
         .is_some_and(|w| w.is_visible().unwrap_or(false));
     visible
         && app
-            .emit_to(EventTarget::webview_window(label(target)), KEY_EVENT, key)
+            .emit_to(
+                EventTarget::webview_window(label(target)),
+                KEY_EVENT,
+                KeyPayload { key, alt },
+            )
             .is_ok()
 }
 
@@ -1543,6 +1590,39 @@ pub async fn set_screenshot_mark_style(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_of_a_file_that_has_gone_says_so_on_the_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone.png");
+        assert_eq!(edit_precheck(&gone), Err(t("card-capture-gone", &[])));
+        std::fs::write(&gone, b"x").unwrap();
+        assert_eq!(edit_precheck(&gone), Ok(()));
+    }
+
+    #[test]
+    fn the_editor_is_titled_by_its_source() {
+        assert_eq!(editor_title(false), t("window-screenshot-editor", &[]));
+        let phone = editor_title(true);
+        assert_eq!(
+            phone,
+            t(
+                "window-photo-from-phone",
+                &[("device", t("card-device-fallback", &[]).into())]
+            )
+        );
+        assert!(phone.contains(&t("card-device-fallback", &[])), "{phone}");
+        assert_ne!(phone, editor_title(false));
+    }
+
+    #[test]
+    fn a_forwarded_key_carries_alt() {
+        let p = KeyPayload { key: "Enter".into(), alt: true };
+        assert_eq!(
+            serde_json::to_value(&p).unwrap(),
+            serde_json::json!({"key": "Enter", "alt": true})
+        );
+    }
 
     fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
         Rect { x, y, w, h }

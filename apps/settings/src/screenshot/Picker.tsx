@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { pickerMargin, pickerSize, setPickerMargin, toDisplay, type Margin } from "./edge";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -263,7 +263,7 @@ export default function Picker({ display }: { display: number }) {
   const wholeDisplayKey = useCallback(
     (key: "Enter" | "f", skipEditor: boolean) => {
       if (done.current) return;
-      invoke<boolean>("picker_key_elsewhere", { display, key })
+      invoke<boolean>("picker_key_elsewhere", { display, key, alt: skipEditor })
         .then((sent) => {
           if (!sent) wholeDisplay(skipEditor);
         })
@@ -314,8 +314,10 @@ export default function Picker({ display }: { display: number }) {
     window.addEventListener("blur", onBlur);
     // Linux: the window takes Enter and F from the page (WebKitGTK may drop them) and sends them.
     // Also an Enter or F that another overlay had the keyboard for (`picker_key_elsewhere`).
-    const unlisten = listen<string>("picker:key", (e) => {
-      if (e.payload === "Enter" || (e.payload === "f" && !down.current)) wholeDisplay();
+    // ⌥ comes with it: this overlay never saw the key press.
+    const unlisten = listen<{ key: string; alt: boolean }>("picker:key", (e) => {
+      const { key, alt } = e.payload;
+      if (key === "Enter" || (key === "f" && !down.current)) wholeDisplay(alt === true);
     });
     return () => {
       window.removeEventListener("keydown", onKey);
@@ -525,6 +527,9 @@ function toSource(
   return { source: { display: { id: display } } };
 }
 
+/** The hint's emphasised words. */
+const HINT_BOLD = { b: (c: ReactNode) => <b className="font-semibold text-white">{c}</b> };
+
 /** What a click and a drag take, next to the mouse. */
 function Hint({ at, window: overWindow, video, alt }: { at: Pt; window: boolean; video: boolean; alt: boolean }) {
   const t = useT();
@@ -540,16 +545,11 @@ function Hint({ at, window: overWindow, video, alt }: { at: Pt; window: boolean;
         transform: `translate(${flipX ? "-100%" : "0"}, ${flipY ? "-100%" : "0"})`,
       }}
     >
-      {rich(
-        t("picker-hint", { target: overWindow ? "window" : "screen", then: video ? "records" : "nothing" }),
-        { b: (c) => <b className="font-semibold text-white">{c}</b> },
-      )}
+      {rich(t("picker-hint", { target: overWindow ? "window" : "screen", then: video ? "records" : "nothing" }), HINT_BOLD)}
       <div>
         {alt
           ? t("picker-skip-held", { then: video ? "records" : "nothing" })
-          : rich(t("picker-skip-hint", { key: shortcutSymbols("Alt") }), {
-              b: (c) => <b className="font-semibold text-white">{c}</b>,
-            })}
+          : rich(t("picker-skip-hint", { key: shortcutSymbols("Alt") }), HINT_BOLD)}
       </div>
     </div>
   );
