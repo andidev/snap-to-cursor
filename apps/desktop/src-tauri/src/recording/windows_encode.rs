@@ -1158,8 +1158,8 @@ mod tests {
         let silent = sidecar(dir.path(), "computer", false);
         let secs = decoded_audio(&silent).len() as f64 / 2.0 / 48_000.0;
         assert!((secs - 2.0).abs() <= 0.06, "{secs} s");
-        let tone = sidecar(dir.path(), "mic", true);
-        assert!(rms_dbfs(&decoded_audio(&tone)) > -30.0);
+        let toned = sidecar(dir.path(), "mic", true);
+        assert!(rms_dbfs(&decoded_audio(&toned)) > -30.0);
         assert_eq!(names(dir.path()), ["computer.m4a", "mic.m4a"]);
         // Dropped unfinished (a discarded take): nothing is left of it.
         let dir = tempfile::tempdir().unwrap();
