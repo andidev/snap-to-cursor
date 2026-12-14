@@ -101,11 +101,14 @@ fn content_type(path: &Path) -> &'static str {
         Some("mp4") => "video/mp4",
         // A take's mic or computer sound beside it (Linux sidecars) is audio, not video.
         Some("webm")
-            if path.file_stem().and_then(|s| s.to_str()).is_some_and(|stem| {
-                [Track::Mic, Track::Computer]
-                    .into_iter()
-                    .any(|t| sidecar::stem(t) == stem)
-            }) =>
+            if path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|stem| {
+                    [Track::Mic, Track::Computer]
+                        .into_iter()
+                        .any(|t| sidecar::stem(t) == stem)
+                }) =>
         {
             "audio/webm"
         }
@@ -600,25 +603,42 @@ mod tests {
         let ask = |origin: Option<&str>| {
             let origin = origin.map_or(String::new(), |o| format!("Origin: {o}\r\n"));
             let head = format!("GET /tok/rec_1/take.mov HTTP/1.1\r\n{origin}\r\n");
-            String::from_utf8_lossy(&loopback_answer(&caps, &head, "tok", Some("http://localhost:1420")))
-                .into_owned()
+            String::from_utf8_lossy(&loopback_answer(
+                &caps,
+                &head,
+                "tok",
+                Some("http://localhost:1420"),
+            ))
+            .into_owned()
         };
         let ours = ask(Some("tauri://localhost"));
         assert!(ours.starts_with("HTTP/1.1 200 OK\r\n"), "{ours}");
-        assert!(ours.contains("access-control-allow-origin: tauri://localhost\r\n"), "{ours}");
+        assert!(
+            ours.contains("access-control-allow-origin: tauri://localhost\r\n"),
+            "{ours}"
+        );
         assert!(ours.contains("vary: Origin\r\n"), "{ours}");
         let dev = ask(Some("http://localhost:1420"));
-        assert!(dev.contains("access-control-allow-origin: http://localhost:1420\r\n"), "{dev}");
+        assert!(
+            dev.contains("access-control-allow-origin: http://localhost:1420\r\n"),
+            "{dev}"
+        );
         for other in [Some("https://evil.example"), None] {
             let text = ask(other);
             assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "{text}");
-            assert!(!text.to_ascii_lowercase().contains("access-control"), "{text}");
+            assert!(
+                !text.to_ascii_lowercase().contains("access-control"),
+                "{text}"
+            );
         }
         // The token is still needed, whatever the origin.
         let head = "GET /rec_1/take.mov HTTP/1.1\r\nOrigin: tauri://localhost\r\n\r\n";
         let text = String::from_utf8_lossy(&loopback_answer(&caps, head, "tok", None)).into_owned();
         assert!(text.starts_with("HTTP/1.1 404 Not Found\r\n"), "{text}");
-        assert!(text.ends_with("Content-Length: 0\r\nConnection: close\r\n\r\n"), "{text}");
+        assert!(
+            text.ends_with("Content-Length: 0\r\nConnection: close\r\n\r\n"),
+            "{text}"
+        );
     }
 
     #[test]

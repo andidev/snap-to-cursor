@@ -174,9 +174,9 @@ fn not_ready_text(m: &Media, take: &std::path::Path) -> Option<String> {
         Export::Pending => {
             Some("The screen recording is still being saved; try again in a few seconds.".into())
         }
-        Export::Failed { reason } if !m.effective_muted().is_none() => {
-            Some(format!("The screen recording could not be saved: {reason}."))
-        }
+        Export::Failed { reason } if !m.effective_muted().is_none() => Some(format!(
+            "The screen recording could not be saved: {reason}."
+        )),
         Export::Failed { reason } => Some(format!(
             "The screen recording could not be saved: {reason}. Its take is at {}.",
             take.display()
@@ -932,9 +932,18 @@ mod tests {
         }
     }
 
-    const COMPUTER: Muted = Muted { mic: false, computer: true };
-    const MIC: Muted = Muted { mic: true, computer: false };
-    const BOTH: Muted = Muted { mic: true, computer: true };
+    const COMPUTER: Muted = Muted {
+        mic: false,
+        computer: true,
+    };
+    const MIC: Muted = Muted {
+        mic: true,
+        computer: false,
+    };
+    const BOTH: Muted = Muted {
+        mic: true,
+        computer: true,
+    };
 
     #[test]
     fn muted_take_has_no_untrimmed_path() {
@@ -947,7 +956,10 @@ mod tests {
         );
         let m = media(Audio::Both, MIC);
         assert_eq!(untrimmed_text(&m, take), "");
-        assert_eq!(kept_audio_text(&m), "computer; microphone muted after recording");
+        assert_eq!(
+            kept_audio_text(&m),
+            "computer; microphone muted after recording"
+        );
     }
 
     #[test]
@@ -962,7 +974,10 @@ mod tests {
     #[test]
     fn muted_mic_on_a_mic_only_take_reads_none() {
         let m = media(Audio::Mic, MIC);
-        assert_eq!(kept_audio_text(&m), "none (microphone muted after recording)");
+        assert_eq!(
+            kept_audio_text(&m),
+            "none (microphone muted after recording)"
+        );
     }
 
     #[test]
@@ -976,7 +991,10 @@ mod tests {
         // A muted mic is muted after recording wherever it stopped.
         let mut m = media(Audio::Both, MIC);
         m.mic_stopped_ms = Some(4_000);
-        assert_eq!(kept_audio_text(&m), "computer; microphone muted after recording");
+        assert_eq!(
+            kept_audio_text(&m),
+            "computer; microphone muted after recording"
+        );
     }
 
     /// The mic lost before the kept range and computer audio muted: no sound is left.
@@ -985,7 +1003,10 @@ mod tests {
         let mut m = media(Audio::Both, COMPUTER);
         m.trim.start_ms = 5_000;
         m.mic_stopped_ms = Some(4_000);
-        assert_eq!(kept_audio_text(&m), "none (computer audio muted after recording)");
+        assert_eq!(
+            kept_audio_text(&m),
+            "none (computer audio muted after recording)"
+        );
     }
 
     /// A muted flag for a source the take never had is a stray: the answer is as unmuted,

@@ -35,8 +35,8 @@ use super::macos_stream::{
     SegmentAudio, Shared, StreamHandler, TIMEOUT,
 };
 use crate::recording::model::{Audio, Trim};
-use crate::recording::sidecar::{stem, ExportAudio, Track};
 use crate::recording::recorder::{Permission, Recorder, RecorderEvent, StartOptions, TakeInfo};
+use crate::recording::sidecar::{stem, ExportAudio, Track};
 
 /// macOS 15 or later (`SCRecordingOutput`), checked at run time.
 pub fn os_supported() -> bool {
@@ -112,7 +112,11 @@ impl Running {
             stream.startCaptureWithCompletionHandler(Some(h))
         })
         .and_then(|()| segment.wait_started());
-        let running = Running { stream, segment, audio_failed };
+        let running = Running {
+            stream,
+            segment,
+            audio_failed,
+        };
         match started {
             Ok(()) => Ok(running),
             Err(e) => {
@@ -138,7 +142,11 @@ impl Running {
             // Already stopped (a lost source) is fine.
             eprintln!("recording: {e:#}");
         }
-        let audio = shared.audio.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let audio = shared
+            .audio
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         let audio = match audio.map(SegmentAudio::finish) {
             _ if self.audio_failed => None,
             Some(Ok(parts)) => Some(parts),
@@ -154,7 +162,11 @@ impl Running {
 
 /// Forgets the sources' sound files set up for a segment that didn't start.
 fn drop_audio(shared: &Shared) {
-    let audio = shared.audio.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let audio = shared
+        .audio
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
     if let Some(Ok(parts)) = audio.map(SegmentAudio::finish) {
         for p in parts.iter().flatten() {
             let _ = std::fs::remove_file(p);
@@ -217,18 +229,23 @@ fn write_sidecars_with(
         std::fs::rename(&part, &out)?;
         Ok(())
     };
-    let result = plan(0).and_then(|mic| Ok((mic, plan(1)?))).and_then(|(mic, computer)| {
-        std::thread::scope(|s| {
-            let joins = [(Track::Mic, mic), (Track::Computer, computer)]
-                .map(|(t, steps)| s.spawn(move || write(t, &steps)));
-            // Both are waited for, whichever fails first.
-            let results: Vec<anyhow::Result<()>> = joins
-                .into_iter()
-                .map(|h| h.join().unwrap_or_else(|_| Err(anyhow!("a sidecar's join panicked"))))
-                .collect();
-            results.into_iter().collect::<anyhow::Result<()>>()
-        })
-    });
+    let result = plan(0)
+        .and_then(|mic| Ok((mic, plan(1)?)))
+        .and_then(|(mic, computer)| {
+            std::thread::scope(|s| {
+                let joins = [(Track::Mic, mic), (Track::Computer, computer)]
+                    .map(|(t, steps)| s.spawn(move || write(t, &steps)));
+                // Both are waited for, whichever fails first.
+                let results: Vec<anyhow::Result<()>> = joins
+                    .into_iter()
+                    .map(|h| {
+                        h.join()
+                            .unwrap_or_else(|_| Err(anyhow!("a sidecar's join panicked")))
+                    })
+                    .collect();
+                results.into_iter().collect::<anyhow::Result<()>>()
+            })
+        });
     if let Err(e) = result {
         eprintln!("recording: the sources apart weren't kept: {e:#}");
         for t in [Track::Mic, Track::Computer] {
@@ -944,10 +961,16 @@ mod tests {
         );
     }
 
-    const FORMAT: SoundFormat = SoundFormat { rate: 48_000.0, channels: 2 };
+    const FORMAT: SoundFormat = SoundFormat {
+        rate: 48_000.0,
+        channels: 2,
+    };
 
     fn done(video: &str, audio: Option<[Option<PathBuf>; 2]>) -> Done {
-        Done { video: PathBuf::from(video), audio }
+        Done {
+            video: PathBuf::from(video),
+            audio,
+        }
     }
 
     #[test]
@@ -986,7 +1009,12 @@ mod tests {
             done("segment_2.mov", None),
         ];
         write_sidecars(dir, &segments, &[1000, 500], FORMAT);
-        for f in ["mic.m4a", "computer.m4a", "mic.m4a.part", "computer.m4a.part"] {
+        for f in [
+            "mic.m4a",
+            "computer.m4a",
+            "mic.m4a.part",
+            "computer.m4a.part",
+        ] {
             assert!(!dir.join(f).exists(), "{f} is left");
         }
     }
@@ -1001,7 +1029,12 @@ mod tests {
         write_sidecars_with(dir, &segments, &[1000, 500], &|_, _: &Path| {
             panic!("nothing to join")
         });
-        for f in ["mic.m4a", "computer.m4a", "mic.m4a.part", "computer.m4a.part"] {
+        for f in [
+            "mic.m4a",
+            "computer.m4a",
+            "mic.m4a.part",
+            "computer.m4a.part",
+        ] {
             assert!(!dir.join(f).exists(), "{f} is left");
         }
         assert!(!crate::recording::sidecar::both(dir), "no mutes offered");
@@ -1036,7 +1069,10 @@ mod tests {
         let dir = d.path();
         let segments = [done(
             "segment_1.mov",
-            Some([Some(dir.join("mic_1.m4a")), Some(dir.join("computer_1.m4a"))]),
+            Some([
+                Some(dir.join("mic_1.m4a")),
+                Some(dir.join("computer_1.m4a")),
+            ]),
         )];
         let gate = (Mutex::new(0u32), std::sync::Condvar::new());
         write_sidecars_with(dir, &segments, &[1000], &|_, part: &Path| {
@@ -1054,7 +1090,10 @@ mod tests {
         let dir = d.path();
         let segments = [done(
             "segment_1.mov",
-            Some([Some(dir.join("mic_1.m4a")), Some(dir.join("computer_1.m4a"))]),
+            Some([
+                Some(dir.join("mic_1.m4a")),
+                Some(dir.join("computer_1.m4a")),
+            ]),
         )];
         let mic_written = (Mutex::new(false), std::sync::Condvar::new());
         write_sidecars_with(dir, &segments, &[1000], &|_, part: &Path| {
@@ -1069,7 +1108,12 @@ mod tests {
             std::fs::write(part, b"half")?;
             anyhow::bail!("the computer's sound failed")
         });
-        for f in ["mic.m4a", "computer.m4a", "mic.m4a.part", "computer.m4a.part"] {
+        for f in [
+            "mic.m4a",
+            "computer.m4a",
+            "mic.m4a.part",
+            "computer.m4a.part",
+        ] {
             assert!(!dir.join(f).exists(), "{f} is left");
         }
     }

@@ -601,7 +601,10 @@ mod tests {
         std::fs::write(&take, b"take").unwrap();
         std::fs::write(&other, b"other").unwrap();
         let pb = NSPasteboard::generalPasteboard();
-        let text = || pb.stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string());
+        let text = || {
+            pb.stringForType(unsafe { NSPasteboardTypeString })
+                .map(|s| s.to_string())
+        };
         write_file_clipboard(&take).unwrap();
         // Another file: left alone.
         clear_file_clipboard(&other).unwrap();

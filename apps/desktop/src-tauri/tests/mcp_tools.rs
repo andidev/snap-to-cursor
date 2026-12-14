@@ -1222,7 +1222,10 @@ async fn muted_recording_answer_leaves_out_the_untrimmed_take() {
     let mut rec = Store::read_recording_record(&dir).unwrap();
     let m = rec.media.as_mut().unwrap();
     m.audio = Audio::Both;
-    m.muted = snaptocursor::recording::model::Muted { mic: false, computer: true };
+    m.muted = snaptocursor::recording::model::Muted {
+        mic: false,
+        computer: true,
+    };
     store.write_recording_record(&dir, &rec).unwrap();
     e.latest.set(rec);
     let r = call_latest(&e, serde_json::json!({})).await;
@@ -1276,7 +1279,10 @@ async fn muted_failed_recording_names_no_take() {
     let mut rec = Store::read_recording_record(&dir).unwrap();
     let m = rec.media.as_mut().unwrap();
     m.audio = Audio::Both;
-    m.muted = snaptocursor::recording::model::Muted { mic: true, computer: false };
+    m.muted = snaptocursor::recording::model::Muted {
+        mic: true,
+        computer: false,
+    };
     store.write_recording_record(&dir, &rec).unwrap();
     e.latest.set(rec);
     let r = call_latest(&e, serde_json::json!({})).await;

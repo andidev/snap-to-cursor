@@ -979,7 +979,10 @@ impl RecSession {
                         // editor opens instead (set_phase below publishes it), never a hidden
                         // Editing.
                         eprintln!("exporting the take at once failed, opening the editor: {e:#}");
-                        take = st.take.take().expect("done_locked keeps the take when it fails");
+                        take = st
+                            .take
+                            .take()
+                            .expect("done_locked keeps the take when it fails");
                         take.skip_editor = false;
                     }
                 },
@@ -1494,7 +1497,10 @@ impl RecSession {
         if muted.is_none() {
             return;
         }
-        if let Err(e) = self.deliver.clear_clipboard_file(&crate::recording::take_path(dir)) {
+        if let Err(e) = self
+            .deliver
+            .clear_clipboard_file(&crate::recording::take_path(dir))
+        {
             eprintln!("taking the muted take off the clipboard failed: {e:#}");
         }
     }
@@ -2870,7 +2876,10 @@ mod tests {
         let r = rig();
         *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
         let (dir, _) = take(&r, 5_000);
-        assert_eq!(*r.deliver.clipboard.lock().unwrap(), vec![dir.join("take.mov")]);
+        assert_eq!(
+            *r.deliver.clipboard.lock().unwrap(),
+            vec![dir.join("take.mov")]
+        );
         std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
         std::fs::write(dir.join("computer.m4a"), b"x").unwrap();
         r.s.set_muted(Muted {
@@ -2880,7 +2889,10 @@ mod tests {
         .unwrap();
         r.s.done(Format::Mp4).unwrap();
         r.s.wait_export();
-        assert_eq!(*r.deliver.cleared.lock().unwrap(), vec![dir.join("take.mov")]);
+        assert_eq!(
+            *r.deliver.cleared.lock().unwrap(),
+            vec![dir.join("take.mov")]
+        );
         assert_eq!(
             record(&dir).media.unwrap().export,
             Export::Failed {
@@ -2905,7 +2917,10 @@ mod tests {
         r.deliver.fail_copy.store(true, Ordering::SeqCst);
         r.s.done(Format::Mp4).unwrap();
         r.s.wait_export();
-        assert_eq!(*r.deliver.cleared.lock().unwrap(), vec![dir.join("take.mov")]);
+        assert_eq!(
+            *r.deliver.cleared.lock().unwrap(),
+            vec![dir.join("take.mov")]
+        );
         assert_eq!(record(&dir).media.unwrap().export, Export::Ready);
     }
 
@@ -2918,7 +2933,10 @@ mod tests {
         r.s.done(Format::Mp4).unwrap();
         r.s.wait_export();
         assert!(r.deliver.cleared.lock().unwrap().is_empty());
-        assert_eq!(*r.deliver.clipboard.lock().unwrap(), vec![dir.join("take.mov")]);
+        assert_eq!(
+            *r.deliver.clipboard.lock().unwrap(),
+            vec![dir.join("take.mov")]
+        );
     }
 
     /// A take reopened after a failed export keeps its saved mute: the next Done exports
@@ -3713,7 +3731,10 @@ mod tests {
         assert_eq!(end.export, Export::Ready);
         assert!(end.skipped_editor);
         // Only the export is copied, not the untrimmed take first.
-        assert_eq!(*r.deliver.clipboard.lock().unwrap(), vec![dir.join("video.mp4")]);
+        assert_eq!(
+            *r.deliver.clipboard.lock().unwrap(),
+            vec![dir.join("video.mp4")]
+        );
         // The next take, from anywhere else, opens the editor again.
         take(&r, 5_000);
     }
@@ -3768,7 +3789,9 @@ mod tests {
         let r = rig();
         r.rec.duration_ms.store(5_000, Ordering::SeqCst);
         // Cancelled while counting down.
-        r.settings.update(|c| c.start = StartMode::Countdown).unwrap();
+        r.settings
+            .update(|c| c.start = StartMode::Countdown)
+            .unwrap();
         r.s.set_skip_editor(true);
         r.s.ready(src()).unwrap();
         r.s.record().unwrap();

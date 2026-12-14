@@ -178,12 +178,27 @@ mod muted_tests {
     #[test]
     fn effective_mutes_are_of_the_takes_own_sources() {
         let mut m = media();
-        m.muted = Muted { mic: true, computer: true };
+        m.muted = Muted {
+            mic: true,
+            computer: true,
+        };
         assert_eq!(m.effective_muted(), m.muted);
         m.audio = Audio::Mic;
-        assert_eq!(m.effective_muted(), Muted { mic: true, computer: false });
+        assert_eq!(
+            m.effective_muted(),
+            Muted {
+                mic: true,
+                computer: false
+            }
+        );
         m.audio = Audio::Computer;
-        assert_eq!(m.effective_muted(), Muted { mic: false, computer: true });
+        assert_eq!(
+            m.effective_muted(),
+            Muted {
+                mic: false,
+                computer: true
+            }
+        );
         m.audio = Audio::None;
         assert!(m.effective_muted().is_none());
     }

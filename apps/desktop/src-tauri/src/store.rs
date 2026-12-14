@@ -889,7 +889,9 @@ pub(crate) mod tests {
         };
         let (_, unsaved) = store.new_recording_dir().unwrap();
         std::fs::write(unsaved.join("take.mov"), b"mov").unwrap();
-        store.write_recording_record(&unsaved, &opened(true)).unwrap();
+        store
+            .write_recording_record(&unsaved, &opened(true))
+            .unwrap();
         let (_, exporting) = store.new_recording_dir().unwrap();
         store
             .write_recording_record(&exporting, &opened(false))
@@ -919,7 +921,10 @@ pub(crate) mod tests {
         assert!(!media.contains_key("skipped_editor"));
         let rec: CaptureRecord = serde_json::from_value(json).unwrap();
         let m = rec.media.unwrap();
-        assert_eq!((m.opened_from, m.scratch, m.skipped_editor), (None, false, false));
+        assert_eq!(
+            (m.opened_from, m.scratch, m.skipped_editor),
+            (None, false, false)
+        );
     }
 
     #[test]

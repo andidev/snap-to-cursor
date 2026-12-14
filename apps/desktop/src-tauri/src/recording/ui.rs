@@ -31,7 +31,6 @@ use crate::notify::{Notifier, TauriNotifier};
 use crate::recording::deliver::platform_deliver;
 use crate::recording::keys::{self, Key};
 use crate::recording::model::{Export, Format, Media, Muted, Source, Trim};
-use crate::recording::sidecar;
 use crate::recording::recorder::{
     mic_devices, platform_recorder, DiskSpace, MicDevice, Permission, Recorder,
     RECORDING_CONTROLS_TITLE,
@@ -40,6 +39,7 @@ use crate::recording::session::{
     Ask, EditorInit, ExportEnd, ExportStatus, JobEnd, JobId, Phase, RecSession, StopOutcome,
 };
 use crate::recording::settings::{RecordingConfig, RecordingSettings, StartMode};
+use crate::recording::sidecar;
 use crate::recording::tray::{self, menu_model, TrayMenu};
 use crate::screenshot::Rect;
 use crate::store::{CaptureKind, CaptureRecord, Store};
@@ -1822,7 +1822,11 @@ fn probe_video(
 }
 
 fn take_size(init: &EditorInit) -> Option<(u32, u32)> {
-    media_size(&Store::read_recording_record(init.take.parent()?).ok()?.media?)
+    media_size(
+        &Store::read_recording_record(init.take.parent()?)
+            .ok()?
+            .media?,
+    )
 }
 
 /// The take's pixels as its record has them; `None` when unknown.
@@ -2213,7 +2217,11 @@ pub async fn recording_ready(
 /// readies and records in one step, so no frame of the ready control shows before the countdown
 /// or the take; ⌥ (`skip_editor`, absent meaning no) is set once ready, so a refused ready leaves
 /// another take's alone. A resize is no pick: it changes ⌥ only when it says so.
-fn take_pick(session: &RecSession, source: Source, skip_editor: Option<bool>) -> anyhow::Result<bool> {
+fn take_pick(
+    session: &RecSession,
+    source: Source,
+    skip_editor: Option<bool>,
+) -> anyhow::Result<bool> {
     match session.phase() {
         Phase::Ready | Phase::Countdown => {
             session.set_source(source)?;
@@ -2384,9 +2392,8 @@ pub fn editor_view(
         .unwrap_or_default();
     let dir = init.take.parent();
     let sidecars = dir.zip(captures).and_then(|(dir, captures)| {
-        let url = |t| {
-            sidecar::path(dir, t).and_then(|p| crate::recording::serve::file_url(captures, &p))
-        };
+        let url =
+            |t| sidecar::path(dir, t).and_then(|p| crate::recording::serve::file_url(captures, &p));
         Some(SidecarUrls {
             mic: url(sidecar::Track::Mic)?,
             computer: url(sidecar::Track::Computer)?,
@@ -2472,9 +2479,11 @@ pub async fn recording_set_muted(
     computer: bool,
 ) -> Result<Muted, String> {
     let m = Muted { mic, computer };
-    blocking(&app, move |r| r.session.set_muted(m).map_err(|e| e.to_string()))
-        .await
-        .and_then(|r| r)
+    blocking(&app, move |r| {
+        r.session.set_muted(m).map_err(|e| e.to_string())
+    })
+    .await
+    .and_then(|r| r)
 }
 
 /// Esc in the editor.
@@ -2492,10 +2501,7 @@ pub async fn recording_done(
     then_pick: Option<bool>,
 ) -> Result<(), String> {
     let picker = app.clone();
-    blocking(&app, move |r| {
-        r.done(format).map_err(|e| format!("{e:#}"))
-    })
-    .await??;
+    blocking(&app, move |r| r.done(format).map_err(|e| format!("{e:#}"))).await??;
     if then_pick == Some(true) {
         // The record shortcut asked for Done: the Video picker opens next, with no wait for
         // the export.
@@ -2929,7 +2935,12 @@ mod tests {
         );
         let area = |w| Source::Area {
             display: 1,
-            rect: Rect { x: 0.0, y: 0.0, w, h: 100.0 },
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                w,
+                h: 100.0,
+            },
         };
         assert!(!take_pick(&s, area(100.0), Some(true)).unwrap());
         assert_eq!(s.phase(), Phase::Countdown);
@@ -3482,7 +3493,10 @@ mod tests {
         e.skipped_editor = true;
         let card = end_card(&e, "mp4").unwrap();
         assert_eq!(card.status, CardStatus::Done);
-        assert_eq!(card.actions, [CardAction::OpenInEditor { dir: dir.clone() }]);
+        assert_eq!(
+            card.actions,
+            [CardAction::OpenInEditor { dir: dir.clone() }]
+        );
         // Half a delivery stays a failure with no buttons; a failure keeps its own.
         e.partial = true;
         assert!(end_card(&e, "mp4").unwrap().actions.is_empty());
@@ -4235,7 +4249,9 @@ mod tests {
         );
     }
 
-    fn take_with_sidecars(files: &[&str]) -> (tempfile::TempDir, Arc<FakeRecorder>, Arc<RecSession>) {
+    fn take_with_sidecars(
+        files: &[&str],
+    ) -> (tempfile::TempDir, Arc<FakeRecorder>, Arc<RecSession>) {
         let d = tempfile::tempdir().unwrap();
         let recorder = Arc::new(FakeRecorder::default());
         let s = session(d.path(), recorder.clone());
@@ -4257,7 +4273,11 @@ mod tests {
         let dir = rec.dir.lock().unwrap().clone().unwrap();
         let name = dir.file_name().unwrap().to_str().unwrap().to_string();
         let urls = v.sidecars.clone().expect("both sidecars");
-        assert!(urls.mic.ends_with(&format!("/{name}/mic.m4a")), "{}", urls.mic);
+        assert!(
+            urls.mic.ends_with(&format!("/{name}/mic.m4a")),
+            "{}",
+            urls.mic
+        );
         assert_eq!(
             crate::recording::serve::rec_path(&urls.computer),
             Some(format!("{name}/computer.m4a"))
@@ -4284,7 +4304,12 @@ mod tests {
             computer: true,
         })
         .unwrap();
-        let v = editor_view(s.editor_init().unwrap(), &RecordingConfig::default(), None, "MP4");
+        let v = editor_view(
+            s.editor_init().unwrap(),
+            &RecordingConfig::default(),
+            None,
+            "MP4",
+        );
         assert!(!v.init.muted.mic && v.init.muted.computer);
         assert_eq!(serde_json::to_value(&v).unwrap()["muted"]["computer"], true);
     }

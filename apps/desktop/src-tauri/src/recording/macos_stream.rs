@@ -788,10 +788,19 @@ impl SegmentAudio {
             };
             unsafe {
                 input.setExpectsMediaDataInRealTime(true);
-                anyhow::ensure!(writer.canAddInput(&input), "{} can't take AAC", path.display());
+                anyhow::ensure!(
+                    writer.canAddInput(&input),
+                    "{} can't take AAC",
+                    path.display()
+                );
                 writer.addInput(&input);
             }
-            Ok(TrackWriter { path, writer, input, wrote: false })
+            Ok(TrackWriter {
+                path,
+                writer,
+                input,
+                wrote: false,
+            })
         };
         Ok(SegmentAudio {
             writers: [Some(open(Track::Mic)?), Some(open(Track::Computer)?)],
@@ -809,7 +818,8 @@ impl SegmentAudio {
         for w in self.writers.iter().flatten() {
             let ok = unsafe { w.writer.startWriting() };
             if !ok {
-                self.failed.get_or_insert_with(|| writer_error(&w.writer, &w.path));
+                self.failed
+                    .get_or_insert_with(|| writer_error(&w.writer, &w.path));
                 continue;
             }
             unsafe { w.writer.startSessionAtSourceTime(at) };
@@ -898,8 +908,10 @@ impl SegmentAudio {
 }
 
 fn writer_error(writer: &AVAssetWriter, path: &Path) -> String {
-    let why = unsafe { writer.error() }
-        .map_or_else(|| "no reason given".to_string(), |e| e.localizedDescription().to_string());
+    let why = unsafe { writer.error() }.map_or_else(
+        || "no reason given".to_string(),
+        |e| e.localizedDescription().to_string(),
+    );
     format!("writing {}: {why}", path.display())
 }
 

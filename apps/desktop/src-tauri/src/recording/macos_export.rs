@@ -326,7 +326,14 @@ fn join_sidecar_with(
     }
     let m4a = unsafe { AVFileTypeAppleM4A }.ok_or_else(|| anyhow!("M4A isn't available"))?;
     // Passthrough can't join AAC with its encoder delays into an M4A: re-encoded.
-    export_with(&composition, unsafe { AVAssetExportPresetAppleM4A }, None, out, m4a, &|_| {})
+    export_with(
+        &composition,
+        unsafe { AVAssetExportPresetAppleM4A },
+        None,
+        out,
+        m4a,
+        &|_| {},
+    )
 }
 
 /// A passthrough export of `picture`'s video (over `range`, else all of it) with `sound`'s
@@ -583,9 +590,14 @@ pub(super) mod fixtures {
         picture_mov(&picture, ms);
         let tone = tone_m4a(dir, "take_tone", ms, 48_000, 2);
         let take = dir.join("take.mov");
-        super::compose(&picture, Some(&tone), None, &take, unsafe {
-            AVFileTypeQuickTimeMovie.unwrap()
-        }, &|_| {})
+        super::compose(
+            &picture,
+            Some(&tone),
+            None,
+            &take,
+            unsafe { AVFileTypeQuickTimeMovie.unwrap() },
+            &|_| {},
+        )
         .expect("the take");
         let _ = std::fs::remove_file(picture);
         let _ = std::fs::remove_file(tone);
@@ -599,8 +611,8 @@ pub(super) mod fixtures {
 
     /// The first video track's display transform (a, b, c, d).
     pub fn video_transform(path: &Path) -> (f64, f64, f64, f64) {
-        let t = super::first_track(&asset(path), unsafe { AVMediaTypeVideo })
-            .expect("a video track");
+        let t =
+            super::first_track(&asset(path), unsafe { AVMediaTypeVideo }).expect("a video track");
         let t = unsafe { t.preferredTransform() };
         (t.a, t.b, t.c, t.d)
     }
@@ -643,15 +655,30 @@ mod tests {
         assert!((2470..=2530).contains(&ms), "joined {ms} ms");
         // Silence at the end (a mic lost before stop) still lasts.
         let tail = d.path().join("tail.m4a");
-        join_sidecar(&[JoinStep::Insert(a.clone(), 1000), JoinStep::Empty(500)], FORMAT, &tail)
-            .expect("joined");
+        join_sidecar(
+            &[JoinStep::Insert(a.clone(), 1000), JoinStep::Empty(500)],
+            FORMAT,
+            &tail,
+        )
+        .expect("joined");
         let ms = duration_ms(&tail).expect("a sidecar");
-        assert!((1470..=1530).contains(&ms), "joined with a silent end {ms} ms");
+        assert!(
+            (1470..=1530).contains(&ms),
+            "joined with a silent end {ms} ms"
+        );
         // Silence at the start (muted from the start of the take), too.
         let head = d.path().join("head.m4a");
-        join_sidecar(&[JoinStep::Empty(500), JoinStep::Insert(b, 1000)], FORMAT, &head).expect("joined");
+        join_sidecar(
+            &[JoinStep::Empty(500), JoinStep::Insert(b, 1000)],
+            FORMAT,
+            &head,
+        )
+        .expect("joined");
         let ms = duration_ms(&head).expect("a sidecar");
-        assert!((1470..=1530).contains(&ms), "joined with a silent start {ms} ms");
+        assert!(
+            (1470..=1530).contains(&ms),
+            "joined with a silent start {ms} ms"
+        );
         // A part longer than its segment is cut to it.
         let cut = d.path().join("cut.m4a");
         join_sidecar(&[JoinStep::Insert(a, 600)], FORMAT, &cut).expect("joined");
@@ -659,7 +686,12 @@ mod tests {
         assert!((570..=630).contains(&ms), "cut to {ms} ms");
         // A source never heard is silence as long as the take.
         let silent = d.path().join("silent.m4a");
-        join_sidecar(&[JoinStep::Empty(7000), JoinStep::Empty(500)], FORMAT, &silent).expect("joined");
+        join_sidecar(
+            &[JoinStep::Empty(7000), JoinStep::Empty(500)],
+            FORMAT,
+            &silent,
+        )
+        .expect("joined");
         let ms = duration_ms(&silent).expect("a sidecar");
         assert!((7470..=7530).contains(&ms), "silence of {ms} ms");
         assert_eq!(audio_track(&silent).map(|t| t.1), Some(48_000));
@@ -671,21 +703,31 @@ mod tests {
     #[test]
     fn join_sidecar_silence_follows_the_sound_format() {
         let d = tempfile::tempdir().unwrap();
-        let format = SoundFormat { rate: 44_100.0, channels: 1 };
+        let format = SoundFormat {
+            rate: 44_100.0,
+            channels: 1,
+        };
         let silent = d.path().join("silent.m4a");
         join_sidecar(&[JoinStep::Empty(1500)], format, &silent).expect("joined");
         assert_eq!(audio_track(&silent).map(|t| t.1), Some(44_100));
         // A part with a gap after it: the gap's silence matches the part.
         let a = tone_m4a(d.path(), "mic_1", 1000, 44_100, 1);
         let gap = d.path().join("gap.m4a");
-        join_sidecar(&[JoinStep::Insert(a, 1000), JoinStep::Empty(500)], format, &gap)
-            .expect("joined");
+        join_sidecar(
+            &[JoinStep::Insert(a, 1000), JoinStep::Empty(500)],
+            format,
+            &gap,
+        )
+        .expect("joined");
         let (secs, rate) = audio_track(&gap).expect("a sidecar");
         assert_eq!(rate, 44_100);
         assert!((secs - 1.5).abs() < 0.05, "joined {secs} s");
     }
 
-    const FORMAT: SoundFormat = SoundFormat { rate: 48_000.0, channels: 2 };
+    const FORMAT: SoundFormat = SoundFormat {
+        rate: 48_000.0,
+        channels: 2,
+    };
 
     fn trim(start_ms: u64, end_ms: u64) -> Trim {
         Trim { start_ms, end_ms }
@@ -700,9 +742,13 @@ mod tests {
         let side = tone_m4a(d.path(), "computer", 2000, 22_050, 1);
         let out = d.path().join("video.mp4");
         let seen = std::sync::Mutex::new(Vec::new());
-        export_mp4(&take, trim(500, 1500), &ExportAudio::Only(side), &out, &|p| {
-            seen.lock().unwrap().push(p)
-        })
+        export_mp4(
+            &take,
+            trim(500, 1500),
+            &ExportAudio::Only(side),
+            &out,
+            &|p| seen.lock().unwrap().push(p),
+        )
         .expect("exported");
         let ms = duration_ms(&out).expect("an mp4");
         assert!((950..=1050).contains(&ms), "exported {ms} ms");
@@ -724,8 +770,14 @@ mod tests {
         let take = take_mov(d.path(), 2000);
         let side = tone_m4a(d.path(), "computer", 500, 48_000, 2);
         let out = d.path().join("video.mp4");
-        export_mp4(&take, trim(1000, 1800), &ExportAudio::Only(side), &out, &|_| {})
-            .expect("exported");
+        export_mp4(
+            &take,
+            trim(1000, 1800),
+            &ExportAudio::Only(side),
+            &out,
+            &|_| {},
+        )
+        .expect("exported");
         let ms = duration_ms(&out).expect("an mp4");
         assert!((750..=850).contains(&ms), "exported {ms} ms");
         assert!(has_video(&out));
@@ -736,13 +788,14 @@ mod tests {
     #[test]
     fn compose_keeps_the_pictures_rotation() {
         let d = tempfile::tempdir().unwrap();
-        let fixture =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/portrait-90.mov");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/portrait-90.mov");
         let rotation = video_transform(&fixture);
-        assert!(rotation.1.abs() > 0.5, "the fixture is rotated: {rotation:?}");
+        assert!(
+            rotation.1.abs() > 0.5,
+            "the fixture is rotated: {rotation:?}"
+        );
         let out = d.path().join("video.mp4");
-        export_mp4(&fixture, trim(0, 1000), &ExportAudio::Silent, &out, &|_| {})
-            .expect("exported");
+        export_mp4(&fixture, trim(0, 1000), &ExportAudio::Silent, &out, &|_| {}).expect("exported");
         assert_eq!(video_transform(&out), rotation);
     }
 

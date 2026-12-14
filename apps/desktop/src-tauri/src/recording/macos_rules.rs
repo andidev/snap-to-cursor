@@ -147,10 +147,7 @@ mod tests {
             sidecar_join_plan(&[(Some(a.clone()), 1000), (None, 0)]),
             vec![JoinStep::Insert(a, 1000)]
         );
-        assert_eq!(
-            audio_part_name(Track::Computer, 2),
-            "computer_2.m4a"
-        );
+        assert_eq!(audio_part_name(Track::Computer, 2), "computer_2.m4a");
     }
 
     #[test]
