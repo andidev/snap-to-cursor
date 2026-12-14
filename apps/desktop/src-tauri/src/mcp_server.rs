@@ -36,7 +36,7 @@ use crate::queue::{Outcome, Queue, QueueError, WaitResult};
 use crate::recording::contact;
 use crate::recording::events::{clicks_text, fmt_time, kept, motion_text, on_wayland};
 use crate::recording::frames::{self, FramesQuery};
-use crate::recording::model::{Audio, Export, Media};
+use crate::recording::model::{Audio, Export, Media, Muted};
 use crate::store::{CaptureKind, CaptureRecord, Store};
 
 const MAX_PROMPT_CHARS: usize = 500;
@@ -174,7 +174,7 @@ fn not_ready_text(m: &Media, take: &std::path::Path) -> Option<String> {
         Export::Pending => {
             Some("The screen recording is still being saved; try again in a few seconds.".into())
         }
-        Export::Failed { reason } if !m.muted.is_none() => {
+        Export::Failed { reason } if !m.effective_muted().is_none() => {
             Some(format!("The screen recording could not be saved: {reason}."))
         }
         Export::Failed { reason } => Some(format!(
@@ -207,8 +207,10 @@ fn audio_text(a: Audio) -> &'static str {
 fn kept_audio_text(m: &Media) -> String {
     let has_mic = matches!(m.audio, Audio::Mic | Audio::Both);
     let has_computer = matches!(m.audio, Audio::Computer | Audio::Both);
-    let mic_muted = m.muted.mic && has_mic;
-    let computer_muted = m.muted.computer && has_computer;
+    let Muted {
+        mic: mic_muted,
+        computer: computer_muted,
+    } = m.effective_muted();
     let note = match (mic_muted, computer_muted) {
         (false, false) => return mic_lost_text(m, m.audio),
         (true, false) => "microphone muted after recording",
@@ -221,7 +223,11 @@ fn kept_audio_text(m: &Media) -> String {
         (false, true) => Audio::Computer,
         (false, false) => return format!("none ({note})"),
     };
-    format!("{}; {note}", mic_lost_text(m, left))
+    // The kept source may be none after all (the mic lost before the kept range).
+    match mic_lost_text(m, left) {
+        kept if kept == audio_text(Audio::None) => format!("{kept} ({note})"),
+        kept => format!("{kept}; {note}"),
+    }
 }
 
 /// `audio` as kept, with a mic lost mid-recording said (kept-range time).
@@ -246,7 +252,7 @@ fn mic_lost_text(m: &Media, audio: Audio) -> String {
 /// The sentence naming the untrimmed take, with its leading space; none once a source is muted
 /// (the take still has the muted sound).
 fn untrimmed_text(m: &Media, take: &std::path::Path) -> String {
-    if m.muted.is_none() {
+    if m.effective_muted().is_none() {
         format!(" Untrimmed take: {}.", take.display())
     } else {
         String::new()
@@ -899,7 +905,7 @@ mod time_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::recording::model::{Export, Format, Muted, Source, Trim};
+    use crate::recording::model::{Format, Source, Trim};
 
     fn media(audio: Audio, muted: Muted) -> Media {
         Media {
@@ -971,6 +977,33 @@ mod tests {
         let mut m = media(Audio::Both, MIC);
         m.mic_stopped_ms = Some(4_000);
         assert_eq!(kept_audio_text(&m), "computer; microphone muted after recording");
+    }
+
+    /// The mic lost before the kept range and computer audio muted: no sound is left.
+    #[test]
+    fn mic_lost_before_the_range_and_computer_muted_reads_none() {
+        let mut m = media(Audio::Both, COMPUTER);
+        m.trim.start_ms = 5_000;
+        m.mic_stopped_ms = Some(4_000);
+        assert_eq!(kept_audio_text(&m), "none (computer audio muted after recording)");
+    }
+
+    /// A muted flag for a source the take never had is a stray: the answer is as unmuted,
+    /// the untrimmed take named, in the audio text and the take line alike.
+    #[test]
+    fn a_stray_mute_is_no_mute() {
+        let take = std::path::Path::new("/r/take.mov");
+        let m = media(Audio::Mic, COMPUTER);
+        assert_eq!(kept_audio_text(&m), "microphone");
+        assert_eq!(untrimmed_text(&m, take), " Untrimmed take: /r/take.mov.");
+        let mut failed = m.clone();
+        failed.export = Export::Failed {
+            reason: "disk full".into(),
+        };
+        assert_eq!(
+            not_ready_text(&failed, take).as_deref(),
+            Some("The screen recording could not be saved: disk full. Its take is at /r/take.mov.")
+        );
     }
 
     #[test]

@@ -121,6 +121,17 @@ impl Muted {
     }
 }
 
+impl Media {
+    /// What is muted of the sources the take has: a muted flag for a source it never had is
+    /// a stray, not a mute.
+    pub fn effective_muted(&self) -> Muted {
+        Muted {
+            mic: self.muted.mic && matches!(self.audio, Audio::Mic | Audio::Both),
+            computer: self.muted.computer && matches!(self.audio, Audio::Computer | Audio::Both),
+        }
+    }
+}
+
 #[cfg(test)]
 mod muted_tests {
     use super::*;
@@ -162,5 +173,18 @@ mod muted_tests {
         let json = serde_json::to_value(&muted).unwrap();
         assert_eq!(json["muted"]["mic"], true);
         assert_eq!(serde_json::from_value::<Media>(json).unwrap(), muted);
+    }
+
+    #[test]
+    fn effective_mutes_are_of_the_takes_own_sources() {
+        let mut m = media();
+        m.muted = Muted { mic: true, computer: true };
+        assert_eq!(m.effective_muted(), m.muted);
+        m.audio = Audio::Mic;
+        assert_eq!(m.effective_muted(), Muted { mic: true, computer: false });
+        m.audio = Audio::Computer;
+        assert_eq!(m.effective_muted(), Muted { mic: false, computer: true });
+        m.audio = Audio::None;
+        assert!(m.effective_muted().is_none());
     }
 }

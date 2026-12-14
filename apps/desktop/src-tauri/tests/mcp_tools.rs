@@ -1285,10 +1285,12 @@ async fn muted_failed_recording_names_no_take() {
         texts(&r),
         ["The screen recording could not be saved: disk full."]
     );
+    // The frames tool says the same, without the take's path ("Its take is at ...").
     let frames = call_frames(&e, serde_json::json!({"from": "0:01.0", "to": "0:02.0"})).await;
-    let t = texts(&frames).join("\n");
-    assert!(t.contains("could not be saved: disk full."), "{t}");
-    assert!(!t.contains("take"), "{t}");
+    assert_eq!(
+        texts(&frames),
+        ["The screen recording could not be saved: disk full."]
+    );
 }
 
 /// Rewrites the latest recording's record with `f` applied.
