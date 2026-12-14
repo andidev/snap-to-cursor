@@ -8,6 +8,7 @@
 
 use std::collections::VecDeque;
 
+use crate::recording::sidecar::Track;
 use crate::screenshot::{Point, Rect};
 
 /// The tap gets at most this many frames a second.
@@ -499,6 +500,142 @@ pub fn frames_due(t_ms: u64, emitted: u64) -> usize {
     (t_ms * MIX_RATE / 1000).saturating_sub(emitted) as usize
 }
 
+/// One source's file beside the take (a sidecar) as a recorder writes it: beside, as
+/// `<name>.part`, until `finish` renames it to [`SidecarSink::path`]. Dropped unfinished, or
+/// failing to finish, it leaves nothing.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub trait SidecarSink {
+    /// 16-bit interleaved stereo PCM at 48 kHz starting at take time `start_ms`.
+    fn write(&mut self, start_ms: u64, pcm: &[i16]) -> anyhow::Result<()>;
+    /// Ends the file at take time `end_ms` and renames it into place.
+    fn finish(self, end_ms: u64) -> anyhow::Result<()>
+    where
+        Self: Sized;
+    /// Where the finished file is.
+    fn path(&self) -> &std::path::Path;
+}
+
+/// A take's two sidecars, `mic` and `computer`, each its source alone at the mix's take time.
+/// Only a take with both sources has them. Either one failing (to open, write or finish)
+/// leaves both out; the take goes on.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub struct Sidecars<S: SidecarSink> {
+    /// (mic, computer), while both are written.
+    pair: Option<(S, S)>,
+}
+
+impl<S: SidecarSink> Default for Sidecars<S> {
+    fn default() -> Self {
+        Sidecars { pair: None }
+    }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+impl<S: SidecarSink> Sidecars<S> {
+    /// Sidecars made by `make` when both sources opened; else none.
+    pub fn open(
+        mic: bool,
+        computer: bool,
+        mut make: impl FnMut(Track) -> anyhow::Result<S>,
+    ) -> Sidecars<S> {
+        if !(mic && computer) {
+            return Sidecars::default();
+        }
+        let pair = make(Track::Mic).and_then(|m| Ok((m, make(Track::Computer)?)));
+        match pair {
+            Ok(pair) => Sidecars { pair: Some(pair) },
+            Err(e) => {
+                eprintln!("recording: the sources apart can't be written: {e:#}");
+                Sidecars::default()
+            }
+        }
+    }
+
+    /// Whether the sidecars are being written.
+    #[cfg(test)]
+    pub fn is_open(&self) -> bool {
+        self.pair.is_some()
+    }
+
+    /// Each source of `split` at `start_ms`, as the mix is written there. A failed write
+    /// leaves both out.
+    pub fn write(&mut self, start_ms: u64, split: &Split) {
+        let Some((mic, computer)) = self.pair.as_mut() else {
+            return;
+        };
+        let written = mic
+            .write(start_ms, &split.mic)
+            .and_then(|()| computer.write(start_ms, &split.computer));
+        if let Err(e) = written {
+            eprintln!("recording: the sources apart weren't kept: {e:#}");
+            // Dropped unfinished: their `.part` files go.
+            self.pair = None;
+        }
+    }
+
+    /// Ends both at `end_ms`. Whether both were kept: one that can't finish takes the other
+    /// out too.
+    pub fn finish(self, end_ms: u64) -> bool {
+        let Some((mic, computer)) = self.pair else {
+            return false;
+        };
+        let mic_path = mic.path().to_path_buf();
+        let finished = mic.finish(end_ms).and_then(|()| {
+            computer.finish(end_ms).inspect_err(|_| {
+                let _ = std::fs::remove_file(&mic_path);
+            })
+        });
+        match finished {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("recording: the sources apart weren't kept: {e:#}");
+                false
+            }
+        }
+    }
+}
+
+/// What an export keeps of a decoded chunk of 48 kHz audio.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PcmCut {
+    /// The chunk starts at or past the end: the audio is done.
+    End,
+    /// Nothing of the chunk is in the range.
+    Skip,
+    /// Its frames `skip..keep`, written at `at` (100 ns units).
+    Keep { skip: usize, keep: usize, at: i64 },
+}
+
+/// What is kept of a chunk of `frames` frames stamped `stamp`, for the range `start..end` (all
+/// times in 100 ns units): the frames before `start` and from `end` on are left out.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn pcm_cut(stamp: i64, frames: i64, start: i64, end: i64) -> PcmCut {
+    let rate = MIX_RATE as i64;
+    let to_hns = |n: i64| n * 10_000_000 / rate;
+    let to_frames = |hns: i64| (hns * rate + 5_000_000) / 10_000_000;
+    if stamp >= end {
+        return PcmCut::End;
+    }
+    if stamp + to_hns(frames) <= start {
+        return PcmCut::Skip;
+    }
+    let skip = if stamp < start {
+        to_frames(start - stamp).min(frames)
+    } else {
+        0
+    };
+    let keep = to_frames(end - stamp).min(frames);
+    if keep <= skip {
+        return PcmCut::Skip;
+    }
+    PcmCut::Keep {
+        skip: skip as usize,
+        keep: keep as usize,
+        at: stamp.max(start),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -942,4 +1079,179 @@ mod tests {
         m.set_muted(5, true);
     }
 
+    /// A sidecar sink that logs what it is given, made to fail where asked.
+    struct FakeSink {
+        track: Track,
+        path: std::path::PathBuf,
+        log: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        fail_write: bool,
+        fail_finish: bool,
+        done: bool,
+    }
+
+    impl SidecarSink for FakeSink {
+        fn write(&mut self, start_ms: u64, pcm: &[i16]) -> anyhow::Result<()> {
+            anyhow::ensure!(!self.fail_write, "disk full");
+            self.log.borrow_mut().push(format!("{:?} {start_ms} {:?}", self.track, pcm));
+            Ok(())
+        }
+
+        fn finish(mut self, end_ms: u64) -> anyhow::Result<()> {
+            self.done = true;
+            anyhow::ensure!(!self.fail_finish, "can't finalize");
+            std::fs::write(&self.path, b"m4a")?;
+            self.log.borrow_mut().push(format!("{:?} finished at {end_ms}", self.track));
+            Ok(())
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.path
+        }
+    }
+
+    impl Drop for FakeSink {
+        fn drop(&mut self) {
+            if !self.done {
+                self.log.borrow_mut().push(format!("{:?} dropped", self.track));
+            }
+        }
+    }
+
+    type Log = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+    /// Sidecars in `dir` whose sinks fail as `fail` says (track, on write, on finish).
+    fn sidecars(
+        dir: &std::path::Path,
+        mic: bool,
+        computer: bool,
+        fail: Option<(Track, bool, bool)>,
+        fail_make: Option<Track>,
+    ) -> (Sidecars<FakeSink>, Log) {
+        let log = Log::default();
+        let to = log.clone();
+        let dir = dir.to_path_buf();
+        let s = Sidecars::open(mic, computer, |t| {
+            to.borrow_mut().push(format!("{t:?} made"));
+            anyhow::ensure!(fail_make != Some(t), "no encoder");
+            let (fail_write, fail_finish) = match fail {
+                Some((f, w, e)) if f == t => (w, e),
+                _ => (false, false),
+            };
+            Ok(FakeSink {
+                track: t,
+                path: dir.join(format!("{}.m4a", crate::recording::sidecar::stem(t))),
+                log: to.clone(),
+                fail_write,
+                fail_finish,
+                done: false,
+            })
+        });
+        (s, log)
+    }
+
+    fn split(mic: i16, computer: i16) -> Split {
+        Split {
+            mix: vec![mic + computer; 2],
+            mic: vec![mic; 2],
+            computer: vec![computer; 2],
+        }
+    }
+
+    #[test]
+    fn sidecars_only_for_a_take_with_both_sources() {
+        let d = tempfile::tempdir().unwrap();
+        for (mic, computer) in [(true, false), (false, true), (false, false)] {
+            let (s, log) = sidecars(d.path(), mic, computer, None, None);
+            assert!(!s.is_open());
+            assert!(log.borrow().is_empty(), "{mic} {computer}: {:?}", log.borrow());
+            assert!(!s.finish(1000));
+        }
+        let (s, log) = sidecars(d.path(), true, true, None, None);
+        assert!(s.is_open());
+        assert_eq!(*log.borrow(), ["Mic made", "Computer made"]);
+    }
+
+    #[test]
+    fn sidecars_get_each_source_at_the_mix_time() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, log) = sidecars(d.path(), true, true, None, None);
+        s.write(40, &split(3, 5));
+        s.write(60, &split(0, 7));
+        assert!(s.finish(80));
+        assert_eq!(
+            log.borrow()[2..],
+            [
+                "Mic 40 [3, 3]",
+                "Computer 40 [5, 5]",
+                "Mic 60 [0, 0]",
+                "Computer 60 [7, 7]",
+                "Mic finished at 80",
+                "Computer finished at 80",
+            ]
+        );
+        assert!(d.path().join("mic.m4a").exists() && d.path().join("computer.m4a").exists());
+    }
+
+    /// A sidecar that can't be written leaves both out, and the take goes on.
+    #[test]
+    fn a_failed_sidecar_leaves_both_out() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, log) = sidecars(d.path(), true, true, Some((Track::Computer, true, false)), None);
+        s.write(0, &split(1, 1));
+        assert!(!s.is_open());
+        assert_eq!(log.borrow()[3..], ["Mic dropped", "Computer dropped"]);
+        // Later writes and the finish do nothing.
+        s.write(20, &split(1, 1));
+        assert!(!s.finish(40));
+        assert_eq!(log.borrow().len(), 5);
+
+        // One that can't be made: the other is dropped too.
+        let (s, log) = sidecars(d.path(), true, true, None, Some(Track::Computer));
+        assert!(!s.is_open());
+        assert_eq!(*log.borrow(), ["Mic made", "Computer made", "Mic dropped"]);
+
+        // One that can't be finished: the other, finished already, is removed.
+        let (mut s, _) = sidecars(d.path(), true, true, Some((Track::Computer, false, true)), None);
+        s.write(0, &split(1, 1));
+        assert!(!s.finish(20));
+        assert!(!d.path().join("mic.m4a").exists());
+        assert!(!d.path().join("computer.m4a").exists());
+        // And the other way round: the second is dropped unfinished.
+        let (s, log) = sidecars(d.path(), true, true, Some((Track::Mic, false, true)), None);
+        assert!(!s.finish(20));
+        assert_eq!(log.borrow()[2..], ["Computer dropped"]);
+        assert!(!d.path().join("mic.m4a").exists());
+    }
+
+    /// 100 ns units for `ms`.
+    fn hns(ms: i64) -> i64 {
+        ms * 10_000
+    }
+
+    #[test]
+    fn pcm_cut_keeps_what_is_in_the_trim() {
+        let (start, end) = (hns(500), hns(1500));
+        // At or past the end: done.
+        assert_eq!(pcm_cut(end, 960, start, end), PcmCut::End);
+        // Wholly before the start.
+        assert_eq!(pcm_cut(hns(400), 960, start, end), PcmCut::Skip);
+        assert_eq!(pcm_cut(hns(480), 960, start, end), PcmCut::Skip);
+        // Across the start: the frames before it are left out.
+        assert_eq!(
+            pcm_cut(hns(490), 9600, start, end),
+            PcmCut::Keep { skip: 480, keep: 9600, at: start }
+        );
+        // Across the end: the frames after it are left out.
+        assert_eq!(
+            pcm_cut(hns(1490), 9600, start, end),
+            PcmCut::Keep { skip: 0, keep: 480, at: hns(1490) }
+        );
+        // Within.
+        assert_eq!(
+            pcm_cut(hns(1000), 960, start, end),
+            PcmCut::Keep { skip: 0, keep: 960, at: hns(1000) }
+        );
+        // A trim shorter than a frame keeps nothing.
+        assert_eq!(pcm_cut(hns(400), 96_000, start, start + 100), PcmCut::Skip);
+    }
 }

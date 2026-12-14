@@ -1,5 +1,6 @@
-//! The Windows recorder's Media Foundation side: the take writer (H.264 + AAC in MP4) and the
-//! frame-accurate trimmed export (decode and re-encode).
+//! The Windows recorder's Media Foundation side: the take writer (H.264 + AAC in MP4), each
+//! source's sound apart (AAC in M4A) and the frame-accurate trimmed export (decode and
+//! re-encode).
 //!
 //! All calls block the current thread; async callers should use `spawn_blocking`.
 
@@ -28,9 +29,11 @@ use windows::Win32::System::Com::StructuredStorage::{
 };
 use windows::Win32::System::Variant::VT_I8;
 
+use super::capture_rules::{frames_due, pcm_cut, PcmCut, MIX_RATE};
 use crate::media::windows::mf_started;
 use crate::platform::Com;
 use crate::recording::model::Trim;
+use crate::recording::sidecar::ExportAudio;
 
 const VIDEO_BITRATE: u32 = 6_000_000;
 const AUDIO_RATE: u32 = 48_000;
@@ -286,23 +289,7 @@ impl TakeWriter {
         let Some(stream) = self.audio else {
             bail!("this take has no audio track")
         };
-        ensure!(pcm.len() % 2 == 0, "stereo audio needs an even sample count");
-        if pcm.is_empty() {
-            return Ok(());
-        }
-        // SAFETY: i16 slices are plain bytes; the sample is used on this thread.
-        unsafe {
-            let bytes = std::slice::from_raw_parts(pcm.as_ptr() as *const u8, pcm.len() * 2);
-            let frames = (pcm.len() / 2) as i64;
-            let sample = MFCreateSample()?;
-            sample.AddBuffer(&buffer_of(bytes)?)?;
-            sample.SetSampleTime(t_ms as i64 * HNS_PER_MS)?;
-            sample.SetSampleDuration(frames * 10_000_000 / AUDIO_RATE as i64)?;
-            self.writer
-                .WriteSample(stream, &sample)
-                .context("cannot write audio")?;
-        }
-        Ok(())
+        write_pcm(&self.writer, stream, t_ms, pcm)
     }
 
     /// Ends the take at `end_ms`: the last frame lasts until then and is written once more
@@ -340,6 +327,134 @@ impl TakeWriter {
     }
 }
 
+/// 16-bit interleaved stereo PCM at 48 kHz starting at `t_ms`, to `stream` of `writer`.
+fn write_pcm(writer: &IMFSinkWriter, stream: u32, t_ms: u64, pcm: &[i16]) -> anyhow::Result<()> {
+    ensure!(pcm.len() % 2 == 0, "stereo audio needs an even sample count");
+    if pcm.is_empty() {
+        return Ok(());
+    }
+    // SAFETY: i16 slices are plain bytes; the sample is used on this thread.
+    unsafe {
+        let bytes = std::slice::from_raw_parts(pcm.as_ptr() as *const u8, pcm.len() * 2);
+        let frames = (pcm.len() / 2) as i64;
+        let sample = MFCreateSample()?;
+        sample.AddBuffer(&buffer_of(bytes)?)?;
+        sample.SetSampleTime(t_ms as i64 * HNS_PER_MS)?;
+        sample.SetSampleDuration(frames * 10_000_000 / AUDIO_RATE as i64)?;
+        writer
+            .WriteSample(stream, &sample)
+            .context("cannot write audio")?;
+    }
+    Ok(())
+}
+
+/// Writes one source of a take alone (a sidecar): AAC 48 kHz stereo 160 kbit/s from 16-bit
+/// PCM, in an M4A. Written beside as `path.with_extension("m4a.part")` and renamed onto `path`
+/// by `finish`; dropped unfinished, or failing, it removes the `.part`.
+pub struct AudioFileWriter {
+    /// Until finished.
+    writer: Option<IMFSinkWriter>,
+    stream: u32,
+    path: PathBuf,
+    part: PathBuf,
+    /// The frames written so far, from take time 0.
+    frames: u64,
+    // Last, so COM outlives the Media Foundation objects above.
+    _com: Com,
+}
+
+impl AudioFileWriter {
+    /// The sound file `path` (`mic.m4a`, `computer.m4a`), written beside until finished.
+    pub fn create(path: &Path) -> anyhow::Result<AudioFileWriter> {
+        let com = Com::init()?;
+        mf_started()?;
+        let part = path.with_extension("m4a.part");
+        let _ = std::fs::remove_file(&part);
+        let (writer, stream) = match AudioFileWriter::open(&part) {
+            Ok(w) => w,
+            Err(e) => {
+                // A failed `open` has dropped its writer already.
+                let _ = std::fs::remove_file(&part);
+                return Err(e);
+            }
+        };
+        Ok(AudioFileWriter {
+            writer: Some(writer),
+            stream,
+            path: path.to_path_buf(),
+            part,
+            frames: 0,
+            _com: com,
+        })
+    }
+
+    /// The sink writer and its AAC stream, started.
+    fn open(part: &Path) -> anyhow::Result<(IMFSinkWriter, u32)> {
+        let url = HSTRING::from(part.as_os_str());
+        // SAFETY: Media Foundation objects are used on this thread while COM is held (by the
+        // caller).
+        unsafe {
+            let mut attrs = None;
+            MFCreateAttributes(&mut attrs, 1)?;
+            let attrs = attrs.ok_or_else(|| anyhow!("no attributes"))?;
+            // Named, as `.part` is no extension Media Foundation picks a container by.
+            attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
+            let writer = MFCreateSinkWriterFromURL(PCWSTR(url.as_ptr()), None, &attrs)
+                .with_context(|| format!("cannot write {}", part.display()))?;
+            let out = audio_type(&MFAudioFormat_AAC)?;
+            out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AUDIO_BYTES_PER_SEC)?;
+            let stream = writer.AddStream(&out).context("no AAC encoder")?;
+            writer
+                .SetInputMediaType(stream, &pcm_type()?, None)
+                .context("the AAC encoder can't take this audio")?;
+            writer.BeginWriting().context("cannot start writing the sound")?;
+            Ok((writer, stream))
+        }
+    }
+
+    /// 16-bit interleaved stereo PCM at 48 kHz starting at take time `start_ms`, right after
+    /// what was written before.
+    pub fn write(&mut self, start_ms: u64, pcm: &[i16]) -> anyhow::Result<()> {
+        let writer = self.writer.as_ref().ok_or_else(|| anyhow!("the sound is finished"))?;
+        write_pcm(writer, self.stream, start_ms, pcm)?;
+        self.frames += pcm.len() as u64 / 2;
+        Ok(())
+    }
+
+    /// Ends the file at take time `end_ms` (silence up to it, so it lasts as the take) and
+    /// renames it into place.
+    pub fn finish(mut self, end_ms: u64) -> anyhow::Result<()> {
+        let mut due = frames_due(end_ms, self.frames);
+        while due > 0 {
+            let n = due.min(MIX_RATE as usize);
+            let at = self.frames * 1000 / MIX_RATE;
+            self.write(at, &vec![0; n * 2])?;
+            due -= n;
+        }
+        let writer = self.writer.take().ok_or_else(|| anyhow!("the sound is finished"))?;
+        // SAFETY: a live sink writer.
+        let finished = unsafe { writer.Finalize() }.context("cannot finish the sound");
+        // Closed before the rename.
+        drop(writer);
+        finished?;
+        std::fs::rename(&self.part, &self.path)
+            .with_context(|| format!("cannot write {}", self.path.display()))
+    }
+
+    /// Where the finished file is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for AudioFileWriter {
+    fn drop(&mut self) {
+        // The writer first, so the file is closed; then the `.part`, unless it was renamed.
+        drop(self.writer.take());
+        let _ = std::fs::remove_file(&self.part);
+    }
+}
+
 /// Where `export_range` writes before renaming onto `out`: the same folder, so the rename
 /// doesn't copy; `.mp4` last, as Media Foundation picks the container by the extension.
 fn temp_path(out: &Path) -> PathBuf {
@@ -351,11 +466,13 @@ fn temp_path(out: &Path) -> PathBuf {
 }
 
 /// Re-encodes `trim` of `take` into the MP4 `out`, frame-accurately: the frame shown at
-/// `trim.start_ms` comes first, and the video ends at `trim.end_ms`. Reports progress 0..=100.
+/// `trim.start_ms` comes first, and the video ends at `trim.end_ms`. Its sound is `audio`'s:
+/// the take's own, one sidecar's (trimmed the same), or none. Reports progress 0..=100.
 /// `out` only appears when the export succeeded.
 pub fn export_range(
     take: &Path,
     trim: Trim,
+    audio: &ExportAudio,
     out: &Path,
     progress: &dyn Fn(u8),
 ) -> anyhow::Result<()> {
@@ -363,7 +480,7 @@ pub fn export_range(
         bail!("{} is a folder", out.display());
     }
     let tmp = temp_path(out);
-    let result = export_to(take, trim, &tmp, progress).and_then(|()| {
+    let result = export_to(take, trim, audio, &tmp, progress).and_then(|()| {
         std::fs::rename(&tmp, out).with_context(|| format!("cannot write {}", out.display()))
     });
     if result.is_err() {
@@ -459,7 +576,120 @@ fn stream_index(reader: &IMFSourceReader, major: &windows::core::GUID) -> Option
     None
 }
 
-fn export_to(take: &Path, trim: Trim, tmp: &Path, progress: &dyn Fn(u8)) -> anyhow::Result<()> {
+/// Moves `reader` to `hns`.
+fn seek(reader: &IMFSourceReader, hns: i64) -> anyhow::Result<()> {
+    // SAFETY: a live reader; the PROPVARIANT holds a plain i64.
+    unsafe {
+        let mut at = PROPVARIANT::default();
+        (*at.Anonymous.Anonymous).vt = VT_I8;
+        (*at.Anonymous.Anonymous).Anonymous.hVal = hns;
+        reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &at)?;
+    }
+    Ok(())
+}
+
+/// Writes the part of a decoded audio `sample` stamped `stamp` that is in `start..end` (100 ns
+/// units) at its export time. Whether the audio is done (the sample starts at or past `end`).
+fn cut_audio(
+    writer: &mut TakeWriter,
+    sample: &IMFSample,
+    stamp: i64,
+    start: i64,
+    end: i64,
+    ms: &dyn Fn(i64) -> u64,
+) -> anyhow::Result<bool> {
+    let bytes = sample_bytes(sample)?;
+    let frames = (bytes.len() / 4) as i64;
+    match pcm_cut(stamp, frames, start, end) {
+        PcmCut::End => Ok(true),
+        PcmCut::Skip => Ok(false),
+        PcmCut::Keep { skip, keep, at } => {
+            let pcm: Vec<i16> = bytes[skip * 4..keep * 4]
+                .chunks_exact(2)
+                .map(|b| i16::from_le_bytes([b[0], b[1]]))
+                .collect();
+            writer.audio(ms(at), &pcm)?;
+            Ok(false)
+        }
+    }
+}
+
+/// A sidecar's sound, decoded to the take writer's PCM, read alongside the take's video.
+struct SidecarSound {
+    reader: IMFSourceReader,
+    /// The stamp of the last sample read.
+    at: i64,
+    done: bool,
+}
+
+impl SidecarSound {
+    fn open(path: &Path, start: i64) -> anyhow::Result<SidecarSound> {
+        let url = HSTRING::from(path.as_os_str());
+        // SAFETY: Media Foundation objects are used on this thread while COM is held (by the
+        // caller).
+        let reader = unsafe {
+            let reader = MFCreateSourceReaderFromURL(PCWSTR(url.as_ptr()), None)
+                .with_context(|| format!("cannot open {}", path.display()))?;
+            reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+            reader
+                .SetStreamSelection(AUDIO, true)
+                .with_context(|| format!("{} has no sound", path.display()))?;
+            reader
+                .SetCurrentMediaType(AUDIO, None, &pcm_type()?)
+                .with_context(|| format!("cannot decode {}", path.display()))?;
+            reader
+        };
+        seek(&reader, start)?;
+        Ok(SidecarSound {
+            reader,
+            at: i64::MIN,
+            done: false,
+        })
+    }
+
+    /// Writes its sound in `start..end` up to just past `until`, so the writer gets the video
+    /// and the sound side by side.
+    fn write_until(
+        &mut self,
+        until: i64,
+        writer: &mut TakeWriter,
+        start: i64,
+        end: i64,
+        ms: &dyn Fn(i64) -> u64,
+    ) -> anyhow::Result<()> {
+        while !self.done && self.at <= until {
+            let (mut stream, mut flags, mut stamp, mut sample) = (0u32, 0u32, 0i64, None);
+            // SAFETY: a live reader, read on this thread.
+            unsafe {
+                self.reader.ReadSample(
+                    AUDIO,
+                    0,
+                    Some(&mut stream),
+                    Some(&mut flags),
+                    Some(&mut stamp),
+                    Some(&mut sample),
+                )
+            }
+            .context("cannot read the recording's sound")?;
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                self.done = true;
+                break;
+            }
+            let Some(sample) = sample else { continue };
+            self.at = stamp;
+            self.done = cut_audio(writer, &sample, stamp, start, end, ms)?;
+        }
+        Ok(())
+    }
+}
+
+fn export_to(
+    take: &Path,
+    trim: Trim,
+    audio: &ExportAudio,
+    tmp: &Path,
+    progress: &dyn Fn(u8),
+) -> anyhow::Result<()> {
     let _com = Com::init()?;
     mf_started()?;
     let url = HSTRING::from(take.as_os_str());
@@ -490,7 +720,9 @@ fn export_to(take: &Path, trim: Trim, tmp: &Path, progress: &dyn Fn(u8)) -> anyh
             .unwrap_or(30);
         let rgb32 = media_type(&MFMediaType_Video, &MFVideoFormat_RGB32)?;
         reader.SetCurrentMediaType(VIDEO, None, &rgb32)?;
-        let has_audio = reader.SetStreamSelection(AUDIO, true).is_ok();
+        // The take's own sound only when nothing is muted.
+        let has_audio =
+            matches!(audio, ExportAudio::Take) && reader.SetStreamSelection(AUDIO, true).is_ok();
         if has_audio {
             reader
                 .SetCurrentMediaType(AUDIO, None, &pcm_type()?)
@@ -504,17 +736,17 @@ fn export_to(take: &Path, trim: Trim, tmp: &Path, progress: &dyn Fn(u8)) -> anyh
     let span = end - start;
     let ms = |hns: i64| ((hns - start).max(0) + HNS_PER_MS / 2) as u64 / HNS_PER_MS as u64;
 
-    let mut writer = TakeWriter::create(tmp, w, h, fps, has_audio)?;
+    // One source muted: the other's sidecar is the sound, trimmed the same.
+    let mut sidecar = match audio {
+        ExportAudio::Only(p) => Some(SidecarSound::open(p, start)?),
+        ExportAudio::Take | ExportAudio::Silent => None,
+    };
+
+    let mut writer = TakeWriter::create(tmp, w, h, fps, has_audio || sidecar.is_some())?;
     let mut shape = layout(&reader)?;
     let frame =
         |sample: &IMFSample, shape: &Layout| tight_bgra(&sample_bytes(sample)?, shape, w, h);
-    // SAFETY: as above.
-    unsafe {
-        let mut at = PROPVARIANT::default();
-        (*at.Anonymous.Anonymous).vt = VT_I8;
-        (*at.Anonymous.Anonymous).Anonymous.hVal = start;
-        reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &at)?;
-    }
+    seek(&reader, start)?;
     progress(0);
     let mut reported = 0u8;
     // The last frame before the start: it is on screen at the start.
@@ -560,6 +792,9 @@ fn export_to(take: &Path, trim: Trim, tmp: &Path, progress: &dyn Fn(u8)) -> anyh
                 carry = Some(frame(&sample, &shape)?);
                 continue;
             }
+            if let Some(s) = sidecar.as_mut() {
+                s.write_until(stamp, &mut writer, start, end, &ms)?;
+            }
             if !wrote_video && stamp > start {
                 if let Some(first) = carry.take() {
                     writer.video(0, &first)?;
@@ -576,32 +811,11 @@ fn export_to(take: &Path, trim: Trim, tmp: &Path, progress: &dyn Fn(u8)) -> anyh
             if audio_done {
                 continue;
             }
-            let bytes = sample_bytes(&sample)?;
-            let frames = (bytes.len() / 4) as i64;
-            let to_hns = |n: i64| n * 10_000_000 / AUDIO_RATE as i64;
-            let to_frames = |hns: i64| (hns * AUDIO_RATE as i64 + 5_000_000) / 10_000_000;
-            if stamp >= end {
-                audio_done = true;
-                continue;
-            }
-            if stamp + to_hns(frames) <= start {
-                continue;
-            }
-            let skip = if stamp < start {
-                to_frames(start - stamp).min(frames)
-            } else {
-                0
-            };
-            let keep = to_frames(end - stamp).min(frames);
-            if keep <= skip {
-                continue;
-            }
-            let pcm: Vec<i16> = bytes[skip as usize * 4..keep as usize * 4]
-                .chunks_exact(2)
-                .map(|b| i16::from_le_bytes([b[0], b[1]]))
-                .collect();
-            writer.audio(ms(stamp.max(start)), &pcm)?;
+            audio_done = cut_audio(&mut writer, &sample, stamp, start, end, &ms)?;
         }
+    }
+    if let Some(s) = sidecar.as_mut() {
+        s.write_until(i64::MAX, &mut writer, start, end, &ms)?;
     }
     if !wrote_video {
         let first = carry.ok_or_else(|| anyhow!("the take has no frames in this range"))?;
@@ -760,7 +974,7 @@ mod tests {
             start_ms: 500,
             end_ms: 1500,
         };
-        export_range(&take, trim, &out, &|p| seen.borrow_mut().push(p)).unwrap();
+        export_range(&take, trim, &ExportAudio::Take, &out, &|p| seen.borrow_mut().push(p)).unwrap();
         let d = WinMedia.video_duration_secs(&out).unwrap();
         assert!((d - 1.0).abs() <= 0.07, "{d}");
         let first = WinMedia.frames_between(&out, &[0.0]).unwrap();
@@ -824,7 +1038,7 @@ mod tests {
             start_ms: 0,
             end_ms: 1000,
         };
-        export_range(&take, trim, &out, &|_| {}).unwrap();
+        export_range(&take, trim, &ExportAudio::Take, &out, &|_| {}).unwrap();
         let f = WinMedia.frames_between(&out, &[0.5]).unwrap();
         band_is_straight(&f.into_iter().next().unwrap().unwrap());
     }
@@ -839,12 +1053,175 @@ mod tests {
             start_ms: 500,
             end_ms: 1500,
         };
-        assert!(export_range(&take, trim, &out, &|_| {}).is_err());
+        assert!(export_range(&take, trim, &ExportAudio::Take, &out, &|_| {}).is_err());
         let mut names: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         names.sort();
         assert_eq!(names, ["out.mp4", "take.mp4"]);
+    }
+
+    /// The file names in `dir`, sorted.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A sidecar `<name>.m4a` in `dir`: the 2 s tone, or 2 s of silence.
+    fn sidecar(dir: &Path, name: &str, tone_on: bool) -> PathBuf {
+        let path = dir.join(format!("{name}.m4a"));
+        let mut w = AudioFileWriter::create(&path).unwrap();
+        if tone_on {
+            for (at, pcm) in tone() {
+                w.write(at, &pcm).unwrap();
+            }
+        }
+        // Silence up to the end when nothing was written.
+        w.finish(2000).unwrap();
+        path
+    }
+
+    /// How many audio streams `path` has.
+    fn audio_streams(path: &Path) -> usize {
+        let _com = Com::init().unwrap();
+        mf_started().unwrap();
+        let url = HSTRING::from(path.as_os_str());
+        unsafe {
+            let reader = MFCreateSourceReaderFromURL(PCWSTR(url.as_ptr()), None).unwrap();
+            let mut n = 0;
+            for i in 0.. {
+                let Ok(t) = reader.GetNativeMediaType(i, 0) else {
+                    break;
+                };
+                if t.GetGUID(&MF_MT_MAJOR_TYPE).ok().as_ref() == Some(&MFMediaType_Audio) {
+                    n += 1;
+                }
+            }
+            n
+        }
+    }
+
+    /// The first audio stream of `path`, decoded to 48 kHz stereo 16-bit PCM.
+    fn decoded_audio(path: &Path) -> Vec<i16> {
+        let _com = Com::init().unwrap();
+        mf_started().unwrap();
+        let url = HSTRING::from(path.as_os_str());
+        let mut pcm = Vec::new();
+        unsafe {
+            let reader = MFCreateSourceReaderFromURL(PCWSTR(url.as_ptr()), None).unwrap();
+            reader
+                .SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)
+                .unwrap();
+            reader.SetStreamSelection(AUDIO, true).unwrap();
+            reader.SetCurrentMediaType(AUDIO, None, &pcm_type().unwrap()).unwrap();
+            loop {
+                let (mut stream, mut flags, mut stamp, mut sample) = (0u32, 0u32, 0i64, None);
+                reader
+                    .ReadSample(
+                        AUDIO,
+                        0,
+                        Some(&mut stream),
+                        Some(&mut flags),
+                        Some(&mut stamp),
+                        Some(&mut sample),
+                    )
+                    .unwrap();
+                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                    break;
+                }
+                if let Some(s) = sample {
+                    let bytes = sample_bytes(&s).unwrap();
+                    pcm.extend(bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
+                }
+            }
+        }
+        pcm
+    }
+
+    /// The RMS level of `pcm` in dBFS.
+    fn rms_dbfs(pcm: &[i16]) -> f64 {
+        let sum: f64 = pcm.iter().map(|&s| (s as f64 / 32768.0).powi(2)).sum();
+        20.0 * (sum / pcm.len().max(1) as f64).sqrt().max(1e-9).log10()
+    }
+
+    #[test]
+    #[ignore = "needs the Media Foundation AAC encoder"]
+    fn win_audio_file_writer_lasts_the_take_and_leaves_no_part() {
+        let dir = tempfile::tempdir().unwrap();
+        // A source never heard: silence as long as the take.
+        let silent = sidecar(dir.path(), "computer", false);
+        let secs = decoded_audio(&silent).len() as f64 / 2.0 / 48_000.0;
+        assert!((secs - 2.0).abs() <= 0.06, "{secs} s");
+        let tone = sidecar(dir.path(), "mic", true);
+        assert!(rms_dbfs(&decoded_audio(&tone)) > -30.0);
+        assert_eq!(names(dir.path()), ["computer.m4a", "mic.m4a"]);
+        // Dropped unfinished (a discarded take): nothing is left of it.
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = AudioFileWriter::create(&dir.path().join("mic.m4a")).unwrap();
+        w.write(0, &tone()[0].1).unwrap();
+        assert_eq!(names(dir.path()), ["mic.m4a.part"]);
+        drop(w);
+        assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));
+    }
+
+    /// One source muted: the export's only sound is the other's sidecar, trimmed as the video.
+    #[test]
+    #[ignore = "needs the Media Foundation H.264 and AAC encoders"]
+    fn win_export_only_uses_the_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let take = two_second_take(dir.path());
+        let trim = Trim {
+            start_ms: 500,
+            end_ms: 1500,
+        };
+        let computer = sidecar(dir.path(), "computer", false);
+        let out = dir.path().join("out.mp4");
+        export_range(&take, trim, &ExportAudio::Only(computer), &out, &|_| {}).unwrap();
+        let d = WinMedia.video_duration_secs(&out).unwrap();
+        assert!((d - 1.0).abs() <= 0.07, "{d}");
+        assert_eq!(audio_streams(&out), 1);
+        let pcm = decoded_audio(&out);
+        let secs = pcm.len() as f64 / 2.0 / 48_000.0;
+        assert!((secs - 1.0).abs() <= 0.07, "{secs} s of sound");
+        let db = rms_dbfs(&pcm);
+        assert!(db < -50.0, "the take's tone is in the export: {db:.1} dBFS");
+
+        // The tone's sidecar: it is what plays.
+        let mic = sidecar(dir.path(), "mic", true);
+        let out = dir.path().join("out-mic.mp4");
+        export_range(&take, trim, &ExportAudio::Only(mic), &out, &|_| {}).unwrap();
+        assert_eq!(audio_streams(&out), 1);
+        let db = rms_dbfs(&decoded_audio(&out));
+        assert!(db > -30.0, "the sidecar's tone is missing: {db:.1} dBFS");
+        assert_eq!(
+            names(dir.path()),
+            ["computer.m4a", "mic.m4a", "out-mic.mp4", "out.mp4", "take.mp4"]
+        );
+    }
+
+    /// Both sources muted: the export has no sound track.
+    #[test]
+    #[ignore = "needs the Media Foundation H.264 and AAC encoders"]
+    fn win_export_silent_has_no_audio_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let take = two_second_take(dir.path());
+        let out = dir.path().join("out.mp4");
+        let trim = Trim {
+            start_ms: 500,
+            end_ms: 1500,
+        };
+        export_range(&take, trim, &ExportAudio::Silent, &out, &|_| {}).unwrap();
+        let d = WinMedia.video_duration_secs(&out).unwrap();
+        assert!((d - 1.0).abs() <= 0.07, "{d}");
+        assert!(!has_audio(&out));
+        assert_eq!(audio_streams(&out), 0);
+        let first = WinMedia.frames_between(&out, &[0.0]).unwrap();
+        let g = centre_grey(&first.into_iter().next().unwrap().unwrap());
+        assert!(near(g, 15 * 4), "first frame grey {g}");
     }
 }
