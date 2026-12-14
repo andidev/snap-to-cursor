@@ -723,9 +723,10 @@ async fn a_capture_while_recording_copies_but_does_not_paste() {
         card.detail,
         "Not pasted while you record. It's on the clipboard."
     );
-    let [CardAction::Paste { capture }] = card.actions.as_slice() else {
+    let [CardAction::Paste { capture }, CardAction::Edit { file }] = card.actions.as_slice() else {
         panic!("{:?}", card.actions);
     };
+    assert_eq!(Some(file), card.file.as_ref());
     assert!(capture.starts_with(&e.captures), "{capture:?}");
     assert_eq!(
         capture.file_stem().unwrap().to_string_lossy(),
@@ -752,7 +753,13 @@ async fn a_capture_when_idle_pastes_and_reports_done() {
         .as_deref()
         .unwrap()
         .starts_with("data:image/jpeg;base64,"));
-    assert!(card.actions.is_empty());
+    // A saved JPEG offers Edit on the file in the folder.
+    assert_eq!(
+        card.actions,
+        vec![CardAction::Edit {
+            file: e.downloads.join(&saved[0])
+        }]
+    );
     assert!(card.id.starts_with("phone-"), "{}", card.id);
 }
 

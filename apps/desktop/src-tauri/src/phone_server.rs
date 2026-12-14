@@ -366,6 +366,8 @@ struct PhoneCard {
     held: bool,
     /// The setting: with it off, a capture that went as asked sends no notification.
     card_on: bool,
+    /// The saved file is a photo or video this computer can open in an editor: the card offers Edit.
+    editable: bool,
 }
 
 /// The card for a phone capture delivered as `r`, saved as `saved` (or why it wasn't). `None`:
@@ -430,13 +432,18 @@ fn phone_card(c: &PhoneCard, r: &DeliveryResult, saved: Result<PathBuf, String>)
         Some(stem) => format!("phone-{}", stem.to_string_lossy()),
         None => format!("phone-{}", chrono::Local::now().format("%Y%m%d-%H%M%S%.3f")),
     };
-    let actions = if can_paste {
-        vec![CardAction::Paste {
+    let mut actions = Vec::new();
+    if can_paste {
+        actions.push(CardAction::Paste {
             capture: c.capture.clone(),
-        }]
-    } else {
-        Vec::new()
-    };
+        });
+    }
+    // Edit opens the file in the folder, the one the owner sees.
+    if c.editable && status != CardStatus::Failed {
+        if let Some(file) = &file {
+            actions.push(CardAction::Edit { file: file.clone() });
+        }
+    }
     Some(Card {
         id,
         kind,
@@ -1465,6 +1472,7 @@ pub(crate) async fn deliver_free(state: &PhoneState, record: CaptureRecord) -> R
                     agent_jpeg: None,
                     held,
                     card_on: crate::card::ui::cards_on(cfg.card),
+                    editable: false,
                 };
                 let why = delivery.message.clone().unwrap_or_default();
                 if let Some(card) = phone_card(&c, &delivery, Err(why)) {
@@ -1485,13 +1493,15 @@ pub(crate) async fn deliver_free(state: &PhoneState, record: CaptureRecord) -> R
     };
     let deliverer = state.deliverer.clone();
     let downloads = state.downloads_dir.clone();
-    let phone = PhoneCard {
+    let mut phone = PhoneCard {
         kind: record.kind,
         capture: record.path.clone(),
         agent_jpeg: input.agent_jpeg.clone(),
         held,
         card_on: crate::card::ui::cards_on(cfg.card),
+        editable: false,
     };
+    let media = state.media.clone();
     let reporter = state.reporter.clone();
     let held_store = state.held.clone();
     let delivery = tokio::task::spawn_blocking(move || {
@@ -1502,8 +1512,23 @@ pub(crate) async fn deliver_free(state: &PhoneState, record: CaptureRecord) -> R
             downloads.as_deref(),
             chrono::Local::now(),
         );
+        if let Ok(saved) = &file {
+            phone.editable = match phone.kind {
+                CaptureKind::Photo => crate::screenshot::open::is_editable_image(saved),
+                // The computer can play it when a frame comes out.
+                CaptureKind::Video => {
+                    crate::recording::is_video_file(saved)
+                        && media.video_frames(saved, 1).is_ok_and(|f| !f.is_empty())
+                }
+                _ => false,
+            };
+        }
         if let Some(card) = phone_card(&phone, &r, file) {
-            if !card.actions.is_empty() {
+            if card
+                .actions
+                .iter()
+                .any(|a| matches!(a, CardAction::Paste { .. }))
+            {
                 held_store.add(HeldCapture {
                     capture: input.original,
                     kind: input.kind,
@@ -1685,6 +1710,94 @@ mod tests {
         };
         assert_eq!(rc, 0, "getsockopt: {}", std::io::Error::last_os_error());
         assert_eq!(value, want);
+    }
+}
+
+#[cfg(test)]
+mod phone_card_tests {
+    use super::*;
+    use crate::delivery::DeliveryOutcome;
+
+    fn card_for(
+        held: bool,
+        editable: bool,
+        outcome: DeliveryOutcome,
+        saved: Result<PathBuf, String>,
+    ) -> Card {
+        let c = PhoneCard {
+            kind: CaptureKind::Photo,
+            capture: PathBuf::from("/store/IMG.jpg"),
+            agent_jpeg: None,
+            held,
+            card_on: true,
+            editable,
+        };
+        let r = DeliveryResult {
+            mode: DeliveryMode::Folder,
+            result: outcome,
+            app: None,
+            folder: Some("/d".into()),
+            message: None,
+            reason: None,
+            kind: None,
+        };
+        phone_card(&c, &r, saved).unwrap()
+    }
+
+    fn edit() -> CardAction {
+        CardAction::Edit {
+            file: PathBuf::from("/d/IMG.jpg"),
+        }
+    }
+
+    #[test]
+    fn a_pasted_photo_card_offers_edit() {
+        let card = card_for(
+            false,
+            true,
+            DeliveryOutcome::Copied,
+            Ok("/d/IMG.jpg".into()),
+        );
+        assert_eq!(card.actions, vec![edit()]);
+    }
+
+    #[test]
+    fn a_held_photo_card_offers_paste_then_edit() {
+        let card = card_for(true, true, DeliveryOutcome::Copied, Ok("/d/IMG.jpg".into()));
+        assert_eq!(
+            card.actions,
+            vec![
+                CardAction::Paste {
+                    capture: "/store/IMG.jpg".into()
+                },
+                edit()
+            ]
+        );
+    }
+
+    #[test]
+    fn no_edit_when_not_editable_or_failed() {
+        let c = card_for(
+            false,
+            false,
+            DeliveryOutcome::Copied,
+            Ok("/d/IMG.jpg".into()),
+        );
+        assert!(c.actions.is_empty());
+        let c = card_for(
+            false,
+            true,
+            DeliveryOutcome::Failed,
+            Ok("/d/IMG.jpg".into()),
+        );
+        assert!(c.actions.is_empty());
+        let c = card_for(
+            false,
+            true,
+            DeliveryOutcome::Copied,
+            Err("disk full".into()),
+        );
+        assert!(c.actions.is_empty());
     }
 }
 
