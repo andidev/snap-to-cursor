@@ -478,6 +478,7 @@ mod tests {
     use super::*;
     use crate::recording::windows_capture::Geometry;
     use crate::recording::capture_rules::{frames_due, Mixer, Split};
+    use crate::recording::windows_encode::file_names as files;
     use crate::screenshot::Rect;
 
     /// What a fake take file was given.
@@ -617,16 +618,6 @@ mod tests {
         let shared = shared();
         let w = Writer::new(make, make_sidecar, 30, audio, opened, true, SIZE, shared.clone());
         (w, log, shared)
-    }
-
-    /// The files in `dir`, sorted.
-    fn files(dir: &Path) -> Vec<String> {
-        let mut names: Vec<_> = std::fs::read_dir(dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
     }
 
     /// Records 100 ms of the mic at 0.5 and computer audio at 0.25 into a writer with the

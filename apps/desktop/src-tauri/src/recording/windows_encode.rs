@@ -852,6 +852,17 @@ fn export_to(
     writer.finish(ms(end))
 }
 
+/// The file names in `dir`, sorted: the tests' look at what a writer left.
+#[cfg(test)]
+pub(super) fn file_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -1014,10 +1025,7 @@ mod tests {
         assert!(!seen.is_empty());
         assert_eq!(seen.last(), Some(&100));
         assert!(has_audio(&out));
-        let names: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
+        let names = file_names(dir.path());
         assert_eq!(names.len(), 2, "{names:?}");
     }
 
@@ -1082,22 +1090,7 @@ mod tests {
             end_ms: 1500,
         };
         assert!(export_range(&take, trim, &ExportAudio::Take, &out, &|_| {}).is_err());
-        let mut names: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        assert_eq!(names, ["out.mp4", "take.mp4"]);
-    }
-
-    /// The file names in `dir`, sorted.
-    fn names(dir: &Path) -> Vec<String> {
-        let mut names: Vec<_> = std::fs::read_dir(dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
+        assert_eq!(file_names(dir.path()), ["out.mp4", "take.mp4"]);
     }
 
     /// A sidecar `<name>.m4a` in `dir`: the 2 s tone, or 2 s of silence.
@@ -1187,14 +1180,14 @@ mod tests {
         assert!((secs - 2.0).abs() <= 0.06, "{secs} s");
         let toned = sidecar(dir.path(), "mic", true);
         assert!(rms_dbfs(&decoded_audio(&toned)) > -30.0);
-        assert_eq!(names(dir.path()), ["computer.m4a", "mic.m4a"]);
+        assert_eq!(file_names(dir.path()), ["computer.m4a", "mic.m4a"]);
         // Dropped unfinished (a discarded take): nothing is left of it.
         let dir = tempfile::tempdir().unwrap();
         let mut w = AudioFileWriter::create(&dir.path().join("mic.m4a")).unwrap();
         w.write(0, &tone()[0].1).unwrap();
-        assert_eq!(names(dir.path()), [".mic.m4a.part.mp4"]);
+        assert_eq!(file_names(dir.path()), [".mic.m4a.part.mp4"]);
         drop(w);
-        assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));
+        assert!(file_names(dir.path()).is_empty(), "{:?}", file_names(dir.path()));
     }
 
     /// One source muted: the export's only sound is the other's sidecar, trimmed as the video.
@@ -1227,7 +1220,7 @@ mod tests {
         let db = rms_dbfs(&decoded_audio(&out));
         assert!(db > -30.0, "the sidecar's tone is missing: {db:.1} dBFS");
         assert_eq!(
-            names(dir.path()),
+            file_names(dir.path()),
             ["computer.m4a", "mic.m4a", "out-mic.mp4", "out.mp4", "take.mp4"]
         );
     }
