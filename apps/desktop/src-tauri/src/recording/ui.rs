@@ -220,6 +220,19 @@ pub struct Recording {
 }
 
 impl Recording {
+    /// Done in the editor. An accepted Done of a recording saves its format (a refused GIF
+    /// doesn't); a video opened from a file, which can't be a GIF, leaves the setting alone.
+    pub fn done(&self, format: Format) -> anyhow::Result<()> {
+        let opened = self.session.editor_init().is_some_and(|i| !i.gif);
+        self.session.done(format)?;
+        if !opened {
+            if let Err(e) = self.settings.update(|c| c.format = format) {
+                eprintln!("recording: saving the format failed: {e}");
+            }
+        }
+        Ok(())
+    }
+
     pub fn new(
         session: Arc<RecSession>,
         settings: Arc<RecordingSettings>,
@@ -2430,7 +2443,7 @@ pub async fn recording_esc(app: AppHandle) -> Result<Ask, String> {
 }
 
 /// Done in the editor: the export starts in the background, the session is Idle at once,
-/// and the format becomes the saved setting.
+/// and a recording's format becomes the saved setting ([`Recording::done`]).
 #[tauri::command]
 pub async fn recording_done(
     app: AppHandle,
@@ -2439,12 +2452,7 @@ pub async fn recording_done(
 ) -> Result<(), String> {
     let picker = app.clone();
     blocking(&app, move |r| {
-        r.session.done(format).map_err(|e| format!("{e:#}"))?;
-        // Only an accepted Done changes the setting (a refused GIF doesn't).
-        if let Err(e) = r.settings.update(|c| c.format = format) {
-            eprintln!("recording: saving the format failed: {e}");
-        }
-        Ok::<_, String>(())
+        r.done(format).map_err(|e| format!("{e:#}"))
     })
     .await??;
     if then_pick == Some(true) {
@@ -3674,6 +3682,31 @@ mod tests {
             .unwrap()
             .unwrap_err();
         assert_eq!(err, "A recording is already open");
+    }
+
+    /// The format a phone video exports in (MP4, no GIF) is not the owner's choice for later
+    /// recordings; a recording's Done saves it.
+    #[test]
+    fn done_saves_the_format_only_for_a_recording() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = Arc::new(recording_for(d.path()));
+        rec.settings.update(|c| c.format = Format::Gif).unwrap();
+        let actions = RecordingActions {
+            rec: rec.clone(),
+            media: Arc::new(FakeMedia(None)),
+            on_redone: Box::new(|_: &Path| panic!("not a take's folder")),
+        };
+        let file = d.path().join("IMG_2.MOV");
+        std::fs::write(&file, b"phone video").unwrap();
+        assert_eq!(actions.act(&edit(&file)), Some(Ok(())));
+        rec.done(Format::Mp4).unwrap();
+        rec.session.wait_export();
+        assert_eq!(rec.settings.get().format, Format::Gif);
+        recording(&rec.session);
+        rec.session.stop().unwrap();
+        rec.done(Format::Mp4).unwrap();
+        rec.session.wait_export();
+        assert_eq!(rec.settings.get().format, Format::Mp4);
     }
 
     #[test]
