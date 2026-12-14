@@ -2,6 +2,26 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 /**
+ * Keeps the `<video>` silent while Web Audio plays its sound: muted and at volume 0, put back
+ * whenever anything changes either. WebKitGTK unmutes a muted `<video>` by itself as its audio
+ * output starts (no script sets it; a `volumechange` follows `playing`), which played the take's
+ * whole mix, a muted source in it, beside the sidecars. Returns the undo: unmuted, full volume.
+ */
+function keepSilent(v: HTMLVideoElement): () => void {
+  const hush = () => {
+    if (!v.muted) v.muted = true;
+    if (v.volume !== 0) v.volume = 0;
+  };
+  hush();
+  v.addEventListener("volumechange", hush);
+  return () => {
+    v.removeEventListener("volumechange", hush);
+    v.muted = false;
+    v.volume = 1;
+  };
+}
+
+/**
  * The editor's sound, played beside a muted `<video>`.
  *
  * A `<video>` with sound holds its picture while the audio output starts, on every play: about
@@ -62,7 +82,7 @@ export function useSeparateSound(video: RefObject<HTMLVideoElement | null>, want
   useEffect(() => {
     const v = video.current;
     if (!live || !v) return;
-    v.muted = true;
+    const loud = keepSilent(v);
     const start = () => {
       stop();
       const c = ctx.current;
@@ -96,7 +116,7 @@ export function useSeparateSound(video: RefObject<HTMLVideoElement | null>, want
       window.removeEventListener("pointerdown", warm, true);
       window.removeEventListener("keydown", warm, true);
       stop();
-      v.muted = false;
+      loud();
     };
   }, [live, video]);
 
@@ -223,10 +243,7 @@ export function useSidecarSound(
   useEffect(() => {
     const v = video.current;
     if (!loading || !v) return;
-    v.muted = true;
-    return () => {
-      v.muted = false;
-    };
+    return keepSilent(v);
   }, [loading, video]);
 
   // A mute is heard at once.
@@ -241,7 +258,7 @@ export function useSidecarSound(
   useEffect(() => {
     const v = video.current;
     if (!ready || !v) return;
-    v.muted = true;
+    const loud = keepSilent(v);
     const start = () => {
       stop();
       const c = ctx.current;
@@ -277,7 +294,7 @@ export function useSidecarSound(
       window.removeEventListener("pointerdown", warm, true);
       window.removeEventListener("keydown", warm, true);
       stop();
-      v.muted = false;
+      loud();
     };
   }, [ready, video]);
 

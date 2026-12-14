@@ -84,6 +84,12 @@ const fire = async (type: string) => {
     video!.dispatchEvent(new Event(type));
   });
 };
+/** What WebKitGTK does as a muted video's audio output starts: unmuted, no script involved. */
+const webkitUnmutes = async () => {
+  video!.muted = false;
+  video!.volume = 1;
+  await fire("volumechange");
+};
 
 beforeEach(() => {
   started = [];
@@ -128,6 +134,21 @@ describe("the editor's sound beside the muted video", () => {
     expect(started).toHaveLength(2);
     cleanup();
     expect(closed).toBe(1);
+  });
+
+  it("the_video_unmuting_itself_is_silenced_again", async () => {
+    render(<Editor wanted />);
+    await settle();
+    expect([video!.muted, video!.volume]).toEqual([true, 0]);
+    paused = false;
+    await fire("playing");
+    // WebKitGTK unmutes the video by itself as its audio output starts.
+    await webkitUnmutes();
+    expect([video!.muted, video!.volume]).toEqual([true, 0]);
+    // Let go: its own sound again, at full volume.
+    const v = video!;
+    cleanup();
+    expect([v.muted, v.volume]).toEqual([false, 1]);
   });
 
   it("without_the_mic_or_the_sound_file_the_video_plays_its_own", async () => {
@@ -203,6 +224,22 @@ describe("the mic and computer sidecars", () => {
     expect(closed).toBe(1);
   });
 
+  it("a_muted_source_stays_silent_when_the_video_unmutes_itself", async () => {
+    render(<Sidecars urls={URLS} muted={{ mic: false, computer: true }} />);
+    await settle();
+    expect([video!.muted, video!.volume]).toEqual([true, 0]);
+    paused = false;
+    await fire("playing");
+    // WebKitGTK unmutes the video by itself: the take's mix, the muted computer audio in it,
+    // must not be heard beside the sidecars.
+    await webkitUnmutes();
+    expect([video!.muted, video!.volume]).toEqual([true, 0]);
+    expect(gains.map((g) => g.gain.value)).toEqual([1, 0]);
+    const v = video!;
+    cleanup();
+    expect([v.muted, v.volume]).toEqual([false, 1]);
+  });
+
   it("a_saved_mute_is_silent_from_the_start", async () => {
     render(<Sidecars urls={URLS} muted={{ mic: true, computer: false }} />);
     await settle();
@@ -243,10 +280,12 @@ describe("the mic and computer sidecars", () => {
     // Not ready yet: silence, never the take's whole mix.
     expect(sidecar).toEqual({ ready: false, failed: false, levels: null });
     expect(video!.muted).toBe(true);
+    await webkitUnmutes();
+    expect([video!.muted, video!.volume]).toEqual([true, 0]);
     fail();
     await settle();
     expect(sidecar).toEqual({ ready: false, failed: true, levels: null });
-    expect(video!.muted).toBe(false);
+    expect([video!.muted, video!.volume]).toEqual([false, 1]);
   });
 });
 
