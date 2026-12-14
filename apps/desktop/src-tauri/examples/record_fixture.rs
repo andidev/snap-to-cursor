@@ -44,7 +44,7 @@ mod mac {
     use snaptocursor::recording::macos::{os_supported, MacRecorder};
     use snaptocursor::recording::model::{Format, Source};
     use snaptocursor::recording::recorder::DiskSpace;
-    use snaptocursor::recording::session::RecSession;
+    use snaptocursor::recording::session::{RecSession, StopOutcome};
     use snaptocursor::recording::settings::RecordingSettings;
     use snaptocursor::store::Store;
 
@@ -56,6 +56,9 @@ mod mac {
             Ok(())
         }
         fn to_folder(&self, path: &Path) -> anyhow::Result<PathBuf> {
+            Ok(path.to_path_buf())
+        }
+        fn to_folder_as(&self, path: &Path, _dir: &Path, _name: &str) -> anyhow::Result<PathBuf> {
             Ok(path.to_path_buf())
         }
     }
@@ -169,7 +172,9 @@ mod mac {
         }
         let end = t0 + Duration::from_millis(args.duration_ms);
         std::thread::sleep(end.saturating_duration_since(Instant::now()));
-        let init = session.stop()?;
+        let StopOutcome::Editing(init) = session.stop()? else {
+            anyhow::bail!("the take skipped the editor");
+        };
         eprintln!("stopped: {} ms, exporting", init.duration_ms);
         session.done(Format::Mp4)?;
         session.wait_export();

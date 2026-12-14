@@ -19,6 +19,8 @@ export interface EditorView {
   /** Opened again from Edit Last Capture: Esc closes it and deletes nothing. */
   reopened: boolean;
   mic: boolean;
+  /** A GIF can be made: false for a video that isn't a screen recording (a phone's). */
+  gif: boolean;
   /** `rec://localhost/rec_<id>/take.mov`. */
   video_url: string | null;
   /** The take's pixels (0 when unknown). */
@@ -151,9 +153,13 @@ export default function VideoEditor() {
 
   const total = init?.duration_ms ?? 0;
   const kept = trim.end - trim.start;
-  const gifOff = kept > MAX_GIF_MS;
+  // A phone's video has no frames for a GIF; a screen recording's only past 30 s.
+  const gifNone = init?.gif === false;
+  const gifOff = gifNone || kept > MAX_GIF_MS;
+  const gifWhy = gifNone ? t("rec-gif-unavailable") : t("rec-gif-limit");
   const videoLabel = init?.video_label ?? "MP4";
-  // A GIF choice (saved, or made before the range grew) can't stand past 30 s.
+  // A GIF choice (saved, or made before the range grew) can't stand past 30 s, or at all
+  // for a video that isn't a screen recording.
   useEffect(() => {
     if (gifOff && format === "gif") setFormat("mp4");
   }, [gifOff, format]);
@@ -593,7 +599,7 @@ export default function VideoEditor() {
               {rich(t("rec-esc-again"), { b: (c) => <b>{c}</b> })}
             </div>
           ) : gifOff ? (
-            <div className={`${DARK_PILL} left-2 whitespace-nowrap`}>{t("rec-gif-limit")}</div>
+            <div className={`${DARK_PILL} left-2 whitespace-nowrap`}>{gifWhy}</div>
           ) : null
         }
       >
@@ -621,7 +627,7 @@ export default function VideoEditor() {
               title={
                 f === "gif"
                   ? gifOff
-                    ? t("rec-gif-limit")
+                    ? gifWhy
                     : t("rec-gif-hint")
                   : t("rec-video-hint", { format: videoLabel })
               }

@@ -18,7 +18,7 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
     MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
     MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO,
-    MF_MT_SUBTYPE, MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+    MF_MT_SUBTYPE, MF_MT_VIDEO_ROTATION, MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
     MF_SINK_WRITER_D3D_MANAGER, MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED,
     MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_ANY_STREAM,
     MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
@@ -156,6 +156,20 @@ impl TakeWriter {
         fps: u32,
         audio: bool,
     ) -> anyhow::Result<TakeWriter> {
+        TakeWriter::create_turned(path, width, height, fps, audio, 0)
+    }
+
+    /// As `create`, with the video marked to show turned by `rotation` degrees (0, 90, 180 or
+    /// 270, as Media Foundation's `MF_MT_VIDEO_ROTATION` reads it): the frames stay as given and
+    /// players turn them, as a phone's video is stored. 0 writes no mark.
+    fn create_turned(
+        path: &Path,
+        width: u32,
+        height: u32,
+        fps: u32,
+        audio: bool,
+        rotation: u32,
+    ) -> anyhow::Result<TakeWriter> {
         ensure!(
             width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0,
             "the video size must be even, not {width}×{height}"
@@ -168,7 +182,7 @@ impl TakeWriter {
         // of the recording's CPU (docs/perf/windows-recording-cpu-2026-12-07.md). Without a
         // device, or if the writer won't start with it, the take is written as before.
         let gpu = match d3d_manager() {
-            Ok(m) => match TakeWriter::open(path, width, height, fps, audio, Some(&m)) {
+            Ok(m) => match TakeWriter::open(path, width, height, fps, audio, rotation, Some(&m)) {
                 Ok(w) => Some(w),
                 Err(e) => {
                     eprintln!("recording: writing without the GPU: {e:#}");
@@ -186,7 +200,7 @@ impl TakeWriter {
                 // A failed `open` has dropped its writer already; a file it made is removed, so
                 // the retry starts from nothing.
                 let _ = std::fs::remove_file(path);
-                TakeWriter::open(path, width, height, fps, audio, None)?
+                TakeWriter::open(path, width, height, fps, audio, rotation, None)?
             }
         };
         Ok(TakeWriter {
@@ -207,6 +221,7 @@ impl TakeWriter {
         height: u32,
         fps: u32,
         audio: bool,
+        rotation: u32,
         d3d: Option<&IMFDXGIDeviceManager>,
     ) -> anyhow::Result<(IMFSinkWriter, u32, Option<u32>)> {
         let url = HSTRING::from(path.as_os_str());
@@ -231,6 +246,10 @@ impl TakeWriter {
             out.SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height))?;
             out.SetUINT64(&MF_MT_FRAME_RATE, pack(fps, 1))?;
             out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
+            if rotation != 0 {
+                // The MP4 sink writes it as the track's display matrix.
+                out.SetUINT32(&MF_MT_VIDEO_ROTATION, rotation)?;
+            }
             let video = writer.AddStream(&out).context("no H.264 encoder")?;
             let input = media_type(&MFMediaType_Video, &MFVideoFormat_RGB32)?;
             input.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
@@ -695,7 +714,7 @@ fn export_to(
     mf_started()?;
     let url = HSTRING::from(take.as_os_str());
     // SAFETY: Media Foundation objects are used on this thread while COM is held.
-    let (reader, video_index, w, h, fps, has_audio) = unsafe {
+    let (reader, video_index, w, h, fps, rotation, has_audio) = unsafe {
         let mut attrs = None;
         MFCreateAttributes(&mut attrs, 1)?;
         let attrs = attrs.ok_or_else(|| anyhow!("no attributes"))?;
@@ -719,6 +738,8 @@ fn export_to(
             .map(|r| ((r >> 32) as f64 / (r as u32).max(1) as f64).round() as u32)
             .filter(|&f| f > 0)
             .unwrap_or(30);
+        // A phone stores portrait video as landscape frames plus this; the export keeps both.
+        let rotation = native.GetUINT32(&MF_MT_VIDEO_ROTATION).unwrap_or(0) % 360;
         let rgb32 = media_type(&MFMediaType_Video, &MFVideoFormat_RGB32)?;
         reader.SetCurrentMediaType(VIDEO, None, &rgb32)?;
         // The take's own sound only when nothing is muted.
@@ -729,7 +750,7 @@ fn export_to(
                 .SetCurrentMediaType(AUDIO, None, &pcm_type()?)
                 .context("cannot decode the take's audio")?;
         }
-        (reader, video_index, w, h, fps, has_audio)
+        (reader, video_index, w, h, fps, rotation, has_audio)
     };
     let start = trim.start_ms as i64 * HNS_PER_MS;
     let end = (trim.end_ms as i64 * HNS_PER_MS).min(duration_hns(&reader)?);
@@ -743,7 +764,14 @@ fn export_to(
         ExportAudio::Take | ExportAudio::Silent => None,
     };
 
-    let mut writer = TakeWriter::create(tmp, w, h, fps, has_audio || sidecar.is_some())?;
+    let mut writer = TakeWriter::create_turned(
+        tmp,
+        w,
+        h,
+        fps,
+        has_audio || sidecar.is_some(),
+        rotation,
+    )?;
     let mut shape = layout(&reader)?;
     let frame =
         |sample: &IMFSample, shape: &Layout| tight_bgra(&sample_bytes(sample)?, shape, w, h);
@@ -1224,5 +1252,59 @@ mod tests {
         let first = WinMedia.frames_between(&out, &[0.0]).unwrap();
         let g = centre_grey(&first.into_iter().next().unwrap().unwrap());
         assert!(near(g, 15 * 4), "first frame grey {g}");
+    }
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    /// The mean difference per channel of two same-sized pictures, 0..=255.
+    fn mean_difference(a: &DynamicImage, b: &DynamicImage) -> f64 {
+        let (a, b) = (a.to_rgb8(), b.to_rgb8());
+        let sum: u64 = a
+            .as_raw()
+            .iter()
+            .zip(b.as_raw())
+            .map(|(&x, &y)| (x as i32 - y as i32).unsigned_abs() as u64)
+            .sum();
+        sum as f64 / a.as_raw().len() as f64
+    }
+
+    // A phone's video is stored as landscape frames plus a rotation; the export must show the
+    // same picture the editor showed, the right way up.
+    #[test]
+    #[ignore = "needs the Media Foundation H.264 encoder"]
+    fn win_export_keeps_a_phone_video_upright() {
+        for (name, shown) in [
+            ("portrait-90.mov", (360, 640)),
+            ("portrait-270.mov", (360, 640)),
+            ("upside-down.mov", (640, 360)),
+        ] {
+            let take = fixture(name);
+            let dir = tempfile::tempdir().unwrap();
+            let out = dir.path().join("out.mp4");
+            let trim = Trim {
+                start_ms: 500,
+                end_ms: 2500,
+            };
+            export_range(&take, trim, &ExportAudio::Take, &out, &|_| {}).unwrap();
+            let before = WinMedia.frames_between(&take, &[1.5]).unwrap();
+            let before = before.into_iter().next().unwrap().unwrap();
+            assert_eq!(
+                (before.width(), before.height()),
+                shown,
+                "{name}: the fixture itself"
+            );
+            let after = WinMedia.frames_between(&out, &[1.0]).unwrap();
+            let after = after.into_iter().next().unwrap().unwrap();
+            assert_eq!((after.width(), after.height()), shown, "{name}: exported");
+            let d = mean_difference(&before, &after);
+            assert!(
+                d < 12.0,
+                "{name}: the export shows another picture ({d:.1})"
+            );
+        }
     }
 }

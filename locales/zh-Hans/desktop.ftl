@@ -8,6 +8,7 @@ error-unknown-language = SnapToCursor 不提供“{ $language }”语言。
 window-settings = SnapToCursor 设置
 window-connect-phone = 连接手机
 window-screenshot-editor = SnapToCursor 截图
+window-photo-from-phone = 来自{ $device }的照片
 window-recording-editor = SnapToCursor 录屏
 
 ## Tray menu
@@ -172,6 +173,8 @@ rec-saved-not-copied = 录屏已保存，未复制
 rec-saved-not-copied-text = 已保存到 { $folder }。无法复制：{ $error }
 rec-reopen-failed-title = 无法打开录屏
 rec-cannot-record-title = 无法录制屏幕
+rec-gif-only-screen = GIF 只能由屏幕录制生成
+rec-gif-too-long = GIF 需短于 30 秒；请裁剪后再启用
 error-save-microphone = 无法保存麦克风设置：{ $error }
 error-recording-open = 已有一个录屏处于打开状态
 error-recording-still-saving = 该录屏仍在保存中
@@ -214,6 +217,7 @@ card-photo-failed = 无法复制来自{ $device }的照片
 card-video-failed = 无法复制来自{ $device }的视频
 card-held = 录制期间未粘贴，已在剪贴板中。
 card-paste = 粘贴
+card-edit = 编辑
 card-capture-gone = 此捕获已不再可用。
 card-paste-not-trusted = SnapToCursor 需要辅助功能权限才能粘贴。
 card-paste-no-target = 没有可粘贴的应用，已在剪贴板中。

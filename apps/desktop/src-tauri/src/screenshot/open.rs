@@ -28,6 +28,32 @@ pub fn image_in_args<S: AsRef<std::ffi::OsStr>>(
         .map(|p| if p.is_absolute() { p } else { cwd.join(p) })
 }
 
+/// Photos the phone delivered that a card offers Edit on, newest last: the editor is titled
+/// after where an opened file came from, and the file alone doesn't say.
+static PHONE_PHOTOS: std::sync::Mutex<Vec<(std::path::PathBuf, Option<String>)>> =
+    std::sync::Mutex::new(Vec::new());
+const PHONE_PHOTOS_KEPT: usize = 32;
+
+/// Notes that `path` is a photo from the phone named `device` (its card offers Edit).
+pub fn note_phone_photo(path: &Path, device: Option<&str>) {
+    let mut v = PHONE_PHOTOS.lock().unwrap_or_else(|e| e.into_inner());
+    v.retain(|(p, _)| p != path);
+    v.push((path.to_path_buf(), device.map(str::to_string)));
+    if v.len() > PHONE_PHOTOS_KEPT {
+        v.remove(0);
+    }
+}
+
+/// If `path` was noted as a photo from the phone: the phone's name, when it was known.
+pub fn phone_photo(path: &Path) -> Option<Option<String>> {
+    PHONE_PHOTOS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(p, _)| p == path)
+        .map(|(_, d)| d.clone())
+}
+
 /// Whether the file is a PNG or JPEG by its extension (any case).
 pub fn is_editable_image(path: &Path) -> bool {
     path.extension()
@@ -117,17 +143,37 @@ pub fn png_scale(png: &[u8]) -> Option<f64> {
     None
 }
 
-/// `<stem> edited.png`: the name an edited copy gets beside its original.
+/// `<stem> edited.jpg` for a JPEG original, `<stem> edited.png` for anything else: the name an
+/// edited copy gets beside its original.
 pub fn edited_name(original: &Path) -> String {
     let stem = original
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Image".into());
-    format!("{stem} edited.png")
+    let jpeg = original
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "jpg" | "jpeg"));
+    format!("{stem} edited.{}", if jpeg { "jpg" } else { "png" })
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_noted_phone_photo_is_known_and_the_list_is_bounded() {
+        let p = Path::new("/x/phone-photo-test-1.jpg");
+        assert_eq!(phone_photo(p), None);
+        note_phone_photo(p, Some("iPhone"));
+        assert_eq!(phone_photo(p), Some(Some("iPhone".to_string())));
+        let unnamed = Path::new("/x/phone-photo-test-unnamed.jpg");
+        note_phone_photo(unnamed, None);
+        assert_eq!(phone_photo(unnamed), Some(None));
+        for i in 0..PHONE_PHOTOS_KEPT {
+            note_phone_photo(Path::new(&format!("/x/phone-photo-test-more-{i}.jpg")), None);
+        }
+        assert_eq!(phone_photo(p), None);
+    }
+
     use super::*;
 
     const SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
@@ -282,8 +328,15 @@ mod tests {
     }
 
     #[test]
+    fn edited_name_keeps_jpeg() {
+        assert_eq!(edited_name(Path::new("/d/IMG_1.JPG")), "IMG_1 edited.jpg");
+        assert_eq!(edited_name(Path::new("/d/b.jpeg")), "b edited.jpg");
+        assert_eq!(edited_name(Path::new("/d/a.png")), "a edited.png");
+    }
+
+    #[test]
     fn edited_name_cases() {
-        assert_eq!(edited_name(Path::new("/a/Photo.JPG")), "Photo edited.png");
+        assert_eq!(edited_name(Path::new("/a/Photo.JPG")), "Photo edited.jpg");
         assert_eq!(
             edited_name(Path::new("my shot.v2.png")),
             "my shot.v2 edited.png"

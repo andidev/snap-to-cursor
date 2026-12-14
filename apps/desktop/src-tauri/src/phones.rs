@@ -99,16 +99,22 @@ impl Device {
         self.label_in(&crate::i18n::current())
     }
 
-    /// The label in language `tag`, such as "iPhone \u{b7} Safari".
-    pub fn label_in(&self, tag: &str) -> String {
+    /// The device's own name in language `tag`, such as "iPhone" (no browser).
+    pub fn name_in(&self, tag: &str) -> String {
         let t = |id: &str| crate::i18n::format_in(tag, id, &[]);
-        let name = match self.kind {
+        match self.kind {
             DeviceKind::Iphone => "iPhone".to_string(),
             DeviceKind::Ipad => "iPad".to_string(),
             DeviceKind::Android => t("pair-device-android"),
             DeviceKind::Mac => "Mac".to_string(),
             DeviceKind::Phone => t("pair-device-phone"),
-        };
+        }
+    }
+
+    /// The label in language `tag`, such as "iPhone \u{b7} Safari".
+    pub fn label_in(&self, tag: &str) -> String {
+        let t = |id: &str| crate::i18n::format_in(tag, id, &[]);
+        let name = self.name_in(tag);
         if self.home_screen {
             return format!("{name} \u{b7} {}", t("pair-device-home-screen"));
         }
@@ -145,6 +151,13 @@ impl PhoneEntry {
     /// The label in the owner's current language.
     pub fn label_now(&self) -> String {
         self.label_in(&crate::i18n::current())
+    }
+
+    /// The device's own name in the owner's language ("iPhone"), if the phone's kind is known.
+    pub fn device_name_now(&self) -> Option<String> {
+        self.device
+            .as_ref()
+            .map(|d| d.name_in(&crate::i18n::current()))
     }
 }
 

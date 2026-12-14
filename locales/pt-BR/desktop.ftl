@@ -8,6 +8,7 @@ error-unknown-language = O SnapToCursor não oferece o idioma "{ $language }".
 window-settings = Ajustes do SnapToCursor
 window-connect-phone = Conectar um celular
 window-screenshot-editor = Captura de tela do SnapToCursor
+window-photo-from-phone = Foto de { $device }
 window-recording-editor = Gravação do SnapToCursor
 
 ## Tray menu
@@ -172,6 +173,8 @@ rec-saved-not-copied = Gravação salva, não copiada
 rec-saved-not-copied-text = Salva em { $folder }. Não foi possível copiá-la: { $error }
 rec-reopen-failed-title = Não foi possível abrir a gravação
 rec-cannot-record-title = Não é possível gravar a tela
+rec-gif-only-screen = GIFs só podem ser feitos a partir de gravações de tela
+rec-gif-too-long = GIFs ficam abaixo de 30 s; corte para ativar
 error-save-microphone = Não foi possível salvar o microfone: { $error }
 error-recording-open = Já há uma gravação aberta
 error-recording-still-saving = Essa gravação ainda está sendo salva
@@ -214,6 +217,7 @@ card-photo-failed = Não foi possível copiar a foto de { $device }
 card-video-failed = Não foi possível copiar o vídeo de { $device }
 card-held = Não foi colado enquanto você grava. Está na área de transferência.
 card-paste = Colar
+card-edit = Editar
 card-capture-gone = Esta captura não está mais disponível.
 card-paste-not-trusted = O SnapToCursor precisa de acesso à Acessibilidade para colar.
 card-paste-no-target = Nenhum app para colar. Está na área de transferência.

@@ -69,6 +69,9 @@ pub struct GestureDto {
     pub x2: Option<f64>,
     #[serde(default)]
     pub y2: Option<f64>,
+    /// ⌥ was held at the release / click / Enter: skip the editor.
+    #[serde(default, rename = "skipEditor")]
+    pub skip_editor: bool,
 }
 
 /// The overlay's gesture in global points. A drag is classified again by the same threshold,
@@ -209,6 +212,7 @@ mod tests {
             y,
             x2: end.map(|e| e.0),
             y2: end.map(|e| e.1),
+            skip_editor: false,
         }
     }
 

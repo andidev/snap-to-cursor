@@ -672,12 +672,41 @@ impl Session {
     /// The editor's Done with the annotated image. Copied or saved, it becomes the latest capture
     /// and the session ends; a failure keeps the editor open.
     pub fn done(&self, annotated_png: &[u8]) -> FinishOutcome {
+        self.finish(annotated_png, false)
+    }
+
+    /// ⌥ at the pick: Done at once with no marks, on the capture as saved. Its card offers Edit.
+    pub fn finish_unedited(&self) -> FinishOutcome {
+        // The lock is dropped at the end of this block: `finish` takes it again, and the file
+        // read in between needs no lock. A change in between only makes `finish` fail.
+        let path = {
+            let st = self.lock();
+            match &st.phase {
+                Phase::Editing(Editing {
+                    record,
+                    source: Source::Capture { .. },
+                    ..
+                }) => record.path.clone(),
+                _ => return FinishOutcome::Failed(t("shot-not-editing", &[])),
+            }
+        };
+        match std::fs::read(&path) {
+            Ok(png) => self.finish(&png, true),
+            Err(e) => FinishOutcome::Failed(t(
+                "shot-save-failed-because",
+                &[("error", e.to_string().into())],
+            )),
+        }
+    }
+
+    /// Done's work; `editable` gives the saved card an Edit button.
+    fn finish(&self, annotated_png: &[u8], editable: bool) -> FinishOutcome {
         let mut st = self.lock();
         let Phase::Editing(ed) = &mut st.phase else {
             return FinishOutcome::Failed(t("shot-not-editing", &[]));
         };
-        // Only a Done that succeeds runs what waits for it.
-        let after_done = ed.after_done.take();
+        // Only a Done that succeeds runs what waits for it: it is taken at the end, so a failure
+        // leaves it for the next Done.
         if !annotated_png.starts_with(PNG_SIGNATURE) {
             return FinishOutcome::Failed(t("shot-markup-not-png", &[]));
         }
@@ -744,6 +773,7 @@ impl Session {
                         message.as_deref(),
                         file,
                         ed.display_id,
+                        editable,
                     );
                 }
                 saved
@@ -752,6 +782,7 @@ impl Session {
         let Phase::Editing(mut ed) = std::mem::replace(&mut st.phase, Phase::Idle) else {
             unreachable!()
         };
+        let after_done = ed.after_done.take();
         // Its time is Done's, not the pick's: a long edit stays within get_latest_capture's window.
         ed.record.captured_at = chrono::Utc::now();
         self.latest.set(ed.record);
@@ -769,6 +800,7 @@ impl Session {
         message: Option<&str>,
         file: Option<PathBuf>,
         display: Option<u32>,
+        editable: bool,
     ) {
         let name = file
             .as_deref()
@@ -790,8 +822,11 @@ impl Session {
             title,
             detail: crate::card::place(folder, &name),
             thumb: file.as_deref().and_then(crate::card::thumb_data_url),
+            actions: match (&file, editable) {
+                (Some(f), true) => vec![crate::card::CardAction::Edit { file: f.clone() }],
+                _ => Vec::new(),
+            },
             file,
-            actions: Vec::new(),
             hint: None,
             display,
         };
@@ -860,7 +895,32 @@ impl Session {
     /// overwriting. When that folder can't be written, the save folder instead, saying why.
     fn save_beside(&self, path: &Path, original: &Path) -> (FinishOutcome, Option<PathBuf>) {
         let dir = original.parent().unwrap_or(Path::new("."));
-        match delivery::copy_to_folder_as(path, dir, &super::open::edited_name(original)) {
+        let name = super::open::edited_name(original);
+        // A JPEG original stays a JPEG: re-encode the edited PNG into a temp file in the store.
+        let jpeg = if name.ends_with(".jpg") {
+            match png_to_jpeg_file(path) {
+                Ok(j) => Some(j),
+                Err(e) => {
+                    eprintln!("screenshot: JPEG encode for {} failed: {e}", original.display());
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let saved = match &jpeg {
+            Some(j) => delivery::copy_to_folder_as(j, dir, &name),
+            // The encode failed: a PNG beside it still keeps the edit.
+            None => delivery::copy_to_folder_as(
+                path,
+                dir,
+                &super::open::edited_name(&original.with_extension("png")),
+            ),
+        };
+        if let Some(j) = &jpeg {
+            let _ = std::fs::remove_file(j);
+        }
+        match saved {
             Ok(saved) => {
                 let folder = folder_display_name(dir);
                 (
@@ -932,6 +992,9 @@ impl Session {
                 }
             }
         }
+        if !path.is_file() {
+            return OpenOutcome::Failed(t("card-capture-gone", &[]));
+        }
         let loaded = match super::open::load_image(path) {
             Ok(l) => l,
             Err(reason) => return OpenOutcome::Failed(reason),
@@ -1000,6 +1063,17 @@ impl Session {
         }
         if let Source::Capture { clip: Some(clip) } = &ed.source {
             self.put_back(clip);
+        }
+    }
+
+    /// The file the open editor was opened on (an opened image), if any.
+    pub fn opened_file(&self) -> Option<PathBuf> {
+        match &self.lock().phase {
+            Phase::Editing(Editing {
+                source: Source::File { original, .. },
+                ..
+            }) => Some(original.clone()),
+            _ => None,
         }
     }
 
@@ -1097,6 +1171,27 @@ fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         return Err(e);
     }
     Ok(())
+}
+
+/// The PNG at `png` as a quality-90 JPEG file beside it (named `<png>.jpg`); the caller removes it.
+fn png_to_jpeg_file(png: &Path) -> Result<PathBuf, String> {
+    // JPEG has no alpha: composite onto opaque white, not onto whatever the hidden RGB was.
+    let rgba = image::open(png).map_err(|e| e.to_string())?.to_rgba8();
+    let mut img = image::RgbImage::new(rgba.width(), rgba.height());
+    for (x, y, p) in rgba.enumerate_pixels() {
+        let a = u32::from(p[3]);
+        let over = |c: u8| ((u32::from(c) * a + 255 * (255 - a) + 127) / 255) as u8;
+        img.put_pixel(x, y, image::Rgb([over(p[0]), over(p[1]), over(p[2])]));
+    }
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90)
+        .encode_image(&img)
+        .map_err(|e| e.to_string())?;
+    let mut out = png.as_os_str().to_owned();
+    out.push(".jpg");
+    let out = PathBuf::from(out);
+    std::fs::write(&out, bytes).map_err(|e| e.to_string())?;
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1365,6 +1460,7 @@ mod tests {
             y,
             x2: end.map(|e| e.0),
             y2: end.map(|e| e.1),
+            skip_editor: false,
         }
     }
 
@@ -1404,6 +1500,103 @@ mod tests {
         let rec = pick(&f);
         assert!(rec.path.exists());
         assert_eq!(f.clipboard.pngs().len(), 1);
+    }
+
+    #[test]
+    fn finish_unedited_copies_saves_and_offers_edit() {
+        let f = fixture();
+        let rec = pick(&f);
+        let raw = std::fs::read(&rec.path).unwrap();
+        assert_eq!(
+            f.session.finish_unedited(),
+            FinishOutcome::Saved { folder: "Downloads".into(), message: None }
+        );
+        assert_eq!(f.clipboard.pngs().last(), Some(&raw));
+        assert_eq!(f.session.current(), None);
+        let saved = f.downloads.join("Screenshot 2026-12-01 at 23.20.03.png");
+        assert_eq!(std::fs::read(&saved).unwrap(), raw);
+        let cards = f.reporter.all();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].0.status, CardStatus::Done);
+        assert_eq!(
+            cards[0].0.actions,
+            vec![crate::card::CardAction::Edit { file: saved }]
+        );
+    }
+
+    #[test]
+    fn finish_unedited_without_an_editor_fails() {
+        let f = fixture();
+        assert!(matches!(f.session.finish_unedited(), FinishOutcome::Failed(_)));
+    }
+
+    #[test]
+    fn finish_unedited_of_an_opened_file_is_rejected() {
+        let f = fixture();
+        let original = image_file(f.dir.path(), "Shot.png", 10, 10, false);
+        assert_eq!(
+            f.session.open_image(&original, true, screen(), 2.),
+            OpenOutcome::Editing
+        );
+        assert_eq!(
+            f.session.finish_unedited(),
+            FinishOutcome::Failed(t("shot-not-editing", &[]))
+        );
+        // Still editing.
+        assert!(f.session.current().is_some());
+    }
+
+    #[test]
+    fn a_failed_done_keeps_what_waits_for_it() {
+        let f = fixture();
+        pick(&f);
+        assert_eq!(
+            press(&f, PickerMode::Video, true),
+            StartOutcome::FinishingEditor
+        );
+        assert!(matches!(f.session.done(b"not a png"), FinishOutcome::Failed(_)));
+        assert_eq!(f.session.take_pending(), None);
+        assert!(matches!(f.session.done(&annotated()), FinishOutcome::Saved { .. }));
+        assert_eq!(
+            f.session.take_pending(),
+            Some(Pending::Pick(PickerMode::Video))
+        );
+    }
+
+    #[test]
+    fn a_failed_finish_unedited_leaves_the_editor_session_recoverable() {
+        let f = fixture();
+        let rec = pick(&f);
+        let raw = std::fs::read(&rec.path).unwrap();
+        // Make the capture unreadable as a file: a directory in its place.
+        std::fs::remove_file(&rec.path).unwrap();
+        std::fs::create_dir(&rec.path).unwrap();
+        assert!(matches!(f.session.finish_unedited(), FinishOutcome::Failed(_)));
+        // Still editing, so the editor can open and Done/Esc work.
+        assert!(f.session.current().is_some());
+        std::fs::remove_dir(&rec.path).unwrap();
+        std::fs::write(&rec.path, &raw).unwrap();
+        assert!(matches!(f.session.done(&raw), FinishOutcome::Saved { .. }));
+    }
+
+    #[test]
+    fn a_normal_done_card_has_no_edit() {
+        let f = fixture();
+        pick(&f);
+        f.session.done(&annotated());
+        assert!(f.reporter.all()[0].0.actions.is_empty());
+    }
+
+    #[test]
+    fn gesture_dto_reads_skip_editor() {
+        let d: GestureDto = serde_json::from_value(
+            serde_json::json!({"kind":"click","x":1.0,"y":2.0,"skipEditor":true}),
+        )
+        .unwrap();
+        assert!(d.skip_editor);
+        let d: GestureDto =
+            serde_json::from_value(serde_json::json!({"kind":"click","x":1.0,"y":2.0})).unwrap();
+        assert!(!d.skip_editor);
     }
 
     #[test]
@@ -1540,6 +1733,19 @@ mod tests {
         );
         assert_eq!(f.session.take_pending(), None);
         assert!(matches!(f.session.start(), StartOutcome::Picking(_)));
+    }
+
+    #[test]
+    fn a_shortcut_during_an_unedited_finish_is_left_for_the_glue() {
+        // ⌥: the shortcut is pressed while the pick is being saved with no editor.
+        let f = fixture();
+        pick(&f);
+        assert_eq!(f.session.start(), StartOutcome::FinishingEditor);
+        assert_eq!(f.session.finish_unedited(), FinishOutcome::Saved { folder: "Downloads".into(), message: None });
+        assert_eq!(
+            f.session.take_pending(),
+            Some(Pending::Pick(PickerMode::Photo))
+        );
     }
 
     #[test]
@@ -2264,6 +2470,97 @@ mod tests {
         assert_eq!(std::fs::read(&latest).unwrap(), png);
         assert_ne!(latest, original);
         assert_eq!(std::fs::read(&original).unwrap(), before);
+    }
+
+    fn jpeg_file(dir: &Path, name: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join(name);
+        image::RgbImage::from_pixel(12, 8, image::Rgb([9, 9, 9]))
+            .save_with_format(&path, image::ImageFormat::Jpeg)
+            .unwrap();
+        path
+    }
+
+    #[test]
+    fn done_of_an_opened_jpeg_writes_a_jpeg_beside_it() {
+        let f = fixture();
+        f.settings.set_goes_to(GoesTo::Folder).unwrap();
+        let dir = f.dir.path().join("a");
+        let original = jpeg_file(&dir, "IMG_1.jpg");
+        let before = std::fs::read(&original).unwrap();
+        assert_eq!(
+            f.session.open_image(&original, true, screen(), 2.),
+            OpenOutcome::Editing
+        );
+        let png = marked(12, 8);
+        assert!(matches!(f.session.done(&png), FinishOutcome::Saved { .. }));
+        let edited = std::fs::read(dir.join("IMG_1 edited.jpg")).unwrap();
+        assert!(edited.starts_with(&[0xFF, 0xD8]));
+        assert!(!dir.join("IMG_1 edited.png").exists());
+        assert_eq!(std::fs::read(&original).unwrap(), before);
+        // The clipboard copy stays a PNG.
+        assert_eq!(f.clipboard.pngs(), vec![png]);
+        // No temp file is left in the folder.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_jpeg_is_composited_onto_white_not_the_hidden_color() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("t.png");
+        let mut img = image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 255, 255, 255]));
+        // Fully transparent black: dropping alpha would give black.
+        for x in 0..8 {
+            img.put_pixel(x, 0, image::Rgba([0, 0, 0, 0]));
+        }
+        img.save(&png).unwrap();
+        let jpeg = png_to_jpeg_file(&png).unwrap();
+        let back = image::open(&jpeg).unwrap().to_rgb8();
+        let p = back.get_pixel(4, 0);
+        assert!(p.0.iter().all(|&c| c >= 250), "{p:?}");
+    }
+
+    #[test]
+    fn a_semi_transparent_pixel_blends_with_white_in_a_jpeg() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("t.png");
+        // Half-transparent black over the whole image: about mid grey on white.
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 0, 0, 128]))
+            .save(&png)
+            .unwrap();
+        let jpeg = png_to_jpeg_file(&png).unwrap();
+        let back = image::open(&jpeg).unwrap().to_rgb8();
+        let p = back.get_pixel(8, 8);
+        assert!(p.0.iter().all(|&c| (120..=135).contains(&c)), "{p:?}");
+    }
+
+    #[test]
+    fn a_second_edit_of_the_same_file_does_not_overwrite() {
+        let f = fixture();
+        f.settings.set_goes_to(GoesTo::Folder).unwrap();
+        let dir = f.dir.path().join("a");
+        let original = jpeg_file(&dir, "x.jpg");
+        let before = std::fs::read(&original).unwrap();
+        f.session.open_image(&original, true, screen(), 2.);
+        f.session.done(&marked(12, 8));
+        let first = std::fs::read(dir.join("x edited.jpg")).unwrap();
+        f.session.open_image(&original, true, screen(), 2.);
+        f.session.done(&marked(12, 8));
+        assert!(dir.join("x edited (2).jpg").is_file());
+        assert_eq!(std::fs::read(dir.join("x edited.jpg")).unwrap(), first);
+        assert_eq!(std::fs::read(&original).unwrap(), before);
+    }
+
+    #[test]
+    fn edit_of_a_missing_file_fails_with_capture_gone() {
+        let f = fixture();
+        let gone = f.dir.path().join("gone.jpg");
+        assert_eq!(
+            f.session.open_image(&gone, true, screen(), 2.),
+            OpenOutcome::Failed(t("card-capture-gone", &[]))
+        );
+        assert!(f.session.current().is_none());
+        assert_eq!(store_files(&f), 0);
     }
 
     #[test]

@@ -92,6 +92,18 @@ pub struct Media {
     /// both sources, with both sidecars beside it, can be muted.
     #[serde(default, skip_serializing_if = "Muted::is_none")]
     pub muted: Muted,
+    /// A video opened from a card's Edit: the file it was opened from. Its exports (Try again
+    /// too, after a restart) are saved beside that file, and it can't become a GIF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_from: Option<std::path::PathBuf>,
+    /// Opened from a file and not exported since: the folder only holds a link to (or a copy
+    /// of) the file, so Esc, or the next launch, removes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scratch: bool,
+    /// Picked with ⌥ and exported without the editor: its Done card (after Try again too)
+    /// offers Edit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skipped_editor: bool,
 }
 
 /// The sources muted for a whole take.
@@ -132,6 +144,9 @@ mod muted_tests {
             motion: vec![],
             clicks_unseen: false,
             muted: Muted::default(),
+            opened_from: None,
+            scratch: false,
+            skipped_editor: false,
         }
     }
 

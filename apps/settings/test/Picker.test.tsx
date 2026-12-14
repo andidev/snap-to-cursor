@@ -71,7 +71,7 @@ describe("picker overlay", () => {
     fireEvent.mouseMove(el, { clientX: 110, clientY: 70 });
     fireEvent.mouseUp(el, { clientX: 110, clientY: 70, button: 0 });
     expect(finishCalls()).toEqual([
-      ["picker_finish", { display: 1, gesture: { kind: "drag", x: 10, y: 20, x2: 110, y2: 70 } }],
+      ["picker_finish", { display: 1, gesture: { kind: "drag", x: 10, y: 20, x2: 110, y2: 70, skipEditor: false } }],
     ]);
   });
 
@@ -86,7 +86,7 @@ describe("picker overlay", () => {
     expect(finishCalls()).toEqual([
       [
         "picker_finish",
-        { display: 1, gesture: { kind: "drag", x: 900, y: 20, x2: window.innerWidth - 0.01, y2: 90 } },
+        { display: 1, gesture: { kind: "drag", x: 900, y: 20, x2: window.innerWidth - 0.01, y2: 90, skipEditor: false } },
       ],
     ]);
   });
@@ -96,7 +96,7 @@ describe("picker overlay", () => {
     fireEvent.mouseDown(el, { clientX: 50, clientY: 60, button: 0 });
     fireEvent.mouseUp(el, { clientX: 52, clientY: 61, button: 0 });
     expect(finishCalls()).toEqual([
-      ["picker_finish", { display: 1, gesture: { kind: "click", x: 52, y: 61 } }],
+      ["picker_finish", { display: 1, gesture: { kind: "click", x: 52, y: 61, skipEditor: false } }],
     ]);
   });
 
@@ -116,13 +116,13 @@ describe("picker overlay", () => {
       return finishCalls()[0]?.[1];
     };
     // The top-left corner of the window, in the margin: the display's corner.
-    expect(await clickAt(0, 0)).toEqual({ display: 1, gesture: { kind: "click", x: 0, y: 0 } });
+    expect(await clickAt(0, 0)).toEqual({ display: 1, gesture: { kind: "click", x: 0, y: 0, skipEditor: false } });
     // Inside, points move by the margin.
-    expect(await clickAt(508, 308)).toEqual({ display: 1, gesture: { kind: "click", x: 500, y: 300 } });
+    expect(await clickAt(508, 308)).toEqual({ display: 1, gesture: { kind: "click", x: 500, y: 300, skipEditor: false } });
     // The far edges: kept just inside the display (its right and bottom edges are the next one's).
-    expect(await clickAt(1024, 768)).toEqual({ display: 1, gesture: { kind: "click", x: 1015.99, y: 751.99 } });
+    expect(await clickAt(1024, 768)).toEqual({ display: 1, gesture: { kind: "click", x: 1015.99, y: 751.99, skipEditor: false } });
     // The right side has no margin: a click near it is a click there.
-    expect(await clickAt(1020, 400)).toEqual({ display: 1, gesture: { kind: "click", x: 1012, y: 392 } });
+    expect(await clickAt(1020, 400)).toEqual({ display: 1, gesture: { kind: "click", x: 1012, y: 392, skipEditor: false } });
   });
 
   it("a_page_that_loads_after_its_show_asks_for_it", async () => {
@@ -148,9 +148,9 @@ describe("picker overlay", () => {
     fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
     await key("Enter");
     // Rust is asked even with the mouse here (it says this overlay: picker_key_elsewhere false).
-    expect(vi.mocked(invoke)).toHaveBeenCalledWith("picker_key_elsewhere", { display: 1, key: "Enter" });
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("picker_key_elsewhere", { display: 1, key: "Enter", alt: false });
     expect(finishCalls()).toEqual([
-      ["picker_finish", { display: 1, gesture: { kind: "enter", x: 30, y: 40 } }],
+      ["picker_finish", { display: 1, gesture: { kind: "enter", x: 30, y: 40, skipEditor: false } }],
     ]);
   });
 
@@ -161,7 +161,7 @@ describe("picker overlay", () => {
     expect(finishCalls()).toEqual([]);
     await key("F", { shiftKey: true });
     expect(finishCalls()).toEqual([
-      ["picker_finish", { display: 1, gesture: { kind: "enter", x: 30, y: 40 } }],
+      ["picker_finish", { display: 1, gesture: { kind: "enter", x: 30, y: 40, skipEditor: false } }],
     ]);
   });
 
@@ -174,7 +174,7 @@ describe("picker overlay", () => {
       fireEvent.keyDown(window, { key: "f" });
       await Promise.resolve();
     });
-    expect(vi.mocked(invoke)).toHaveBeenCalledWith("picker_key_elsewhere", { display: 1, key: "f" });
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("picker_key_elsewhere", { display: 1, key: "f", alt: false });
     expect(finishCalls()).toEqual([]);
   });
 
@@ -189,9 +189,9 @@ describe("picker overlay", () => {
     });
     expect(finishCalls()).toEqual([]);
     // The overlay under the mouse gets the key from Rust.
-    await send("picker:key", "f");
+    await send("picker:key", { key: "f", alt: false });
     expect(finishCalls()).toEqual([
-      ["picker_finish", { display: 1, gesture: { kind: "enter", x: 30, y: 40 } }],
+      ["picker_finish", { display: 1, gesture: { kind: "enter", x: 30, y: 40, skipEditor: false } }],
     ]);
   });
 
@@ -225,7 +225,7 @@ describe("picker overlay", () => {
     expect([area.style.left, area.style.width]).toEqual(["60px", "140px"]);
     fireEvent.mouseUp(el, { clientX: 200, clientY: 120, button: 0 });
     expect(finishCalls()).toEqual([
-      ["picker_finish", { display: 1, gesture: { kind: "drag", x: 60, y: 50, x2: 200, y2: 120 } }],
+      ["picker_finish", { display: 1, gesture: { kind: "drag", x: 60, y: 50, x2: 200, y2: 120, skipEditor: false } }],
     ]);
   });
 
@@ -800,7 +800,27 @@ describe("picker overlay", () => {
       const whole = screen.getByRole("button", { name: /Full screen/ });
       fireEvent.mouseDown(whole, { button: 0 });
       fireEvent.click(whole);
-      expect(finishCalls()).toEqual([["picker_finish", { display: 1, gesture: { kind: "enter", x: 200, y: 100 } }]]);
+      expect(finishCalls()).toEqual([["picker_finish", { display: 1, gesture: { kind: "enter", x: 200, y: 100, skipEditor: false } }]]);
+    });
+
+    it("the_toolbar_full_screen_uses_the_clicks_alt", async () => {
+      await mount();
+      await showVideo(1, "photo");
+      await hoverHint(screen.getByTestId("picker"));
+      // ⌥ seen earlier but let go where this overlay didn't hear it: the click decides.
+      await key("Alt", { altKey: true });
+      const whole = screen.getByRole("button", { name: /Full screen/ });
+      fireEvent.click(whole, { altKey: false });
+      expect(finishCalls()).toEqual([["picker_finish", { display: 1, gesture: expect.objectContaining({ kind: "enter", skipEditor: false }) }]]);
+    });
+
+    it("the_toolbar_full_screen_with_alt_skips_the_editor", async () => {
+      await mount();
+      await showVideo(1, "photo");
+      await hoverHint(screen.getByTestId("picker"));
+      const whole = screen.getByRole("button", { name: /Full screen/ });
+      fireEvent.click(whole, { altKey: true });
+      expect(finishCalls()).toEqual([["picker_finish", { display: 1, gesture: expect.objectContaining({ kind: "enter", skipEditor: true }) }]]);
     });
 
     it("esc_in_the_toolbar_cancels", async () => {
@@ -889,7 +909,7 @@ describe("picker overlay", () => {
       fireEvent.mouseUp(el, { clientX: 110, clientY: 70, button: 0 });
       expect(finishCalls()).toHaveLength(0);
       expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toEqual([
-        ["recording_ready", { source: { area: { display: 1, rect: { x: 110, y: 70, w: 100, h: 50 } } }, frame: undefined }],
+        ["recording_ready", { source: { area: { display: 1, rect: { x: 110, y: 70, w: 100, h: 50 } } }, frame: undefined, skipEditor: false }],
       ]);
     });
 
@@ -912,7 +932,7 @@ describe("picker overlay", () => {
       fireEvent.mouseDown(el, { clientX: 200, clientY: 100, button: 0 });
       fireEvent.mouseUp(el, { clientX: 200, clientY: 100, button: 0 });
       expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toEqual([
-        ["recording_ready", { source: { window: { id: 42, title: "Acme Projects" } }, frame: win.frame }],
+        ["recording_ready", { source: { window: { id: 42, title: "Acme Projects" } }, frame: win.frame, skipEditor: false }],
       ]);
     });
 
@@ -937,7 +957,7 @@ describe("picker overlay", () => {
       fireEvent.mouseMove(el, { clientX: 231, clientY: 104 });
       fireEvent.mouseUp(el, { clientX: 231, clientY: 104, button: 0 });
       expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toEqual([
-        ["recording_ready", { source: { window: { id: 42, title: "Acme Projects" } }, frame: win.frame }],
+        ["recording_ready", { source: { window: { id: 42, title: "Acme Projects" } }, frame: win.frame, skipEditor: false }],
       ]);
     });
 
@@ -952,10 +972,151 @@ describe("picker overlay", () => {
         fireEvent.keyDown(window, { key: "f" });
         await Promise.resolve();
       });
-      expect(vi.mocked(invoke)).toHaveBeenCalledWith("picker_key_elsewhere", { display: 1, key: "f" });
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith("picker_key_elsewhere", { display: 1, key: "f", alt: false });
       expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toEqual([
-        ["recording_ready", { source: { display: { id: 1 } }, frame: undefined }],
+        ["recording_ready", { source: { display: { id: 1 } }, frame: undefined, skipEditor: false }],
       ]);
+    });
+  });
+
+  describe("skipping the editor with the option key", () => {
+    const drag = (el: HTMLElement, up: object) => {
+      fireEvent.mouseDown(el, { clientX: 10, clientY: 20, button: 0 });
+      fireEvent.mouseMove(el, { clientX: 110, clientY: 70 });
+      fireEvent.mouseUp(el, { clientX: 110, clientY: 70, button: 0, ...up });
+    };
+    const recordingReady = () => vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready");
+
+    it("sends_skipEditor_when_alt_is_down_at_release", async () => {
+      const el = await renderPicker();
+      drag(el, { altKey: true });
+      expect(finishCalls()).toEqual([
+        ["picker_finish", { display: 1, gesture: expect.objectContaining({ kind: "drag", skipEditor: true }) }],
+      ]);
+    });
+
+    it("opens_the_editor_when_alt_is_released_before_the_mouse", async () => {
+      const el = await renderPicker();
+      fireEvent.mouseDown(el, { clientX: 10, clientY: 20, button: 0 });
+      await key("Alt", { altKey: true });
+      await act(async () => {
+        fireEvent.keyUp(window, { key: "Alt", altKey: false });
+      });
+      fireEvent.mouseUp(el, { clientX: 110, clientY: 70, button: 0, altKey: false });
+      expect(finishCalls()).toEqual([
+        ["picker_finish", { display: 1, gesture: expect.objectContaining({ skipEditor: false }) }],
+      ]);
+    });
+
+    it("enter_with_alt_skips_the_editor", async () => {
+      const el = await renderPicker();
+      fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
+      await key("Enter", { altKey: true });
+      expect(finishCalls()).toEqual([
+        ["picker_finish", { display: 1, gesture: { kind: "enter", x: 30, y: 40, skipEditor: true } }],
+      ]);
+    });
+
+    it("passes_skipEditor_to_recording_ready_in_video_mode", async () => {
+      render(<Picker display={1} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await send("picker:show", {
+        display: 1, session: 1, frame: FRAME, image: "frozen://1?s=1", style: "glow", mode: "video", video: true,
+      });
+      drag(screen.getByTestId("picker"), { altKey: true });
+      expect(finishCalls()).toHaveLength(0);
+      expect(recordingReady()).toEqual([
+        ["recording_ready", expect.objectContaining({ skipEditor: true })],
+      ]);
+    });
+
+    it("shows_the_held_hint_while_alt_is_down", async () => {
+      const el = await renderPicker();
+      fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
+      const hint = () => screen.getByTestId("hint").textContent ?? "";
+      expect(hint()).toContain("skip the editor");
+      expect(hint()).not.toContain("Release to");
+      await key("Alt", { altKey: true });
+      expect(hint()).toContain("Release to copy, no editor");
+      expect(hint()).not.toContain("skip the editor");
+      await act(async () => {
+        fireEvent.keyUp(window, { key: "Alt", altKey: false });
+      });
+      expect(hint()).toContain("skip the editor");
+    });
+
+    it("a_blur_resets_the_held_hint", async () => {
+      // The window lost the keyboard with ⌥ down: its key-up never comes.
+      const el = await renderPicker();
+      fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
+      const hint = () => screen.getByTestId("hint").textContent ?? "";
+      await key("Alt", { altKey: true });
+      expect(hint()).toContain("Release to copy, no editor");
+      await act(async () => {
+        fireEvent.blur(window);
+      });
+      expect(hint()).toContain("skip the editor");
+      expect(hint()).not.toContain("Release to");
+    });
+
+    it("video_mode_says_release_to_record_with_alt_down", async () => {
+      render(<Picker display={1} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await send("picker:show", {
+        display: 1, session: 1, frame: FRAME, image: "frozen://1?s=1", style: "glow", mode: "video", video: true,
+      });
+      fireEvent.mouseMove(screen.getByTestId("picker"), { clientX: 30, clientY: 40 });
+      await key("Alt", { altKey: true });
+      expect(screen.getByTestId("hint").textContent).toContain("Release to record, no editor after");
+    });
+
+    it("a_key_forwarded_from_another_overlay_keeps_alt", async () => {
+      const el = await renderPicker();
+      fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
+      // This overlay never saw the key press: ⌥ comes in the event.
+      await send("picker:key", { key: "Enter", alt: true });
+      expect(finishCalls()).toEqual([
+        ["picker_finish", { display: 1, gesture: { kind: "enter", x: 30, y: 40, skipEditor: true } }],
+      ]);
+    });
+
+    it("alt_is_sent_with_a_key_handed_to_another_overlay", async () => {
+      vi.mocked(invoke).mockImplementation(async (cmd: string) => (cmd === "picker_key_elsewhere" ? true : null));
+      await renderPicker();
+      await key("Enter", { altKey: true });
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith("picker_key_elsewhere", { display: 1, key: "Enter", alt: true });
+    });
+
+    it("a_forwarded_key_in_video_mode_passes_skipEditor_to_recording_ready", async () => {
+      render(<Picker display={1} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await send("picker:show", {
+        display: 1, session: 1, frame: FRAME, image: "frozen://1?s=1", style: "glow", mode: "video", video: true,
+      });
+      await send("picker:key", { key: "f", alt: true });
+      expect(recordingReady()).toEqual([
+        ["recording_ready", { source: { display: { id: 1 } }, frame: undefined, skipEditor: true }],
+      ]);
+    });
+
+    it("the_hint_follows_alt_from_mouse_moves", async () => {
+      // ⌥ pressed while another overlay had the keyboard: only the mouse move tells this one.
+      const el = await renderPicker();
+      const hint = () => screen.getByTestId("hint").textContent ?? "";
+      await act(async () => {
+        fireEvent.mouseMove(el, { clientX: 30, clientY: 40, altKey: true });
+      });
+      expect(hint()).toContain("Release to copy, no editor");
+      await act(async () => {
+        fireEvent.mouseMove(el, { clientX: 31, clientY: 40, altKey: false });
+      });
+      expect(hint()).toContain("skip the editor");
     });
   });
 });

@@ -5,12 +5,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::delivery::{
-    copy_to_folder, io_failure, DeliveryMode, DeliverySettings, NO_DOWNLOADS_MESSAGE,
+    copy_to_folder, copy_to_folder_as, io_failure, DeliveryMode, DeliverySettings,
+    NO_DOWNLOADS_MESSAGE,
 };
 
 pub trait Deliver: Send + Sync {
     fn clipboard_file(&self, path: &Path) -> anyhow::Result<()>;
     fn to_folder(&self, path: &Path) -> anyhow::Result<PathBuf>;
+    /// A copy named `name` in `dir`; a name taken gets ` (2)`, ` (3)`, …
+    fn to_folder_as(&self, path: &Path, dir: &Path, name: &str) -> anyhow::Result<PathBuf>;
 }
 
 struct PlatformDeliver {
@@ -73,6 +76,14 @@ impl Deliver for PlatformDeliver {
                 },
             },
         }
+    }
+
+    fn to_folder_as(&self, path: &Path, dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
+        copy_to_folder_as(path, dir, name).map_err(|e| {
+            anyhow::anyhow!(io_failure(DeliveryMode::Folder, dir, &e)
+                .message
+                .unwrap_or_else(|| e.to_string()))
+        })
     }
 }
 
@@ -142,6 +153,29 @@ mod tests {
         let src = d.path().join("video.mp4");
         std::fs::write(&src, b"mp4").unwrap();
         let e = with_downloads(settings, None).to_folder(&src).unwrap_err();
+        assert!(e.to_string().contains("The folder Gone is gone"), "{e}");
+    }
+
+    #[test]
+    fn to_folder_as_names_the_copy_and_numbers_a_clash() {
+        let d = tempfile::tempdir().unwrap();
+        let settings = DeliverySettings::load(&d.path().join("delivery.json"));
+        let src = d.path().join("video.mp4");
+        std::fs::write(&src, b"mp4").unwrap();
+        let out = d.path().join("phone");
+        std::fs::create_dir(&out).unwrap();
+        let deliver = with_downloads(settings, None);
+        let a = deliver
+            .to_folder_as(&src, &out, "IMG_2 edited.mp4")
+            .unwrap();
+        let b = deliver
+            .to_folder_as(&src, &out, "IMG_2 edited.mp4")
+            .unwrap();
+        assert_eq!(a, out.join("IMG_2 edited.mp4"));
+        assert_eq!(b, out.join("IMG_2 edited (2).mp4"));
+        let e = deliver
+            .to_folder_as(&src, &d.path().join("Gone"), "x.mp4")
+            .unwrap_err();
         assert!(e.to_string().contains("The folder Gone is gone"), "{e}");
     }
 

@@ -6,14 +6,16 @@
 //! All calls block the current thread; async callers should use `spawn_blocking`.
 
 use super::linux_rules::{
-    drop_video_frame, encoder_choice, export_is_mp4, h264_bitrate, h264_extra_properties,
-    mp4_audio_encoder, reexec_program, system_gst_plan, vp8_threads, VideoEncoder,
+    drop_video_frame, encoder_choice, export_is_mp4, flip_direction, h264_bitrate,
+    h264_extra_properties, mp4_audio_encoder, orientation_turn, reexec_program, system_gst_plan,
+    turned_size, vp8_threads, VideoEncoder,
 };
 use super::capture_rules::sidecar_padding;
 use crate::recording::model::Trim;
 use crate::recording::sidecar::ExportAudio;
 use anyhow::{anyhow, bail, ensure, Context};
 use gst::prelude::*;
+use gst_pbutils::prelude::DiscovererStreamInfoExt;
 use gst_video::prelude::*;
 use gstreamer as gst;
 use gstreamer_app as gst_app;
@@ -696,6 +698,9 @@ struct Probe {
     fps: u32,
     audio: bool,
     duration_ns: u64,
+    /// The clockwise turn the video asks for on display (a phone's portrait video: landscape
+    /// frames and 90 or 270); `width` and `height` are the frames' as stored.
+    turn: u32,
 }
 
 fn probe(path: &Path) -> anyhow::Result<Probe> {
@@ -719,12 +724,16 @@ fn probe(path: &Path) -> anyhow::Result<Probe> {
     } else {
         0
     };
+    let orientation = video
+        .tags()
+        .and_then(|t| t.get::<gst::tags::ImageOrientation>().map(|v| v.get().to_owned()));
     Ok(Probe {
         width: video.width(),
         height: video.height(),
         fps: if fps == 0 { 30 } else { fps },
         audio: !info.audio_streams().is_empty(),
         duration_ns,
+        turn: orientation_turn(orientation.as_deref()),
     })
 }
 
@@ -744,13 +753,15 @@ struct Decoder {
 
 impl Decoder {
     /// `video_queue`: decoded frames the video appsink holds before it holds the decoder back.
+    /// `turn`: the frames come out turned clockwise by this (0, 90, 180 or 270); 0 adds nothing.
     fn open(
         path: &Path,
         format: gst_video::VideoFormat,
         audio: bool,
         video_queue: u32,
+        turn: u32,
     ) -> anyhow::Result<Decoder> {
-        Decoder::build(path, Some((format, video_queue)), audio)
+        Decoder::build(path, Some((format, video_queue, turn)), audio)
     }
 
     /// A sound file (a sidecar) decoded to 48 kHz stereo S16LE alone.
@@ -758,9 +769,11 @@ impl Decoder {
         Decoder::build(path, None, true)
     }
 
+    /// `video`: the format, the queue and the turn, as for [`Decoder::open`]; None for a sound
+    /// file.
     fn build(
         path: &Path,
-        video: Option<(gst_video::VideoFormat, u32)>,
+        video: Option<(gst_video::VideoFormat, u32, u32)>,
         audio: bool,
     ) -> anyhow::Result<Decoder> {
         init()?;
@@ -771,7 +784,7 @@ impl Decoder {
             .context("GStreamer has no uridecodebin")?;
         pipeline.add(&src)?;
         let (vsink, vpad) = match video {
-            Some((format, video_queue)) => {
+            Some((format, video_queue, turn)) => {
                 let vconvert = make("videoconvert")?;
                 let vcaps = gst::Caps::builder("video/x-raw")
                     .field("format", format.to_str())
@@ -782,7 +795,18 @@ impl Decoder {
                     .sync(false)
                     .build();
                 pipeline.add_many([&vconvert, vsink.upcast_ref()])?;
-                vconvert.link(&vsink).context("cannot link the video decoder")?;
+                match flip_direction(turn) {
+                    None => vconvert.link(&vsink).context("cannot link the video decoder")?,
+                    Some(direction) => {
+                        let flip = gst::ElementFactory::make("videoflip")
+                            .property_from_str("video-direction", direction)
+                            .build()
+                            .context("GStreamer has no videoflip")?;
+                        pipeline.add(&flip)?;
+                        gst::Element::link_many([&vconvert, &flip, vsink.upcast_ref()])
+                            .context("cannot link the video decoder")?;
+                    }
+                }
                 let vpad = vconvert.static_pad("sink").context("no video pad")?;
                 (Some(vsink), Some(vpad))
             }
@@ -929,12 +953,14 @@ fn tight_frame(sample: &gst::Sample, w: u32, h: u32) -> anyhow::Result<Vec<u8>> 
     Ok(out)
 }
 
-/// One decoded RGBA image per time (an accurate seek each), one Result per time.
+/// One decoded RGBA image per time (an accurate seek each), one Result per time; upright, so a
+/// phone's portrait video comes out portrait.
 pub fn frames_between(
     path: &Path,
     times_s: &[f64],
 ) -> anyhow::Result<Vec<anyhow::Result<image::DynamicImage>>> {
-    let decoder = Decoder::open(path, gst_video::VideoFormat::Rgba, false, 1)?;
+    let turn = probe(path)?.turn;
+    let decoder = Decoder::open(path, gst_video::VideoFormat::Rgba, false, 1, turn)?;
     Ok(times_s
         .iter()
         .map(|&t| {
@@ -1039,8 +1065,11 @@ fn export_to(
     } else {
         Container::Webm
     };
+    // A phone's rotation is a tag mp4mux doesn't write (GStreamer 1.24), and WebM has none: the
+    // frames are turned upright instead. A screen recording has no turn and passes as is.
+    let (w, h) = turned_size(info.width, info.height, info.turn);
     // The H.264 encoders need even sizes.
-    let (w, h) = (info.width & !1, info.height & !1);
+    let (w, h) = (w & !1, h & !1);
     // One source muted: the other's sidecar is the sound, trimmed the same. The take's own
     // sound only when nothing is muted.
     let sidecar = match audio {
@@ -1050,7 +1079,7 @@ fn export_to(
     let take_audio = matches!(audio, ExportAudio::Take) && info.audio;
     let has_audio = take_audio || sidecar.is_some();
     let mut writer = TakeWriter::open(tmp, w, h, info.fps, has_audio, container, true)?;
-    let decoder = Decoder::open(take, gst_video::VideoFormat::Bgrx, take_audio, 4)?;
+    let decoder = Decoder::open(take, gst_video::VideoFormat::Bgrx, take_audio, 4, info.turn)?;
     let video = decoder.video.as_ref().context("no video")?;
     for (d, what) in [(Some(&decoder), "the take"), (sidecar.as_ref(), "the sound")] {
         let Some(d) = d else { continue };
@@ -1555,6 +1584,60 @@ mod tests {
         let first = frames_between(&out, &[0.0]).unwrap();
         let g = centre_grey(&first.into_iter().next().unwrap().unwrap());
         assert!(near(g, 15 * 4), "first frame grey {g}");
+    }
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    /// The mean difference per channel of two same-sized pictures, 0..=255.
+    fn mean_difference(a: &image::DynamicImage, b: &image::DynamicImage) -> f64 {
+        let (a, b) = (a.to_rgb8(), b.to_rgb8());
+        let sum: u64 = a
+            .as_raw()
+            .iter()
+            .zip(b.as_raw())
+            .map(|(&x, &y)| (x as i32 - y as i32).unsigned_abs() as u64)
+            .sum();
+        sum as f64 / a.as_raw().len() as f64
+    }
+
+    // A phone's video is stored as landscape frames plus a rotation; the export must show the
+    // same picture the editor showed, the right way up.
+    #[test]
+    #[ignore = "needs GStreamer's H.264 decoder, and an H.264 encoder or VP8"]
+    fn lx_export_keeps_a_phone_video_upright() {
+        for (name, shown) in [
+            ("portrait-90.mov", (360, 640)),
+            ("portrait-270.mov", (360, 640)),
+            ("upside-down.mov", (640, 360)),
+        ] {
+            let take = fixture(name);
+            let dir = tempfile::tempdir().unwrap();
+            let out = dir.path().join(format!("out.{}", video_ext()));
+            let trim = Trim {
+                start_ms: 500,
+                end_ms: 2500,
+            };
+            export_range(&take, trim, &ExportAudio::Take, &out, &|_| {}).unwrap();
+            let before = frames_between(&take, &[1.5]).unwrap();
+            let before = before.into_iter().next().unwrap().unwrap();
+            assert_eq!(
+                (before.width(), before.height()),
+                shown,
+                "{name}: the fixture itself"
+            );
+            let after = frames_between(&out, &[1.0]).unwrap();
+            let after = after.into_iter().next().unwrap().unwrap();
+            assert_eq!((after.width(), after.height()), shown, "{name}: exported");
+            let d = mean_difference(&before, &after);
+            assert!(
+                d < 12.0,
+                "{name}: the export shows another picture ({d:.1})"
+            );
+        }
     }
 
     #[test]

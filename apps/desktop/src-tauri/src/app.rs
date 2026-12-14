@@ -747,6 +747,9 @@ pub fn run() {
             if let Some(actions) = crate::recording::ui::card_actions(app.handle()) {
                 cards.add_actions(actions);
             }
+            if let Some(actions) = crate::screenshot::ui::card_actions(app.handle()) {
+                cards.add_actions(actions);
+            }
             app.manage(cards.clone());
             crate::card::ui::build_window(app.handle());
             let delivery_deps = DeliveryDeps {

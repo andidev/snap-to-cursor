@@ -77,8 +77,8 @@ pub fn display_under_pointer(app: &tauri::AppHandle) -> Option<u32> {
 /// A picker key the window took from the page.
 pub enum Key {
     Escape,
-    /// Sent to the page as an event: `"Enter"` or `"f"`.
-    Page(&'static str),
+    /// Sent to the page as an event: `"Enter"` or `"f"`, and whether ⌥ was held.
+    Page(&'static str, bool),
 }
 
 /// Takes Esc, Enter and F before the page sees them and hands them to `on_key`. WebKitGTK
@@ -96,12 +96,13 @@ pub fn handle_keys(w: &tauri::WebviewWindow, on_key: impl Fn(Key) + 'static) {
             .state()
             .intersects(M::CONTROL_MASK | M::MOD1_MASK | M::SUPER_MASK | M::META_MASK);
         let key = ev.keyval();
+        let alt = ev.state().contains(M::MOD1_MASK);
         let taken = if key == k::Escape {
             Key::Escape
         } else if key == k::Return || key == k::KP_Enter {
-            Key::Page("Enter")
+            Key::Page("Enter", alt)
         } else if plain && (key == k::f || key == k::F) {
-            Key::Page("f")
+            Key::Page("f", alt)
         } else {
             return gtk::glib::Propagation::Proceed;
         };

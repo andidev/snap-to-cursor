@@ -37,7 +37,7 @@ use crate::recording::recorder::{
     RECORDING_CONTROLS_TITLE,
 };
 use crate::recording::session::{
-    Ask, EditorInit, ExportEnd, ExportStatus, JobEnd, JobId, Phase, RecSession,
+    Ask, EditorInit, ExportEnd, ExportStatus, JobEnd, JobId, Phase, RecSession, StopOutcome,
 };
 use crate::recording::settings::{RecordingConfig, RecordingSettings, StartMode};
 use crate::recording::tray::{self, menu_model, TrayMenu};
@@ -221,6 +221,18 @@ pub struct Recording {
 }
 
 impl Recording {
+    /// Done in the editor. An accepted Done of a recording saves its format (a refused GIF
+    /// doesn't); a video opened from a file, which can't be a GIF, leaves the setting alone.
+    pub fn done(&self, format: Format) -> anyhow::Result<()> {
+        let (_, opened) = self.session.done_opened(format)?;
+        if !opened {
+            if let Err(e) = self.settings.update(|c| c.format = format) {
+                eprintln!("recording: saving the format failed: {e}");
+            }
+        }
+        Ok(())
+    }
+
     pub fn new(
         session: Arc<RecSession>,
         settings: Arc<RecordingSettings>,
@@ -637,7 +649,8 @@ pub fn tray_title(
 
 /// The record shortcut: Idle opens the picker in Video mode, Ready or Countdown goes back to
 /// nothing (the same shortcut closes what it opened), Recording or Paused stops (the editor
-/// then opens), Editing asks the editor to finish. Blocks while stopping.
+/// then opens, or for a take picked with ⌥ its export starts), Editing asks the editor to
+/// finish. Blocks while stopping.
 pub fn on_record_shortcut(session: &RecSession) -> ShortcutAction {
     if session.cancel_start() {
         return ShortcutAction::Cancelled;
@@ -1612,7 +1625,7 @@ fn export_card(status: &ExportStatus, video_ext: &str, folder: &str) -> Card {
 /// An ended export's card, or `None` for a cancel (its card just goes). Done says
 /// "GIF copied" and where it was saved. Half a delivery is a failure with no buttons, in the
 /// end's note, which names the missing half. Failed offers Try again, Open in editor, and for a
-/// GIF Save as MP4.
+/// GIF Save as MP4. Done offers Edit (Open in editor) when the take skipped the editor (⌥).
 fn end_card(end: &JobEnd, video_ext: &str) -> Option<Card> {
     let format = card_format_name(end.format, video_ext);
     let (status, title, detail, actions) = match &end.export {
@@ -1640,7 +1653,14 @@ fn end_card(end: &JobEnd, video_ext: &str) -> Option<Card> {
                 crate::card::place(&folder, &name)
             });
             let title = t("rec-card-copied", &[("format", format.into())]);
-            (CardStatus::Done, title, detail, Vec::new())
+            let actions = if end.skipped_editor {
+                vec![CardAction::OpenInEditor {
+                    dir: end.dir.clone(),
+                }]
+            } else {
+                Vec::new()
+            };
+            (CardStatus::Done, title, detail, actions)
         }
     };
     Some(Card {
@@ -1730,9 +1750,12 @@ enum Redo {
     Open,
 }
 
-/// The recording cards' buttons: Cancel Export, Try again, Save as MP4 and Open in editor.
+/// The recording cards' buttons: Cancel Export, Try again, Save as MP4 and Open in editor;
+/// and Edit on a phone video's card.
 struct RecordingActions {
     rec: Arc<Recording>,
+    /// Reads an edited video's length and size.
+    media: Arc<dyn crate::media::MediaBackend>,
     /// A take was exported again or opened, from its folder.
     on_redone: Box<dyn Fn(&Path) + Send + Sync>,
 }
@@ -1747,7 +1770,18 @@ impl CardActions for RecordingActions {
             CardAction::TryAgain { dir } => (dir, Redo::Retry),
             CardAction::SaveAsMp4 { dir } => (dir, Redo::AsMp4),
             CardAction::OpenInEditor { dir } => (dir, Redo::Open),
-            CardAction::Paste { .. } => return None,
+            CardAction::Edit { file } if crate::recording::is_video_file(file) => {
+                // The editor opens on the phase change, as for Open in editor. A recording busy
+                // says so before the file is read (open_video checks again).
+                let opened = self
+                    .rec
+                    .session
+                    .ensure_idle()
+                    .and_then(|()| probe_video(self.media.as_ref(), file))
+                    .and_then(|probe| self.rec.session.open_video(file, probe));
+                return Some(opened.map(|_| ()).map_err(|e| format!("{e:#}")));
+            }
+            CardAction::Paste { .. } | CardAction::Edit { .. } => return None,
         };
         let done = self.rec.redo(dir, how).map_err(|e| format!("{e:#}"));
         if done.is_ok() {
@@ -1763,8 +1797,28 @@ pub fn card_actions(app: &AppHandle) -> Option<Arc<dyn CardActions>> {
     let handle = app.clone();
     Some(Arc::new(RecordingActions {
         rec,
+        media: Arc::new(crate::media::PlatformMedia),
         on_redone: Box::new(move |dir| expire_failed_cards(&handle, dir)),
     }))
+}
+
+/// A video's length, and its size from its first frame. A file that's gone says so.
+fn probe_video(
+    media: &dyn crate::media::MediaBackend,
+    file: &Path,
+) -> anyhow::Result<crate::recording::session::VideoProbe> {
+    anyhow::ensure!(file.is_file(), t("card-capture-gone", &[]));
+    let secs = media.video_duration_secs(file)?;
+    let frame = media
+        .video_frames(file, 1)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("the video has no frames"))?;
+    Ok(crate::recording::session::VideoProbe {
+        duration_ms: (secs * 1000.0).round() as u64,
+        width: frame.width(),
+        height: frame.height(),
+    })
 }
 
 fn take_size(init: &EditorInit) -> Option<(u32, u32)> {
@@ -2128,23 +2182,20 @@ async fn blocking<T: Send + 'static>(
 /// The picker's finish in Video mode: picking ends and the recording starts on `source`, after
 /// the countdown when it is on. `frame` is a picked window's frame (global points). Called again
 /// while ready or counting down, it changes the source (the area was resized). The ready
-/// control shows only when the start fails (its error and Record to try again).
+/// control shows only when the start fails (its error and Record to try again). `skip_editor`:
+/// the pick was made with ⌥, so Stop exports the take at once instead of opening the editor.
 #[tauri::command]
 pub async fn recording_ready(
     app: AppHandle,
     source: Source,
     frame: Option<Rect>,
+    skip_editor: Option<bool>,
 ) -> Result<(), String> {
     blocking(&app, |r| can_take_pick(r.supported(), r.session.phase())).await??;
     crate::screenshot::ui::end_pick_for_recording(&app);
     let resized = blocking(&app, move |r| {
         *r.picked_frame.lock().unwrap() = frame;
-        match r.session.phase() {
-            Phase::Ready | Phase::Countdown => r.session.set_source(source).map(|()| true),
-            // One step: no frame of the ready control shows before the countdown or the take.
-            _ => r.session.ready(source).and_then(|()| r.session.record()).map(|()| false),
-        }
-        .map_err(|e| format!("{e:#}"))
+        take_pick(&r.session, source, skip_editor).map_err(|e| format!("{e:#}"))
     })
     .await??;
     // Only phase changes and the countdown's ticks send the state: a resize while ready (after
@@ -2154,6 +2205,28 @@ pub async fn recording_ready(
         let _ = app.emit(STATE_EVENT, &st);
     }
     Ok(())
+}
+
+/// A pick (or, while ready or counting down, a resize) of `source`: true for a resize. A pick
+/// readies and records in one step, so no frame of the ready control shows before the countdown
+/// or the take; ⌥ (`skip_editor`, absent meaning no) is set once ready, so a refused ready leaves
+/// another take's alone. A resize is no pick: it changes ⌥ only when it says so.
+fn take_pick(session: &RecSession, source: Source, skip_editor: Option<bool>) -> anyhow::Result<bool> {
+    match session.phase() {
+        Phase::Ready | Phase::Countdown => {
+            session.set_source(source)?;
+            if let Some(skip) = skip_editor {
+                session.set_skip_editor(skip);
+            }
+            Ok(true)
+        }
+        _ => {
+            session.ready(source)?;
+            session.set_skip_editor(skip_editor.unwrap_or(false));
+            session.record()?;
+            Ok(false)
+        }
+    }
 }
 
 /// ● Record (or the countdown's end). On Linux the ready control goes first: the portal can't
@@ -2200,7 +2273,7 @@ pub async fn recording_cancel_countdown(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn recording_stop(app: AppHandle) -> Result<EditorInit, String> {
+pub async fn recording_stop(app: AppHandle) -> Result<StopOutcome, String> {
     blocking(&app, |r| r.session.stop().map_err(|e| format!("{e:#}"))).await?
 }
 
@@ -2408,7 +2481,7 @@ pub async fn recording_esc(app: AppHandle) -> Result<Ask, String> {
 }
 
 /// Done in the editor: the export starts in the background, the session is Idle at once,
-/// and the format becomes the saved setting.
+/// and a recording's format becomes the saved setting ([`Recording::done`]).
 #[tauri::command]
 pub async fn recording_done(
     app: AppHandle,
@@ -2417,12 +2490,7 @@ pub async fn recording_done(
 ) -> Result<(), String> {
     let picker = app.clone();
     blocking(&app, move |r| {
-        r.session.done(format).map_err(|e| format!("{e:#}"))?;
-        // Only an accepted Done changes the setting (a refused GIF doesn't).
-        if let Err(e) = r.settings.update(|c| c.format = format) {
-            eprintln!("recording: saving the format failed: {e}");
-        }
-        Ok::<_, String>(())
+        r.done(format).map_err(|e| format!("{e:#}"))
     })
     .await??;
     if then_pick == Some(true) {
@@ -2781,6 +2849,7 @@ mod tests {
             reopened: false,
             mic,
             muted: Muted::default(),
+            gif: true,
         };
         let rec = FakeRecorder::default();
         // Unsupported here: the video's own sound.
@@ -2812,6 +2881,9 @@ mod tests {
         fn to_folder(&self, p: &Path) -> anyhow::Result<PathBuf> {
             Ok(p.to_path_buf())
         }
+        fn to_folder_as(&self, _: &Path, dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
+            Ok(dir.join(name))
+        }
     }
 
     fn session(dir: &Path, recorder: Arc<FakeRecorder>) -> Arc<RecSession> {
@@ -2832,6 +2904,38 @@ mod tests {
         s.ready(Source::Display { id: 1 }).unwrap();
         s.record().unwrap();
         assert_eq!(s.phase(), Phase::Recording);
+    }
+
+    /// ⌥ at the pick survives a resize of the area while waiting for the key (which sends no
+    /// skipEditor); a pick without it opens the editor.
+    #[test]
+    fn a_resize_keeps_the_picks_skip_editor() {
+        let d = tempfile::tempdir().unwrap();
+        let settings = RecordingSettings::load(&d.path().join(RECORDING_FILE));
+        settings.update(|c| c.start = StartMode::Key).unwrap();
+        let s = RecSession::new(
+            Arc::new(Store::new(d.path().join("captures"))),
+            settings,
+            Arc::new(FakeRecorder::default()),
+            Arc::new(Plenty),
+            Arc::new(LatestCapture::default()),
+            Arc::new(NoDeliver),
+        );
+        let area = |w| Source::Area {
+            display: 1,
+            rect: Rect { x: 0.0, y: 0.0, w, h: 100.0 },
+        };
+        assert!(!take_pick(&s, area(100.0), Some(true)).unwrap());
+        assert_eq!(s.phase(), Phase::Countdown);
+        // The resize.
+        assert!(take_pick(&s, area(200.0), None).unwrap());
+        s.record().unwrap();
+        assert!(matches!(s.stop().unwrap(), StopOutcome::Exporting(_)));
+        s.wait_export();
+        // A pick without ⌥.
+        assert!(!take_pick(&s, area(100.0), None).unwrap());
+        s.record().unwrap();
+        assert!(matches!(s.stop().unwrap(), StopOutcome::Editing(_)));
     }
 
     /// A portal with no answer yet is asked again soon, then at most once a minute.
@@ -3288,6 +3392,7 @@ mod tests {
             file: None,
             partial: false,
             display: None,
+            skipped_editor: false,
         }
     }
 
@@ -3335,6 +3440,7 @@ mod tests {
             file: None,
             partial: false,
             display: None,
+            skipped_editor: false,
         }
     }
 
@@ -3360,6 +3466,23 @@ mod tests {
         assert_eq!(card.display, None);
         e.display = Some(2);
         assert_eq!(end_card(&e, "mp4").unwrap().display, Some(2));
+    }
+
+    /// A take picked with ⌥ skipped the editor: its Done card offers Edit, which reopens it.
+    #[test]
+    fn end_card_of_a_skipped_take_offers_edit() {
+        let dir = PathBuf::from("/takes/a");
+        let mut e = gif_end(&dir, Export::Ready);
+        e.skipped_editor = true;
+        let card = end_card(&e, "mp4").unwrap();
+        assert_eq!(card.status, CardStatus::Done);
+        assert_eq!(card.actions, [CardAction::OpenInEditor { dir: dir.clone() }]);
+        // Half a delivery stays a failure with no buttons; a failure keeps its own.
+        e.partial = true;
+        assert!(end_card(&e, "mp4").unwrap().actions.is_empty());
+        let mut failed = gif_end(&dir, failed_with("disk full"));
+        failed.skipped_editor = true;
+        assert_eq!(end_card(&failed, "mp4").unwrap().actions.len(), 3);
     }
 
     /// A failed stop, or an export thread that never started: with cards off, one
@@ -3497,6 +3620,7 @@ mod tests {
         let seen = redone.clone();
         let actions = RecordingActions {
             rec: rec.clone(),
+            media: Arc::new(FakeMedia(None)),
             on_redone: Box::new(move |dir: &Path| seen.lock().unwrap().push(dir.to_path_buf())),
         };
         let paste = CardAction::Paste {
@@ -3527,7 +3651,126 @@ mod tests {
             .act(&CardAction::OpenInEditor { dir: other })
             .unwrap()
             .unwrap_err();
-        assert_eq!(err, "A recording is already open");
+        assert_eq!(err, t("error-recording-open", &[]));
+    }
+
+    /// A video of 2.5 s at 320 × 180, or this error.
+    struct FakeMedia(Option<&'static str>);
+    impl crate::media::MediaBackend for FakeMedia {
+        fn decode(&self, _: &Path) -> anyhow::Result<image::DynamicImage> {
+            anyhow::bail!("not an image")
+        }
+        fn video_frames(&self, _: &Path, n: u32) -> anyhow::Result<Vec<image::DynamicImage>> {
+            if let Some(e) = self.0 {
+                anyhow::bail!("{e}");
+            }
+            Ok((0..n)
+                .map(|_| image::DynamicImage::new_rgb8(320, 180))
+                .collect())
+        }
+        fn frames_between(
+            &self,
+            _: &Path,
+            _: &[f64],
+        ) -> anyhow::Result<Vec<anyhow::Result<image::DynamicImage>>> {
+            anyhow::bail!("unused")
+        }
+        fn video_duration_secs(&self, _: &Path) -> anyhow::Result<f64> {
+            if let Some(e) = self.0 {
+                anyhow::bail!("{e}");
+            }
+            Ok(2.5)
+        }
+    }
+
+    fn edit(file: &Path) -> CardAction {
+        CardAction::Edit {
+            file: file.to_path_buf(),
+        }
+    }
+
+    #[test]
+    fn edit_opens_a_phone_video_in_the_editor() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = Arc::new(recording_for(d.path()));
+        let actions = |media| RecordingActions {
+            rec: rec.clone(),
+            media: Arc::new(media),
+            on_redone: Box::new(|_: &Path| panic!("not a take's folder")),
+        };
+        // Not a video: the screenshot side's, or nobody's.
+        assert_eq!(
+            actions(FakeMedia(None)).act(&edit(&d.path().join("a.png"))),
+            None
+        );
+        // Gone: the card says so.
+        assert_eq!(
+            actions(FakeMedia(None)).act(&edit(&d.path().join("gone.MOV"))),
+            Some(Err(t("card-capture-gone", &[])))
+        );
+        let file = d.path().join("IMG_2.MOV");
+        std::fs::write(&file, b"phone video").unwrap();
+        // Can't be read here: the card says why, and nothing opens.
+        let err = actions(FakeMedia(Some("no decoder")))
+            .act(&edit(&file))
+            .unwrap()
+            .unwrap_err();
+        assert!(err.contains("no decoder"), "{err}");
+        assert_eq!(rec.session.phase(), Phase::Idle);
+        assert_eq!(actions(FakeMedia(None)).act(&edit(&file)), Some(Ok(())));
+        let init = rec.session.editor_init().unwrap();
+        assert!(init.reopened);
+        assert_eq!(init.duration_ms, 2_500);
+        assert_eq!(take_size(&init), Some((320, 180)));
+        // The editor is open: a second Edit says so.
+        let err = actions(FakeMedia(None))
+            .act(&edit(&file))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err, t("error-recording-open", &[]));
+    }
+
+    /// A recording busy: Edit says so before reading the file, even one that can't be read.
+    #[test]
+    fn edit_while_recording_says_one_is_open_before_probing() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = Arc::new(recording_for(d.path()));
+        let actions = RecordingActions {
+            rec: rec.clone(),
+            media: Arc::new(FakeMedia(Some("no decoder"))),
+            on_redone: Box::new(|_: &Path| panic!("not a take's folder")),
+        };
+        let file = d.path().join("IMG_2.MOV");
+        std::fs::write(&file, b"phone video").unwrap();
+        recording(&rec.session);
+        let err = actions.act(&edit(&file)).unwrap().unwrap_err();
+        assert_eq!(err, t("error-recording-open", &[]));
+        assert_eq!(rec.session.phase(), Phase::Recording);
+    }
+
+    /// The format a phone video exports in (MP4, no GIF) is not the owner's choice for later
+    /// recordings; a recording's Done saves it.
+    #[test]
+    fn done_saves_the_format_only_for_a_recording() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = Arc::new(recording_for(d.path()));
+        rec.settings.update(|c| c.format = Format::Gif).unwrap();
+        let actions = RecordingActions {
+            rec: rec.clone(),
+            media: Arc::new(FakeMedia(None)),
+            on_redone: Box::new(|_: &Path| panic!("not a take's folder")),
+        };
+        let file = d.path().join("IMG_2.MOV");
+        std::fs::write(&file, b"phone video").unwrap();
+        assert_eq!(actions.act(&edit(&file)), Some(Ok(())));
+        rec.done(Format::Mp4).unwrap();
+        rec.session.wait_export();
+        assert_eq!(rec.settings.get().format, Format::Gif);
+        recording(&rec.session);
+        rec.session.stop().unwrap();
+        rec.done(Format::Mp4).unwrap();
+        rec.session.wait_export();
+        assert_eq!(rec.settings.get().format, Format::Mp4);
     }
 
     #[test]
@@ -3909,6 +4152,7 @@ mod tests {
             reopened: false,
             mic: true,
             muted: Muted::default(),
+            gif: true,
         };
         let cfg = RecordingConfig {
             format: Format::Gif,
@@ -3948,6 +4192,7 @@ mod tests {
             reopened: false,
             mic: false,
             muted: Muted::default(),
+            gif: true,
         };
         assert_eq!(
             editor_view(init, &RecordingConfig::default(), None, "MP4").take_bytes,
@@ -3975,7 +4220,7 @@ mod tests {
         s.esc();
         // A fresh take has none.
         recording(&s);
-        let init = s.stop().unwrap();
+        let init = s.stop().unwrap().editing();
         assert_eq!(
             editor_view(init, &RecordingConfig::default(), None, "MP4").failed,
             None
