@@ -1682,6 +1682,19 @@ mod tests {
     }
 
     #[test]
+    fn a_shortcut_during_an_unedited_finish_is_left_for_the_glue() {
+        // ⌥: the shortcut is pressed while the pick is being saved with no editor.
+        let f = fixture();
+        pick(&f);
+        assert_eq!(f.session.start(), StartOutcome::FinishingEditor);
+        assert_eq!(f.session.finish_unedited(), FinishOutcome::Saved { folder: "Downloads".into(), message: None });
+        assert_eq!(
+            f.session.take_pending(),
+            Some(Pending::Pick(PickerMode::Photo))
+        );
+    }
+
+    #[test]
     fn a_finish_asked_before_the_editor_opened_reaches_it_on_load() {
         // ⌘⇧1 while the pick is still being saved: the finish-request event goes out before the
         // editor window exists, so the editor learns of it from `current()` instead.

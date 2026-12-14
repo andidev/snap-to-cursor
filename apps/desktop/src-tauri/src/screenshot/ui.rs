@@ -1401,6 +1401,7 @@ pub async fn picker_finish(
                     open_editor(&app, &session);
                 } else {
                     release_keyboard_soon(&app);
+                    run_pending(&app, session);
                 }
             } else {
                 open_editor(&app, &session);
@@ -1500,17 +1501,22 @@ pub async fn screenshot_done(
         .map_err(|e| e.to_string())?;
     if !matches!(outcome, FinishOutcome::Failed(_)) {
         close_editor(&app);
-        match session.take_pending() {
-            Some(Pending::Pick(mode)) => {
-                let app = app.clone();
-                // In the mode of the shortcut that asked for the finish.
-                std::thread::spawn(move || start(&app, &session, Instant::now(), mode));
-            }
-            Some(Pending::Open { path, beside }) => open_image(&app, path, beside),
-            None => {}
-        }
+        run_pending(&app, session);
     }
     Ok(outcome)
+}
+
+/// After a finish: what a shortcut or a card asked for meanwhile (the picker, or a file to open).
+fn run_pending(app: &AppHandle, session: Arc<Session>) {
+    match session.take_pending() {
+        Some(Pending::Pick(mode)) => {
+            let app = app.clone();
+            // In the mode of the shortcut that asked for the finish.
+            std::thread::spawn(move || start(&app, &session, Instant::now(), mode));
+        }
+        Some(Pending::Open { path, beside }) => open_image(app, path, beside),
+        None => {}
+    }
 }
 
 /// The editor's Esc: the capture is deleted and the clipboard put back.
