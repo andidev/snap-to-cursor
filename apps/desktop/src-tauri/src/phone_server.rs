@@ -370,6 +370,31 @@ struct PhoneCard {
     editable: bool,
 }
 
+/// The video export passes the phone's track through with its rotation (macOS). Windows and
+/// Linux re-encode the frames unrotated, so a turned video would come out sideways.
+const EXPORT_KEEPS_ROTATION: bool = cfg!(target_os = "macos");
+
+/// Whether the card for `phone`, saved as `saved`, offers Edit. A video is probed only when a
+/// card can show: it plays when a frame comes out, and where the export drops the rotation
+/// (`keeps_rotation` false) it must be known to be upright.
+fn can_edit(
+    phone: &PhoneCard,
+    saved: &FsPath,
+    media: &dyn MediaBackend,
+    keeps_rotation: bool,
+) -> bool {
+    match phone.kind {
+        CaptureKind::Photo => crate::screenshot::open::is_editable_image(saved),
+        CaptureKind::Video => {
+            (phone.held || phone.card_on)
+                && crate::recording::is_video_file(saved)
+                && (keeps_rotation || media.video_rotation(saved) == Some(0))
+                && media.video_frames(saved, 1).is_ok_and(|f| !f.is_empty())
+        }
+        _ => false,
+    }
+}
+
 /// The card for a phone capture delivered as `r`, saved as `saved` (or why it wasn't). `None`:
 /// nothing to say. A file other than a photo or video has a card only when held.
 fn phone_card(c: &PhoneCard, r: &DeliveryResult, saved: Result<PathBuf, String>) -> Option<Card> {
@@ -1513,15 +1538,7 @@ pub(crate) async fn deliver_free(state: &PhoneState, record: CaptureRecord) -> R
             chrono::Local::now(),
         );
         if let Ok(saved) = &file {
-            phone.editable = match phone.kind {
-                CaptureKind::Photo => crate::screenshot::open::is_editable_image(saved),
-                // The computer can play it when a frame comes out.
-                CaptureKind::Video => {
-                    crate::recording::is_video_file(saved)
-                        && media.video_frames(saved, 1).is_ok_and(|f| !f.is_empty())
-                }
-                _ => false,
-            };
+            phone.editable = can_edit(&phone, saved, &*media, EXPORT_KEEPS_ROTATION);
         }
         if let Some(card) = phone_card(&phone, &r, file) {
             if card
@@ -1798,6 +1815,106 @@ mod phone_card_tests {
             Err("disk full".into()),
         );
         assert!(c.actions.is_empty());
+    }
+
+    /// A video that plays, turned by `rotation` (`None`: the backend can't tell); counts probes.
+    struct Probe {
+        rotation: Option<u32>,
+        probes: std::sync::atomic::AtomicU32,
+    }
+    impl Probe {
+        fn new(rotation: Option<u32>) -> Probe {
+            Probe {
+                rotation,
+                probes: Default::default(),
+            }
+        }
+        fn probes(&self) -> u32 {
+            self.probes.load(Ordering::SeqCst)
+        }
+    }
+    impl MediaBackend for Probe {
+        fn decode(&self, _: &FsPath) -> anyhow::Result<image::DynamicImage> {
+            anyhow::bail!("unused")
+        }
+        fn video_frames(&self, _: &FsPath, n: u32) -> anyhow::Result<Vec<image::DynamicImage>> {
+            self.probes.fetch_add(1, Ordering::SeqCst);
+            Ok((0..n)
+                .map(|_| image::DynamicImage::new_rgb8(4, 4))
+                .collect())
+        }
+        fn frames_between(
+            &self,
+            _: &FsPath,
+            _: &[f64],
+        ) -> anyhow::Result<Vec<anyhow::Result<image::DynamicImage>>> {
+            anyhow::bail!("unused")
+        }
+        fn video_duration_secs(&self, _: &FsPath) -> anyhow::Result<f64> {
+            Ok(1.0)
+        }
+        fn video_rotation(&self, _: &FsPath) -> Option<u32> {
+            self.probes.fetch_add(1, Ordering::SeqCst);
+            self.rotation
+        }
+    }
+
+    fn video(held: bool, card_on: bool) -> PhoneCard {
+        PhoneCard {
+            kind: CaptureKind::Video,
+            capture: PathBuf::from("/store/IMG.mov"),
+            agent_jpeg: None,
+            held,
+            card_on,
+            editable: false,
+        }
+    }
+
+    #[test]
+    fn a_portrait_video_is_editable_where_the_export_keeps_its_rotation() {
+        let media = Probe::new(Some(90));
+        let saved = FsPath::new("/d/IMG.mov");
+        assert!(can_edit(&video(false, true), saved, &media, true));
+        assert!(!can_edit(&video(false, true), saved, &media, false));
+    }
+
+    #[test]
+    fn an_upright_video_is_editable_everywhere() {
+        let media = Probe::new(Some(0));
+        let saved = FsPath::new("/d/IMG.mov");
+        assert!(can_edit(&video(false, true), saved, &media, false));
+        assert!(can_edit(&video(false, true), saved, &media, true));
+    }
+
+    #[test]
+    fn a_video_of_unknown_rotation_is_not_editable_where_the_export_drops_it() {
+        let media = Probe::new(None);
+        let saved = FsPath::new("/d/IMG.mov");
+        assert!(!can_edit(&video(false, true), saved, &media, false));
+        assert!(can_edit(&video(false, true), saved, &media, true));
+    }
+
+    #[test]
+    fn no_probe_when_no_card_shows() {
+        let media = Probe::new(Some(0));
+        let saved = FsPath::new("/d/IMG.mov");
+        assert!(!can_edit(&video(false, false), saved, &media, true));
+        assert!(!can_edit(&video(false, false), saved, &media, false));
+        assert_eq!(media.probes(), 0);
+        // Held, the card shows even with cards off.
+        assert!(can_edit(&video(true, false), saved, &media, true));
+    }
+
+    #[test]
+    fn a_photo_needs_no_probe() {
+        let media = Probe::new(None);
+        let photo = PhoneCard {
+            kind: CaptureKind::Photo,
+            ..video(false, true)
+        };
+        assert!(can_edit(&photo, FsPath::new("/d/IMG.jpg"), &media, false));
+        assert!(!can_edit(&photo, FsPath::new("/d/IMG.heic"), &media, false));
+        assert_eq!(media.probes(), 0);
     }
 }
 
