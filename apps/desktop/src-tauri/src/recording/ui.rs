@@ -3609,7 +3609,7 @@ mod tests {
             .act(&CardAction::OpenInEditor { dir: other })
             .unwrap()
             .unwrap_err();
-        assert_eq!(err, "A recording is already open");
+        assert_eq!(err, t("error-recording-open", &[]));
     }
 
     /// A video of 2.5 s at 320 × 180, or this error.
@@ -3685,7 +3685,7 @@ mod tests {
             .act(&edit(&file))
             .unwrap()
             .unwrap_err();
-        assert_eq!(err, "A recording is already open");
+        assert_eq!(err, t("error-recording-open", &[]));
     }
 
     /// A recording busy: Edit says so before reading the file, even one that can't be read.
@@ -3702,7 +3702,7 @@ mod tests {
         std::fs::write(&file, b"phone video").unwrap();
         recording(&rec.session);
         let err = actions.act(&edit(&file)).unwrap().unwrap_err();
-        assert_eq!(err, "A recording is already open");
+        assert_eq!(err, t("error-recording-open", &[]));
         assert_eq!(rec.session.phase(), Phase::Recording);
     }
 

@@ -41,8 +41,6 @@ pub const DISK_WARN_BYTES: u64 = 2_000_000_000;
 pub const DISK_STOP_BYTES: u64 = 500_000_000;
 pub const MIN_KEPT_MS: u64 = 1_000;
 pub const MAX_GIF_MS: u64 = 30_000;
-/// Why a take can't open while another is (the editor's and the cards' own words).
-const ALREADY_OPEN: &str = "A recording is already open";
 /// The take's frame rate.
 const FPS: u32 = 30;
 /// The title of the notification a failed export shows.
@@ -689,7 +687,7 @@ impl RecSession {
     pub fn ready(&self, source: Source) -> anyhow::Result<()> {
         anyhow::ensure!(self.recorder.supported(), unsupported());
         let mut st = self.lock();
-        anyhow::ensure!(st.phase == Phase::Idle, ALREADY_OPEN);
+        anyhow::ensure!(st.phase == Phase::Idle, t("error-recording-open", &[]));
         st.source = Some(source);
         self.set_phase(&mut st, Phase::Ready);
         Ok(())
@@ -965,19 +963,21 @@ impl RecSession {
                 Ok(id) => return Ok(StopOutcome::Exporting(id)),
                 // The take went to export, and its end, failed, was the one report: the stop
                 // itself worked.
-                Err(e) if e.is::<SpawnFailed>() => {
-                    let id = e.downcast_ref::<SpawnFailed>().map_or(0, |f| f.id);
-                    eprintln!("recording: {e:#}");
-                    return Ok(StopOutcome::Exporting(id));
-                }
-                Err(e) => {
-                    // done_locked fails only in its checks, before it takes the take: the take
-                    // is still here and the phase still the unpublished Editing. The editor
-                    // opens instead (set_phase below publishes it), never a hidden Editing.
-                    eprintln!("exporting the take at once failed, opening the editor: {e:#}");
-                    take = st.take.take().expect("done_locked keeps the take when it fails");
-                    take.skip_editor = false;
-                }
+                Err(e) => match e.downcast::<SpawnFailed>() {
+                    Ok(failed) => {
+                        eprintln!("recording: {failed:#}");
+                        return Ok(StopOutcome::Exporting(failed.id));
+                    }
+                    Err(e) => {
+                        // done_locked fails only in its checks, before it takes the take: the
+                        // take is still here and the phase still the unpublished Editing. The
+                        // editor opens instead (set_phase below publishes it), never a hidden
+                        // Editing.
+                        eprintln!("exporting the take at once failed, opening the editor: {e:#}");
+                        take = st.take.take().expect("done_locked keeps the take when it fails");
+                        take.skip_editor = false;
+                    }
+                },
             }
         }
         // Ready to paste at once, as the take is; Done copies the trimmed export over it.
@@ -1668,7 +1668,7 @@ impl RecSession {
 
     /// Opens the untrimmed take in `dir` with its trim; not while it is being saved.
     fn reopen_locked(&self, st: &mut State, dir: PathBuf) -> anyhow::Result<EditorInit> {
-        anyhow::ensure!(st.phase == Phase::Idle, ALREADY_OPEN);
+        anyhow::ensure!(st.phase == Phase::Idle, t("error-recording-open", &[]));
         anyhow::ensure!(
             !st.jobs.iter().any(|j| j.dir == dir),
             t("error-recording-still-saving", &[])
@@ -1727,7 +1727,7 @@ impl RecSession {
         if st.phase != Phase::Idle {
             drop(st);
             let _ = std::fs::remove_dir_all(&dir);
-            anyhow::bail!(ALREADY_OPEN);
+            anyhow::bail!(t("error-recording-open", &[]));
         }
         let take = Take {
             id,
@@ -1752,10 +1752,13 @@ impl RecSession {
         Ok(init)
     }
 
-    /// Fails with "A recording is already open" unless the session is Idle (Edit on a card
+    /// Fails with the "recording is already open" error unless the session is Idle (Edit on a card
     /// checks this before reading the file).
     pub fn ensure_idle(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(self.lock().phase == Phase::Idle, ALREADY_OPEN);
+        anyhow::ensure!(
+            self.lock().phase == Phase::Idle,
+            t("error-recording-open", &[])
+        );
         Ok(())
     }
 
@@ -3645,7 +3648,7 @@ mod tests {
         let file = phone_video(&r, "IMG_2.MOV");
         start(&r);
         let e = r.s.open_video(&file, probe()).unwrap_err();
-        assert!(format!("{e}").contains("already open"), "{e}");
+        assert_eq!(format!("{e}"), t("error-recording-open", &[]));
         assert_eq!(r.s.phase(), Phase::Recording);
     }
 
