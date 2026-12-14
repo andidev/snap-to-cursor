@@ -864,7 +864,8 @@ mod tests {
             crate::recording::windows_audio::first_loud(0.1, until)
         });
         std::thread::sleep(Duration::from_millis(200));
-        let audio = AudioCapture::start(None, true).expect("computer audio");
+        // App loopback leaves out this process tree, which plays the burst: every device instead.
+        let audio = AudioCapture::start_device_loopback(None).expect("computer audio");
         let (mut w, log, shared) = writer(Some(audio));
         let ticks = |w: &mut Writer<FakeTake, AudioCapture, FakeSidecar>, ms: u64| {
             let until = Instant::now() + Duration::from_millis(ms);
