@@ -373,27 +373,18 @@ struct PhoneCard {
     device: Option<String>,
 }
 
-/// The video export keeps the phone's rotation: macOS passes the track through, Windows writes
-/// the rotation into the re-encoded file. Linux re-encodes the frames unrotated, so a turned
-/// video would come out sideways.
-const EXPORT_KEEPS_ROTATION: bool = cfg!(any(target_os = "macos", target_os = "windows"));
-
 /// Whether the card for `phone`, saved as `saved`, offers Edit. A video is probed only when a
-/// card can show: it plays when a frame comes out, and where the export drops the rotation
-/// (`keeps_rotation` false) it must be known to be upright.
-fn can_edit(
-    phone: &PhoneCard,
-    saved: &FsPath,
-    media: &dyn MediaBackend,
-    keeps_rotation: bool,
-) -> bool {
+/// card can show: it plays when the frame stepper's decoder gives its first frame (on Linux
+/// GStreamer, which the editor plays and exports with). Every export keeps a phone's rotation.
+fn can_edit(phone: &PhoneCard, saved: &FsPath, media: &dyn MediaBackend) -> bool {
     match phone.kind {
         CaptureKind::Photo => crate::screenshot::open::is_editable_image(saved),
         CaptureKind::Video => {
             (phone.held || phone.card_on)
                 && crate::recording::is_video_file(saved)
-                && (keeps_rotation || media.video_rotation(saved) == Some(0))
-                && media.video_frames(saved, 1).is_ok_and(|f| !f.is_empty())
+                && media
+                    .frames_between(saved, &[0.0])
+                    .is_ok_and(|f| f.first().is_some_and(|f| f.is_ok()))
         }
         _ => false,
     }
@@ -1552,7 +1543,7 @@ pub(crate) async fn deliver_free(
             chrono::Local::now(),
         );
         if let Ok(saved) = &file {
-            phone.editable = can_edit(&phone, saved, &*media, EXPORT_KEEPS_ROTATION);
+            phone.editable = can_edit(&phone, saved, &*media);
         }
         if let Some(card) = phone_card(&phone, &r, file) {
             if card
@@ -1865,18 +1856,12 @@ mod phone_card_tests {
         assert!(c.actions.is_empty());
     }
 
-    /// A video that plays, turned by `rotation` (`None`: the backend can't tell); counts probes.
+    /// A video that plays; counts probes.
+    #[derive(Default)]
     struct Probe {
-        rotation: Option<u32>,
         probes: std::sync::atomic::AtomicU32,
     }
     impl Probe {
-        fn new(rotation: Option<u32>) -> Probe {
-            Probe {
-                rotation,
-                probes: Default::default(),
-            }
-        }
         fn probes(&self) -> u32 {
             self.probes.load(Ordering::SeqCst)
         }
@@ -1885,25 +1870,22 @@ mod phone_card_tests {
         fn decode(&self, _: &FsPath) -> anyhow::Result<image::DynamicImage> {
             anyhow::bail!("unused")
         }
-        fn video_frames(&self, _: &FsPath, n: u32) -> anyhow::Result<Vec<image::DynamicImage>> {
-            self.probes.fetch_add(1, Ordering::SeqCst);
-            Ok((0..n)
-                .map(|_| image::DynamicImage::new_rgb8(4, 4))
-                .collect())
+        fn video_frames(&self, _: &FsPath, _: u32) -> anyhow::Result<Vec<image::DynamicImage>> {
+            anyhow::bail!("unused")
         }
         fn frames_between(
             &self,
             _: &FsPath,
-            _: &[f64],
+            times: &[f64],
         ) -> anyhow::Result<Vec<anyhow::Result<image::DynamicImage>>> {
-            anyhow::bail!("unused")
+            self.probes.fetch_add(1, Ordering::SeqCst);
+            Ok(times
+                .iter()
+                .map(|_| Ok(image::DynamicImage::new_rgb8(4, 4)))
+                .collect())
         }
         fn video_duration_secs(&self, _: &FsPath) -> anyhow::Result<f64> {
             Ok(1.0)
-        }
-        fn video_rotation(&self, _: &FsPath) -> Option<u32> {
-            self.probes.fetch_add(1, Ordering::SeqCst);
-            self.rotation
         }
     }
 
@@ -1920,96 +1902,70 @@ mod phone_card_tests {
     }
 
     #[test]
-    fn a_portrait_video_is_editable_where_the_export_keeps_its_rotation() {
-        let media = Probe::new(Some(90));
-        let saved = FsPath::new("/d/IMG.mov");
-        assert!(can_edit(&video(false, true), saved, &media, true));
-        assert!(!can_edit(&video(false, true), saved, &media, false));
-    }
-
-    // macOS passes the track through and Windows writes the rotation into the export; Linux
-    // still re-encodes the frames unrotated.
-    #[test]
-    fn the_export_keeps_rotation_on_macos_and_windows() {
-        assert_eq!(
-            EXPORT_KEEPS_ROTATION,
-            cfg!(any(target_os = "macos", target_os = "windows"))
-        );
-    }
-
-    #[test]
-    fn an_upright_video_is_editable_everywhere() {
-        let media = Probe::new(Some(0));
-        let saved = FsPath::new("/d/IMG.mov");
-        assert!(can_edit(&video(false, true), saved, &media, false));
-        assert!(can_edit(&video(false, true), saved, &media, true));
-    }
-
-    #[test]
-    fn a_video_of_unknown_rotation_is_not_editable_where_the_export_drops_it() {
-        let media = Probe::new(None);
-        let saved = FsPath::new("/d/IMG.mov");
-        assert!(!can_edit(&video(false, true), saved, &media, false));
-        assert!(can_edit(&video(false, true), saved, &media, true));
+    fn a_video_that_plays_is_editable() {
+        let media = Probe::default();
+        assert!(can_edit(&video(false, true), FsPath::new("/d/IMG.mov"), &media));
+        assert!(can_edit(&video(false, true), FsPath::new("/d/IMG.mp4"), &media));
+        assert!(!can_edit(&video(false, true), FsPath::new("/d/IMG.gif"), &media));
     }
 
     #[test]
     fn no_probe_when_no_card_shows() {
-        let media = Probe::new(Some(0));
+        let media = Probe::default();
         let saved = FsPath::new("/d/IMG.mov");
-        assert!(!can_edit(&video(false, false), saved, &media, true));
-        assert!(!can_edit(&video(false, false), saved, &media, false));
+        assert!(!can_edit(&video(false, false), saved, &media));
         assert_eq!(media.probes(), 0);
         // Held, the card shows even with cards off.
-        assert!(can_edit(&video(true, false), saved, &media, true));
+        assert!(can_edit(&video(true, false), saved, &media));
     }
 
-    /// An upright video whose first frame comes out as `frames` says.
-    struct Frames(fn() -> anyhow::Result<Vec<image::DynamicImage>>);
+    /// A video whose frames come out as `stepped` says; its stills (ffmpeg's, on Linux) always do.
+    struct Frames(fn() -> anyhow::Result<Vec<anyhow::Result<image::DynamicImage>>>);
     impl MediaBackend for Frames {
         fn decode(&self, _: &FsPath) -> anyhow::Result<image::DynamicImage> {
             anyhow::bail!("unused")
         }
-        fn video_frames(&self, _: &FsPath, _: u32) -> anyhow::Result<Vec<image::DynamicImage>> {
-            (self.0)()
+        fn video_frames(&self, _: &FsPath, n: u32) -> anyhow::Result<Vec<image::DynamicImage>> {
+            Ok((0..n)
+                .map(|_| image::DynamicImage::new_rgb8(2, 2))
+                .collect())
         }
         fn frames_between(
             &self,
             _: &FsPath,
             _: &[f64],
         ) -> anyhow::Result<Vec<anyhow::Result<image::DynamicImage>>> {
-            anyhow::bail!("unused")
+            (self.0)()
         }
         fn video_duration_secs(&self, _: &FsPath) -> anyhow::Result<f64> {
             Ok(1.0)
         }
-        fn video_rotation(&self, _: &FsPath) -> Option<u32> {
-            Some(0)
-        }
     }
 
+    // The editor plays with the frame stepper's decoder (GStreamer on Linux): a video only
+    // ffmpeg reads, such as H.264 on a Linux without gstreamer1.0-libav, gets no Edit.
     #[test]
     fn a_video_that_does_not_decode_is_not_editable() {
         let saved = FsPath::new("/d/IMG.mov");
-        let broken = Frames(|| anyhow::bail!("no decoder"));
+        let unopened = Frames(|| anyhow::bail!("no decoder"));
+        let no_frame = Frames(|| Ok(vec![Err(anyhow::anyhow!("no frame there"))]));
         let empty = Frames(|| Ok(vec![]));
-        let plays = Frames(|| Ok(vec![image::DynamicImage::new_rgb8(2, 2)]));
-        for keeps in [true, false] {
-            assert!(!can_edit(&video(false, true), saved, &broken, keeps));
-            assert!(!can_edit(&video(false, true), saved, &empty, keeps));
-            assert!(can_edit(&video(false, true), saved, &plays, keeps));
-        }
+        let plays = Frames(|| Ok(vec![Ok(image::DynamicImage::new_rgb8(2, 2))]));
+        assert!(!can_edit(&video(false, true), saved, &unopened));
+        assert!(!can_edit(&video(false, true), saved, &no_frame));
+        assert!(!can_edit(&video(false, true), saved, &empty));
+        assert!(can_edit(&video(false, true), saved, &plays));
     }
 
     #[test]
     fn a_photo_needs_no_probe() {
-        let media = Probe::new(None);
+        let media = Probe::default();
         let photo = PhoneCard {
             kind: CaptureKind::Photo,
             ..video(false, true)
         };
-        assert!(can_edit(&photo, FsPath::new("/d/IMG.jpg"), &media, false));
-        assert!(!can_edit(&photo, FsPath::new("/d/IMG.heic"), &media, false));
+        assert!(can_edit(&photo, FsPath::new("/d/IMG.jpg"), &media));
+        assert!(!can_edit(&photo, FsPath::new("/d/IMG.heic"), &media));
         assert_eq!(media.probes(), 0);
     }
 }

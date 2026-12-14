@@ -156,7 +156,8 @@ fn is_heic(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// A WebM (our screen recordings): decoded with GStreamer, not ffmpeg.
+/// A WebM (our screen recordings): its length is read with GStreamer, not ffprobe. Frame
+/// stepping is GStreamer's for every video.
 fn is_webm(path: &Path) -> bool {
     path.extension()
         .and_then(OsStr::to_str)
@@ -196,10 +197,8 @@ impl MediaBackend for LinuxMedia {
         path: &Path,
         times_s: &[f64],
     ) -> anyhow::Result<Vec<anyhow::Result<DynamicImage>>> {
-        if is_webm(path) {
-            return crate::recording::linux_gst::frames_between(path, times_s);
-        }
-        Err(MissingCodec("Frame stepping is not supported on this system yet.".into()).into())
+        // GStreamer, as the editor plays and exports it: a phone's video steps upright too.
+        crate::recording::linux_gst::frames_between(path, times_s)
     }
 
     fn video_duration_secs(&self, path: &Path) -> anyhow::Result<f64> {

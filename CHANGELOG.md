@@ -18,8 +18,9 @@ All notable changes to SnapToCursor are listed here. The format follows
 ### Changed
 
 - SnapToCursor opens no network port until you connect a phone, so Windows no longer asks about the firewall at first launch.
-- On Windows, a portrait or upside-down video from the phone now offers Edit too, and its
-  `<name> edited.mp4` plays the right way up.
+- On Windows and Linux, a portrait or upside-down video from the phone now offers Edit too, and
+  its `<name> edited` copy plays the right way up. On Linux, Edit on a phone video needs
+  GStreamer's H.264 decoder (`gstreamer1.0-libav` on Ubuntu).
 
 ### Fixed
 

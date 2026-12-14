@@ -174,6 +174,36 @@ pub fn export_is_mp4(out: &std::path::Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
 }
 
+/// The clockwise turn (0, 90, 180 or 270) a video's `image-orientation` tag asks for on
+/// display: how GStreamer reads a phone's rotation. A mirrored or unknown one is 0.
+pub fn orientation_turn(tag: Option<&str>) -> u32 {
+    match tag {
+        Some("rotate-90") => 90,
+        Some("rotate-180") => 180,
+        Some("rotate-270") => 270,
+        _ => 0,
+    }
+}
+
+/// videoflip's `video-direction` that turns frames clockwise by `turn`; None for 0.
+pub fn flip_direction(turn: u32) -> Option<&'static str> {
+    match turn {
+        90 => Some("90r"),
+        180 => Some("180"),
+        270 => Some("90l"),
+        _ => None,
+    }
+}
+
+/// The size of `w`×`h` frames once turned by `turn`.
+pub fn turned_size(w: u32, h: u32, turn: u32) -> (u32, u32) {
+    if turn % 180 == 90 {
+        (h, w)
+    } else {
+        (w, h)
+    }
+}
+
 /// A ScreenCast stream: its PipeWire node, and its position and size in the compositor's
 /// layout when the portal says.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -419,6 +449,25 @@ mod tests {
         assert!(export_is_mp4(std::path::Path::new("/a/VIDEO.MP4")));
         assert!(!export_is_mp4(std::path::Path::new("/a/video.webm")));
         assert!(!export_is_mp4(std::path::Path::new("/a/video")));
+    }
+
+    #[test]
+    fn a_phone_rotation_turns_the_frames_clockwise() {
+        assert_eq!(orientation_turn(Some("rotate-90")), 90);
+        assert_eq!(orientation_turn(Some("rotate-180")), 180);
+        assert_eq!(orientation_turn(Some("rotate-270")), 270);
+        // A screen recording has no tag; a mirror is not a phone's.
+        for tag in [None, Some("rotate-0"), Some("flip-rotate-90"), Some("")] {
+            assert_eq!(orientation_turn(tag), 0, "{tag:?}");
+        }
+        assert_eq!(flip_direction(0), None);
+        assert_eq!(flip_direction(90), Some("90r"));
+        assert_eq!(flip_direction(180), Some("180"));
+        assert_eq!(flip_direction(270), Some("90l"));
+        assert_eq!(turned_size(640, 360, 0), (640, 360));
+        assert_eq!(turned_size(640, 360, 90), (360, 640));
+        assert_eq!(turned_size(640, 360, 180), (640, 360));
+        assert_eq!(turned_size(640, 360, 270), (360, 640));
     }
 
     fn stream(node: u32, place: Option<(i32, i32)>) -> StreamInfo {
