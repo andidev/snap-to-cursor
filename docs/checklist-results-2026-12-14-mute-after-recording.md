@@ -30,6 +30,8 @@ Not checked here:
 
 ## Windows and Linux
 
-Not run yet. Before merge, on the Windows host and in the Linux VM:
-- `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml -- --ignored win_` (Windows) / `-- --ignored lx_` (Linux).
-- The same end-to-end steps as above, including that the Linux editor loads both lanes (the CORS fix).
+Run on the owner's test machine on 2026-12-14 (head `10d353a`); full tables are in the PR #126 comments.
+
+- **Windows 11:** unit and integration tests pass. `--ignored win_` passes once #127's loopback heap-corruption fix is in, which is now merged here. End to end: the per-source files last as long as the take; a headless pause keeps computer audio aligned; mute computer audio, then mute both, export as on the Mac; a portrait phone video stays upright.
+- **Ubuntu 24.04 VM:** unit tests and `--ignored lx_` (32/32) pass. The per-source files line up with the take to within 1 ms across a pause, both lanes load (the CORS fix), and both exports are right. The editor's preview let muted computer audio come back partway through playback (WebKitGTK unmuting the `<video>`); fixed in `5516887` and checked in 8 of 8 playbacks. The phone-video export was not run by hand; `lx_export_keeps_a_phone_video_upright` passes.
+- **Not checked on any system:** the mic staying in sync across a pause with a person speaking. Computer audio was checked across a pause on all three.
