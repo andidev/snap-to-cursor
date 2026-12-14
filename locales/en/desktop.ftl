@@ -173,6 +173,9 @@ rec-saved-not-copied = Recording saved, not copied
 rec-saved-not-copied-text = Saved to { $folder }. Couldn't copy it: { $error }
 rec-reopen-failed-title = Couldn't open the recording
 rec-cannot-record-title = Can't record the screen
+# Done in the editor, refused: a GIF of a video opened from a file, or longer than 30 s.
+rec-gif-only-screen = GIFs are made from screen recordings only
+rec-gif-too-long = GIFs are kept under 30 s; trim to enable
 error-save-microphone = Could not save the microphone: { $error }
 error-recording-open = A recording is already open
 error-recording-still-saving = That recording is still being saved

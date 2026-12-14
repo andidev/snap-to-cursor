@@ -1320,10 +1320,10 @@ impl RecSession {
         let take = st.take.as_mut().expect("a take while editing");
         let trim = take.media().trim;
         if format == Format::Gif && take.save_as().is_some() {
-            anyhow::bail!("GIFs are made from screen recordings only");
+            anyhow::bail!(t("rec-gif-only-screen", &[]));
         }
         if format == Format::Gif && trim.end_ms - trim.start_ms > MAX_GIF_MS {
-            anyhow::bail!("GIFs are kept under 30 s; trim to enable");
+            anyhow::bail!(t("rec-gif-too-long", &[]));
         }
         let mut take = st.take.take().expect("a take while editing");
         let skip_editor = take.skip_editor;
@@ -3683,6 +3683,7 @@ mod tests {
         let init = r.s.open_video(&file, probe()).unwrap();
         assert!(!init.gif);
         let e = r.s.done(Format::Gif).unwrap_err();
+        assert_eq!(e.to_string(), t("rec-gif-only-screen", &[]));
         assert_eq!(e.to_string(), "GIFs are made from screen recordings only");
         assert_eq!(r.s.phase(), Phase::Editing);
         // Screen recordings, fresh or reopened, still offer one.
@@ -3716,6 +3717,16 @@ mod tests {
             ["IMG_2 edited.mp4", "IMG_2.MOV"]
         );
         assert!(r.deliver.folder.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_gif_over_30s_is_refused_in_the_owners_language() {
+        let r = rig();
+        take(&r, 31_000);
+        let e = r.s.done(Format::Gif).unwrap_err();
+        assert_eq!(e.to_string(), t("rec-gif-too-long", &[]));
+        assert_eq!(e.to_string(), "GIFs are kept under 30 s; trim to enable");
+        assert_eq!(r.s.phase(), Phase::Editing);
     }
 
     /// The app quit and started again: a new session on the same captures.
