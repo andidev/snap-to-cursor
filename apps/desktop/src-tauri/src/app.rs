@@ -472,6 +472,7 @@ pub fn run() {
             crate::recording::ui::recording_editor_init,
             crate::recording::ui::recording_editor_audio,
             crate::recording::ui::recording_set_trim,
+            crate::recording::ui::recording_set_muted,
             crate::recording::ui::recording_esc,
             crate::recording::ui::recording_done,
             crate::recording::ui::recording_toggle_mic,

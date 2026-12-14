@@ -97,6 +97,15 @@ fn content_type(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()) {
         Some("mov") => "video/quicktime",
         Some("mp4") => "video/mp4",
+        // A take's mic or computer sound beside it (Linux sidecars) is audio, not video.
+        Some("webm")
+            if matches!(
+                path.file_stem().and_then(|s| s.to_str()),
+                Some("mic" | "computer")
+            ) =>
+        {
+            "audio/webm"
+        }
         Some("webm") => "video/webm",
         Some("m4a") => "audio/mp4",
         Some("gif") => "image/gif",
@@ -162,8 +171,9 @@ pub fn respond(captures_dir: &Path, rel: &str, range: Option<&str>) -> Response<
     let kind = content_type(&path);
     // No range (or one this doesn't understand): the whole file when it fits in one chunk,
     // else its first chunk as `bytes=0-` would get.
-    // The editor reads a take's sound (`audio.m4a`) whole, with a plain fetch.
-    let whole_ok = kind == "audio/mp4";
+    // The editor reads a take's sound (`audio.m4a`, the mic and computer sidecars) whole, with
+    // a plain fetch.
+    let whole_ok = kind.starts_with("audio/");
     let range = match range.map(|r| parse_range(r, len)) {
         None | Some(Ok(None)) if len > MAX_CHUNK && !whole_ok => Some(Ok(Some((0, MAX_CHUNK - 1)))),
         r => r,
@@ -401,6 +411,22 @@ mod tests {
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(r.body().len() as u64, len);
         assert_eq!(header(&r, "Content-Type"), Some("audio/mp4"));
+    }
+
+    /// The editor decodes a take's mic and computer sidecars with one plain fetch each.
+    #[test]
+    fn audio_sidecars_are_served_whole() {
+        let (_d, caps) = store();
+        let len = MAX_CHUNK + 10;
+        std::fs::write(caps.join("rec_1/computer.webm"), vec![7u8; len as usize]).unwrap();
+        let r = respond(&caps, "rec_1/computer.webm", None);
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.body().len() as u64, len);
+        assert_eq!(header(&r, "Content-Type"), Some("audio/webm"));
+        std::fs::write(caps.join("rec_1/take.webm"), vec![7u8; len as usize]).unwrap();
+        let video = respond(&caps, "rec_1/take.webm", None);
+        assert_eq!(video.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(header(&video, "Content-Type"), Some("video/webm"));
     }
 
     #[test]

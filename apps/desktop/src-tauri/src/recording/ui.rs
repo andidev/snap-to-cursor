@@ -30,7 +30,8 @@ use crate::delivery::{folder_display_name, DeliverySettings, LatestCapture};
 use crate::notify::{Notifier, TauriNotifier};
 use crate::recording::deliver::platform_deliver;
 use crate::recording::keys::{self, Key};
-use crate::recording::model::{Export, Format, Source, Trim};
+use crate::recording::model::{Export, Format, Muted, Source, Trim};
+use crate::recording::sidecar;
 use crate::recording::recorder::{
     mic_devices, platform_recorder, DiskSpace, MicDevice, Permission, Recorder,
     RECORDING_CONTROLS_TITLE,
@@ -2257,6 +2258,18 @@ pub struct EditorView {
     /// The mic's level, one byte per [`crate::recording::session::LEVEL_SLOT_MS`] of take time
     /// (empty without the mic, or for a take from before), for the waveform under the frames.
     pub levels: Vec<u8>,
+    /// The mic and computer sound each alone, when the take has both beside it (else `None`:
+    /// no mute buttons).
+    pub sidecars: Option<SidecarUrls>,
+    /// What is muted for the export (saved in the take's record).
+    pub muted: Muted,
+}
+
+/// Where the editor plays a take's two sources from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SidecarUrls {
+    pub mic: String,
+    pub computer: String,
 }
 
 /// The container the export is called in the editor: `WebM` when the recorder exports WebM.
@@ -2276,11 +2289,9 @@ pub fn editor_view(
     folder: Option<&Path>,
     video_label: &'static str,
 ) -> EditorView {
-    let video_url = init
-        .take
-        .parent()
-        .and_then(Path::parent)
-        .and_then(|captures| crate::recording::serve::file_url(captures, &init.take));
+    let captures = init.take.parent().and_then(Path::parent);
+    let video_url =
+        captures.and_then(|captures| crate::recording::serve::file_url(captures, &init.take));
     let (width, height) = take_size(&init).unwrap_or((0, 0));
     let take_bytes = std::fs::metadata(&init.take).map_or(0, |m| m.len());
     let failed = init
@@ -2297,8 +2308,24 @@ pub fn editor_view(
         .parent()
         .and_then(|d| std::fs::read(d.join(crate::recording::session::LEVELS_FILE)).ok())
         .unwrap_or_default();
+    let dir = init.take.parent();
+    let sidecars = dir.zip(captures).and_then(|(dir, captures)| {
+        let url = |t| {
+            sidecar::path(dir, t).and_then(|p| crate::recording::serve::file_url(captures, &p))
+        };
+        Some(SidecarUrls {
+            mic: url(sidecar::Track::Mic)?,
+            computer: url(sidecar::Track::Computer)?,
+        })
+    });
+    let muted = dir
+        .and_then(|d| Store::read_recording_record(d).ok())
+        .and_then(|r| r.media)
+        .map_or_else(Muted::default, |m| m.muted);
     EditorView {
         init,
+        sidecars,
+        muted,
         levels,
         video_url,
         width,
@@ -2365,6 +2392,20 @@ pub async fn recording_set_trim(
     end_ms: u64,
 ) -> Result<Trim, String> {
     blocking(&app, move |r| set_trim(&r.session, start_ms, end_ms)).await
+}
+
+/// Mutes the mic and/or computer audio of the take in the editor for its export. Returns what
+/// is saved; an error when the take has no sidecars to mute.
+#[tauri::command]
+pub async fn recording_set_muted(
+    app: AppHandle,
+    mic: bool,
+    computer: bool,
+) -> Result<Muted, String> {
+    let m = Muted { mic, computer };
+    blocking(&app, move |r| r.session.set_muted(m).map_err(|e| e.to_string()))
+        .await
+        .and_then(|r| r)
 }
 
 /// Esc in the editor.
@@ -2643,7 +2684,7 @@ mod tests {
     use super::*;
 
     use crate::recording::deliver::Deliver;
-    use crate::recording::model::Audio;
+    use crate::recording::model::{Audio, Muted};
     use crate::recording::recorder::{FreeSpace, RecorderEvent, StartOptions, TakeInfo};
     use std::path::PathBuf;
     use std::sync::atomic::AtomicUsize;
@@ -3943,5 +3984,62 @@ mod tests {
             editor_view(init, &RecordingConfig::default(), None, "MP4").failed,
             None
         );
+    }
+
+    fn take_with_sidecars(files: &[&str]) -> (tempfile::TempDir, Arc<FakeRecorder>, Arc<RecSession>) {
+        let d = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(FakeRecorder::default());
+        let s = session(d.path(), recorder.clone());
+        recording(&s);
+        s.stop().unwrap();
+        let dir = recorder.dir.lock().unwrap().clone().unwrap();
+        std::fs::write(dir.join("take.mov"), b"mov").unwrap();
+        for f in files {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        (d, recorder, s)
+    }
+
+    #[test]
+    fn editor_view_lists_both_sidecars() {
+        let (_d, rec, s) = take_with_sidecars(&["mic.m4a", "computer.m4a"]);
+        let init = s.editor_init().unwrap();
+        let v = editor_view(init, &RecordingConfig::default(), None, "MP4");
+        let dir = rec.dir.lock().unwrap().clone().unwrap();
+        let name = dir.file_name().unwrap().to_str().unwrap().to_string();
+        let urls = v.sidecars.clone().expect("both sidecars");
+        assert!(urls.mic.ends_with(&format!("/{name}/mic.m4a")), "{}", urls.mic);
+        assert_eq!(
+            crate::recording::serve::rec_path(&urls.computer),
+            Some(format!("{name}/computer.m4a"))
+        );
+        assert_eq!(v.muted, Muted::default());
+        let json = serde_json::to_value(&v).unwrap();
+        assert_eq!(json["muted"]["mic"], false);
+        assert!(json["sidecars"]["computer"].is_string());
+
+        let (_d, _rec, s) = take_with_sidecars(&["mic.m4a"]);
+        let init = s.editor_init().unwrap();
+        let v = editor_view(init, &RecordingConfig::default(), None, "MP4");
+        assert_eq!(v.sidecars, None);
+        assert!(serde_json::to_value(&v).unwrap()["sidecars"].is_null());
+    }
+
+    /// Reopened after a failed export: the lanes come back with the same mutes.
+    #[test]
+    fn editor_view_keeps_the_mutes() {
+        let (_d, rec, s) = take_with_sidecars(&["mic.m4a", "computer.m4a"]);
+        rec.fail_export.store(true, Ordering::SeqCst);
+        s.set_muted(Muted {
+            mic: true,
+            computer: false,
+        })
+        .unwrap();
+        s.done(Format::Mp4).unwrap();
+        s.wait_export();
+        let init = s.reopen_last().unwrap();
+        let v = editor_view(init, &RecordingConfig::default(), None, "MP4");
+        assert!(v.muted.mic && !v.muted.computer);
+        assert!(v.sidecars.is_some());
     }
 }

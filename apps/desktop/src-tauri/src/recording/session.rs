@@ -1164,12 +1164,20 @@ impl RecSession {
     pub fn set_muted(&self, m: Muted) -> anyhow::Result<Muted> {
         let mut st = self.lock();
         anyhow::ensure!(st.phase == Phase::Editing, "Nothing is open in the editor");
-        let take = st.take.as_mut().expect("a take while editing");
-        let dir = take.record.path.parent().map(Path::to_path_buf);
+        let dir = st
+            .take
+            .as_ref()
+            .expect("a take while editing")
+            .record
+            .path
+            .parent()
+            .map(Path::to_path_buf);
         anyhow::ensure!(
             dir.is_some_and(|d| sidecar::both(&d)),
             "This recording's sources can't be muted separately"
         );
+        st.ask = Ask::None;
+        let take = st.take.as_mut().expect("a take while editing");
         take.media().muted = m;
         Ok(m)
     }
@@ -2564,6 +2572,61 @@ mod tests {
             Some(ExportAudio::Only(dir.join("computer.m4a")))
         );
         assert_eq!(record(&dir).media.unwrap().muted, m);
+    }
+
+    #[test]
+    fn set_muted_is_refused_with_only_one_sidecar() {
+        let r = rig();
+        let (dir, _) = take(&r, 5_000);
+        std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
+        assert!(r
+            .s
+            .set_muted(Muted {
+                mic: true,
+                computer: false
+            })
+            .is_err());
+        assert_eq!(record(&dir).media.unwrap().muted, Muted::default());
+    }
+
+    /// Changing a mute answers an open "Esc again?" as a trim does.
+    #[test]
+    fn set_muted_clears_a_pending_ask() {
+        let r = rig();
+        let (dir, _) = take(&r, 20_000);
+        std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
+        std::fs::write(dir.join("computer.m4a"), b"x").unwrap();
+        assert_eq!(r.s.esc(), Ask::EscAgain);
+        r.s.set_muted(Muted {
+            mic: true,
+            computer: false,
+        })
+        .unwrap();
+        // The second Esc asks again instead of discarding.
+        assert_eq!(r.s.esc(), Ask::EscAgain);
+        assert_eq!(r.s.phase(), Phase::Editing);
+    }
+
+    /// A kept sidecar that has gone missing by Done is a failed export, not a panic.
+    #[test]
+    fn a_missing_kept_sidecar_fails_the_export() {
+        let r = rig();
+        let (dir, _) = take(&r, 5_000);
+        std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
+        std::fs::write(dir.join("computer.m4a"), b"x").unwrap();
+        r.s.set_muted(Muted {
+            mic: true,
+            computer: false,
+        })
+        .unwrap();
+        std::fs::remove_file(dir.join("computer.m4a")).unwrap();
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        let Export::Failed { reason } = record(&dir).media.unwrap().export else {
+            panic!("the export should have failed");
+        };
+        assert!(reason.contains("computer"), "{reason}");
+        assert!(dir.join("take.mov").exists());
     }
 
     #[test]
