@@ -145,7 +145,7 @@ exported file; it needs no change.
 
 ### Housekeeping
 
-- Sidecars and `computer_levels.bin` live in the take's folder and go wherever the take goes
+- Sidecars live in the take's folder (beside `levels.bin`) and go wherever the take goes
   (cleanup, history, delete).
 
 ## Constraints
