@@ -175,24 +175,48 @@ fn build_targets(cap: &PasteInput) -> anyhow::Result<Vec<(&'static str, Vec<u8>)
 }
 
 /// Serves recordings put on the clipboard as files; made on the first one, then kept for the
-/// app's lifetime, like the paste delivery's owner.
-static FILE_OWNER: Mutex<Option<ClipboardOwner>> = Mutex::new(None);
+/// app's lifetime, like the paste delivery's owner. With it, the file it serves and the
+/// owner's generation right after it took the clipboard: an unchanged generation means the
+/// clipboard still holds that file.
+static FILE_OWNER: Mutex<Option<(ClipboardOwner, Option<(PathBuf, i64)>)>> = Mutex::new(None);
 
 /// Puts `path` on the clipboard as a file: `text/uri-list`, `x-special/gnome-copied-files` and
 /// the path as text, so a file manager, a chat app or a terminal can paste it.
 pub fn write_file_clipboard(path: &Path) -> anyhow::Result<()> {
-    let targets = super::linux_rules::file_clipboard_targets(&absolute(path));
+    let path = absolute(path);
+    let targets = super::linux_rules::file_clipboard_targets(&path);
     let mut owner = FILE_OWNER.lock().unwrap_or_else(|e| e.into_inner());
     if owner.is_none() {
-        *owner = Some(
+        *owner = Some((
             ClipboardOwner::start(current_session()).context("could not open the clipboard")?,
-        );
+            None,
+        ));
     }
+    let (owner, last) = owner.as_mut().ok_or_else(|| anyhow!("no clipboard"))?;
+    *last = None;
     owner
-        .as_ref()
-        .ok_or_else(|| anyhow!("no clipboard"))?
         .set(targets)
-        .context("could not put the recording on the clipboard")
+        .context("could not put the recording on the clipboard")?;
+    *last = Some((path, owner.generation()));
+    Ok(())
+}
+
+/// Empties the clipboard if it still holds `path` as [`write_file_clipboard`] put it there
+/// (nothing else was copied since); else leaves it alone.
+pub fn clear_file_clipboard(path: &Path) -> anyhow::Result<()> {
+    let path = absolute(path);
+    let mut owner = FILE_OWNER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((owner, last)) = owner.as_mut() else {
+        return Ok(());
+    };
+    if last.as_ref() != Some(&(path, owner.generation())) {
+        return Ok(());
+    }
+    *last = None;
+    // No targets: owned, offering nothing.
+    owner
+        .set_targets(Vec::new())
+        .context("could not clear the clipboard")
 }
 
 fn png_from(jpeg: &[u8]) -> Option<Vec<u8>> {

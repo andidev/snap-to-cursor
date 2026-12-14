@@ -1464,6 +1464,7 @@ impl RecSession {
             }
             Err(e) => {
                 let reason = format!("{e:#}");
+                self.forget_muted_take(&dir, rec.media.as_ref().expect("media").muted);
                 rec.media.as_mut().expect("media").export = Export::Failed {
                     reason: reason.clone(),
                 };
@@ -1485,6 +1486,17 @@ impl RecSession {
             display: job.display,
             skipped_editor: job.skipped_editor,
         });
+    }
+
+    /// A take with a source muted whose export didn't reach the clipboard: the clipboard gives
+    /// up the untrimmed take copied at Stop (if it still holds it), which has every sound in it.
+    fn forget_muted_take(&self, dir: &Path, muted: Muted) {
+        if muted.is_none() {
+            return;
+        }
+        if let Err(e) = self.deliver.clear_clipboard_file(&crate::recording::take_path(dir)) {
+            eprintln!("taking the muted take off the clipboard failed: {e:#}");
+        }
     }
 
     /// Export, then motion and the contact sheet, then delivery (beside `save_as` when given,
@@ -1557,6 +1569,9 @@ impl RecSession {
         // Both: copied as a file, ready to paste, and saved, ready to use. A failed half is said
         // in the note; only both failing fails the export.
         let copied = self.deliver.clipboard_file(&out);
+        if copied.is_err() {
+            self.forget_muted_take(dir, rec.media.as_ref().expect("media").muted);
+        }
         let saved = match save_as {
             Some(original) => self.deliver.to_folder_as(
                 &out,
@@ -2097,8 +2112,14 @@ mod tests {
         folder: Mutex<Vec<PathBuf>>,
         fail_copy: std::sync::atomic::AtomicBool,
         fail_save: std::sync::atomic::AtomicBool,
+        /// The files asked to be taken off the clipboard (if it still held them).
+        cleared: Mutex<Vec<PathBuf>>,
     }
     impl Deliver for FakeDeliver {
+        fn clear_clipboard_file(&self, path: &Path) -> anyhow::Result<()> {
+            self.cleared.lock().unwrap().push(path.to_path_buf());
+            Ok(())
+        }
         fn clipboard_file(&self, path: &Path) -> anyhow::Result<()> {
             anyhow::ensure!(!self.fail_copy.load(Ordering::SeqCst), "no clipboard");
             self.clipboard.lock().unwrap().push(path.to_path_buf());
@@ -2840,6 +2861,64 @@ mod tests {
             Some(ExportAudio::Only(dir.join("computer.m4a")))
         );
         assert_eq!(record(&dir).media.unwrap().muted, m);
+    }
+
+    /// A muted take whose export fails: the clipboard (holding the untrimmed take since Stop,
+    /// with every sound in it) gives the take up; the failure is said as ever.
+    #[test]
+    fn a_muted_takes_failed_export_takes_it_off_the_clipboard() {
+        let r = rig();
+        *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
+        let (dir, _) = take(&r, 5_000);
+        assert_eq!(*r.deliver.clipboard.lock().unwrap(), vec![dir.join("take.mov")]);
+        std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
+        std::fs::write(dir.join("computer.m4a"), b"x").unwrap();
+        r.s.set_muted(Muted {
+            mic: true,
+            computer: false,
+        })
+        .unwrap();
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert_eq!(*r.deliver.cleared.lock().unwrap(), vec![dir.join("take.mov")]);
+        assert_eq!(
+            record(&dir).media.unwrap().export,
+            Export::Failed {
+                reason: "disk full".into()
+            }
+        );
+    }
+
+    /// The export worked but couldn't be copied: the clipboard still holds the take, so a
+    /// muted take gives it up there too.
+    #[test]
+    fn a_muted_takes_failed_copy_takes_it_off_the_clipboard() {
+        let r = rig();
+        let (dir, _) = take(&r, 5_000);
+        std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
+        std::fs::write(dir.join("computer.m4a"), b"x").unwrap();
+        r.s.set_muted(Muted {
+            mic: false,
+            computer: true,
+        })
+        .unwrap();
+        r.deliver.fail_copy.store(true, Ordering::SeqCst);
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert_eq!(*r.deliver.cleared.lock().unwrap(), vec![dir.join("take.mov")]);
+        assert_eq!(record(&dir).media.unwrap().export, Export::Ready);
+    }
+
+    /// Nothing muted: a failed export leaves the clipboard's take, as before.
+    #[test]
+    fn an_unmuted_takes_failed_export_keeps_the_clipboard() {
+        let r = rig();
+        *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
+        let (dir, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert!(r.deliver.cleared.lock().unwrap().is_empty());
+        assert_eq!(*r.deliver.clipboard.lock().unwrap(), vec![dir.join("take.mov")]);
     }
 
     /// A take reopened after a failed export keeps its saved mute: the next Done exports

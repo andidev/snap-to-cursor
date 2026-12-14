@@ -11,6 +11,9 @@ use crate::delivery::{
 
 pub trait Deliver: Send + Sync {
     fn clipboard_file(&self, path: &Path) -> anyhow::Result<()>;
+    /// Empties the clipboard if it still holds `path` as [`Self::clipboard_file`] put it there
+    /// (nothing copied since); else leaves it alone.
+    fn clear_clipboard_file(&self, path: &Path) -> anyhow::Result<()>;
     fn to_folder(&self, path: &Path) -> anyhow::Result<PathBuf>;
     /// A copy named `name` in `dir`; a name taken gets ` (2)`, ` (3)`, …
     fn to_folder_as(&self, path: &Path, dir: &Path, name: &str) -> anyhow::Result<PathBuf>;
@@ -52,6 +55,26 @@ impl Deliver for PlatformDeliver {
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     fn clipboard_file(&self, _path: &Path) -> anyhow::Result<()> {
         anyhow::bail!("Copying a file to the clipboard is not supported yet on this system")
+    }
+
+    #[cfg(target_os = "macos")]
+    fn clear_clipboard_file(&self, path: &Path) -> anyhow::Result<()> {
+        crate::delivery::macos::clear_file_clipboard(path)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn clear_clipboard_file(&self, path: &Path) -> anyhow::Result<()> {
+        crate::delivery::windows::clear_file_clipboard(path)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn clear_clipboard_file(&self, path: &Path) -> anyhow::Result<()> {
+        crate::delivery::linux::clear_file_clipboard(path)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    fn clear_clipboard_file(&self, _path: &Path) -> anyhow::Result<()> {
+        Ok(())
     }
 
     /// A timestamped copy in the custom folder, or Downloads when none is set or it fails.

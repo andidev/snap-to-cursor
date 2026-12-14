@@ -2881,6 +2881,9 @@ mod tests {
         fn clipboard_file(&self, _: &Path) -> anyhow::Result<()> {
             Ok(())
         }
+        fn clear_clipboard_file(&self, _: &Path) -> anyhow::Result<()> {
+            Ok(())
+        }
         fn to_folder(&self, p: &Path) -> anyhow::Result<PathBuf> {
             Ok(p.to_path_buf())
         }
