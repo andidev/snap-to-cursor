@@ -803,6 +803,26 @@ describe("picker overlay", () => {
       expect(finishCalls()).toEqual([["picker_finish", { display: 1, gesture: { kind: "enter", x: 200, y: 100, skipEditor: false } }]]);
     });
 
+    it("the_toolbar_full_screen_uses_the_clicks_alt", async () => {
+      await mount();
+      await showVideo(1, "photo");
+      await hoverHint(screen.getByTestId("picker"));
+      // ⌥ seen earlier but let go where this overlay didn't hear it: the click decides.
+      await key("Alt", { altKey: true });
+      const whole = screen.getByRole("button", { name: /Full screen/ });
+      fireEvent.click(whole, { altKey: false });
+      expect(finishCalls()).toEqual([["picker_finish", { display: 1, gesture: expect.objectContaining({ kind: "enter", skipEditor: false }) }]]);
+    });
+
+    it("the_toolbar_full_screen_with_alt_skips_the_editor", async () => {
+      await mount();
+      await showVideo(1, "photo");
+      await hoverHint(screen.getByTestId("picker"));
+      const whole = screen.getByRole("button", { name: /Full screen/ });
+      fireEvent.click(whole, { altKey: true });
+      expect(finishCalls()).toEqual([["picker_finish", { display: 1, gesture: expect.objectContaining({ kind: "enter", skipEditor: true }) }]]);
+    });
+
     it("esc_in_the_toolbar_cancels", async () => {
       await mount();
       await showVideo(1, "video");
@@ -1023,6 +1043,20 @@ describe("picker overlay", () => {
       expect(hint()).not.toContain("skip the editor");
       await act(async () => {
         fireEvent.keyUp(window, { key: "Alt", altKey: false });
+      });
+      expect(hint()).toContain("skip the editor");
+    });
+
+    it("the_hint_follows_alt_from_mouse_moves", async () => {
+      // ⌥ pressed while another overlay had the keyboard: only the mouse move tells this one.
+      const el = await renderPicker();
+      const hint = () => screen.getByTestId("hint").textContent ?? "";
+      await act(async () => {
+        fireEvent.mouseMove(el, { clientX: 30, clientY: 40, altKey: true });
+      });
+      expect(hint()).toContain("Release to copy, no editor");
+      await act(async () => {
+        fireEvent.mouseMove(el, { clientX: 31, clientY: 40, altKey: false });
       });
       expect(hint()).toContain("skip the editor");
     });

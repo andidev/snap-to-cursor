@@ -112,6 +112,12 @@ export default function Picker({ display }: { display: number }) {
    *  drives the hint. */
   const [alt, setAlt] = useState(false);
   const altRef = useRef(false);
+  /** Keys reach only the overlay with the keyboard; mouse moves tell the one under the mouse. */
+  const syncAlt = useCallback((on: boolean) => {
+    if (on === altRef.current) return;
+    altRef.current = on;
+    setAlt(on);
+  }, []);
   /** The overlay's reach past the display (see edge.ts), kept here to redraw when it changes. */
   const [margin, setMargin] = useState<Margin>(pickerMargin);
   const mouse = useRef<Pt | null>(null);
@@ -274,12 +280,8 @@ export default function Picker({ display }: { display: number }) {
   }, [close]);
 
   useEffect(() => {
-    const syncAlt = (on: boolean) => {
-      altRef.current = on;
-      setAlt(on);
-    };
     const onKey = (e: KeyboardEvent) => {
-      if (e.altKey !== altRef.current) syncAlt(e.altKey);
+      syncAlt(e.altKey);
       const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
       if (e.key === "Escape") {
         cancel();
@@ -303,7 +305,7 @@ export default function Picker({ display }: { display: number }) {
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.altKey !== altRef.current) syncAlt(e.altKey);
+      syncAlt(e.altKey);
       if (e.code === "Space" || e.key === " ") setMoving(false);
     };
     window.addEventListener("keydown", onKey);
@@ -321,7 +323,7 @@ export default function Picker({ display }: { display: number }) {
       window.removeEventListener("blur", onBlur);
       void unlisten.then((f) => f());
     };
-  }, [wholeDisplay, wholeDisplayKey, cancel, chooseMode]);
+  }, [wholeDisplay, wholeDisplayKey, cancel, chooseMode, syncAlt]);
 
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
@@ -359,6 +361,7 @@ export default function Picker({ display }: { display: number }) {
     mouse.current = p;
     setAt(p);
     setHere(true);
+    syncAlt(e.altKey);
     if (down.current && moving && before) {
       // Space held: the start moves with the mouse, so the whole area slides.
       down.current = { x: down.current.x + p.x - before.x, y: down.current.y + p.y - before.y };
@@ -472,7 +475,7 @@ export default function Picker({ display }: { display: number }) {
           shortcuts={shortcuts}
           onMode={chooseMode}
           rec={rec}
-          onWhole={() => wholeDisplay()}
+          onWhole={(skipEditor) => wholeDisplay(skipEditor)}
           onCancel={cancel}
           onOver={(over) => {
             onBarRef.current = over;
@@ -667,12 +670,13 @@ function Toolbar({
   shortcuts: Shortcuts | null;
   rec: StatePayload | null;
   onMode: (m: Mode) => void;
-  onWhole: () => void;
+  /** With ⌥ held at the click: skip the editor. */
+  onWhole: (skipEditor: boolean) => void;
   onCancel: () => void;
   onOver: (over: boolean) => void;
 }) {
   const t = useT();
-  const action = (key: string, label: string, title: string, onClick: () => void) => (
+  const action = (key: string, label: string, title: string, onClick: (e: ReactMouseEvent) => void) => (
     <button
       type="button"
       tabIndex={-1}
@@ -787,7 +791,7 @@ function Toolbar({
               <span className="mx-1 h-4 w-px bg-hud-sep" />
             </>
           )}
-          {action("F", t("picker-full-screen"), t("picker-full-screen-hint"), onWhole)}
+          {action("F", t("picker-full-screen"), t("picker-full-screen-hint"), (e) => onWhole(e.altKey))}
           {action("Esc", t("picker-cancel"), t("picker-cancel-hint"), onCancel)}
         </>,
       )}
