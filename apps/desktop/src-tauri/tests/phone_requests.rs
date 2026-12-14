@@ -216,10 +216,12 @@ async fn decline_resolves_with_reason() {
 #[tokio::test]
 async fn decline_body_over_4_kib_is_413_and_request_stays_pending() {
     // The upload cap is for files; a decline reason is a few words and must not be buffered
-    // up to it.
+    // up to it. Sealed, 5 KiB stays under the 16 KiB a sealed body may have, so the server
+    // reads it all before refusing: a bigger body is refused part-way, and a client still
+    // sending then can be reset before it reads the answer (Windows does).
     let e = serve_with_cap(1 << 20).await;
     let req = e.queue.create(CaptureKind::Photo, "x".into(), None, 1);
-    let res = decline(&e, &req.id, json!({ "reason": "a".repeat(64 * 1024) })).await;
+    let res = decline(&e, &req.id, json!({ "reason": "a".repeat(5 * 1024) })).await;
     assert_eq!(res.status, 413);
     assert_eq!(e.queue.pending().len(), 1);
 }
