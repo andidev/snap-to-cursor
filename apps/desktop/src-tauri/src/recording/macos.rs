@@ -30,6 +30,7 @@ use super::macos_stream::{
     StreamHandler, TIMEOUT,
 };
 use crate::recording::model::{Audio, Trim};
+use crate::recording::sidecar::ExportAudio;
 use crate::recording::recorder::{Permission, Recorder, RecorderEvent, StartOptions, TakeInfo};
 
 /// macOS 15 or later (`SCRecordingOutput`), checked at run time.
@@ -479,9 +480,14 @@ impl Recorder for MacRecorder {
         &self,
         take: &Path,
         trim: Trim,
+        audio: &ExportAudio,
         out: &Path,
         progress: &dyn Fn(u8),
     ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            matches!(audio, ExportAudio::Take),
+            "muting isn't supported here yet"
+        );
         autoreleasepool(|_| export::export_mp4(take, trim, out, progress))
     }
 
@@ -704,6 +710,7 @@ mod tests {
                 start_ms: 500,
                 end_ms: 1500,
             },
+            &ExportAudio::Take,
             &out,
             &|p| seen.lock().unwrap().push(p),
         )
@@ -720,6 +727,7 @@ mod tests {
                     start_ms: 0,
                     end_ms: 1000,
                 },
+                &ExportAudio::Take,
                 &out,
                 &|_| {},
             )

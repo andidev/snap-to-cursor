@@ -23,11 +23,12 @@ use tokio::sync::watch;
 
 use crate::delivery::{folder_display_name, LatestCapture};
 use crate::recording::deliver::Deliver;
-use crate::recording::model::{Audio, Click, Export, Format, Media, Source, Trim};
+use crate::recording::model::{Audio, Click, Export, Format, Media, Muted, Source, Trim};
 use crate::recording::recorder::{
     FreeSpace, Permission, Recorder, RecorderEvent, StartOptions, RECORDING_CONTROLS_TITLE,
 };
 use crate::recording::settings::RecordingSettings;
+use crate::recording::sidecar;
 use crate::recording::tap::TapWriter;
 use crate::recording::{contact, events, gif, motion, tap};
 use crate::screenshot::Rect;
@@ -1158,6 +1159,21 @@ impl RecSession {
         m.trim
     }
 
+    /// Mutes the mic and/or computer audio for the whole take; what the export uses. Only in
+    /// the editor, and only for a take with both sidecars beside it. Returns what is saved.
+    pub fn set_muted(&self, m: Muted) -> anyhow::Result<Muted> {
+        let mut st = self.lock();
+        anyhow::ensure!(st.phase == Phase::Editing, "Nothing is open in the editor");
+        let take = st.take.as_mut().expect("a take while editing");
+        let dir = take.record.path.parent().map(Path::to_path_buf);
+        anyhow::ensure!(
+            dir.is_some_and(|d| sidecar::both(&d)),
+            "This recording's sources can't be muted separately"
+        );
+        take.media().muted = m;
+        Ok(m)
+    }
+
     /// Esc (or the close button) in the editor. A reopened recording just closes. A fresh
     /// take is discarded at once when 10 s or shorter and untrimmed; otherwise on a second Esc.
     pub fn esc(&self) -> Ask {
@@ -1358,8 +1374,14 @@ impl RecSession {
             (Format::Gif, Some(index)) => gif::encode(index, trim, &part, &progress)?,
             (Format::Gif, None) => anyhow::bail!("the recording has no frames for a GIF"),
             (Format::Mp4, _) => {
-                self.recorder
-                    .export_mp4(&crate::recording::take_path(dir), trim, &part, &progress)?
+                let audio = sidecar::export_audio(dir, media.muted)?;
+                self.recorder.export_mp4(
+                    &crate::recording::take_path(dir),
+                    trim,
+                    &audio,
+                    &part,
+                    &progress,
+                )?
             }
         }
         self.still_exporting(id)?;
@@ -1591,6 +1613,7 @@ fn new_record(dir: &Path, source: &Source, format: Format) -> CaptureRecord {
             clicks: vec![],
             motion: vec![],
             clicks_unseen: false,
+            muted: Muted::default(),
         }),
     }
 }
@@ -1624,6 +1647,7 @@ mod tests {
     use super::*;
     use crate::recording::recorder::{Permission, TakeInfo};
     use crate::recording::settings::StartMode;
+    use crate::recording::sidecar::ExportAudio;
     use crate::recording::tap::test_support::frame;
     use crate::screenshot::Point;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -1656,6 +1680,8 @@ mod tests {
         unseen: std::sync::atomic::AtomicBool,
         /// The take path the last export was asked to read.
         exported_from: Mutex<Option<PathBuf>>,
+        /// The sound the last export was asked to use.
+        exported_audio: Mutex<Option<ExportAudio>>,
         /// The next start says so on the first, then waits on the second (a portal dialog).
         start_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
     }
@@ -1754,10 +1780,12 @@ mod tests {
             &self,
             take: &Path,
             _trim: Trim,
+            audio: &ExportAudio,
             out: &Path,
             progress: &dyn Fn(u8),
         ) -> anyhow::Result<()> {
             *self.exported_from.lock().unwrap() = Some(take.to_path_buf());
+            *self.exported_audio.lock().unwrap() = Some(audio.clone());
             let gate = self.gates.lock().unwrap().pop_front();
             if let Some(rx) = gate {
                 let _ = rx.recv();
@@ -2515,6 +2543,40 @@ mod tests {
         assert!(init.reopened);
         assert_eq!(init.take, dir.join("take.mov"));
         assert_eq!(r.s.phase(), Phase::Editing);
+    }
+
+    #[test]
+    fn set_muted_needs_both_sidecars() {
+        let r = rig();
+        let (dir, _) = take(&r, 5_000);
+        let m = Muted {
+            mic: true,
+            computer: false,
+        };
+        assert!(r.s.set_muted(m).is_err());
+        std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
+        std::fs::write(dir.join("computer.m4a"), b"x").unwrap();
+        assert_eq!(r.s.set_muted(m).unwrap(), m);
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert_eq!(
+            r.rec.exported_audio.lock().unwrap().clone(),
+            Some(ExportAudio::Only(dir.join("computer.m4a")))
+        );
+        assert_eq!(record(&dir).media.unwrap().muted, m);
+    }
+
+    #[test]
+    fn set_muted_is_refused_when_not_editing() {
+        let r = rig();
+        assert!(r.s.set_muted(Muted::default()).is_err());
+        let (dir, _) = take(&r, 5_000);
+        std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
+        std::fs::write(dir.join("computer.m4a"), b"x").unwrap();
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert!(r.s.set_muted(Muted::default()).is_err());
     }
 
     #[test]

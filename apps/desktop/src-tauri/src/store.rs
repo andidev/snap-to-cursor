@@ -261,6 +261,7 @@ impl Store {
                 clicks: vec![],
                 motion: vec![],
                 clicks_unseen: false,
+                muted: Default::default(),
             }),
         })
     }
@@ -801,6 +802,7 @@ pub(crate) mod tests {
                     rect: (1, 2, 3, 4),
                 }],
                 clicks_unseen: false,
+                muted: Default::default(),
             }),
         }
     }

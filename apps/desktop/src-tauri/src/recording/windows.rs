@@ -28,6 +28,7 @@ use super::windows_encode::export_range;
 use super::windows_hooks::{ClickHook, Exclusion, Poll};
 use super::windows_writer::{spawn_writer, Opened, WriterMsg};
 use crate::recording::model::{Audio, Trim};
+use crate::recording::sidecar::ExportAudio;
 use crate::recording::recorder::{Permission, Recorder, RecorderEvent, StartOptions, TakeInfo};
 
 /// The take's file in the recording's folder.
@@ -386,9 +387,14 @@ impl Recorder for WinRecorder {
         &self,
         take: &Path,
         trim: Trim,
+        audio: &ExportAudio,
         out: &Path,
         progress: &dyn Fn(u8),
     ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            matches!(audio, ExportAudio::Take),
+            "muting isn't supported here yet"
+        );
         export_range(take, trim, out, progress)
     }
 }

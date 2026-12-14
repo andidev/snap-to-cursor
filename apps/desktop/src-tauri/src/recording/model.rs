@@ -88,4 +88,64 @@ pub struct Media {
     /// The recorder can't see clicks (Wayland): none seen doesn't mean none happened.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clicks_unseen: bool,
+    /// Which sources the owner muted in the editor (whole take). Only a take that recorded
+    /// both sources, with both sidecars beside it, can be muted.
+    #[serde(default, skip_serializing_if = "Muted::is_none")]
+    pub muted: Muted,
+}
+
+/// The sources muted for a whole take.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Muted {
+    #[serde(default)]
+    pub mic: bool,
+    #[serde(default)]
+    pub computer: bool,
+}
+
+impl Muted {
+    pub fn is_none(&self) -> bool {
+        !self.mic && !self.computer
+    }
+}
+
+#[cfg(test)]
+mod muted_tests {
+    use super::*;
+
+    fn media() -> Media {
+        Media {
+            source: Source::Display { id: 1 },
+            duration_ms: 1000,
+            width: 10,
+            height: 10,
+            fps: 30,
+            audio: Audio::Both,
+            mic_stopped_ms: None,
+            format: Format::Mp4,
+            trim: Trim {
+                start_ms: 0,
+                end_ms: 1000,
+            },
+            export: Export::Pending,
+            clicks: vec![],
+            motion: vec![],
+            clicks_unseen: false,
+            muted: Muted::default(),
+        }
+    }
+
+    #[test]
+    fn media_without_muted_reads_as_none() {
+        let json = serde_json::to_value(media()).unwrap();
+        assert!(json.get("muted").is_none());
+        let m: Media = serde_json::from_value(json).unwrap();
+        assert_eq!(m.muted, Muted::default());
+        assert!(m.muted.is_none());
+        let mut muted = media();
+        muted.muted.mic = true;
+        let json = serde_json::to_value(&muted).unwrap();
+        assert_eq!(json["muted"]["mic"], true);
+        assert_eq!(serde_json::from_value::<Media>(json).unwrap(), muted);
+    }
 }

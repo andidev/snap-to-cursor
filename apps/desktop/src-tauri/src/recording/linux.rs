@@ -28,6 +28,7 @@ use super::linux_capture::{portal_available, refused_here, wait_for_portal, Capt
 use super::linux_clicks::ClickHook;
 use super::linux_gst::{self, has, TakeWriter};
 use crate::recording::model::{Audio, Source, Trim};
+use crate::recording::sidecar::ExportAudio;
 use crate::recording::recorder::{Permission, Recorder, RecorderEvent, StartOptions, TakeInfo};
 use crate::recording::tap::TapFrame;
 use crate::screenshot::linux_grab;
@@ -1196,9 +1197,14 @@ impl Recorder for LinuxRecorder {
         &self,
         take: &Path,
         trim: Trim,
+        audio: &ExportAudio,
         out: &Path,
         progress: &dyn Fn(u8),
     ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            matches!(audio, ExportAudio::Take),
+            "muting isn't supported here yet"
+        );
         linux_gst::export_range(take, trim, out, progress)
     }
 }

@@ -2706,7 +2706,14 @@ mod tests {
             })
         }
         fn discard(&self) {}
-        fn export_mp4(&self, _: &Path, _: Trim, out: &Path, _: &dyn Fn(u8)) -> anyhow::Result<()> {
+        fn export_mp4(
+            &self,
+            _: &Path,
+            _: Trim,
+            _: &crate::recording::sidecar::ExportAudio,
+            out: &Path,
+            _: &dyn Fn(u8),
+        ) -> anyhow::Result<()> {
             if self.fail_export.load(Ordering::SeqCst) {
                 anyhow::bail!("disk full");
             }
