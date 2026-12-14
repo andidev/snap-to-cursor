@@ -55,6 +55,9 @@ mod mac {
         fn clipboard_file(&self, _path: &Path) -> anyhow::Result<()> {
             Ok(())
         }
+        fn clear_clipboard_file(&self, _path: &Path) -> anyhow::Result<()> {
+            Ok(())
+        }
         fn to_folder(&self, path: &Path) -> anyhow::Result<PathBuf> {
             Ok(path.to_path_buf())
         }
