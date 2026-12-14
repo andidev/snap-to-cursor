@@ -437,7 +437,7 @@ mod platform {
     impl super::Source for Meter {
         fn read_db(&mut self) -> Option<f32> {
             let t_ms = self.since.elapsed().as_millis() as u64;
-            super::rms_db(&self.capture.pull(t_ms, false))
+            super::rms_db(&self.capture.pull(t_ms, false).mic)
         }
     }
 }
