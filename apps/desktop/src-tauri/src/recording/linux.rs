@@ -644,7 +644,7 @@ struct Writer<T: TakeSink = TakeWriter, A: MixSource = AudioCapture, S: SidecarS
     fallback: (u32, u32),
 }
 
-impl<T: TakeSink, A: MixSource, S: SidecarSink> Writer<T, A, S> {
+impl<T: TakeSink, A: MixSource, S: SidecarSink + Send> Writer<T, A, S> {
     #[allow(clippy::too_many_arguments)]
     fn new(
         make: MakeTake<T>,
@@ -848,6 +848,20 @@ impl<T: TakeSink, A: MixSource, S: SidecarSink> Writer<T, A, S> {
     }
 
     fn finish(&mut self, end_ms: u64) -> anyhow::Result<Written> {
+        let written = self.finish_take(end_ms);
+        let sidecars = std::mem::take(&mut self.sidecars);
+        if written.is_ok() {
+            // Both at once: stop waits on one encoder's end, not on each in turn.
+            sidecars.finish_at_once(end_ms);
+        } else {
+            // A take that failed keeps no sidecars: dropped now, their part files with them.
+            drop(sidecars);
+        }
+        written
+    }
+
+    /// Ends the take file at `end_ms`; the sidecars are left to `finish`.
+    fn finish_take(&mut self, end_ms: u64) -> anyhow::Result<Written> {
         if let Some(why) = &self.broken {
             bail!("{why}");
         }
@@ -876,8 +890,6 @@ impl<T: TakeSink, A: MixSource, S: SidecarSink> Writer<T, A, S> {
         }
         let take = self.take.take().context("no take writer")?;
         take.finish(end_ms)?;
-        // After the take: a take that failed keeps no sidecars (dropped with the writer).
-        std::mem::take(&mut self.sidecars).finish(end_ms);
         Ok(Written {
             size,
             audio: self.audio.is_some(),
@@ -1284,6 +1296,8 @@ mod writer_tests {
         video: Vec<(u64, u8)>,
         audio: Vec<(u64, usize)>,
         end: Option<u64>,
+        /// The take's finish fails.
+        fail_finish: bool,
     }
 
     struct FakeTake(Arc<Mutex<Log>>);
@@ -1300,7 +1314,9 @@ mod writer_tests {
         }
 
         fn finish(self, end_ms: u64) -> anyhow::Result<()> {
-            self.0.lock().unwrap().end = Some(end_ms);
+            let mut log = self.0.lock().unwrap();
+            anyhow::ensure!(!log.fail_finish, "the disk is full");
+            log.end = Some(end_ms);
             Ok(())
         }
     }
@@ -1505,6 +1521,25 @@ mod writer_tests {
             assert_eq!(log.audio.len(), 2, "the mix to 100 ms and to the end");
             assert!(files(dir.path()).is_empty(), "{fail:?}: {:?}", files(dir.path()));
         }
+    }
+
+    /// A take that can't be finished takes its sidecars' part files with it right then, not
+    /// when the writer goes.
+    #[test]
+    fn a_failed_take_removes_the_sidecar_parts_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (make, _) = fake_sidecars(dir.path(), None);
+        let both = Opened { mic: true, computer: true };
+        let audio = FakeAudio { mixer: Mixer::new(2), emitted: 0, dropped: false };
+        let (mut w, log, shared) = writer_with(Some(audio), false, both, make);
+        log.lock().unwrap().fail_finish = true;
+        lock(&shared.clock).frame_time(10.0, true);
+        w.frame(0, frame(1));
+        assert_eq!(files(dir.path()), [".computer.webm.part", ".mic.webm.part"]);
+        assert!(w.finish(120).is_err());
+        // The writer is still here; its sidecars' parts are gone.
+        assert!(files(dir.path()).is_empty(), "{:?}", files(dir.path()));
+        drop(w);
     }
 
     /// The first frame sets the take's size and sends the one `Bounds`, with recording px per

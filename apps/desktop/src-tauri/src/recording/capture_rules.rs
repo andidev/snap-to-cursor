@@ -574,21 +574,49 @@ impl<S: SidecarSink> Sidecars<S> {
         }
     }
 
-    /// Ends both at `end_ms`. Whether both were kept: one that can't finish takes the other
-    /// out too.
+    /// Ends both at `end_ms`, one after the other. Whether both were kept: one that can't
+    /// finish takes the other out too.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub fn finish(self, end_ms: u64) -> bool {
+        self.settle(|mic, computer| {
+            // Failing, the computer one is dropped unfinished.
+            mic.finish(end_ms)?;
+            computer.finish(end_ms)
+        })
+    }
+
+    /// As [`Sidecars::finish`], the two at once, each on its own thread: a finish that waits
+    /// on its encoder doesn't wait for the other's first.
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    pub fn finish_at_once(self, end_ms: u64) -> bool
+    where
+        S: Send,
+    {
+        self.settle(|mic, computer| {
+            std::thread::scope(|s| {
+                let computer = s.spawn(move || computer.finish(end_ms));
+                let mic = mic.finish(end_ms);
+                // Both are waited for, whichever fails first.
+                let computer = computer
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("a sidecar's finish panicked")));
+                mic.and(computer)
+            })
+        })
+    }
+
+    /// Both finished by `finish`; on a failure, a file either left is removed.
+    fn settle(self, finish: impl FnOnce(S, S) -> anyhow::Result<()>) -> bool {
         let Some((mic, computer)) = self.pair else {
             return false;
         };
-        let mic_path = mic.path().to_path_buf();
-        let finished = mic.finish(end_ms).and_then(|()| {
-            computer.finish(end_ms).inspect_err(|_| {
-                let _ = std::fs::remove_file(&mic_path);
-            })
-        });
-        match finished {
+        let paths = [mic.path().to_path_buf(), computer.path().to_path_buf()];
+        match finish(mic, computer) {
             Ok(()) => true,
             Err(e) => {
+                for p in &paths {
+                    let _ = std::fs::remove_file(p);
+                }
                 eprintln!("recording: the sources apart weren't kept: {e:#}");
                 false
             }
@@ -1271,6 +1299,63 @@ mod tests {
         assert!(!s.finish(20));
         assert_eq!(log.borrow()[2..], ["Computer dropped"]);
         assert!(!d.path().join("mic.m4a").exists());
+    }
+
+    /// A sink whose finish takes 200 ms, counting how many finish at once.
+    struct SlowSink {
+        path: std::path::PathBuf,
+        busy: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        most: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        fail: bool,
+    }
+
+    impl SidecarSink for SlowSink {
+        fn write(&mut self, _start_ms: u64, _pcm: &[i16]) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn finish(self, _end_ms: u64) -> anyhow::Result<()> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let now = self.busy.fetch_add(1, SeqCst) + 1;
+            self.most.fetch_max(now, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            self.busy.fetch_sub(1, SeqCst);
+            anyhow::ensure!(!self.fail, "can't finalize");
+            std::fs::write(&self.path, b"webm")?;
+            Ok(())
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.path
+        }
+    }
+
+    /// Finished at once, the two finishes overlap; either failing still leaves neither.
+    #[test]
+    fn sidecars_finish_at_once() {
+        for fail in [None, Some(Track::Mic), Some(Track::Computer)] {
+            let d = tempfile::tempdir().unwrap();
+            let busy = std::sync::Arc::default();
+            let most = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let s = Sidecars::open(true, true, |t| {
+                Ok(SlowSink {
+                    path: d.path().join(format!("{}.webm", crate::recording::sidecar::stem(t))),
+                    busy: std::sync::Arc::clone(&busy),
+                    most: most.clone(),
+                    fail: fail == Some(t),
+                })
+            });
+            let kept = s.finish_at_once(1000);
+            assert_eq!(most.load(std::sync::atomic::Ordering::SeqCst), 2, "{fail:?}");
+            let files = [d.path().join("mic.webm").exists(), d.path().join("computer.webm").exists()];
+            if fail.is_none() {
+                assert!(kept);
+                assert_eq!(files, [true, true]);
+            } else {
+                assert!(!kept, "{fail:?}");
+                assert_eq!(files, [false, false], "{fail:?}");
+            }
+        }
     }
 
     /// 100 ns units for `ms`.
