@@ -223,8 +223,7 @@ impl Recording {
     /// Done in the editor. An accepted Done of a recording saves its format (a refused GIF
     /// doesn't); a video opened from a file, which can't be a GIF, leaves the setting alone.
     pub fn done(&self, format: Format) -> anyhow::Result<()> {
-        let opened = self.session.editor_init().is_some_and(|i| !i.gif);
-        self.session.done(format)?;
+        let (_, opened) = self.session.done_opened(format)?;
         if !opened {
             if let Err(e) = self.settings.update(|c| c.format = format) {
                 eprintln!("recording: saving the format failed: {e}");

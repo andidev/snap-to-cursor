@@ -1271,8 +1271,15 @@ impl RecSession {
     /// Done in the editor: the export runs on its own thread as a job, and the session is Idle
     /// at once, so a new recording can start while it runs.
     pub fn done(&self, format: Format) -> anyhow::Result<JobId> {
+        self.done_opened(format).map(|(id, _)| id)
+    }
+
+    /// [`Self::done`], and whether the take was a video opened from a file (whose format is
+    /// not the owner's choice for later recordings), read under the same lock.
+    pub fn done_opened(&self, format: Format) -> anyhow::Result<(JobId, bool)> {
         let mut st = self.lock();
-        self.done_locked(&mut st, format)
+        let opened = st.take.as_ref().is_some_and(|t| t.save_as().is_some());
+        self.done_locked(&mut st, format).map(|id| (id, opened))
     }
 
     fn done_locked(&self, st: &mut State, format: Format) -> anyhow::Result<JobId> {
@@ -3742,6 +3749,18 @@ mod tests {
         r.s.done(Format::Mp4).unwrap();
         r.s.wait_export();
         assert!(!ends.try_recv().unwrap().job.unwrap().skipped_editor);
+    }
+
+    #[test]
+    fn done_says_whether_the_take_was_opened_from_a_file() {
+        let r = rig();
+        let file = phone_video(&r, "IMG_2.MOV");
+        r.s.open_video(&file, probe()).unwrap();
+        assert!(r.s.done_opened(Format::Mp4).unwrap().1);
+        r.s.wait_export();
+        take(&r, 5_000);
+        assert!(!r.s.done_opened(Format::Mp4).unwrap().1);
+        r.s.wait_export();
     }
 
     #[test]
