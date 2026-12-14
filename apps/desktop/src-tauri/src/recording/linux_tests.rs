@@ -356,7 +356,6 @@ fn lx_click_during_a_grab_is_reported() {
     assert!((at.x - (frame.x + 300.0)).abs() <= 1.0 && (at.y - (frame.y + 200.0)).abs() <= 1.0, "{at:?}");
 }
 
-/// Whether a file has an audio stream, by GStreamer's Discoverer.
 /// The length of a sound file (a sidecar) in ms, as the Discoverer reads it.
 fn sound_ms(path: &Path) -> u64 {
     use gstreamer_pbutils as pbutils;
@@ -369,6 +368,7 @@ fn sound_ms(path: &Path) -> u64 {
     info.duration().expect("a sound with a length").nseconds() / 1_000_000
 }
 
+/// Whether a file has an audio stream, by GStreamer's Discoverer.
 fn has_audio_stream(path: &Path) -> bool {
     use gstreamer_pbutils as pbutils;
     crate::recording::linux_gst::init().unwrap();
