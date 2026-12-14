@@ -30,7 +30,7 @@ use crate::delivery::{folder_display_name, DeliverySettings, LatestCapture};
 use crate::notify::{Notifier, TauriNotifier};
 use crate::recording::deliver::platform_deliver;
 use crate::recording::keys::{self, Key};
-use crate::recording::model::{Export, Format, Muted, Source, Trim};
+use crate::recording::model::{Export, Format, Media, Muted, Source, Trim};
 use crate::recording::sidecar;
 use crate::recording::recorder::{
     mic_devices, platform_recorder, DiskSpace, MicDevice, Permission, Recorder,
@@ -1822,9 +1822,11 @@ fn probe_video(
 }
 
 fn take_size(init: &EditorInit) -> Option<(u32, u32)> {
-    let m = Store::read_recording_record(init.take.parent()?)
-        .ok()?
-        .media?;
+    media_size(&Store::read_recording_record(init.take.parent()?).ok()?.media?)
+}
+
+/// The take's pixels as its record has them; `None` when unknown.
+fn media_size(m: &Media) -> Option<(u32, u32)> {
     (m.width > 0 && m.height > 0).then_some((m.width, m.height))
 }
 
@@ -2363,17 +2365,18 @@ pub fn editor_view(
     let captures = init.take.parent().and_then(Path::parent);
     let video_url =
         captures.and_then(|captures| crate::recording::serve::file_url(captures, &init.take));
-    let (width, height) = take_size(&init).unwrap_or((0, 0));
-    let take_bytes = std::fs::metadata(&init.take).map_or(0, |m| m.len());
-    let failed = init
+    // The take's record, read once: its size and how its last export ended.
+    let media = init
         .take
         .parent()
         .and_then(|d| Store::read_recording_record(d).ok())
-        .and_then(|r| r.media)
-        .and_then(|m| match m.export {
-            Export::Failed { reason } if reason != "cancelled" => Some(reason),
-            _ => None,
-        });
+        .and_then(|r| r.media);
+    let (width, height) = media.as_ref().and_then(media_size).unwrap_or((0, 0));
+    let take_bytes = std::fs::metadata(&init.take).map_or(0, |m| m.len());
+    let failed = media.and_then(|m| match m.export {
+        Export::Failed { reason } if reason != "cancelled" => Some(reason),
+        _ => None,
+    });
     let levels = init
         .take
         .parent()
@@ -3722,6 +3725,8 @@ mod tests {
         assert!(init.reopened);
         assert_eq!(init.duration_ms, 2_500);
         assert_eq!(take_size(&init), Some((320, 180)));
+        let v = editor_view(init.clone(), &RecordingConfig::default(), None, "MP4");
+        assert_eq!((v.width, v.height, v.failed), (320, 180, None));
         // The editor is open: a second Edit says so.
         let err = actions(FakeMedia(None))
             .act(&edit(&file))
