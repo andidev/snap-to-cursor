@@ -18,6 +18,8 @@ All notable changes to SnapToCursor are listed here. The format follows
 ### Changed
 
 - SnapToCursor opens no network port until you connect a phone, so Windows no longer asks about the firewall at first launch.
+- On Windows, a portrait or upside-down video from the phone now offers Edit too, and its
+  `<name> edited.mp4` plays the right way up.
 
 ### Fixed
 

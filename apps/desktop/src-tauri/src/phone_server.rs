@@ -373,9 +373,10 @@ struct PhoneCard {
     device: Option<String>,
 }
 
-/// The video export passes the phone's track through with its rotation (macOS). Windows and
-/// Linux re-encode the frames unrotated, so a turned video would come out sideways.
-const EXPORT_KEEPS_ROTATION: bool = cfg!(target_os = "macos");
+/// The video export keeps the phone's rotation: macOS passes the track through, Windows writes
+/// the rotation into the re-encoded file. Linux re-encodes the frames unrotated, so a turned
+/// video would come out sideways.
+const EXPORT_KEEPS_ROTATION: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 /// Whether the card for `phone`, saved as `saved`, offers Edit. A video is probed only when a
 /// card can show: it plays when a frame comes out, and where the export drops the rotation
@@ -1924,6 +1925,16 @@ mod phone_card_tests {
         let saved = FsPath::new("/d/IMG.mov");
         assert!(can_edit(&video(false, true), saved, &media, true));
         assert!(!can_edit(&video(false, true), saved, &media, false));
+    }
+
+    // macOS passes the track through and Windows writes the rotation into the export; Linux
+    // still re-encodes the frames unrotated.
+    #[test]
+    fn the_export_keeps_rotation_on_macos_and_windows() {
+        assert_eq!(
+            EXPORT_KEEPS_ROTATION,
+            cfg!(any(target_os = "macos", target_os = "windows"))
+        );
     }
 
     #[test]
