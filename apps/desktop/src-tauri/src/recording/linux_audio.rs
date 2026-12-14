@@ -342,9 +342,10 @@ impl AudioCapture {
         self.mic.is_some()
     }
 
-    /// The mixed PCM (interleaved stereo i16, 48 kHz), with the mic and computer audio apart, due by take time `t_ms`: exactly the
-    /// frames since the last call, silence where a source had nothing. While paused, drains
-    /// and drops what was captured and returns nothing.
+    /// The mixed PCM due by take time `t_ms`, with the mic and computer audio apart
+    /// (interleaved stereo i16, 48 kHz): exactly the frames since the last call, silence where
+    /// a source had nothing. While paused, drains and drops what was captured and returns
+    /// nothing.
     pub fn pull(&mut self, t_ms: u64, paused: bool) -> Split {
         let mut mixer = self.mixer.lock().unwrap_or_else(|e| e.into_inner());
         if paused {

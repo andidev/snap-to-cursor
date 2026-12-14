@@ -550,8 +550,8 @@ mod tests {
         Shared::with(tx, geometry, Some(SIZE), None, Vec::new(), false)
     }
 
-    /// A fake sidecar: its part file (as `AudioFileWriter` names it) while written, renamed by `finish`,
-    /// removed when dropped unfinished; writes logged, failing when told to.
+    /// A fake sidecar: its part file (as `AudioFileWriter` names it) while written, renamed by
+    /// `finish`, removed when dropped unfinished; writes logged, failing when told to.
     struct FakeSidecar {
         path: PathBuf,
         part: PathBuf,
