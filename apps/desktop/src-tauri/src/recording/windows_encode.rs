@@ -98,6 +98,21 @@ fn pcm_type() -> anyhow::Result<IMFMediaType> {
     Ok(t)
 }
 
+/// An AAC stream on `writer` (48 kHz stereo 160 kbit/s) taking 16-bit PCM; its index.
+fn add_aac_stream(writer: &IMFSinkWriter) -> anyhow::Result<u32> {
+    let out = audio_type(&MFAudioFormat_AAC)?;
+    // SAFETY: as in `media_type`; the writer is used on this thread while COM is held (by the
+    // caller).
+    unsafe {
+        out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AUDIO_BYTES_PER_SEC)?;
+        let stream = writer.AddStream(&out).context("no AAC encoder")?;
+        writer
+            .SetInputMediaType(stream, &pcm_type()?, None)
+            .context("the AAC encoder can't take this audio")?;
+        Ok(stream)
+    }
+}
+
 /// A D3D11 device manager for the take writer: a hardware device with video support,
 /// multithread-protected as Media Foundation needs.
 fn d3d_manager() -> anyhow::Result<IMFDXGIDeviceManager> {
@@ -262,17 +277,7 @@ impl TakeWriter {
                 .SetInputMediaType(video, &input, None)
                 .context("the H.264 encoder can't take these frames")?;
 
-            let audio = if audio {
-                let out = audio_type(&MFAudioFormat_AAC)?;
-                out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AUDIO_BYTES_PER_SEC)?;
-                let stream = writer.AddStream(&out).context("no AAC encoder")?;
-                writer
-                    .SetInputMediaType(stream, &pcm_type()?, None)
-                    .context("the AAC encoder can't take this audio")?;
-                Some(stream)
-            } else {
-                None
-            };
+            let audio = if audio { Some(add_aac_stream(&writer)?) } else { None };
             writer.BeginWriting().context("cannot start writing the take")?;
             Ok((writer, video, audio))
         }
@@ -420,12 +425,7 @@ impl AudioFileWriter {
             attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
             let writer = MFCreateSinkWriterFromURL(PCWSTR(url.as_ptr()), None, &attrs)
                 .with_context(|| format!("cannot write {}", part.display()))?;
-            let out = audio_type(&MFAudioFormat_AAC)?;
-            out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AUDIO_BYTES_PER_SEC)?;
-            let stream = writer.AddStream(&out).context("no AAC encoder")?;
-            writer
-                .SetInputMediaType(stream, &pcm_type()?, None)
-                .context("the AAC encoder can't take this audio")?;
+            let stream = add_aac_stream(&writer)?;
             writer.BeginWriting().context("cannot start writing the sound")?;
             Ok((writer, stream))
         }
