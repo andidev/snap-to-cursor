@@ -1260,6 +1260,34 @@ async fn pending_and_failed_texts() {
     );
 }
 
+#[tokio::test]
+async fn muted_failed_recording_names_no_take() {
+    let e = start().await;
+    let dir = recording_in(
+        &e,
+        Export::Failed {
+            reason: "disk full".into(),
+        },
+    );
+    let store = Store::new(e.dir.path().to_path_buf());
+    let mut rec = Store::read_recording_record(&dir).unwrap();
+    let m = rec.media.as_mut().unwrap();
+    m.audio = Audio::Both;
+    m.muted = snaptocursor::recording::model::Muted { mic: true, computer: false };
+    store.write_recording_record(&dir, &rec).unwrap();
+    e.latest.set(rec);
+    let r = call_latest(&e, serde_json::json!({})).await;
+    assert!(images(&r).is_empty());
+    assert_eq!(
+        texts(&r),
+        ["The screen recording could not be saved: disk full."]
+    );
+    let frames = call_frames(&e, serde_json::json!({"from": "0:01.0", "to": "0:02.0"})).await;
+    let t = texts(&frames).join("\n");
+    assert!(t.contains("could not be saved: disk full."), "{t}");
+    assert!(!t.contains("take"), "{t}");
+}
+
 /// Rewrites the latest recording's record with `f` applied.
 fn edit_recording(e: &Env, dir: &std::path::Path, f: impl FnOnce(&mut Media)) {
     let store = Store::new(e.dir.path().to_path_buf());

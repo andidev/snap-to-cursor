@@ -167,11 +167,15 @@ fn parse_time(s: &str) -> Option<u64> {
 
 const TIME_ERROR: &str = "from and to must be times like \"0:05.0\" (m:ss.s, seconds under 60) or plain seconds like \"5.0\". Five seconds is 0:05.0 or 5.0; 5:00.0 is five minutes.";
 
-/// The text for a recording whose export is not `Ready`; `None` when it is.
-fn not_ready_text(export: &Export, take: &std::path::Path) -> Option<String> {
-    match export {
+/// The text for a recording whose export is not `Ready`; `None` when it is. A muted take's path
+/// is left out: the take still has the muted sound.
+fn not_ready_text(m: &Media, take: &std::path::Path) -> Option<String> {
+    match &m.export {
         Export::Pending => {
             Some("The screen recording is still being saved; try again in a few seconds.".into())
+        }
+        Export::Failed { reason } if !m.muted.is_none() => {
+            Some(format!("The screen recording could not be saved: {reason}."))
         }
         Export::Failed { reason } => Some(format!(
             "The screen recording could not be saved: {reason}. Its take is at {}.",
@@ -626,7 +630,7 @@ impl SnapServer {
         let Some(m) = rec.media.as_ref() else {
             return text(format!("Screen recording saved at {}", rec.path.display()));
         };
-        if let Some(t) = not_ready_text(&m.export, &take) {
+        if let Some(t) = not_ready_text(m, &take) {
             return text(t);
         }
         let (clicks, motion) = kept(&m.clicks, &m.motion, m.trim);
@@ -723,7 +727,7 @@ impl SnapServer {
         let Some(m): Option<&Media> = rec.media.as_ref() else {
             return error_text("That capture is not a screen recording.");
         };
-        if let Some(t) = not_ready_text(&m.export, &crate::recording::take_path(&dir)) {
+        if let Some(t) = not_ready_text(m, &crate::recording::take_path(&dir)) {
             return error_text(t);
         }
         let trim = m.trim;
