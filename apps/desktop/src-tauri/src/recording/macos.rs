@@ -29,7 +29,7 @@ use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
 use objc2_screen_capture_kit::SCStream;
 
 use super::macos_export as export;
-use super::macos_rules::{segment_name, sidecar_join_plan, TakeClock};
+use super::macos_rules::{segment_name, sidecar_join_plan, JoinStep, TakeClock};
 use super::macos_stream::{
     capture_for, new_stream, shareable_content, wait_for, Capture, ClickMonitor, Segment,
     SegmentAudio, Shared, StreamHandler, TIMEOUT,
@@ -177,28 +177,52 @@ fn sound_format(capture: &Capture) -> (f64, usize) {
 /// lasting as the take (`lengths`: each segment's length as the video join had it). Written
 /// beside and renamed; on any failure neither is left.
 fn write_sidecars(dir: &Path, segments: &[Done], lengths: &[u64]) {
-    let result = (|| -> anyhow::Result<()> {
-        for (i, t) in [Track::Mic, Track::Computer].into_iter().enumerate() {
-            let parts = segments
-                .iter()
-                .zip(lengths)
-                .filter(|(_, ms)| **ms > 0)
-                .map(|(d, ms)| {
-                    let audio = d
-                        .audio
-                        .as_ref()
-                        .ok_or_else(|| anyhow!("a segment's sound wasn't written"))?;
-                    Ok((audio[i].clone(), *ms))
-                })
-                .collect::<anyhow::Result<Vec<_>>>()?;
-            let out = dir.join(format!("{}.m4a", stem(t)));
-            let part = dir.join(format!("{}.m4a.part", stem(t)));
-            export::join_sidecar(&sidecar_join_plan(&parts), &part)
-                .map_err(|e| e.context(format!("joining the {} sound", stem(t))))?;
-            std::fs::rename(&part, &out)?;
-        }
+    write_sidecars_with(dir, segments, lengths, &export::join_sidecar);
+}
+
+/// [`write_sidecars`], joining each source with `join`. Each is a whole-take re-encode that
+/// stop waits on: the two are joined at once, each on its own thread.
+fn write_sidecars_with(
+    dir: &Path,
+    segments: &[Done],
+    lengths: &[u64],
+    join: &(dyn Fn(&[JoinStep], &Path) -> anyhow::Result<()> + Sync),
+) {
+    let plan = |i: usize| -> anyhow::Result<Vec<JoinStep>> {
+        let parts = segments
+            .iter()
+            .zip(lengths)
+            .filter(|(_, ms)| **ms > 0)
+            .map(|(d, ms)| {
+                let audio = d
+                    .audio
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("a segment's sound wasn't written"))?;
+                Ok((audio[i].clone(), *ms))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(sidecar_join_plan(&parts))
+    };
+    let write = |t: Track, steps: &[JoinStep]| -> anyhow::Result<()> {
+        let out = dir.join(format!("{}.m4a", stem(t)));
+        let part = dir.join(format!("{}.m4a.part", stem(t)));
+        autoreleasepool(|_| join(steps, &part))
+            .map_err(|e| e.context(format!("joining the {} sound", stem(t))))?;
+        std::fs::rename(&part, &out)?;
         Ok(())
-    })();
+    };
+    let result = plan(0).and_then(|mic| Ok((mic, plan(1)?))).and_then(|(mic, computer)| {
+        std::thread::scope(|s| {
+            let joins = [(Track::Mic, mic), (Track::Computer, computer)]
+                .map(|(t, steps)| s.spawn(move || write(t, &steps)));
+            // Both are waited for, whichever fails first.
+            let results: Vec<anyhow::Result<()>> = joins
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|_| Err(anyhow!("a sidecar's join panicked"))))
+                .collect();
+            results.into_iter().collect::<anyhow::Result<()>>()
+        })
+    });
     if let Err(e) = result {
         eprintln!("recording: the sources apart weren't kept: {e:#}");
         for t in [Track::Mic, Track::Computer] {
@@ -206,6 +230,12 @@ fn write_sidecars(dir: &Path, segments: &[Done], lengths: &[u64]) {
             let _ = std::fs::remove_file(dir.join(format!("{}.m4a.part", stem(t))));
         }
     }
+}
+
+/// Whether a stopped take gets its sources apart: started with both, joined, and its own
+/// video has sound (else there is nothing to mute).
+fn wants_sidecars(started: Audio, joined: bool, has_audio: bool) -> bool {
+    started == Audio::Both && joined && has_audio
 }
 
 /// A take in progress.
@@ -566,7 +596,8 @@ impl Recorder for MacRecorder {
             let lengths: Vec<u64> =
                 videos.iter().map(|v| export::duration_ms(v).unwrap_or(0)).collect();
             let joined = export::join_segments(&videos, &take);
-            if a.audio == Audio::Both && joined.is_ok() {
+            let has_audio = joined.is_ok() && export::has_audio(&take);
+            if wants_sidecars(a.audio, joined.is_ok(), has_audio) {
                 write_sidecars(&a.dir, &segments, &lengths);
             }
             for d in &segments {
@@ -576,11 +607,7 @@ impl Recorder for MacRecorder {
                 Ok(ms) => ms,
                 Err(e) => return Err(error.map_or(e, |first| first.context("joining failed"))),
             };
-            let audio = if export::has_audio(&take) {
-                a.audio
-            } else {
-                Audio::None
-            };
+            let audio = if has_audio { a.audio } else { Audio::None };
             let size = a.capture.geometry.size;
             Ok(TakeInfo {
                 path: take,
@@ -951,6 +978,73 @@ mod tests {
         for f in ["mic.m4a", "computer.m4a", "mic.m4a.part", "computer.m4a.part"] {
             assert!(!dir.join(f).exists(), "{f} is left");
         }
+    }
+
+    /// Waits up to 5 s for `n` callers in all; false when they didn't all come.
+    fn all_at_once(gate: &(Mutex<u32>, std::sync::Condvar), n: u32) -> bool {
+        let (count, cv) = gate;
+        let mut c = count.lock().unwrap();
+        *c += 1;
+        cv.notify_all();
+        let (c, _) = cv
+            .wait_timeout_while(c, Duration::from_secs(5), |c| *c < n)
+            .unwrap();
+        *c >= n
+    }
+
+    /// Stop waits on the sidecars: the mic's and the computer's are joined at once.
+    #[test]
+    fn the_two_sidecars_are_joined_at_once() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let segments = [done(
+            "segment_1.mov",
+            Some([Some(dir.join("mic_1.m4a")), Some(dir.join("computer_1.m4a"))]),
+        )];
+        let gate = (Mutex::new(0u32), std::sync::Condvar::new());
+        write_sidecars_with(dir, &segments, &[1000], &|_, part: &Path| {
+            anyhow::ensure!(all_at_once(&gate, 2), "joined one after the other");
+            std::fs::write(part, b"m4a")?;
+            Ok(())
+        });
+        assert!(dir.join("mic.m4a").exists() && dir.join("computer.m4a").exists());
+    }
+
+    /// One source failing to join (after the other was written) leaves neither.
+    #[test]
+    fn one_failed_join_leaves_both_out() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let segments = [done(
+            "segment_1.mov",
+            Some([Some(dir.join("mic_1.m4a")), Some(dir.join("computer_1.m4a"))]),
+        )];
+        let mic_written = (Mutex::new(false), std::sync::Condvar::new());
+        write_sidecars_with(dir, &segments, &[1000], &|_, part: &Path| {
+            let (written, cv) = &mic_written;
+            if part.ends_with("mic.m4a.part") {
+                std::fs::write(part, b"m4a")?;
+                *written.lock().unwrap() = true;
+                cv.notify_all();
+                return Ok(());
+            }
+            let _ = cv.wait_timeout_while(written.lock().unwrap(), Duration::from_secs(5), |w| !*w);
+            std::fs::write(part, b"half")?;
+            anyhow::bail!("the computer's sound failed")
+        });
+        for f in ["mic.m4a", "computer.m4a", "mic.m4a.part", "computer.m4a.part"] {
+            assert!(!dir.join(f).exists(), "{f} is left");
+        }
+    }
+
+    /// The take's own video came out without sound: nothing to mute, so no sidecars.
+    #[test]
+    fn sidecars_only_for_a_take_with_both_sources_and_sound() {
+        assert!(wants_sidecars(Audio::Both, true, true));
+        assert!(!wants_sidecars(Audio::Both, true, false));
+        assert!(!wants_sidecars(Audio::Both, false, true));
+        assert!(!wants_sidecars(Audio::Mic, true, true));
+        assert!(!wants_sidecars(Audio::Computer, true, true));
     }
 
     #[test]

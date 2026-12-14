@@ -718,6 +718,18 @@ pub(super) struct SegmentAudio {
     writers: [Option<TrackWriter>; 2],
     started: bool,
     failed: Option<String>,
+    /// Samples dropped because the encoder wasn't ready for them: mic, computer.
+    dropped: [u64; 2],
+}
+
+/// What is logged at a segment's finish when it dropped samples (`None` when none).
+fn dropped_note(dropped: [u64; 2]) -> Option<String> {
+    (dropped != [0, 0]).then(|| {
+        format!(
+            "recording: a segment's sound dropped {} mic and {} computer samples (the encoder was behind)",
+            dropped[0], dropped[1]
+        )
+    })
 }
 
 // SAFETY: AVAssetWriter and its input may be used from any thread; the segment audio is only
@@ -782,6 +794,7 @@ impl SegmentAudio {
             writers: [Some(open(Track::Mic)?), Some(open(Track::Computer)?)],
             started: false,
             failed: None,
+            dropped: [0, 0],
         })
     }
 
@@ -807,9 +820,11 @@ impl SegmentAudio {
         let Some(w) = self.writers[slot(track)].as_mut() else {
             return;
         };
-        if unsafe { w.writer.status() } != AVAssetWriterStatus::Writing
-            || !unsafe { w.input.isReadyForMoreMediaData() }
-        {
+        if unsafe { w.writer.status() } != AVAssetWriterStatus::Writing {
+            return;
+        }
+        if !unsafe { w.input.isReadyForMoreMediaData() } {
+            self.dropped[slot(track)] += 1;
             return;
         }
         if unsafe { w.input.appendSampleBuffer(sample) } {
@@ -835,6 +850,9 @@ impl SegmentAudio {
     /// Completes the files: (mic, computer), `None` for a source with no sound in the
     /// segment (its file removed). An error when a file couldn't be written.
     pub fn finish(mut self) -> anyhow::Result<[Option<PathBuf>; 2]> {
+        if let Some(note) = dropped_note(self.dropped) {
+            eprintln!("{note}");
+        }
         let mut out: [Option<PathBuf>; 2] = [None, None];
         let mut error = self.failed.take().map(|e| anyhow!(e));
         for (i, w) in self.writers.iter_mut().enumerate() {
@@ -1040,6 +1058,19 @@ mod tests {
         let (secs, rate) = audio_track(&d.path().join("mic_1.m4a")).expect("the mic part");
         assert!((secs - 1.0).abs() < 0.05, "mic part of {secs} s");
         assert_eq!(rate, 48_000);
+    }
+
+    /// Samples the encoder wasn't ready for are counted and told at finish, per source.
+    #[test]
+    fn dropped_samples_are_told() {
+        assert_eq!(dropped_note([0, 0]), None);
+        assert_eq!(
+            dropped_note([3, 0]).as_deref(),
+            Some("recording: a segment's sound dropped 3 mic and 0 computer samples (the encoder was behind)")
+        );
+        let d = tempfile::tempdir().unwrap();
+        let audio = SegmentAudio::new(d.path(), 3, 48_000.0, 2).expect("writers");
+        assert_eq!(audio.dropped, [0, 0]);
     }
 
     #[test]
