@@ -370,6 +370,20 @@ rec-mute = 麦克风静音
 rec-unmute = 取消麦克风静音
 rec-mute-computer-audio = 电脑音频静音
 rec-unmute-computer-audio = 取消电脑音频静音
+# The pill's Mic button while the take has no mic; pressing it turns the mic on.
+rec-mic-off = 麦克风已关闭 · 点按即可打开
+rec-computer-audio-off = 电脑音频已关闭 · 点按即可打开
+# Shown for a few seconds when a recording starts with a source off.
+rec-start-hint-mic = 麦克风已关闭 · 点按即可打开
+rec-start-hint-computer-audio = 电脑音频已关闭 · 点按即可打开
+rec-start-hint-both = 麦克风和电脑音频已关闭
+rec-mic-failed = 无法打开麦克风
+rec-computer-audio-failed = 无法打开电脑音频
+# $platform is "mac" (System Settings) or "pc" (Windows Settings).
+rec-mic-denied-tip = 麦克风访问权限已在以下位置关闭：{ $platform ->
+        [mac] 系统设置
+       *[pc] Windows 设置
+    }
 rec-play = 播放
 rec-pause = 暂停
 rec-resume = 继续
