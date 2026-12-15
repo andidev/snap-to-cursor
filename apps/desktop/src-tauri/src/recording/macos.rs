@@ -10,6 +10,10 @@
 //! them, with silence where a segment has none, into `mic.m4a` and `computer.m4a` beside the
 //! take, so a source can be muted afterwards. Those failing never fails the take.
 //!
+//! A window's computer audio comes from a second stream over its display: a window's own
+//! filter hears only the app that owns the window. Its sound is written apart the same way and
+//! joined into the take as an audio track of its own at stop.
+//!
 //! Built on `objc2-screen-capture-kit` directly: Cap's MIT `scap-screencapturekit` wraps the
 //! same stream through `cidre` and has no `SCRecordingOutput`, so it isn't used.
 //!
@@ -31,8 +35,8 @@ use objc2_screen_capture_kit::SCStream;
 use super::macos_export::{self as export, SoundFormat};
 use super::macos_rules::{segment_name, sidecar_join_plan, JoinStep, TakeClock};
 use super::macos_stream::{
-    capture_for, new_stream, shareable_content, wait_for, Capture, ClickMonitor, Segment,
-    SegmentAudio, Shared, StreamHandler, TIMEOUT,
+    capture_for, new_sound_stream, new_stream, shareable_content, wait_for, Capture, ClickMonitor,
+    Segment, SegmentAudio, Shared, StreamHandler, TIMEOUT,
 };
 use crate::recording::model::{Audio, Trim};
 use crate::recording::recorder::{Permission, Recorder, RecorderEvent, StartOptions, TakeInfo};
@@ -57,6 +61,8 @@ pub fn mic_devices() -> Vec<(String, String)> {
 /// to an idle stream would start late; a new stream sends its first frame at once.
 struct Running {
     stream: Retained<SCStream>,
+    /// A window's computer audio, while it is on (see [`Capture::sound`]).
+    sound: Option<Retained<SCStream>>,
     segment: Segment,
     /// Each source's sound of the segment couldn't be set up.
     audio_failed: bool,
@@ -81,7 +87,7 @@ impl Done {
 impl Running {
     fn start(a: &Active, n: u32) -> anyhow::Result<Running> {
         let path = a.dir.join(segment_name(n));
-        let audio_failed = a.audio == Audio::Both && {
+        let audio_failed = writes_sources_apart(a) && {
             let f = sound_format(&a.capture);
             match SegmentAudio::new(&a.dir, n, f.rate, f.channels) {
                 Ok(audio) => {
@@ -94,9 +100,18 @@ impl Running {
                 }
             }
         };
+        // The sound stream runs before the picture's first frame, which starts the sound files.
+        let sound = match start_sound(a) {
+            Ok(s) => s,
+            Err(e) => {
+                drop_audio(&a.shared);
+                return Err(e);
+            }
+        };
         let stream = match new_stream(&a.capture, &a.handler, &a.queue, &a.opts) {
             Ok(s) => s,
             Err(e) => {
+                stop_sound(sound);
                 drop_audio(&a.shared);
                 return Err(e);
             }
@@ -104,6 +119,7 @@ impl Running {
         let segment = match Segment::start(&stream, &path, &a.shared) {
             Ok(s) => s,
             Err(e) => {
+                stop_sound(sound);
                 drop_audio(&a.shared);
                 return Err(e);
             }
@@ -114,6 +130,7 @@ impl Running {
         .and_then(|()| segment.wait_started());
         let running = Running {
             stream,
+            sound,
             segment,
             audio_failed,
         };
@@ -142,6 +159,7 @@ impl Running {
             // Already stopped (a lost source) is fine.
             eprintln!("recording: {e:#}");
         }
+        stop_sound(self.sound);
         let audio = shared
             .audio
             .lock()
@@ -157,6 +175,35 @@ impl Running {
             None => Some([None, None]),
         };
         (Done { video: path, audio }, error)
+    }
+}
+
+/// Whether the take writes each source's sound of a segment apart: a take with both sources
+/// (for its sidecars), and a window's take with computer audio (whose sound comes from its own
+/// stream, apart from the picture).
+fn writes_sources_apart(a: &Active) -> bool {
+    a.audio == Audio::Both || (a.capture.sound.is_some() && a.audio == Audio::Computer)
+}
+
+/// Starts a window's sound stream when its computer audio is on now; `None` otherwise.
+fn start_sound(a: &Active) -> anyhow::Result<Option<Retained<SCStream>>> {
+    let Some(sound) = a.capture.sound.as_ref().filter(|_| a.opts.computer_audio) else {
+        return Ok(None);
+    };
+    let stream = new_sound_stream(sound, &a.handler, &a.queue)?;
+    wait_for("starting the computer audio", TIMEOUT, |h| unsafe {
+        stream.startCaptureWithCompletionHandler(Some(h))
+    })?;
+    Ok(Some(stream))
+}
+
+/// Stops a window's sound stream.
+fn stop_sound(sound: Option<Retained<SCStream>>) {
+    let Some(stream) = sound else { return };
+    if let Err(e) = wait_for("stopping the computer audio", TIMEOUT, |h| unsafe {
+        stream.stopCaptureWithCompletionHandler(Some(h))
+    }) {
+        eprintln!("recording: {e:#}");
     }
 }
 
@@ -598,8 +645,11 @@ impl Recorder for MacRecorder {
         a.muted_computer = muted;
         a.opts.computer_audio = !muted;
         // As the mic: a new segment without (or with) the audio output; the join leaves
-        // silence where it was out.
-        unsafe { a.capture.config.setCapturesAudio(!muted) };
+        // silence where it was out. A window's computer audio is its sound stream, started
+        // with the segment while it is on.
+        if a.capture.sound.is_none() {
+            unsafe { a.capture.config.setCapturesAudio(!muted) };
+        }
         next_segment(
             a,
             if muted { "computer audio was muted" } else { "computer audio was unmuted" },
@@ -621,9 +671,22 @@ impl Recorder for MacRecorder {
                 .map(|d| (d.video.clone(), export::duration_ms(&d.video)))
                 .collect();
             let lengths: Vec<u64> = listed.iter().map(|(_, ms)| ms.unwrap_or(0)).collect();
-            let joined = export::join_segments(&listed, &take);
+            // A window's computer audio was written apart from its picture: its sidecar is
+            // joined first and goes into the take.
+            let apart = a.capture.sound.is_some() && writes_sources_apart(&a);
+            if apart {
+                write_sidecars(&a.dir, &segments, &lengths, sound_format(&a.capture));
+            }
+            let computer = a.dir.join(format!("{}.m4a", stem(Track::Computer)));
+            let sound = (apart && computer.is_file()).then_some(computer.as_path());
+            let joined = export::join_segments(&listed, &take, sound);
             let has_audio = joined.is_ok() && export::has_audio(&take);
-            if wants_sidecars(a.audio, joined.is_ok(), has_audio) {
+            let keep = wants_sidecars(a.audio, joined.is_ok(), has_audio);
+            if apart && !keep {
+                for t in [Track::Mic, Track::Computer] {
+                    let _ = std::fs::remove_file(a.dir.join(format!("{}.m4a", stem(t))));
+                }
+            } else if !apart && keep {
                 write_sidecars(&a.dir, &segments, &lengths, sound_format(&a.capture));
             }
             for d in &segments {
@@ -1064,6 +1127,146 @@ mod tests {
             (last.w * scale - info.width as f64).abs() < 4.0,
             "scale {scale}"
         );
+    }
+
+    /// An on-screen window of another app, as a source.
+    fn other_window() -> Source {
+        let content = shareable_content().unwrap();
+        let own = std::process::id() as i32;
+        let window = unsafe { content.windows() }
+            .iter()
+            .find(|w| unsafe {
+                w.isOnScreen()
+                    && w.windowLayer() == 0
+                    && w.frame().size.width > 200.0
+                    && w.owningApplication().is_some_and(|a| a.processID() != own)
+            })
+            .expect("an on-screen window");
+        Source::Window {
+            id: unsafe { window.windowID() },
+            title: String::new(),
+        }
+    }
+
+    /// The bytes a second of each audio track holds over its span: AAC of silence is a few
+    /// hundred, of a tone some thousands.
+    fn bytes_per_second(path: &Path) -> Vec<u64> {
+        export::audio_track_spans(path)
+            .iter()
+            .map(|(bytes, start, end)| *bytes as u64 * 1000 / (end - start).max(1))
+            .collect()
+    }
+
+    /// Records another app's window with computer audio only while `afplay` plays a tone (no
+    /// app of the window's): the take has the tone. Computer audio muted for the middle second
+    /// and a half is silence there. No sidecar is left for a take without both sources.
+    #[test]
+    #[ignore = "plays a tone and records the Mac's audio output"]
+    fn mac_window_keeps_other_apps_sound() {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let wav = dir.join("tone.wav");
+        tone_wav(&wav, 8);
+        let mut play = std::process::Command::new("afplay")
+            .arg(&wav)
+            .spawn()
+            .expect("afplay");
+        std::thread::sleep(Duration::from_millis(300));
+        let r = MacRecorder::new();
+        let (tx, rx) = mpsc::channel();
+        let mut opts = main_display();
+        opts.source = other_window();
+        opts.computer_audio = true;
+        r.start(&dir, opts, tx).expect("start");
+        std::thread::sleep(Duration::from_millis(1500));
+        r.set_computer_audio_muted(true).expect("mute");
+        std::thread::sleep(Duration::from_millis(1500));
+        r.set_computer_audio_muted(false).expect("unmute");
+        std::thread::sleep(Duration::from_millis(1500));
+        let info = r.stop().expect("stop");
+        let _ = play.kill();
+        let _ = play.wait();
+        let (_, _, other) = drain(&rx);
+        assert!(other.is_empty(), "unexpected events: {other:?}");
+        let spans = export::audio_track_spans(&info.path);
+        let rates = bytes_per_second(&info.path);
+        eprintln!(
+            "take {} ({} ms): audio {spans:?}, {rates:?} B/s",
+            info.path.display(),
+            info.duration_ms
+        );
+        assert_eq!(info.audio, Audio::Computer);
+        assert_eq!(spans.len(), 1, "audio tracks {spans:?}");
+        let (_, start, end) = spans[0];
+        assert!(start <= 100, "the sound starts at {start} ms");
+        assert!(
+            end + 200 >= info.duration_ms,
+            "the sound ends at {end} of {} ms",
+            info.duration_ms
+        );
+        assert!(
+            rates[0] > 2000,
+            "the take's sound is silence: {rates:?} B/s"
+        );
+        for f in ["mic.m4a", "computer.m4a"] {
+            assert!(!dir.join(f).exists(), "{f} was left");
+        }
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| n.to_string_lossy().contains('_'))
+            .collect();
+        assert!(left.is_empty(), "segment files left: {left:?}");
+    }
+
+    /// Another app's window with both sources keeps the mic in the picture's movie and the
+    /// computer audio as a track of its own, both sidecars, and an MP4 with one track.
+    #[test]
+    #[ignore = "uses the mic, plays a tone and records the Mac's audio output"]
+    fn mac_window_with_both_sources_keeps_each() {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let wav = dir.join("tone.wav");
+        tone_wav(&wav, 5);
+        let mut play = std::process::Command::new("afplay")
+            .arg(&wav)
+            .spawn()
+            .expect("afplay");
+        std::thread::sleep(Duration::from_millis(300));
+        let r = MacRecorder::new();
+        let (tx, _rx) = mpsc::channel();
+        let mut opts = main_display();
+        opts.source = other_window();
+        opts.computer_audio = true;
+        opts.mic_device = Some("default".into());
+        r.start(&dir, opts, tx).expect("start");
+        std::thread::sleep(Duration::from_millis(3000));
+        let info = r.stop().expect("stop");
+        let _ = play.kill();
+        let _ = play.wait();
+        let spans = export::audio_track_spans(&info.path);
+        eprintln!(
+            "take {} ({} ms): audio {spans:?}, {:?} B/s",
+            info.path.display(),
+            info.duration_ms,
+            bytes_per_second(&info.path)
+        );
+        assert_eq!(info.audio, Audio::Both);
+        assert_eq!(spans.len(), 2, "audio tracks {spans:?}");
+        let computer = dir.join("computer.m4a");
+        assert!(dir.join("mic.m4a").is_file() && computer.is_file());
+        assert!(
+            bytes_per_second(&computer)[0] > 2000,
+            "the computer sidecar is silence"
+        );
+        let out = dir.join("video.mp4");
+        let trim = Trim {
+            start_ms: 0,
+            end_ms: info.duration_ms,
+        };
+        r.export_mp4(&info.path, trim, &ExportAudio::Take, &out, &|_| {})
+            .expect("export");
+        let tracks = export::audio_track_spans(&out);
+        eprintln!("export {}: audio {tracks:?}", out.display());
+        assert_eq!(tracks.len(), 1, "export audio {tracks:?}");
     }
 
     const FORMAT: SoundFormat = SoundFormat {

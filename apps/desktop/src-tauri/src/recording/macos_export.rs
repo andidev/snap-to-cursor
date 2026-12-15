@@ -201,11 +201,20 @@ fn export_with(
 
 /// Joins the segments, each with its length as [`duration_ms`] read it, into `take` (renaming
 /// a single one) and removes them. Returns the take's length in ms.
+///
+/// `sound`, when given, is a sound file as long as the take (a window's computer audio, written
+/// apart from its picture): its first audio track joins the take as one more audio track.
 pub(super) fn join_segments(
     listed: &[(std::path::PathBuf, Option<u64>)],
     take: &Path,
+    sound: Option<&Path>,
 ) -> anyhow::Result<u64> {
-    match join_plan(listed) {
+    let plan = match (join_plan(listed), sound) {
+        // A single segment is composed too when a sound is added to it.
+        (JoinPlan::Rename(one), Some(_)) => JoinPlan::Compose(vec![one]),
+        (plan, _) => plan,
+    };
+    match plan {
         JoinPlan::Empty => anyhow::bail!("nothing was recorded"),
         JoinPlan::Rename(one) => std::fs::rename(&one, take)?,
         JoinPlan::Compose(parts) => {
@@ -223,6 +232,9 @@ pub(super) fn join_segments(
                     })?;
                 at = unsafe { at.add(d) };
             }
+            if let Some(sound) = sound {
+                add_sound(&composition, sound, at)?;
+            }
             let mov = unsafe { AVFileTypeQuickTimeMovie }
                 .ok_or_else(|| anyhow!("QuickTime movies aren't available"))?;
             export(&composition, None, take, mov, &|_| {})?;
@@ -232,6 +244,25 @@ pub(super) fn join_segments(
         let _ = std::fs::remove_file(s);
     }
     duration_ms(take).ok_or_else(|| anyhow!("the joined recording can't be read"))
+}
+
+/// Adds `sound`'s first audio track to `composition` as a track of its own, from the start,
+/// cut to `length`.
+fn add_sound(
+    composition: &AVMutableComposition,
+    sound: &Path,
+    length: CMTime,
+) -> anyhow::Result<()> {
+    let audio = unsafe { AVMediaTypeAudio }.ok_or_else(|| anyhow!("audio isn't available"))?;
+    let s = asset(sound);
+    let from =
+        first_track(&s, Some(audio)).ok_or_else(|| anyhow!("{} has no sound", sound.display()))?;
+    #[allow(deprecated)]
+    let end = unsafe { s.duration().minimum(length) };
+    let track = add_track(composition, audio)?;
+    let range = unsafe { CMTimeRange::new(kCMTimeZero, end) };
+    unsafe { track.insertTimeRange_ofTrack_atTime_error(range, &from, kCMTimeZero) }
+        .map_err(|e| anyhow!("joining {}: {}", sound.display(), e.localizedDescription()))
 }
 
 /// The take's sound alone as an M4A (AAC), for the editor to play beside the muted video: a
