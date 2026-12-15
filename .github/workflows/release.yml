@@ -107,5 +107,9 @@ jobs:
     permissions:
       contents: write
     uses: ./.github/workflows/build-app.yml # zizmor: ignore[self-repository]
+    # A called workflow sees its "release" environment's secrets only when the caller inherits
+    # secrets. The repository itself holds none, so this hands over nothing else; the dry-run
+    # job above has no environment and must never inherit.
+    secrets: inherit # zizmor: ignore[secrets-inherit]
     with:
       matrix: ${{ needs.plan.outputs.matrix }}
