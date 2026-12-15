@@ -381,7 +381,8 @@ export function soundRows(dock: number): { toggles: number; note: number } {
   return { toggles: 6 + NOTE_H + NOTE_GAP, note: 6 };
 }
 
-export function EchoNote({ className = "", style }: { className?: string; style?: React.CSSProperties }) {
+/** `text`: what it says (absent: the picker's, before the take). */
+export function EchoNote({ className = "", style, text }: { className?: string; style?: React.CSSProperties; text?: string }) {
   const t = useT();
   return (
     <div
@@ -390,7 +391,7 @@ export function EchoNote({ className = "", style }: { className?: string; style?
       style={style}
     >
       <Icon d={HEADPHONES} />
-      {t("rec-echo-note")}
+      {text ?? t("rec-echo-note")}
     </div>
   );
 }

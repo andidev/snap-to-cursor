@@ -326,6 +326,7 @@ picker-computer-audio-off = Computer-Audio aus: Klick, um Ton aus Apps aufzuzeic
 picker-computer-audio-echo = Lautsprecher an: Das Mikrofon hört den Anruf mit, es kann ein Echo geben. Nutze Kopfhörer
 # Under the Mic and Computer audio buttons when the Mac plays through speakers.
 rec-echo-note = Lautsprecher an: Echo möglich. Nutze Kopfhörer
+rec-echo-recorded = Über Lautsprecher aufgenommen: kann hallen. Schalte eine Quelle stumm, um es zu beheben
 picker-show-clicks = Klicks zeigen
 picker-show-clicks-hint = Klicks zeigen: zeichnet einen Ring ins Video, wo du klickst. Agents bekommen die Klicks immer als Text.
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.

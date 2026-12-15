@@ -926,6 +926,7 @@ mod tests {
             motion: vec![],
             clicks_unseen: false,
             muted,
+            speakers: false,
             opened_from: None,
             scratch: false,
             skipped_editor: false,

@@ -92,6 +92,10 @@ pub struct Media {
     /// both sources, with both sidecars beside it, can be muted.
     #[serde(default, skip_serializing_if = "Muted::is_none")]
     pub muted: Muted,
+    /// Recorded with the mic and computer audio through speakers: the mic may have heard
+    /// computer audio (an echo). The editor says so beside the mutes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub speakers: bool,
     /// A video opened from a card's Edit: the file it was opened from. Its exports (Try again
     /// too, after a restart) are saved beside that file, and it can't become a GIF.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -155,10 +159,21 @@ mod muted_tests {
             motion: vec![],
             clicks_unseen: false,
             muted: Muted::default(),
+            speakers: false,
             opened_from: None,
             scratch: false,
             skipped_editor: false,
         }
+    }
+
+    #[test]
+    fn speakers_is_saved_only_when_true_and_reads_as_false_when_absent() {
+        let quiet = serde_json::to_value(media()).unwrap();
+        assert!(quiet.get("speakers").is_none());
+        let read: Media = serde_json::from_value(quiet).unwrap();
+        assert!(!read.speakers);
+        let loud = serde_json::to_value(Media { speakers: true, ..media() }).unwrap();
+        assert_eq!(loud["speakers"], true);
     }
 
     #[test]

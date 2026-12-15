@@ -1177,6 +1177,7 @@ fn recording_in(e: &Env, export: Export) -> PathBuf {
             }],
             clicks_unseen: false,
             muted: Default::default(),
+            speakers: false,
             opened_from: None,
             scratch: false,
             skipped_editor: false,

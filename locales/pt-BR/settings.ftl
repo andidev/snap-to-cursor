@@ -326,6 +326,7 @@ picker-computer-audio-off = Áudio do computador desativado: clique para gravar 
 picker-computer-audio-echo = Alto-falantes ativos: o microfone também ouve a chamada e pode dar eco. Use fones de ouvido
 # Under the Mic and Computer audio buttons when the Mac plays through speakers.
 rec-echo-note = Alto-falantes ativos: pode dar eco. Use fones de ouvido
+rec-echo-recorded = Gravado com alto-falantes: pode ter eco. Silencie uma fonte para tirá-lo
 picker-show-clicks = Mostrar cliques
 picker-show-clicks-hint = Mostrar cliques: desenha um anel no vídeo onde você clica. Os agentes sempre recebem os cliques como texto.
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.

@@ -326,6 +326,7 @@ picker-computer-audio-off = コンピュータの音声 オフ：クリックす
 picker-computer-audio-echo = スピーカー使用中：マイクが通話音声も拾うため、エコーになることがあります。ヘッドホンを使ってください
 # Under the Mic and Computer audio buttons when the Mac plays through speakers.
 rec-echo-note = スピーカー使用中：エコーの可能性。ヘッドホンを使ってください
+rec-echo-recorded = スピーカーで録画：エコーが入っている可能性があります。片方をミュートすると消えます
 picker-show-clicks = クリックを表示
 picker-show-clicks-hint = クリックを表示：クリックした場所にリングを描いてビデオに残します。エージェントには常にクリックがテキストで渡されます。
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
