@@ -294,3 +294,32 @@ pub fn mic_devices() -> Vec<MicDevice> {
         Vec::new()
     }
 }
+
+/// Whether a take with `device` as its mic has one to record from: the system default always
+/// counts, a named device only while it is among `devices` (by id; a name doesn't match).
+pub fn mic_connected(device: &str, devices: &[MicDevice]) -> bool {
+    device == "default" || devices.iter().any(|d| d.id == device)
+}
+
+#[cfg(test)]
+mod mic_connected_tests {
+    use super::*;
+
+    fn dev(id: &str, name: &str) -> MicDevice {
+        MicDevice {
+            id: id.into(),
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn a_mic_is_connected_when_default_or_listed_by_id() {
+        assert!(mic_connected("default", &[]));
+        let list = [dev("usb-1", "USB Mic")];
+        assert!(mic_connected("usb-1", &list));
+        assert!(!mic_connected("AirPods-not-here-1234", &list));
+        assert!(!mic_connected("AirPods-not-here-1234", &[]));
+        // The name is what people see, not what the recorder is given.
+        assert!(!mic_connected("USB Mic", &list));
+    }
+}

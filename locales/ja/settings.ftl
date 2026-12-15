@@ -310,6 +310,7 @@ picker-start-label = 開始：{ $start }
 picker-with-key = { $text }（{ $key }）
 picker-mic = マイク
 picker-mic-denied = マイクが許可されていません。システム設定でSnapToCursorを許可するか、マイクをオフにしてください
+picker-mic-missing = マイクが接続されていません · マイクなしで録画します
 picker-mic-on = マイク オン（クリックでオフ）
 picker-mic-off = マイク オフ（クリックでオン）
 picker-computer-audio = コンピュータの音声

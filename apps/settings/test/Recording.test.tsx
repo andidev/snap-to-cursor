@@ -470,6 +470,19 @@ describe("ready control", () => {
     expect(screen.queryByText(/Microphone is off for SnapToCursor/)).toBeNull();
   });
 
+  it("a_mic_that_is_not_connected_shows_as_not_recorded", async () => {
+    current = state({ mic: false, mic_wanted: true, mic_missing: true });
+    await mount(<Ready />);
+    const b = screen.getByTitle("Mic isn't connected · recording starts without it");
+    expect(b.className).toContain("!text-hud-warn");
+    expect(screen.queryByText(/Microphone is off for SnapToCursor/)).toBeNull();
+    // Connected again, or the mic off: the plain titles.
+    await push(state({ mic: true, mic_wanted: true, mic_missing: false }));
+    expect(screen.getByTitle("Microphone on (click for off)").className).not.toContain("!text-hud-warn");
+    await push(state({ mic: false, mic_wanted: false, mic_missing: false }));
+    expect(screen.getByTitle("Microphone off (click to turn on)")).toBeTruthy();
+  });
+
   it("no_show_clicks_when_the_recorder_cannot_see_clicks", async () => {
     current = state({ clicks: false });
     await mount(<Ready />);

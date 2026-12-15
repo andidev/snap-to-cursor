@@ -310,6 +310,7 @@ picker-start-label = 开始：{ $start }
 picker-with-key = { $text }（{ $key }）
 picker-mic = 麦克风
 picker-mic-denied = 麦克风未获允许：请在系统设置中允许 SnapToCursor，或关闭麦克风
+picker-mic-missing = 麦克风未连接 · 将不录制麦克风
 picker-mic-on = 麦克风已打开（点击关闭）
 picker-mic-off = 麦克风已关闭（点击打开）
 picker-computer-audio = 电脑音频

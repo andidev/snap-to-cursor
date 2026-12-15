@@ -310,6 +310,7 @@ picker-start-label = Démarrage : { $start }
 picker-with-key = { $text } ({ $key })
 picker-mic = Micro
 picker-mic-denied = Micro non autorisé : autorisez SnapToCursor dans Réglages Système, ou désactivez Micro
+picker-mic-missing = Micro non connecté · l'enregistrement démarre sans
 picker-mic-on = Micro activé (cliquez pour désactiver)
 picker-mic-off = Micro désactivé (cliquez pour activer)
 picker-computer-audio = Audio de l’ordinateur

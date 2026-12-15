@@ -322,6 +322,7 @@ picker-start-label = Start: { $start }
 picker-with-key = { $text } ({ $key })
 picker-mic = Mic
 picker-mic-denied = Microphone not allowed: allow SnapToCursor in System Settings, or turn Mic off
+picker-mic-missing = Mic isn't connected · recording starts without it
 picker-mic-on = Microphone on (click for off)
 picker-mic-off = Microphone off (click to turn on)
 picker-computer-audio = Computer audio

@@ -310,6 +310,7 @@ picker-start-label = Início: { $start }
 picker-with-key = { $text } ({ $key })
 picker-mic = Mic
 picker-mic-denied = Microfone não permitido: permita o SnapToCursor nos Ajustes do Sistema ou desative o Mic
+picker-mic-missing = Microfone não conectado · a gravação começa sem ele
 picker-mic-on = Microfone ativado (clique para desativar)
 picker-mic-off = Microfone desativado (clique para ativar)
 picker-computer-audio = Áudio do computador

@@ -40,6 +40,9 @@ export interface StatePayload {
   mic: boolean;
   /** The Mic setting is on, whatever the permission says. */
   mic_wanted: boolean;
+  /** Not recording: the Mic setting is on but the mic the take would use isn't connected, so the
+   *  take starts without it. Absent: no. */
+  mic_missing?: boolean;
   /** While recording: the take's mic is muted (the pill's Mic button). Absent: no. */
   mic_muted?: boolean;
   mic_permission: "not_asked" | "allowed" | "denied";

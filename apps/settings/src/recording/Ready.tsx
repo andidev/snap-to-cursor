@@ -299,14 +299,24 @@ export default function Ready() {
 
   // Mic, computer audio and Show clicks: the picker's Video bar's toggles, without its keys.
   const micDenied = micOn && (mic?.permission ?? s.mic_permission) === "denied";
+  // On, allowed, but the device isn't there: the take starts without it, as the icon says.
+  const micMissing = micOn && !micDenied && !!s.mic_missing;
   const audioToggles = (
     <>
       <HudToggle
         on={micOn}
-        tone={micDenied ? "warn" : undefined}
-        icon={micIcon(micOn, micDenied, mic?.mic ?? s.mic)}
+        tone={micDenied || micMissing ? "warn" : undefined}
+        icon={micIcon(micOn, micDenied || micMissing, mic?.mic ?? s.mic)}
         label={t("rec-mic")}
-        title={micDenied ? t("picker-mic-denied") : micOn ? t("picker-mic-on") : t("picker-mic-off")}
+        title={
+          micDenied
+            ? t("picker-mic-denied")
+            : micMissing
+              ? t("picker-mic-missing")
+              : micOn
+                ? t("picker-mic-on")
+                : t("picker-mic-off")
+        }
         onClick={() => void (micDenied ? (setPopDismissed(false), toggleMic()) : toggleMic())}
       />
       <HudToggle

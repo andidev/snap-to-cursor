@@ -310,6 +310,7 @@ picker-start-label = Start: { $start }
 picker-with-key = { $text } ({ $key })
 picker-mic = Mick
 picker-mic-denied = Mikrofonen är inte tillåten: tillåt SnapToCursor i Systeminställningar, eller stäng av Mick
+picker-mic-missing = Mikrofonen är inte ansluten · inspelningen startar utan den
 picker-mic-on = Mikrofon på (klicka för av)
 picker-mic-off = Mikrofon av (klicka för att slå på)
 picker-computer-audio = Datorljud
