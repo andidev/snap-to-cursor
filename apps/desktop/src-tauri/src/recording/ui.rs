@@ -41,7 +41,7 @@ use crate::recording::session::{
 };
 use crate::recording::settings::{RecordingConfig, RecordingSettings, StartMode};
 use crate::recording::sidecar;
-use crate::recording::tray::{self, menu_model, TrayMenu};
+use crate::recording::tray::{self, menu_model, MicLine, TrayMenu};
 use crate::screenshot::Rect;
 use crate::store::{CaptureKind, CaptureRecord, Store};
 
@@ -405,11 +405,16 @@ impl Recording {
         exports: &[ExportStatus],
     ) -> Vec<tray::MenuItem> {
         let failed = self.has_failed(exports);
-        let mic = self
-            .session
-            .recording_mic()
-            .filter(|m| *m)
-            .map(|_| self.session.recording_mic_muted());
+        // The same choice as the pill's Mic button: turn an off mic on, or mute / unmute.
+        let mic = self.session.recording_mic().map(|on| {
+            if !on {
+                MicLine::TurnOn
+            } else if self.session.recording_mic_muted() {
+                MicLine::Unmute
+            } else {
+                MicLine::Mute
+            }
+        });
         let model = menu_model(phase, self.supported(), elapsed_ms, exports, failed, mic);
         menu_for_platform(model, cfg!(target_os = "macos"), self.supported())
     }

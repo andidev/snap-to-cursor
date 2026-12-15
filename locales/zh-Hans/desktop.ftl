@@ -85,6 +85,7 @@ rec-menu-pause = 暂停
 rec-menu-resume = 继续
 rec-menu-mute = 麦克风静音
 rec-menu-unmute = 取消麦克风静音
+rec-menu-mic-on = 打开麦克风
 rec-menu-restart = 重新开始
 rec-menu-discard = 丢弃
 rec-menu-back = 返回区域选择

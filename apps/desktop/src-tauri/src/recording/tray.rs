@@ -20,8 +20,20 @@ pub const STOP: &str = "rec-stop";
 pub const PAUSE_RESUME: &str = "rec-pause-resume";
 pub const RESTART: &str = "rec-restart";
 pub const DISCARD: &str = "rec-discard";
-/// Mute Microphone, or Unmute while muted; only when the take has the mic.
+/// Turn On Microphone while the take's mic is off, Mute Microphone while it's on, Unmute
+/// while muted.
 pub const MIC: &str = "rec-mic";
+
+/// What the Mic line does: the same as the pill's Mic button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MicLine {
+    /// The take's mic is off (never on, didn't open, or lost): Turn On Microphone.
+    TurnOn,
+    /// On: Mute Microphone.
+    Mute,
+    /// Muted: Unmute Microphone.
+    Unmute,
+}
 /// Throws the take away and goes back to the waiting screen.
 pub const BACK: &str = "rec-back";
 /// Each running export has a header line and a Cancel Export line of its own: this prefix
@@ -86,15 +98,14 @@ pub fn fmt_elapsed(ms: u64) -> String {
 /// The recording part of the menu, Take Screenshot included (it stays where it is).
 /// `exports`: the exports running, oldest first, each with a header and its own Cancel Export
 /// after the recording lines. `failed`: the last export failed, and nothing has been opened or
-/// exported since. `mic`: while recording, whether the take's mic is muted (`None`: the take
-/// has no mic).
+/// exported since. `mic`: while recording, the Mic line (`None`: no Mic line).
 pub fn menu_model(
     phase: Phase,
     supported: bool,
     elapsed_ms: u64,
     exports: &[ExportStatus],
     failed: bool,
-    mic: Option<bool>,
+    mic: Option<MicLine>,
 ) -> Vec<MenuItem> {
     let item = |id: &str, text: &str, enabled| MenuItem {
         id: id.to_string(),
@@ -162,16 +173,13 @@ pub fn menu_model(
             ),
         ]
         .into_iter()
-        .chain(mic.map(|muted| {
-            item(
-                MIC,
-                &if muted {
-                    t("rec-menu-unmute", &[])
-                } else {
-                    t("rec-menu-mute", &[])
-                },
-                true,
-            )
+        .chain(mic.map(|line| {
+            let key = match line {
+                MicLine::TurnOn => "rec-menu-mic-on",
+                MicLine::Mute => "rec-menu-mute",
+                MicLine::Unmute => "rec-menu-unmute",
+            };
+            item(MIC, &t(key, &[]), true)
         }))
         .chain([
             item(RESTART, &t("rec-menu-restart", &[]), true),
@@ -430,11 +438,16 @@ mod tests {
         );
         assert_eq!(find(&rec, BACK).text, "Back to Area");
         // A take with the mic: Mute Microphone after Pause, Unmute while muted.
-        let with_mic = menu_model(Phase::Recording, true, 0, &[], false, Some(false));
+        let with_mic = menu_model(Phase::Recording, true, 0, &[], false, Some(MicLine::Mute));
         assert_eq!(ids(&with_mic)[3], MIC);
         assert_eq!(find(&with_mic, MIC).text, "Mute Microphone");
-        let muted = menu_model(Phase::Paused, true, 0, &[], false, Some(true));
+        let muted = menu_model(Phase::Paused, true, 0, &[], false, Some(MicLine::Unmute));
         assert_eq!(find(&muted, MIC).text, "Unmute Microphone");
+        // A take whose mic is off: Turn On Microphone, in the same place.
+        let off = menu_model(Phase::Recording, true, 0, &[], false, Some(MicLine::TurnOn));
+        assert_eq!(ids(&off)[3], MIC);
+        assert_eq!(find(&off, MIC).text, "Turn On Microphone");
+        assert!(find(&off, MIC).enabled);
         let header = find(&rec, HEADER);
         assert_eq!(header.text, "Recording · 0:42");
         assert!(!header.enabled);

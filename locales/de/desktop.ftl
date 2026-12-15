@@ -85,6 +85,7 @@ rec-menu-pause = Pausieren
 rec-menu-resume = Fortsetzen
 rec-menu-mute = Mikrofon stummschalten
 rec-menu-unmute = Mikrofon einschalten
+rec-menu-mic-on = Mikrofon einschalten
 rec-menu-restart = Neu starten
 rec-menu-discard = Verwerfen
 rec-menu-back = Zurück zum Bereich
