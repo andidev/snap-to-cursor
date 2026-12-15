@@ -609,6 +609,35 @@ describe("picker overlay", () => {
       expect(fill()).toBe(0);
     });
 
+    it("the_mic_toggle_warns_when_the_mic_is_not_connected", async () => {
+      await mount();
+      await showVideo(1, "video");
+      await send("recording://state", { ...REC, mic_wanted: true, mic_missing: true });
+      await hoverHint(screen.getByTestId("picker"));
+      const b = screen.getByTitle(/Mic isn't connected · recording starts without it/);
+      expect(b.className).toContain("!text-hud-warn");
+      // Denied wins; with the mic off, nothing.
+      await send("recording://state", { ...REC, mic_wanted: true, mic_permission: "denied", mic_missing: true });
+      expect(screen.queryByTitle(/Mic isn't connected/)).toBeNull();
+      await send("recording://state", { ...REC, mic_wanted: false, mic_missing: true });
+      expect(screen.queryByTitle(/Mic isn't connected/)).toBeNull();
+    });
+
+    it("a_missing_mic_is_said_in_a_note_under_the_video_bar", async () => {
+      await mount();
+      await showVideo(1, "video");
+      await send("recording://state", { ...REC, mic_wanted: true, mic_missing: true });
+      await hoverHint(screen.getByTestId("picker"));
+      const note = screen.getByTestId("mic-missing-note");
+      expect(note.textContent).toBe("Mic isn't connected · recording starts without it");
+      await send("recording://state", { ...REC, mic_wanted: true, mic_permission: "denied", mic_missing: true });
+      expect(screen.queryByTestId("mic-missing-note")).toBeNull();
+      await send("recording://state", { ...REC, mic_wanted: false, mic_missing: true });
+      expect(screen.queryByTestId("mic-missing-note")).toBeNull();
+      await send("recording://state", { ...REC, mic_wanted: true });
+      expect(screen.queryByTestId("mic-missing-note")).toBeNull();
+    });
+
     it("no_level_when_mic_is_off_denied_or_not_asked", async () => {
       await mount();
       await showVideo(1, "video");

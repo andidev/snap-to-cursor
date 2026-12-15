@@ -310,6 +310,7 @@ picker-start-label = 开始：{ $start }
 picker-with-key = { $text }（{ $key }）
 picker-mic = 麦克风
 picker-mic-denied = 麦克风未获允许：请在系统设置中允许 SnapToCursor，或关闭麦克风
+picker-mic-missing = 麦克风未连接 · 将不录制麦克风
 picker-mic-on = 麦克风已打开（点击关闭）
 picker-mic-off = 麦克风已关闭（点击打开）
 picker-computer-audio = 电脑音频
@@ -350,6 +351,7 @@ rec-mic-denied = <b>SnapToCursor 的麦克风权限已关闭。</b>请在{ $plat
         [mac] 系统设置
        *[pc] 设置
     }中打开它以录制你的声音。没有它也能正常录屏。
+rec-mic-missing = <b>麦克风未连接。</b>请连接它，或在设置中选择其他麦克风。没有麦克风也可以录制。
 rec-open-system-settings = 打开系统设置
 rec-not-now = 以后再说
 # $time is the recording's length, like 0:42.

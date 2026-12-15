@@ -39,7 +39,9 @@ use super::macos_stream::{
     ClickMonitor, Segment, SegmentAudio, Shared, StreamHandler, TIMEOUT,
 };
 use crate::recording::model::{Audio, Trim};
-use crate::recording::recorder::{Permission, Recorder, RecorderEvent, StartOptions, TakeInfo};
+use crate::recording::recorder::{
+    Opened, Permission, Recorder, RecorderEvent, StartOptions, TakeInfo,
+};
 use crate::recording::sidecar::{stem, ExportAudio, Track};
 
 /// macOS 15 or later (`SCRecordingOutput`), checked at run time.
@@ -54,6 +56,18 @@ pub fn os_supported() -> bool {
 /// The microphones, as (id, name).
 pub fn mic_devices() -> Vec<(String, String)> {
     export::mic_devices()
+}
+
+/// Whether `device` ("default" the system's, else a device id) can be recorded from: a
+/// named device must be connected, as ScreenCaptureKit records no mic, without any error,
+/// from one that isn't.
+fn mic_is_connected(device: &str) -> bool {
+    mic_connected_in(device, &mic_devices())
+}
+
+/// [`mic_is_connected`] among `devices`, as (id, name).
+fn mic_connected_in(device: &str, devices: &[(String, String)]) -> bool {
+    device == "default" || devices.iter().any(|(id, _)| id == device)
 }
 
 /// One stream writing one segment. Pausing stops both: a running stream only sends a frame
@@ -329,6 +343,8 @@ struct Active {
     muted_computer: bool,
     next: u32,
     clicks: ClickMonitor,
+    /// Which sources asked for at the start opened.
+    opened: Opened,
     /// Sources turned on while paused, which come on with the resume, in the order turned on.
     paused_turn_ons: Vec<PausedTurnOn>,
     /// Segment starts left to fail, for tests of what follows a failed one.
@@ -412,6 +428,26 @@ fn undo_paused_turn_ons(a: &mut Active) -> Audio {
 
 /// Starts the next segment of a take that has none running; on failure it stays paused.
 fn start_segment(a: &mut Active) -> anyhow::Result<()> {
+    // A named mic unplugged since the last segment would record nothing, without an error:
+    // the take goes on without it, as for a mic lost while recording. One turned on while
+    // paused that the take hadn't had never recorded: its turn-on is undone instead.
+    if let Some(d) = a.opts.mic_device.clone().filter(|d| !mic_is_connected(d)) {
+        eprintln!("recording: the mic {d} isn't connected any more: going on without it");
+        a.opts.mic_device = None;
+        unsafe { a.capture.config.setCaptureMicrophone(false) };
+        let turned_on = a
+            .paused_turn_ons
+            .iter()
+            .position(|t| t.source.has_mic() && !t.had);
+        match turned_on {
+            Some(i) => {
+                a.paused_turn_ons.remove(i);
+                a.audio = without(a.audio, Audio::Mic);
+                a.shared.send(RecorderEvent::MicTurnOnUndone);
+            }
+            None => a.shared.send(RecorderEvent::MicLost),
+        }
+    }
     let n = a.next;
     a.next += 1;
     a.clock().resume();
@@ -518,9 +554,19 @@ fn audio_of(opts: &StartOptions) -> Audio {
 
 fn start_take(
     dir: &Path,
-    opts: StartOptions,
+    mut opts: StartOptions,
     events: Sender<RecorderEvent>,
 ) -> anyhow::Result<Active> {
+    // A mic that isn't connected (the one used last, not here today) is off, as on the other
+    // platforms, where it fails to open: `opened` tells the session.
+    if let Some(d) = opts.mic_device.as_deref().filter(|d| !mic_is_connected(d)) {
+        eprintln!("recording: the mic {d} isn't connected: starting without it");
+        opts.mic_device = None;
+    }
+    let opened = Opened {
+        mic: opts.mic_device.is_some(),
+        computer: opts.computer_audio,
+    };
     // Connects this process to the window server before ScreenCaptureKit is used.
     let _ = CGMainDisplayID();
     let content = shareable_content()?;
@@ -544,6 +590,7 @@ fn start_take(
         muted_computer: false,
         next: 2,
         clicks,
+        opened,
         paused_turn_ons: Vec::new(),
         #[cfg(test)]
         fail_starts: 0,
@@ -699,11 +746,7 @@ impl Recorder for MacRecorder {
         if a.opts.mic_device.is_some() || a.muted_mic.is_some() {
             return Ok(());
         }
-        // ScreenCaptureKit records no mic, without an error, from a device that isn't there.
-        anyhow::ensure!(
-            device == "default" || mic_devices().iter().any(|(id, _)| id == device),
-            "the mic isn't connected"
-        );
+        anyhow::ensure!(mic_is_connected(device), "the mic isn't connected");
         a.opts.mic_device = Some(device.to_string());
         let id = (device != "default").then(|| NSString::from_str(device));
         unsafe {
@@ -759,6 +802,10 @@ impl Recorder for MacRecorder {
                 }
             },
         )
+    }
+
+    fn opened(&self) -> Option<Opened> {
+        self.lock().as_ref().map(|a| a.opened)
     }
 
     fn stop(&self) -> anyhow::Result<TakeInfo> {
@@ -1774,6 +1821,116 @@ mod tests {
         );
     }
 
+    /// A take asked to start with a mic that isn't connected starts without it, and says so
+    /// (`opened`): ScreenCaptureKit would record nothing from it without an error.
+    #[test]
+    #[ignore = "records the screen"]
+    fn mac_a_take_started_with_a_mic_that_is_not_connected_starts_without_it() {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let r = MacRecorder::new();
+        let (tx, rx) = mpsc::channel();
+        let mut opts = main_display();
+        opts.mic_device = Some("no-such-mic".into());
+        r.start(&dir, opts, tx).expect("start");
+        assert_eq!(
+            r.opened(),
+            Some(Opened {
+                mic: false,
+                computer: false
+            })
+        );
+        std::thread::sleep(Duration::from_millis(1000));
+        // Pause and resume start a segment as the take now is: still without it.
+        r.pause().expect("pause");
+        r.resume().expect("resume");
+        std::thread::sleep(Duration::from_millis(1000));
+        let info = r.stop().expect("stop");
+        let (frames, _, other) = drain(&rx);
+        eprintln!(
+            "take {} ({} ms, {} frames): audio {:?}, events {other:?}",
+            info.path.display(),
+            info.duration_ms,
+            frames.len(),
+            export::audio_track_spans(&info.path)
+        );
+        assert!(other.is_empty(), "unexpected events: {other:?}");
+        assert_eq!(info.audio, Audio::None);
+        assert!(
+            info.duration_ms >= 1_800,
+            "the take is {} ms",
+            info.duration_ms
+        );
+        assert!(!frames.is_empty(), "the take recorded no frames");
+    }
+
+    /// Unplugs the take's mic as the next segment start sees it: its device is gone.
+    fn unplug_mic(r: &MacRecorder) {
+        let mut guard = r.lock();
+        let a = guard.as_mut().expect("a take");
+        a.opts.mic_device = a.opts.mic_device.as_ref().map(|_| "no-such-mic".into());
+    }
+
+    /// A mic turned on while paused and unplugged before the resume never recorded: the
+    /// resume goes on without it, its turn-on undone, and the take doesn't name it. One the
+    /// take had before the pause is lost instead, and still named.
+    #[test]
+    #[ignore = "uses the mic"]
+    fn mac_a_mic_unplugged_before_the_resume() {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let r = MacRecorder::new();
+        let (tx, rx) = mpsc::channel();
+        r.start(&dir, main_display(), tx).expect("start");
+        std::thread::sleep(Duration::from_millis(800));
+        r.pause().expect("pause");
+        r.add_mic("default").expect("mic on while paused");
+        unplug_mic(&r);
+        r.resume().expect("resume");
+        std::thread::sleep(Duration::from_millis(800));
+        let info = r.stop().expect("stop");
+        let (_, _, other) = drain(&rx);
+        assert_eq!(other, vec!["mic turn-on undone".to_string()]);
+        assert_eq!(info.audio, Audio::None);
+
+        let dir = tempfile::tempdir().unwrap().keep();
+        let (tx, rx) = mpsc::channel();
+        let mut opts = main_display();
+        opts.mic_device = Some("default".into());
+        r.start(&dir, opts, tx).expect("start with the mic");
+        std::thread::sleep(Duration::from_millis(800));
+        r.pause().expect("pause");
+        unplug_mic(&r);
+        r.resume().expect("resume");
+        std::thread::sleep(Duration::from_millis(800));
+        let info = r.stop().expect("stop");
+        let (_, _, other) = drain(&rx);
+        assert_eq!(other, vec!["mic lost".to_string()]);
+        assert_eq!(info.audio, Audio::Mic);
+    }
+
+    /// The default mic and the computer audio asked for at start are opened.
+    #[test]
+    #[ignore = "uses the mic and records the Mac's audio output"]
+    fn mac_a_take_started_with_the_default_mic_has_it() {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let r = MacRecorder::new();
+        let (tx, _rx) = mpsc::channel();
+        let mut opts = main_display();
+        opts.mic_device = Some("default".into());
+        opts.computer_audio = true;
+        r.start(&dir, opts, tx).expect("start");
+        assert_eq!(
+            r.opened(),
+            Some(Opened {
+                mic: true,
+                computer: true
+            })
+        );
+        std::thread::sleep(Duration::from_millis(1000));
+        let info = r.stop().expect("stop");
+        assert_eq!(info.audio, Audio::Both);
+        assert_eq!(r.opened(), None);
+    }
+
     const FORMAT: SoundFormat = SoundFormat {
         rate: 48_000.0,
         channels: 2,
@@ -1961,6 +2118,17 @@ mod tests {
             assert!(!dir.join(format!("{t}.m4a.part")).exists());
         }
         assert!(!dir.join("computer.m4a.silence.wav").exists());
+    }
+
+    #[test]
+    fn only_a_named_mic_must_be_connected() {
+        let devices = [("BuiltInMic".to_string(), "MacBook Mic".to_string())];
+        assert!(mic_connected_in("default", &devices));
+        assert!(mic_connected_in("default", &[]));
+        assert!(mic_connected_in("BuiltInMic", &devices));
+        assert!(!mic_connected_in("AirPods-1234", &devices));
+        // A name isn't an id.
+        assert!(!mic_connected_in("MacBook Mic", &devices));
     }
 
     #[test]

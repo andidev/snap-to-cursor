@@ -85,6 +85,7 @@ rec-menu-pause = Pause
 rec-menu-resume = Reprendre
 rec-menu-mute = Couper le micro
 rec-menu-unmute = Réactiver le micro
+rec-menu-mic-on = Activer le micro
 rec-menu-restart = Recommencer
 rec-menu-discard = Supprimer
 rec-menu-back = Revenir à la zone

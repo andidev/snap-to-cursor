@@ -32,7 +32,7 @@ use crate::recording::deliver::platform_deliver;
 use crate::recording::keys::{self, Key};
 use crate::recording::model::{Export, Format, Media, Muted, Source, Trim};
 use crate::recording::recorder::{
-    mic_devices, platform_recorder, DiskSpace, MicDevice, Permission, Recorder,
+    mic_connected, mic_devices, platform_recorder, DiskSpace, MicDevice, Permission, Recorder,
     RECORDING_CONTROLS_TITLE,
 };
 use crate::recording::session::{
@@ -41,7 +41,7 @@ use crate::recording::session::{
 };
 use crate::recording::settings::{RecordingConfig, RecordingSettings, StartMode};
 use crate::recording::sidecar;
-use crate::recording::tray::{self, menu_model, TrayMenu};
+use crate::recording::tray::{self, menu_model, MicLine, TrayMenu};
 use crate::screenshot::Rect;
 use crate::store::{CaptureKind, CaptureRecord, Store};
 
@@ -86,6 +86,10 @@ pub struct StatePayload {
     pub mic: bool,
     /// The Mic setting is on, whatever the permission says.
     pub mic_wanted: bool,
+    /// Ready, not recording: the Mic setting is on but the mic the take would use isn't
+    /// connected, so the take starts without it. False while recording (`mic` says what the
+    /// take has).
+    pub mic_missing: bool,
     /// The take's mic is muted (the pill's Mic button); false with no take recording.
     pub mic_muted: bool,
     /// `not_asked`, `allowed` or `denied`.
@@ -219,7 +223,13 @@ pub struct Recording {
     /// Exports that ended lately: the ticker reports no more progress for them, and holds the
     /// lock while it reports, so an end's card always lands after the job's last progress.
     ended: Mutex<EndedJobs>,
+    /// The last answer to "is this mic connected": its id, the answer and when it was
+    /// asked. Listing the mics can be slow (Linux), and the state is built often.
+    mic_seen: Mutex<Option<(String, bool, Instant)>>,
 }
+
+/// How long a "connected or not" answer for a mic stays good.
+const MIC_SEEN_FOR: Duration = Duration::from_secs(2);
 
 impl Recording {
     /// Done in the editor. An accepted Done of a recording saves its format (a refused GIF
@@ -261,7 +271,30 @@ impl Recording {
             pill_tip: Mutex::new(None),
             delivery: None,
             ended: Mutex::new(EndedJobs::default()),
+            mic_seen: Mutex::new(None),
         }
+    }
+
+    /// Whether the mic `device` is connected, remembering the answer for [`MIC_SEEN_FOR`]
+    /// per device; `list` (the slow part) runs only when it has to, and not for "default".
+    fn mic_is_connected(
+        &self,
+        device: &str,
+        now: Instant,
+        list: impl FnOnce() -> Vec<MicDevice>,
+    ) -> bool {
+        if device == "default" {
+            return true;
+        }
+        if let Some((id, ok, at)) = &*self.mic_seen.lock().unwrap() {
+            if id == device && now.saturating_duration_since(*at) < MIC_SEEN_FOR {
+                return *ok;
+            }
+        }
+        // The lock is not held while the devices are listed.
+        let ok = mic_connected(device, &list());
+        *self.mic_seen.lock().unwrap() = Some((device.to_string(), ok, now));
+        ok
     }
 
     /// Reads the save folder from `delivery`, for the progress card.
@@ -313,14 +346,20 @@ impl Recording {
             }
             _ => None,
         };
+        let mic_missing = !live
+            && cfg.mic_device.is_some()
+            && !self.mic_is_connected(&cfg.mic_for_take(), Instant::now(), mic_devices);
         StatePayload {
             phase,
             elapsed_ms: self.session.elapsed_ms(),
             disk_warning: self.session.disk_warning(),
             mic: self.session.recording_mic().unwrap_or(
-                cfg.mic_device.is_some() && self.recorder.mic_permission() == Permission::Allowed,
+                cfg.mic_device.is_some()
+                    && !mic_missing
+                    && self.recorder.mic_permission() == Permission::Allowed,
             ),
             mic_wanted: cfg.mic_device.is_some(),
+            mic_missing,
             mic_muted: self.session.recording_mic_muted(),
             mic_permission: self.mic_permission_name(),
             computer_audio: self.session.recording_computer_audio().unwrap_or(cfg.computer_audio),
@@ -405,11 +444,16 @@ impl Recording {
         exports: &[ExportStatus],
     ) -> Vec<tray::MenuItem> {
         let failed = self.has_failed(exports);
-        let mic = self
-            .session
-            .recording_mic()
-            .filter(|m| *m)
-            .map(|_| self.session.recording_mic_muted());
+        // The same choice as the pill's Mic button: turn an off mic on, or mute / unmute.
+        let mic = self.session.recording_mic().map(|on| {
+            if !on {
+                MicLine::TurnOn
+            } else if self.session.recording_mic_muted() {
+                MicLine::Unmute
+            } else {
+                MicLine::Mute
+            }
+        });
         let model = menu_model(phase, self.supported(), elapsed_ms, exports, failed, mic);
         menu_for_platform(model, cfg!(target_os = "macos"), self.supported())
     }
@@ -3105,6 +3149,57 @@ mod tests {
         assert!(!rec.state(&[]).mic);
     }
 
+    /// A named mic that isn't connected: Ready says so, `mic` is off, and "default" is as before.
+    #[test]
+    fn state_says_a_missing_mic_is_missing() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = recording_for(d.path());
+        rec.settings
+            .update(|c| {
+                c.mic_device = Some("AirPods-not-here-1234".into());
+                c.last_mic_device = Some("AirPods-not-here-1234".into());
+            })
+            .unwrap();
+        let st = rec.state(&[]);
+        assert!(st.mic_wanted && st.mic_missing);
+        assert!(!st.mic);
+        rec.settings
+            .update(|c| c.mic_device = Some("default".into()))
+            .unwrap();
+        let st = rec.state(&[]);
+        assert!(!st.mic_missing && st.mic);
+        // Mic off: nothing is missing.
+        rec.settings.update(|c| c.mic_device = None).unwrap();
+        assert!(!rec.state(&[]).mic_missing);
+    }
+
+    /// The answer is kept 2 s per device; "default" never lists.
+    #[test]
+    fn a_mic_answer_is_cached_per_device() {
+        let d = tempfile::tempdir().unwrap();
+        let rec = recording_for(d.path());
+        let t0 = Instant::now();
+        let calls = std::cell::Cell::new(0);
+        let list = |ids: &'static [&'static str]| {
+            calls.set(calls.get() + 1);
+            ids.iter()
+                .map(|i| MicDevice { id: i.to_string(), name: i.to_string() })
+                .collect::<Vec<_>>()
+        };
+        assert!(rec.mic_is_connected("default", t0, || list(&[])));
+        assert_eq!(calls.get(), 0);
+        assert!(rec.mic_is_connected("usb", t0, || list(&["usb"])));
+        // Unplugged, but asked again at once: the old answer.
+        assert!(rec.mic_is_connected("usb", t0 + Duration::from_secs(1), || list(&[])));
+        assert_eq!(calls.get(), 1);
+        // Older than 2 s: asked again.
+        assert!(!rec.mic_is_connected("usb", t0 + Duration::from_secs(3), || list(&[])));
+        assert_eq!(calls.get(), 2);
+        // Another device: asked again.
+        assert!(rec.mic_is_connected("usb2", t0 + Duration::from_secs(3), || list(&["usb2"])));
+        assert_eq!(calls.get(), 3);
+    }
+
     #[test]
     fn a_settings_change_the_controls_show_pushes_the_state() {
         let before = RecordingConfig::default();
@@ -4098,6 +4193,7 @@ mod tests {
             disk_warning: false,
             mic: true,
             mic_wanted: true,
+            mic_missing: false,
             mic_muted: false,
             mic_permission: "allowed",
             computer_audio: false,
@@ -4126,6 +4222,7 @@ mod tests {
             "disk_warning",
             "mic",
             "mic_wanted",
+            "mic_missing",
             "mic_muted",
             "mic_permission",
             "computer_audio",

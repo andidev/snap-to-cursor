@@ -310,6 +310,7 @@ picker-start-label = 開始：{ $start }
 picker-with-key = { $text }（{ $key }）
 picker-mic = マイク
 picker-mic-denied = マイクが許可されていません。システム設定でSnapToCursorを許可するか、マイクをオフにしてください
+picker-mic-missing = マイクが接続されていません · マイクなしで録画します
 picker-mic-on = マイク オン（クリックでオフ）
 picker-mic-off = マイク オフ（クリックでオン）
 picker-computer-audio = コンピュータの音声
@@ -350,6 +351,7 @@ rec-mic-denied = <b>SnapToCursorのマイクがオフです。</b>声を録音�
         [mac] システム設定
        *[pc] 設定
     }でオンにしてください。マイクがなくても録画はできます。
+rec-mic-missing = <b>マイクが接続されていません。</b>接続するか、設定で別のマイクを選んでください。マイクなしでも録画できます。
 rec-open-system-settings = システム設定を開く
 rec-not-now = 今はしない
 # $time is the recording's length, like 0:42.

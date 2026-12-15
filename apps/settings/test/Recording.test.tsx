@@ -470,6 +470,74 @@ describe("ready control", () => {
     expect(screen.queryByText(/Microphone is off for SnapToCursor/)).toBeNull();
   });
 
+  it("a_mic_that_is_not_connected_shows_as_not_recorded", async () => {
+    current = state({ mic: false, mic_wanted: true, mic_missing: true });
+    await mount(<Ready />);
+    const b = screen.getByTitle("Mic isn't connected · recording starts without it");
+    expect(b.className).toContain("!text-hud-warn");
+    expect(screen.queryByText(/Microphone is off for SnapToCursor/)).toBeNull();
+    // Connected again, or the mic off: the plain titles.
+    await push(state({ mic: true, mic_wanted: true, mic_missing: false }));
+    expect(screen.getByTitle("Microphone on (click for off)").className).not.toContain("!text-hud-warn");
+    await push(state({ mic: false, mic_wanted: false, mic_missing: false }));
+    expect(screen.getByTitle("Microphone off (click to turn on)")).toBeTruthy();
+  });
+
+  it("a_missing_mic_shows_a_box_up_front_that_not_now_hides_until_it_goes_missing_again", async () => {
+    current = state({ mic: false, mic_wanted: true, mic_missing: true });
+    await mount(<Ready />);
+    expect(screen.getByText(/Your mic isn't connected\./)).toBeTruthy();
+    expect(screen.getByText(/The recording still works without it\./)).toBeTruthy();
+    expect(screen.queryByText(/Microphone is off for SnapToCursor/)).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+    });
+    expect(screen.queryByText(/Your mic isn't connected\./)).toBeNull();
+    // Connected, then gone again: the box shows again.
+    await push(state({ mic: true, mic_wanted: true, mic_missing: false }));
+    await push(state({ mic: false, mic_wanted: true, mic_missing: true }));
+    expect(screen.getByText(/Your mic isn't connected\./)).toBeTruthy();
+    // The mic off: no box.
+    await push(state({ mic: false, mic_wanted: false, mic_missing: true }));
+    expect(screen.queryByText(/Your mic isn't connected\./)).toBeNull();
+  });
+
+  it("a_denied_mic_wins_over_a_missing_one", async () => {
+    current = state({ mic: false, mic_wanted: true, mic_permission: "denied", mic_missing: true });
+    await mount(<Ready />);
+    expect(screen.getByText(/Microphone is off for SnapToCursor/)).toBeTruthy();
+    expect(screen.queryByText(/Your mic isn't connected\./)).toBeNull();
+  });
+
+  it("the_mic_boxes_show_while_waiting_for_the_start_key_but_not_in_a_timed_countdown", async () => {
+    const missing = { mic: false, mic_wanted: true, mic_missing: true };
+    await mount(<Ready />);
+    await push(state({ phase: "countdown", start: "key", ...missing }));
+    expect(screen.getByText(/Your mic isn't connected\./)).toBeTruthy();
+    await push(state({ phase: "countdown", start: "key", ...missing, mic_permission: "denied" }));
+    expect(screen.getByText(/Microphone is off for SnapToCursor/)).toBeTruthy();
+    expect(screen.queryByText(/Your mic isn't connected\./)).toBeNull();
+    await push(state({ phase: "ready" }));
+    await push(state({ phase: "countdown", start: "countdown", ...missing }));
+    expect(screen.queryByText(/Your mic isn't connected\./)).toBeNull();
+    await push(state({ phase: "ready" }));
+    await push(state({ phase: "countdown", start: "countdown", ...missing, mic_permission: "denied" }));
+    expect(screen.queryByText(/Microphone is off for SnapToCursor/)).toBeNull();
+  });
+
+  it("the_mic_box_stays_inside_the_window_when_the_bar_is_near_the_bottom", async () => {
+    const low = { mic: false, mic_wanted: true, mic_missing: true, frame: { x: 340, y: 200, w: 560, h: 600 }, dock: 70 };
+    await mount(<Ready />);
+    for (const over of [{ phase: "ready" }, { phase: "countdown", start: "key" }]) {
+      await push(state({ phase: "ready" }));
+      await push(state({ ...low, ...over }));
+      const top = parseFloat(screen.getByTestId("mic-box").style.top);
+      // The box (about 100 tall) ends above the Dock's edge and the window's.
+      expect(top + 100).toBeLessThanOrEqual(800 - 70);
+      expect(top).toBeGreaterThanOrEqual(8);
+    }
+  });
+
   it("no_show_clicks_when_the_recorder_cannot_see_clicks", async () => {
     current = state({ clicks: false });
     await mount(<Ready />);

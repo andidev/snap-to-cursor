@@ -85,6 +85,7 @@ rec-menu-pause = 一時停止
 rec-menu-resume = 再開
 rec-menu-mute = マイクをミュート
 rec-menu-unmute = マイクのミュートを解除
+rec-menu-mic-on = マイクをオンにする
 rec-menu-restart = やり直す
 rec-menu-discard = 破棄
 rec-menu-back = 範囲選択に戻る

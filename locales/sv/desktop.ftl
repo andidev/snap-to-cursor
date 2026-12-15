@@ -85,6 +85,7 @@ rec-menu-pause = Pausa
 rec-menu-resume = Fortsätt
 rec-menu-mute = Stäng av mikrofonen
 rec-menu-unmute = Slå på mikrofonen
+rec-menu-mic-on = Slå på mikrofonen
 rec-menu-restart = Börja om
 rec-menu-discard = Släng
 rec-menu-back = Tillbaka till området

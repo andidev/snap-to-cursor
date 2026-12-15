@@ -53,6 +53,9 @@ const norm = (a: { x: number; y: number }, b: { x: number; y: number }): Rect =>
  * the recording. Below it the small dark control (Mic, Show clicks, Record, Cancel) shows only
  * when the start failed, to try again.
  */
+/** About how tall the mic boxes are (text wrapped in 270px, and the buttons). */
+const MIC_BOX_H = { denied: 130, missing: 96 };
+
 export default function Ready() {
   const t = useT();
   const s = useRecordingState();
@@ -62,6 +65,12 @@ export default function Ready() {
   const [clicks, setClicks] = useState<boolean | null>(null);
   const [audio, setAudio] = useState<boolean | null>(null);
   const [popDismissed, setPopDismissed] = useState(false);
+  const [missingDismissed, setMissingDismissed] = useState(false);
+  const micMissingNow = !!s?.mic_missing;
+  // Connected again (or the setting off): "Not now" is forgotten, so the box shows next time it goes missing.
+  useEffect(() => {
+    if (!micMissingNow) setMissingDismissed(false);
+  }, [micMissingNow]);
   const [count, setCount] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   // A corner held (the opposite corner stays at `anchor`), or the area held to move it (`from`,
@@ -272,7 +281,10 @@ export default function Ready() {
   const showClicks = clicks ?? s.show_clicks;
   const audioOn = audio ?? s.computer_audio;
   // Mic on but not allowed: known up front, so the popover shows before any toggle.
-  const denied = micOn && (mic?.permission ?? s.mic_permission) === "denied" && !popDismissed;
+  const micDeniedNow = micOn && (mic?.permission ?? s.mic_permission) === "denied";
+  const denied = micDeniedNow && !popDismissed;
+  // On, allowed, not connected: its box shows until "Not now". Denied wins, even once dismissed.
+  const missing = micOn && !micDeniedNow && !!s.mic_missing && !missingDismissed;
   const toggleMic = async () => {
     try {
       const m = await invoke<MicResult>("recording_toggle_mic");
@@ -298,15 +310,25 @@ export default function Ready() {
   };
 
   // Mic, computer audio and Show clicks: the picker's Video bar's toggles, without its keys.
-  const micDenied = micOn && (mic?.permission ?? s.mic_permission) === "denied";
+  const micDenied = micDeniedNow;
+  // On, allowed, but the device isn't there: the take starts without it, as the icon says.
+  const micMissing = micOn && !micDenied && !!s.mic_missing;
   const audioToggles = (
     <>
       <HudToggle
         on={micOn}
-        tone={micDenied ? "warn" : undefined}
-        icon={micIcon(micOn, micDenied, mic?.mic ?? s.mic)}
+        tone={micDenied || micMissing ? "warn" : undefined}
+        icon={micIcon(micOn, micDenied || micMissing, mic?.mic ?? s.mic)}
         label={t("rec-mic")}
-        title={micDenied ? t("picker-mic-denied") : micOn ? t("picker-mic-on") : t("picker-mic-off")}
+        title={
+          micDenied
+            ? t("picker-mic-denied")
+            : micMissing
+              ? t("picker-mic-missing")
+              : micOn
+                ? t("picker-mic-on")
+                : t("picker-mic-off")
+        }
         onClick={() => void (micDenied ? (setPopDismissed(false), toggleMic()) : toggleMic())}
       />
       <HudToggle
@@ -333,6 +355,17 @@ export default function Ready() {
   const barTop = controlTop(r, bottom);
   // In the middle of the area, or next to it when the area is too small to hold it.
   const cd = countdownBox(r, W, bottom);
+
+  // The mic boxes show on Ready and while waiting for the start key, not in a timed countdown.
+  const showMic = !countdown || onKey;
+  // Waiting for the key, the toggles sit at the window's bottom, above the Dock, in the middle.
+  const ax = onKey ? W / 2 : cx;
+  const ay = onKey ? H - soundRows(H - bottom).toggles - 40 : barTop;
+  // Beside the toolbar; when that would run into the Dock's edge, above it instead.
+  const noteTop = (h: number) => {
+    const t = Math.max(8, ay - 30);
+    return t + h > bottom - 8 ? Math.max(8, ay - h - 8) : t;
+  };
 
   // The corners' box: a little outside the area, kept inside this window.
   const gap = 8;
@@ -514,10 +547,11 @@ export default function Ready() {
           {t("rec-start-failed", { error })}
         </div>
       )}
-      {!countdown && denied && (
+      {showMic && denied && (
         <div
+          data-testid="mic-box"
           className="absolute w-[270px] rounded-[10px] bg-hud px-3 py-2.5 text-[12px] leading-[1.45] text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,0.25)]"
-          style={{ left: Math.min(cx + 200, W - 280), top: Math.max(8, barTop - 30) }}
+          style={{ left: Math.min(ax + 200, W - 280), top: noteTop(MIC_BOX_H.denied) }}
         >
           {rich(t("rec-mic-denied", { platform: isPc() ? "pc" : "mac" }), {
             b: (c) => <b className="font-semibold">{c}</b>,
@@ -534,6 +568,26 @@ export default function Ready() {
               type="button"
               className="h-6 cursor-pointer rounded-md bg-transparent px-2.5 text-[12px] text-hud-fg shadow-[inset_0_0_0_0.5px_var(--color-hud-sep)]"
               onClick={() => setPopDismissed(true)}
+            >
+              {t("rec-not-now")}
+            </button>
+          </div>
+        </div>
+      )}
+      {showMic && missing && (
+        <div
+          data-testid="mic-box"
+          className="absolute w-[270px] rounded-[10px] bg-hud px-3 py-2.5 text-[12px] leading-[1.45] text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,0.25)]"
+          style={{ left: Math.min(ax + 200, W - 280), top: noteTop(MIC_BOX_H.missing) }}
+        >
+          {rich(t("rec-mic-missing"), {
+            b: (c) => <b className="font-semibold">{c}</b>,
+          })}
+          <div className="mt-2 flex gap-1.5">
+            <button
+              type="button"
+              className="h-6 cursor-pointer rounded-md bg-transparent px-2.5 text-[12px] text-hud-fg shadow-[inset_0_0_0_0.5px_var(--color-hud-sep)]"
+              onClick={() => setMissingDismissed(true)}
             >
               {t("rec-not-now")}
             </button>

@@ -310,6 +310,7 @@ picker-start-label = Inicio: { $start }
 picker-with-key = { $text } ({ $key })
 picker-mic = Mic
 picker-mic-denied = Micrófono no permitido: permite SnapToCursor en Configuración del Sistema, o desactiva Mic
+picker-mic-missing = Micrófono no conectado · se graba sin él
 picker-mic-on = Micrófono activado (clic para desactivar)
 picker-mic-off = Micrófono desactivado (clic para activar)
 picker-computer-audio = Audio de la computadora
@@ -350,6 +351,7 @@ rec-mic-denied = <b>El micrófono está desactivado para SnapToCursor.</b> Actí
         [mac] Configuración del Sistema
        *[pc] Configuración
     } para grabar tu voz. La grabación funciona igual sin él.
+rec-mic-missing = <b>Tu micrófono no está conectado.</b> Conéctalo o elige otro en Configuración. La grabación funciona igual sin él.
 rec-open-system-settings = Abrir Configuración del Sistema
 rec-not-now = Ahora no
 # $time is the recording's length, like 0:42.

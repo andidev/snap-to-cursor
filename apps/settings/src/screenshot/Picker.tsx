@@ -733,16 +733,18 @@ function Toolbar({
   );
   const recToggles = (s: StatePayload) => {
     const micDenied = s.mic_wanted && s.mic_permission === "denied";
+    // On and allowed, but the mic isn't connected: the take starts without it.
+    const micMissing = s.mic_wanted && !micDenied && !!s.mic_missing;
     const tip = (text: string, key: string) => t("picker-with-key", { text, key });
     return (
       <>
         <HudToggle
           on={s.mic_wanted}
-          tone={micDenied ? "warn" : undefined}
+          tone={micDenied || micMissing ? "warn" : undefined}
           // On and allowed: the live input level fills the icon.
-          icon={micIcon(s.mic_wanted, micDenied, s.mic)}
+          icon={micIcon(s.mic_wanted, micDenied || micMissing, s.mic)}
           label={t("picker-mic")}
-          title={tip(micDenied ? t("picker-mic-denied") : s.mic_wanted ? t("picker-mic-on") : t("picker-mic-off"), "M")}
+          title={tip(micDenied ? t("picker-mic-denied") : micMissing ? t("picker-mic-missing") : s.mic_wanted ? t("picker-mic-on") : t("picker-mic-off"), "M")}
           onClick={toggleMic}
           after={<Cap k="M" />}
         />
@@ -838,6 +840,17 @@ function Toolbar({
         </>,
       )}
       {video && mode === "video" && rec && bar("toolbar-options", soundRows(dock).toggles, recToggles(rec))}
+      {/* A mic that is on but not connected, said up front (a native title draws behind the
+          overlay on macOS): in the note row under the options, which has room below it. */}
+      {video && mode === "video" && rec?.mic_wanted && rec.mic_permission !== "denied" && rec.mic_missing && (
+        <div
+          data-testid="mic-missing-note"
+          className="pointer-events-none absolute z-10 -translate-x-1/2 whitespace-nowrap rounded-md bg-hud px-2 py-1 text-[11.5px] text-white shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,0.25)]"
+          style={{ left: "50%", bottom: soundRows(dock).note }}
+        >
+          {t("picker-mic-missing")}
+        </div>
+      )}
     </>
   );
 }
