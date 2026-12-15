@@ -299,6 +299,7 @@ picker-hint = <b>Clic:</b> { $target ->
 # Under the hint. $key is the Option key as this OS writes it (⌥ or Alt). Keep <b> and </b> around it.
 picker-skip-hint = <b>{ $key }:</b> omitir el editor
 picker-window-only-hint = <b>{ $key }+clic:</b> solo esta ventana, sin lo que tenga encima
+picker-window-only-held = Haz clic para grabar solo esta ventana, sin lo que tenga encima
 # Shown instead while that key is down. $then: "records" when the pick starts a recording, else "nothing".
 picker-skip-held = { $then ->
         [records] Suelta para grabar, sin editor después

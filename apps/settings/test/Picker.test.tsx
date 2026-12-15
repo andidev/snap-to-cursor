@@ -956,6 +956,35 @@ describe("picker overlay", () => {
       expect(screen.getByTestId("hint").textContent).toContain("just this window, nothing on top");
     });
 
+    it("the_hint_says_what_a_click_does_while_shift_is_down_and_goes_back_after", async () => {
+      await hoverWindow();
+      act(() => {
+        fireEvent.keyDown(window, { key: "Shift", shiftKey: true });
+      });
+      expect(screen.getByTestId("hint").textContent).toContain("Click to record just this window");
+      act(() => {
+        fireEvent.keyUp(window, { key: "Shift", shiftKey: false });
+      });
+      expect(screen.getByTestId("hint").textContent).not.toContain("Click to record just this window");
+      expect(screen.getByTestId("hint").textContent).toContain("just this window, nothing on top");
+    });
+
+    it("a_lone_alt_or_shift_stays_with_the_page", async () => {
+      await hoverWindow();
+      for (const key of ["Alt", "Shift"]) {
+        const down = new KeyboardEvent("keydown", { key, cancelable: true });
+        const up = new KeyboardEvent("keyup", { key, cancelable: true });
+        act(() => {
+          window.dispatchEvent(down);
+          window.dispatchEvent(up);
+        });
+        // Not handed on to the window: Windows went into menu mode after a lone Alt.
+        expect(down.defaultPrevented).toBe(true);
+        expect(up.defaultPrevented).toBe(true);
+      }
+      expect(screen.getByTestId("hint").textContent).toContain("just this window, nothing on top");
+    });
+
     it("a_video_drag_too_small_to_record_is_a_click", async () => {
       const win = { id: 42, title: "Acme Projects", frame: { x: 90, y: 40, w: 420, h: 320 } };
       vi.mocked(invoke).mockImplementation(async (cmd: string) =>

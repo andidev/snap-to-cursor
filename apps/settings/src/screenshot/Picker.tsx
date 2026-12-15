@@ -118,6 +118,9 @@ export default function Picker({ display }: { display: number }) {
     altRef.current = on;
     setAlt(on);
   }, []);
+  /** ⇧ down: a click on a window records the window alone. Read at the release, this only
+   *  drives the hint; kept in step where ⌥ is. */
+  const [shift, setShift] = useState(false);
   /** The overlay's reach past the display (see edge.ts), kept here to redraw when it changes. */
   const [margin, setMargin] = useState<Margin>(pickerMargin);
   const mouse = useRef<Pt | null>(null);
@@ -282,6 +285,8 @@ export default function Picker({ display }: { display: number }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       syncAlt(e.altKey);
+      setShift(e.shiftKey);
+      keepModifier(e);
       const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
       if (e.key === "Escape") {
         cancel();
@@ -306,11 +311,16 @@ export default function Picker({ display }: { display: number }) {
     };
     const onKeyUp = (e: KeyboardEvent) => {
       syncAlt(e.altKey);
+      setShift(e.shiftKey);
+      keepModifier(e);
       if (e.code === "Space" || e.key === " ") setMoving(false);
     };
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onKeyUp);
-    const onBlur = () => syncAlt(false);
+    const onBlur = () => {
+      syncAlt(false);
+      setShift(false);
+    };
     window.addEventListener("blur", onBlur);
     // Linux: the window takes Enter and F from the page (WebKitGTK may drop them) and sends them.
     // Also an Enter or F that another overlay had the keyboard for (`picker_key_elsewhere`).
@@ -364,6 +374,7 @@ export default function Picker({ display }: { display: number }) {
     setAt(p);
     setHere(true);
     syncAlt(e.altKey);
+    setShift(e.shiftKey);
     if (down.current && moving && before) {
       // Space held: the start moves with the mouse, so the whole area slides.
       down.current = { x: down.current.x + p.x - before.x, y: down.current.y + p.y - before.y };
@@ -468,7 +479,7 @@ export default function Picker({ display }: { display: number }) {
           {image && at && !moving && <Loupe image={image} at={at} size={pickerSize()} />}
         </>
       )}
-      {!area && at && !onBar && !done.current && <Hint at={at} window={hover !== null} video={mode === "video"} alt={alt} />}
+      {!area && at && !onBar && !done.current && <Hint at={at} window={hover !== null} video={mode === "video"} alt={alt} shift={shift} />}
       {!area && here && !done.current && session.current > closed.current && (
         <Toolbar
           mode={mode}
@@ -535,7 +546,19 @@ function toSource(
 const HINT_BOLD = { b: (c: ReactNode) => <b className="font-semibold text-white">{c}</b> };
 
 /** What a click and a drag take, next to the mouse. */
-function Hint({ at, window: overWindow, video, alt }: { at: Pt; window: boolean; video: boolean; alt: boolean }) {
+function Hint({
+  at,
+  window: overWindow,
+  video,
+  alt,
+  shift,
+}: {
+  at: Pt;
+  window: boolean;
+  video: boolean;
+  alt: boolean;
+  shift: boolean;
+}) {
   const t = useT();
   const flipX = at.x + 16 + HINT_ROOM.w > pickerSize().w;
   const flipY = at.y + 20 + HINT_ROOM.h > pickerSize().h;
@@ -551,7 +574,11 @@ function Hint({ at, window: overWindow, video, alt }: { at: Pt; window: boolean;
     >
       {rich(t("picker-hint", { target: overWindow ? "window" : "screen", then: video ? "records" : "nothing" }), HINT_BOLD)}
       {video && overWindow && (
-        <div>{rich(t("picker-window-only-hint", { key: shortcutSymbols("Shift") }), HINT_BOLD)}</div>
+        <div>
+          {shift
+            ? t("picker-window-only-held")
+            : rich(t("picker-window-only-hint", { key: shortcutSymbols("Shift") }), HINT_BOLD)}
+        </div>
       )}
       <div>
         {alt
@@ -560,6 +587,12 @@ function Hint({ at, window: overWindow, video, alt }: { at: Pt; window: boolean;
       </div>
     </div>
   );
+}
+
+/** ⌥ and ⇧ alone are the picker's: on Windows a lone Alt went on to the window, which went into
+ *  menu mode, and the page got no keys or moves until a click (the hint stayed as it was). */
+function keepModifier(e: KeyboardEvent) {
+  if (e.key === "Alt" || e.key === "Shift") e.preventDefault();
 }
 
 /** Video mode's toggles. Each window's picker can call them: Rust keeps the one setting, and

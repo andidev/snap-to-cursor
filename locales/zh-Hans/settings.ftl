@@ -299,6 +299,7 @@ picker-hint = <b>点击：</b>{ $target ->
 # Under the hint. $key is the Option key as this OS writes it (⌥ or Alt). Keep <b> and </b> around it.
 picker-skip-hint = <b>{ $key }：</b>跳过编辑器
 picker-window-only-hint = <b>{ $key }+点击：</b>只录此窗口，不含上面的内容
+picker-window-only-held = 点击即只录此窗口，不含上面的内容
 # Shown instead while that key is down. $then: "records" when the pick starts a recording, else "nothing".
 picker-skip-held = { $then ->
         [records] 松开开始录制，之后不打开编辑器

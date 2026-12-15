@@ -311,6 +311,8 @@ picker-skip-hint = <b>{ $key }:</b> skip the editor
 # so what shows on top of it is in the video too. $key is the Shift key as this OS writes it
 # (⇧ or Shift). Keep <b> and </b> around it.
 picker-window-only-hint = <b>{ $key }-click:</b> just this window, nothing on top
+# Shown instead while Shift is down.
+picker-window-only-held = Click to record just this window, nothing on top
 # Shown instead while that key is down. $then: "records" when the pick starts a recording, else "nothing".
 picker-skip-held = { $then ->
         [records] Release to record, no editor after
