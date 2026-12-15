@@ -8,6 +8,7 @@
 
 use std::collections::VecDeque;
 
+use crate::recording::sidecar::Track;
 use crate::screenshot::{Point, Rect};
 
 /// The tap gets at most this many frames a second.
@@ -363,6 +364,16 @@ const MIX_QUEUE_FRAMES: usize = 2 * MIX_RATE as usize;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub const MIX_KEEP_FRAMES: usize = MIX_RATE as usize * 150 / 1000;
 
+/// What the mixer hands out for a stretch of the take: the mix, and each source alone
+/// (interleaved stereo i16, equal lengths).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[derive(Debug, Default, PartialEq)]
+pub struct Split {
+    pub mix: Vec<i16>,
+    pub mic: Vec<i16>,
+    pub computer: Vec<i16>,
+}
+
 /// Mixes queued float stereo 48 kHz from each source into `n` frames, zero-filling a source
 /// that is short, and clamps to i16.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -402,13 +413,24 @@ impl Mixer {
         }
     }
 
-    /// The next `frames` stereo frames, interleaved.
+    /// The next `frames` stereo frames, interleaved. Recording uses `take_split`.
+    #[cfg(test)]
     pub fn take(&mut self, frames: usize) -> Vec<i16> {
+        self.take_split(frames, usize::MAX).mix
+    }
+
+    /// The next `frames` stereo frames as the mix, the `mic` source alone, and every other
+    /// source summed (computer audio). Drains and keeps exactly as `take` does.
+    pub fn take_split(&mut self, frames: usize, mic: usize) -> Split {
         let mut mix = vec![0f32; frames * 2];
-        for q in &mut self.queues {
+        let mut mic_pcm = vec![0f32; frames * 2];
+        let mut computer = vec![0f32; frames * 2];
+        for (i, q) in self.queues.iter_mut().enumerate() {
             let n = q.len().min(mix.len());
-            for (m, s) in mix.iter_mut().zip(q.drain(..n)) {
+            let apart = if i == mic { &mut mic_pcm } else { &mut computer };
+            for ((m, a), s) in mix.iter_mut().zip(apart.iter_mut()).zip(q.drain(..n)) {
                 *m += s;
+                *a += s;
             }
         }
         // What's left is ahead of the take clock. A device clock that runs faster than the
@@ -420,9 +442,10 @@ impl Mixer {
                 q.drain(..extra);
             }
         }
-        mix.into_iter()
-            .map(|s| (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16)
-            .collect()
+        let pcm = |v: Vec<f32>| -> Vec<i16> {
+            v.into_iter().map(|s| (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16).collect()
+        };
+        Split { mix: pcm(mix), mic: pcm(mic_pcm), computer: pcm(computer) }
     }
 
     /// Drops everything queued (a pause).
@@ -476,6 +499,187 @@ impl Mixer {
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn frames_due(t_ms: u64, emitted: u64) -> usize {
     (t_ms * MIX_RATE / 1000).saturating_sub(emitted) as usize
+}
+
+/// One source's file beside the take (a sidecar) as a recorder writes it: beside, as
+/// `<name>.part`, until `finish` renames it to [`SidecarSink::path`]. Dropped unfinished, or
+/// failing to finish, it leaves nothing.
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
+pub trait SidecarSink {
+    /// 16-bit interleaved stereo PCM at 48 kHz starting at take time `start_ms`.
+    fn write(&mut self, start_ms: u64, pcm: &[i16]) -> anyhow::Result<()>;
+    /// Ends the file at take time `end_ms` and renames it into place.
+    fn finish(self, end_ms: u64) -> anyhow::Result<()>
+    where
+        Self: Sized;
+    /// Where the finished file is.
+    fn path(&self) -> &std::path::Path;
+}
+
+/// A take's two sidecars, `mic` and `computer`, each its source alone at the mix's take time.
+/// Only a take with both sources has them. Either one failing (to open, write or finish)
+/// leaves both out; the take goes on.
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
+pub struct Sidecars<S: SidecarSink> {
+    /// (mic, computer), while both are written.
+    pair: Option<(S, S)>,
+}
+
+impl<S: SidecarSink> Default for Sidecars<S> {
+    fn default() -> Self {
+        Sidecars { pair: None }
+    }
+}
+
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
+impl<S: SidecarSink> Sidecars<S> {
+    /// Sidecars made by `make` when both sources opened; else none.
+    pub fn open(
+        mic: bool,
+        computer: bool,
+        mut make: impl FnMut(Track) -> anyhow::Result<S>,
+    ) -> Sidecars<S> {
+        if !(mic && computer) {
+            return Sidecars::default();
+        }
+        let pair = make(Track::Mic).and_then(|m| Ok((m, make(Track::Computer)?)));
+        match pair {
+            Ok(pair) => Sidecars { pair: Some(pair) },
+            Err(e) => {
+                eprintln!("recording: the sources apart can't be written: {e:#}");
+                Sidecars::default()
+            }
+        }
+    }
+
+    /// Whether the sidecars are being written.
+    #[cfg(test)]
+    pub fn is_open(&self) -> bool {
+        self.pair.is_some()
+    }
+
+    /// Each source of `split` at `start_ms`, as the mix is written there. A failed write
+    /// leaves both out.
+    pub fn write(&mut self, start_ms: u64, split: &Split) {
+        let Some((mic, computer)) = self.pair.as_mut() else {
+            return;
+        };
+        let written = mic
+            .write(start_ms, &split.mic)
+            .and_then(|()| computer.write(start_ms, &split.computer));
+        if let Err(e) = written {
+            eprintln!("recording: the sources apart weren't kept: {e:#}");
+            // Dropped unfinished: their `.part` files go.
+            self.pair = None;
+        }
+    }
+
+    /// Ends both at `end_ms`, one after the other. Whether both were kept: one that can't
+    /// finish takes the other out too.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    pub fn finish(self, end_ms: u64) -> bool {
+        self.settle(|mic, computer| {
+            // Failing, the computer one is dropped unfinished.
+            mic.finish(end_ms)?;
+            computer.finish(end_ms)
+        })
+    }
+
+    /// As [`Sidecars::finish`], the two at once, each on its own thread: a finish that waits
+    /// on its encoder doesn't wait for the other's first.
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    pub fn finish_at_once(self, end_ms: u64) -> bool
+    where
+        S: Send,
+    {
+        self.settle(|mic, computer| {
+            std::thread::scope(|s| {
+                let computer = s.spawn(move || computer.finish(end_ms));
+                let mic = mic.finish(end_ms);
+                // Both are waited for, whichever fails first.
+                let computer = computer
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("a sidecar's finish panicked")));
+                mic.and(computer)
+            })
+        })
+    }
+
+    /// Both finished by `finish`; on a failure, a file either left is removed.
+    fn settle(self, finish: impl FnOnce(S, S) -> anyhow::Result<()>) -> bool {
+        let Some((mic, computer)) = self.pair else {
+            return false;
+        };
+        let paths = [mic.path().to_path_buf(), computer.path().to_path_buf()];
+        match finish(mic, computer) {
+            Ok(()) => true,
+            Err(e) => {
+                for p in &paths {
+                    let _ = std::fs::remove_file(p);
+                }
+                eprintln!("recording: the sources apart weren't kept: {e:#}");
+                false
+            }
+        }
+    }
+}
+
+/// The silence that ends a sidecar at take time `end_ms` once `written` frames are in, so it
+/// lasts as the take: chunks of at most a second, each right after the last, as (take ms,
+/// frames).
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
+pub fn sidecar_padding(end_ms: u64, written: u64) -> Vec<(u64, usize)> {
+    let mut due = frames_due(end_ms, written);
+    let mut at = written;
+    let mut chunks = Vec::new();
+    while due > 0 {
+        let n = due.min(MIX_RATE as usize);
+        chunks.push((at * 1000 / MIX_RATE, n));
+        at += n as u64;
+        due -= n;
+    }
+    chunks
+}
+
+/// What an export keeps of a decoded chunk of 48 kHz audio.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PcmCut {
+    /// The chunk starts at or past the end: the audio is done.
+    End,
+    /// Nothing of the chunk is in the range.
+    Skip,
+    /// Its frames `skip..keep`, written at `at` (100 ns units).
+    Keep { skip: usize, keep: usize, at: i64 },
+}
+
+/// What is kept of a chunk of `frames` frames stamped `stamp`, for the range `start..end` (all
+/// times in 100 ns units): the frames before `start` and from `end` on are left out.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn pcm_cut(stamp: i64, frames: i64, start: i64, end: i64) -> PcmCut {
+    let rate = MIX_RATE as i64;
+    let to_hns = |n: i64| n * 10_000_000 / rate;
+    let to_frames = |hns: i64| (hns * rate + 5_000_000) / 10_000_000;
+    if stamp >= end {
+        return PcmCut::End;
+    }
+    if stamp + to_hns(frames) <= start {
+        return PcmCut::Skip;
+    }
+    let skip = if stamp < start {
+        to_frames(start - stamp).min(frames)
+    } else {
+        0
+    };
+    let keep = to_frames(end - stamp).min(frames);
+    if keep <= skip {
+        return PcmCut::Skip;
+    }
+    PcmCut::Keep {
+        skip: skip as usize,
+        keep: keep as usize,
+        at: stamp.max(start),
+    }
 }
 
 #[cfg(test)]
@@ -760,6 +964,58 @@ mod tests {
     }
 
     #[test]
+    fn split_mix_equals_take() {
+        let (mut a, mut b) = (Mixer::new(2), Mixer::new(2));
+        for m in [&mut a, &mut b] {
+            m.push(0, &vec![0.25; 200]);
+            m.push(1, &vec![0.5; 200]);
+        }
+        assert_eq!(a.take_split(100, 1).mix, b.take(100));
+    }
+
+    #[test]
+    fn split_keeps_sources_apart() {
+        let mut m = Mixer::new(2);
+        m.push(0, &vec![0.25; 200]);
+        m.push(1, &vec![0.5; 200]);
+        let s = m.take_split(100, 1);
+        let q = |v: f32| (v * i16::MAX as f32).round() as i16;
+        assert_eq!(s.mic.len(), 200);
+        assert_eq!(s.computer.len(), 200);
+        assert!(s.mic.iter().all(|&x| x == q(0.5)));
+        assert!(s.computer.iter().all(|&x| x == q(0.25)));
+    }
+
+    #[test]
+    fn split_silences_a_muted_source() {
+        let mut m = Mixer::new(2);
+        m.set_muted(1, true);
+        m.push(0, &vec![0.25; 200]);
+        m.push(1, &vec![0.5; 200]);
+        let s = m.take_split(100, 1);
+        assert!(s.mic.iter().all(|&x| x == 0));
+        assert!(s.computer.iter().any(|&x| x != 0));
+        m.set_muted(1, false);
+        m.set_others_muted(1, true);
+        m.push(0, &vec![0.25; 200]);
+        m.push(1, &vec![0.5; 200]);
+        let s = m.take_split(100, 1);
+        assert!(s.computer.iter().all(|&x| x == 0));
+        assert!(s.mic.iter().any(|&x| x != 0));
+    }
+
+    #[test]
+    fn split_short_source_zero_fills() {
+        let mut m = Mixer::new(2);
+        m.push(0, &vec![0.25; 60]);
+        m.push(1, &vec![0.5; 200]);
+        let s = m.take_split(100, 1);
+        assert_eq!((s.mix.len(), s.mic.len(), s.computer.len()), (200, 200, 200));
+        assert!(s.computer[..60].iter().all(|&x| x != 0));
+        assert!(s.computer[60..].iter().all(|&x| x == 0));
+    }
+
+    #[test]
     fn mixer_fills_silence_by_clock() {
         let mut m = Mixer::new(2);
         m.push(0, &vec![0.5f32; 480 * 2]);
@@ -869,4 +1125,284 @@ mod tests {
         m.set_muted(5, true);
     }
 
+    /// A source added mid-take (an output device plugged in) is computer audio from its first
+    /// push, beside the sources there before; muted computer audio covers it too.
+    #[test]
+    fn a_source_added_mid_take_is_computer_audio() {
+        // 0 computer audio, 1 the mic.
+        let mut m = Mixer::new(2);
+        m.push(0, &[0.25, 0.25]);
+        m.push(1, &[0.5, 0.5]);
+        let pcm = |v: f32| (v * i16::MAX as f32).round() as i16;
+        let (q, h) = (pcm(0.25), pcm(0.5));
+        assert_eq!(m.take_split(1, 1).computer, [q, q]);
+        let added = m.add_source();
+        assert_eq!(added, 2);
+        m.push(0, &[0.125, 0.125]);
+        m.push(1, &[0.5, 0.5]);
+        m.push(added, &[0.125, 0.125]);
+        let s = m.take_split(1, 1);
+        assert_eq!(s.computer, [q, q], "both output devices, summed");
+        assert_eq!(s.mic, [h, h], "the mic alone");
+        assert_eq!(s.mix, [pcm(0.75), pcm(0.75)]);
+        // Computer audio muted: the added one too, and one added while muted.
+        m.set_others_muted(1, true);
+        let later = m.add_source();
+        for src in [0, added, later] {
+            m.push(src, &[0.5, 0.5]);
+        }
+        m.push(1, &[0.25, 0.25]);
+        let s = m.take_split(1, 1);
+        assert_eq!(s.computer, [0, 0]);
+        assert_eq!(s.mic, [q, q]);
+    }
+
+    /// A sidecar sink that logs what it is given, made to fail where asked.
+    struct FakeSink {
+        track: Track,
+        path: std::path::PathBuf,
+        log: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        fail_write: bool,
+        fail_finish: bool,
+        done: bool,
+    }
+
+    impl SidecarSink for FakeSink {
+        fn write(&mut self, start_ms: u64, pcm: &[i16]) -> anyhow::Result<()> {
+            anyhow::ensure!(!self.fail_write, "disk full");
+            self.log.borrow_mut().push(format!("{:?} {start_ms} {:?}", self.track, pcm));
+            Ok(())
+        }
+
+        fn finish(mut self, end_ms: u64) -> anyhow::Result<()> {
+            self.done = true;
+            anyhow::ensure!(!self.fail_finish, "can't finalize");
+            std::fs::write(&self.path, b"m4a")?;
+            self.log.borrow_mut().push(format!("{:?} finished at {end_ms}", self.track));
+            Ok(())
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.path
+        }
+    }
+
+    impl Drop for FakeSink {
+        fn drop(&mut self) {
+            if !self.done {
+                self.log.borrow_mut().push(format!("{:?} dropped", self.track));
+            }
+        }
+    }
+
+    type Log = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+    /// Sidecars in `dir` whose sinks fail as `fail` says (track, on write, on finish).
+    fn sidecars(
+        dir: &std::path::Path,
+        mic: bool,
+        computer: bool,
+        fail: Option<(Track, bool, bool)>,
+        fail_make: Option<Track>,
+    ) -> (Sidecars<FakeSink>, Log) {
+        let log = Log::default();
+        let to = log.clone();
+        let dir = dir.to_path_buf();
+        let s = Sidecars::open(mic, computer, |t| {
+            to.borrow_mut().push(format!("{t:?} made"));
+            anyhow::ensure!(fail_make != Some(t), "no encoder");
+            let (fail_write, fail_finish) = match fail {
+                Some((f, w, e)) if f == t => (w, e),
+                _ => (false, false),
+            };
+            Ok(FakeSink {
+                track: t,
+                path: dir.join(format!("{}.m4a", crate::recording::sidecar::stem(t))),
+                log: to.clone(),
+                fail_write,
+                fail_finish,
+                done: false,
+            })
+        });
+        (s, log)
+    }
+
+    fn split(mic: i16, computer: i16) -> Split {
+        Split {
+            mix: vec![mic + computer; 2],
+            mic: vec![mic; 2],
+            computer: vec![computer; 2],
+        }
+    }
+
+    #[test]
+    fn sidecars_only_for_a_take_with_both_sources() {
+        let d = tempfile::tempdir().unwrap();
+        for (mic, computer) in [(true, false), (false, true), (false, false)] {
+            let (s, log) = sidecars(d.path(), mic, computer, None, None);
+            assert!(!s.is_open());
+            assert!(log.borrow().is_empty(), "{mic} {computer}: {:?}", log.borrow());
+            assert!(!s.finish(1000));
+        }
+        let (s, log) = sidecars(d.path(), true, true, None, None);
+        assert!(s.is_open());
+        assert_eq!(*log.borrow(), ["Mic made", "Computer made"]);
+    }
+
+    #[test]
+    fn sidecars_get_each_source_at_the_mix_time() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, log) = sidecars(d.path(), true, true, None, None);
+        s.write(40, &split(3, 5));
+        s.write(60, &split(0, 7));
+        assert!(s.finish(80));
+        assert_eq!(
+            log.borrow()[2..],
+            [
+                "Mic 40 [3, 3]",
+                "Computer 40 [5, 5]",
+                "Mic 60 [0, 0]",
+                "Computer 60 [7, 7]",
+                "Mic finished at 80",
+                "Computer finished at 80",
+            ]
+        );
+        assert!(d.path().join("mic.m4a").exists() && d.path().join("computer.m4a").exists());
+    }
+
+    /// A sidecar that can't be written leaves both out, and the take goes on.
+    #[test]
+    fn a_failed_sidecar_leaves_both_out() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, log) = sidecars(d.path(), true, true, Some((Track::Computer, true, false)), None);
+        s.write(0, &split(1, 1));
+        assert!(!s.is_open());
+        assert_eq!(log.borrow()[3..], ["Mic dropped", "Computer dropped"]);
+        // Later writes and the finish do nothing.
+        s.write(20, &split(1, 1));
+        assert!(!s.finish(40));
+        assert_eq!(log.borrow().len(), 5);
+
+        // One that can't be made: the other is dropped too.
+        let (s, log) = sidecars(d.path(), true, true, None, Some(Track::Computer));
+        assert!(!s.is_open());
+        assert_eq!(*log.borrow(), ["Mic made", "Computer made", "Mic dropped"]);
+
+        // One that can't be finished: the other, finished already, is removed.
+        let (mut s, _) = sidecars(d.path(), true, true, Some((Track::Computer, false, true)), None);
+        s.write(0, &split(1, 1));
+        assert!(!s.finish(20));
+        assert!(!d.path().join("mic.m4a").exists());
+        assert!(!d.path().join("computer.m4a").exists());
+        // And the other way round: the second is dropped unfinished.
+        let (s, log) = sidecars(d.path(), true, true, Some((Track::Mic, false, true)), None);
+        assert!(!s.finish(20));
+        assert_eq!(log.borrow()[2..], ["Computer dropped"]);
+        assert!(!d.path().join("mic.m4a").exists());
+    }
+
+    /// A sink whose finish takes 200 ms, counting how many finish at once.
+    struct SlowSink {
+        path: std::path::PathBuf,
+        busy: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        most: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        fail: bool,
+    }
+
+    impl SidecarSink for SlowSink {
+        fn write(&mut self, _start_ms: u64, _pcm: &[i16]) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn finish(self, _end_ms: u64) -> anyhow::Result<()> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let now = self.busy.fetch_add(1, SeqCst) + 1;
+            self.most.fetch_max(now, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            self.busy.fetch_sub(1, SeqCst);
+            anyhow::ensure!(!self.fail, "can't finalize");
+            std::fs::write(&self.path, b"webm")?;
+            Ok(())
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.path
+        }
+    }
+
+    /// Finished at once, the two finishes overlap; either failing still leaves neither.
+    #[test]
+    fn sidecars_finish_at_once() {
+        for fail in [None, Some(Track::Mic), Some(Track::Computer)] {
+            let d = tempfile::tempdir().unwrap();
+            let busy = std::sync::Arc::default();
+            let most = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let s = Sidecars::open(true, true, |t| {
+                Ok(SlowSink {
+                    path: d.path().join(format!("{}.webm", crate::recording::sidecar::stem(t))),
+                    busy: std::sync::Arc::clone(&busy),
+                    most: most.clone(),
+                    fail: fail == Some(t),
+                })
+            });
+            let kept = s.finish_at_once(1000);
+            assert_eq!(most.load(std::sync::atomic::Ordering::SeqCst), 2, "{fail:?}");
+            let files = [d.path().join("mic.webm").exists(), d.path().join("computer.webm").exists()];
+            if fail.is_none() {
+                assert!(kept);
+                assert_eq!(files, [true, true]);
+            } else {
+                assert!(!kept, "{fail:?}");
+                assert_eq!(files, [false, false], "{fail:?}");
+            }
+        }
+    }
+
+    /// 100 ns units for `ms`.
+    fn hns(ms: i64) -> i64 {
+        ms * 10_000
+    }
+
+    #[test]
+    fn pcm_cut_keeps_what_is_in_the_trim() {
+        let (start, end) = (hns(500), hns(1500));
+        // At or past the end: done.
+        assert_eq!(pcm_cut(end, 960, start, end), PcmCut::End);
+        // Wholly before the start.
+        assert_eq!(pcm_cut(hns(400), 960, start, end), PcmCut::Skip);
+        assert_eq!(pcm_cut(hns(480), 960, start, end), PcmCut::Skip);
+        // Across the start: the frames before it are left out.
+        assert_eq!(
+            pcm_cut(hns(490), 9600, start, end),
+            PcmCut::Keep { skip: 480, keep: 9600, at: start }
+        );
+        // Across the end: the frames after it are left out.
+        assert_eq!(
+            pcm_cut(hns(1490), 9600, start, end),
+            PcmCut::Keep { skip: 0, keep: 480, at: hns(1490) }
+        );
+        // Within.
+        assert_eq!(
+            pcm_cut(hns(1000), 960, start, end),
+            PcmCut::Keep { skip: 0, keep: 960, at: hns(1000) }
+        );
+        // A trim shorter than a frame keeps nothing.
+        assert_eq!(pcm_cut(hns(400), 96_000, start, start + 100), PcmCut::Skip);
+    }
+
+    /// A sidecar is padded with silence up to the take's end, a second at most at a time,
+    /// each chunk right after what was written.
+    #[test]
+    fn sidecar_padding_reaches_the_end() {
+        // Nothing written (a source never heard): silence the take's length.
+        assert_eq!(sidecar_padding(2500, 0), [(0, 48_000), (1000, 48_000), (2000, 24_000)]);
+        // After 100 ms written.
+        assert_eq!(sidecar_padding(120, 4800), [(100, 960)]);
+        // At or past the end already: nothing.
+        assert!(sidecar_padding(100, 4800).is_empty());
+        assert!(sidecar_padding(100, 9600).is_empty());
+        // The chunks add up to exactly what is due.
+        let total: usize = sidecar_padding(61_234, 1234).iter().map(|c| c.1).sum();
+        assert_eq!(total, frames_due(61_234, 1234));
+    }
 }

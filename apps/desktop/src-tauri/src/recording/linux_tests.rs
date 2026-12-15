@@ -356,6 +356,18 @@ fn lx_click_during_a_grab_is_reported() {
     assert!((at.x - (frame.x + 300.0)).abs() <= 1.0 && (at.y - (frame.y + 200.0)).abs() <= 1.0, "{at:?}");
 }
 
+/// The length of a sound file (a sidecar) in ms, as the Discoverer reads it.
+fn sound_ms(path: &Path) -> u64 {
+    use gstreamer_pbutils as pbutils;
+    crate::recording::linux_gst::init().unwrap();
+    let uri = gstreamer::glib::filename_to_uri(path, None).unwrap();
+    let info = pbutils::Discoverer::new(gstreamer::ClockTime::from_seconds(10))
+        .unwrap()
+        .discover_uri(&uri)
+        .expect("a readable sound");
+    info.duration().expect("a sound with a length").nseconds() / 1_000_000
+}
+
 /// Whether a file has an audio stream, by GStreamer's Discoverer.
 fn has_audio_stream(path: &Path) -> bool {
     use gstreamer_pbutils as pbutils;
@@ -460,4 +472,67 @@ fn lx_stopped_share_is_source_lost() {
     eprintln!("stop took {:?}; take {} ms", stopping.elapsed(), info.duration_ms);
     assert!(stopping.elapsed() < Duration::from_secs(3));
     assert!(file_ms(&info.path) > 0);
+}
+
+/// A take with the mic and computer audio writes each alone beside it (paused time left out,
+/// as in the take), and an export with one muted uses the other's; a discarded one leaves
+/// neither. Needs the VM's virtual mic and a Pulse server.
+#[test]
+#[ignore = "needs the desktop session, the ScreenCast portal, GStreamer, a Pulse server and a virtual source named VirtualMic"]
+fn lx_both_sources_write_sidecars() {
+    use crate::recording::sidecar::{both, path, ExportAudio, Track};
+    let _hw = hardware();
+    let Some(mic) = mic_devices()
+        .into_iter()
+        .find(|(id, name)| id.contains("vmic") || name.contains("VirtualMic"))
+    else {
+        panic!("no virtual mic listed: {:?}", mic_devices());
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let r = recorder();
+    let mut opts = main_display();
+    opts.mic_device = Some(mic.0);
+    opts.computer_audio = true;
+    let (info, _) = record(&r, dir.path(), opts.clone(), &[(800, false), (500, true), (800, false)]);
+    assert_eq!(info.audio, Audio::Both);
+    assert!(both(dir.path()), "{:?}", std::fs::read_dir(dir.path()).unwrap().collect::<Vec<_>>());
+    for t in [".mic.webm.part", ".computer.webm.part"] {
+        assert!(!dir.path().join(t).exists(), "{t} is left");
+    }
+    // Each lasts as the take, paused time left out.
+    for t in [Track::Mic, Track::Computer] {
+        let ms = sound_ms(&path(dir.path(), t).unwrap());
+        let want = info.duration_ms;
+        assert!(ms.abs_diff(want) <= 100, "the {t:?} sidecar holds {ms} ms, not {want}");
+    }
+    let computer = path(dir.path(), Track::Computer).unwrap();
+    let out = dir.path().join(format!("out.{}", r.video_ext()));
+    let trim = Trim {
+        start_ms: 200,
+        end_ms: info.duration_ms - 200,
+    };
+    r.export_mp4(&info.path, trim, &ExportAudio::Only(computer), &out, &|_| {})
+        .expect("an export with the mic muted");
+    let ms = file_ms(&out);
+    let want = info.duration_ms - 400;
+    assert!(ms.abs_diff(want) <= 100, "the export holds {ms} ms, not {want}");
+    assert!(has_audio_stream(&out), "the export has no sound");
+
+    // Computer audio without the mic: no sidecars.
+    let dir = tempfile::tempdir().unwrap();
+    let mut alone = opts.clone();
+    alone.mic_device = None;
+    let (info, _) = record(&r, dir.path(), alone, &[(800, false)]);
+    assert_eq!(info.audio, Audio::Computer);
+    for t in [Track::Mic, Track::Computer] {
+        assert!(path(dir.path(), t).is_none(), "a {t:?} sidecar without the mic");
+    }
+
+    // Discarded: nothing is left, sidecars included.
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = mpsc::channel();
+    r.start(dir.path(), opts, tx).expect("start");
+    std::thread::sleep(Duration::from_millis(600));
+    r.discard();
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }

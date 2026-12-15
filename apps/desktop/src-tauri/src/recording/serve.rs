@@ -8,6 +8,8 @@ use std::path::{Component, Path, PathBuf};
 
 use tauri::http::{Response, StatusCode};
 
+use crate::recording::sidecar::{self, Track};
+
 pub const SCHEME: &str = "rec";
 /// The most bytes one response carries; the player asks again for the rest.
 pub const MAX_CHUNK: u64 = 4 * 1024 * 1024;
@@ -97,6 +99,19 @@ fn content_type(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()) {
         Some("mov") => "video/quicktime",
         Some("mp4") => "video/mp4",
+        // A take's mic or computer sound beside it (Linux sidecars) is audio, not video.
+        Some("webm")
+            if path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|stem| {
+                    [Track::Mic, Track::Computer]
+                        .into_iter()
+                        .any(|t| sidecar::stem(t) == stem)
+                }) =>
+        {
+            "audio/webm"
+        }
         Some("webm") => "video/webm",
         Some("m4a") => "audio/mp4",
         Some("gif") => "image/gif",
@@ -162,8 +177,9 @@ pub fn respond(captures_dir: &Path, rel: &str, range: Option<&str>) -> Response<
     let kind = content_type(&path);
     // No range (or one this doesn't understand): the whole file when it fits in one chunk,
     // else its first chunk as `bytes=0-` would get.
-    // The editor reads a take's sound (`audio.m4a`) whole, with a plain fetch.
-    let whole_ok = kind == "audio/mp4";
+    // The editor reads a take's sound (`audio.m4a`, the mic and computer sidecars) whole, with
+    // a plain fetch.
+    let whole_ok = kind.starts_with("audio/");
     let range = match range.map(|r| parse_range(r, len)) {
         None | Some(Ok(None)) if len > MAX_CHUNK && !whole_ok => Some(Ok(Some((0, MAX_CHUNK - 1)))),
         r => r,
@@ -209,9 +225,10 @@ pub fn respond(captures_dir: &Path, rel: &str, range: Option<&str>) -> Response<
 /// first path segment, serving what `rec://` would ([`respond`]). Its port and token.
 static LOOPBACK: std::sync::OnceLock<(u16, String)> = std::sync::OnceLock::new();
 
-/// Starts the loopback server for `captures_dir` (Linux; see [`LOOPBACK`]). Once.
+/// Starts the loopback server for `captures_dir` (Linux; see [`LOOPBACK`]). Once. `dev_origin`:
+/// the dev server's origin in a debug build, whose pages may read the files too.
 #[cfg(target_os = "linux")]
-pub fn start_loopback(captures_dir: PathBuf) -> std::io::Result<()> {
+pub fn start_loopback(captures_dir: PathBuf, dev_origin: Option<String>) -> std::io::Result<()> {
     use base64::Engine;
     use rand::Rng;
     let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
@@ -226,8 +243,8 @@ pub fn start_loopback(captures_dir: PathBuf) -> std::io::Result<()> {
         .name("rec-loopback".into())
         .spawn(move || {
             for conn in listener.incoming().flatten() {
-                let (dir, token) = (captures_dir.clone(), token.clone());
-                std::thread::spawn(move || serve_loopback(conn, &dir, &token));
+                let (dir, token, dev) = (captures_dir.clone(), token.clone(), dev_origin.clone());
+                std::thread::spawn(move || serve_loopback(conn, &dir, &token, dev.as_deref()));
             }
         })?;
     Ok(())
@@ -235,7 +252,12 @@ pub fn start_loopback(captures_dir: PathBuf) -> std::io::Result<()> {
 
 /// One request on a loopback connection, then it closes.
 #[cfg(target_os = "linux")]
-fn serve_loopback(mut conn: std::net::TcpStream, captures_dir: &Path, token: &str) {
+fn serve_loopback(
+    mut conn: std::net::TcpStream,
+    captures_dir: &Path,
+    token: &str,
+    dev_origin: Option<&str>,
+) {
     use std::io::Write;
     let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(10)));
     let mut head = Vec::new();
@@ -247,10 +269,21 @@ fn serve_loopback(mut conn: std::net::TcpStream, captures_dir: &Path, token: &st
         }
     }
     let head = String::from_utf8_lossy(&head);
-    let response = match loopback_request(&head, token) {
-        Some((rel, range, head_only)) => {
-            (respond(captures_dir, &rel, range.as_deref()), head_only)
-        }
+    let _ = conn.write_all(&loopback_answer(captures_dir, &head, token, dev_origin));
+}
+
+/// The bytes a loopback request with `head` is answered with: the file it asks for (see
+/// [`respond`]), or 404 without the token. The editor's page is another origin than the
+/// loopback server and fetches the sidecars: our own pages may read them ([`allow_origin`]).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn loopback_answer(
+    captures_dir: &Path,
+    head: &str,
+    token: &str,
+    dev_origin: Option<&str>,
+) -> Vec<u8> {
+    let (mut response, head_only) = match loopback_request(head, token) {
+        Some((rel, range, head_only)) => (respond(captures_dir, &rel, range.as_deref()), head_only),
         None => (
             Response::builder()
                 .status(StatusCode::NOT_FOUND)
@@ -259,7 +292,32 @@ fn serve_loopback(mut conn: std::net::TcpStream, captures_dir: &Path, token: &st
             false,
         ),
     };
-    let _ = conn.write_all(&http_bytes(&response.0, response.1));
+    allow_origin(&mut response, request_header(head, "origin"), dev_origin);
+    http_bytes(&response, head_only)
+}
+
+/// The value of the header `name` (any case) in a request's `head`, past its request line.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn request_header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.split("\r\n")
+        .skip(1)
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.trim())
+}
+
+/// Lets the page at `origin` read `response` when it is one of ours (see
+/// [`crate::screenshot::ui::cors_origin`]); nothing for another origin, or none.
+fn allow_origin(response: &mut Response<Vec<u8>>, origin: Option<&str>, dev_origin: Option<&str>) {
+    let Some(value) = origin
+        .and_then(|o| crate::screenshot::ui::cors_origin(o, dev_origin))
+        .and_then(|o| o.parse().ok())
+    else {
+        return;
+    };
+    let h = response.headers_mut();
+    h.insert("Access-Control-Allow-Origin", value);
+    h.insert("Vary", "Origin".parse().expect("header"));
 }
 
 /// A loopback request's head: the file it asks for (relative to the captures directory), its
@@ -267,8 +325,7 @@ fn serve_loopback(mut conn: std::net::TcpStream, captures_dir: &Path, token: &st
 /// token.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn loopback_request(head: &str, token: &str) -> Option<(String, Option<String>, bool)> {
-    let mut lines = head.split("\r\n");
-    let mut first = lines.next()?.split(' ');
+    let mut first = head.split("\r\n").next()?.split(' ');
     let method = first.next()?;
     let target = first.next()?;
     if !matches!(method, "GET" | "HEAD") {
@@ -277,10 +334,7 @@ fn loopback_request(head: &str, token: &str) -> Option<(String, Option<String>, 
     let path = target.split(['?', '#']).next()?;
     let rest = path.strip_prefix('/')?.strip_prefix(token)?.strip_prefix('/')?;
     let rel: Vec<String> = rest.split('/').map(percent_decode).collect::<Option<_>>()?;
-    let range = lines
-        .filter_map(|l| l.split_once(':'))
-        .find(|(k, _)| k.trim().eq_ignore_ascii_case("range"))
-        .map(|(_, v)| v.trim().to_string());
+    let range = request_header(head, "range").map(str::to_string);
     Some((rel.join("/"), range, method == "HEAD"))
 }
 
@@ -330,11 +384,10 @@ pub fn serve_rec(
         .then(|| ctx.app_handle().config().build.dev_url.as_ref())
         .flatten()
         .map(|u| u.origin().ascii_serialization());
-    let allow_origin = request
+    let origin = request
         .headers()
         .get("Origin")
         .and_then(|v| v.to_str().ok())
-        .and_then(|o| crate::screenshot::ui::cors_origin(o, dev_origin.as_deref()))
         .map(str::to_owned);
     std::thread::spawn(move || {
         let mut response = match (captures, rel) {
@@ -344,11 +397,7 @@ pub fn serve_rec(
                 .body(Vec::new())
                 .expect("response"),
         };
-        if let Some(origin) = allow_origin.and_then(|o| o.parse().ok()) {
-            let h = response.headers_mut();
-            h.insert("Access-Control-Allow-Origin", origin);
-            h.insert("Vary", "Origin".parse().expect("header"));
-        }
+        allow_origin(&mut response, origin.as_deref(), dev_origin.as_deref());
         responder.respond(response);
     });
 }
@@ -401,6 +450,22 @@ mod tests {
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(r.body().len() as u64, len);
         assert_eq!(header(&r, "Content-Type"), Some("audio/mp4"));
+    }
+
+    /// The editor decodes a take's mic and computer sidecars with one plain fetch each.
+    #[test]
+    fn audio_sidecars_are_served_whole() {
+        let (_d, caps) = store();
+        let len = MAX_CHUNK + 10;
+        std::fs::write(caps.join("rec_1/computer.webm"), vec![7u8; len as usize]).unwrap();
+        let r = respond(&caps, "rec_1/computer.webm", None);
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.body().len() as u64, len);
+        assert_eq!(header(&r, "Content-Type"), Some("audio/webm"));
+        std::fs::write(caps.join("rec_1/take.webm"), vec![7u8; len as usize]).unwrap();
+        let video = respond(&caps, "rec_1/take.webm", None);
+        assert_eq!(video.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(header(&video, "Content-Type"), Some("video/webm"));
     }
 
     #[test]
@@ -528,6 +593,52 @@ mod tests {
         let (rel, _, _) = loopback_request("GET /tok/rec_1/../x HTTP/1.1\r\n\r\n", "tok").unwrap();
         let (_d, caps) = store();
         assert_eq!(respond(&caps, &rel, None).status(), StatusCode::NOT_FOUND);
+    }
+
+    /// The editor (`tauri://localhost`, or the dev server) fetches the sidecars from the
+    /// loopback server, another origin: its answers name our pages, and only those.
+    #[test]
+    fn loopback_answers_let_only_our_pages_read() {
+        let (_d, caps) = store();
+        let ask = |origin: Option<&str>| {
+            let origin = origin.map_or(String::new(), |o| format!("Origin: {o}\r\n"));
+            let head = format!("GET /tok/rec_1/take.mov HTTP/1.1\r\n{origin}\r\n");
+            String::from_utf8_lossy(&loopback_answer(
+                &caps,
+                &head,
+                "tok",
+                Some("http://localhost:1420"),
+            ))
+            .into_owned()
+        };
+        let ours = ask(Some("tauri://localhost"));
+        assert!(ours.starts_with("HTTP/1.1 200 OK\r\n"), "{ours}");
+        assert!(
+            ours.contains("access-control-allow-origin: tauri://localhost\r\n"),
+            "{ours}"
+        );
+        assert!(ours.contains("vary: Origin\r\n"), "{ours}");
+        let dev = ask(Some("http://localhost:1420"));
+        assert!(
+            dev.contains("access-control-allow-origin: http://localhost:1420\r\n"),
+            "{dev}"
+        );
+        for other in [Some("https://evil.example"), None] {
+            let text = ask(other);
+            assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "{text}");
+            assert!(
+                !text.to_ascii_lowercase().contains("access-control"),
+                "{text}"
+            );
+        }
+        // The token is still needed, whatever the origin.
+        let head = "GET /rec_1/take.mov HTTP/1.1\r\nOrigin: tauri://localhost\r\n\r\n";
+        let text = String::from_utf8_lossy(&loopback_answer(&caps, head, "tok", None)).into_owned();
+        assert!(text.starts_with("HTTP/1.1 404 Not Found\r\n"), "{text}");
+        assert!(
+            text.ends_with("Content-Length: 0\r\nConnection: close\r\n\r\n"),
+            "{text}"
+        );
     }
 
     #[test]

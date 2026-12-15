@@ -5,6 +5,7 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
 use crate::recording::model::{Audio, Source, Trim};
+use crate::recording::sidecar::ExportAudio;
 use crate::recording::tap::TapFrame;
 use crate::screenshot::{Point, Rect};
 
@@ -121,6 +122,7 @@ pub trait Recorder: Send + Sync {
         &self,
         take: &Path,
         trim: Trim,
+        audio: &ExportAudio,
         out: &Path,
         progress: &dyn Fn(u8),
     ) -> anyhow::Result<()>;
@@ -203,7 +205,14 @@ impl Recorder for Unsupported {
         anyhow::bail!(UNSUPPORTED)
     }
     fn discard(&self) {}
-    fn export_mp4(&self, _: &Path, _: Trim, _: &Path, _: &dyn Fn(u8)) -> anyhow::Result<()> {
+    fn export_mp4(
+        &self,
+        _: &Path,
+        _: Trim,
+        _: &ExportAudio,
+        _: &Path,
+        _: &dyn Fn(u8),
+    ) -> anyhow::Result<()> {
         anyhow::bail!(UNSUPPORTED)
     }
 }

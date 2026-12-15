@@ -88,6 +88,10 @@ pub struct Media {
     /// The recorder can't see clicks (Wayland): none seen doesn't mean none happened.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clicks_unseen: bool,
+    /// Which sources the owner muted in the editor (whole take). Only a take that recorded
+    /// both sources, with both sidecars beside it, can be muted.
+    #[serde(default, skip_serializing_if = "Muted::is_none")]
+    pub muted: Muted,
     /// A video opened from a card's Edit: the file it was opened from. Its exports (Try again
     /// too, after a restart) are saved beside that file, and it can't become a GIF.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,4 +104,102 @@ pub struct Media {
     /// offers Edit.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skipped_editor: bool,
+}
+
+/// The sources muted for a whole take.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Muted {
+    #[serde(default)]
+    pub mic: bool,
+    #[serde(default)]
+    pub computer: bool,
+}
+
+impl Muted {
+    pub fn is_none(&self) -> bool {
+        !self.mic && !self.computer
+    }
+}
+
+impl Media {
+    /// What is muted of the sources the take has: a muted flag for a source it never had is
+    /// a stray, not a mute.
+    pub fn effective_muted(&self) -> Muted {
+        Muted {
+            mic: self.muted.mic && matches!(self.audio, Audio::Mic | Audio::Both),
+            computer: self.muted.computer && matches!(self.audio, Audio::Computer | Audio::Both),
+        }
+    }
+}
+
+#[cfg(test)]
+mod muted_tests {
+    use super::*;
+
+    fn media() -> Media {
+        Media {
+            source: Source::Display { id: 1 },
+            duration_ms: 1000,
+            width: 10,
+            height: 10,
+            fps: 30,
+            audio: Audio::Both,
+            mic_stopped_ms: None,
+            format: Format::Mp4,
+            trim: Trim {
+                start_ms: 0,
+                end_ms: 1000,
+            },
+            export: Export::Pending,
+            clicks: vec![],
+            motion: vec![],
+            clicks_unseen: false,
+            muted: Muted::default(),
+            opened_from: None,
+            scratch: false,
+            skipped_editor: false,
+        }
+    }
+
+    #[test]
+    fn media_without_muted_reads_as_none() {
+        let json = serde_json::to_value(media()).unwrap();
+        assert!(json.get("muted").is_none());
+        let m: Media = serde_json::from_value(json).unwrap();
+        assert_eq!(m.muted, Muted::default());
+        assert!(m.muted.is_none());
+        let mut muted = media();
+        muted.muted.mic = true;
+        let json = serde_json::to_value(&muted).unwrap();
+        assert_eq!(json["muted"]["mic"], true);
+        assert_eq!(serde_json::from_value::<Media>(json).unwrap(), muted);
+    }
+
+    #[test]
+    fn effective_mutes_are_of_the_takes_own_sources() {
+        let mut m = media();
+        m.muted = Muted {
+            mic: true,
+            computer: true,
+        };
+        assert_eq!(m.effective_muted(), m.muted);
+        m.audio = Audio::Mic;
+        assert_eq!(
+            m.effective_muted(),
+            Muted {
+                mic: true,
+                computer: false
+            }
+        );
+        m.audio = Audio::Computer;
+        assert_eq!(
+            m.effective_muted(),
+            Muted {
+                mic: false,
+                computer: true
+            }
+        );
+        m.audio = Audio::None;
+        assert!(m.effective_muted().is_none());
+    }
 }

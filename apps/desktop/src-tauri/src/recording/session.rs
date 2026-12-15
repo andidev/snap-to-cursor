@@ -23,11 +23,12 @@ use tokio::sync::watch;
 
 use crate::delivery::{folder_display_name, LatestCapture};
 use crate::recording::deliver::Deliver;
-use crate::recording::model::{Audio, Click, Export, Format, Media, Source, Trim};
+use crate::recording::model::{Audio, Click, Export, Format, Media, Muted, Source, Trim};
 use crate::recording::recorder::{
     FreeSpace, Permission, Recorder, RecorderEvent, StartOptions, RECORDING_CONTROLS_TITLE,
 };
 use crate::recording::settings::RecordingSettings;
+use crate::recording::sidecar;
 use crate::recording::tap::TapWriter;
 use crate::recording::{contact, events, gif, motion, tap};
 use crate::screenshot::Rect;
@@ -98,6 +99,9 @@ pub struct EditorInit {
     pub trim: Trim,
     pub reopened: bool,
     pub mic: bool,
+    /// What is muted for the export: the take's own, as set in this editing session (saved in
+    /// its record only at Done; a reopened take brings its saved ones).
+    pub muted: Muted,
     /// A GIF can be made: false for a video opened from a card ([`RecSession::open_video`]),
     /// which has no frames for one.
     pub gif: bool,
@@ -233,6 +237,7 @@ impl Take {
             trim: m.trim,
             reopened: self.reopened,
             mic: matches!(m.audio, Audio::Mic | Audio::Both),
+            muted: m.muted,
             gif: self.save_as().is_none(),
         }
     }
@@ -974,7 +979,10 @@ impl RecSession {
                         // editor opens instead (set_phase below publishes it), never a hidden
                         // Editing.
                         eprintln!("exporting the take at once failed, opening the editor: {e:#}");
-                        take = st.take.take().expect("done_locked keeps the take when it fails");
+                        take = st
+                            .take
+                            .take()
+                            .expect("done_locked keeps the take when it fails");
                         take.skip_editor = false;
                     }
                 },
@@ -1269,6 +1277,29 @@ impl RecSession {
         m.trim
     }
 
+    /// Mutes the mic and/or computer audio for the whole take; what the export uses. Only in
+    /// the editor, and only for a take with both sidecars beside it. Returns what is saved.
+    pub fn set_muted(&self, m: Muted) -> anyhow::Result<Muted> {
+        let mut st = self.lock();
+        anyhow::ensure!(st.phase == Phase::Editing, "Nothing is open in the editor");
+        let dir = st
+            .take
+            .as_ref()
+            .expect("a take while editing")
+            .record
+            .path
+            .parent()
+            .map(Path::to_path_buf);
+        anyhow::ensure!(
+            dir.is_some_and(|d| sidecar::both(&d)),
+            "This recording's sources can't be muted separately"
+        );
+        st.ask = Ask::None;
+        let take = st.take.as_mut().expect("a take while editing");
+        take.media().muted = m;
+        Ok(m)
+    }
+
     /// Esc (or the close button) in the editor. A video just opened from a card goes, with its
     /// folder (the file itself is left alone). A reopened recording just closes. A fresh
     /// take is discarded at once when 10 s or shorter and untrimmed; otherwise on a second Esc.
@@ -1445,6 +1476,11 @@ impl RecSession {
             }
         };
         drop(st);
+        // Outside the session lock: clearing the clipboard can wait on it a second or two.
+        let media = rec.media.as_ref().expect("media");
+        if matches!(media.export, Export::Failed { .. }) {
+            self.forget_muted_take(&dir, media);
+        }
         let export = rec.media.map(|m| m.export).unwrap_or(Export::Ready);
         self.export_ended(JobEnd {
             id,
@@ -1457,6 +1493,22 @@ impl RecSession {
             display: job.display,
             skipped_editor: job.skipped_editor,
         });
+    }
+
+    /// A take with a source muted ([`Media::effective_muted`]) whose export didn't reach the
+    /// clipboard (failed, cancelled, or not copied): the clipboard gives up the untrimmed take
+    /// copied at Stop (if it still holds it), which has every sound in it. Called outside the
+    /// session lock.
+    fn forget_muted_take(&self, dir: &Path, media: &Media) {
+        if media.effective_muted().is_none() {
+            return;
+        }
+        if let Err(e) = self
+            .deliver
+            .clear_clipboard_file(&crate::recording::take_path(dir))
+        {
+            eprintln!("taking the muted take off the clipboard failed: {e:#}");
+        }
     }
 
     /// Export, then motion and the contact sheet, then delivery (beside `save_as` when given,
@@ -1496,8 +1548,14 @@ impl RecSession {
             (Format::Gif, Some(index)) => gif::encode(index, trim, &part, &progress)?,
             (Format::Gif, None) => anyhow::bail!("the recording has no frames for a GIF"),
             (Format::Mp4, _) => {
-                self.recorder
-                    .export_mp4(&crate::recording::take_path(dir), trim, &part, &progress)?
+                let audio = sidecar::export_audio(dir, media.muted)?;
+                self.recorder.export_mp4(
+                    &crate::recording::take_path(dir),
+                    trim,
+                    &audio,
+                    &part,
+                    &progress,
+                )?
             }
         }
         self.still_exporting(id)?;
@@ -1523,6 +1581,9 @@ impl RecSession {
         // Both: copied as a file, ready to paste, and saved, ready to use. A failed half is said
         // in the note; only both failing fails the export.
         let copied = self.deliver.clipboard_file(&out);
+        if copied.is_err() {
+            self.forget_muted_take(dir, rec.media.as_ref().expect("media"));
+        }
         let saved = match save_as {
             Some(original) => self.deliver.to_folder_as(
                 &out,
@@ -1581,14 +1642,21 @@ impl RecSession {
         let cancelled = Export::Failed {
             reason: "cancelled".into(),
         };
+        let mut media = None;
         if let Ok(mut rec) = Store::read_recording_record(&job.dir) {
             if let Some(m) = rec.media.as_mut() {
                 m.export = cancelled.clone();
             }
             self.write_record(&job.dir, &rec);
             self.set_latest_unless_newer(&job.dir, &rec);
+            media = rec.media;
         }
         drop(st);
+        // Cancelled counts as failed: a muted take leaves the clipboard. The export thread's
+        // late result is dropped, so this is the only time.
+        if let Some(m) = &media {
+            self.forget_muted_take(&job.dir, m);
+        }
         self.export_ended(JobEnd {
             id,
             dir: job.dir,
@@ -1839,6 +1907,7 @@ fn new_record(dir: &Path, source: &Source, format: Format) -> CaptureRecord {
             clicks: vec![],
             motion: vec![],
             clicks_unseen: false,
+            muted: Muted::default(),
             opened_from: None,
             scratch: false,
             skipped_editor: false,
@@ -1884,6 +1953,7 @@ mod tests {
     use super::*;
     use crate::recording::recorder::{Permission, TakeInfo};
     use crate::recording::settings::StartMode;
+    use crate::recording::sidecar::ExportAudio;
     use crate::recording::tap::test_support::frame;
     use crate::screenshot::Point;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -1916,6 +1986,8 @@ mod tests {
         unseen: std::sync::atomic::AtomicBool,
         /// The take path the last export was asked to read.
         exported_from: Mutex<Option<PathBuf>>,
+        /// The sound the last export was asked to use.
+        exported_audio: Mutex<Option<ExportAudio>>,
         /// The next start says so on the first, then waits on the second (a portal dialog).
         start_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
     }
@@ -2014,10 +2086,12 @@ mod tests {
             &self,
             take: &Path,
             _trim: Trim,
+            audio: &ExportAudio,
             out: &Path,
             progress: &dyn Fn(u8),
         ) -> anyhow::Result<()> {
             *self.exported_from.lock().unwrap() = Some(take.to_path_buf());
+            *self.exported_audio.lock().unwrap() = Some(audio.clone());
             let gate = self.gates.lock().unwrap().pop_front();
             if let Some(rx) = gate {
                 let _ = rx.recv();
@@ -2057,8 +2131,14 @@ mod tests {
         folder: Mutex<Vec<PathBuf>>,
         fail_copy: std::sync::atomic::AtomicBool,
         fail_save: std::sync::atomic::AtomicBool,
+        /// The files asked to be taken off the clipboard (if it still held them).
+        cleared: Mutex<Vec<PathBuf>>,
     }
     impl Deliver for FakeDeliver {
+        fn clear_clipboard_file(&self, path: &Path) -> anyhow::Result<()> {
+            self.cleared.lock().unwrap().push(path.to_path_buf());
+            Ok(())
+        }
         fn clipboard_file(&self, path: &Path) -> anyhow::Result<()> {
             anyhow::ensure!(!self.fail_copy.load(Ordering::SeqCst), "no clipboard");
             self.clipboard.lock().unwrap().push(path.to_path_buf());
@@ -2782,6 +2862,249 @@ mod tests {
     }
 
     #[test]
+    fn set_muted_needs_both_sidecars() {
+        let r = rig();
+        let (dir, _) = take(&r, 5_000);
+        let m = Muted {
+            mic: true,
+            computer: false,
+        };
+        assert!(r.s.set_muted(m).is_err());
+        std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
+        std::fs::write(dir.join("computer.m4a"), b"x").unwrap();
+        assert_eq!(r.s.set_muted(m).unwrap(), m);
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert_eq!(
+            r.rec.exported_audio.lock().unwrap().clone(),
+            Some(ExportAudio::Only(dir.join("computer.m4a")))
+        );
+        assert_eq!(record(&dir).media.unwrap().muted, m);
+    }
+
+    /// A take with both sources and both sidecars beside it, in the editor.
+    fn both_sources_take(r: &Rig) -> PathBuf {
+        r.settings.update(|c| c.computer_audio = true).unwrap();
+        r.settings
+            .update(|c| c.mic_device = Some("usb-1".into()))
+            .unwrap();
+        let (dir, _) = take(r, 5_000);
+        assert_eq!(record(&dir).media.unwrap().audio, Audio::Both);
+        std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
+        std::fs::write(dir.join("computer.m4a"), b"x").unwrap();
+        dir
+    }
+
+    /// A muted take whose export fails: the clipboard (holding the untrimmed take since Stop,
+    /// with every sound in it) gives the take up; the failure is said as ever.
+    #[test]
+    fn a_muted_takes_failed_export_takes_it_off_the_clipboard() {
+        let r = rig();
+        *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
+        let dir = both_sources_take(&r);
+        assert_eq!(
+            *r.deliver.clipboard.lock().unwrap(),
+            vec![dir.join("take.mov")]
+        );
+        r.s.set_muted(Muted {
+            mic: true,
+            computer: false,
+        })
+        .unwrap();
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert_eq!(
+            *r.deliver.cleared.lock().unwrap(),
+            vec![dir.join("take.mov")]
+        );
+        assert_eq!(
+            record(&dir).media.unwrap().export,
+            Export::Failed {
+                reason: "disk full".into()
+            }
+        );
+    }
+
+    /// The export worked but couldn't be copied: the clipboard still holds the take, so a
+    /// muted take gives it up there too.
+    #[test]
+    fn a_muted_takes_failed_copy_takes_it_off_the_clipboard() {
+        let r = rig();
+        let dir = both_sources_take(&r);
+        r.s.set_muted(Muted {
+            mic: false,
+            computer: true,
+        })
+        .unwrap();
+        r.deliver.fail_copy.store(true, Ordering::SeqCst);
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert_eq!(
+            *r.deliver.cleared.lock().unwrap(),
+            vec![dir.join("take.mov")]
+        );
+        assert_eq!(record(&dir).media.unwrap().export, Export::Ready);
+    }
+
+    /// A cancelled export counts as failed: a muted take gives the clipboard's take up too.
+    #[test]
+    fn a_muted_takes_cancelled_export_takes_it_off_the_clipboard() {
+        let r = rig();
+        let (open, gate) = mpsc::channel();
+        r.rec.gates.lock().unwrap().push_back(gate);
+        let dir = both_sources_take(&r);
+        r.s.set_muted(Muted {
+            mic: true,
+            computer: false,
+        })
+        .unwrap();
+        let id = r.s.done(Format::Mp4).unwrap();
+        r.s.cancel_export(id);
+        assert_eq!(
+            *r.deliver.cleared.lock().unwrap(),
+            vec![dir.join("take.mov")]
+        );
+        open.send(()).unwrap();
+        r.s.wait_export();
+        // Once: the late result is dropped.
+        assert_eq!(r.deliver.cleared.lock().unwrap().len(), 1);
+    }
+
+    /// A mute of a source the take never had is a stray (as the agent is told): the clipboard
+    /// keeps the take.
+    #[test]
+    fn a_stray_mute_keeps_the_clipboard() {
+        let r = rig();
+        *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
+        r.settings
+            .update(|c| c.mic_device = Some("usb-1".into()))
+            .unwrap();
+        let (dir, _) = take(&r, 5_000);
+        assert_eq!(record(&dir).media.unwrap().audio, Audio::Mic);
+        std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
+        std::fs::write(dir.join("computer.m4a"), b"x").unwrap();
+        r.s.set_muted(Muted {
+            mic: false,
+            computer: true,
+        })
+        .unwrap();
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert!(r.deliver.cleared.lock().unwrap().is_empty());
+    }
+
+    /// Nothing muted: a failed export leaves the clipboard's take, as before.
+    #[test]
+    fn an_unmuted_takes_failed_export_keeps_the_clipboard() {
+        let r = rig();
+        *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
+        let (dir, _) = take(&r, 5_000);
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert!(r.deliver.cleared.lock().unwrap().is_empty());
+        assert_eq!(
+            *r.deliver.clipboard.lock().unwrap(),
+            vec![dir.join("take.mov")]
+        );
+    }
+
+    /// A take reopened after a failed export keeps its saved mute: the next Done exports
+    /// without that source, and the editor opens showing it.
+    #[test]
+    fn a_reopened_take_exports_with_its_saved_mute() {
+        let r = rig();
+        *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
+        let (dir, _) = take(&r, 5_000);
+        std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
+        std::fs::write(dir.join("computer.m4a"), b"x").unwrap();
+        let m = Muted {
+            mic: false,
+            computer: true,
+        };
+        r.s.set_muted(m).unwrap();
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        *r.rec.fail_export.lock().unwrap() = None;
+        *r.rec.exported_audio.lock().unwrap() = None;
+        let init = r.s.reopen_last().unwrap();
+        assert_eq!(init.muted, m);
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert_eq!(
+            r.rec.exported_audio.lock().unwrap().clone(),
+            Some(ExportAudio::Only(dir.join("mic.m4a")))
+        );
+    }
+
+    #[test]
+    fn set_muted_is_refused_with_only_one_sidecar() {
+        let r = rig();
+        let (dir, _) = take(&r, 5_000);
+        std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
+        assert!(r
+            .s
+            .set_muted(Muted {
+                mic: true,
+                computer: false
+            })
+            .is_err());
+        assert_eq!(record(&dir).media.unwrap().muted, Muted::default());
+    }
+
+    /// Changing a mute answers an open "Esc again?" as a trim does.
+    #[test]
+    fn set_muted_clears_a_pending_ask() {
+        let r = rig();
+        let (dir, _) = take(&r, 20_000);
+        std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
+        std::fs::write(dir.join("computer.m4a"), b"x").unwrap();
+        assert_eq!(r.s.esc(), Ask::EscAgain);
+        r.s.set_muted(Muted {
+            mic: true,
+            computer: false,
+        })
+        .unwrap();
+        // The second Esc asks again instead of discarding.
+        assert_eq!(r.s.esc(), Ask::EscAgain);
+        assert_eq!(r.s.phase(), Phase::Editing);
+    }
+
+    /// A kept sidecar that has gone missing by Done is a failed export, not a panic.
+    #[test]
+    fn a_missing_kept_sidecar_fails_the_export() {
+        let r = rig();
+        let (dir, _) = take(&r, 5_000);
+        std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
+        std::fs::write(dir.join("computer.m4a"), b"x").unwrap();
+        r.s.set_muted(Muted {
+            mic: true,
+            computer: false,
+        })
+        .unwrap();
+        std::fs::remove_file(dir.join("computer.m4a")).unwrap();
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        let Export::Failed { reason } = record(&dir).media.unwrap().export else {
+            panic!("the export should have failed");
+        };
+        assert!(reason.contains("computer"), "{reason}");
+        assert!(dir.join("take.mov").exists());
+    }
+
+    #[test]
+    fn set_muted_is_refused_when_not_editing() {
+        let r = rig();
+        assert!(r.s.set_muted(Muted::default()).is_err());
+        let (dir, _) = take(&r, 5_000);
+        std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
+        std::fs::write(dir.join("computer.m4a"), b"x").unwrap();
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert!(r.s.set_muted(Muted::default()).is_err());
+    }
+
+    #[test]
     fn editor_init_uses_the_takes_real_path() {
         let r = rig();
         r.rec.mp4.store(true, Ordering::SeqCst);
@@ -3477,7 +3800,10 @@ mod tests {
         assert_eq!(end.export, Export::Ready);
         assert!(end.skipped_editor);
         // Only the export is copied, not the untrimmed take first.
-        assert_eq!(*r.deliver.clipboard.lock().unwrap(), vec![dir.join("video.mp4")]);
+        assert_eq!(
+            *r.deliver.clipboard.lock().unwrap(),
+            vec![dir.join("video.mp4")]
+        );
         // The next take, from anywhere else, opens the editor again.
         take(&r, 5_000);
     }
@@ -3532,7 +3858,9 @@ mod tests {
         let r = rig();
         r.rec.duration_ms.store(5_000, Ordering::SeqCst);
         // Cancelled while counting down.
-        r.settings.update(|c| c.start = StartMode::Countdown).unwrap();
+        r.settings
+            .update(|c| c.start = StartMode::Countdown)
+            .unwrap();
         r.s.set_skip_editor(true);
         r.s.ready(src()).unwrap();
         r.s.record().unwrap();

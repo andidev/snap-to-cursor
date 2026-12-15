@@ -30,6 +30,7 @@ use super::*;
 use crate::media::{MediaBackend, PlatformMedia};
 use crate::recording::model::{Audio, Source};
 use crate::recording::recorder::RECORDING_CONTROLS_TITLE;
+use crate::recording::windows_encode::file_names;
 use crate::screenshot::{windows_grab, Rect};
 
 static HARDWARE: Mutex<()> = Mutex::new(());
@@ -266,11 +267,7 @@ fn win_records_two_seconds_of_main_display() {
     let (_, frame, scale, _) = primary();
     let even = |v: f64| ((v * scale).round() as u32) & !1;
     assert_eq!((info.width, info.height), (even(frame.w), even(frame.h)));
-    let left: Vec<_> = std::fs::read_dir(dir.path())
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert_eq!(left, vec![std::ffi::OsString::from("take.mp4")]);
+    assert_eq!(file_names(dir.path()), ["take.mp4"]);
 }
 
 #[test]
@@ -627,9 +624,52 @@ fn win_instant_stop_and_discard() {
     std::thread::sleep(Duration::from_millis(500));
     r.pause().expect("pause");
     r.discard();
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert!(file_names(dir.path()).is_empty(), "{:?}", file_names(dir.path()));
     // The recorder takes the next one.
     let (tx, _rx) = mpsc::channel();
     r.start(dir.path(), main_display(), tx).expect("start again");
     r.discard();
+}
+
+/// A take with the mic and computer audio writes each alone beside it (paused time left out,
+/// as in the take), and an export with one muted uses the other's; a discarded one leaves
+/// neither. Needs a mic and a render endpoint.
+#[test]
+#[ignore]
+fn win_both_sources_write_sidecars() {
+    use crate::recording::sidecar::{both, path, ExportAudio, Track};
+    let _hw = hardware();
+    let dir = tempfile::tempdir().unwrap();
+    let r = WinRecorder::new();
+    let mut opts = main_display();
+    opts.mic_device = Some("default".into());
+    opts.computer_audio = true;
+    let (info, _) = record(&r, dir.path(), opts.clone(), &[(800, false), (500, true), (800, false)]);
+    if info.audio != Audio::Both {
+        eprintln!("SKIPPED win_both_sources_write_sidecars: no mic or no computer audio here");
+        return;
+    }
+    assert!(both(dir.path()), "{:?}", file_names(dir.path()));
+    for t in [".mic.m4a.part.mp4", ".computer.m4a.part.mp4"] {
+        assert!(!dir.path().join(t).exists(), "{t} is left");
+    }
+    let computer = path(dir.path(), Track::Computer).unwrap();
+    let out = dir.path().join("out.mp4");
+    let trim = Trim {
+        start_ms: 200,
+        end_ms: info.duration_ms - 200,
+    };
+    r.export_mp4(&info.path, trim, &ExportAudio::Only(computer), &out, &|_| {})
+        .expect("an export with the mic muted");
+    let ms = file_ms(&out);
+    let want = info.duration_ms - 400;
+    assert!(ms.abs_diff(want) <= 100, "the export holds {ms} ms, not {want}");
+
+    // Discarded: nothing is left, sidecars included.
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = mpsc::channel();
+    r.start(dir.path(), opts, tx).expect("start");
+    std::thread::sleep(Duration::from_millis(600));
+    r.discard();
+    assert!(file_names(dir.path()).is_empty(), "{:?}", file_names(dir.path()));
 }

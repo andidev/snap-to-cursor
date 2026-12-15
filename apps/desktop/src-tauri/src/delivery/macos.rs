@@ -248,6 +248,10 @@ pub fn write_clipboard(input: &PasteInput) -> anyhow::Result<()> {
     })
 }
 
+/// The file [`write_file_clipboard`] put on the clipboard last, and the pasteboard's change
+/// count right after: an unchanged count means the clipboard still holds it.
+static LAST_FILE: Mutex<Option<(PathBuf, isize)>> = Mutex::new(None);
+
 /// A finished file for ⌘V: its file URL plus its absolute path as plain text, which Finder,
 /// Slack and terminals accept.
 pub fn write_file_clipboard(path: &Path) -> anyhow::Result<()> {
@@ -257,10 +261,28 @@ pub fn write_file_clipboard(path: &Path) -> anyhow::Result<()> {
         let url = file_url_string(&path)?;
         let text = NSString::from_str(&path.to_string_lossy());
         let pb = NSPasteboard::generalPasteboard();
+        let mut last = LAST_FILE.lock().unwrap_or_else(|e| e.into_inner());
+        *last = None;
         pb.clearContents();
         let ok = pb.setString_forType(&url, unsafe { NSPasteboardTypeFileURL })
             && pb.setString_forType(&text, unsafe { NSPasteboardTypeString });
         anyhow::ensure!(ok, "could not write the file to the clipboard");
+        *last = Some((path, pb.changeCount()));
+        Ok(())
+    })
+}
+
+/// Empties the clipboard if it still holds `path` as [`write_file_clipboard`] put it there
+/// (nothing else was copied since); else leaves it alone.
+pub fn clear_file_clipboard(path: &Path) -> anyhow::Result<()> {
+    autoreleasepool(|_| {
+        let path = absolute(path);
+        let pb = NSPasteboard::generalPasteboard();
+        let mut last = LAST_FILE.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_ref() == Some(&(path, pb.changeCount())) {
+            pb.clearContents();
+            *last = None;
+        }
         Ok(())
     })
 }
@@ -567,5 +589,35 @@ mod tests {
             .unwrap()
             .to_string();
         assert_eq!(text, mov.canonicalize().unwrap().display().to_string());
+    }
+
+    /// The clipboard gives up a file only while it still holds it: never what was copied since.
+    #[test]
+    #[ignore = "overwrites the Mac clipboard"]
+    fn clear_file_clipboard_only_clears_its_own_file() {
+        let _g = CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tempfile::tempdir().unwrap();
+        let (take, other) = (d.path().join("take.mov"), d.path().join("other.mov"));
+        std::fs::write(&take, b"take").unwrap();
+        std::fs::write(&other, b"other").unwrap();
+        let pb = NSPasteboard::generalPasteboard();
+        let text = || {
+            pb.stringForType(unsafe { NSPasteboardTypeString })
+                .map(|s| s.to_string())
+        };
+        write_file_clipboard(&take).unwrap();
+        // Another file: left alone.
+        clear_file_clipboard(&other).unwrap();
+        assert!(text().is_some());
+        clear_file_clipboard(&take).unwrap();
+        assert_eq!(text(), None);
+        // Something copied since: left alone.
+        write_file_clipboard(&take).unwrap();
+        pb.clearContents();
+        pb.setString_forType(&NSString::from_str("copied since"), unsafe {
+            NSPasteboardTypeString
+        });
+        clear_file_clipboard(&take).unwrap();
+        assert_eq!(text().as_deref(), Some("copied since"));
     }
 }

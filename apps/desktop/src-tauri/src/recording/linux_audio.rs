@@ -20,7 +20,7 @@ use gstreamer_app as gst_app;
 use gstreamer_audio as gst_audio;
 
 use super::linux_gst::{bus_error, init, make, reach};
-use crate::recording::capture_rules::{frames_due, Mixer, MIX_RATE};
+use crate::recording::capture_rules::{frames_due, Mixer, Split, MIX_RATE};
 
 const COMPUTER: usize = 0;
 const MIC: usize = 1;
@@ -342,18 +342,19 @@ impl AudioCapture {
         self.mic.is_some()
     }
 
-    /// The mixed PCM (interleaved stereo i16, 48 kHz) due by take time `t_ms`: exactly the
-    /// frames since the last call, silence where a source had nothing. While paused, drains
-    /// and drops what was captured and returns nothing.
-    pub fn pull(&mut self, t_ms: u64, paused: bool) -> Vec<i16> {
+    /// The mixed PCM due by take time `t_ms`, with the mic and computer audio apart
+    /// (interleaved stereo i16, 48 kHz): exactly the frames since the last call, silence where
+    /// a source had nothing. While paused, drains and drops what was captured and returns
+    /// nothing.
+    pub fn pull(&mut self, t_ms: u64, paused: bool) -> Split {
         let mut mixer = self.mixer.lock().unwrap_or_else(|e| e.into_inner());
         if paused {
             mixer.clear();
-            return Vec::new();
+            return Split::default();
         }
         let n = frames_due(t_ms, self.emitted);
         self.emitted += n as u64;
-        mixer.take(n)
+        mixer.take_split(n, MIC)
     }
 
     /// The mic's pipeline reported an error after it ran (unplugged, the server went away);
@@ -429,7 +430,7 @@ mod tests {
     fn lx_computer_audio_runs() {
         let mut cap = AudioCapture::start(None, true).unwrap();
         std::thread::sleep(Duration::from_millis(500));
-        let pcm = cap.pull(500, false);
+        let pcm = cap.pull(500, false).mix;
         assert!(pcm.len().abs_diff(48_000) <= 2_400, "{} samples", pcm.len());
         let (computer, _) = cap.captured();
         assert!(computer > 0, "pulsesrc delivered no frames");
@@ -456,7 +457,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
         let (_, mic) = cap.captured();
         assert!(mic > 0, "the mic delivered no frames");
-        assert_eq!(cap.pull(500, false).len(), 500 * 96);
+        assert_eq!(cap.pull(500, false).mix.len(), 500 * 96);
         assert!(!cap.mic_lost());
     }
 }

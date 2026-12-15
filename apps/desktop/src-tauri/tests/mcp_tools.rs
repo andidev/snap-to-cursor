@@ -1176,6 +1176,7 @@ fn recording_in(e: &Env, export: Export) -> PathBuf {
                 rect: (10, 20, 300, 200),
             }],
             clicks_unseen: false,
+            muted: Default::default(),
             opened_from: None,
             scratch: false,
             skipped_editor: false,
@@ -1214,6 +1215,31 @@ async fn latest_recording_overview_text_and_one_image() {
 }
 
 #[tokio::test]
+async fn muted_recording_answer_leaves_out_the_untrimmed_take() {
+    let e = start().await;
+    let dir = recording_in(&e, Export::Ready);
+    let store = Store::new(e.dir.path().to_path_buf());
+    let mut rec = Store::read_recording_record(&dir).unwrap();
+    let m = rec.media.as_mut().unwrap();
+    m.audio = Audio::Both;
+    m.muted = snaptocursor::recording::model::Muted {
+        mic: false,
+        computer: true,
+    };
+    store.write_recording_record(&dir, &rec).unwrap();
+    e.latest.set(rec);
+    let r = call_latest(&e, serde_json::json!({})).await;
+    assert!(!is_error(&r), "{r:?}");
+    let t = texts(&r).join("\n");
+    assert!(!t.contains("Untrimmed take"), "{t}");
+    assert!(!t.contains("take.mov"), "{t}");
+    assert!(
+        t.contains("audio: microphone; computer audio muted after recording). The image is"),
+        "{t}"
+    );
+}
+
+#[tokio::test]
 async fn pending_and_failed_texts() {
     let e = start().await;
     recording_in(&e, Export::Pending);
@@ -1237,6 +1263,39 @@ async fn pending_and_failed_texts() {
             "The screen recording could not be saved: disk full. Its take is at {}.",
             dir.join("take.mov").display()
         )]
+    );
+}
+
+#[tokio::test]
+async fn muted_failed_recording_names_no_take() {
+    let e = start().await;
+    let dir = recording_in(
+        &e,
+        Export::Failed {
+            reason: "disk full".into(),
+        },
+    );
+    let store = Store::new(e.dir.path().to_path_buf());
+    let mut rec = Store::read_recording_record(&dir).unwrap();
+    let m = rec.media.as_mut().unwrap();
+    m.audio = Audio::Both;
+    m.muted = snaptocursor::recording::model::Muted {
+        mic: true,
+        computer: false,
+    };
+    store.write_recording_record(&dir, &rec).unwrap();
+    e.latest.set(rec);
+    let r = call_latest(&e, serde_json::json!({})).await;
+    assert!(images(&r).is_empty());
+    assert_eq!(
+        texts(&r),
+        ["The screen recording could not be saved: disk full."]
+    );
+    // The frames tool says the same, without the take's path ("Its take is at ...").
+    let frames = call_frames(&e, serde_json::json!({"from": "0:01.0", "to": "0:02.0"})).await;
+    assert_eq!(
+        texts(&frames),
+        ["The screen recording could not be saved: disk full."]
     );
 }
 

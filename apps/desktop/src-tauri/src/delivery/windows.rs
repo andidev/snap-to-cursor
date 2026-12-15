@@ -17,7 +17,7 @@ use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
@@ -428,17 +428,45 @@ pub fn write_clipboard(input: &PasteInput) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The file [`write_file_clipboard`] put on the clipboard last, and the clipboard's sequence
+/// number once it was closed: an unchanged number means the clipboard still holds it.
+static LAST_FILE: Mutex<Option<(String, u32)>> = Mutex::new(None);
+
 /// A finished file onto the clipboard: `CF_HDROP` (Explorer, chat apps) plus its absolute
 /// path as text.
 pub fn write_file_clipboard(path: &Path) -> anyhow::Result<()> {
     let path = absolute(path);
+    let mut last = LAST_FILE.lock().unwrap_or_else(|e| e.into_inner());
     let cb = Clipboard::open()?;
     // SAFETY: the clipboard is open.
     unsafe { EmptyClipboard() }.context("could not clear the clipboard")?;
+    // Only now is the file copied before gone; until here (the clipboard busy, say) it is
+    // still there and still ours to clear.
+    *last = None;
     cb.set(u32::from(CF_HDROP.0), &win_rules::hdrop(&[&path]))
         .context("could not write the file to the clipboard")?;
     cb.set(u32::from(CF_UNICODETEXT.0), &win_rules::unicode_text(&path))
         .context("could not write the file to the clipboard")?;
+    drop(cb);
+    // SAFETY: no preconditions.
+    *last = Some((path, unsafe { GetClipboardSequenceNumber() }));
+    Ok(())
+}
+
+/// Empties the clipboard if it still holds `path` as [`write_file_clipboard`] put it there
+/// (nothing else was copied since); else leaves it alone.
+pub fn clear_file_clipboard(path: &Path) -> anyhow::Result<()> {
+    let path = absolute(path);
+    let mut last = LAST_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: no preconditions.
+    if last.as_ref() != Some(&(path, unsafe { GetClipboardSequenceNumber() })) {
+        return Ok(());
+    }
+    let cb = Clipboard::open()?;
+    // SAFETY: the clipboard is open.
+    unsafe { EmptyClipboard() }.context("could not clear the clipboard")?;
+    drop(cb);
+    *last = None;
     Ok(())
 }
 

@@ -472,6 +472,7 @@ pub fn run() {
             crate::recording::ui::recording_editor_init,
             crate::recording::ui::recording_editor_audio,
             crate::recording::ui::recording_set_trim,
+            crate::recording::ui::recording_set_muted,
             crate::recording::ui::recording_esc,
             crate::recording::ui::recording_done,
             crate::recording::ui::recording_toggle_mic,
@@ -586,7 +587,13 @@ pub fn run() {
             ));
             // WebKitGTK's `<video>` can't play `rec://`: the editor plays over loopback HTTP.
             #[cfg(target_os = "linux")]
-            if let Err(e) = crate::recording::serve::start_loopback(paths.captures_dir.clone()) {
+            if let Err(e) = crate::recording::serve::start_loopback(
+                paths.captures_dir.clone(),
+                cfg!(debug_assertions)
+                    .then(|| app.config().build.dev_url.as_ref())
+                    .flatten()
+                    .map(|u| u.origin().ascii_serialization()),
+            ) {
                 eprintln!("recording: the editor's video server did not start: {e}");
             }
             let pair_requests = Arc::new(PairRequests::default());

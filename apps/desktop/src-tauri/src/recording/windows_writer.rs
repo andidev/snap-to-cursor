@@ -1,9 +1,11 @@
 //! The Windows recorder's writer thread: it owns the Media Foundation take writer and the
 //! WASAPI audio (both stay on it), writes the frames the capture queues (paced to the take's
 //! fps), the mix every 20 ms by the take clock, the last frame again at a pause, and finishes
-//! the take. It also reports a lost mic and keeps the tap fed while the screen is still.
+//! the take. A take with both sources also gets each source alone beside it (`mic.m4a`,
+//! `computer.m4a`), at the mix's take time. It also reports a lost mic and keeps the tap fed
+//! while the screen is still.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -13,9 +15,10 @@ use anyhow::{anyhow, bail, Context};
 
 use super::windows_audio::AudioCapture;
 use super::windows_capture::{lock, qpc_seconds, Shared};
-use super::windows_encode::TakeWriter;
-use super::capture_rules::{Pacer, MIX_RATE};
+use super::windows_encode::{AudioFileWriter, TakeWriter};
+use super::capture_rules::{Pacer, SidecarSink, Sidecars, Split, MIX_RATE};
 use crate::recording::recorder::RecorderEvent;
+use crate::recording::sidecar::{stem, Track};
 
 /// The bounded queue between the frame callback and the writer: when the encoder lags, the
 /// newest frames are dropped rather than the capture thread blocked.
@@ -72,14 +75,28 @@ impl TakeSink for TakeWriter {
     }
 }
 
+impl SidecarSink for AudioFileWriter {
+    fn write(&mut self, start_ms: u64, pcm: &[i16]) -> anyhow::Result<()> {
+        AudioFileWriter::write(self, start_ms, pcm)
+    }
+
+    fn finish(self, end_ms: u64) -> anyhow::Result<()> {
+        AudioFileWriter::finish(self, end_ms)
+    }
+
+    fn path(&self) -> &Path {
+        AudioFileWriter::path(self)
+    }
+}
+
 /// The audio the writer mixes in: WASAPI's [`AudioCapture`], or a test's.
 pub(super) trait MixSource {
-    fn pull(&mut self, t_ms: u64, paused: bool) -> Vec<i16>;
+    fn pull(&mut self, t_ms: u64, paused: bool) -> Split;
     fn mic_lost(&self) -> bool;
 }
 
 impl MixSource for AudioCapture {
-    fn pull(&mut self, t_ms: u64, paused: bool) -> Vec<i16> {
+    fn pull(&mut self, t_ms: u64, paused: bool) -> Split {
         AudioCapture::pull(self, t_ms, paused)
     }
 
@@ -90,6 +107,8 @@ impl MixSource for AudioCapture {
 
 /// Makes the take file at the take's size, with an audio track or not.
 type MakeTake<T> = Box<dyn FnMut((u32, u32), bool) -> anyhow::Result<T>>;
+/// Makes a source's sidecar.
+type MakeSidecar<S> = Box<dyn FnMut(Track) -> anyhow::Result<S>>;
 
 /// The mic and computer audio, as far as they open. Computer audio that can't open is
 /// retried without it; a mic that can't open (privacy settings) records without it.
@@ -128,11 +147,18 @@ fn open_audio(mic: Option<&str>, loopback: bool) -> (Option<AudioCapture>, Opene
     }
 }
 
-/// The writer thread: owns the take writer and the audio capture (both stay on it).
-struct Writer<T: TakeSink = TakeWriter, A: MixSource = AudioCapture> {
+/// The writer thread: owns the take writer, the sidecars and the audio capture (all stay on
+/// it).
+struct Writer<T: TakeSink = TakeWriter, A: MixSource = AudioCapture, S: SidecarSink = AudioFileWriter>
+{
     make: MakeTake<T>,
+    make_sidecar: MakeSidecar<S>,
     shared: Arc<Shared>,
     audio: Option<A>,
+    /// Which sources opened: both, and the take gets the sidecars.
+    opened: Opened,
+    /// Each source alone, beside the take, made with it.
+    sidecars: Sidecars<S>,
     /// Audio frames handed to the writer so far.
     audio_frames: u64,
     last_pull: Instant,
@@ -150,19 +176,25 @@ struct Writer<T: TakeSink = TakeWriter, A: MixSource = AudioCapture> {
     fallback: (u32, u32),
 }
 
-impl<T: TakeSink, A: MixSource> Writer<T, A> {
+impl<T: TakeSink, A: MixSource, S: SidecarSink> Writer<T, A, S> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         make: MakeTake<T>,
+        make_sidecar: MakeSidecar<S>,
         fps: u32,
         audio: Option<A>,
+        opened: Opened,
         mic_reported: bool,
         fallback: (u32, u32),
         shared: Arc<Shared>,
     ) -> Self {
         Writer {
             make,
+            make_sidecar,
             shared,
             audio,
+            opened,
+            sidecars: Sidecars::default(),
             audio_frames: 0,
             last_pull: Instant::now(),
             mic_reported,
@@ -181,6 +213,8 @@ impl<T: TakeSink, A: MixSource> Writer<T, A> {
         self.shared.fail(why.clone());
         self.broken = Some(why);
         self.take = None;
+        // Dropped unfinished: their `.part` files go.
+        self.sidecars = Sidecars::default();
     }
 
     /// The take writer, made with the take's size on first use.
@@ -191,7 +225,13 @@ impl<T: TakeSink, A: MixSource> Writer<T, A> {
         if self.take.is_none() {
             let size = self.shared.size().unwrap_or(self.fallback);
             match (self.make)(size, self.audio.is_some()) {
-                Ok(t) => self.take = Some(t),
+                Ok(t) => {
+                    self.take = Some(t);
+                    let has = self.audio.is_some();
+                    let (mic, computer) = (has && self.opened.mic, has && self.opened.computer);
+                    let sidecars = Sidecars::open(mic, computer, &mut self.make_sidecar);
+                    self.sidecars = sidecars;
+                }
                 Err(e) => {
                     self.break_with(e);
                     return false;
@@ -286,14 +326,17 @@ impl<T: TakeSink, A: MixSource> Writer<T, A> {
             return;
         };
         let start_ms = self.audio_frames * 1000 / MIX_RATE;
-        let pcm = audio.pull(t_ms, false);
-        if pcm.is_empty() {
+        let split = audio.pull(t_ms, false);
+        if split.mix.is_empty() {
             return;
         }
-        self.audio_frames += pcm.len() as u64 / 2;
-        if let Err(e) = take.audio(start_ms, &pcm) {
+        self.audio_frames += split.mix.len() as u64 / 2;
+        if let Err(e) = take.audio(start_ms, &split.mix) {
             self.break_with(e);
+            return;
         }
+        // Each source alone, at the same take time.
+        self.sidecars.write(start_ms, &split);
     }
 
     /// Every 20 ms: audio, a lost mic, and the tap while the screen is still.
@@ -347,6 +390,8 @@ impl<T: TakeSink, A: MixSource> Writer<T, A> {
         }
         let take = self.take.take().expect("a take writer");
         take.finish(end_ms)?;
+        // After the take: a take that failed keeps no sidecars (dropped with the writer).
+        std::mem::take(&mut self.sidecars).finish(end_ms);
         Ok(Written {
             size,
             audio: self.audio.is_some(),
@@ -371,10 +416,23 @@ pub(super) fn spawn_writer(
         .spawn(move || {
             let (audio, opened) = open_audio(mic.as_deref(), loopback);
             let _ = opened_tx.send(opened);
+            let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
             let make: MakeTake<TakeWriter> =
                 Box::new(move |(w, h), audio| TakeWriter::create(&path, w, h, fps, audio));
+            let make_sidecar: MakeSidecar<AudioFileWriter> = Box::new(move |t| {
+                AudioFileWriter::create(&dir.join(format!("{}.m4a", stem(t))))
+            });
             // A mic asked for that didn't open is reported once, by the recorder.
-            let mut w: Writer = Writer::new(make, fps, audio, !opened.mic, fallback, shared);
+            let mut w: Writer = Writer::new(
+                make,
+                make_sidecar,
+                fps,
+                audio,
+                opened,
+                !opened.mic,
+                fallback,
+                shared,
+            );
             loop {
                 match rx.recv_timeout(AUDIO_EVERY) {
                     Ok(WriterMsg::Frame(t, bgra)) => w.frame(t, bgra),
@@ -419,7 +477,8 @@ mod tests {
 
     use super::*;
     use crate::recording::windows_capture::Geometry;
-    use crate::recording::capture_rules::{frames_due, Mixer};
+    use crate::recording::capture_rules::{frames_due, Mixer, Split};
+    use crate::recording::windows_encode::file_names as files;
     use crate::screenshot::Rect;
 
     /// What a fake take file was given.
@@ -458,15 +517,15 @@ mod tests {
     }
 
     impl MixSource for FakeAudio {
-        fn pull(&mut self, t_ms: u64, paused: bool) -> Vec<i16> {
+        fn pull(&mut self, t_ms: u64, paused: bool) -> Split {
             let mut mixer = self.mixer.lock().unwrap();
             if paused {
                 mixer.clear();
-                return Vec::new();
+                return Split::default();
             }
             let n = frames_due(t_ms, self.emitted);
             self.emitted += n as u64;
-            mixer.take(n)
+            mixer.take_split(n, 1)
         }
 
         fn mic_lost(&self) -> bool {
@@ -492,12 +551,148 @@ mod tests {
         Shared::with(tx, geometry, Some(SIZE), None, Vec::new(), false)
     }
 
-    fn writer<A: MixSource>(audio: Option<A>) -> (Writer<FakeTake, A>, Arc<Mutex<Log>>, Arc<Shared>) {
+    /// A fake sidecar: its part file (as `AudioFileWriter` names it) while written, renamed by
+    /// `finish`, removed when dropped unfinished; writes logged, failing when told to.
+    struct FakeSidecar {
+        path: PathBuf,
+        part: PathBuf,
+        log: Arc<Mutex<Vec<(Track, u64, Vec<i16>)>>>,
+        track: Track,
+        fail: bool,
+    }
+
+    impl SidecarSink for FakeSidecar {
+        fn write(&mut self, start_ms: u64, pcm: &[i16]) -> anyhow::Result<()> {
+            anyhow::ensure!(!self.fail, "the disk is full");
+            self.log.lock().unwrap().push((self.track, start_ms, pcm.to_vec()));
+            Ok(())
+        }
+
+        fn finish(self, _end_ms: u64) -> anyhow::Result<()> {
+            std::fs::rename(&self.part, &self.path)?;
+            Ok(())
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for FakeSidecar {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.part);
+        }
+    }
+
+    /// What the fake sidecars in a folder were given.
+    type SidecarLog = Arc<Mutex<Vec<(Track, u64, Vec<i16>)>>>;
+
+    /// Fake sidecars in `dir`, the `fail` one failing on write.
+    fn fake_sidecars(dir: &Path, fail: Option<Track>) -> (MakeSidecar<FakeSidecar>, SidecarLog) {
+        let log = SidecarLog::default();
+        let to = log.clone();
+        let dir = dir.to_path_buf();
+        let make: MakeSidecar<FakeSidecar> = Box::new(move |t| {
+            let path = dir.join(format!("{}.m4a", stem(t)));
+            let part = crate::recording::windows_encode::temp_path(&path);
+            std::fs::write(&part, b"")?;
+            Ok(FakeSidecar { path, part, log: to.clone(), track: t, fail: fail == Some(t) })
+        });
+        (make, log)
+    }
+
+    fn writer<A: MixSource>(audio: Option<A>) -> (Writer<FakeTake, A, FakeSidecar>, Arc<Mutex<Log>>, Arc<Shared>) {
+        let (make_sidecar, _) = fake_sidecars(&std::env::temp_dir(), None);
+        let none = Opened { mic: false, computer: false };
+        writer_with(audio, none, make_sidecar)
+    }
+
+    fn writer_with<A: MixSource>(
+        audio: Option<A>,
+        opened: Opened,
+        make_sidecar: MakeSidecar<FakeSidecar>,
+    ) -> (Writer<FakeTake, A, FakeSidecar>, Arc<Mutex<Log>>, Arc<Shared>) {
         let log = Arc::new(Mutex::new(Log::default()));
         let to = log.clone();
         let make: MakeTake<FakeTake> = Box::new(move |_, _| Ok(FakeTake(to.clone())));
         let shared = shared();
-        (Writer::new(make, 30, audio, true, SIZE, shared.clone()), log, shared)
+        let w = Writer::new(make, make_sidecar, 30, audio, opened, true, SIZE, shared.clone());
+        (w, log, shared)
+    }
+
+    /// Records 100 ms of the mic at 0.5 and computer audio at 0.25 into a writer with the
+    /// sources `opened`, and finishes the take at 120 ms.
+    fn record_both(
+        opened: Opened,
+        make_sidecar: MakeSidecar<FakeSidecar>,
+    ) -> (anyhow::Result<Written>, Arc<Mutex<Log>>) {
+        // Source 0 is computer audio, 1 the mic (as `FakeAudio` splits).
+        let mixer = Arc::new(Mutex::new(Mixer::new(2)));
+        let audio = FakeAudio { mixer: mixer.clone(), emitted: 0 };
+        let (mut w, log, shared) = writer_with(Some(audio), opened, make_sidecar);
+        assert_eq!(lock(&shared.clock).frame_time(10.0, true), Some(0));
+        w.frame(0, frame(1));
+        mixer.lock().unwrap().push(1, &tone(0.5));
+        mixer.lock().unwrap().push(0, &tone(0.25));
+        w.pull(Some(100));
+        (w.finish(120), log)
+    }
+
+    /// A take with both sources writes each alone beside it, at the mix's take time; one with
+    /// one source writes neither.
+    #[test]
+    fn writer_writes_sidecars_for_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let (make, sidecars) = fake_sidecars(dir.path(), None);
+        let both = Opened { mic: true, computer: true };
+        let (written, log) = record_both(both, make);
+        assert!(written.unwrap().audio);
+        assert_eq!(files(dir.path()), ["computer.m4a", "mic.m4a"]);
+        let log = log.lock().unwrap();
+        let sidecars = sidecars.lock().unwrap();
+        let (h, q) = (16384, 8192);
+        // The 100 ms pulled, then silence to the end, each where the mix went.
+        assert_eq!(sidecars.len(), 4);
+        for ((track, at, pcm), level) in sidecars.iter().zip([h, q]) {
+            assert_eq!((*at, pcm.len()), (log.audio[0].0, 4800 * 2), "{track:?}");
+            assert!(pcm.iter().all(|s| *s == level), "{track:?} is only itself");
+        }
+        for (_, at, pcm) in &sidecars[2..] {
+            assert_eq!((*at, pcm.len()), (log.audio[1].0, log.audio[1].1.len()));
+            assert!(pcm.iter().all(|s| *s == 0));
+        }
+        let tracks: Vec<_> = sidecars.iter().map(|s| s.0).collect();
+        assert_eq!(tracks, [Track::Mic, Track::Computer, Track::Mic, Track::Computer]);
+        // The mix has both (rounded apart, so within 1 LSB).
+        assert!(log.audio[0].1.iter().all(|s| (*s - (h + q)).abs() <= 1));
+
+        for opened in [
+            Opened { mic: true, computer: false },
+            Opened { mic: false, computer: true },
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (make, sidecars) = fake_sidecars(dir.path(), None);
+            let (written, _) = record_both(opened, make);
+            assert!(written.unwrap().audio);
+            assert!(files(dir.path()).is_empty(), "{opened:?}: {:?}", files(dir.path()));
+            assert!(sidecars.lock().unwrap().is_empty());
+        }
+    }
+
+    /// A sidecar that can't be written leaves both out; the take is written as ever.
+    #[test]
+    fn a_failed_sidecar_keeps_the_take() {
+        for fail in [Track::Mic, Track::Computer] {
+            let dir = tempfile::tempdir().unwrap();
+            let (make, _) = fake_sidecars(dir.path(), Some(fail));
+            let both = Opened { mic: true, computer: true };
+            let (written, log) = record_both(both, make);
+            assert!(written.expect("the take").audio);
+            let log = log.lock().unwrap();
+            assert_eq!(log.end, Some(120));
+            assert_eq!(log.audio.len(), 2, "the mix to 100 ms and to the end");
+            assert!(files(dir.path()).is_empty(), "{fail:?}: {:?}", files(dir.path()));
+        }
     }
 
     /// 100 ms of `v` on both channels.
@@ -663,7 +858,7 @@ mod tests {
         // App loopback leaves out this process tree, which plays the burst: every device instead.
         let audio = AudioCapture::start_device_loopback(None).expect("computer audio");
         let (mut w, log, shared) = writer(Some(audio));
-        let ticks = |w: &mut Writer<FakeTake, AudioCapture>, ms: u64| {
+        let ticks = |w: &mut Writer<FakeTake, AudioCapture, FakeSidecar>, ms: u64| {
             let until = Instant::now() + Duration::from_millis(ms);
             while Instant::now() < until {
                 w.tick();

@@ -24,14 +24,24 @@ use super::windows_audio;
 use super::windows_capture::{
     lock, monitors, on_frame, plan, qpc_seconds, Shared,
 };
-use super::windows_encode::export_range;
+use super::windows_encode::{export_range, temp_path};
 use super::windows_hooks::{ClickHook, Exclusion, Poll};
 use super::windows_writer::{spawn_writer, Opened, WriterMsg};
 use crate::recording::model::{Audio, Trim};
+use crate::recording::sidecar::{stem, ExportAudio, Track};
 use crate::recording::recorder::{Permission, Recorder, RecorderEvent, StartOptions, TakeInfo};
 
 /// The take's file in the recording's folder.
 const TAKE: &str = "take.mp4";
+
+/// Removes the take's sidecars, finished or not (a take discarded or failed to start).
+fn remove_sidecars(dir: &Path) {
+    for t in [Track::Mic, Track::Computer] {
+        let done = dir.join(format!("{}.m4a", stem(t)));
+        let _ = std::fs::remove_file(temp_path(&done));
+        let _ = std::fs::remove_file(done);
+    }
+}
 
 /// The capture item for a whole monitor.
 pub fn monitor_item(monitor: HMONITOR) -> windows::core::Result<GraphicsCaptureItem> {
@@ -203,6 +213,7 @@ fn start_take(dir: &Path, opts: StartOptions, events: Sender<RecorderEvent>) -> 
             let _ = writer.join();
             exclusion.reset();
             let _ = std::fs::remove_file(&path);
+            remove_sidecars(dir);
             return Err(e);
         }
     };
@@ -380,16 +391,18 @@ impl Recorder for WinRecorder {
             let _ = w.join();
         }
         let _ = std::fs::remove_file(dir.join(TAKE));
+        remove_sidecars(&dir);
     }
 
     fn export_mp4(
         &self,
         take: &Path,
         trim: Trim,
+        audio: &ExportAudio,
         out: &Path,
         progress: &dyn Fn(u8),
     ) -> anyhow::Result<()> {
-        export_range(take, trim, out, progress)
+        export_range(take, trim, audio, out, progress)
     }
 }
 

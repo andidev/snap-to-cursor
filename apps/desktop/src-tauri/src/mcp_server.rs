@@ -36,7 +36,7 @@ use crate::queue::{Outcome, Queue, QueueError, WaitResult};
 use crate::recording::contact;
 use crate::recording::events::{clicks_text, fmt_time, kept, motion_text, on_wayland};
 use crate::recording::frames::{self, FramesQuery};
-use crate::recording::model::{Audio, Export, Media};
+use crate::recording::model::{Audio, Export, Media, Muted};
 use crate::store::{CaptureKind, CaptureRecord, Store};
 
 const MAX_PROMPT_CHARS: usize = 500;
@@ -167,12 +167,16 @@ fn parse_time(s: &str) -> Option<u64> {
 
 const TIME_ERROR: &str = "from and to must be times like \"0:05.0\" (m:ss.s, seconds under 60) or plain seconds like \"5.0\". Five seconds is 0:05.0 or 5.0; 5:00.0 is five minutes.";
 
-/// The text for a recording whose export is not `Ready`; `None` when it is.
-fn not_ready_text(export: &Export, take: &std::path::Path) -> Option<String> {
-    match export {
+/// The text for a recording whose export is not `Ready`; `None` when it is. A muted take's path
+/// is left out: the take still has the muted sound.
+fn not_ready_text(m: &Media, take: &std::path::Path) -> Option<String> {
+    match &m.export {
         Export::Pending => {
             Some("The screen recording is still being saved; try again in a few seconds.".into())
         }
+        Export::Failed { reason } if !m.effective_muted().is_none() => Some(format!(
+            "The screen recording could not be saved: {reason}."
+        )),
         Export::Failed { reason } => Some(format!(
             "The screen recording could not be saved: {reason}. Its take is at {}.",
             take.display()
@@ -198,22 +202,60 @@ fn audio_text(a: Audio) -> &'static str {
     }
 }
 
-/// The audio of the kept range: a mic lost mid-recording says until when (kept-range time).
+/// The audio of the kept range: a mic lost mid-recording says until when (kept-range time), then
+/// a source muted after recording says so.
 fn kept_audio_text(m: &Media) -> String {
+    let has_mic = matches!(m.audio, Audio::Mic | Audio::Both);
+    let has_computer = matches!(m.audio, Audio::Computer | Audio::Both);
+    let Muted {
+        mic: mic_muted,
+        computer: computer_muted,
+    } = m.effective_muted();
+    let note = match (mic_muted, computer_muted) {
+        (false, false) => return mic_lost_text(m, m.audio),
+        (true, false) => "microphone muted after recording",
+        (false, true) => "computer audio muted after recording",
+        (true, true) => "microphone and computer audio muted after recording",
+    };
+    let left = match (has_mic && !mic_muted, has_computer && !computer_muted) {
+        (true, true) => Audio::Both,
+        (true, false) => Audio::Mic,
+        (false, true) => Audio::Computer,
+        (false, false) => return format!("none ({note})"),
+    };
+    // The kept source may be none after all (the mic lost before the kept range).
+    match mic_lost_text(m, left) {
+        kept if kept == audio_text(Audio::None) => format!("{kept} ({note})"),
+        kept => format!("{kept}; {note}"),
+    }
+}
+
+/// `audio` as kept, with a mic lost mid-recording said (kept-range time).
+fn mic_lost_text(m: &Media, audio: Audio) -> String {
     let Some(stopped) = m.mic_stopped_ms else {
-        return audio_text(m.audio).into();
+        return audio_text(audio).into();
     };
     if stopped <= m.trim.start_ms {
-        return audio_text(m.audio.without_mic()).into();
+        return audio_text(audio.without_mic()).into();
     }
     if stopped >= m.trim.end_ms {
-        return audio_text(m.audio).into();
+        return audio_text(audio).into();
     }
     let until = fmt_time(stopped - m.trim.start_ms);
-    match m.audio {
+    match audio {
         Audio::Mic => format!("microphone until {until}"),
         Audio::Both => format!("computer, and microphone until {until}"),
         a => audio_text(a).into(),
+    }
+}
+
+/// The sentence naming the untrimmed take, with its leading space; none once a source is muted
+/// (the take still has the muted sound).
+fn untrimmed_text(m: &Media, take: &std::path::Path) -> String {
+    if m.effective_muted().is_none() {
+        format!(" Untrimmed take: {}.", take.display())
+    } else {
+        String::new()
     }
 }
 
@@ -594,19 +636,19 @@ impl SnapServer {
         let Some(m) = rec.media.as_ref() else {
             return text(format!("Screen recording saved at {}", rec.path.display()));
         };
-        if let Some(t) = not_ready_text(&m.export, &take) {
+        if let Some(t) = not_ready_text(m, &take) {
             return text(t);
         }
         let (clicks, motion) = kept(&m.clicks, &m.motion, m.trim);
         let secs = m.trim.end_ms.saturating_sub(m.trim.start_ms) as f64 / 1000.0;
         let summary = format!(
-            "Screen recording saved at {} ({secs:.1} s, {} \u{d7} {}, {} fps, audio: {}). Untrimmed take: {}. The image is a contact sheet of the kept range. Times count from the start of the kept range; x, y are recording pixels. {}\nClicks:\n{}\nMotion:\n{}\n{}",
+            "Screen recording saved at {} ({secs:.1} s, {} \u{d7} {}, {} fps, audio: {}).{} The image is a contact sheet of the kept range. Times count from the start of the kept range; x, y are recording pixels. {}\nClicks:\n{}\nMotion:\n{}\n{}",
             rec.path.display(),
             m.width,
             m.height,
             m.fps,
             kept_audio_text(m),
-            take.display(),
+            untrimmed_text(m, &take),
             sheet_text(motion.len()),
             clicks_text(&clicks, m.clicks_unseen, on_wayland()),
             motion_text(&motion),
@@ -691,7 +733,7 @@ impl SnapServer {
         let Some(m): Option<&Media> = rec.media.as_ref() else {
             return error_text("That capture is not a screen recording.");
         };
-        if let Some(t) = not_ready_text(&m.export, &crate::recording::take_path(&dir)) {
+        if let Some(t) = not_ready_text(m, &crate::recording::take_path(&dir)) {
             return error_text(t);
         }
         let trim = m.trim;
@@ -857,5 +899,139 @@ mod time_tests {
         // Too big for milliseconds: refused, not wrapped.
         assert_eq!(parse_time("307445734561826:00"), None);
         assert_eq!(parse_time(&format!("{}:00", u64::MAX)), None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recording::model::{Format, Source, Trim};
+
+    fn media(audio: Audio, muted: Muted) -> Media {
+        Media {
+            source: Source::Display { id: 1 },
+            duration_ms: 10_000,
+            width: 10,
+            height: 10,
+            fps: 30,
+            audio,
+            mic_stopped_ms: None,
+            format: Format::Mp4,
+            trim: Trim {
+                start_ms: 0,
+                end_ms: 10_000,
+            },
+            export: Export::Ready,
+            clicks: vec![],
+            motion: vec![],
+            clicks_unseen: false,
+            muted,
+            opened_from: None,
+            scratch: false,
+            skipped_editor: false,
+        }
+    }
+
+    const COMPUTER: Muted = Muted {
+        mic: false,
+        computer: true,
+    };
+    const MIC: Muted = Muted {
+        mic: true,
+        computer: false,
+    };
+    const BOTH: Muted = Muted {
+        mic: true,
+        computer: true,
+    };
+
+    #[test]
+    fn muted_take_has_no_untrimmed_path() {
+        let take = std::path::Path::new("/r/take.mov");
+        let m = media(Audio::Both, COMPUTER);
+        assert_eq!(untrimmed_text(&m, take), "");
+        assert_eq!(
+            kept_audio_text(&m),
+            "microphone; computer audio muted after recording"
+        );
+        let m = media(Audio::Both, MIC);
+        assert_eq!(untrimmed_text(&m, take), "");
+        assert_eq!(
+            kept_audio_text(&m),
+            "computer; microphone muted after recording"
+        );
+    }
+
+    #[test]
+    fn both_muted_reads_no_sound() {
+        let m = media(Audio::Both, BOTH);
+        assert_eq!(
+            kept_audio_text(&m),
+            "none (microphone and computer audio muted after recording)"
+        );
+    }
+
+    #[test]
+    fn muted_mic_on_a_mic_only_take_reads_none() {
+        let m = media(Audio::Mic, MIC);
+        assert_eq!(
+            kept_audio_text(&m),
+            "none (microphone muted after recording)"
+        );
+    }
+
+    #[test]
+    fn mic_lost_rule_applies_first_then_the_mutes() {
+        let mut m = media(Audio::Both, COMPUTER);
+        m.mic_stopped_ms = Some(4_000);
+        assert_eq!(
+            kept_audio_text(&m),
+            "microphone until 0:04.0; computer audio muted after recording"
+        );
+        // A muted mic is muted after recording wherever it stopped.
+        let mut m = media(Audio::Both, MIC);
+        m.mic_stopped_ms = Some(4_000);
+        assert_eq!(
+            kept_audio_text(&m),
+            "computer; microphone muted after recording"
+        );
+    }
+
+    /// The mic lost before the kept range and computer audio muted: no sound is left.
+    #[test]
+    fn mic_lost_before_the_range_and_computer_muted_reads_none() {
+        let mut m = media(Audio::Both, COMPUTER);
+        m.trim.start_ms = 5_000;
+        m.mic_stopped_ms = Some(4_000);
+        assert_eq!(
+            kept_audio_text(&m),
+            "none (computer audio muted after recording)"
+        );
+    }
+
+    /// A muted flag for a source the take never had is a stray: the answer is as unmuted,
+    /// the untrimmed take named, in the audio text and the take line alike.
+    #[test]
+    fn a_stray_mute_is_no_mute() {
+        let take = std::path::Path::new("/r/take.mov");
+        let m = media(Audio::Mic, COMPUTER);
+        assert_eq!(kept_audio_text(&m), "microphone");
+        assert_eq!(untrimmed_text(&m, take), " Untrimmed take: /r/take.mov.");
+        let mut failed = m.clone();
+        failed.export = Export::Failed {
+            reason: "disk full".into(),
+        };
+        assert_eq!(
+            not_ready_text(&failed, take).as_deref(),
+            Some("The screen recording could not be saved: disk full. Its take is at /r/take.mov.")
+        );
+    }
+
+    #[test]
+    fn unmuted_take_answer_is_unchanged() {
+        let take = std::path::Path::new("/r/take.mov");
+        let m = media(Audio::Both, Muted::default());
+        assert_eq!(untrimmed_text(&m, take), " Untrimmed take: /r/take.mov.");
+        assert_eq!(kept_audio_text(&m), "microphone and computer");
     }
 }

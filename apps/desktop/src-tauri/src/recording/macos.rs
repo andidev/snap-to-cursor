@@ -5,6 +5,11 @@
 //! would start late). Stop joins the segments into `take.mov`. The streams' own frames feed
 //! the tap. AVFoundation does the passthrough export.
 //!
+//! A take started with both the mic and computer audio also writes each source alone per
+//! segment from the stream's sample buffers (`mic_<n>.m4a`, `computer_<n>.m4a`); stop joins
+//! them, with silence where a segment has none, into `mic.m4a` and `computer.m4a` beside the
+//! take, so a source can be muted afterwards. Those failing never fails the take.
+//!
 //! Built on `objc2-screen-capture-kit` directly: Cap's MIT `scap-screencapturekit` wraps the
 //! same stream through `cidre` and has no `SCRecordingOutput`, so it isn't used.
 //!
@@ -23,14 +28,15 @@ use objc2_core_graphics::CGMainDisplayID;
 use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
 use objc2_screen_capture_kit::SCStream;
 
-use super::macos_export as export;
-use super::macos_rules::{segment_name, TakeClock};
+use super::macos_export::{self as export, SoundFormat};
+use super::macos_rules::{segment_name, sidecar_join_plan, JoinStep, TakeClock};
 use super::macos_stream::{
-    capture_for, new_stream, shareable_content, wait_for, Capture, ClickMonitor, Segment, Shared,
-    StreamHandler, TIMEOUT,
+    capture_for, new_stream, shareable_content, wait_for, Capture, ClickMonitor, Segment,
+    SegmentAudio, Shared, StreamHandler, TIMEOUT,
 };
 use crate::recording::model::{Audio, Trim};
 use crate::recording::recorder::{Permission, Recorder, RecorderEvent, StartOptions, TakeInfo};
+use crate::recording::sidecar::{stem, ExportAudio, Track};
 
 /// macOS 15 or later (`SCRecordingOutput`), checked at run time.
 pub fn os_supported() -> bool {
@@ -52,29 +58,79 @@ pub fn mic_devices() -> Vec<(String, String)> {
 struct Running {
     stream: Retained<SCStream>,
     segment: Segment,
+    /// Each source's sound of the segment couldn't be set up.
+    audio_failed: bool,
+}
+
+/// A finished segment: its movie and each source's sound apart, (mic, computer). `audio` is
+/// `None` when that sound failed to write.
+struct Done {
+    video: PathBuf,
+    audio: Option<[Option<PathBuf>; 2]>,
+}
+
+impl Done {
+    /// Removes the segment's sound files.
+    fn remove_audio(&self) {
+        for p in self.audio.iter().flatten().flatten() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
 }
 
 impl Running {
-    fn start(a: &Active, path: &Path) -> anyhow::Result<Running> {
-        let stream = new_stream(&a.capture, &a.handler, &a.queue, &a.opts)?;
-        let segment = Segment::start(&stream, path, &a.shared)?;
+    fn start(a: &Active, n: u32) -> anyhow::Result<Running> {
+        let path = a.dir.join(segment_name(n));
+        let audio_failed = a.audio == Audio::Both && {
+            let f = sound_format(&a.capture);
+            match SegmentAudio::new(&a.dir, n, f.rate, f.channels) {
+                Ok(audio) => {
+                    *a.shared.audio.lock().unwrap_or_else(|e| e.into_inner()) = Some(audio);
+                    false
+                }
+                Err(e) => {
+                    eprintln!("recording: the sources apart can't be written: {e:#}");
+                    true
+                }
+            }
+        };
+        let stream = match new_stream(&a.capture, &a.handler, &a.queue, &a.opts) {
+            Ok(s) => s,
+            Err(e) => {
+                drop_audio(&a.shared);
+                return Err(e);
+            }
+        };
+        let segment = match Segment::start(&stream, &path, &a.shared) {
+            Ok(s) => s,
+            Err(e) => {
+                drop_audio(&a.shared);
+                return Err(e);
+            }
+        };
         let started = wait_for("starting the screen recording", TIMEOUT, |h| unsafe {
             stream.startCaptureWithCompletionHandler(Some(h))
         })
         .and_then(|()| segment.wait_started());
+        let running = Running {
+            stream,
+            segment,
+            audio_failed,
+        };
         match started {
-            Ok(()) => Ok(Running { stream, segment }),
+            Ok(()) => Ok(running),
             Err(e) => {
-                let _ = (Running { stream, segment }).finish(&a.shared);
-                let _ = std::fs::remove_file(path);
+                let (done, _) = running.finish(&a.shared);
+                done.remove_audio();
+                let _ = std::fs::remove_file(&path);
                 Err(e)
             }
         }
     }
 
-    /// Completes the segment file and stops the stream. The segment's path comes back even
-    /// when finishing it failed.
-    fn finish(self, shared: &Shared) -> (PathBuf, Option<anyhow::Error>) {
+    /// Completes the segment file and stops the stream, then completes the sources' sound
+    /// files. The segment's path comes back even when finishing it failed.
+    fn finish(self, shared: &Shared) -> (Done, Option<anyhow::Error>) {
         let path = self.segment.path.clone();
         // A stream that died may never confirm the file; the session waits on this.
         let timeout = Duration::from_secs(if shared.was_lost() { 2 } else { 15 });
@@ -86,8 +142,123 @@ impl Running {
             // Already stopped (a lost source) is fine.
             eprintln!("recording: {e:#}");
         }
-        (path, error)
+        let audio = shared
+            .audio
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let audio = match audio.map(SegmentAudio::finish) {
+            _ if self.audio_failed => None,
+            Some(Ok(parts)) => Some(parts),
+            Some(Err(e)) => {
+                eprintln!("recording: {e:#}");
+                None
+            }
+            None => Some([None, None]),
+        };
+        (Done { video: path, audio }, error)
     }
+}
+
+/// Forgets the sources' sound files set up for a segment that didn't start.
+fn drop_audio(shared: &Shared) {
+    let audio = shared
+        .audio
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(Ok(parts)) = audio.map(SegmentAudio::finish) {
+        for p in parts.iter().flatten() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// The sample rate and channels the stream's sound has (ScreenCaptureKit's defaults: 48 kHz
+/// stereo, which is also what the take's own sound is written as).
+fn sound_format(capture: &Capture) -> SoundFormat {
+    let rate = unsafe { capture.config.sampleRate() };
+    let channels = unsafe { capture.config.channelCount() };
+    SoundFormat {
+        rate: if rate > 0 { rate as f64 } else { 48_000.0 },
+        channels: if channels > 0 { channels as usize } else { 2 },
+    }
+}
+
+/// Joins each source's per-segment sound into `mic.m4a` and `computer.m4a` in `dir`, each
+/// lasting as the take (`lengths`: each segment's length as the video join had it). Written
+/// beside and renamed; on any failure neither is left. Gaps are silence in `format`, the
+/// sound format the parts were written in.
+fn write_sidecars(dir: &Path, segments: &[Done], lengths: &[u64], format: SoundFormat) {
+    write_sidecars_with(dir, segments, lengths, &|steps, out| {
+        export::join_sidecar(steps, format, out)
+    });
+}
+
+/// [`write_sidecars`], joining each source with `join`. Each is a whole-take re-encode that
+/// stop waits on: the two are joined at once, each on its own thread.
+fn write_sidecars_with(
+    dir: &Path,
+    segments: &[Done],
+    lengths: &[u64],
+    join: &(dyn Fn(&[JoinStep], &Path) -> anyhow::Result<()> + Sync),
+) {
+    let plan = |i: usize| -> anyhow::Result<Vec<JoinStep>> {
+        // A segment of no length (an empty pause, or one the video join couldn't read) is left
+        // out of the take, so its sound is too, before its sound is asked for: such a segment
+        // whose sound failed to write doesn't cost the take its sidecars.
+        let parts = segments
+            .iter()
+            .zip(lengths)
+            .filter(|(_, ms)| **ms > 0)
+            .map(|(d, ms)| {
+                let audio = d
+                    .audio
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("a segment's sound wasn't written"))?;
+                Ok((audio[i].clone(), *ms))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(sidecar_join_plan(&parts))
+    };
+    let write = |t: Track, steps: &[JoinStep]| -> anyhow::Result<()> {
+        let out = dir.join(format!("{}.m4a", stem(t)));
+        let part = dir.join(format!("{}.m4a.part", stem(t)));
+        autoreleasepool(|_| join(steps, &part))
+            .map_err(|e| e.context(format!("joining the {} sound", stem(t))))?;
+        std::fs::rename(&part, &out)?;
+        Ok(())
+    };
+    let result = plan(0)
+        .and_then(|mic| Ok((mic, plan(1)?)))
+        .and_then(|(mic, computer)| {
+            std::thread::scope(|s| {
+                let joins = [(Track::Mic, mic), (Track::Computer, computer)]
+                    .map(|(t, steps)| s.spawn(move || write(t, &steps)));
+                // Both are waited for, whichever fails first.
+                let results: Vec<anyhow::Result<()>> = joins
+                    .into_iter()
+                    .map(|h| {
+                        h.join()
+                            .unwrap_or_else(|_| Err(anyhow!("a sidecar's join panicked")))
+                    })
+                    .collect();
+                results.into_iter().collect::<anyhow::Result<()>>()
+            })
+        });
+    if let Err(e) = result {
+        eprintln!("recording: the sources apart weren't kept: {e:#}");
+        for t in [Track::Mic, Track::Computer] {
+            let _ = std::fs::remove_file(dir.join(format!("{}.m4a", stem(t))));
+            let _ = std::fs::remove_file(dir.join(format!("{}.m4a.part", stem(t))));
+        }
+    }
+}
+
+/// Whether a stopped take gets its sources apart: started with both, joined, and its own
+/// video has sound (else there is nothing to mute).
+fn wants_sidecars(started: Audio, joined: bool, has_audio: bool) -> bool {
+    started == Audio::Both && joined && has_audio
 }
 
 /// A take in progress.
@@ -101,7 +272,7 @@ struct Active {
     /// The stream and segment being written; `None` while paused.
     running: Option<Running>,
     /// Finished segments, in order.
-    done: Vec<PathBuf>,
+    done: Vec<Done>,
     /// The audio the take was started with: a mic lost later is still in the earlier
     /// segments.
     audio: Audio,
@@ -124,17 +295,17 @@ impl Active {
 
     /// Ends the take: no more events, the segment being written finished. Returns every
     /// segment, and the error from finishing the last one.
-    fn shut_down(&mut self) -> (Vec<PathBuf>, Option<anyhow::Error>) {
+    fn shut_down(&mut self) -> (Vec<Done>, Option<anyhow::Error>) {
         self.shared.stop_sending();
         self.clicks.remove();
         let mut error = None;
         if let Some(running) = self.running.take() {
-            let (path, e) = running.finish(&self.shared);
+            let (done, e) = running.finish(&self.shared);
             if let Some(e) = e {
                 eprintln!("recording: {e:#}");
                 error = Some(e);
             }
-            self.done.push(path);
+            self.done.push(done);
         }
         (std::mem::take(&mut self.done), error)
     }
@@ -148,22 +319,23 @@ fn next_segment(a: &mut Active, why: &str) -> anyhow::Result<()> {
         return Ok(());
     };
     a.clock().pause();
-    let (path, error) = autoreleasepool(|_| running.finish(&a.shared));
+    let (done, error) = autoreleasepool(|_| running.finish(&a.shared));
     if let Some(e) = error {
         eprintln!("recording: finishing the segment before {why}: {e:#}");
     }
-    let ms = export::duration_ms(&path);
+    let ms = export::duration_ms(&done.video);
     a.clock().set_segment_length(ms.map(|m| m as f64));
     if ms.is_some() {
-        a.done.push(path);
+        a.done.push(done);
     } else {
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&done.video);
+        done.remove_audio();
     }
     a.shared.clear_lost();
-    let path = a.dir.join(segment_name(a.next));
+    let n = a.next;
     a.next += 1;
     a.clock().resume();
-    match autoreleasepool(|_| Running::start(a, &path)) {
+    match autoreleasepool(|_| Running::start(a, n)) {
         Ok(r) => {
             a.running = Some(r);
             Ok(())
@@ -235,7 +407,7 @@ fn start_take(
         next: 2,
         clicks,
     };
-    a.running = Some(Running::start(&a, &dir.join(segment_name(1)))?);
+    a.running = Some(Running::start(&a, 1)?);
     a.shared.send(a.shared.bounds_event());
     a.clicks.install(a.shared.clone());
     Ok(a)
@@ -350,10 +522,10 @@ impl Recorder for MacRecorder {
         };
         // Frames from here on are dropped; the segment's own length sets the take time.
         a.clock().pause();
-        let (path, error) = autoreleasepool(|_| running.finish(&a.shared));
-        let ms = export::duration_ms(&path);
+        let (done, error) = autoreleasepool(|_| running.finish(&a.shared));
+        let ms = export::duration_ms(&done.video);
         a.clock().set_segment_length(ms.map(|m| m as f64));
-        a.done.push(path);
+        a.done.push(done);
         error.map_or(Ok(()), Err)
     }
 
@@ -365,10 +537,10 @@ impl Recorder for MacRecorder {
         if a.running.is_some() {
             return Ok(());
         }
-        let path = a.dir.join(segment_name(a.next));
+        let n = a.next;
         a.next += 1;
         a.clock().resume();
-        match autoreleasepool(|_| Running::start(a, &path)) {
+        match autoreleasepool(|_| Running::start(a, n)) {
             Ok(r) => {
                 a.running = Some(r);
                 Ok(())
@@ -442,15 +614,26 @@ impl Recorder for MacRecorder {
         autoreleasepool(|_| {
             let (segments, error) = a.shut_down();
             let take = a.dir.join("take.mov");
-            let duration_ms = match export::join_segments(&segments, &take) {
+            // Each segment's length, read once before the join removes them: the join and the
+            // sidecars both go by it.
+            let listed: Vec<(PathBuf, Option<u64>)> = segments
+                .iter()
+                .map(|d| (d.video.clone(), export::duration_ms(&d.video)))
+                .collect();
+            let lengths: Vec<u64> = listed.iter().map(|(_, ms)| ms.unwrap_or(0)).collect();
+            let joined = export::join_segments(&listed, &take);
+            let has_audio = joined.is_ok() && export::has_audio(&take);
+            if wants_sidecars(a.audio, joined.is_ok(), has_audio) {
+                write_sidecars(&a.dir, &segments, &lengths, sound_format(&a.capture));
+            }
+            for d in &segments {
+                d.remove_audio();
+            }
+            let duration_ms = match joined {
                 Ok(ms) => ms,
                 Err(e) => return Err(error.map_or(e, |first| first.context("joining failed"))),
             };
-            let audio = if export::has_audio(&take) {
-                a.audio
-            } else {
-                Audio::None
-            };
+            let audio = if has_audio { a.audio } else { Audio::None };
             let size = a.capture.geometry.size;
             Ok(TakeInfo {
                 path: take,
@@ -469,8 +652,9 @@ impl Recorder for MacRecorder {
         };
         autoreleasepool(|_| {
             let (segments, _) = a.shut_down();
-            for s in segments {
-                let _ = std::fs::remove_file(s);
+            for d in segments {
+                let _ = std::fs::remove_file(&d.video);
+                d.remove_audio();
             }
         });
     }
@@ -479,10 +663,11 @@ impl Recorder for MacRecorder {
         &self,
         take: &Path,
         trim: Trim,
+        audio: &ExportAudio,
         out: &Path,
         progress: &dyn Fn(u8),
     ) -> anyhow::Result<()> {
-        autoreleasepool(|_| export::export_mp4(take, trim, out, progress))
+        autoreleasepool(|_| export::export_mp4(take, trim, audio, out, progress))
     }
 
     fn audio_only(&self, take: &Path, out: &Path) -> anyhow::Result<()> {
@@ -704,6 +889,7 @@ mod tests {
                 start_ms: 500,
                 end_ms: 1500,
             },
+            &ExportAudio::Take,
             &out,
             &|p| seen.lock().unwrap().push(p),
         )
@@ -720,6 +906,7 @@ mod tests {
                     start_ms: 0,
                     end_ms: 1000,
                 },
+                &ExportAudio::Take,
                 &out,
                 &|_| {},
             )
@@ -772,6 +959,195 @@ mod tests {
             (last.w * scale - info.width as f64).abs() < 4.0,
             "scale {scale}"
         );
+    }
+
+    const FORMAT: SoundFormat = SoundFormat {
+        rate: 48_000.0,
+        channels: 2,
+    };
+
+    fn done(video: &str, audio: Option<[Option<PathBuf>; 2]>) -> Done {
+        Done {
+            video: PathBuf::from(video),
+            audio,
+        }
+    }
+
+    #[test]
+    fn sidecars_join_each_source_beside_the_take() {
+        use super::export::fixtures::{audio_track, tone_m4a};
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let mic1 = tone_m4a(dir, "mic_1", 1000, 48_000, 2);
+        let computer1 = tone_m4a(dir, "computer_1", 1000, 48_000, 2);
+        let computer3 = tone_m4a(dir, "computer_3", 800, 48_000, 2);
+        // Segment 2 was an empty pause; the mic was lost before segment 3.
+        let segments = [
+            done("segment_1.mov", Some([Some(mic1), Some(computer1)])),
+            done("segment_2.mov", Some([None, None])),
+            done("segment_3.mov", Some([None, Some(computer3)])),
+        ];
+        write_sidecars(dir, &segments, &[1000, 0, 800], FORMAT);
+        for t in ["mic", "computer"] {
+            let (secs, rate) = audio_track(&dir.join(format!("{t}.m4a"))).expect(t);
+            assert!((secs - 1.8).abs() < 0.03, "{t} lasts {secs} s");
+            assert_eq!(rate, 48_000);
+            assert!(!dir.join(format!("{t}.m4a.part")).exists());
+        }
+    }
+
+    #[test]
+    fn a_failed_sidecar_leaves_both_out() {
+        use super::export::fixtures::tone_m4a;
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let mic1 = tone_m4a(dir, "mic_1", 1000, 48_000, 2);
+        let computer1 = tone_m4a(dir, "computer_1", 1000, 48_000, 2);
+        // Segment 2's sound failed to write.
+        let segments = [
+            done("segment_1.mov", Some([Some(mic1), Some(computer1)])),
+            done("segment_2.mov", None),
+        ];
+        write_sidecars(dir, &segments, &[1000, 500], FORMAT);
+        for f in [
+            "mic.m4a",
+            "computer.m4a",
+            "mic.m4a.part",
+            "computer.m4a.part",
+        ] {
+            assert!(!dir.join(f).exists(), "{f} is left");
+        }
+    }
+
+    /// Every segment's sound writer failed: no sidecars, so the take (recorded as ever) offers
+    /// no mutes; an empty segment's failed sound alone costs nothing.
+    #[test]
+    fn every_failed_sound_writer_leaves_no_sidecars() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let segments = [done("segment_1.mov", None), done("segment_2.mov", None)];
+        write_sidecars_with(dir, &segments, &[1000, 500], &|_, _: &Path| {
+            panic!("nothing to join")
+        });
+        for f in [
+            "mic.m4a",
+            "computer.m4a",
+            "mic.m4a.part",
+            "computer.m4a.part",
+        ] {
+            assert!(!dir.join(f).exists(), "{f} is left");
+        }
+        assert!(!crate::recording::sidecar::both(dir), "no mutes offered");
+        // Only an empty segment's sound failed: both sidecars still come.
+        let segments = [
+            done("segment_1.mov", Some([Some(dir.join("mic_1.m4a")), None])),
+            done("segment_2.mov", None),
+        ];
+        write_sidecars_with(dir, &segments, &[1000, 0], &|_, part: &Path| {
+            std::fs::write(part, b"m4a")?;
+            Ok(())
+        });
+        assert!(crate::recording::sidecar::both(dir));
+    }
+
+    /// Waits up to 5 s for `n` callers in all; false when they didn't all come.
+    fn all_at_once(gate: &(Mutex<u32>, std::sync::Condvar), n: u32) -> bool {
+        let (count, cv) = gate;
+        let mut c = count.lock().unwrap();
+        *c += 1;
+        cv.notify_all();
+        let (c, _) = cv
+            .wait_timeout_while(c, Duration::from_secs(5), |c| *c < n)
+            .unwrap();
+        *c >= n
+    }
+
+    /// Stop waits on the sidecars: the mic's and the computer's are joined at once.
+    #[test]
+    fn the_two_sidecars_are_joined_at_once() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let segments = [done(
+            "segment_1.mov",
+            Some([
+                Some(dir.join("mic_1.m4a")),
+                Some(dir.join("computer_1.m4a")),
+            ]),
+        )];
+        let gate = (Mutex::new(0u32), std::sync::Condvar::new());
+        write_sidecars_with(dir, &segments, &[1000], &|_, part: &Path| {
+            anyhow::ensure!(all_at_once(&gate, 2), "joined one after the other");
+            std::fs::write(part, b"m4a")?;
+            Ok(())
+        });
+        assert!(dir.join("mic.m4a").exists() && dir.join("computer.m4a").exists());
+    }
+
+    /// One source failing to join (after the other was written) leaves neither.
+    #[test]
+    fn one_failed_join_leaves_both_out() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let segments = [done(
+            "segment_1.mov",
+            Some([
+                Some(dir.join("mic_1.m4a")),
+                Some(dir.join("computer_1.m4a")),
+            ]),
+        )];
+        let mic_written = (Mutex::new(false), std::sync::Condvar::new());
+        write_sidecars_with(dir, &segments, &[1000], &|_, part: &Path| {
+            let (written, cv) = &mic_written;
+            if part.ends_with("mic.m4a.part") {
+                std::fs::write(part, b"m4a")?;
+                *written.lock().unwrap() = true;
+                cv.notify_all();
+                return Ok(());
+            }
+            let _ = cv.wait_timeout_while(written.lock().unwrap(), Duration::from_secs(5), |w| !*w);
+            std::fs::write(part, b"half")?;
+            anyhow::bail!("the computer's sound failed")
+        });
+        for f in [
+            "mic.m4a",
+            "computer.m4a",
+            "mic.m4a.part",
+            "computer.m4a.part",
+        ] {
+            assert!(!dir.join(f).exists(), "{f} is left");
+        }
+    }
+
+    /// The take's own video came out without sound: nothing to mute, so no sidecars.
+    #[test]
+    fn sidecars_only_for_a_take_with_both_sources_and_sound() {
+        assert!(wants_sidecars(Audio::Both, true, true));
+        assert!(!wants_sidecars(Audio::Both, true, false));
+        assert!(!wants_sidecars(Audio::Both, false, true));
+        assert!(!wants_sidecars(Audio::Mic, true, true));
+        assert!(!wants_sidecars(Audio::Computer, true, true));
+    }
+
+    #[test]
+    fn a_source_never_heard_is_a_silent_sidecar() {
+        use super::export::fixtures::{audio_track, tone_m4a};
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        // Nothing played on the computer (or it was muted) for the whole take.
+        let mic1 = tone_m4a(dir, "mic_1", 1000, 48_000, 2);
+        let mic2 = tone_m4a(dir, "mic_2", 600, 48_000, 2);
+        let segments = [
+            done("segment_1.mov", Some([Some(mic1), None])),
+            done("segment_2.mov", Some([Some(mic2), None])),
+        ];
+        write_sidecars(dir, &segments, &[1000, 600], FORMAT);
+        for t in ["mic", "computer"] {
+            let (secs, rate) = audio_track(&dir.join(format!("{t}.m4a"))).expect(t);
+            assert!((secs - 1.6).abs() < 0.03, "{t} lasts {secs} s");
+            assert_eq!(rate, 48_000);
+            assert!(!dir.join(format!("{t}.m4a.part")).exists());
+        }
+        assert!(!dir.join("computer.m4a.silence.wav").exists());
     }
 
     #[test]
