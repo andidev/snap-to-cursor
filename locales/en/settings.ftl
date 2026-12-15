@@ -363,6 +363,7 @@ rec-mic-denied = <b>Microphone is off for SnapToCursor.</b> Turn it on in { $pla
         [mac] System Settings
        *[pc] Settings
     } to record your voice. The recording still works without it.
+rec-mic-missing = <b>Your mic isn't connected.</b> Connect it, or pick another mic in Settings. The recording still works without it.
 rec-open-system-settings = Open System Settings
 rec-not-now = Not now
 # $time is the recording's length, like 0:42.

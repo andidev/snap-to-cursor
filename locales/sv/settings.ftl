@@ -351,6 +351,7 @@ rec-mic-denied = <b>Mikrofonen är avstängd för SnapToCursor.</b> Slå på den
         [mac] Systeminställningar
        *[pc] Inställningar
     } för att spela in din röst. Inspelningen fungerar ändå utan den.
+rec-mic-missing = <b>Din mikrofon är inte ansluten.</b> Anslut den eller välj en annan i Inställningar. Inspelningen fungerar ändå utan den.
 rec-open-system-settings = Öppna Systeminställningar
 rec-not-now = Inte nu
 # $time is the recording's length, like 0:42.

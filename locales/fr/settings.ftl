@@ -351,6 +351,7 @@ rec-mic-denied = <b>Le micro est désactivé pour SnapToCursor.</b> Activez-le d
         [mac] Réglages Système
        *[pc] Paramètres
     } pour enregistrer votre voix. L’enregistrement fonctionne quand même sans.
+rec-mic-missing = <b>Ton micro n'est pas connecté.</b> Connecte-le ou choisis-en un autre dans les Réglages. L'enregistrement fonctionne aussi sans.
 rec-open-system-settings = Ouvrir Réglages Système
 rec-not-now = Pas maintenant
 # $time is the recording's length, like 0:42.

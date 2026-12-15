@@ -483,6 +483,32 @@ describe("ready control", () => {
     expect(screen.getByTitle("Microphone off (click to turn on)")).toBeTruthy();
   });
 
+  it("a_missing_mic_shows_a_box_up_front_that_not_now_hides_until_it_goes_missing_again", async () => {
+    current = state({ mic: false, mic_wanted: true, mic_missing: true });
+    await mount(<Ready />);
+    expect(screen.getByText(/Your mic isn't connected\./)).toBeTruthy();
+    expect(screen.getByText(/The recording still works without it\./)).toBeTruthy();
+    expect(screen.queryByText(/Microphone is off for SnapToCursor/)).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+    });
+    expect(screen.queryByText(/Your mic isn't connected\./)).toBeNull();
+    // Connected, then gone again: the box shows again.
+    await push(state({ mic: true, mic_wanted: true, mic_missing: false }));
+    await push(state({ mic: false, mic_wanted: true, mic_missing: true }));
+    expect(screen.getByText(/Your mic isn't connected\./)).toBeTruthy();
+    // The mic off: no box.
+    await push(state({ mic: false, mic_wanted: false, mic_missing: true }));
+    expect(screen.queryByText(/Your mic isn't connected\./)).toBeNull();
+  });
+
+  it("a_denied_mic_wins_over_a_missing_one", async () => {
+    current = state({ mic: false, mic_wanted: true, mic_permission: "denied", mic_missing: true });
+    await mount(<Ready />);
+    expect(screen.getByText(/Microphone is off for SnapToCursor/)).toBeTruthy();
+    expect(screen.queryByText(/Your mic isn't connected\./)).toBeNull();
+  });
+
   it("no_show_clicks_when_the_recorder_cannot_see_clicks", async () => {
     current = state({ clicks: false });
     await mount(<Ready />);

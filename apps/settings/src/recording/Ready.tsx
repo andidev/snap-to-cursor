@@ -62,6 +62,12 @@ export default function Ready() {
   const [clicks, setClicks] = useState<boolean | null>(null);
   const [audio, setAudio] = useState<boolean | null>(null);
   const [popDismissed, setPopDismissed] = useState(false);
+  const [missingDismissed, setMissingDismissed] = useState(false);
+  const micMissingNow = !!s?.mic_missing;
+  // Connected again (or the setting off): "Not now" is forgotten, so the box shows next time it goes missing.
+  useEffect(() => {
+    if (!micMissingNow) setMissingDismissed(false);
+  }, [micMissingNow]);
   const [count, setCount] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   // A corner held (the opposite corner stays at `anchor`), or the area held to move it (`from`,
@@ -272,7 +278,10 @@ export default function Ready() {
   const showClicks = clicks ?? s.show_clicks;
   const audioOn = audio ?? s.computer_audio;
   // Mic on but not allowed: known up front, so the popover shows before any toggle.
-  const denied = micOn && (mic?.permission ?? s.mic_permission) === "denied" && !popDismissed;
+  const micDeniedNow = micOn && (mic?.permission ?? s.mic_permission) === "denied";
+  const denied = micDeniedNow && !popDismissed;
+  // On, allowed, not connected: its box shows until "Not now". Denied wins, even once dismissed.
+  const missing = micOn && !micDeniedNow && !!s.mic_missing && !missingDismissed;
   const toggleMic = async () => {
     try {
       const m = await invoke<MicResult>("recording_toggle_mic");
@@ -298,7 +307,7 @@ export default function Ready() {
   };
 
   // Mic, computer audio and Show clicks: the picker's Video bar's toggles, without its keys.
-  const micDenied = micOn && (mic?.permission ?? s.mic_permission) === "denied";
+  const micDenied = micDeniedNow;
   // On, allowed, but the device isn't there: the take starts without it, as the icon says.
   const micMissing = micOn && !micDenied && !!s.mic_missing;
   const audioToggles = (
@@ -544,6 +553,25 @@ export default function Ready() {
               type="button"
               className="h-6 cursor-pointer rounded-md bg-transparent px-2.5 text-[12px] text-hud-fg shadow-[inset_0_0_0_0.5px_var(--color-hud-sep)]"
               onClick={() => setPopDismissed(true)}
+            >
+              {t("rec-not-now")}
+            </button>
+          </div>
+        </div>
+      )}
+      {!countdown && missing && (
+        <div
+          className="absolute w-[270px] rounded-[10px] bg-hud px-3 py-2.5 text-[12px] leading-[1.45] text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,0.25)]"
+          style={{ left: Math.min(cx + 200, W - 280), top: Math.max(8, barTop - 30) }}
+        >
+          {rich(t("rec-mic-missing"), {
+            b: (c) => <b className="font-semibold">{c}</b>,
+          })}
+          <div className="mt-2 flex gap-1.5">
+            <button
+              type="button"
+              className="h-6 cursor-pointer rounded-md bg-transparent px-2.5 text-[12px] text-hud-fg shadow-[inset_0_0_0_0.5px_var(--color-hud-sep)]"
+              onClick={() => setMissingDismissed(true)}
             >
               {t("rec-not-now")}
             </button>

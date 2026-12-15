@@ -351,6 +351,7 @@ rec-mic-denied = <b>Das Mikrofon ist für SnapToCursor aus.</b> Schalte es in de
         [mac] Systemeinstellungen
        *[pc] Einstellungen
     } ein, um deine Stimme aufzuzeichnen. Die Aufzeichnung funktioniert auch ohne.
+rec-mic-missing = <b>Dein Mikrofon ist nicht verbunden.</b> Verbinde es oder wähle in den Einstellungen ein anderes. Die Aufnahme funktioniert auch ohne.
 rec-open-system-settings = Systemeinstellungen öffnen
 rec-not-now = Nicht jetzt
 # $time is the recording's length, like 0:42.

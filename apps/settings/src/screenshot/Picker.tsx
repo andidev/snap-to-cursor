@@ -733,16 +733,18 @@ function Toolbar({
   );
   const recToggles = (s: StatePayload) => {
     const micDenied = s.mic_wanted && s.mic_permission === "denied";
+    // On and allowed, but the mic isn't connected: the take starts without it.
+    const micMissing = s.mic_wanted && !micDenied && !!s.mic_missing;
     const tip = (text: string, key: string) => t("picker-with-key", { text, key });
     return (
       <>
         <HudToggle
           on={s.mic_wanted}
-          tone={micDenied ? "warn" : undefined}
+          tone={micDenied || micMissing ? "warn" : undefined}
           // On and allowed: the live input level fills the icon.
-          icon={micIcon(s.mic_wanted, micDenied, s.mic)}
+          icon={micIcon(s.mic_wanted, micDenied || micMissing, s.mic)}
           label={t("picker-mic")}
-          title={tip(micDenied ? t("picker-mic-denied") : s.mic_wanted ? t("picker-mic-on") : t("picker-mic-off"), "M")}
+          title={tip(micDenied ? t("picker-mic-denied") : micMissing ? t("picker-mic-missing") : s.mic_wanted ? t("picker-mic-on") : t("picker-mic-off"), "M")}
           onClick={toggleMic}
           after={<Cap k="M" />}
         />
