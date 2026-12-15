@@ -34,7 +34,16 @@ const PHONE_PORT = Number(process.env.E2E_PHONE_PORT ?? 47800);
 const MCP_PORT = Number(process.env.E2E_MCP_PORT ?? 47801);
 const MCP_URL = `http://127.0.0.1:${MCP_PORT}/mcp`;
 const DEBUG_URL = `http://127.0.0.1:${MCP_PORT}/debug`;
-const DATA_DIR = path.join(os.homedir(), "Library/Application Support/SnapToCursor-dev"); // the debug app's data folder
+const MAC = process.platform === "darwin";
+const WIN = process.platform === "win32";
+/** The debug app's data folder (config.rs `data_dir_name(true)` under each system's data base), or E2E_DATA_DIR. */
+const DATA_DIR =
+  process.env.E2E_DATA_DIR ??
+  (MAC
+    ? path.join(os.homedir(), "Library/Application Support/SnapToCursor-dev")
+    : WIN
+      ? path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData/Local"), "dev.andidev.snaptocursor-dev")
+      : path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local/share"), "SnapToCursor-dev"));
 const SECRET_FILE = path.join(DATA_DIR, "pairing-secret"); // what the QR code carries after #p=
 const CAPTURES_DIR = path.join(DATA_DIR, "captures");
 const partFiles = () => (fs.existsSync(CAPTURES_DIR) ? fs.readdirSync(CAPTURES_DIR).filter((f) => f.endsWith(".part")) : []);
@@ -44,7 +53,7 @@ const IMAGE_LONG_EDGE = 1568;
 const OUT_FOLDER = path.join(DATA_DIR, "e2e-out-folder"); // freefolder's custom folder, inside the dev data folder
 // A phone photo saved to a folder, as delivery::capture_name names it.
 const SAVED_NAME = /^Phone Photo \d{4}-\d{2}-\d{2} at \d{2}\.\d{2}\.\d{2}\.[a-z0-9]+$/i;
-const COPIED_NO_TARGET = "Copied on your Mac. Press ⌘V to paste.";
+const COPIED_NO_TARGET = MAC ? "Copied on your Mac. Press ⌘V to paste." : "Copied on your PC. Press Ctrl+V to paste.";
 // Exact: with Paste at cursor off, the switch's hint already reads "Saved to e2e-out-folder on
 // your Mac and copied, ready to paste" before anything is sent, so a prefix would match it.
 const SAVED_AND_COPIED = "Saved to e2e-out-folder and copied";
@@ -71,7 +80,7 @@ const log = (...a) => console.log(redact(a.join(" ")));
 function pairingUrl() {
   const host =
     process.env.E2E_PAIRING_HOST ??
-    `${execFileSync("scutil", ["--get", "LocalHostName"], { timeout: 5000 }).toString().trim()}.local`;
+    `${MAC ? execFileSync("scutil", ["--get", "LocalHostName"], { timeout: 5000 }).toString().trim() : os.hostname()}.local`;
   return `http://${host}:${PHONE_PORT}/?lang=en#p=${secret()}`;
 }
 
@@ -220,7 +229,8 @@ const textOf = (result) => result.content.filter((c) => c.type === "text").map((
 
 // ---------- xcodebuild ----------
 
-const bounded = (secs, cmd, args) => ["perl", ["-e", `alarm ${secs}; exec @ARGV`, cmd, ...args]];
+// On a Mac `perl alarm` bounds the run (xcodebuild); elsewhere (only the Android driver runs there) a Node timer kills it.
+const bounded = (secs, cmd, args) => (MAC ? ["perl", ["-e", `alarm ${secs}; exec @ARGV`, cmd, ...args]] : [cmd, args]);
 
 // ---------- interrupt cleanup ----------
 
@@ -233,7 +243,9 @@ process.on("exit", dropBundle);
 /** Signal the child's whole process group: /usr/bin/xcodebuild is a shim whose real xcodebuild is a child. */
 const signalGroup = (child, sig) => {
   try {
-    process.kill(-child.pid, sig);
+    if (MAC) process.kill(-child.pid, sig);
+    else if (sig === 0) process.kill(child.pid, 0);
+    else child.kill(sig);
     return true;
   } catch {
     return false; // ESRCH: the group is gone
@@ -264,8 +276,9 @@ function runLogged(name, secs, cmd, args, { env = {}, onLine } = {}) {
   const logFile = fs.createWriteStream(path.join(OUT, `${name}.log`));
   return new Promise((resolve) => {
     // Own process group, so an interrupt can stop xcodebuild and everything it starts.
-    const child = spawn(bin, argv, { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const child = spawn(bin, argv, { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"], detached: MAC });
     inFlight.child = child;
+    const killer = MAC ? null : setTimeout(() => child.kill("SIGKILL"), secs * 1000);
     let buf = "";
     const onData = (chunk) => {
       buf += chunk;
@@ -282,6 +295,7 @@ function runLogged(name, secs, cmd, args, { env = {}, onLine } = {}) {
     child.stderr.setEncoding("utf8").on("data", onData);
     child.on("close", (code, signal) => {
       if (inFlight.child === child) inFlight.child = null;
+      if (killer) clearTimeout(killer);
       logFile.end();
       resolve({ ok: code === 0, code, signal });
     });
@@ -599,7 +613,21 @@ async function scenarioLatest() {
   return `1 JPEG ${sizes[0]}; "${textOf(result).slice(0, 60)}"`;
 }
 
-const clipboardTypes = () => execFileSync("osascript", ["-e", "clipboard info"], { timeout: 10000 }).toString().trim();
+const powershell = (cmd) =>
+  execFileSync("powershell.exe", ["-NoProfile", "-STA", "-Command", cmd], { timeout: 15000 }).toString().trim();
+/** The clipboard's type list (never its contents), an image named as on a Mac (TIFF) so one check fits all three. */
+function clipboardTypes() {
+  if (MAC) return execFileSync("osascript", ["-e", "clipboard info"], { timeout: 10000 }).toString().trim();
+  const t = WIN
+    ? powershell("Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::GetDataObject().GetFormats() -join ','")
+    : execFileSync("xclip", ["-selection", "clipboard", "-t", "TARGETS", "-o"], { timeout: 10000 }).toString().trim();
+  return /Bitmap|PNG|image\/(png|jpeg)/i.test(t) ? `${t},TIFF` : t;
+}
+function setClipboardText(text) {
+  if (MAC) execFileSync("osascript", ["-e", `set the clipboard to "${text}"`], { timeout: 10000 });
+  else if (WIN) powershell(`Set-Clipboard -Value '${text}'`);
+  else execFileSync("xclip", ["-selection", "clipboard"], { input: text, timeout: 10000 });
+}
 
 async function scenarioFreePaste() {
   const before = await delivery();
@@ -609,7 +637,7 @@ async function scenarioFreePaste() {
     const now = await delivery("paste");
     if (now.mode !== "paste") throw new Error(`step set paste mode: got ${JSON.stringify(now)}`);
     // Start from a text clipboard, so a picture on it can only come from this capture.
-    execFileSync("osascript", ["-e", 'set the clipboard to "snaptocursor e2e"'], { timeout: 10000 });
+    setClipboardText("snaptocursor e2e");
     await noPendingCards();
     const r = await uiTest("testFreePaste", { env: { E2E_EXPECT: COPIED_NO_TARGET } });
     mustPass(r, "testFreePaste");

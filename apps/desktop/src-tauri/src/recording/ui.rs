@@ -1030,6 +1030,12 @@ fn record_shortcut_unavailable() -> Option<String> {
     None
 }
 
+/// What Settings says under the record shortcut: why this desktop has none, or, when another
+/// app held it as SnapToCursor started, that it is in use (as the screenshot shortcut says).
+fn shortcut_problem(unavailable: Option<String>, registered: bool) -> Option<String> {
+    unavailable.or_else(|| (!registered).then(crate::commands::shortcut_in_use))
+}
+
 /// Makes `accelerator` the record shortcut at once. One that is invalid, or that another app
 /// holds, changes nothing (the old one stays registered).
 pub fn change_shortcut(app: &AppHandle, accelerator: &str) -> Result<RecordingConfig, String> {
@@ -1108,7 +1114,8 @@ pub fn settings_view(app: &AppHandle) -> Option<RecordingView> {
     state(app).map(|r| {
         let mut view = r.view(mic_devices);
         if view.supported {
-            view.shortcut_error = record_shortcut_unavailable();
+            let registered = r.shortcut.lock().unwrap().is_some();
+            view.shortcut_error = shortcut_problem(record_shortcut_unavailable(), registered);
         }
         view
     })
@@ -3158,6 +3165,14 @@ mod tests {
         assert_eq!(*rec.failed.lock().unwrap(), Some(gone.clone()));
         assert!(rec.after_failure(Redo::Open).is_err());
         assert_eq!(*rec.failed.lock().unwrap(), Some(gone));
+    }
+
+    #[test]
+    fn a_record_shortcut_another_app_holds_is_shown_in_settings() {
+        assert_eq!(shortcut_problem(None, true), None);
+        assert_eq!(shortcut_problem(None, false), Some(crate::commands::shortcut_in_use()));
+        let here = Some("No shortcuts on this desktop".to_string());
+        assert_eq!(shortcut_problem(here.clone(), false), here);
     }
 
     #[test]
