@@ -194,7 +194,9 @@ The signing secrets (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_S
 GitHub environment named `release` that only `v*` tags may use. The build (`build-app.yml`, called
 from `release.yml`) uses that environment for a tag and none otherwise, so pull requests, the
 weekly run and manual dry runs can't read them, even from a branch in this repository. A dry run
-also gets a read-only GitHub token; only a tag's build may draft the release.
+also gets a read-only GitHub token; only a tag's build may draft the release. The tag's `release` job in
+`release.yml` passes `secrets: inherit`: without it, the called workflow's environment secrets
+come through empty and the Mac build fails at importing the certificate (as `v0.6.0` first did).
 
 To set it up, in the repository's **Settings → Environments**:
 
