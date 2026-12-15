@@ -311,7 +311,9 @@ fn listing_complete(overlays: usize, displays: usize, own_app_listed: bool) -> b
 }
 
 /// Which of our own listed windows (`(pid, title)` per window) to keep in the image: their
-/// indexes, all but the picker overlays and the capture card, and how many overlays were found.
+/// indexes, all but the picker overlays, the capture card and the recording controls, and how
+/// many overlays were found. The controls stay out as they do on Windows: the picker (and so
+/// its frozen image) is in a recording made meanwhile, which never shows the controls.
 fn own_windows_to_keep(windows: &[(i32, String)], own_pid: i32) -> (Vec<usize>, usize) {
     let mut kept = Vec::new();
     let mut overlays = 0;
@@ -321,7 +323,9 @@ fn own_windows_to_keep(windows: &[(i32, String)], own_pid: i32) -> (Vec<usize>, 
         }
         if title == super::OVERLAY_TITLE {
             overlays += 1;
-        } else if title == crate::card::CARD_TITLE {
+        } else if title == crate::card::CARD_TITLE
+            || title == crate::recording::recorder::RECORDING_CONTROLS_TITLE
+        {
             continue;
         } else {
             kept.push(i);
@@ -461,6 +465,17 @@ mod tests {
         let listed = [
             (own, crate::screenshot::OVERLAY_TITLE.to_string()),
             (own, crate::card::CARD_TITLE.to_string()),
+            (own, "SnapToCursor Settings".to_string()),
+        ];
+        assert_eq!(own_windows_to_keep(&listed, own), (vec![2], 1));
+    }
+
+    #[test]
+    fn own_windows_to_keep_drops_the_recording_controls() {
+        let own = 7;
+        let listed = [
+            (own, crate::screenshot::OVERLAY_TITLE.to_string()),
+            (own, crate::recording::recorder::RECORDING_CONTROLS_TITLE.to_string()),
             (own, "SnapToCursor Settings".to_string()),
         ];
         assert_eq!(own_windows_to_keep(&listed, own), (vec![2], 1));
