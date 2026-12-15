@@ -429,12 +429,24 @@ fn undo_paused_turn_ons(a: &mut Active) -> Audio {
 /// Starts the next segment of a take that has none running; on failure it stays paused.
 fn start_segment(a: &mut Active) -> anyhow::Result<()> {
     // A named mic unplugged since the last segment would record nothing, without an error:
-    // the take goes on without it, as for a mic lost while recording.
+    // the take goes on without it, as for a mic lost while recording. One turned on while
+    // paused that the take hadn't had never recorded: its turn-on is undone instead.
     if let Some(d) = a.opts.mic_device.clone().filter(|d| !mic_is_connected(d)) {
         eprintln!("recording: the mic {d} isn't connected any more: going on without it");
         a.opts.mic_device = None;
         unsafe { a.capture.config.setCaptureMicrophone(false) };
-        a.shared.send(RecorderEvent::MicLost);
+        let turned_on = a
+            .paused_turn_ons
+            .iter()
+            .position(|t| t.source.has_mic() && !t.had);
+        match turned_on {
+            Some(i) => {
+                a.paused_turn_ons.remove(i);
+                a.audio = without(a.audio, Audio::Mic);
+                a.shared.send(RecorderEvent::MicTurnOnUndone);
+            }
+            None => a.shared.send(RecorderEvent::MicLost),
+        }
     }
     let n = a.next;
     a.next += 1;
@@ -1849,6 +1861,50 @@ mod tests {
             info.duration_ms
         );
         assert!(!frames.is_empty(), "the take recorded no frames");
+    }
+
+    /// Unplugs the take's mic as the next segment start sees it: its device is gone.
+    fn unplug_mic(r: &MacRecorder) {
+        let mut guard = r.lock();
+        let a = guard.as_mut().expect("a take");
+        a.opts.mic_device = a.opts.mic_device.as_ref().map(|_| "no-such-mic".into());
+    }
+
+    /// A mic turned on while paused and unplugged before the resume never recorded: the
+    /// resume goes on without it, its turn-on undone, and the take doesn't name it. One the
+    /// take had before the pause is lost instead, and still named.
+    #[test]
+    #[ignore = "uses the mic"]
+    fn mac_a_mic_unplugged_before_the_resume() {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let r = MacRecorder::new();
+        let (tx, rx) = mpsc::channel();
+        r.start(&dir, main_display(), tx).expect("start");
+        std::thread::sleep(Duration::from_millis(800));
+        r.pause().expect("pause");
+        r.add_mic("default").expect("mic on while paused");
+        unplug_mic(&r);
+        r.resume().expect("resume");
+        std::thread::sleep(Duration::from_millis(800));
+        let info = r.stop().expect("stop");
+        let (_, _, other) = drain(&rx);
+        assert_eq!(other, vec!["mic turn-on undone".to_string()]);
+        assert_eq!(info.audio, Audio::None);
+
+        let dir = tempfile::tempdir().unwrap().keep();
+        let (tx, rx) = mpsc::channel();
+        let mut opts = main_display();
+        opts.mic_device = Some("default".into());
+        r.start(&dir, opts, tx).expect("start with the mic");
+        std::thread::sleep(Duration::from_millis(800));
+        r.pause().expect("pause");
+        unplug_mic(&r);
+        r.resume().expect("resume");
+        std::thread::sleep(Duration::from_millis(800));
+        let info = r.stop().expect("stop");
+        let (_, _, other) = drain(&rx);
+        assert_eq!(other, vec!["mic lost".to_string()]);
+        assert_eq!(info.audio, Audio::Mic);
     }
 
     /// The default mic and the computer audio asked for at start are opened.
