@@ -177,9 +177,25 @@ pub fn plain_path(p: &str) -> &str {
     p.strip_prefix(r"\\?\").unwrap_or(p)
 }
 
+/// A path as File Explorer's `/select,` reads it: backslashes only, no `\\?\` prefix. Given a `/`
+/// (a save folder written as `C:/Users/...`), Explorer selects nothing and opens a default folder.
+pub fn explorer_path(p: &str) -> String {
+    plain_path(p).replace('/', "\\")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explorer_paths_have_backslashes_only() {
+        assert_eq!(
+            explorer_path(r"C:/Users/me/Shots\Screenshot 1.png"),
+            r"C:\Users\me\Shots\Screenshot 1.png"
+        );
+        assert_eq!(explorer_path(r"\\?\C:\a\b.png"), r"C:\a\b.png");
+        assert_eq!(explorer_path(r"C:\a\b.png"), r"C:\a\b.png");
+    }
 
     fn target(exe: &str, elevated: bool) -> Option<Target> {
         Some(Target {

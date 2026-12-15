@@ -378,6 +378,7 @@ rec-mute = Mikrofon stummschalten
 rec-unmute = Mikrofon einschalten
 rec-mute-computer-audio = Computer-Audio stummschalten
 rec-unmute-computer-audio = Computer-Audio einschalten
+rec-play = Abspielen
 rec-pause = Pause
 rec-resume = Fortsetzen
 # $error is the system's own error text, in English.

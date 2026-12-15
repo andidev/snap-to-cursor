@@ -88,14 +88,16 @@ pub fn pictures_dir() -> Option<PathBuf> {
 
 /// Show `dir` in File Explorer.
 pub fn reveal(dir: &Path) {
+    let dir = crate::delivery::win_rules::explorer_path(&dir.to_string_lossy());
     let _ = Command::new("explorer.exe").arg(dir).spawn();
 }
 
 /// Show `file` selected in File Explorer. Explorer reads `/select,"path"` as one argument, which
-/// Rust's own quoting would split.
+/// Rust's own quoting would split, and needs backslashes (see `explorer_path`).
 pub fn show_in_folder(file: &Path) {
+    let file = crate::delivery::win_rules::explorer_path(&file.to_string_lossy());
     let _ = Command::new("explorer.exe")
-        .raw_arg(format!("/select,\"{}\"", file.display()))
+        .raw_arg(format!("/select,\"{file}\""))
         .spawn();
 }
 

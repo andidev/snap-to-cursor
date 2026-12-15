@@ -6,6 +6,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import VideoEditor from "../src/recording/VideoEditor";
+import { TITLE_PT } from "../src/screenshot/FrostedBar";
 
 type Handler = (e: { payload: unknown }) => void;
 let handlers: Record<string, Handler[]> = {};
@@ -92,6 +93,9 @@ async function key(k: string, target: Element | Window = window, opts: object = 
   await settle();
 }
 
+/** A play or pause sign is faded in (it stays in the page, faded out, when hidden). */
+const shown = (id: string) => screen.getByTestId(id).getAttribute("data-shown") === "true";
+
 const calls = (cmd: string) => vi.mocked(invoke).mock.calls.filter(([c]) => c === cmd);
 
 describe("video editor", () => {
@@ -126,21 +130,191 @@ describe("video editor", () => {
     await act(async () => {
       fireEvent.loadedMetadata(video);
     });
-    expect(screen.getByTestId("play-big")).toBeTruthy();
+    expect(shown("play-big")).toBe(true);
     await key(" ");
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);
-    expect(screen.queryByTestId("play-big")).toBeNull();
+    expect(shown("play-big")).toBe(false);
     expect(video.currentTime).toBeCloseTo(3.1);
     await act(async () => {
       fireEvent.click(screen.getByTestId("video-box"));
     });
     expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
-    // Once it has played, the big play sign stays away: it would cover the paused frame.
-    expect(screen.queryByTestId("play-big")).toBeNull();
+    // Paused again: its sign flashes before the big play sign comes back (see below).
+    expect(screen.getByTestId("play-flash").getAttribute("data-icon")).toBe("pause");
     await act(async () => {
       fireEvent.click(screen.getByTestId("video-box"));
     });
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2);
+  });
+
+  it("a_window_taller_than_the_take_centres_the_video_and_strip_between_title_and_bar", async () => {
+    const tall = { innerWidth: 1600, innerHeight: 1400, devicePixelRatio: 1 };
+    const was = Object.fromEntries(Object.keys(tall).map((k) => [k, (window as never)[k]]));
+    Object.entries(tall).forEach(([k, v]) => Object.defineProperty(window, k, { value: v, configurable: true }));
+    try {
+      await mount();
+      // 1120 × 840 at 1:1 leaves room above and below; it is shared out evenly.
+      const box = screen.getByTestId("video-box");
+      const strip = screen.getByTestId("track").parentElement!;
+      const top = parseFloat(box.style.top);
+      expect(parseFloat(box.style.height)).toBe(840);
+      const groupBottom = parseFloat(strip.style.top) + parseFloat(strip.style.height);
+      const above = top - (22 + TITLE_PT);
+      const below = 1400 - 64 - groupBottom;
+      expect(above).toBeGreaterThan(100);
+      expect(above).toBeCloseTo(below, 5);
+    } finally {
+      Object.entries(was).forEach(([k, v]) => Object.defineProperty(window, k, { value: v, configurable: true }));
+    }
+  });
+
+  describe("play and pause signs", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const box = () => screen.getByTestId("video-box");
+    const flash = () => screen.queryByTestId("play-flash");
+
+    async function loaded() {
+      await mount();
+      await act(async () => {
+        fireEvent.loadedMetadata(screen.getByTestId("video"));
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    }
+
+    async function after(ms: number) {
+      await act(async () => {
+        vi.advanceTimersByTime(ms);
+      });
+    }
+
+    it("a_click_flashes_what_it_did_then_paused_shows_play", async () => {
+      await loaded();
+      expect(flash()).toBeNull();
+      await act(async () => {
+        fireEvent.click(box());
+      });
+      // Playing: a play sign flashes and goes; nothing stays on the picture.
+      expect(flash()?.getAttribute("data-icon")).toBe("play");
+      expect(shown("play-big")).toBe(false);
+      await after(600);
+      expect(flash()).toBeNull();
+      await act(async () => {
+        fireEvent.click(box());
+      });
+      // Paused: a pause sign flashes, then the play sign stays.
+      expect(flash()?.getAttribute("data-icon")).toBe("pause");
+      expect(shown("play-big")).toBe(false);
+      await after(600);
+      expect(flash()).toBeNull();
+      expect(shown("play-big")).toBe(true);
+    });
+
+    it("space_flashes_like_a_click", async () => {
+      await loaded();
+      await key(" ");
+      expect(flash()?.getAttribute("data-icon")).toBe("play");
+      await after(600);
+      await key(" ");
+      expect(flash()?.getAttribute("data-icon")).toBe("pause");
+    });
+
+    it("hovering_while_playing_shows_pause_until_the_pointer_rests_or_leaves", async () => {
+      await loaded();
+      await act(async () => {
+        fireEvent.click(box());
+      });
+      await after(600);
+      expect(shown("pause-big")).toBe(false);
+      await act(async () => {
+        fireEvent.pointerMove(box(), { clientX: 100, clientY: 100 });
+      });
+      expect(shown("pause-big")).toBe(true);
+      await after(1500);
+      await act(async () => {
+        fireEvent.pointerMove(box(), { clientX: 120, clientY: 100 });
+      });
+      await after(1500);
+      expect(shown("pause-big")).toBe(true);
+      await after(600);
+      expect(shown("pause-big")).toBe(false);
+      await act(async () => {
+        fireEvent.pointerMove(box(), { clientX: 140, clientY: 100 });
+      });
+      expect(shown("pause-big")).toBe(true);
+      await act(async () => {
+        fireEvent.pointerLeave(box());
+      });
+      expect(shown("pause-big")).toBe(false);
+    });
+
+    it("hovering_while_paused_shows_no_pause_sign", async () => {
+      await loaded();
+      await act(async () => {
+        fireEvent.pointerMove(box(), { clientX: 100, clientY: 100 });
+      });
+      expect(shown("pause-big")).toBe(false);
+      expect(shown("play-big")).toBe(true);
+    });
+
+    it("skimming_the_strip_hides_the_play_sign", async () => {
+      await loaded();
+      const track = screen.getByTestId("track");
+      await act(async () => {
+        fireEvent.pointerMove(track, { clientX: 320 });
+      });
+      expect(shown("play-big")).toBe(false);
+      await act(async () => {
+        fireEvent.pointerLeave(track);
+      });
+      expect(shown("play-big")).toBe(true);
+    });
+
+    it("dragging_a_handle_keeps_the_play_sign_away_until_let_go", async () => {
+      await loaded();
+      const track = screen.getByTestId("track");
+      const handle = screen.getByRole("slider", { name: /start/i });
+      await act(async () => {
+        fireEvent.pointerDown(handle, { clientX: 100, button: 0 });
+      });
+      expect(shown("play-big")).toBe(false);
+      // Out over the frames and off the strip, still held: no sign.
+      await act(async () => {
+        fireEvent.pointerMove(track, { clientX: 150 });
+        fireEvent.pointerLeave(track);
+        fireEvent.pointerMove(window, { clientX: 20 });
+      });
+      expect(shown("play-big")).toBe(false);
+      await act(async () => {
+        fireEvent.pointerUp(window, { clientX: 20 });
+      });
+      expect(shown("play-big")).toBe(true);
+    });
+
+    it("hovering_a_handle_keeps_the_play_sign_away", async () => {
+      await loaded();
+      const handle = screen.getByRole("slider", { name: /start/i });
+      await act(async () => {
+        fireEvent.pointerMove(handle, { clientX: 100 });
+      });
+      expect(shown("play-big")).toBe(false);
+      await act(async () => {
+        fireEvent.pointerLeave(handle);
+      });
+      expect(shown("play-big")).toBe(true);
+    });
+
+    it("the_stage_is_a_button_named_for_what_a_click_does", async () => {
+      await loaded();
+      expect(box().getAttribute("role")).toBe("button");
+      expect(box().getAttribute("aria-label")).toBe("Play");
+      await act(async () => {
+        fireEvent.click(box());
+      });
+      expect(box().getAttribute("aria-label")).toBe("Pause");
+    });
   });
 
   it("gif_disabled_past_thirty_seconds_with_hint", async () => {

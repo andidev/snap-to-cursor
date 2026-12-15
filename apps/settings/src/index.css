@@ -49,6 +49,19 @@
   --color-backdrop-solid: #ececef;
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  /* The video editor's click sign: it grows as it fades, as players do. Keep `PLAY_FLASH_MS`
+     in step. */
+  --animate-play-flash: play-flash 500ms ease-out forwards;
+  @keyframes play-flash {
+    from {
+      opacity: 1;
+      transform: scale(1);
+    }
+    to {
+      opacity: 0;
+      transform: scale(1.6);
+    }
+  }
 }
 
 html,
