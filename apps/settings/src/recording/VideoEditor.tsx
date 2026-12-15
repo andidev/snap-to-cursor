@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { BarDivider, DARK_PILL, DoneButton, EDITOR_BACKDROP, EditorChrome, FrostedBar, TITLE_PT, TOOL_GROUP, toolButton } from "../screenshot/FrostedBar";
 import { modPrefix } from "../screenshot/platform";
 import { useSeparateSound, useSidecarSound } from "./sound";
-import { EchoNote, HudToggle, I } from "./state";
+import { HudToggle, I } from "./state";
 import { clampTrim, estimateBytes, fmtTenths, formatEstimate, formatRange, MAX_GIF_MS, MIN_KEPT_MS, type Format } from "./trim";
 import { rich } from "@snaptocursor/i18n";
 import { useT } from "../i18n";
@@ -40,8 +40,6 @@ export interface EditorView {
   sidecars?: Muted<string> | null;
   /** What is left out of the export (saved with the take). */
   muted?: Muted<boolean>;
-  /** Recorded with both sources through speakers: the mic may have heard computer audio. */
-  speakers?: boolean;
 }
 
 /** One value for each source of a take with both. */
@@ -657,12 +655,6 @@ export default function VideoEditor() {
             </div>
           ) : gifOff ? (
             <div className={`${DARK_PILL} left-2 whitespace-nowrap`}>{gifWhy}</div>
-          ) : lanes && init.speakers && !muted.mic && !muted.computer ? (
-            // Through speakers, the mic may have heard computer audio: muting either ends it.
-            <EchoNote
-              text={t("rec-echo-recorded")}
-              className="pointer-events-none absolute bottom-full left-1/2 mb-2 -translate-x-1/2"
-            />
           ) : null
         }
       >

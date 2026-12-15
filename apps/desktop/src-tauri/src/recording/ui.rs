@@ -2346,9 +2346,6 @@ pub struct EditorView {
     /// The mic and computer sound each alone, when the take has both beside it (else `None`:
     /// no mute buttons).
     pub sidecars: Option<SidecarUrls>,
-    /// Recorded with both sources through speakers ([`Media::speakers`]): the editor says it
-    /// may echo.
-    pub speakers: bool,
 }
 
 /// Where the editor plays a take's two sources from.
@@ -2386,7 +2383,6 @@ pub fn editor_view(
         .and_then(|r| r.media);
     let (width, height) = media.as_ref().and_then(media_size).unwrap_or((0, 0));
     let take_bytes = std::fs::metadata(&init.take).map_or(0, |m| m.len());
-    let speakers = media.as_ref().is_some_and(|m| m.speakers);
     let failed = media.and_then(|m| match m.export {
         Export::Failed { reason } if reason != "cancelled" => Some(reason),
         _ => None,
@@ -2419,7 +2415,6 @@ pub fn editor_view(
             .unwrap_or_else(|| "Downloads".into()),
         video_label,
         failed,
-        speakers,
     }
 }
 
@@ -4299,21 +4294,6 @@ mod tests {
         let v = editor_view(init, &RecordingConfig::default(), None, "MP4");
         assert_eq!(v.sidecars, None);
         assert!(serde_json::to_value(&v).unwrap()["sidecars"].is_null());
-    }
-
-    #[test]
-    fn editor_view_says_when_the_take_was_recorded_through_speakers() {
-        let (_d, rec, s) = take_with_sidecars(&["mic.m4a", "computer.m4a"]);
-        let dir = rec.dir.lock().unwrap().clone().unwrap();
-        let init = s.editor_init().unwrap();
-        let v = editor_view(init.clone(), &RecordingConfig::default(), None, "MP4");
-        assert!(!v.speakers);
-        let mut record = Store::read_recording_record(&dir).unwrap();
-        record.media.as_mut().unwrap().speakers = true;
-        std::fs::write(dir.join("record.json"), serde_json::to_vec(&record).unwrap()).unwrap();
-        let v = editor_view(init, &RecordingConfig::default(), None, "MP4");
-        assert!(v.speakers);
-        assert_eq!(serde_json::to_value(&v).unwrap()["speakers"], true);
     }
 
     /// A mute set in this editing session (saved only at Done) still shows when the page

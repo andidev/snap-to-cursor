@@ -921,27 +921,6 @@ describe("video editor", () => {
       expect(computer.getAttribute("aria-pressed")).toBe("true");
     });
 
-    it("a_take_through_speakers_says_it_may_echo_until_one_is_muted", async () => {
-      init = { ...both(), speakers: true } as typeof INIT;
-      await mount();
-      expect(screen.getByTestId("echo-note").textContent).toContain("Recorded through speakers: may echo");
-      await act(async () => {
-        fireEvent.click(within(screen.getByRole("group", { name: "Sound" })).getByRole("button", { name: "Mic" }));
-      });
-      await settle();
-      expect(screen.queryByTestId("echo-note")).toBeNull();
-    });
-
-    it("no_echo_note_without_speakers_or_with_one_already_muted", async () => {
-      init = both();
-      await mount();
-      expect(screen.queryByTestId("echo-note")).toBeNull();
-      cleanup();
-      init = { ...both({ mic: false, computer: true }), speakers: true } as typeof INIT;
-      await mount();
-      expect(screen.queryByTestId("echo-note")).toBeNull();
-    });
-
     it("saved_mutes_show_on_the_bar_too", async () => {
       init = both({ mic: true, computer: false });
       await mount();

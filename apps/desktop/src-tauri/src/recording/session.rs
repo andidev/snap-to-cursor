@@ -751,10 +751,6 @@ impl RecSession {
             .mic_device
             .filter(|_| self.recorder.mic_permission() == Permission::Allowed);
         let mic = mic_device.is_some();
-        // Both sources through speakers: the mic may hear computer audio (an echo), which the
-        // editor says, as the picker did before the take.
-        record.media.as_mut().expect("media").speakers =
-            mic && cfg.computer_audio && self.recorder.output_is_speakers();
         let opts = StartOptions {
             source,
             fps: FPS,
@@ -1911,7 +1907,6 @@ fn new_record(dir: &Path, source: &Source, format: Format) -> CaptureRecord {
             motion: vec![],
             clicks_unseen: false,
             muted: Muted::default(),
-            speakers: false,
             opened_from: None,
             scratch: false,
             skipped_editor: false,
@@ -1994,16 +1989,11 @@ mod tests {
         exported_audio: Mutex<Option<ExportAudio>>,
         /// The next start says so on the first, then waits on the second (a portal dialog).
         start_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
-        /// `output_is_speakers` answer.
-        speakers: std::sync::atomic::AtomicBool,
     }
 
     impl Recorder for FakeRecorder {
         fn supported(&self) -> bool {
             true
-        }
-        fn output_is_speakers(&self) -> bool {
-            self.speakers.load(Ordering::SeqCst)
         }
         fn mic_permission(&self) -> Permission {
             self.mic.lock().unwrap().unwrap_or(Permission::Allowed)
@@ -2444,54 +2434,6 @@ mod tests {
         assert!(opts
             .exclude_window_titles
             .contains(&crate::card::CARD_TITLE.to_string()));
-    }
-
-    #[test]
-    fn a_take_through_speakers_with_both_sources_says_so_in_its_record() {
-        let r = rig();
-        r.rec.speakers.store(true, Ordering::SeqCst);
-        r.settings
-            .update(|c| {
-                c.mic_device = Some("default".into());
-                c.computer_audio = true;
-            })
-            .unwrap();
-        let dir = start(&r);
-        assert!(record(&dir).media.unwrap().speakers);
-    }
-
-    #[test]
-    fn a_take_without_both_sources_or_speakers_doesnt_say_so() {
-        // Speakers, but only the mic.
-        let r = rig();
-        r.rec.speakers.store(true, Ordering::SeqCst);
-        r.settings
-            .update(|c| {
-                c.mic_device = Some("default".into());
-                c.computer_audio = false;
-            })
-            .unwrap();
-        assert!(!record(&start(&r)).media.unwrap().speakers);
-        // Both sources, through headphones.
-        let r = rig();
-        r.settings
-            .update(|c| {
-                c.mic_device = Some("default".into());
-                c.computer_audio = true;
-            })
-            .unwrap();
-        assert!(!record(&start(&r)).media.unwrap().speakers);
-        // Speakers and both wanted, but the mic isn't allowed: it isn't recorded.
-        let r = rig();
-        r.rec.speakers.store(true, Ordering::SeqCst);
-        *r.rec.mic.lock().unwrap() = Some(Permission::Denied);
-        r.settings
-            .update(|c| {
-                c.mic_device = Some("default".into());
-                c.computer_audio = true;
-            })
-            .unwrap();
-        assert!(!record(&start(&r)).media.unwrap().speakers);
     }
 
     #[test]

@@ -326,7 +326,6 @@ picker-computer-audio-off = Datorljud av: klicka för att spela in ljud från ap
 picker-computer-audio-echo = Högtalare på: mikrofonen hör samtalet också, så det kan eka. Använd hörlurar
 # Under the Mic and Computer audio buttons when the Mac plays through speakers.
 rec-echo-note = Högtalare på: kan eka. Använd hörlurar
-rec-echo-recorded = Inspelat via högtalare: kan eka. Stäng av en källa för att ta bort ekot
 picker-show-clicks = Visa klick
 picker-show-clicks-hint = Visa klick: ritar en ring i videon där du klickar. Agenter får alltid klicken som text.
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
