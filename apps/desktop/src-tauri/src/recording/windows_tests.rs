@@ -95,6 +95,7 @@ fn drain(rx: &Receiver<RecorderEvent>) -> Seen {
             RecorderEvent::Click { at, t_ms } => s.clicks.push((at, t_ms)),
             RecorderEvent::SourceLost => s.other.push("source lost".into()),
             RecorderEvent::MicLost => s.other.push("mic lost".into()),
+            RecorderEvent::ComputerAudioLost => s.other.push("computer audio lost".into()),
             RecorderEvent::Failed(why) => s.other.push(format!("failed: {why}")),
         }
     }

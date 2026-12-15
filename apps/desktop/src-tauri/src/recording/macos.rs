@@ -329,6 +329,20 @@ struct Active {
     muted_computer: bool,
     next: u32,
     clicks: ClickMonitor,
+    /// Sources turned on while paused, which come on with the resume, in the order turned on.
+    paused_turn_ons: Vec<PausedTurnOn>,
+    /// Segment starts left to fail, for tests of what follows a failed one.
+    #[cfg(test)]
+    fail_starts: u32,
+}
+
+/// A source turned on while paused, until the resume starts it.
+struct PausedTurnOn {
+    source: Audio,
+    /// The take had the source before it was turned on (muted, or lost, since).
+    had: bool,
+    /// Puts the settings back as they were before it was turned on.
+    undo: Box<dyn FnOnce(&mut Active)>,
 }
 
 // SAFETY: ScreenCaptureKit objects may be messaged from any thread; the take is only used
@@ -382,11 +396,31 @@ fn next_segment(a: &mut Active, why: &str) -> anyhow::Result<()> {
     start_segment(a)
 }
 
+/// Undoes the sources turned on while paused, latest first, and takes those the take hadn't
+/// had out of what it has had (they never recorded). Returns them.
+fn undo_paused_turn_ons(a: &mut Active) -> Audio {
+    let mut undone = Audio::None;
+    while let Some(t) = a.paused_turn_ons.pop() {
+        (t.undo)(a);
+        if !t.had {
+            a.audio = without(a.audio, t.source);
+        }
+        undone = with(undone, t.source);
+    }
+    undone
+}
+
 /// Starts the next segment of a take that has none running; on failure it stays paused.
 fn start_segment(a: &mut Active) -> anyhow::Result<()> {
     let n = a.next;
     a.next += 1;
     a.clock().resume();
+    #[cfg(test)]
+    if a.fail_starts > 0 {
+        a.fail_starts -= 1;
+        a.clock().pause();
+        anyhow::bail!("a segment start the test failed");
+    }
     match autoreleasepool(|_| Running::start(a, n)) {
         Ok(r) => {
             a.running = Some(r);
@@ -399,23 +433,44 @@ fn start_segment(a: &mut Active) -> anyhow::Result<()> {
     }
 }
 
+/// `audio` with `source` added.
+fn with(audio: Audio, source: Audio) -> Audio {
+    Audio::of(
+        audio.has_mic() || source.has_mic(),
+        audio.has_computer() || source.has_computer(),
+    )
+}
+
+/// `audio` with `source` taken out.
+fn without(audio: Audio, source: Audio) -> Audio {
+    Audio::of(
+        audio.has_mic() && !source.has_mic(),
+        audio.has_computer() && !source.has_computer(),
+    )
+}
+
 /// Turns a source on that `turn_on` set in `a.opts` (and the stream's settings), from a new
 /// segment, and adds `source` to what the take has had. Paused, the source comes on with the
-/// resume. When the new segment can't start, `undo` puts the settings back and the take goes
-/// on without the source; the error is returned.
+/// resume, which undoes it if its segment can't start (see `paused_turn_ons`). When the new
+/// segment can't start, `undo` puts the settings back and the take goes on without the source;
+/// the error is returned.
 fn turn_on(
     a: &mut Active,
     source: Audio,
     why: &str,
-    undo: impl FnOnce(&mut Active),
+    undo: impl FnOnce(&mut Active) + 'static,
 ) -> anyhow::Result<()> {
     let was_running = a.running.is_some();
     match next_segment(a, why) {
         Ok(()) => {
-            a.audio = Audio::of(
-                a.audio.has_mic() || source.has_mic(),
-                a.audio.has_computer() || source.has_computer(),
-            );
+            if !was_running {
+                a.paused_turn_ons.push(PausedTurnOn {
+                    source,
+                    had: with(a.audio, source) == a.audio,
+                    undo: Box::new(undo),
+                });
+            }
+            a.audio = with(a.audio, source);
             Ok(())
         }
         Err(e) => {
@@ -489,6 +544,9 @@ fn start_take(
         muted_computer: false,
         next: 2,
         clicks,
+        paused_turn_ons: Vec::new(),
+        #[cfg(test)]
+        fail_starts: 0,
     };
     a.running = Some(Running::start(&a, 1)?);
     a.shared.send(a.shared.bounds_event());
@@ -620,7 +678,24 @@ impl Recorder for MacRecorder {
         if a.running.is_some() {
             return Ok(());
         }
-        start_segment(a)
+        let Err(e) = start_segment(a) else {
+            a.paused_turn_ons.clear();
+            return Ok(());
+        };
+        if a.paused_turn_ons.is_empty() {
+            return Err(e);
+        }
+        // A source turned on while paused may be what can't start: the take resumes without
+        // it, and the session hears it went off.
+        eprintln!("recording: resuming with the sources turned on while paused: {e:#}");
+        let undone = undo_paused_turn_ons(a);
+        if undone.has_mic() {
+            a.shared.send(RecorderEvent::MicLost);
+        }
+        if undone.has_computer() {
+            a.shared.send(RecorderEvent::ComputerAudioLost);
+        }
+        start_segment(a).map_err(|_| e)
     }
 
     fn drop_mic(&self) -> anyhow::Result<()> {
@@ -628,6 +703,10 @@ impl Recorder for MacRecorder {
         let a = guard
             .as_mut()
             .ok_or_else(|| anyhow!("Nothing is recording"))?;
+        // Off already (a turn-on the resume undid): nothing to drop.
+        if a.opts.mic_device.is_none() && a.muted_mic.is_none() {
+            return Ok(());
+        }
         // Every later segment's stream leaves the mic out.
         a.opts.mic_device = None;
         a.muted_mic = None;
@@ -689,6 +768,11 @@ impl Recorder for MacRecorder {
         if a.opts.mic_device.is_some() || a.muted_mic.is_some() {
             return Ok(());
         }
+        // ScreenCaptureKit records no mic, without an error, from a device that isn't there.
+        anyhow::ensure!(
+            device == "default" || mic_devices().iter().any(|(id, _)| id == device),
+            "the mic isn't connected"
+        );
         a.opts.mic_device = Some(device.to_string());
         let id = (device != "default").then(|| NSString::from_str(device));
         unsafe {
@@ -697,6 +781,7 @@ impl Recorder for MacRecorder {
         }
         turn_on(a, Audio::Mic, "the mic was turned on", |a| {
             a.opts.mic_device = None;
+            a.muted_mic = None;
             unsafe { a.capture.config.setCaptureMicrophone(false) };
         })
     }
@@ -729,14 +814,20 @@ impl Recorder for MacRecorder {
             unsafe { a.capture.config.setCapturesAudio(true) };
         }
         a.opts.computer_audio = true;
-        turn_on(a, Audio::Computer, "computer audio was turned on", |a| {
-            a.opts.computer_audio = false;
-            if made_sound {
-                a.capture.sound = None;
-            } else if a.capture.sound.is_none() {
-                unsafe { a.capture.config.setCapturesAudio(false) };
-            }
-        })
+        turn_on(
+            a,
+            Audio::Computer,
+            "computer audio was turned on",
+            move |a| {
+                a.opts.computer_audio = false;
+                a.muted_computer = false;
+                if made_sound {
+                    a.capture.sound = None;
+                } else if a.capture.sound.is_none() {
+                    unsafe { a.capture.config.setCapturesAudio(false) };
+                }
+            },
+        )
     }
 
     fn stop(&self) -> anyhow::Result<TakeInfo> {
@@ -744,6 +835,12 @@ impl Recorder for MacRecorder {
             .lock()
             .take()
             .ok_or_else(|| anyhow!("Nothing is recording"))?;
+        // Turned on while paused and never resumed: they never recorded.
+        for t in std::mem::take(&mut a.paused_turn_ons) {
+            if !t.had {
+                a.audio = without(a.audio, t.source);
+            }
+        }
         autoreleasepool(|_| {
             let (segments, error) = a.shut_down();
             let take = a.dir.join("take.mov");
@@ -873,6 +970,7 @@ mod tests {
                 }
                 RecorderEvent::SourceLost => other.push("source lost".into()),
                 RecorderEvent::MicLost => other.push("mic lost".into()),
+                RecorderEvent::ComputerAudioLost => other.push("computer audio lost".into()),
                 RecorderEvent::Failed(why) => other.push(format!("failed: {why}")),
             }
         }
@@ -1592,6 +1690,162 @@ mod tests {
         }
         let left = segment_files(&dir);
         assert!(left.is_empty(), "segment files left: {left:?}");
+    }
+
+    /// Fails the take's next `n` segment starts.
+    fn fail_starts(r: &MacRecorder, n: u32) {
+        r.lock().as_mut().expect("a take").fail_starts = n;
+    }
+
+    /// Plays a tone of `secs` with `afplay`; kill it when done.
+    fn play_tone(dir: &Path, secs: u32) -> std::process::Child {
+        let wav = dir.join("tone.wav");
+        tone_wav(&wav, secs);
+        let play = std::process::Command::new("afplay")
+            .arg(&wav)
+            .spawn()
+            .expect("afplay");
+        std::thread::sleep(Duration::from_millis(300));
+        play
+    }
+
+    /// A mic turned on while paused whose segment can't start: the resume goes on without it
+    /// (the session hears `MicLost`, and its drop is nothing), and the take keeps its computer
+    /// audio and doesn't name the mic.
+    #[test]
+    #[ignore = "plays a tone and records the Mac's audio output"]
+    fn mac_a_paused_turn_on_that_cannot_start_lets_the_take_resume() {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let mut play = play_tone(&dir, 5);
+        let r = MacRecorder::new();
+        let (tx, rx) = mpsc::channel();
+        let mut opts = main_display();
+        opts.computer_audio = true;
+        r.start(&dir, opts, tx).expect("start");
+        std::thread::sleep(Duration::from_millis(1000));
+        r.pause().expect("pause");
+        r.add_mic("default").expect("mic on while paused");
+        fail_starts(&r, 1);
+        r.resume().expect("resume without the mic");
+        std::thread::sleep(Duration::from_millis(1500));
+        r.drop_mic().expect("drop the lost mic");
+        std::thread::sleep(Duration::from_millis(500));
+        let info = r.stop().expect("stop");
+        let _ = play.kill();
+        let _ = play.wait();
+        let (_, _, other) = drain(&rx);
+        let spans = export::audio_track_spans(&info.path);
+        let rates = bytes_per_second(&info.path);
+        eprintln!(
+            "take {} ({} ms): audio {spans:?}, {rates:?} B/s, events {other:?}",
+            info.path.display(),
+            info.duration_ms
+        );
+        assert_eq!(other, vec!["mic lost".to_string()]);
+        assert_eq!(info.audio, Audio::Computer);
+        assert_eq!(spans.len(), 1, "audio tracks {spans:?}");
+        assert!(
+            rates[0] > 2000,
+            "the take's sound is silence: {rates:?} B/s"
+        );
+        assert!(
+            info.duration_ms >= 2_700,
+            "the take is {} ms",
+            info.duration_ms
+        );
+        for f in ["mic.m4a", "computer.m4a"] {
+            assert!(!dir.join(f).exists(), "{f} was left");
+        }
+        let left = segment_files(&dir);
+        assert!(left.is_empty(), "segment files left: {left:?}");
+    }
+
+    /// Computer audio turned on while paused whose segment can't start: the resume goes on
+    /// without it (`ComputerAudioLost`), and it can be turned on again later.
+    #[test]
+    #[ignore = "plays a tone and records the Mac's audio output"]
+    fn mac_computer_audio_that_cannot_start_on_resume_can_be_turned_on_again() {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let mut play = play_tone(&dir, 6);
+        let r = MacRecorder::new();
+        let (tx, rx) = mpsc::channel();
+        r.start(&dir, main_display(), tx).expect("start");
+        std::thread::sleep(Duration::from_millis(1000));
+        r.pause().expect("pause");
+        r.add_computer_audio()
+            .expect("computer audio on while paused");
+        fail_starts(&r, 1);
+        r.resume().expect("resume without computer audio");
+        std::thread::sleep(Duration::from_millis(1000));
+        r.add_computer_audio().expect("computer audio on again");
+        std::thread::sleep(Duration::from_millis(2000));
+        let info = r.stop().expect("stop");
+        let _ = play.kill();
+        let _ = play.wait();
+        let (_, _, other) = drain(&rx);
+        let from = sound_from_ms(&info.path);
+        eprintln!(
+            "take {} ({} ms): audio {:?}, {:?} B/s, sound from {from:?} ms, events {other:?}",
+            info.path.display(),
+            info.duration_ms,
+            export::audio_track_spans(&info.path),
+            bytes_per_second(&info.path)
+        );
+        assert_eq!(other, vec!["computer audio lost".to_string()]);
+        assert_eq!(info.audio, Audio::Computer);
+        if let Some(from) = from {
+            assert!(from >= 1_800, "the take has sound from {from} ms");
+        }
+    }
+
+    /// A source turned on while paused and the take stopped without a resume never recorded,
+    /// so the take doesn't name it.
+    #[test]
+    #[ignore = "plays a tone and records the Mac's audio output"]
+    fn mac_a_source_turned_on_while_paused_and_stopped_is_not_in_the_take() {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let mut play = play_tone(&dir, 3);
+        let r = MacRecorder::new();
+        let (tx, _rx) = mpsc::channel();
+        let mut opts = main_display();
+        opts.computer_audio = true;
+        r.start(&dir, opts, tx).expect("start");
+        std::thread::sleep(Duration::from_millis(1500));
+        r.pause().expect("pause");
+        r.add_mic("default").expect("mic on while paused");
+        let info = r.stop().expect("stop");
+        let _ = play.kill();
+        let _ = play.wait();
+        assert_eq!(info.audio, Audio::Computer);
+        for f in ["mic.m4a", "computer.m4a"] {
+            assert!(!dir.join(f).exists(), "{f} was left");
+        }
+    }
+
+    /// A mic that isn't connected isn't turned on: ScreenCaptureKit would record nothing from
+    /// it without an error. The take goes on as it was.
+    #[test]
+    #[ignore = "records the screen"]
+    fn mac_a_mic_that_is_not_connected_stays_off() {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let r = MacRecorder::new();
+        let (tx, rx) = mpsc::channel();
+        r.start(&dir, main_display(), tx).expect("start");
+        std::thread::sleep(Duration::from_millis(800));
+        let e = r
+            .add_mic("no-such-mic")
+            .expect_err("a mic that isn't there");
+        assert!(e.to_string().contains("isn't connected"), "{e:#}");
+        std::thread::sleep(Duration::from_millis(800));
+        let info = r.stop().expect("stop");
+        let (_, _, other) = drain(&rx);
+        assert!(other.is_empty(), "unexpected events: {other:?}");
+        assert_eq!(info.audio, Audio::None);
+        assert!(
+            info.duration_ms >= 1_400,
+            "the take is {} ms",
+            info.duration_ms
+        );
     }
 
     const FORMAT: SoundFormat = SoundFormat {

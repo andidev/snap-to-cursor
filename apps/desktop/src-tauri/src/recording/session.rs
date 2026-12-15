@@ -1426,6 +1426,12 @@ impl RecSession {
                     }
                 }
             }
+            RecorderEvent::ComputerAudioLost => {
+                // The recorder went on without it already.
+                take.computer_audio = false;
+                take.computer_audio_muted = false;
+                take.note = Some((AudioNote::ComputerFailed, self.clock.now_ms()));
+            }
             RecorderEvent::SourceLost | RecorderEvent::Failed(_) => {
                 if let RecorderEvent::Failed(why) = &ev {
                     eprintln!("the recorder failed: {why}");
@@ -3063,6 +3069,22 @@ mod tests {
         assert_eq!(r.s.recording_mic(), Some(false));
         r.s.stop().unwrap();
         assert_eq!(r.s.audio_note(), None);
+    }
+
+    #[test]
+    fn computer_audio_the_resume_couldnt_start_is_off_again() {
+        let r = rig();
+        start(&r);
+        r.s.pause();
+        assert_eq!(r.s.toggle_computer_audio().unwrap(), Pressed::On);
+        assert_eq!(r.s.recording_computer_audio(), Some(true));
+        r.s.resume();
+        r.s.on_event(RecorderEvent::ComputerAudioLost);
+        assert_eq!(r.s.recording_computer_audio(), Some(false));
+        assert_eq!(r.s.audio_note(), Some(AudioNote::ComputerFailed));
+        // Pressed again, it is turned on again.
+        assert_eq!(r.s.toggle_computer_audio().unwrap(), Pressed::On);
+        assert_eq!(r.rec.added_computer.load(Ordering::SeqCst), 2);
     }
 
     #[test]

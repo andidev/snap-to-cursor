@@ -46,6 +46,9 @@ pub enum RecorderEvent {
     /// The microphone went away (unplugged). The session goes on without it through
     /// [`Recorder::drop_mic`]; send no `Failed` for it.
     MicLost,
+    /// Computer audio turned on while paused couldn't start with the resume: the take went on
+    /// without it, which is off again.
+    ComputerAudioLost,
     Failed(String),
 }
 
