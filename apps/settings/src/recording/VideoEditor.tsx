@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { BarDivider, DARK_PILL, DoneButton, EDITOR_BACKDROP, EditorChrome, FrostedBar, TITLE_PT, TOOL_GROUP, toolButton } from "../screenshot/FrostedBar";
+import { BAR_BOTTOM_PT, BarDivider, DARK_PILL, DoneButton, EDITOR_BACKDROP, EditorChrome, FrostedBar, TITLE_PT, TOOL_GROUP, toolButton } from "../screenshot/FrostedBar";
 import { modPrefix } from "../screenshot/platform";
 import { useSeparateSound, useSidecarSound } from "./sound";
 import { EchoNote, HudToggle, I } from "./state";
@@ -62,6 +62,10 @@ const TOP_PT = 22 + TITLE_PT;
 /** Room for the play head's time and the kept length's tag above the frames. */
 const FILM_GAP_PT = 40;
 const BAR_ROOM_PT = 64;
+/** The echo note under the bar (its 24pt and the gap above it, as the bar's from the edge). */
+const NOTE_H_PT = 24;
+const NOTE_GAP_PT = 8;
+const NOTE_ROOM_PT = NOTE_H_PT + NOTE_GAP_PT;
 const SIDE_PT = 24;
 /** The filmstrip: its thumbnails' height, the labels' row under it, and its widest. */
 const THUMB_H = 52;
@@ -519,7 +523,14 @@ export default function VideoEditor() {
   const wave = !lanes && levels.some((l) => l > 0);
   const laneCount = lanes ? lanes.length : wave ? 1 : 0;
   const trackH = THUMB_H + laneCount * (WAVE_GAP + WAVE_H);
-  const availH = Math.max(40, view.h - TOP_PT - FILM_GAP_PT - trackH - LABELS_H - BAR_ROOM_PT);
+  // A take through speakers keeps room under the bar for its echo note, muted or not, so
+  // muting never moves the bar: the video and strip make that room, nothing is covered.
+  const echoRoom = !!lanes && !!init.speakers;
+  const barBottom = BAR_BOTTOM_PT + (echoRoom ? NOTE_ROOM_PT : 0);
+  const availH = Math.max(
+    40,
+    view.h - TOP_PT - FILM_GAP_PT - trackH - LABELS_H - BAR_ROOM_PT - (echoRoom ? NOTE_ROOM_PT : 0),
+  );
   const k = Math.min(availW / pxW, availH / pxH, 1 / (window.devicePixelRatio || 1));
   const vw = pxW * k;
   const vh = pxH * k;
@@ -650,6 +661,18 @@ export default function VideoEditor() {
       />
       <FrostedBar
         error={error}
+        bottom={barBottom}
+        below={
+          echoRoom && !muted.mic && !muted.computer ? (
+            // Through speakers, the mic may have heard computer audio: muting either ends it.
+            // Under the bar, as under the picker's sound toggles.
+            <EchoNote
+              text={t("rec-echo-recorded")}
+              className="pointer-events-none absolute left-1/2 top-full -translate-x-1/2"
+              style={{ marginTop: NOTE_GAP_PT, height: NOTE_H_PT }}
+            />
+          ) : null
+        }
         above={
           escArmed ? (
             <div role="status" className={`${DARK_PILL} left-1/2 -translate-x-1/2 whitespace-nowrap`}>
@@ -657,12 +680,6 @@ export default function VideoEditor() {
             </div>
           ) : gifOff ? (
             <div className={`${DARK_PILL} left-2 whitespace-nowrap`}>{gifWhy}</div>
-          ) : lanes && init.speakers && !muted.mic && !muted.computer ? (
-            // Through speakers, the mic may have heard computer audio: muting either ends it.
-            <EchoNote
-              text={t("rec-echo-recorded")}
-              className="pointer-events-none absolute bottom-full left-1/2 mb-2 -translate-x-1/2"
-            />
           ) : null
         }
       >
