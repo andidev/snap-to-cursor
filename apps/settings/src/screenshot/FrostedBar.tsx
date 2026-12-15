@@ -26,22 +26,9 @@ export function EditorChrome() {
 /**
  * The editors' floating bar, at the bottom of the window, like the picker's toolbar and the
  * recording pill (light or dark with the system): drag it by its background.
- * `error` shows as the red pill above it; `above` holds other pills that sit there, `below` a
- * note under it (the bar then sits `bottom` points up, leaving it room).
+ * `error` shows as the red pill above it; `above` holds other pills that sit there.
  */
-export function FrostedBar({
-  error,
-  above,
-  below,
-  bottom = BAR_BOTTOM_PT,
-  children,
-}: {
-  error: string | null;
-  above?: ReactNode;
-  below?: ReactNode;
-  bottom?: number;
-  children: ReactNode;
-}) {
+export function FrostedBar({ error, above, children }: { error: string | null; above?: ReactNode; children: ReactNode }) {
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const grab = useRef<{ x: number; y: number } | null>(null);
 
@@ -68,8 +55,8 @@ export function FrostedBar({
   return (
     <div
       data-editor-ui
-      className="fixed inset-x-0 mx-auto flex w-fit max-w-[calc(100vw-16px)] cursor-grab flex-wrap items-center justify-center gap-0.5 whitespace-nowrap rounded-[10px] bg-hud p-1 text-[12px] text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
-      style={{ bottom, transform: `translate(${offset.x}px, ${offset.y}px)` }}
+      className="fixed inset-x-0 bottom-3 mx-auto flex w-fit max-w-[calc(100vw-16px)] cursor-grab flex-wrap items-center justify-center gap-0.5 whitespace-nowrap rounded-[10px] bg-hud p-1 text-[12px] text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
+      style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}
       onMouseDown={(e) => {
         // The bar is never drawn on.
         e.stopPropagation();
@@ -90,13 +77,9 @@ export function FrostedBar({
         </p>
       )}
       {above}
-      {below}
     </div>
   );
 }
-
-/** The bar's distance from the window's bottom, in points, with nothing under it. */
-export const BAR_BOTTOM_PT = 12;
 
 /** The bar's blue Done ↵. */
 /** Done: copies it, ready to paste, and saves it to `folder`. */

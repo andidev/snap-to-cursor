@@ -925,26 +925,17 @@ describe("video editor", () => {
       init = { ...both(), speakers: true } as typeof INIT;
       await mount();
       expect(screen.getByTestId("echo-note").textContent).toContain("Recorded through speakers: may echo");
-      // Under the bar, which sits higher to leave it room.
-      const bar = screen.getByRole("group", { name: "Sound" }).closest("[data-editor-ui]") as HTMLElement;
-      expect(bar.contains(screen.getByTestId("echo-note"))).toBe(true);
-      expect(screen.getByTestId("echo-note").className).toContain("top-full");
-      expect(bar.style.bottom).toBe("44px");
       await act(async () => {
         fireEvent.click(within(screen.getByRole("group", { name: "Sound" })).getByRole("button", { name: "Mic" }));
       });
       await settle();
       expect(screen.queryByTestId("echo-note")).toBeNull();
-      // Muting keeps the room: the bar doesn't move.
-      expect(bar.style.bottom).toBe("44px");
     });
 
     it("no_echo_note_without_speakers_or_with_one_already_muted", async () => {
       init = both();
       await mount();
       expect(screen.queryByTestId("echo-note")).toBeNull();
-      const bar = screen.getByRole("group", { name: "Sound" }).closest("[data-editor-ui]") as HTMLElement;
-      expect(bar.style.bottom).toBe("12px");
       cleanup();
       init = { ...both({ mic: false, computer: true }), speakers: true } as typeof INIT;
       await mount();
