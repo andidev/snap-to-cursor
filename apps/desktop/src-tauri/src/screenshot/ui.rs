@@ -975,6 +975,21 @@ fn grab_and_publish(
         }
     };
     eprintln!("screenshot: shortcut→frozen ready {} ms", ms(pressed));
+    // Kept out of captures only for the grab: a recording running meanwhile shows the picker.
+    // Queued after the show (which keeps them out), on the main thread.
+    #[cfg(target_os = "windows")]
+    {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            for (l, w) in handle.webview_windows() {
+                if display_of_label(&l).is_some() {
+                    if let Some(h) = hwnd_of(&w) {
+                        super::windows_overlay::allow_capture(h);
+                    }
+                }
+            }
+        });
+    }
     if let Some(show) = show {
         show();
     }

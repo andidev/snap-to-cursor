@@ -757,11 +757,10 @@ impl RecSession {
             mic_device: mic_device.clone(),
             computer_audio: cfg.computer_audio,
             show_clicks: cfg.show_clicks,
-            // The controls, the ⌘⇧1 picker should a screenshot be taken meanwhile, and the
-            // capture card.
+            // The controls and the capture card. The ⌘⇧1 picker is in the video: a screenshot
+            // taken meanwhile is part of what is shown.
             exclude_window_titles: vec![
                 RECORDING_CONTROLS_TITLE.into(),
-                crate::screenshot::OVERLAY_TITLE.into(),
                 crate::card::CARD_TITLE.into(),
             ],
         };
@@ -2438,6 +2437,16 @@ mod tests {
     }
 
     #[test]
+    fn recording_shows_the_screenshot_picker() {
+        let r = rig();
+        start(&r);
+        let opts = r.rec.opts.lock().unwrap().clone().unwrap();
+        assert!(!opts
+            .exclude_window_titles
+            .contains(&crate::screenshot::OVERLAY_TITLE.to_string()));
+    }
+
+    #[test]
     fn mic_lost_keeps_recording_without_audio() {
         let r = rig();
         r.settings
@@ -2447,12 +2456,11 @@ mod tests {
         let opts = r.rec.opts.lock().unwrap().clone().unwrap();
         assert_eq!(opts.mic_device.as_deref(), Some("default"));
         assert_eq!(r.s.recording_mic(), Some(true));
-        // Our controls, the ⌘⇧1 picker and the card are never in the video.
+        // Our controls and the card are never in the video; the ⌘⇧1 picker is.
         assert_eq!(
             opts.exclude_window_titles,
             vec![
                 RECORDING_CONTROLS_TITLE.to_string(),
-                crate::screenshot::OVERLAY_TITLE.to_string(),
                 crate::card::CARD_TITLE.to_string()
             ]
         );
