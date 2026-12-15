@@ -100,7 +100,7 @@ export function takeKey(k: TakeKey, pc: boolean): string {
 }
 /** How long Esc alone goes back after a take starts (Rust's `keys::ESC_WINDOW`). */
 export const ESC_WINDOW_MS = 3000;
-/** How long the pill's start hint (a source is off) shows after a take starts. */
+/** How long the pill's start hint (a source is off) shows, once the Esc note's seconds are over. */
 export const START_HINT_MS = 4000;
 
 /** The latest recording state: fetched once, then followed from the event. */

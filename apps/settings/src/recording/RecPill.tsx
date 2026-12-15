@@ -179,8 +179,10 @@ export default function RecPill() {
   const tip = (name: string, k: Parameters<typeof takeKey>[0]) => ({ "data-tip": name, "data-keys": takeKey(k, pc) });
   // A take's first seconds: Esc alone goes back to the area (Rust holds Esc that long). It says
   // so in the tip's place, unless the pointer is on a button: that button's tip wins.
-  // The audio note (a source that failed to turn on) comes before the start hint (a source is off),
-  // which comes before the Esc note; all of them only when no hover tip is up.
+  // The audio note (a source that failed to turn on) comes before both; all of them only when no
+  // hover tip is up. The Esc note and the start hint (a source is off) come one after the other:
+  // every take opens Rust's Esc window, so the Esc note has the first seconds and the hint the
+  // seconds after.
   const noTip = !asking && !tips.tip;
   const audioNote = noTip && s.audio_note
     ? s.audio_note === "mic_failed"
@@ -189,15 +191,16 @@ export default function RecPill() {
         ? t("rec-computer-audio-failed")
         : t("rec-mic-denied-tip", { platform: pc ? "pc" : "mac" })
     : null;
+  const escGoesBack = phase === "recording" && s.elapsed_ms < ESC_WINDOW_MS && noTip && !audioNote;
+  const hintTime = s.elapsed_ms >= ESC_WINDOW_MS && s.elapsed_ms < ESC_WINDOW_MS + START_HINT_MS;
   const startHint =
-    noTip && !audioNote && phase === "recording" && s.elapsed_ms < START_HINT_MS && (!s.mic || !s.computer_audio)
+    noTip && !audioNote && phase === "recording" && hintTime && (!s.mic || !s.computer_audio)
       ? !s.mic && !s.computer_audio
         ? t("rec-start-hint-both")
         : s.mic
           ? t("rec-start-hint-computer-audio")
           : t("rec-start-hint-mic")
       : null;
-  const escGoesBack = phase === "recording" && s.elapsed_ms < ESC_WINDOW_MS && noTip && !audioNote && !startHint;
   // Linux: the window covers the work area and Rust says where the pill goes (outside the
   // recorded area); it doesn't drag there. Elsewhere the window is the pill's own, and drags.
   const at = s.pill ?? null;
