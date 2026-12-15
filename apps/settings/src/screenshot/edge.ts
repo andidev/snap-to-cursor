@@ -29,11 +29,23 @@ export function pickerSize(): { w: number; h: number } {
 }
 
 /**
- * A point in the overlay window as a point on its display, kept on it: the margin counts as
- * the edge. Just inside the right and bottom edges, which belong to the next display over.
+ * How close to a display's edge (in its pixels) a point counts as on it. Windows stops the
+ * pointer on the last pixel, a pixel short of the right and bottom edges, and the web view may
+ * not report the outermost pixel at all: without this a drag to the edge leaves a strip out.
+ */
+const EDGE_SNAP_PX = 2;
+
+/**
+ * A point in the overlay window as a point on its display, kept on it: the margin, and the
+ * last pixels before an edge, count as the edge. Just inside the right and bottom edges, which
+ * belong to the next display over.
  */
 export function toDisplay(clientX: number, clientY: number): Pt {
   const { w, h } = pickerSize();
-  const clamp = (v: number, max: number) => Math.max(0, Math.min(max - 0.01, v));
-  return { x: clamp(clientX - margin.left, w), y: clamp(clientY - margin.top, h) };
+  const snap = EDGE_SNAP_PX / (window.devicePixelRatio || 1);
+  const onDisplay = (v: number, max: number) => {
+    const at = v <= snap ? 0 : v >= max - snap ? max : v;
+    return Math.max(0, Math.min(max - 0.01, at));
+  };
+  return { x: onDisplay(clientX - margin.left, w), y: onDisplay(clientY - margin.top, h) };
 }
