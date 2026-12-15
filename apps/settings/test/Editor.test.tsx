@@ -22,7 +22,8 @@ import Editor from "../src/screenshot/Editor";
 type Handler = (e: { payload: unknown }) => void;
 let handlers: Record<string, Handler[]> = {};
 
-// 800×600 px in jsdom's 1024×768 window at density 1: shown 1:1 at the top-left, so client
+// 800×600 px in a 1024×800 window at density 1 (jsdom's is 768 tall: too short for the room the
+// bar keeps under the image): shown 1:1 at the top-left, so client
 // coordinates are image pixels. The capture is from a Retina display (2 px per point), so a
 // medium line is 11.2 px and medium text 56 px (70 px lines).
 const INIT = {
@@ -45,6 +46,7 @@ const fakeCtx = {
 };
 
 beforeEach(() => {
+  vi.stubGlobal("innerHeight", 800);
   handlers = {};
   doneResult = "copied";
   vi.mocked(listen).mockImplementation(async (event: string, h: unknown) => {
@@ -881,7 +883,7 @@ describe("screenshot editor", () => {
   });
 
   it("marks_can_be_drawn_past_the_image_up_to_the_window_edge", async () => {
-    // The image is 800×600 at scale 1 in a 1024×768 window: x 850–1100 is outside it.
+    // The image is 800×600 at scale 1 in a 1024×800 window: x 850–1100 is outside it.
     const stage = await renderEditor();
     drag(stage, [700, 100], [950, 200]);
     expect(painted()).toEqual([
@@ -908,8 +910,10 @@ describe("screenshot editor", () => {
     const tool = screen.getByRole("button", { name: "Hide" });
     fireEvent.click(tool);
     expect(tool.getAttribute("aria-pressed")).toBe("true");
-    // Its tooltip says it is safe.
-    expect(tool.getAttribute("title")).toContain("can't be unblurred");
+    // Its label says it is safe.
+    fireEvent.mouseOver(tool);
+    expect(screen.getByRole("tooltip").textContent).toContain("can't be unblurred");
+    fireEvent.mouseLeave(tool.closest("[data-editor-ui]")!);
     drag(stage, [10, 20], [110, 70]);
     expect(painted()).toEqual([{ id: expect.any(String), kind: "blur", rect: { x: 10, y: 20, w: 100, h: 50 } }]);
   });
@@ -1167,7 +1171,26 @@ describe("screenshot editor", () => {
     const arrow = screen.getByRole("button", { name: "Arrow" });
     expect(arrow.querySelector("svg")).not.toBeNull();
     expect(arrow.textContent).toBe("A");
-    expect(arrow.getAttribute("title")).toBe("Arrow (A)");
+    // No slow system tooltip: the bar shows its own label at once.
+    expect(arrow.getAttribute("title")).toBeNull();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.mouseOver(arrow);
+    // The key is on the button already, so the label is the name alone.
+    const tip = screen.getByRole("tooltip");
+    expect(tip.textContent).toBe("Arrow");
+    expect(tip.querySelector("kbd")).toBeNull();
+    // A button without its key shown gets it in the label.
+    fireEvent.mouseOver(screen.getByRole("button", { name: "Discard" }));
+    expect(screen.getByRole("tooltip").textContent).toBe("DiscardEsc");
+    expect(screen.getByRole("tooltip").querySelector("kbd")!.textContent).toBe("Esc");
+    // Undo is disabled with nothing drawn, and still says what it is.
+    const undo = screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement;
+    expect(undo.disabled).toBe(true);
+    fireEvent.mouseOver(undo);
+    expect(screen.getByRole("tooltip").textContent).toMatch(/^Undo(Ctrl\+|⌘)Z$/);
+    // Off the bar, it goes.
+    fireEvent.mouseLeave(arrow.closest("[data-editor-ui]")!);
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("escape_calls_screenshot_discard", async () => {
@@ -1371,7 +1394,8 @@ describe("screenshot editor", () => {
   it("has_no_goes_to_and_done_says_it_copies_and_saves", async () => {
     await renderEditor();
     expect(screen.queryByRole("radio", { name: /Downloads|Clipboard/ })).toBeNull();
-    expect(screen.getByRole("button", { name: /Done/ }).title).toMatch(/^Done \(Enter\): copies it and saves it to /);
+    fireEvent.mouseOver(screen.getByRole("button", { name: /Done/ }));
+    expect(screen.getByRole("tooltip").textContent).toMatch(/^Copies it and saves it to /);
   });
 
   it("finish_request_event_runs_done", async () => {

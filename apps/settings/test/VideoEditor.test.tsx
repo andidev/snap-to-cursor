@@ -6,7 +6,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import VideoEditor from "../src/recording/VideoEditor";
-import { TITLE_PT } from "../src/screenshot/FrostedBar";
+import { BAR_ROOM_PT, TITLE_PT } from "../src/screenshot/FrostedBar";
 
 type Handler = (e: { payload: unknown }) => void;
 let handlers: Record<string, Handler[]> = {};
@@ -147,6 +147,11 @@ describe("video editor", () => {
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2);
   });
 
+  it("the_bars_room_matches_the_window_rust_opens", () => {
+    // Rust's EDITOR_BAR_ROOM sizes the screenshot editor's window with the same room.
+    expect(BAR_ROOM_PT).toBe(134);
+  });
+
   it("a_window_taller_than_the_take_centres_the_video_and_strip_between_title_and_bar", async () => {
     const tall = { innerWidth: 1600, innerHeight: 1400, devicePixelRatio: 1 };
     const was = Object.fromEntries(Object.keys(tall).map((k) => [k, (window as never)[k]]));
@@ -160,7 +165,8 @@ describe("video editor", () => {
       expect(parseFloat(box.style.height)).toBe(840);
       const groupBottom = parseFloat(strip.style.top) + parseFloat(strip.style.height);
       const above = top - (22 + TITLE_PT);
-      const below = 1400 - 64 - groupBottom;
+      // The bar keeps its room at the bottom: a pill above it, its labels under it.
+      const below = 1400 - BAR_ROOM_PT - groupBottom;
       expect(above).toBeGreaterThan(100);
       expect(above).toBeCloseTo(below, 5);
     } finally {
@@ -322,7 +328,7 @@ describe("video editor", () => {
     await mount();
     const gif = screen.getByRole("button", { name: "GIF" }) as HTMLButtonElement;
     expect(gif.disabled).toBe(true);
-    expect(gif.title).toBe("GIFs are kept under 30 s; trim to enable");
+    expect(gif.getAttribute("data-tip")).toBe("GIFs are kept under 30 s; trim to enable");
     expect(screen.getByText("GIFs are kept under 30 s; trim to enable")).toBeTruthy();
     // A saved GIF choice falls back to MP4 while it can't be one.
     expect(screen.getByRole("button", { name: "MP4" }).getAttribute("aria-pressed")).toBe("true");
@@ -337,7 +343,7 @@ describe("video editor", () => {
     await mount();
     const gif = screen.getByRole("button", { name: "GIF" }) as HTMLButtonElement;
     expect(gif.disabled).toBe(true);
-    expect(gif.title).toBe("GIFs are made from screen recordings only");
+    expect(gif.getAttribute("data-tip")).toBe("GIFs are made from screen recordings only");
     expect(screen.getByText("GIFs are made from screen recordings only")).toBeTruthy();
     // A saved GIF choice falls back to MP4.
     expect(screen.getByRole("button", { name: "MP4" }).getAttribute("aria-pressed")).toBe("true");
@@ -426,7 +432,8 @@ describe("video editor", () => {
   it("done_sends_the_format_then_closes_and_there_is_no_goes_to", async () => {
     await mount();
     expect(screen.queryByRole("radio", { name: /Downloads|Clipboard/ })).toBeNull();
-    expect(screen.getByRole("button", { name: /Done/ }).title).toBe("Done (Enter): copies it and saves it to Downloads");
+    fireEvent.mouseOver(screen.getByRole("button", { name: /Done/ }));
+    expect(screen.getByRole("tooltip").textContent).toBe("Copies it and saves it to Downloads");
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "GIF" }));
     });

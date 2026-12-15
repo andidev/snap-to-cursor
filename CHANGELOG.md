@@ -17,6 +17,9 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ### Changed
 
+- In the screenshot and video editors, hovering a button on the bar shows its name right away,
+  under the bar, with its key where the button doesn't already show it. The bar sits higher, and
+  the hint above it no longer covers the bottom of your screenshot.
 - On the Mac, hold **⌘** instead of ⌥ when you let go of a pick to skip the editor: the same key
   as in the screenshot shortcut, as Alt already is on Windows and Linux.
 - SnapToCursor opens no network port until you connect a phone, so Windows no longer asks about the firewall at first launch.
