@@ -380,6 +380,7 @@ rec-mute = Silenciar microfone
 rec-unmute = Ativar microfone
 rec-mute-computer-audio = Silenciar áudio do computador
 rec-unmute-computer-audio = Ativar áudio do computador
+rec-sound = Som
 rec-play = Reproduzir
 rec-pause = Pausar
 rec-resume = Retomar

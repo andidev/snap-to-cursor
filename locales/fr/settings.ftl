@@ -380,6 +380,7 @@ rec-mute = Couper le micro
 rec-unmute = Réactiver le micro
 rec-mute-computer-audio = Couper l’audio de l’ordinateur
 rec-unmute-computer-audio = Réactiver l’audio de l’ordinateur
+rec-sound = Son
 rec-play = Lire
 rec-pause = Pause
 rec-resume = Reprendre

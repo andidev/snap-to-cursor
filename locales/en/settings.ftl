@@ -393,6 +393,8 @@ rec-mute = Mute microphone
 rec-unmute = Unmute microphone
 rec-mute-computer-audio = Mute computer audio
 rec-unmute-computer-audio = Unmute computer audio
+# The video editor's bar: the group of the Mic and Computer audio buttons (read by screen readers).
+rec-sound = Sound
 rec-play = Play
 rec-pause = Pause
 rec-resume = Resume

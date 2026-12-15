@@ -380,6 +380,7 @@ rec-mute = Stäng av mikrofonen
 rec-unmute = Slå på mikrofonen
 rec-mute-computer-audio = Stäng av datorljudet
 rec-unmute-computer-audio = Slå på datorljudet
+rec-sound = Ljud
 rec-play = Spela upp
 rec-pause = Pausa
 rec-resume = Fortsätt

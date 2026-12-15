@@ -380,6 +380,7 @@ rec-mute = マイクをミュート
 rec-unmute = マイクのミュートを解除
 rec-mute-computer-audio = コンピュータの音声をミュート
 rec-unmute-computer-audio = コンピュータの音声のミュートを解除
+rec-sound = 音声
 rec-play = 再生
 rec-pause = 一時停止
 rec-resume = 再開

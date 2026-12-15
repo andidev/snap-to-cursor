@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -893,12 +893,49 @@ describe("video editor", () => {
       expect(lane("Computer audio").getAttribute("data-muted")).toBe("true");
     });
 
+    it("the_bar_has_mic_and_computer_audio_buttons_that_mute_as_the_lanes_do", async () => {
+      init = both();
+      await mount();
+      const sound = screen.getByRole("group", { name: "Sound" });
+      const mic = within(sound).getByRole("button", { name: "Mic" });
+      const computer = within(sound).getByRole("button", { name: "Computer audio" });
+      // Lit while in the video.
+      expect(mic.getAttribute("aria-pressed")).toBe("true");
+      expect(computer.getAttribute("aria-pressed")).toBe("true");
+      expect(computer.title).toBe("Mute computer audio");
+      await act(async () => {
+        fireEvent.click(computer);
+      });
+      await settle();
+      expect(calls("recording_set_muted")).toEqual([["recording_set_muted", { mic: false, computer: true }]]);
+      // The bar and the lane agree.
+      expect(computer.getAttribute("aria-pressed")).toBe("false");
+      expect(computer.title).toBe("Unmute computer audio");
+      expect(lane("Computer audio").getAttribute("data-muted")).toBe("true");
+      expect(screen.getByRole("button", { name: "Unmute computer audio" })).toBeTruthy();
+      // The lane's button unmutes, and the bar follows.
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Unmute computer audio" }));
+      });
+      await settle();
+      expect(computer.getAttribute("aria-pressed")).toBe("true");
+    });
+
+    it("saved_mutes_show_on_the_bar_too", async () => {
+      init = both({ mic: true, computer: false });
+      await mount();
+      const sound = screen.getByRole("group", { name: "Sound" });
+      expect(within(sound).getByRole("button", { name: "Mic" }).getAttribute("aria-pressed")).toBe("false");
+      expect(within(sound).getByRole("button", { name: "Computer audio" }).getAttribute("aria-pressed")).toBe("true");
+    });
+
     it("without_sidecars_the_mic_lane_alone_and_no_mute_buttons", async () => {
       init = { ...INIT, mic: true, levels: [...Array(20).fill(255), ...Array(408).fill(0)], sidecars: null, muted: { mic: false, computer: false } } as typeof INIT;
       await mount();
       expect(screen.getByTestId("wave")).toBeTruthy();
       expect(screen.queryByRole("img", { name: "Mic" })).toBeNull();
       expect(screen.queryByRole("button", { name: /Mute|Unmute/ })).toBeNull();
+      expect(screen.queryByRole("group", { name: "Sound" })).toBeNull();
       expect(parseFloat(screen.getByTestId("track").style.height)).toBe(52 + 4 + 28);
     });
 
