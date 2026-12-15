@@ -307,6 +307,10 @@ picker-hint = <b>Click:</b> { $target ->
     }
 # Under the hint. $key is the Option key as this OS writes it (⌥ or Alt). Keep <b> and </b> around it.
 picker-skip-hint = <b>{ $key }:</b> skip the editor
+# Under the hint in Video mode, over a window: a click records the area the window covers,
+# so what shows on top of it is in the video too. $key is the Shift key as this OS writes it
+# (⇧ or Shift). Keep <b> and </b> around it.
+picker-window-only-hint = <b>{ $key }-click:</b> just this window, nothing on top
 # Shown instead while that key is down. $then: "records" when the pick starts a recording, else "nothing".
 picker-skip-held = { $then ->
         [records] Release to record, no editor after

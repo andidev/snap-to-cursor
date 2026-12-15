@@ -298,6 +298,7 @@ picker-hint = <b>Klicka:</b> { $target ->
     }
 # Under the hint. $key is the Option key as this OS writes it (⌥ or Alt). Keep <b> and </b> around it.
 picker-skip-hint = <b>{ $key }:</b> hoppa över redigeraren
+picker-window-only-hint = <b>{ $key }-klick:</b> bara det här fönstret, inget ovanpå
 # Shown instead while that key is down. $then: "records" when the pick starts a recording, else "nothing".
 picker-skip-held = { $then ->
         [records] Släpp för att spela in, ingen redigerare efteråt

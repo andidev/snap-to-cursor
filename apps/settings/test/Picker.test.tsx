@@ -913,7 +913,7 @@ describe("picker overlay", () => {
       ]);
     });
 
-    it("video_click_on_a_window_is_a_window_source", async () => {
+    const hoverWindow = async () => {
       const win = { id: 42, title: "Acme Projects", frame: { x: 90, y: 40, w: 420, h: 320 } };
       vi.mocked(invoke).mockImplementation(async (cmd: string) =>
         cmd === "picker_hover" ? { x: 100, y: 50, w: 400, h: 300, window: win } : null,
@@ -929,11 +929,31 @@ describe("picker overlay", () => {
         await new Promise((r) => requestAnimationFrame(() => r(null)));
         await Promise.resolve();
       });
+      return { el, win };
+    };
+
+    it("video_click_on_a_window_records_the_area_it_covers", async () => {
+      const { el } = await hoverWindow();
       fireEvent.mouseDown(el, { clientX: 200, clientY: 100, button: 0 });
       fireEvent.mouseUp(el, { clientX: 200, clientY: 100, button: 0 });
+      // The highlighted rect, as an area (this display starts at 0, 0).
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toEqual([
+        ["recording_ready", { source: { area: { display: 1, rect: { x: 100, y: 50, w: 400, h: 300 } } }, frame: undefined, skipEditor: false }],
+      ]);
+    });
+
+    it("video_shift_click_on_a_window_is_a_window_source", async () => {
+      const { el, win } = await hoverWindow();
+      fireEvent.mouseDown(el, { clientX: 200, clientY: 100, button: 0, shiftKey: true });
+      fireEvent.mouseUp(el, { clientX: 200, clientY: 100, button: 0, shiftKey: true });
       expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toEqual([
         ["recording_ready", { source: { window: { id: 42, title: "Acme Projects" } }, frame: win.frame, skipEditor: false }],
       ]);
+    });
+
+    it("the_video_hint_over_a_window_offers_shift_for_the_window_alone", async () => {
+      await hoverWindow();
+      expect(screen.getByTestId("hint").textContent).toContain("just this window, nothing on top");
     });
 
     it("a_video_drag_too_small_to_record_is_a_click", async () => {
@@ -952,10 +972,10 @@ describe("picker overlay", () => {
         await new Promise((r) => requestAnimationFrame(() => r(null)));
         await Promise.resolve();
       });
-      // 31 × 4: a slip of the hand, not an area anyone means to record.
+      // 31 × 4: a slip of the hand, not an area anyone means to record. ⇧ still means the window.
       fireEvent.mouseDown(el, { clientX: 200, clientY: 100, button: 0 });
       fireEvent.mouseMove(el, { clientX: 231, clientY: 104 });
-      fireEvent.mouseUp(el, { clientX: 231, clientY: 104, button: 0 });
+      fireEvent.mouseUp(el, { clientX: 231, clientY: 104, button: 0, shiftKey: true });
       expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toEqual([
         ["recording_ready", { source: { window: { id: 42, title: "Acme Projects" } }, frame: win.frame, skipEditor: false }],
       ]);

@@ -234,13 +234,13 @@ export default function Picker({ display }: { display: number }) {
   }, [display, close, applyMode]);
 
   const finish = useCallback(
-    (gesture: Gesture, skipEditor: boolean) => {
+    (gesture: Gesture, skipEditor: boolean, windowOnly = false) => {
       if (done.current) return;
       const hovered = hoverRaw.current;
       close();
       // A failure is already logged by the app, and the overlay is closed either way.
       if (pick.current.mode === "video" && pick.current.video) {
-        const { source, frame } = toSource(gesture, display, pick.current.frame, hovered);
+        const { source, frame } = toSource(gesture, display, pick.current.frame, hovered, windowOnly);
         invoke("recording_ready", { source, frame, skipEditor }).catch(() => {});
       } else invoke("picker_finish", { display, gesture: { ...gesture, skipEditor } }).catch(() => {});
     },
@@ -389,8 +389,8 @@ export default function Picker({ display }: { display: number }) {
     const end = point(e);
     down.current = null;
     setMoving(false);
-    if (isDrag(start, end)) finish({ kind: "drag", x: start.x, y: start.y, x2: end.x, y2: end.y }, e.altKey);
-    else finish({ kind: "click", x: end.x, y: end.y }, e.altKey);
+    if (isDrag(start, end)) finish({ kind: "drag", x: start.x, y: start.y, x2: end.x, y2: end.y }, e.altKey, e.shiftKey);
+    else finish({ kind: "click", x: end.x, y: end.y }, e.altKey, e.shiftKey);
   };
 
   // Moves and the release are followed on the whole window, not just the picker: once a drag
@@ -502,25 +502,29 @@ const LABEL_ROOM = { w: 250, h: 24 };
 /** Room the hint needs beside the mouse before it flips to the other side. */
 const HINT_ROOM = { w: 340, h: 56 };
 
-/** The picker's gesture as what Rust's recording takes (global points). */
+/** The picker's gesture as what Rust's recording takes (global points). A click on a window
+ *  records the area it covers, so whatever shows there is in the video (a screenshot taken
+ *  meanwhile, its editor); with `windowOnly` (⇧ held) it records that window alone. */
 function toSource(
   g: Gesture,
   display: number,
   frame: Rect,
   hovered: Hover | null,
+  windowOnly = false,
 ): { source: Source; frame?: Rect } {
   if (g.kind === "drag") {
     const r = dragRect({ x: g.x, y: g.y }, { x: g.x2, y: g.y2 });
     // Too small to record: a slip of the hand while clicking, so it is the click.
-    if (r.w < MIN_RECORD_PT || r.h < MIN_RECORD_PT) return toSource({ kind: "click", x: g.x, y: g.y }, display, frame, hovered);
+    if (r.w < MIN_RECORD_PT || r.h < MIN_RECORD_PT)
+      return toSource({ kind: "click", x: g.x, y: g.y }, display, frame, hovered, windowOnly);
     return { source: { area: { display, rect: { ...r, x: r.x + frame.x, y: r.y + frame.y } } } };
   }
   if (g.kind === "click" && hovered) {
-    if (hovered.window) {
+    if (hovered.window && windowOnly) {
       const { id, title, frame: wf } = hovered.window;
       return { source: { window: { id, title } }, frame: wf };
     }
-    // Without which window it is, the visible rect is recorded as an area.
+    // The highlighted rect, as an area: it stays put if the window moves.
     const global = { x: hovered.x + frame.x, y: hovered.y + frame.y, w: hovered.w, h: hovered.h };
     return { source: { area: { display, rect: global } } };
   }
@@ -546,6 +550,9 @@ function Hint({ at, window: overWindow, video, alt }: { at: Pt; window: boolean;
       }}
     >
       {rich(t("picker-hint", { target: overWindow ? "window" : "screen", then: video ? "records" : "nothing" }), HINT_BOLD)}
+      {video && overWindow && (
+        <div>{rich(t("picker-window-only-hint", { key: shortcutSymbols("Shift") }), HINT_BOLD)}</div>
+      )}
       <div>
         {alt
           ? t("picker-skip-held", { then: video ? "records" : "nothing" })
