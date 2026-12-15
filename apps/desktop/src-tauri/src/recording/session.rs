@@ -1328,17 +1328,11 @@ impl RecSession {
                 self.recorder.discard();
                 let source = st.take.as_ref().map(|t| t.record.media.as_ref());
                 let source = source.flatten().map(|m| m.source.clone());
-                // A source turned on during the take stays on in the take Restart starts.
-                let carry = st.take.as_ref().map(|t| {
-                    let started = |at: Option<u64>| at.is_some();
-                    let m = t.record.media.as_ref();
-                    StartAudio {
-                        mic_device: t
-                            .mic_device
-                            .clone()
-                            .filter(|_| started(m.and_then(|m| m.mic_started_ms))),
-                        computer_audio: started(m.and_then(|m| m.computer_started_ms)),
-                    }
+                // Every source the take had stays on in the take Restart starts (also through a
+                // second Restart: the new take opens them at its start).
+                let carry = st.take.as_ref().map(|t| StartAudio {
+                    mic_device: t.mic_device.clone().filter(|_| t.had_mic),
+                    computer_audio: t.had_computer,
                 });
                 self.drop_take(st);
                 if let Some(source) = source {
@@ -1807,7 +1801,14 @@ impl RecSession {
             (Format::Gif, Some(index)) => gif::encode(index, trim, &part, &progress)?,
             (Format::Gif, None) => anyhow::bail!("the recording has no frames for a GIF"),
             (Format::Mp4, _) => {
-                let audio = sidecar::export_audio(dir, media.audio, media.muted)?;
+                // A video opened from a file has its own sound whatever `audio` says (the app
+                // didn't record it): only a take the app recorded can be known to be silent.
+                let audio = if media.opened_from.is_some() {
+                    Audio::Both
+                } else {
+                    media.audio
+                };
+                let audio = sidecar::export_audio(dir, audio, media.muted)?;
                 self.recorder.export_mp4(
                     &crate::recording::take_path(dir),
                     trim,
@@ -3084,6 +3085,28 @@ mod tests {
         start(&r);
         let opts = r.rec.opts.lock().unwrap().clone().unwrap();
         assert_eq!((opts.mic_device, opts.computer_audio), (None, false));
+    }
+
+    #[test]
+    fn a_second_restart_still_keeps_the_source() {
+        let r = rig();
+        r.settings
+            .update(|c| c.last_mic_device = Some("usb-1".into()))
+            .unwrap();
+        start(&r);
+        r.s.toggle_mic().unwrap();
+        for _ in 0..2 {
+            r.clock.advance(3_000);
+            assert_eq!(r.s.restart(), Ask::None);
+            assert_eq!(r.s.recording_mic(), Some(true));
+        }
+        let opts = r.rec.opts.lock().unwrap().clone().unwrap();
+        assert_eq!(opts.mic_device.as_deref(), Some("usb-1"));
+        assert!(!opts.computer_audio);
+        // A next take follows the settings.
+        r.s.discard();
+        start(&r);
+        assert_eq!(r.s.recording_mic(), Some(false));
     }
 
     #[test]
@@ -4601,6 +4624,11 @@ mod tests {
         assert_eq!((m.width, m.height, m.duration_ms), (640, 360, 3_000));
         r.s.done(Format::Mp4).unwrap();
         r.s.wait_export();
+        // The phone video keeps its own sound.
+        assert_eq!(
+            r.rec.exported_audio.lock().unwrap().clone(),
+            Some(ExportAudio::Take)
+        );
         let phone = file.parent().unwrap();
         assert_eq!(names(phone), ["IMG_2 edited.mp4", "IMG_2.MOV"]);
         assert_eq!(std::fs::read(&file).unwrap(), b"phone video");
