@@ -370,6 +370,20 @@ rec-unmute = Réactiver le micro
 rec-mute-computer-audio = Couper l’audio de l’ordinateur
 rec-unmute-computer-audio = Réactiver l’audio de l’ordinateur
 rec-sound = Son
+# The pill's Mic button while the take has no mic; pressing it turns the mic on.
+rec-mic-off = Micro désactivé · cliquez pour l’activer
+rec-computer-audio-off = Audio de l’ordinateur désactivé · cliquez pour l’activer
+# Shown for a few seconds when a recording starts with a source off.
+rec-start-hint-mic = Micro désactivé · cliquez pour l’activer
+rec-start-hint-computer-audio = Audio de l’ordinateur désactivé · cliquez pour l’activer
+rec-start-hint-both = Micro et audio de l’ordinateur désactivés
+rec-mic-failed = Impossible d’activer le micro
+rec-computer-audio-failed = Impossible d’activer l’audio de l’ordinateur
+# $platform is "mac" (System Settings) or "pc" (Windows Settings).
+rec-mic-denied-tip = L’accès au micro est désactivé dans { $platform ->
+        [mac] Réglages Système
+       *[pc] Paramètres Windows
+    }
 rec-play = Lire
 rec-pause = Pause
 rec-resume = Reprendre

@@ -176,8 +176,10 @@ describe("connectEvents", () => {
     const onState = vi.fn();
     await connect(vi.fn(), onState);
     last().onopen?.();
-    // Removed on the computer: the stream ends, and the probe gets 401 unknown_phone.
+    // Removed on the computer (which makes a new pairing secret): the stream ends, and the probe
+    // gets 401 unknown_phone. The page's own #p= is the old secret, refused.
     computer.phones.clear();
+    computer.secret = "new-pairing-secret";
     last().onerror?.();
     await vi.advanceTimersByTimeAsync(0);
     expect(onState).toHaveBeenLastCalledWith("unpaired");
@@ -185,6 +187,23 @@ describe("connectEvents", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(onState).toHaveBeenLastCalledWith("unpaired");
     expect(FakeEventSource.instances).toHaveLength(1);
+  });
+
+  it("a key the computer forgot gives way to the new QR code's #p= this page was opened with", async () => {
+    // Unpair all while the phone was away, then the new QR code: the page loads with the old,
+    // forgotten key and the new secret in its URL.
+    computer.phones.clear();
+    computer.secret = "new-pairing-secret";
+    window.history.replaceState(null, "", "/#p=new-pairing-secret");
+    const onState = vi.fn();
+    await connect(vi.fn(), onState);
+    last().onerror?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(computer.phones.size).toBe(1);
+    expect(FakeEventSource.instances).toHaveLength(2);
+    last().onopen?.();
+    expect(onState).toHaveBeenLastCalledWith("connected");
+    expect(onState).not.toHaveBeenCalledWith("unpaired");
   });
 
   it("another 401 is not unpaired: it reconnects", async () => {

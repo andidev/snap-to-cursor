@@ -8,6 +8,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
+import { useClickKeepsFocus } from "../clickFocus";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { drawDoc, drawPreview, flatten, fontSize, stepBox, strokeWidth, textFont, tintOf } from "./draw";
@@ -865,6 +866,7 @@ function ScreenshotEditor() {
     }
   };
 
+  useClickKeepsFocus();
   useEffect(() => {
     const move = (e: MouseEvent) => pointer.current.move(e);
     const up = (e: MouseEvent) => pointer.current.up(e);

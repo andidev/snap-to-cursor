@@ -21,6 +21,7 @@ use gstreamer_audio as gst_audio;
 
 use super::linux_gst::{bus_error, init, make, reach};
 use crate::recording::capture_rules::{frames_due, Mixer, Split, MIX_RATE};
+use crate::recording::recorder::Opened;
 
 const COMPUTER: usize = 0;
 const MIC: usize = 1;
@@ -297,49 +298,87 @@ pub struct AudioCapture {
     _computer: Option<Computer>,
     mic: Option<Source>,
     mic_lost: AtomicBool,
+    /// Each source opened at any point.
+    opened: Opened,
     /// Frames handed out so far; follows take time, so it stands still while paused.
     emitted: u64,
 }
 
 impl AudioCapture {
     /// `mic`: None off, "default" the default source, else a source name. `computer`: every
-    /// sink's monitor. A mic that can't open is not an error: `mic_ok()` is false and
-    /// the rest records.
+    /// sink's monitor. Fails only when GStreamer can't start: a source that can't open is
+    /// logged and left closed (`opened()` says which did), and the rest records. A source left
+    /// off can be turned on later with `add_mic` / `add_computer`.
     pub fn start(mic: Option<&str>, computer: bool) -> anyhow::Result<AudioCapture> {
         init()?;
-        let mixer = Arc::new(Mutex::new(Mixer::new(2)));
-        let computer = if computer {
-            Some(Computer::start(&mixer).context("computer audio")?)
-        } else {
-            None
-        };
-        let mic = mic.and_then(|id| {
-            let device = match mic_source(id, &mic_devices()) {
-                Ok(d) => d,
-                Err(why) => {
-                    eprintln!("snaptocursor: microphone {id} {why}");
-                    return None;
-                }
-            };
-            match Source::open(device, mixer.clone(), MIC) {
-                Ok(s) => Some(s),
-                Err(e) => {
-                    eprintln!("snaptocursor: microphone {id} not opened: {e:#}");
-                    None
-                }
-            }
-        });
-        Ok(AudioCapture {
-            mixer,
-            _computer: computer,
-            mic,
+        let mut capture = AudioCapture {
+            mixer: Arc::new(Mutex::new(Mixer::new(2))),
+            _computer: None,
+            mic: None,
             mic_lost: AtomicBool::new(false),
+            opened: Opened::default(),
             emitted: 0,
-        })
+        };
+        if computer {
+            if let Err(e) = capture.add_computer() {
+                eprintln!("snaptocursor: computer audio not opened: {e:#}");
+            }
+        }
+        if let Some(id) = mic {
+            if let Err(e) = capture.add_mic(id) {
+                eprintln!("snaptocursor: microphone {id} not opened: {e:#}");
+            }
+        }
+        Ok(capture)
     }
 
+    /// Turns the mic on from `id` ("default" or a source name, as at the start) from now on:
+    /// the mic's sound joins the mix at the take time the mixer is at. Clears a lost mic and
+    /// the mic's mute. On failure the mic stays as it was.
+    pub fn add_mic(&mut self, id: &str) -> anyhow::Result<()> {
+        let devices = mic_devices();
+        let device = mic_source(id, &devices).map_err(|why| anyhow::anyhow!("microphone {id} {why}"))?;
+        let source = Source::open(device, self.mixer.clone(), MIC)?;
+        // The new source replaces one still open (a mic that went away has errored but stays).
+        self.mic = Some(source);
+        self.mic_lost.store(false, Ordering::Relaxed);
+        self.mixer.lock().unwrap_or_else(|e| e.into_inner()).set_muted(MIC, false);
+        self.opened.mic = true;
+        Ok(())
+    }
+
+    /// Turns computer audio (every sink's monitor) on from now on.
+    pub fn add_computer(&mut self) -> anyhow::Result<()> {
+        if self._computer.is_some() {
+            return Ok(());
+        }
+        self._computer = Some(Computer::start(&self.mixer).context("computer audio")?);
+        self.opened.computer = true;
+        Ok(())
+    }
+
+    /// Whether the mic is open now (the level meter's check that its mic opened).
     pub fn mic_ok(&self) -> bool {
         self.mic.is_some()
+    }
+
+    /// Closes a mic whose turn-on nobody is waiting for any more; `was_opened` is whether the
+    /// mic had been on before this open, so `opened()` keeps saying so.
+    pub fn cancel_mic(&mut self, was_opened: bool) {
+        self.drop_mic();
+        self.opened.mic = was_opened;
+    }
+
+    /// Stops computer audio turned on by an open nobody is waiting for any more.
+    pub fn cancel_computer(&mut self) {
+        self._computer = None;
+        self.mixer.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.opened.computer = false;
+    }
+
+    /// Each source opened at any point of the capture (a mic lost later still counts).
+    pub fn opened(&self) -> Opened {
+        self.opened
     }
 
     /// The mixed PCM due by take time `t_ms`, with the mic and computer audio apart
@@ -440,7 +479,7 @@ mod tests {
     #[ignore = "needs GStreamer and a Pulse server"]
     fn lx_missing_mic_is_not_fatal() {
         let cap = AudioCapture::start(Some("no-such-source"), true).unwrap();
-        assert!(!cap.mic_ok());
+        assert!(!cap.opened().mic);
         assert!(!cap.mic_lost());
     }
 
@@ -453,11 +492,38 @@ mod tests {
             panic!("no virtual mic listed: {devices:?}");
         };
         let mut cap = AudioCapture::start(Some(id), false).unwrap();
-        assert!(cap.mic_ok());
+        assert!(cap.opened().mic);
         std::thread::sleep(Duration::from_millis(500));
         let (_, mic) = cap.captured();
         assert!(mic > 0, "the mic delivered no frames");
         assert_eq!(cap.pull(500, false).mix.len(), 500 * 96);
         assert!(!cap.mic_lost());
+    }
+
+    #[test]
+    #[ignore = "needs GStreamer, a Pulse server and a virtual source named VirtualMic"]
+    fn lx_mic_opens_after_the_start() {
+        let devices = mic_devices();
+        let Some((id, _)) = devices.iter().find(|(id, name)| id.contains("vmic") || name.contains("VirtualMic")) else {
+            panic!("no virtual mic listed: {devices:?}");
+        };
+        let mut cap = AudioCapture::start(None, false).unwrap();
+        assert_eq!(cap.opened(), Opened::default());
+        assert_eq!(cap.captured(), (0, 0));
+        cap.add_mic(id).expect("the mic turns on");
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(cap.captured().1 > 0, "the mic delivered no frames");
+        assert!(cap.opened().mic);
+        assert!(!cap.opened().computer);
+        assert!(!cap.mic_lost());
+    }
+
+    #[test]
+    #[ignore = "needs GStreamer and a Pulse server"]
+    fn lx_missing_mic_turned_on_is_an_error() {
+        let mut cap = AudioCapture::start(None, false).unwrap();
+        assert!(cap.add_mic("no such source").is_err());
+        assert!(!cap.opened().mic);
+        assert_eq!(cap.captured().1, 0);
     }
 }

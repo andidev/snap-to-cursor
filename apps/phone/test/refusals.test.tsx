@@ -183,7 +183,9 @@ describe("a phone removed on the computer, with its old #p= secret still in the 
     render(<App />);
     await act(async () => {});
     expect(FakeEventSource.instances).toHaveLength(1);
+    // Removed on the computer, which makes a new secret: the page's #p= is refused.
     computer.phones.clear();
+    computer.secret = "new-secret";
     await act(async () => {
       lastStream().onerror?.();
     });

@@ -383,6 +383,20 @@ rec-mute-computer-audio = Mute computer audio
 rec-unmute-computer-audio = Unmute computer audio
 # The video editor's bar: the group of the Mic and Computer audio buttons (read by screen readers).
 rec-sound = Sound
+# The pill's Mic button while the take has no mic; pressing it turns the mic on.
+rec-mic-off = Mic off · click to turn on
+rec-computer-audio-off = Computer audio off · click to turn on
+# Shown for a few seconds when a recording starts with a source off.
+rec-start-hint-mic = Mic off · click to turn on
+rec-start-hint-computer-audio = Computer audio off · click to turn on
+rec-start-hint-both = Mic and computer audio off
+rec-mic-failed = Couldn't turn on the mic
+rec-computer-audio-failed = Couldn't turn on computer audio
+# $platform is "mac" (System Settings) or "pc" (Windows Settings).
+rec-mic-denied-tip = Mic access is off in { $platform ->
+        [mac] System Settings
+       *[pc] Windows Settings
+    }
 rec-play = Play
 rec-pause = Pause
 rec-resume = Resume

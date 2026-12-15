@@ -46,6 +46,12 @@ pub enum RecorderEvent {
     /// The microphone went away (unplugged). The session goes on without it through
     /// [`Recorder::drop_mic`]; send no `Failed` for it.
     MicLost,
+    /// The mic turned on while paused couldn't start with the resume: the take went on without
+    /// it, which is off again (the recorder has dropped it already: no `drop_mic` follows).
+    MicTurnOnUndone,
+    /// Computer audio turned on while paused couldn't start with the resume: the take went on
+    /// without it, which is off again.
+    ComputerAudioLost,
     Failed(String),
 }
 
@@ -64,6 +70,13 @@ pub struct TakeInfo {
     pub height: u32,
     pub fps: u32,
     pub audio: Audio,
+}
+
+/// Which sources asked for at start the recorder opened.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Opened {
+    pub mic: bool,
+    pub computer: bool,
 }
 
 pub trait Recorder: Send + Sync {
@@ -100,6 +113,21 @@ pub trait Recorder: Send + Sync {
     fn set_computer_audio_muted(&self, muted: bool) -> anyhow::Result<()> {
         let _ = muted;
         anyhow::bail!("muting computer audio isn't supported here")
+    }
+    /// Turns the mic on mid-take, from `device` (a mic id as in `StartOptions`). On failure
+    /// the mic stays off and the take goes on.
+    fn add_mic(&self, device: &str) -> anyhow::Result<()> {
+        let _ = device;
+        anyhow::bail!("turning the mic on during a recording isn't supported here")
+    }
+    /// Turns computer audio on mid-take, as [`Recorder::add_mic`] does the mic.
+    fn add_computer_audio(&self) -> anyhow::Result<()> {
+        anyhow::bail!("turning computer audio on during a recording isn't supported here")
+    }
+    /// Which of the sources asked for at start opened; read right after `start`. `None` =
+    /// all of them.
+    fn opened(&self) -> Option<Opened> {
+        None
     }
     /// Ends the take; segments are joined into the take (`dir/take.mov` on the Mac, `dir/take.mp4` on Windows).
     fn stop(&self) -> anyhow::Result<TakeInfo>;

@@ -104,7 +104,7 @@ pub(super) struct Shared {
     pub clock: Mutex<TakeClock>,
     pub geometry: Mutex<Geometry>,
     last: Mutex<Option<Arc<SmallFrame>>>,
-    /// Each source's sound of the segment being written, apart (takes with both sources).
+    /// Each source's sound of the segment being written, apart (segments with any sound).
     pub audio: Mutex<Option<SegmentAudio>>,
 }
 
@@ -279,7 +279,7 @@ fn display_near(content: &SCShareableContent, near: Rect) -> Option<u32> {
 
 /// The sound stream of a window at `near`: its display's filter, every app's sound but ours,
 /// and as little picture as ScreenCaptureKit takes (none of it is used).
-fn sound_capture(
+pub(super) fn sound_capture(
     content: &SCShareableContent,
     near: Rect,
     exclude: &[String],
@@ -330,7 +330,7 @@ pub(super) fn capture_for(
         }
     };
     anyhow::ensure!(rect.w >= 1.0 && rect.h >= 1.0, "the source is empty");
-    // A take started without computer audio never has it (it can't be unmuted).
+    // Made when computer audio is on at the start, else when it's turned on mid-take.
     let sound = if follows_window && opts.computer_audio {
         Some(sound_capture(content, rect, &opts.exclude_window_titles)?)
     } else {

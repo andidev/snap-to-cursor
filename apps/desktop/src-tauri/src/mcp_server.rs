@@ -202,8 +202,8 @@ fn audio_text(a: Audio) -> &'static str {
     }
 }
 
-/// The audio of the kept range: a mic lost mid-recording says until when (kept-range time), then
-/// a source muted after recording says so.
+/// The audio of the kept range: a source turned on mid-take says from when, a mic lost
+/// mid-recording until when (kept-range time), then a source muted after recording says so.
 fn kept_audio_text(m: &Media) -> String {
     let has_mic = matches!(m.audio, Audio::Mic | Audio::Both);
     let has_computer = matches!(m.audio, Audio::Computer | Audio::Both);
@@ -212,7 +212,7 @@ fn kept_audio_text(m: &Media) -> String {
         computer: computer_muted,
     } = m.effective_muted();
     let note = match (mic_muted, computer_muted) {
-        (false, false) => return mic_lost_text(m, m.audio),
+        (false, false) => return sources_text(m, m.audio),
         (true, false) => "microphone muted after recording",
         (false, true) => "computer audio muted after recording",
         (true, true) => "microphone and computer audio muted after recording",
@@ -224,28 +224,49 @@ fn kept_audio_text(m: &Media) -> String {
         (false, false) => return format!("none ({note})"),
     };
     // The kept source may be none after all (the mic lost before the kept range).
-    match mic_lost_text(m, left) {
+    match sources_text(m, left) {
         kept if kept == audio_text(Audio::None) => format!("{kept} ({note})"),
         kept => format!("{kept}; {note}"),
     }
 }
 
-/// `audio` as kept, with a mic lost mid-recording said (kept-range time).
-fn mic_lost_text(m: &Media, audio: Audio) -> String {
-    let Some(stopped) = m.mic_stopped_ms else {
-        return audio_text(audio).into();
-    };
-    if stopped <= m.trim.start_ms {
-        return audio_text(audio.without_mic()).into();
+/// `audio` as kept, with when each source came on and a mic lost mid-recording said (kept-range
+/// time). A source that came on at or after the range's end, or a mic lost at or before its
+/// start, is left out.
+fn sources_text(m: &Media, audio: Audio) -> String {
+    let (start, end) = (m.trim.start_ms, m.trim.end_ms);
+    // A source's "from" when it came on inside the range, after its start.
+    let from = |started: Option<u64>| started.filter(|&t| t > start).map(|t| t - start);
+    let came_on_in_range = |started: Option<u64>| started.is_none_or(|t| t < end);
+    let mut kept: Vec<(&str, String)> = Vec::new();
+    if audio.has_mic()
+        && came_on_in_range(m.mic_started_ms)
+        && m.mic_stopped_ms.is_none_or(|t| t > start)
+    {
+        let mut q = String::new();
+        if let Some(t) = from(m.mic_started_ms) {
+            q += &format!(" from {}", fmt_time(t));
+        }
+        if let Some(t) = m.mic_stopped_ms.filter(|&t| t < end) {
+            q += &format!(" until {}", fmt_time(t - start));
+        }
+        kept.push(("microphone", q));
     }
-    if stopped >= m.trim.end_ms {
-        return audio_text(audio).into();
+    if audio.has_computer() && came_on_in_range(m.computer_started_ms) {
+        let q = from(m.computer_started_ms)
+            .map(|t| format!(" from {}", fmt_time(t)))
+            .unwrap_or_default();
+        kept.push(("computer", q));
     }
-    let until = fmt_time(stopped - m.trim.start_ms);
-    match audio {
-        Audio::Mic => format!("microphone until {until}"),
-        Audio::Both => format!("computer, and microphone until {until}"),
-        a => audio_text(a).into(),
+    let plain: Vec<_> = kept.iter().filter(|(_, q)| q.is_empty()).collect();
+    let qualified: Vec<_> = kept.iter().filter(|(_, q)| !q.is_empty()).collect();
+    match (kept.len(), qualified.len()) {
+        (0, _) => audio_text(Audio::None).into(),
+        (1, 0) => kept[0].0.into(),
+        (2, 0) => audio_text(Audio::Both).into(),
+        (1, _) => format!("{}{}", kept[0].0, kept[0].1),
+        (_, 2) => format!("{}{}, and {}{}", kept[0].0, kept[0].1, kept[1].0, kept[1].1),
+        _ => format!("{}, and {}{}", plain[0].0, qualified[0].0, qualified[0].1),
     }
 }
 
@@ -916,6 +937,8 @@ mod tests {
             fps: 30,
             audio,
             mic_stopped_ms: None,
+            mic_started_ms: None,
+            computer_started_ms: None,
             format: Format::Mp4,
             trim: Trim {
                 start_ms: 0,
@@ -1033,5 +1056,46 @@ mod tests {
         let m = media(Audio::Both, Muted::default());
         assert_eq!(untrimmed_text(&m, take), " Untrimmed take: /r/take.mov.");
         assert_eq!(kept_audio_text(&m), "microphone and computer");
+    }
+
+    #[test]
+    fn a_source_turned_on_mid_take_says_from_when() {
+        let mut m = media(Audio::Mic, Muted::default());
+        m.mic_started_ms = Some(2_000);
+        assert_eq!(kept_audio_text(&m), "microphone from 0:02.0");
+        m.trim.start_ms = 1_000;
+        assert_eq!(kept_audio_text(&m), "microphone from 0:01.0");
+        m.trim.start_ms = 3_000;
+        assert_eq!(kept_audio_text(&m), "microphone");
+        // Turned on while paused, then stopped: not in the kept range.
+        m.trim.start_ms = 0;
+        m.trim.end_ms = 2_000;
+        assert_eq!(kept_audio_text(&m), "none");
+        m.trim.end_ms = 1_500;
+        assert_eq!(kept_audio_text(&m), "none");
+
+        let mut m = media(Audio::Both, Muted::default());
+        m.computer_started_ms = Some(4_000);
+        assert_eq!(kept_audio_text(&m), "microphone, and computer from 0:04.0");
+
+        let mut m = media(Audio::Mic, Muted::default());
+        m.mic_started_ms = Some(2_000);
+        m.mic_stopped_ms = Some(8_000);
+        assert_eq!(kept_audio_text(&m), "microphone from 0:02.0 until 0:08.0");
+
+        let mut m = media(Audio::Both, Muted::default());
+        m.mic_started_ms = Some(2_000);
+        m.computer_started_ms = Some(4_000);
+        assert_eq!(
+            kept_audio_text(&m),
+            "microphone from 0:02.0, and computer from 0:04.0"
+        );
+
+        let mut m = media(Audio::Both, MIC);
+        m.computer_started_ms = Some(4_000);
+        assert_eq!(
+            kept_audio_text(&m),
+            "computer from 0:04.0; microphone muted after recording"
+        );
     }
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useClickKeepsFocus } from "../clickFocus";
 import { invoke } from "@tauri-apps/api/core";
 import { isPc } from "../screenshot/platform";
 import {
@@ -156,6 +157,7 @@ export default function Ready() {
     return () => clearInterval(t);
   }, [timed, countdownS, record, dragging]);
 
+  useClickKeepsFocus();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // A held key repeats: it neither records twice nor cancels the countdown it started.

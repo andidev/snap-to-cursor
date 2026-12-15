@@ -864,7 +864,7 @@ pub(super) fn file_names(dir: &Path) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::RefCell;
     use std::path::PathBuf;
 
@@ -1108,7 +1108,7 @@ mod tests {
     }
 
     /// How many audio streams `path` has.
-    fn audio_streams(path: &Path) -> usize {
+    pub(crate) fn audio_streams(path: &Path) -> usize {
         let _com = Com::init().unwrap();
         mf_started().unwrap();
         let url = HSTRING::from(path.as_os_str());
@@ -1128,7 +1128,7 @@ mod tests {
     }
 
     /// The first audio stream of `path`, decoded to 48 kHz stereo 16-bit PCM.
-    fn decoded_audio(path: &Path) -> Vec<i16> {
+    pub(crate) fn decoded_audio(path: &Path) -> Vec<i16> {
         let _com = Com::init().unwrap();
         mf_started().unwrap();
         let url = HSTRING::from(path.as_os_str());

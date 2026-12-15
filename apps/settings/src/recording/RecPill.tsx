@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isPc } from "../screenshot/platform";
 import { shortcutSymbols } from "../screenshot/shortcut";
-import { DARK, DARK_BTN, ESC_WINDOW_MS, I, MicLevel, fmtTime, takeKey, useRecordingState, type Ask } from "./state";
+import { DARK, DARK_BTN, ESC_WINDOW_MS, I, START_HINT_MS, MicLevel, fmtTime, takeKey, useRecordingState, type Ask } from "./state";
 import { rich, type TFn } from "@snaptocursor/i18n";
 import { useT } from "../i18n";
 
@@ -179,7 +179,28 @@ export default function RecPill() {
   const tip = (name: string, k: Parameters<typeof takeKey>[0]) => ({ "data-tip": name, "data-keys": takeKey(k, pc) });
   // A take's first seconds: Esc alone goes back to the area (Rust holds Esc that long). It says
   // so in the tip's place, unless the pointer is on a button: that button's tip wins.
-  const escGoesBack = phase === "recording" && s.elapsed_ms < ESC_WINDOW_MS && !asking && !tips.tip;
+  // The audio note (a source that failed to turn on) comes before both; all of them only when no
+  // hover tip is up. The Esc note and the start hint (a source is off) come one after the other:
+  // every take opens Rust's Esc window, so the Esc note has the first seconds and the hint the
+  // seconds after.
+  const noTip = !asking && !tips.tip;
+  const audioNote = noTip && s.audio_note
+    ? s.audio_note === "mic_failed"
+      ? t("rec-mic-failed")
+      : s.audio_note === "computer_failed"
+        ? t("rec-computer-audio-failed")
+        : t("rec-mic-denied-tip", { platform: pc ? "pc" : "mac" })
+    : null;
+  const escGoesBack = phase === "recording" && s.elapsed_ms < ESC_WINDOW_MS && noTip && !audioNote;
+  const hintTime = s.elapsed_ms >= ESC_WINDOW_MS && s.elapsed_ms < ESC_WINDOW_MS + START_HINT_MS;
+  const startHint =
+    noTip && !audioNote && phase === "recording" && hintTime && (!s.mic || !s.computer_audio)
+      ? !s.mic && !s.computer_audio
+        ? t("rec-start-hint-both")
+        : s.mic
+          ? t("rec-start-hint-computer-audio")
+          : t("rec-start-hint-mic")
+      : null;
   // Linux: the window covers the work area and Rust says where the pill goes (outside the
   // recorded area); it doesn't drag there. Elsewhere the window is the pill's own, and drags.
   const at = s.pill ?? null;
@@ -203,10 +224,10 @@ export default function RecPill() {
       onMouseLeave={() => tips.hover(null)}
     >
       <div data-pill className={`relative ${DARK}`}>
-        {side && (tips.tip || escGoesBack) && (
+        {side && (tips.tip || audioNote || startHint || escGoesBack) && (
           <span
             role="tooltip"
-            data-testid={tips.tip ? undefined : "esc-note"}
+            data-testid={tips.tip ? undefined : audioNote ? "audio-note" : startHint ? "start-hint" : "esc-note"}
             className={`pointer-events-none absolute left-1/2 flex -translate-x-1/2 items-center whitespace-nowrap rounded-md bg-hud px-2 py-1 text-[11.5px] text-white shadow-[0_4px_12px_rgba(0,0,0,0.25)] ${
               side === "above" ? "bottom-[calc(100%+6px)]" : "top-[calc(100%+6px)]"
             }`}
@@ -216,6 +237,8 @@ export default function RecPill() {
                 {tips.tip.text}
                 {tips.tip.keys && <kbd className="ml-1.5 inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-[4px] bg-white/15 px-1 font-sans text-[10px] font-semibold leading-none text-white/80">{tips.tip.keys}</kbd>}
               </>
+            ) : audioNote || startHint ? (
+              (audioNote ?? startHint)
             ) : (
               <>
                 {rich(t("rec-esc-goes-back"), {
@@ -269,32 +292,40 @@ export default function RecPill() {
                 {t("rec-low-disk")}
               </span>
             )}
-            {s.mic && (
-              // Mute while recording: the live level fills the icon until it is muted.
-              <button
-                type="button"
-                aria-label={s.mic_muted ? t("rec-unmute") : t("rec-mute")}
-                aria-pressed={!!s.mic_muted}
-                {...tip(s.mic_muted ? t("rec-unmute") : t("rec-mute"), "mic")}
-                className={`${DARK_BTN} ${s.mic_muted ? "!text-hud-warn" : ""}`}
-                onClick={() => run("recording_toggle_mic_mute")}
-              >
-                {s.mic_muted ? I.micOff : <MicLevel />}
-              </button>
-            )}
-            {s.computer_audio && (
-              // Mute computer audio while recording, as the mic: the take goes on with silence.
-              <button
-                type="button"
-                aria-label={s.computer_audio_muted ? t("rec-unmute-computer-audio") : t("rec-mute-computer-audio")}
-                aria-pressed={!!s.computer_audio_muted}
-                data-tip={s.computer_audio_muted ? t("rec-unmute-computer-audio") : t("rec-mute-computer-audio")}
-                className={`${DARK_BTN} ${s.computer_audio_muted ? "!text-hud-warn" : ""}`}
-                onClick={() => run("recording_toggle_computer_audio_mute")}
-              >
-                {s.computer_audio_muted ? I.speakerOff : I.speaker}
-              </button>
-            )}
+            {/* Off (never on, didn't open, or lost): crossed out; a press turns it on. */}
+            <button
+              type="button"
+              aria-label={!s.mic ? t("rec-mic-off") : s.mic_muted ? t("rec-unmute") : t("rec-mute")}
+              aria-pressed={!s.mic || !!s.mic_muted}
+              {...tip(!s.mic ? t("rec-mic-off") : s.mic_muted ? t("rec-unmute") : t("rec-mute"), "mic")}
+              className={`${DARK_BTN} ${!s.mic || s.mic_muted ? "!text-hud-warn" : ""}`}
+              onClick={() => run("recording_toggle_mic_mute")}
+            >
+              {/* Mute while recording: the live level fills the icon until it is muted. */}
+              {!s.mic || s.mic_muted ? I.micOff : <MicLevel />}
+            </button>
+            <button
+              type="button"
+              aria-label={
+                !s.computer_audio
+                  ? t("rec-computer-audio-off")
+                  : s.computer_audio_muted
+                    ? t("rec-unmute-computer-audio")
+                    : t("rec-mute-computer-audio")
+              }
+              aria-pressed={!s.computer_audio || !!s.computer_audio_muted}
+              data-tip={
+                !s.computer_audio
+                  ? t("rec-computer-audio-off")
+                  : s.computer_audio_muted
+                    ? t("rec-unmute-computer-audio")
+                    : t("rec-mute-computer-audio")
+              }
+              className={`${DARK_BTN} ${!s.computer_audio || s.computer_audio_muted ? "!text-hud-warn" : ""}`}
+              onClick={() => run("recording_toggle_computer_audio_mute")}
+            >
+              {!s.computer_audio || s.computer_audio_muted ? I.speakerOff : I.speaker}
+            </button>
             <span className="mx-0.5 h-4 w-px bg-hud-sep" />
             <button
               type="button"

@@ -370,6 +370,20 @@ rec-unmute = Activar micrófono
 rec-mute-computer-audio = Silenciar audio de la computadora
 rec-unmute-computer-audio = Activar audio de la computadora
 rec-sound = Sonido
+# The pill's Mic button while the take has no mic; pressing it turns the mic on.
+rec-mic-off = Micrófono apagado · clic para activar
+rec-computer-audio-off = Audio de la computadora apagado · clic para activar
+# Shown for a few seconds when a recording starts with a source off.
+rec-start-hint-mic = Micrófono apagado · clic para activar
+rec-start-hint-computer-audio = Audio de la computadora apagado · clic para activar
+rec-start-hint-both = Micrófono y audio de la computadora apagados
+rec-mic-failed = No se pudo activar el micrófono
+rec-computer-audio-failed = No se pudo activar el audio de la computadora
+# $platform is "mac" (System Settings) or "pc" (Windows Settings).
+rec-mic-denied-tip = El acceso al micrófono está desactivado en { $platform ->
+        [mac] Configuración del Sistema
+       *[pc] Configuración de Windows
+    }
 rec-play = Reproducir
 rec-pause = Pausar
 rec-resume = Reanudar

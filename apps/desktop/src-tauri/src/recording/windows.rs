@@ -13,8 +13,9 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
-use anyhow::anyhow;
+use anyhow::{anyhow, bail};
 use scap_direct3d::{Capturer, NewCapturerError, Settings, WindowsVersion};
 use windows::Graphics::Capture::GraphicsCaptureItem;
 use windows::Win32::Graphics::Gdi::HMONITOR;
@@ -26,13 +27,18 @@ use super::windows_capture::{
 };
 use super::windows_encode::{export_range, temp_path};
 use super::windows_hooks::{ClickHook, Exclusion, Poll};
-use super::windows_writer::{spawn_writer, Opened, WriterMsg};
+use super::windows_writer::{spawn_writer, WriterMsg};
 use crate::recording::model::{Audio, Trim};
 use crate::recording::sidecar::{stem, ExportAudio, Track};
-use crate::recording::recorder::{Permission, Recorder, RecorderEvent, StartOptions, TakeInfo};
+use crate::recording::recorder::{
+    Opened, Permission, Recorder, RecorderEvent, StartOptions, TakeInfo,
+};
 
 /// The take's file in the recording's folder.
 const TAKE: &str = "take.mp4";
+/// How long a source turned on mid-take may take to open: process-loopback activation's 5 s,
+/// then the fallback to every output device.
+const ADD_TIMEOUT: Duration = Duration::from_secs(7);
 
 /// Removes the take's sidecars, finished or not (a take discarded or failed to start).
 fn remove_sidecars(dir: &Path) {
@@ -60,15 +66,6 @@ pub fn mic_devices() -> Vec<(String, String)> {
     windows_audio::mic_devices()
 }
 
-fn audio_of(opened: Opened) -> Audio {
-    match (opened.mic, opened.computer) {
-        (true, true) => Audio::Both,
-        (true, false) => Audio::Mic,
-        (false, true) => Audio::Computer,
-        (false, false) => Audio::None,
-    }
-}
-
 /// A take in progress.
 struct Active {
     dir: PathBuf,
@@ -80,8 +77,8 @@ struct Active {
     writer: Option<JoinHandle<()>>,
     hook: Option<ClickHook>,
     poll: Poll,
-    /// The audio that opened: a mic lost later is still in the take up to then.
-    audio: Audio,
+    /// The sources that were on when the take started; later ones are the writer's to say.
+    opened: Opened,
     /// Take time where the current stretch of recording started.
     stretch_start: u64,
     /// Take time of the pause, while paused.
@@ -129,6 +126,30 @@ impl WinRecorder {
 
     fn lock(&self) -> MutexGuard<'_, Option<Active>> {
         self.active.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Sends the writer a message that asks for a source and waits for its answer (at most
+    /// [`ADD_TIMEOUT`]); the audio capture answers once the source opened or failed. The
+    /// recorder's lock is let go before the wait, so a stop isn't held up. A source that opens
+    /// after the wait gave up is closed again by the capture thread.
+    fn ask_writer(
+        &self,
+        msg: impl FnOnce(Sender<anyhow::Result<()>>) -> WriterMsg,
+    ) -> anyhow::Result<()> {
+        let video = {
+            let guard = self.lock();
+            let a = guard.as_ref().ok_or_else(|| anyhow!("Nothing is recording"))?;
+            a.video.clone()
+        };
+        let (tx, rx) = mpsc::channel();
+        video
+            .send(msg(tx))
+            .map_err(|_| anyhow!("the recording writer ended"))?;
+        match rx.recv_timeout(ADD_TIMEOUT) {
+            Ok(answer) => answer,
+            Err(mpsc::RecvTimeoutError::Timeout) => bail!("the audio source took too long to open"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => bail!("the recording writer ended"),
+        }
     }
 }
 
@@ -218,10 +239,9 @@ fn start_take(dir: &Path, opts: StartOptions, events: Sender<RecorderEvent>) -> 
         }
     };
     if opts.mic_device.is_some() && !opened.mic {
-        // Blocked in privacy settings or gone: the take goes on without it; the pill drops
-        // the mic icon and the take's audio says so.
+        // Blocked in privacy settings or gone: the take goes on without it (the session reads
+        // `opened()`, and the mic can be turned on later).
         eprintln!("recording: the microphone didn't open; recording without it");
-        shared.send(RecorderEvent::MicLost);
     }
     let hook = match ClickHook::start(shared.clone()) {
         Ok(h) => Some(h),
@@ -240,7 +260,7 @@ fn start_take(dir: &Path, opts: StartOptions, events: Sender<RecorderEvent>) -> 
         writer: Some(writer),
         hook,
         poll,
-        audio: audio_of(opened),
+        opened,
         stretch_start: 0,
         paused_at: None,
     })
@@ -347,6 +367,18 @@ impl Recorder for WinRecorder {
             .map_err(|_| anyhow!("the recording writer ended"))
     }
 
+    fn add_mic(&self, device: &str) -> anyhow::Result<()> {
+        self.ask_writer(|reply| WriterMsg::AddMic(device.to_string(), reply))
+    }
+
+    fn add_computer_audio(&self) -> anyhow::Result<()> {
+        self.ask_writer(WriterMsg::AddComputer)
+    }
+
+    fn opened(&self) -> Option<Opened> {
+        self.lock().as_ref().map(|a| a.opened)
+    }
+
     fn stop(&self) -> anyhow::Result<TakeInfo> {
         let mut a = self
             .lock()
@@ -372,7 +404,11 @@ impl Recorder for WinRecorder {
             width: written.size.0,
             height: written.size.1,
             fps: a.fps,
-            audio: if written.audio { a.audio } else { Audio::None },
+            audio: if written.audio {
+                Audio::of(written.opened.mic, written.opened.computer)
+            } else {
+                Audio::None
+            },
         })
     }
 

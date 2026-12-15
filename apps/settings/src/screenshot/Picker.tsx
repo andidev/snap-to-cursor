@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { useClickKeepsFocus } from "../clickFocus";
 import { pickerMargin, pickerSize, setPickerMargin, toDisplay, type Margin } from "./edge";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -283,6 +284,7 @@ export default function Picker({ display }: { display: number }) {
     invoke("picker_cancel").catch(() => {});
   }, [close]);
 
+  useClickKeepsFocus();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       syncAlt(skipHeld(e));

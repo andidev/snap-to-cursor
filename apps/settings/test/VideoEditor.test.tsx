@@ -445,6 +445,28 @@ describe("video editor", () => {
     expect(calls("recording_done")).toHaveLength(1);
   });
 
+  it("enter_after_a_mouse_click_on_a_button_is_still_done", async () => {
+    // Chromium (Windows) and WebKitGTK focus a button a mouse click lands on, unless the
+    // mousedown's default is prevented; WebKit on the Mac never does. Enter must be Done on all.
+    await mount();
+    const gif = screen.getByRole("button", { name: "GIF" });
+    await act(async () => {
+      if (fireEvent.mouseDown(gif)) gif.focus();
+      fireEvent.mouseUp(gif);
+      fireEvent.click(gif);
+    });
+    await key("Enter", document.activeElement ?? window);
+    expect(calls("recording_done")).toEqual([["recording_done", { format: "gif" }]]);
+  });
+
+  it("a_button_reached_with_tab_still_takes_enter_itself", async () => {
+    await mount();
+    const gif = screen.getByRole("button", { name: "GIF" });
+    gif.focus();
+    await key("Enter", gif);
+    expect(calls("recording_done")).toHaveLength(0);
+  });
+
   it("the_record_shortcut_runs_done_and_asks_for_the_picker_after", async () => {
     await mount();
     await act(async () => {

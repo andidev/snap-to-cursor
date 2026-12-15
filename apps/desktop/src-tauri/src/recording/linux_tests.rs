@@ -119,6 +119,8 @@ fn drain_into(rx: &Receiver<RecorderEvent>, s: &mut Seen) {
             RecorderEvent::Click { at, t_ms } => s.clicks.push((at, t_ms)),
             RecorderEvent::SourceLost => s.other.push("source lost".into()),
             RecorderEvent::MicLost => s.other.push("mic lost".into()),
+            RecorderEvent::MicTurnOnUndone => s.other.push("mic turn-on undone".into()),
+            RecorderEvent::ComputerAudioLost => s.other.push("computer audio lost".into()),
             RecorderEvent::Failed(why) => s.other.push(format!("failed: {why}")),
         }
     }
@@ -370,6 +372,11 @@ fn sound_ms(path: &Path) -> u64 {
 
 /// Whether a file has an audio stream, by GStreamer's Discoverer.
 fn has_audio_stream(path: &Path) -> bool {
+    audio_streams(path) > 0
+}
+
+/// How many audio streams a file has.
+fn audio_streams(path: &Path) -> usize {
     use gstreamer_pbutils as pbutils;
     crate::recording::linux_gst::init().unwrap();
     let uri = gstreamer::glib::filename_to_uri(path, None).unwrap();
@@ -377,7 +384,7 @@ fn has_audio_stream(path: &Path) -> bool {
         .unwrap()
         .discover_uri(&uri)
         .expect("a readable take");
-    !info.audio_streams().is_empty()
+    info.audio_streams().len()
 }
 
 #[test]
@@ -535,4 +542,131 @@ fn lx_both_sources_write_sidecars() {
     std::thread::sleep(Duration::from_millis(600));
     r.discard();
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+/// The virtual source `vmic` (VirtualMic) the VM has.
+fn vmic() -> String {
+    mic_devices()
+        .into_iter()
+        .find(|(id, name)| id.contains("vmic") || name.contains("VirtualMic"))
+        .unwrap_or_else(|| panic!("no virtual mic listed: {:?}", mic_devices()))
+        .0
+}
+
+/// A tone playing into the default sink (what computer audio records) until dropped.
+struct Playing(std::process::Child);
+
+impl Playing {
+    fn start(wav: &Path) -> Playing {
+        Playing(
+            std::process::Command::new("pw-play")
+                .arg(wav)
+                .spawn()
+                .expect("pw-play plays the tone"),
+        )
+    }
+}
+
+impl Drop for Playing {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The take's audio decoded to 48 kHz stereo 16-bit.
+fn decode_sound(path: &Path) -> Vec<i16> {
+    use gstreamer::prelude::*;
+    use gstreamer_app as gst_app;
+    crate::recording::linux_gst::init().unwrap();
+    let launch = format!(
+        "filesrc location=\"{}\" ! matroskademux name=d d.audio_0 ! decodebin ! audioconvert ! audioresample \
+         ! audio/x-raw,format=S16LE,rate=48000,channels=2 ! appsink name=out sync=false",
+        path.display()
+    );
+    let pipeline = gstreamer::parse::launch(&launch).expect("a decoding pipeline");
+    let pipeline = pipeline.downcast::<gstreamer::Pipeline>().unwrap();
+    let sink = pipeline.by_name("out").unwrap().downcast::<gst_app::AppSink>().unwrap();
+    pipeline.set_state(gstreamer::State::Playing).expect("decoding starts");
+    let mut pcm = Vec::new();
+    while let Ok(sample) = sink.pull_sample() {
+        let map = sample.buffer().unwrap().map_readable().unwrap();
+        let bytes = map.as_slice();
+        pcm.extend((0..bytes.len() / 2).map(|i| i16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]])));
+    }
+    let _ = pipeline.set_state(gstreamer::State::Null);
+    pcm
+}
+
+/// Sources turned on during the take are in it from then on: silence before, the tone after.
+/// A mic that came on at 2 s and computer audio at 4 s both end up in the one audio track, and
+/// the sources apart last as the take.
+#[test]
+#[ignore = "needs the desktop session, the ScreenCast portal, GStreamer, a Pulse server and a virtual source named VirtualMic"]
+fn lx_sources_turned_on_mid_take_are_in_the_take() {
+    use crate::recording::sidecar::{both, path, ExportAudio, Track};
+    use crate::recording::test_tone::{rms_by_second, tone_wav};
+    let _hw = hardware();
+    let mic = vmic();
+    let tones = tempfile::tempdir().unwrap();
+    let wav = tones.path().join("tone.wav");
+    tone_wav(&wav, 9);
+    let dir = tempfile::tempdir().unwrap();
+    let r = recorder();
+    let (tx, rx) = mpsc::channel();
+    r.start(dir.path(), main_display(), tx).expect("start");
+    assert_eq!(r.opened(), Some(Opened::default()));
+    let _tone = Playing::start(&wav);
+    std::thread::sleep(Duration::from_millis(2000));
+    r.add_mic(&mic).expect("the mic turns on");
+    std::thread::sleep(Duration::from_millis(2000));
+    r.add_computer_audio().expect("computer audio turns on");
+    std::thread::sleep(Duration::from_millis(3000));
+    let info = r.stop().expect("stop");
+    let seen = drain(&rx);
+    eprintln!("take {} ms, audio {:?}", info.duration_ms, info.audio);
+    assert!(seen.other.is_empty(), "unexpected events: {:?}", seen.other);
+    assert_eq!(info.audio, Audio::Both);
+    assert!(has_audio_stream(&info.path));
+
+    let levels = rms_by_second(&decode_sound(&info.path), 48_000, 2);
+    eprintln!("levels by second: {levels:?}");
+    assert!(levels.len() >= 7, "{levels:?}");
+    for s in [0, 1] {
+        assert!(levels[s] < 0.001, "second {s} isn't silent: {levels:?}");
+    }
+    for s in [5, 6] {
+        assert!(levels[s] > 0.01, "second {s} has no sound: {levels:?}");
+    }
+
+    assert!(both(dir.path()), "{:?}", std::fs::read_dir(dir.path()).unwrap().collect::<Vec<_>>());
+    for t in [Track::Mic, Track::Computer] {
+        let ms = sound_ms(&path(dir.path(), t).unwrap());
+        assert!(ms.abs_diff(info.duration_ms) <= 100, "the {t:?} sidecar holds {ms} ms, not {}", info.duration_ms);
+    }
+    let out = dir.path().join(format!("out.{}", r.video_ext()));
+    let trim = Trim { start_ms: 0, end_ms: info.duration_ms };
+    r.export_mp4(&info.path, trim, &ExportAudio::Take, &out, &|_| {}).expect("an export");
+    assert_eq!(audio_streams(&out), 1, "one audio track in the export");
+}
+
+/// Every take has its audio track, silent when nothing was on; the export without sound has
+/// none.
+#[test]
+#[ignore = "needs the desktop session, the ScreenCast portal, GStreamer and a Pulse server"]
+fn lx_take_without_sound_exports_silent() {
+    use crate::recording::sidecar::ExportAudio;
+    let _hw = hardware();
+    let dir = tempfile::tempdir().unwrap();
+    let r = recorder();
+    let (info, seen) = record(&r, dir.path(), main_display(), &[(1500, false)]);
+    assert!(seen.other.is_empty(), "unexpected events: {:?}", seen.other);
+    assert_eq!(info.audio, Audio::None);
+    assert!(has_audio_stream(&info.path), "the take has no audio track");
+    let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, vec![std::ffi::OsString::from("take.webm")]);
+    let out = dir.path().join(format!("out.{}", r.video_ext()));
+    let trim = Trim { start_ms: 0, end_ms: info.duration_ms };
+    r.export_mp4(&info.path, trim, &ExportAudio::Silent, &out, &|_| {}).expect("a silent export");
+    assert!(!has_audio_stream(&out), "the silent export has sound");
 }
