@@ -83,9 +83,15 @@ export function connectEvents(
         () => null,
       );
       const res = await Promise.race([probe, timeout]);
-      // Only the computer saying it doesn't know this phone means unpaired.
+      // Only the computer saying it doesn't know this phone means unpaired. The key is forgotten
+      // by now; a #p= this page was opened with may be the new QR code's (Unpair all or Remove
+      // while the phone was away, then a scan), so pair with it once. A refused one is dropped.
       if (res?.reason === "unknown_phone") {
-        if (!stopped) onState("unpaired");
+        if (stopped) return;
+        const again = await pairFromUrl().catch(() => "none" as const);
+        if (stopped) return;
+        if (again === "paired") open();
+        else onState("unpaired");
         return;
       }
     } finally {
