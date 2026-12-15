@@ -616,15 +616,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let uploads = Uploads::with_timing(
             dir.path().to_path_buf(),
-            Duration::from_millis(100),
+            // Idle after 1 s. A sleep is never shorter than asked, so `old` (1.2 s untouched)
+            // is always idle; `fresh` (touched ~0.6 s before the sweep) keeps 0.4 s of room for
+            // a slow CI machine, where 40 ms of room wasn't enough.
+            Duration::from_millis(1000),
             SWEEP_EVERY,
         );
         let old = uploads.create("p", meta(), 3).unwrap();
         let fresh = uploads.create("p", meta(), 3).unwrap();
         assert_eq!(old.len(), ID_LEN);
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
         assert!(uploads.write(&fresh, "p", 0, b"abc").await.unwrap());
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
         uploads.sweep();
         assert!(uploads.status(&old, "p").is_none());
         assert!(!uploads.part(&old).exists());
