@@ -177,6 +177,24 @@ pub enum Pressed {
     Asking,
 }
 
+/// Why a source the owner pressed stayed off: the pill's tip says so for [`AUDIO_NOTE_MS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioNote {
+    MicFailed,
+    ComputerFailed,
+    MicDenied,
+}
+
+/// How long an [`AudioNote`] shows (ms).
+pub const AUDIO_NOTE_MS: u64 = 4_000;
+
+/// The sources a restarted take starts with beyond the settings' (what the take had turned on).
+struct StartAudio {
+    mic_device: Option<String>,
+    computer_audio: bool,
+}
+
 /// A sound source of a take.
 #[derive(Clone, Copy)]
 enum Sound {
@@ -203,6 +221,11 @@ struct Take {
     mic_opening: Option<u64>,
     /// The mic was lost while it was being turned on: when (take time).
     mic_lost_opening: Option<u64>,
+    /// The mic's permission was asked for by a press and the answer is awaited (the ticker
+    /// turns the mic on once it is allowed).
+    mic_asking: bool,
+    /// The latest reason a pressed source stayed off, and when (session clock, ms).
+    note: Option<(AudioNote, u64)>,
     /// The take's mic device (`"default"` the system's), while it has one.
     mic_device: Option<String>,
     /// The mic is muted (the pill's Mic button): the take goes on with silence.
@@ -650,12 +673,50 @@ impl RecSession {
         );
         let t = st.take.as_mut().ok_or_else(|| anyhow::anyhow!("Nothing is recording"))?;
         if !t.mic {
-            return self.turn_on(st, Sound::Mic);
+            return self.press_mic_on(st);
         }
         let muted = !t.mic_muted;
         self.recorder.set_mic_muted(muted)?;
         t.mic_muted = muted;
         Ok(if muted { Pressed::Muted } else { Pressed::Unmuted })
+    }
+
+    /// A press on an off mic: by the permission, turns it on, asks for it (once; the ticker
+    /// turns the mic on when it is allowed) or says it is denied. Decided here, under the lock,
+    /// so no device is opened without it being allowed. Takes the lock the caller holds.
+    fn press_mic_on(&self, mut st: MutexGuard<'_, State>) -> anyhow::Result<Pressed> {
+        let now = self.clock.now_ms();
+        let permission = self.recorder.mic_permission();
+        let t = st.take.as_mut().ok_or_else(|| anyhow::anyhow!("Nothing is recording"))?;
+        match permission {
+            Permission::Allowed => {
+                t.mic_asking = false;
+                self.turn_on(st, Sound::Mic)
+            }
+            Permission::NotAsked => {
+                if !t.mic_asking {
+                    t.mic_asking = true;
+                    self.recorder.request_mic();
+                }
+                Ok(Pressed::Asking)
+            }
+            Permission::Denied => {
+                t.mic_asking = false;
+                t.note = Some((AudioNote::MicDenied, now));
+                anyhow::bail!("Microphone access is off")
+            }
+        }
+    }
+
+    /// The reason the latest press on a source did nothing, while it is younger than
+    /// [`AUDIO_NOTE_MS`]; `None` with no take recording.
+    pub fn audio_note(&self) -> Option<AudioNote> {
+        let st = self.lock();
+        if !matches!(st.phase, Phase::Recording | Phase::Paused) {
+            return None;
+        }
+        let (note, at) = st.take.as_ref()?.note?;
+        (self.clock.now_ms().saturating_sub(at) < AUDIO_NOTE_MS).then_some(note)
     }
 
     /// Turns `sound` on mid-take, without holding the session while the recorder opens it
@@ -698,7 +759,17 @@ impl RecSession {
             Sound::Computer => t.computer_opening = None,
         }
         let lost = t.mic_lost_opening.take();
-        let device = opened?;
+        let device = match opened {
+            Ok(device) => device,
+            Err(e) => {
+                let note = match sound {
+                    Sound::Mic => AudioNote::MicFailed,
+                    Sound::Computer => AudioNote::ComputerFailed,
+                };
+                t.note = Some((note, self.clock.now_ms()));
+                return Err(e);
+            }
+        };
         match sound {
             Sound::Mic => {
                 t.mic = true;
@@ -825,7 +896,7 @@ impl RecSession {
             _ => anyhow::bail!("Nothing is ready to record"),
         }
         let source = st.source.clone().expect("a source while ready");
-        self.start_take(&mut st, source)
+        self.start_take(&mut st, source, None)
     }
 
     /// The screenshot or record shortcut while waiting for the start key or counting down:
@@ -851,7 +922,12 @@ impl RecSession {
 
     /// A fresh `rec_` folder with a Pending record, then the recorder. On failure the folder
     /// goes and the session is Ready again.
-    fn start_take(&self, st: &mut State, source: Source) -> anyhow::Result<()> {
+    fn start_take(
+        &self,
+        st: &mut State,
+        source: Source,
+        carry: Option<StartAudio>,
+    ) -> anyhow::Result<()> {
         st.source = Some(source.clone());
         st.takes += 1;
         self.set_phase(st, Phase::Ready);
@@ -860,15 +936,19 @@ impl RecSession {
         let mut record = new_record(&dir, &source, cfg.format);
         record.media.as_mut().expect("media").clicks_unseen = !self.recorder.sees_clicks();
         // A mic not allowed (denied, or not asked yet) is left off: the recording still works.
+        // A restart carries what the take had turned on (`carry`) beyond the settings.
+        let (carried_mic, carried_computer) =
+            carry.map_or((None, false), |c| (c.mic_device, c.computer_audio));
         let mic_device = cfg
             .mic_device
+            .or(carried_mic)
             .filter(|_| self.recorder.mic_permission() == Permission::Allowed);
         let mic_asked = mic_device.is_some();
         let opts = StartOptions {
             source,
             fps: FPS,
             mic_device: mic_device.clone(),
-            computer_audio: cfg.computer_audio,
+            computer_audio: cfg.computer_audio || carried_computer,
             show_clicks: cfg.show_clicks,
             // The controls, the ⌘⇧1 picker should a screenshot be taken meanwhile, and the
             // capture card.
@@ -906,7 +986,8 @@ impl RecSession {
         // A source the recorder couldn't open is off, as one that was never asked for.
         let opened = self.recorder.opened();
         let mic = mic_asked && opened.is_none_or(|o| o.mic);
-        let computer_audio = cfg.computer_audio && opened.is_none_or(|o| o.computer);
+        let computer_audio =
+            (cfg.computer_audio || carried_computer) && opened.is_none_or(|o| o.computer);
         let mic_device = mic_device.filter(|_| mic);
         st.gen += 1;
         st.disk_warning = false;
@@ -921,6 +1002,8 @@ impl RecSession {
             had_mic: mic,
             mic_opening: None,
             mic_lost_opening: None,
+            mic_asking: false,
+            note: None,
             mic_device,
             mic_muted: false,
             computer_audio,
@@ -1245,9 +1328,21 @@ impl RecSession {
                 self.recorder.discard();
                 let source = st.take.as_ref().map(|t| t.record.media.as_ref());
                 let source = source.flatten().map(|m| m.source.clone());
+                // A source turned on during the take stays on in the take Restart starts.
+                let carry = st.take.as_ref().map(|t| {
+                    let started = |at: Option<u64>| at.is_some();
+                    let m = t.record.media.as_ref();
+                    StartAudio {
+                        mic_device: t
+                            .mic_device
+                            .clone()
+                            .filter(|_| started(m.and_then(|m| m.mic_started_ms))),
+                        computer_audio: started(m.and_then(|m| m.computer_started_ms)),
+                    }
+                });
                 self.drop_take(st);
                 if let Some(source) = source {
-                    if let Err(e) = self.start_take(st, source) {
+                    if let Err(e) = self.start_take(st, source, carry) {
                         eprintln!("restarting the recording failed: {e:#}");
                     }
                 }
@@ -1401,6 +1496,29 @@ impl RecSession {
                 eprintln!("stopping on low disk failed: {e:#}");
             }
             return false;
+        }
+        // A press asked for the mic's permission: the answer turns the mic on, or says no.
+        if st.take.as_ref().is_some_and(|t| t.mic_asking) {
+            let now = self.clock.now_ms();
+            match self.recorder.mic_permission() {
+                Permission::NotAsked => {}
+                Permission::Allowed => {
+                    if let Some(t) = st.take.as_mut() {
+                        t.mic_asking = false;
+                    }
+                    // A failure sets its own note.
+                    if let Err(e) = self.turn_on(st, Sound::Mic) {
+                        eprintln!("turning the mic on failed: {e:#}");
+                    }
+                    return true;
+                }
+                Permission::Denied => {
+                    if let Some(t) = st.take.as_mut() {
+                        t.mic_asking = false;
+                        t.note = Some((AudioNote::MicDenied, now));
+                    }
+                }
+            }
         }
         true
     }
@@ -1689,7 +1807,7 @@ impl RecSession {
             (Format::Gif, Some(index)) => gif::encode(index, trim, &part, &progress)?,
             (Format::Gif, None) => anyhow::bail!("the recording has no frames for a GIF"),
             (Format::Mp4, _) => {
-                let audio = sidecar::export_audio(dir, media.muted)?;
+                let audio = sidecar::export_audio(dir, media.audio, media.muted)?;
                 self.recorder.export_mp4(
                     &crate::recording::take_path(dir),
                     trim,
@@ -1903,6 +2021,8 @@ impl RecSession {
             had_mic: false,
             mic_opening: None,
             mic_lost_opening: None,
+            mic_asking: false,
+            note: None,
             mic_device: None,
             mic_muted: false,
             computer_audio: false,
@@ -1954,6 +2074,8 @@ impl RecSession {
             had_mic: false,
             mic_opening: None,
             mic_lost_opening: None,
+            mic_asking: false,
+            note: None,
             mic_device: None,
             mic_muted: false,
             computer_audio: false,
@@ -2147,6 +2269,8 @@ mod tests {
         added_mic: Mutex<Vec<String>>,
         /// How many `add_computer_audio` calls succeeded.
         added_computer: AtomicUsize,
+        /// How many `request_mic` calls there were.
+        requested: AtomicUsize,
         /// `add_mic` and `add_computer_audio` fail with this.
         fail_add: Mutex<Option<String>>,
         /// What `opened` says after start; `None` is all of them.
@@ -2194,7 +2318,9 @@ mod tests {
         fn mic_permission(&self) -> Permission {
             self.mic.lock().unwrap().unwrap_or(Permission::Allowed)
         }
-        fn request_mic(&self) {}
+        fn request_mic(&self) {
+            self.requested.fetch_add(1, Ordering::SeqCst);
+        }
         fn start(
             &self,
             dir: &Path,
@@ -2876,6 +3002,118 @@ mod tests {
         assert_eq!((m.mic_started_ms, m.mic_stopped_ms), (None, Some(3_000)));
     }
 
+    #[test]
+    fn an_unasked_mic_asks_and_turns_on_once_allowed() {
+        let r = rig();
+        *r.rec.mic.lock().unwrap() = Some(Permission::NotAsked);
+        start(&r);
+        assert_eq!(r.s.toggle_mic().unwrap(), Pressed::Asking);
+        // A second press asks once.
+        assert_eq!(r.s.toggle_mic().unwrap(), Pressed::Asking);
+        assert_eq!(r.rec.requested.load(Ordering::SeqCst), 1);
+        r.s.tick();
+        assert_eq!(r.s.recording_mic(), Some(false));
+        *r.rec.mic.lock().unwrap() = Some(Permission::Allowed);
+        r.s.tick();
+        assert_eq!(r.s.recording_mic(), Some(true));
+        assert_eq!(*r.rec.added_mic.lock().unwrap(), vec!["default".to_string()]);
+    }
+
+    #[test]
+    fn a_denied_answer_leaves_the_mic_off_with_its_note() {
+        let r = rig();
+        *r.rec.mic.lock().unwrap() = Some(Permission::NotAsked);
+        start(&r);
+        assert_eq!(r.s.toggle_mic().unwrap(), Pressed::Asking);
+        *r.rec.mic.lock().unwrap() = Some(Permission::Denied);
+        r.s.tick();
+        assert_eq!(r.s.recording_mic(), Some(false));
+        assert_eq!(r.s.audio_note(), Some(AudioNote::MicDenied));
+        assert!(r.rec.added_mic.lock().unwrap().is_empty());
+        r.clock.advance(AUDIO_NOTE_MS);
+        assert_eq!(r.s.audio_note(), None);
+    }
+
+    #[test]
+    fn a_denied_mic_says_so_and_asks_nothing() {
+        let r = rig();
+        *r.rec.mic.lock().unwrap() = Some(Permission::Denied);
+        start(&r);
+        assert!(r.s.toggle_mic().is_err());
+        assert_eq!(r.s.audio_note(), Some(AudioNote::MicDenied));
+        assert_eq!(r.rec.requested.load(Ordering::SeqCst), 0);
+        assert!(r.rec.added_mic.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_failed_turn_on_shows_its_note_for_four_seconds() {
+        let r = rig();
+        start(&r);
+        assert_eq!(r.s.audio_note(), None);
+        *r.rec.fail_add.lock().unwrap() = Some("no device".into());
+        assert!(r.s.toggle_mic().is_err());
+        assert_eq!(r.s.audio_note(), Some(AudioNote::MicFailed));
+        r.clock.advance(3_999);
+        assert_eq!(r.s.audio_note(), Some(AudioNote::MicFailed));
+        r.clock.advance(1);
+        assert_eq!(r.s.audio_note(), None);
+        assert!(r.s.toggle_computer_audio().is_err());
+        assert_eq!(r.s.audio_note(), Some(AudioNote::ComputerFailed));
+        assert_eq!(r.s.recording_mic(), Some(false));
+        r.s.stop().unwrap();
+        assert_eq!(r.s.audio_note(), None);
+    }
+
+    #[test]
+    fn restart_keeps_a_source_turned_on_mid_take() {
+        let r = rig();
+        r.settings
+            .update(|c| c.last_mic_device = Some("usb-1".into()))
+            .unwrap();
+        start(&r);
+        r.s.toggle_mic().unwrap();
+        r.s.toggle_computer_audio().unwrap();
+        r.clock.advance(3_000);
+        assert_eq!(r.s.restart(), Ask::None);
+        let opts = r.rec.opts.lock().unwrap().clone().unwrap();
+        assert_eq!(
+            (opts.mic_device.as_deref(), opts.computer_audio),
+            (Some("usb-1"), true)
+        );
+        r.s.discard();
+        start(&r);
+        let opts = r.rec.opts.lock().unwrap().clone().unwrap();
+        assert_eq!((opts.mic_device, opts.computer_audio), (None, false));
+    }
+
+    #[test]
+    fn restart_without_the_device_any_more_records_without_it() {
+        let r = rig();
+        start(&r);
+        r.s.toggle_mic().unwrap();
+        r.s.toggle_computer_audio().unwrap();
+        *r.rec.opened.lock().unwrap() = Some(Opened {
+            mic: false,
+            computer: true,
+        });
+        r.clock.advance(3_000);
+        assert_eq!(r.s.restart(), Ask::None);
+        assert_eq!(r.s.recording_mic(), Some(false));
+        assert_eq!(r.s.recording_computer_audio(), Some(true));
+    }
+
+    #[test]
+    fn a_take_without_sound_exports_silent() {
+        let r = rig();
+        take(&r, 5_000);
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert_eq!(
+            r.rec.exported_audio.lock().unwrap().clone(),
+            Some(ExportAudio::Silent)
+        );
+    }
+
     /// Holds the recorder's next turn-on; a press runs on its own thread. Returns the thread
     /// and the sender that lets the turn-on finish.
     fn press_held(
@@ -3276,6 +3514,10 @@ mod tests {
     #[test]
     fn set_muted_needs_both_sidecars() {
         let r = rig();
+        r.settings.update(|c| c.computer_audio = true).unwrap();
+        r.settings
+            .update(|c| c.mic_device = Some("usb-1".into()))
+            .unwrap();
         let (dir, _) = take(&r, 5_000);
         let m = Muted {
             mic: true,
@@ -3425,6 +3667,10 @@ mod tests {
     #[test]
     fn a_reopened_take_exports_with_its_saved_mute() {
         let r = rig();
+        r.settings.update(|c| c.computer_audio = true).unwrap();
+        r.settings
+            .update(|c| c.mic_device = Some("usb-1".into()))
+            .unwrap();
         *r.rec.fail_export.lock().unwrap() = Some("disk full".into());
         let (dir, _) = take(&r, 5_000);
         std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
@@ -3485,6 +3731,10 @@ mod tests {
     #[test]
     fn a_missing_kept_sidecar_fails_the_export() {
         let r = rig();
+        r.settings.update(|c| c.computer_audio = true).unwrap();
+        r.settings
+            .update(|c| c.mic_device = Some("usb-1".into()))
+            .unwrap();
         let (dir, _) = take(&r, 5_000);
         std::fs::write(dir.join("mic.m4a"), b"x").unwrap();
         std::fs::write(dir.join("computer.m4a"), b"x").unwrap();
