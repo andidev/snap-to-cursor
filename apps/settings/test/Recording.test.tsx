@@ -156,22 +156,17 @@ describe("ready control", () => {
 
   it("before_a_take_the_sound_toggles_sit_where_the_pickers_were", async () => {
     await mount(<Ready />);
-    // Screen center, bottom: the picker's options row. Without a Dock, the echo note sits 6 pt
-    // above the screen's edge and the toggles over it.
-    await push(state({ phase: "countdown", start: "key", speakers: true, mic: true, computer_audio: true }));
+    // Screen center, bottom: the picker's options row.
+    await push(state({ phase: "countdown", start: "key", mic: true, computer_audio: true }));
     const stack = () => screen.getByTestId("ready-sound");
     expect(stack().style.left).toBe("640px");
     expect(stack().style.bottom).toBe("44px");
-    // The echo note goes right under them, where the picker shows it.
-    expect(screen.getByTestId("echo-note").style.bottom).toBe("6px");
     // The key's hint stays under the key, in the area.
     expect(screen.getByTestId("countdown").textContent).toContain("Any key starts");
     expect(stack().textContent).not.toContain("Any key");
-    // With a Dock: the toggles 6 pt above where it starts (a full-height window's bottom edge),
-    // the note 6 pt below that, over the Dock.
-    await push(state({ phase: "countdown", start: "key", dock: 70, speakers: true, mic: true, computer_audio: true }));
+    // With a Dock: the toggles 6 pt above where it starts (a full-height window's bottom edge).
+    await push(state({ phase: "countdown", start: "key", dock: 70, mic: true, computer_audio: true }));
     expect(stack().style.bottom).toBe("76px");
-    expect(screen.getByTestId("echo-note").style.bottom).toBe("38px");
   });
 
   it("the_wait_shows_the_size_and_that_corners_resize", async () => {
@@ -346,17 +341,6 @@ describe("ready control", () => {
     expect(btn().getAttribute("aria-pressed")).toBe("true");
     expect(btn().className).not.toMatch(/text-hud-dim/);
     expect(calls("recording_toggle_computer_audio")).toHaveLength(1);
-  });
-
-  it("computer_audio_warns_of_echo_on_speakers", async () => {
-    await mount(<Ready />);
-    const btn = () => screen.getByRole("button", { name: /Computer audio/ });
-    await push(state({ computer_audio: true, speakers: false }));
-    expect(btn().className).not.toMatch(/text-hud-caution/);
-    await push(state({ computer_audio: true, speakers: true }));
-    expect(btn().className).toMatch(/text-hud-caution/);
-    expect(btn().getAttribute("title")).toMatch(/Use headphones/);
-    expect(screen.getByTestId("echo-note").textContent).toBe("Speakers on: may echo. Use headphones");
   });
 
   it("enter_records_and_esc_cancels", async () => {

@@ -94,8 +94,6 @@ pub struct StatePayload {
     /// The take's computer audio is muted (the pill's Speaker button); false with no take
     /// recording.
     pub computer_audio_muted: bool,
-    /// Mic and computer audio are both on and the output is speakers: the call may echo.
-    pub speakers: bool,
     pub show_clicks: bool,
     /// The recorder sees clicks: the ready control offers Show clicks only then.
     pub clicks: bool,
@@ -324,12 +322,6 @@ impl Recording {
             mic_permission: self.mic_permission_name(),
             computer_audio: self.session.recording_computer_audio().unwrap_or(cfg.computer_audio),
             computer_audio_muted: self.session.recording_computer_audio_muted(),
-            // Asked only when it matters: off the recording, with both sources on. The countdown
-            // too: a key start waits in it, with the same Mic and Computer audio buttons.
-            speakers: cfg.computer_audio
-                && cfg.mic_device.is_some()
-                && matches!(phase, Phase::Idle | Phase::Ready | Phase::Countdown)
-                && self.recorder.output_is_speakers(),
             show_clicks: cfg.show_clicks,
             clicks: self.recorder.sees_clicks(),
             video_label: video_label(self.recorder.as_ref()),
@@ -4091,7 +4083,6 @@ mod tests {
             mic_permission: "allowed",
             computer_audio: false,
             computer_audio_muted: false,
-            speakers: false,
             show_clicks: true,
             clicks: true,
             video_label: "MP4",
@@ -4119,7 +4110,6 @@ mod tests {
             "mic_permission",
             "computer_audio",
             "computer_audio_muted",
-            "speakers",
         ] {
             assert!(v.get(k).is_some(), "{k}");
         }

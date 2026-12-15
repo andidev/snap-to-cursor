@@ -323,9 +323,6 @@ picker-mic-off = 麦克风已关闭（点击打开）
 picker-computer-audio = 电脑音频
 picker-computer-audio-on = 电脑音频已打开：录制应用的声音，例如通话中的其他人（点击关闭）
 picker-computer-audio-off = 电脑音频已关闭：点击以录制应用的声音，例如通话中的其他人
-picker-computer-audio-echo = 正在使用扬声器：麦克风也会录到通话声音，可能产生回声。请使用耳机
-# Under the Mic and Computer audio buttons when the Mac plays through speakers.
-rec-echo-note = 正在使用扬声器：可能有回声。请使用耳机
 picker-show-clicks = 显示点击
 picker-show-clicks-hint = 显示点击：在视频中你点击的位置画一个圆环。智能体始终会以文字形式收到点击信息。
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.

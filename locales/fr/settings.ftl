@@ -323,9 +323,6 @@ picker-mic-off = Micro désactivé (cliquez pour activer)
 picker-computer-audio = Audio de l’ordinateur
 picker-computer-audio-on = Audio de l’ordinateur activé : le son des apps, comme les autres dans un appel (cliquez pour désactiver)
 picker-computer-audio-off = Audio de l’ordinateur désactivé : cliquez pour enregistrer le son des apps, comme les autres dans un appel
-picker-computer-audio-echo = Haut-parleurs actifs : le micro entend aussi l’appel, il peut y avoir de l’écho. Utilisez un casque
-# Under the Mic and Computer audio buttons when the Mac plays through speakers.
-rec-echo-note = Haut-parleurs actifs : risque d’écho. Utilisez un casque
 picker-show-clicks = Afficher les clics
 picker-show-clicks-hint = Afficher les clics : dessine un cercle dans la vidéo là où vous cliquez. Les agents reçoivent toujours les clics sous forme de texte.
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.

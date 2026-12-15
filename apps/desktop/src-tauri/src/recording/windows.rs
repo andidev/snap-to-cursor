@@ -255,9 +255,6 @@ impl Recorder for WinRecorder {
         windows_audio::mic_permission()
     }
 
-    fn output_is_speakers(&self) -> bool {
-        windows_audio::output_is_speakers()
-    }
 
     /// Windows has no prompt: the privacy setting is changed in Settings.
     fn request_mic(&self) {}

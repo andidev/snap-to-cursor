@@ -27,8 +27,7 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK,
     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIOCLIENT_ACTIVATION_PARAMS,
     AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
-    AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, DEVICE_STATE_ACTIVE, DigitalAudioDisplayDevice,
-    PKEY_AudioEndpoint_FormFactor, Speakers,
+    AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, DEVICE_STATE_ACTIVE,
     PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
     WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0,
 };
@@ -38,7 +37,7 @@ use windows::Win32::System::Com::StructuredStorage::{
 use windows::Win32::System::Com::{
     CoCreateInstance, CoTaskMemFree, IAgileObject, IAgileObject_Impl, BLOB, CLSCTX_ALL, STGM_READ,
 };
-use windows::Win32::System::Variant::{VT_BLOB, VT_UI4};
+use windows::Win32::System::Variant::VT_BLOB;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
 
 use crate::platform::Com;
@@ -91,32 +90,6 @@ pub fn mic_devices() -> Vec<(String, String)> {
                 Some((id, name))
             })
             .collect()
-    }
-}
-
-/// The default output device is speakers (a laptop's, external ones or a display's), not
-/// headphones or a headset: by its endpoint form factor.
-pub fn output_is_speakers() -> bool {
-    let Ok(_com) = Com::init() else {
-        return false;
-    };
-    // SAFETY: COM is initialised for this thread; the property value is read for its u32 when
-    // it is one and then cleared.
-    unsafe {
-        let Ok(device) = enumerator().and_then(|e| e.GetDefaultAudioEndpoint(eRender, eConsole))
-        else {
-            return false;
-        };
-        let Ok(store) = device.OpenPropertyStore(STGM_READ) else {
-            return false;
-        };
-        let Ok(mut value) = store.GetValue(&PKEY_AudioEndpoint_FormFactor) else {
-            return false;
-        };
-        let form = (value.Anonymous.Anonymous.vt == VT_UI4)
-            .then(|| value.Anonymous.Anonymous.Anonymous.ulVal);
-        let _ = PropVariantClear(&mut value);
-        form.is_some_and(|f| f == Speakers.0 as u32 || f == DigitalAudioDisplayDevice.0 as u32)
     }
 }
 

@@ -336,9 +336,6 @@ picker-mic-off = Microphone off (click to turn on)
 picker-computer-audio = Computer audio
 picker-computer-audio-on = Computer audio on: sound from apps, like the others in a call (click for off)
 picker-computer-audio-off = Computer audio off: click to record sound from apps, like the others in a call
-picker-computer-audio-echo = Speakers on: the mic hears the call too, so it may echo. Use headphones
-# Under the Mic and Computer audio buttons when the Mac plays through speakers.
-rec-echo-note = Speakers on: may echo. Use headphones
 picker-show-clicks = Show clicks
 picker-show-clicks-hint = Show clicks: draws a ring where you click into the video. Agents always get the clicks as text.
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.

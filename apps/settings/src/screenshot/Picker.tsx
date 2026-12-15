@@ -3,7 +3,7 @@ import { pickerMargin, pickerSize, setPickerMargin, toDisplay, type Margin } fro
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { PickerHighlight } from "./PickerHighlight";
-import { EchoNote, HudToggle, soundRows, I, Icon, KEYBOARD, MIN_RECORD_PT, micIcon, nextStart, useRecordingState, type Source, type StatePayload } from "../recording/state";
+import { HudToggle, soundRows, I, Icon, KEYBOARD, MIN_RECORD_PT, micIcon, nextStart, useRecordingState, type Source, type StatePayload } from "../recording/state";
 import { shortcutSymbols } from "./shortcut";
 import { rich, type TFn } from "@snaptocursor/i18n";
 import { useT } from "../i18n";
@@ -745,11 +745,10 @@ function Toolbar({
         />
         <HudToggle
           on={s.computer_audio}
-          tone={s.speakers ? "caution" : undefined}
           icon={s.computer_audio ? I.speaker : I.speakerOff}
           label={t("picker-computer-audio")}
           title={tip(
-            s.speakers ? t("picker-computer-audio-echo") : s.computer_audio ? t("picker-computer-audio-on") : t("picker-computer-audio-off"),
+            s.computer_audio ? t("picker-computer-audio-on") : t("picker-computer-audio-off"),
             "A",
           )}
           onClick={toggleComputerAudio}
@@ -836,10 +835,6 @@ function Toolbar({
         </>,
       )}
       {video && mode === "video" && rec && bar("toolbar-options", soundRows(dock).toggles, recToggles(rec))}
-      {/* Speakers with mic and computer audio on: said in words right under the toggles. */}
-      {video && mode === "video" && rec?.speakers && (
-        <EchoNote className="pointer-events-none absolute -translate-x-1/2" style={{ left: "50%", bottom: soundRows(dock).note }} />
-      )}
     </>
   );
 }
