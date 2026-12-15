@@ -6,6 +6,8 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-15
+
 ### Added
 
 - **SnapToCursor speaks Español, Português (Brasil), Deutsch, Français, 日本語, 简体中文 and Svenska.** The
@@ -26,6 +28,11 @@ All notable changes to SnapToCursor are listed here. The format follows
   seen, a Remove button for each, and Unpair all. A notification says when a new phone pairs.
 - **Edit from the card**: the card after a screenshot has Edit, and so do phone photos and videos.
   Hold Alt (⌘ on the Mac) as you pick to skip the editor; Edit is still there on the card.
+- **Turn the mic or computer audio on during a take**: a source that was off when the recording
+  started can be turned on from the pill, or with **Turn On Microphone** in the menu bar or tray
+  menu. While paused, it comes on with the resume. If it can't open, the pill says why.
+- The video editor's bar has Mic and Computer audio buttons, which mute the same way as the
+  buttons beside the sound lanes.
 
 ### Changed
 
@@ -38,8 +45,15 @@ All notable changes to SnapToCursor are listed here. The format follows
 - Photos, videos and files from the phone go up in 4 MiB pieces that resume after a dropped
   connection ("Waiting for the network…").
 - Mic and Computer audio are one toggle each, the same on every screen, and can be set before a
-  take; with the speakers on, a warning says the mic may pick them up. Discard is a trash can that
-  always asks first.
+  take. Discard is a trash can that always asks first.
+- **Clicking a window in the video picker records the area it covers**, which stays put if the
+  window moves, so whatever comes up on top of it (a screenshot's picker and editor included) is
+  in the video. ⇧-click records the window alone, as a click did before.
+- A screenshot taken while recording shows in the video; the recording controls stay out of the
+  screenshot on the Mac too, as on Windows.
+- Mac: a take set to use a mic that isn't connected (say, AirPods used last time) starts without
+  it, and the picker and the waiting screen say the mic isn't connected. Before, it recorded
+  silence from it.
 - The card fades out over a second, stays while the pointer is on it and a second after it
   leaves, and a new capture closes cards that are done.
 - In the video editor, double-click the filmstrip to keep the whole clip; dragging a range is
@@ -67,6 +81,14 @@ All notable changes to SnapToCursor are listed here. The format follows
 - macOS: recording a window keeps every app's computer audio, and an MP4 exported after switching
   the source has one audio track.
 - In the picker, a drag to the screen's edge reaches the edge.
+- Pressing the screenshot shortcut while an editor is open takes the editor whole; on Windows it
+  was caught fading out.
+- Windows: pressing and letting go of Alt alone in the picker froze its hint until a click.
+- Windows: the video editor opens clear of the taskbar, and on the right display when displays
+  have different scales.
+- Windows: with a save folder written with `/`, clicking the card opened the Desktop instead of
+  selecting the file.
+- The countdown's number sits in the middle of its circle.
 
 ### Security
 
