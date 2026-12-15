@@ -1,5 +1,6 @@
 //! Win32 details of the screenshot windows: the picker overlays above everything (the taskbar
-//! included), exactly over one display in physical pixels and never in a capture; windows
+//! included), exactly over one display in physical pixels and out of captures while the screen
+//! is grabbed (a recording sees them after); windows
 //! placed in physical pixels; and giving the keyboard back to the app that had it before the
 //! shortcut.
 
@@ -9,7 +10,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, IsWindow, LoadCursorW, SetCursor, SetForegroundWindow,
     SetWindowDisplayAffinity, SetWindowPos, HWND_TOPMOST, IDC_CROSS, SWP_NOACTIVATE,
-    SWP_NOOWNERZORDER, WDA_EXCLUDEFROMCAPTURE,
+    SWP_NOOWNERZORDER, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
 };
 
 use super::windows_rules::PhysRect;
@@ -41,6 +42,15 @@ pub fn configure(window: HWND, frame: PhysRect) {
         ) {
             eprintln!("screenshot: could not place the overlay: {e}");
         }
+    }
+}
+
+/// Lets other captures (a recording, a screen share) see an overlay again, once the grab it was
+/// kept out of is done. [`configure`] keeps it out again before the next grab.
+pub fn allow_capture(window: HWND) {
+    // SAFETY: a plain call on a live window handle; a failure leaves it out of captures.
+    if let Err(e) = unsafe { SetWindowDisplayAffinity(window, WDA_NONE) } {
+        eprintln!("screenshot: could not let captures see the overlay: {e}");
     }
 }
 

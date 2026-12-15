@@ -290,6 +290,8 @@ picker-hint = <b>Klicka:</b> { $target ->
     }
 # Under the hint. $key is the skip-editor key as this OS writes it (⌘ on the Mac, Alt elsewhere). Keep <b> and </b> around it.
 picker-skip-hint = <b>{ $key }:</b> hoppa över redigeraren
+picker-window-only-hint = <b>{ $key }-klick:</b> bara det här fönstret, inget ovanpå
+picker-window-only-held = Klicka för att spela in bara det här fönstret, inget ovanpå
 # Shown instead while that key is down. $then: "records" when the pick starts a recording, else "nothing".
 picker-skip-held = { $then ->
         [records] Släpp för att spela in, ingen redigerare efteråt
@@ -313,9 +315,6 @@ picker-mic-off = Mikrofon av (klicka för att slå på)
 picker-computer-audio = Datorljud
 picker-computer-audio-on = Datorljud på: ljud från appar, som de andra i ett samtal (klicka för Av)
 picker-computer-audio-off = Datorljud av: klicka för att spela in ljud från appar, som de andra i ett samtal
-picker-computer-audio-echo = Högtalare på: mikrofonen hör samtalet också, så det kan eka. Använd hörlurar
-# Under the Mic and Computer audio buttons when the Mac plays through speakers.
-rec-echo-note = Högtalare på: kan eka. Använd hörlurar
 picker-show-clicks = Visa klick
 picker-show-clicks-hint = Visa klick: ritar en ring i videon där du klickar. Agenter får alltid klicken som text.
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
@@ -370,6 +369,7 @@ rec-mute = Stäng av mikrofonen
 rec-unmute = Slå på mikrofonen
 rec-mute-computer-audio = Stäng av datorljudet
 rec-unmute-computer-audio = Slå på datorljudet
+rec-sound = Ljud
 # The pill's Mic button while the take has no mic; pressing it turns the mic on.
 rec-mic-off = Mikrofon av · klicka för att slå på
 rec-computer-audio-off = Datorljud av · klicka för att slå på

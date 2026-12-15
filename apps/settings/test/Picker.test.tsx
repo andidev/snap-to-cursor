@@ -553,23 +553,6 @@ describe("picker overlay", () => {
       expect(calls("set_recording_start")).toEqual([["set_recording_start", { start: "key" }]]);
     });
 
-    it("computer_audio_toggle_warns_of_echo_on_speakers", async () => {
-      await mount();
-      await showVideo(1, "video");
-      await hoverHint(screen.getByTestId("picker"));
-      const btn = () => screen.getByRole("button", { name: /^Computer audio/ });
-      await send("recording://state", { ...REC, computer_audio: true, mic_wanted: true });
-      expect(btn().getAttribute("aria-pressed")).toBe("true");
-      expect(btn().className).not.toMatch(/text-hud-caution/);
-      expect(screen.queryByTestId("echo-note")).toBeNull();
-      await send("recording://state", { ...REC, computer_audio: true, mic_wanted: true, speakers: true });
-      // Amber, a caution rather than the warning red, and said in words above the toolbar.
-      expect(btn().className).toMatch(/text-hud-caution/);
-      expect(btn().className).not.toMatch(/text-hud-warn/);
-      expect(btn().getAttribute("title")).toMatch(/Use headphones/);
-      expect(screen.getByTestId("echo-note").textContent).toBe("Speakers on: may echo. Use headphones");
-    });
-
     it("t_and_the_timer_cycle_now_countdown_key", async () => {
       await mount();
       await showVideo(1, "video");
@@ -913,7 +896,7 @@ describe("picker overlay", () => {
       ]);
     });
 
-    it("video_click_on_a_window_is_a_window_source", async () => {
+    const hoverWindow = async () => {
       const win = { id: 42, title: "Acme Projects", frame: { x: 90, y: 40, w: 420, h: 320 } };
       vi.mocked(invoke).mockImplementation(async (cmd: string) =>
         cmd === "picker_hover" ? { x: 100, y: 50, w: 400, h: 300, window: win } : null,
@@ -929,11 +912,60 @@ describe("picker overlay", () => {
         await new Promise((r) => requestAnimationFrame(() => r(null)));
         await Promise.resolve();
       });
+      return { el, win };
+    };
+
+    it("video_click_on_a_window_records_the_area_it_covers", async () => {
+      const { el } = await hoverWindow();
       fireEvent.mouseDown(el, { clientX: 200, clientY: 100, button: 0 });
       fireEvent.mouseUp(el, { clientX: 200, clientY: 100, button: 0 });
+      // The highlighted rect, as an area (this display starts at 0, 0).
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toEqual([
+        ["recording_ready", { source: { area: { display: 1, rect: { x: 100, y: 50, w: 400, h: 300 } } }, frame: undefined, skipEditor: false }],
+      ]);
+    });
+
+    it("video_shift_click_on_a_window_is_a_window_source", async () => {
+      const { el, win } = await hoverWindow();
+      fireEvent.mouseDown(el, { clientX: 200, clientY: 100, button: 0, shiftKey: true });
+      fireEvent.mouseUp(el, { clientX: 200, clientY: 100, button: 0, shiftKey: true });
       expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toEqual([
         ["recording_ready", { source: { window: { id: 42, title: "Acme Projects" } }, frame: win.frame, skipEditor: false }],
       ]);
+    });
+
+    it("the_video_hint_over_a_window_offers_shift_for_the_window_alone", async () => {
+      await hoverWindow();
+      expect(screen.getByTestId("hint").textContent).toContain("just this window, nothing on top");
+    });
+
+    it("the_hint_says_what_a_click_does_while_shift_is_down_and_goes_back_after", async () => {
+      await hoverWindow();
+      act(() => {
+        fireEvent.keyDown(window, { key: "Shift", shiftKey: true });
+      });
+      expect(screen.getByTestId("hint").textContent).toContain("Click to record just this window");
+      act(() => {
+        fireEvent.keyUp(window, { key: "Shift", shiftKey: false });
+      });
+      expect(screen.getByTestId("hint").textContent).not.toContain("Click to record just this window");
+      expect(screen.getByTestId("hint").textContent).toContain("just this window, nothing on top");
+    });
+
+    it("a_lone_alt_or_shift_stays_with_the_page", async () => {
+      await hoverWindow();
+      for (const key of ["Alt", "Shift"]) {
+        const down = new KeyboardEvent("keydown", { key, cancelable: true });
+        const up = new KeyboardEvent("keyup", { key, cancelable: true });
+        act(() => {
+          window.dispatchEvent(down);
+          window.dispatchEvent(up);
+        });
+        // Not handed on to the window: Windows went into menu mode after a lone Alt.
+        expect(down.defaultPrevented).toBe(true);
+        expect(up.defaultPrevented).toBe(true);
+      }
+      expect(screen.getByTestId("hint").textContent).toContain("just this window, nothing on top");
     });
 
     it("a_video_drag_too_small_to_record_is_a_click", async () => {
@@ -952,10 +984,10 @@ describe("picker overlay", () => {
         await new Promise((r) => requestAnimationFrame(() => r(null)));
         await Promise.resolve();
       });
-      // 31 × 4: a slip of the hand, not an area anyone means to record.
+      // 31 × 4: a slip of the hand, not an area anyone means to record. ⇧ still means the window.
       fireEvent.mouseDown(el, { clientX: 200, clientY: 100, button: 0 });
       fireEvent.mouseMove(el, { clientX: 231, clientY: 104 });
-      fireEvent.mouseUp(el, { clientX: 231, clientY: 104, button: 0 });
+      fireEvent.mouseUp(el, { clientX: 231, clientY: 104, button: 0, shiftKey: true });
       expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready")).toEqual([
         ["recording_ready", { source: { window: { id: 42, title: "Acme Projects" } }, frame: win.frame, skipEditor: false }],
       ]);

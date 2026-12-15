@@ -290,6 +290,8 @@ picker-hint = <b>Clic:</b> { $target ->
     }
 # Under the hint. $key is the skip-editor key as this OS writes it (⌘ on the Mac, Alt elsewhere). Keep <b> and </b> around it.
 picker-skip-hint = <b>{ $key }:</b> omitir el editor
+picker-window-only-hint = <b>{ $key }+clic:</b> solo esta ventana, sin lo que tenga encima
+picker-window-only-held = Haz clic para grabar solo esta ventana, sin lo que tenga encima
 # Shown instead while that key is down. $then: "records" when the pick starts a recording, else "nothing".
 picker-skip-held = { $then ->
         [records] Suelta para grabar, sin editor después
@@ -313,9 +315,6 @@ picker-mic-off = Micrófono desactivado (clic para activar)
 picker-computer-audio = Audio de la computadora
 picker-computer-audio-on = Audio de la computadora activado: el sonido de las apps, como los demás en una llamada (clic para desactivar)
 picker-computer-audio-off = Audio de la computadora desactivado: clic para grabar el sonido de las apps, como los demás en una llamada
-picker-computer-audio-echo = Altavoces activos: el micrófono también oye la llamada y puede haber eco. Usa auriculares
-# Under the Mic and Computer audio buttons when the Mac plays through speakers.
-rec-echo-note = Altavoces activos: puede haber eco. Usa auriculares
 picker-show-clicks = Mostrar clics
 picker-show-clicks-hint = Mostrar clics: dibuja un anillo en el video donde haces clic. Los agentes siempre reciben los clics como texto.
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
@@ -370,6 +369,7 @@ rec-mute = Silenciar micrófono
 rec-unmute = Activar micrófono
 rec-mute-computer-audio = Silenciar audio de la computadora
 rec-unmute-computer-audio = Activar audio de la computadora
+rec-sound = Sonido
 # The pill's Mic button while the take has no mic; pressing it turns the mic on.
 rec-mic-off = Micrófono apagado · clic para activar
 rec-computer-audio-off = Audio de la computadora apagado · clic para activar

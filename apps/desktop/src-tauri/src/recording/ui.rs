@@ -97,8 +97,6 @@ pub struct StatePayload {
     pub computer_audio_muted: bool,
     /// Why a source the owner pressed stayed off, for a few seconds (the pill's tip).
     pub audio_note: Option<AudioNote>,
-    /// Mic and computer audio are both on and the output is speakers: the call may echo.
-    pub speakers: bool,
     pub show_clicks: bool,
     /// The recorder sees clicks: the ready control offers Show clicks only then.
     pub clicks: bool,
@@ -328,12 +326,6 @@ impl Recording {
             computer_audio: self.session.recording_computer_audio().unwrap_or(cfg.computer_audio),
             computer_audio_muted: self.session.recording_computer_audio_muted(),
             audio_note: self.session.audio_note(),
-            // Asked only when it matters: off the recording, with both sources on. The countdown
-            // too: a key start waits in it, with the same Mic and Computer audio buttons.
-            speakers: cfg.computer_audio
-                && cfg.mic_device.is_some()
-                && matches!(phase, Phase::Idle | Phase::Ready | Phase::Countdown)
-                && self.recorder.output_is_speakers(),
             show_clicks: cfg.show_clicks,
             clicks: self.recorder.sees_clicks(),
             video_label: video_label(self.recorder.as_ref()),
@@ -2132,6 +2124,8 @@ fn open_editor(app: &AppHandle, layout: &Layout) {
     .build();
     match built {
         Ok(w) => {
+            // Where the screenshot editor goes: clear of the taskbar, title bar included.
+            crate::screenshot::ui::place_editor(&w, frame);
             // The close button (and ⌘W) count as Esc.
             let handle = app.clone();
             w.on_window_event(move |e| {
@@ -4109,7 +4103,6 @@ mod tests {
             computer_audio: false,
             computer_audio_muted: false,
             audio_note: None,
-            speakers: false,
             show_clicks: true,
             clicks: true,
             video_label: "MP4",
@@ -4138,7 +4131,6 @@ mod tests {
             "computer_audio",
             "computer_audio_muted",
             "audio_note",
-            "speakers",
         ] {
             assert!(v.get(k).is_some(), "{k}");
         }

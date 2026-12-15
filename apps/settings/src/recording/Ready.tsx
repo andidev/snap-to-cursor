@@ -7,7 +7,6 @@ import {
   countdownBox,
   DARK,
   DARK_BTN,
-  EchoNote,
   soundRows,
   HudToggle,
   I,
@@ -272,9 +271,6 @@ export default function Ready() {
   const micOn = mic?.mic ?? s.mic_wanted;
   const showClicks = clicks ?? s.show_clicks;
   const audioOn = audio ?? s.computer_audio;
-  // Speakers with the mic on: the mic hears the call too. Only while this screen's own toggle
-  // agrees, so turning it off clears the warning at once.
-  const echo = audioOn && !!s.speakers;
   // Mic on but not allowed: known up front, so the popover shows before any toggle.
   const denied = micOn && (mic?.permission ?? s.mic_permission) === "denied" && !popDismissed;
   const toggleMic = async () => {
@@ -315,10 +311,9 @@ export default function Ready() {
       />
       <HudToggle
         on={audioOn}
-        tone={echo ? "caution" : undefined}
         icon={audioOn ? I.speaker : I.speakerOff}
         label={t("picker-computer-audio")}
-        title={echo ? t("picker-computer-audio-echo") : audioOn ? t("picker-computer-audio-on") : t("picker-computer-audio-off")}
+        title={audioOn ? t("picker-computer-audio-on") : t("picker-computer-audio-off")}
         onClick={() => void toggleAudio()}
       />
       {s.clicks !== false && (
@@ -483,9 +478,6 @@ export default function Ready() {
           >
             {audioToggles}
           </div>
-          {echo && (
-            <EchoNote className="pointer-events-none absolute -translate-x-1/2" style={{ left: W / 2, bottom: soundRows(H - bottom).note }} />
-          )}
         </>
       )}
 
@@ -512,9 +504,6 @@ export default function Ready() {
             {I.x}
           </button>
         </div>
-      )}
-      {!countdown && echo && !error && (
-        <EchoNote className="absolute -translate-x-1/2" style={{ left: cx, top: barTop + 44 > bottom - 40 ? Math.max(8, barTop - 34) : barTop + 44 }} />
       )}
       {!countdown && error && (
         <div

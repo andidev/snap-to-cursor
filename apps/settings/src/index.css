@@ -37,8 +37,6 @@
   --color-hud-sep: rgb(255 255 255 / 0.2);
   --color-hud-edge: rgb(255 255 255 / 0.1);
   --color-hud-warn: #ffb4ab;
-  /* A caution, not a fault (speakers may echo into the mic): amber, apart from the warning red. */
-  --color-hud-caution: #ffc857;
   /* Text and marks on a window's own background: they follow light and dark (below). */
   --color-page-fg: #1d1d1f;
   --color-page-dim: rgb(29 29 31 / 0.55);

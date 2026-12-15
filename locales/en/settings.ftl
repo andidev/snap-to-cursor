@@ -298,6 +298,12 @@ picker-hint = <b>Click:</b> { $target ->
     }
 # Under the hint. $key is the skip-editor key as this OS writes it (⌘ on the Mac, Alt elsewhere). Keep <b> and </b> around it.
 picker-skip-hint = <b>{ $key }:</b> skip the editor
+# Under the hint in Video mode, over a window: a click records the area the window covers,
+# so what shows on top of it is in the video too. $key is the Shift key as this OS writes it
+# (⇧ or Shift). Keep <b> and </b> around it.
+picker-window-only-hint = <b>{ $key }-click:</b> just this window, nothing on top
+# Shown instead while Shift is down.
+picker-window-only-held = Click to record just this window, nothing on top
 # Shown instead while that key is down. $then: "records" when the pick starts a recording, else "nothing".
 picker-skip-held = { $then ->
         [records] Release to record, no editor after
@@ -321,9 +327,6 @@ picker-mic-off = Microphone off (click to turn on)
 picker-computer-audio = Computer audio
 picker-computer-audio-on = Computer audio on: sound from apps, like the others in a call (click for off)
 picker-computer-audio-off = Computer audio off: click to record sound from apps, like the others in a call
-picker-computer-audio-echo = Speakers on: the mic hears the call too, so it may echo. Use headphones
-# Under the Mic and Computer audio buttons when the Mac plays through speakers.
-rec-echo-note = Speakers on: may echo. Use headphones
 picker-show-clicks = Show clicks
 picker-show-clicks-hint = Show clicks: draws a ring where you click into the video. Agents always get the clicks as text.
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
@@ -378,6 +381,8 @@ rec-mute = Mute microphone
 rec-unmute = Unmute microphone
 rec-mute-computer-audio = Mute computer audio
 rec-unmute-computer-audio = Unmute computer audio
+# The video editor's bar: the group of the Mic and Computer audio buttons (read by screen readers).
+rec-sound = Sound
 # The pill's Mic button while the take has no mic; pressing it turns the mic on.
 rec-mic-off = Mic off · click to turn on
 rec-computer-audio-off = Computer audio off · click to turn on

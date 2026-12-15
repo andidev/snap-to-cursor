@@ -290,6 +290,8 @@ picker-hint = <b>点击：</b>{ $target ->
     }
 # Under the hint. $key is the skip-editor key as this OS writes it (⌘ on the Mac, Alt elsewhere). Keep <b> and </b> around it.
 picker-skip-hint = <b>{ $key }：</b>跳过编辑器
+picker-window-only-hint = <b>{ $key }+点击：</b>只录此窗口，不含上面的内容
+picker-window-only-held = 点击即只录此窗口，不含上面的内容
 # Shown instead while that key is down. $then: "records" when the pick starts a recording, else "nothing".
 picker-skip-held = { $then ->
         [records] 松开开始录制，之后不打开编辑器
@@ -313,9 +315,6 @@ picker-mic-off = 麦克风已关闭（点击打开）
 picker-computer-audio = 电脑音频
 picker-computer-audio-on = 电脑音频已打开：录制应用的声音，例如通话中的其他人（点击关闭）
 picker-computer-audio-off = 电脑音频已关闭：点击以录制应用的声音，例如通话中的其他人
-picker-computer-audio-echo = 正在使用扬声器：麦克风也会录到通话声音，可能产生回声。请使用耳机
-# Under the Mic and Computer audio buttons when the Mac plays through speakers.
-rec-echo-note = 正在使用扬声器：可能有回声。请使用耳机
 picker-show-clicks = 显示点击
 picker-show-clicks-hint = 显示点击：在视频中你点击的位置画一个圆环。智能体始终会以文字形式收到点击信息。
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
@@ -370,6 +369,7 @@ rec-mute = 麦克风静音
 rec-unmute = 取消麦克风静音
 rec-mute-computer-audio = 电脑音频静音
 rec-unmute-computer-audio = 取消电脑音频静音
+rec-sound = 声音
 # The pill's Mic button while the take has no mic; pressing it turns the mic on.
 rec-mic-off = 麦克风已关闭 · 点按即可打开
 rec-computer-audio-off = 电脑音频已关闭 · 点按即可打开

@@ -290,6 +290,8 @@ picker-hint = <b>クリック：</b>{ $target ->
     }
 # Under the hint. $key is the skip-editor key as this OS writes it (⌘ on the Mac, Alt elsewhere). Keep <b> and </b> around it.
 picker-skip-hint = <b>{ $key }：</b>エディタを開かない
+picker-window-only-hint = <b>{ $key }+クリック：</b>このウインドウだけ（上に重なるものは映らない）
+picker-window-only-held = クリックでこのウインドウだけを録画（上に重なるものは映らない）
 # Shown instead while that key is down. $then: "records" when the pick starts a recording, else "nothing".
 picker-skip-held = { $then ->
         [records] 離すと録画、その後エディタなし
@@ -313,9 +315,6 @@ picker-mic-off = マイク オフ（クリックでオン）
 picker-computer-audio = コンピュータの音声
 picker-computer-audio-on = コンピュータの音声 オン：通話相手の声などアプリの音を録音（クリックでオフ）
 picker-computer-audio-off = コンピュータの音声 オフ：クリックすると通話相手の声などアプリの音を録音
-picker-computer-audio-echo = スピーカー使用中：マイクが通話音声も拾うため、エコーになることがあります。ヘッドホンを使ってください
-# Under the Mic and Computer audio buttons when the Mac plays through speakers.
-rec-echo-note = スピーカー使用中：エコーの可能性。ヘッドホンを使ってください
 picker-show-clicks = クリックを表示
 picker-show-clicks-hint = クリックを表示：クリックした場所にリングを描いてビデオに残します。エージェントには常にクリックがテキストで渡されます。
 # $mode is Photo or Video as translated; $keys its shortcut. P and V are keys.
@@ -370,6 +369,7 @@ rec-mute = マイクをミュート
 rec-unmute = マイクのミュートを解除
 rec-mute-computer-audio = コンピュータの音声をミュート
 rec-unmute-computer-audio = コンピュータの音声のミュートを解除
+rec-sound = 音声
 # The pill's Mic button while the take has no mic; pressing it turns the mic on.
 rec-mic-off = マイクはオフ · クリックでオン
 rec-computer-audio-off = コンピュータの音声はオフ · クリックでオン

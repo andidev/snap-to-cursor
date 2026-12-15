@@ -47,8 +47,6 @@ export interface StatePayload {
   computer_audio: boolean;
   /** While recording: the take's computer audio is muted (the pill's Speaker button). Absent: no. */
   computer_audio_muted?: boolean;
-  /** Mic and computer audio are on and the output is speakers: the call may echo. */
-  speakers?: boolean;
   show_clicks: boolean;
   /** The recorder sees clicks (absent: yes); false hides Show clicks. */
   clicks?: boolean;
@@ -331,7 +329,7 @@ export function micIcon(on: boolean, denied: boolean, live: boolean): React.Reac
 /**
  * Mic, Computer audio and Show clicks look the same on every screen that has them (the picker's
  * Video bar, the ready screen before a take): lit when on, dimmed when off, in the warning colour
- * when the mic isn't allowed, in amber when the speakers may echo. `after` is the picker's key.
+ * when the mic isn't allowed. `after` is the picker's key.
  */
 export function HudToggle({
   on,
@@ -344,7 +342,7 @@ export function HudToggle({
   after,
 }: {
   on: boolean;
-  tone?: "warn" | "caution";
+  tone?: "warn";
   icon: React.ReactNode;
   label: string;
   title: string;
@@ -352,7 +350,7 @@ export function HudToggle({
   name?: string;
   after?: React.ReactNode;
 }) {
-  const text = tone === "warn" ? "!text-hud-warn" : tone === "caution" ? "!text-hud-caution" : on ? "" : "!text-hud-dim";
+  const text = tone === "warn" ? "!text-hud-warn" : on ? "" : "!text-hud-dim";
   return (
     <button
       type="button"
@@ -371,13 +369,12 @@ export function HudToggle({
   );
 }
 
-/** Mic and computer audio on, through speakers: said in words, not only by the amber button. */
-/** The echo note's height, and the gap between it and the sound toggles. */
+/** The room kept under the sound toggles (a note's height there once), and the gap above it. */
 const NOTE_H = 26;
 const NOTE_GAP = 12;
 
 /**
- * Where the sound toggles and the echo note under them sit, as `bottom` in points, above a Dock
+ * Where the sound toggles sit (and the room kept under them), as `bottom` in points, above a Dock
  * `dock` points tall (0 without one). A window as tall as the screen allows ends where the Dock
  * starts: the toggles sit just above that edge and the note just below it, over the Dock, each
  * half the gap away. Without room for that (no Dock, or a small one) the note sits 6 pt above
@@ -389,21 +386,6 @@ export function soundRows(dock: number): { toggles: number; note: number } {
   if (note >= 6) return { toggles: dock + NOTE_GAP / 2, note };
   return { toggles: 6 + NOTE_H + NOTE_GAP, note: 6 };
 }
-
-export function EchoNote({ className = "", style }: { className?: string; style?: React.CSSProperties }) {
-  const t = useT();
-  return (
-    <div
-      data-testid="echo-note"
-      className={`flex items-center gap-1.5 whitespace-nowrap rounded-md bg-hud px-2 py-1 text-[12px] text-hud-caution shadow-[0_0_0_0.5px_var(--color-hud-edge)] ${className}`}
-      style={style}
-    >
-      <Icon d={HEADPHONES} />
-      {t("rec-echo-note")}
-    </div>
-  );
-}
-const HEADPHONES = <path d="M4 15v-3a8 8 0 0 1 16 0v3M4 15h3v5H5a1 1 0 0 1-1-1zM20 15h-3v5h2a1 1 0 0 0 1-1z" />;
 
 /**
  * The ready control's top: under the source, or inside its bottom when there's no room below

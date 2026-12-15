@@ -683,7 +683,7 @@ fn open_picker(app: &AppHandle, mode: PickerMode) {
         return;
     };
     let app = app.clone();
-    std::thread::spawn(move || start(&app, &session, pressed, mode));
+    std::thread::spawn(move || start(&app, &session, pressed, mode, false));
 }
 
 /// How long a tray menu item waits before its picker grabs the screen. Linux grabs before
@@ -765,11 +765,18 @@ pub fn edit_last_screenshot(app: &AppHandle) {
 }
 
 /// Runs the shortcut for `mode`: show the overlays and grab meanwhile, switch an open picker to
-/// `mode`, or whatever else the session says. Background thread.
-fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant, mode: PickerMode) {
+/// `mode`, or whatever else the session says. `editor`: the shortcut was pressed in the editor,
+/// which is still on screen after its Done: the grab takes it in as it is, whole (closed first,
+/// Windows' fade-out was caught half way), and it closes once the picker covers it. Background
+/// thread.
+fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant, mode: PickerMode, editor: bool) {
     let video = crate::recording::ui::video_offered(app);
     // Switch or close is decided, and the overlays told, under the session's lock.
-    match session.start_in(mode, video, |id, m| emit_mode(app, id, m)) {
+    let outcome = session.start_in(mode, video, |id, m| emit_mode(app, id, m));
+    if editor && !matches!(outcome, StartOutcome::Picking(_)) {
+        close_editor(app);
+    }
+    match outcome {
         StartOutcome::Switched(id) => {
             eprintln!("screenshot: the shortcut switched session {id} to {mode:?}");
         }
@@ -782,16 +789,16 @@ fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant, mode: Picker
                 let _ = shown.clone().run_on_main_thread(move || {
                     // A grab that already failed has ended the session: show nothing.
                     if s.is_picking(id) {
-                        show_overlays(&shown, &displays, id, pressed);
+                        show_overlays(&shown, &displays, id, pressed, editor);
                     }
                 });
             };
             // Linux's grab would catch the overlays: show them once it is done.
             if cfg!(target_os = "linux") {
-                grab_and_publish(app, session, id, pressed, Some(Box::new(show)));
+                grab_and_publish(app, session, id, pressed, Some(Box::new(show)), editor);
             } else {
                 show();
-                grab_and_publish(app, session, id, pressed, None);
+                grab_and_publish(app, session, id, pressed, None, editor);
             }
         }
         StartOutcome::CancelledPick(id) => {
@@ -848,7 +855,17 @@ pub fn dock_insets(
     }
 }
 
-fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, pressed: Instant) {
+/// `editor`: the editor is still in front (see [`start`]), so the app to hand the keyboard back
+/// to is still the one from before it.
+fn show_overlays(
+    app: &AppHandle,
+    displays: &[(u32, Rect)],
+    session: u64,
+    pressed: Instant,
+    editor: bool,
+) {
+    #[cfg(not(target_os = "windows"))]
+    let _ = editor;
     #[cfg(target_os = "macos")]
     SHOW_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     ensure_overlays(app, displays);
@@ -873,7 +890,9 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
             .values()
             .filter_map(|w| hwnd_of(w).map(|h| h.0 as isize))
             .collect();
-        super::windows_overlay::remember_foreground(|h| own.contains(&(h.0 as isize)));
+        if !editor {
+            super::windows_overlay::remember_foreground(|h| own.contains(&(h.0 as isize)));
+        }
     }
     for &(id, frame) in displays {
         let Some(w) = app.get_webview_window(&label(id)) else {
@@ -930,25 +949,49 @@ fn show_overlays(app: &AppHandle, displays: &[(u32, Rect)], session: u64, presse
 }
 
 /// Grabs, then sends each overlay its image. `show` (Linux) shows the overlays once the grab is
-/// done.
+/// done. `editor`: close the editor once the images are sent (see [`start`]).
 fn grab_and_publish(
     app: &AppHandle,
     session: &Session,
     id: u64,
     pressed: Instant,
     show: Option<Box<dyn FnOnce()>>,
+    editor: bool,
 ) {
     let frozen = match session.grab(id) {
         Ok(Some(f)) => f,
-        Ok(None) => return,
+        Ok(None) => {
+            if editor {
+                close_editor(app);
+            }
+            return;
+        }
         Err(e) => {
             eprintln!("screenshot: grab failed: {e}");
             hide_overlays(app, id, true);
+            if editor {
+                close_editor(app);
+            }
             session.notify_failure(&e);
             return;
         }
     };
     eprintln!("screenshot: shortcut→frozen ready {} ms", ms(pressed));
+    // Kept out of captures only for the grab: a recording running meanwhile shows the picker.
+    // Queued after the show (which keeps them out), on the main thread.
+    #[cfg(target_os = "windows")]
+    {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            for (l, w) in handle.webview_windows() {
+                if display_of_label(&l).is_some() {
+                    if let Some(h) = hwnd_of(&w) {
+                        super::windows_overlay::allow_capture(h);
+                    }
+                }
+            }
+        });
+    }
     if let Some(show) = show {
         show();
     }
@@ -990,6 +1033,15 @@ fn grab_and_publish(
         }
     });
     eprintln!("screenshot: shortcut→images sent {} ms", ms(pressed));
+    // The overlays show the frozen screen over it now. The keyboard stays with the picker,
+    // unless it was cancelled meanwhile.
+    if editor {
+        if session.is_picking(id) {
+            close_editor_with(app, false);
+        } else {
+            close_editor(app);
+        }
+    }
 }
 
 /// Hides every overlay and tells it session `session` is over (it drops the image, and ignores a
@@ -1147,8 +1199,27 @@ fn build_editor(app: &AppHandle, frame: Rect, title: &str) -> tauri::Result<taur
         .position(frame.x, frame.y)
         .inner_size(frame.w, frame.h)
         .build()?;
-    // Tauri places a window in the logical pixels of whichever display it starts on; the
-    // frame's points belong to the capture's display, so place it in physical pixels there.
+    place_editor(&w, frame);
+    *CURRENT_EDITOR.lock().unwrap() = label;
+    // The close button (and ⌘W) count as Esc.
+    let handle = app.clone();
+    w.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            discard_editor(&handle);
+        }
+    });
+    Ok(w)
+}
+
+/// Puts an editor (the screenshot's or the video's) at `frame`, its whole window. Windows:
+/// Tauri places a window in the logical pixels of whichever display it starts on; the frame's
+/// points belong to the capture's display, so it is placed in physical pixels there, and its
+/// title bar and borders come out of the content, so it stays clear of the taskbar. Main
+/// thread only.
+pub fn place_editor(w: &tauri::WebviewWindow, frame: Rect) {
+    #[cfg(not(target_os = "windows"))]
+    let _ = (w, frame);
     #[cfg(target_os = "windows")]
     if let Some(p) = super::windows_grab::to_physical(frame) {
         // Moved first: a move to a display of another scale resizes the window.
@@ -1167,16 +1238,6 @@ fn build_editor(app: &AppHandle, frame: Rect, title: &str) -> tauri::Result<taur
             (p.h - deco.1).max(1) as u32,
         ));
     }
-    *CURRENT_EDITOR.lock().unwrap() = label;
-    // The close button (and ⌘W) count as Esc.
-    let handle = app.clone();
-    w.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
-            api.prevent_close();
-            discard_editor(&handle);
-        }
-    });
-    Ok(w)
 }
 
 /// Opens the editor on the capture's display, in front. Any thread.
@@ -1237,11 +1298,17 @@ pub fn bring_editor_back(app: &AppHandle) -> bool {
 
 /// Closes the editor and hands the keyboard back. Any thread.
 fn close_editor(app: &AppHandle) {
+    close_editor_with(app, true);
+}
+
+/// Closes the editor; with `release`, hands the keyboard back too (not when the picker has just
+/// taken it, see [`start`]). Any thread.
+fn close_editor_with(app: &AppHandle, release: bool) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let editor = editor_window(&handle);
         // Windows lets only the app in front hand the keyboard on: do it while we still are.
-        if cfg!(target_os = "windows") {
+        if release && cfg!(target_os = "windows") {
             release_keyboard(&handle, editor.as_ref().map(|w| w.label()));
         }
         if let Some(w) = editor {
@@ -1249,7 +1316,7 @@ fn close_editor(app: &AppHandle) {
             destroy_later(w);
         }
         editor_findable(&handle, false);
-        if !cfg!(target_os = "windows") {
+        if release && !cfg!(target_os = "windows") {
             release_keyboard(&handle, None);
         }
     });
@@ -1449,7 +1516,7 @@ pub async fn picker_finish(
                     open_editor(&app, &session);
                 } else {
                     release_keyboard_soon(&app);
-                    run_pending(&app, session);
+                    run_pending(&app, session, false);
                 }
             } else {
                 open_editor(&app, &session);
@@ -1548,22 +1615,29 @@ pub async fn screenshot_done(
         .await
         .map_err(|e| e.to_string())?;
     if !matches!(outcome, FinishOutcome::Failed(_)) {
-        close_editor(&app);
-        run_pending(&app, session);
+        // A shortcut's pick closes the editor itself, after grabbing it.
+        run_pending(&app, session, true);
     }
     Ok(outcome)
 }
 
 /// After a finish: what a shortcut or a card asked for meanwhile (the picker, or a file to open).
-fn run_pending(app: &AppHandle, session: Arc<Session>) {
+/// `editor`: the finished editor is still open; it closes here, or after the pick's grab.
+fn run_pending(app: &AppHandle, session: Arc<Session>, editor: bool) {
     match session.take_pending() {
         Some(Pending::Pick(mode)) => {
             let app = app.clone();
             // In the mode of the shortcut that asked for the finish.
-            std::thread::spawn(move || start(&app, &session, Instant::now(), mode));
+            std::thread::spawn(move || start(&app, &session, Instant::now(), mode, editor));
         }
-        Some(Pending::Open { path, beside }) => open_image(app, path, beside),
-        None => {}
+        pending => {
+            if editor {
+                close_editor(app);
+            }
+            if let Some(Pending::Open { path, beside }) = pending {
+                open_image(app, path, beside);
+            }
+        }
     }
 }
 

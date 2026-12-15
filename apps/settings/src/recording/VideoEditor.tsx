@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { BAR_ROOM_PT, BarDivider, barTip, DARK_PILL, DoneButton, EDITOR_BACKDROP, EditorChrome, FrostedBar, TITLE_PT, TOOL_GROUP, toolButton } from "../screenshot/FrostedBar";
 import { modPrefix } from "../screenshot/platform";
 import { useSeparateSound, useSidecarSound } from "./sound";
-import { I } from "./state";
+import { HudToggle, I } from "./state";
 import { clampTrim, estimateBytes, fmtTenths, formatEstimate, formatRange, MAX_GIF_MS, MIN_KEPT_MS, type Format } from "./trim";
 import { rich } from "@snaptocursor/i18n";
 import { useT } from "../i18n";
@@ -673,6 +673,29 @@ export default function VideoEditor() {
           {discardAsked && <span>{t("editor-discard-ask")}</span>}
         </button>
         <BarDivider />
+        {/* Both sources apart: each can be muted here as by its lane's button, in the picker's
+            look (lit when it is in the video). */}
+        {lanes && (
+          <>
+            <div role="group" aria-label={t("rec-sound")} className={TOOL_GROUP}>
+              <HudToggle
+                on={!muted.mic}
+                icon={muted.mic ? I.micOff : I.mic}
+                label={t("picker-mic")}
+                title={t(muted.mic ? "rec-unmute" : "rec-mute")}
+                onClick={() => toggleMute("mic")}
+              />
+              <HudToggle
+                on={!muted.computer}
+                icon={muted.computer ? I.speakerOff : I.speaker}
+                label={t("picker-computer-audio")}
+                title={t(muted.computer ? "rec-unmute-computer-audio" : "rec-mute-computer-audio")}
+                onClick={() => toggleMute("computer")}
+              />
+            </div>
+            <BarDivider />
+          </>
+        )}
         <div role="group" aria-label={t("settings-format")} className={TOOL_GROUP}>
           {(["mp4", "gif"] as const).map((f) => (
             <button
