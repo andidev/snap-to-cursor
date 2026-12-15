@@ -589,7 +589,8 @@ fn decode_sound(path: &Path) -> Vec<i16> {
     let mut pcm = Vec::new();
     while let Ok(sample) = sink.pull_sample() {
         let map = sample.buffer().unwrap().map_readable().unwrap();
-        pcm.extend(map.as_slice().chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
+        let bytes = map.as_slice();
+        pcm.extend((0..bytes.len() / 2).map(|i| i16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]])));
     }
     let _ = pipeline.set_state(gstreamer::State::Null);
     pcm

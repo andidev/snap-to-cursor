@@ -546,6 +546,10 @@ trait MixSource {
     fn add_computer(&mut self) -> anyhow::Result<()>;
     /// Each source that was on at any point.
     fn opened(&self) -> Opened;
+    /// Closes a mic just turned on that nobody waits for; `was_opened`: it had been on before.
+    fn cancel_mic(&mut self, was_opened: bool);
+    /// Closes computer audio just turned on that nobody waits for.
+    fn cancel_computer(&mut self);
     /// Mutes or unmutes the mic (a test's audio may ignore it).
     fn set_mic_muted(&mut self, _muted: bool) {}
     /// Mutes or unmutes computer audio (a test's audio may ignore it).
@@ -575,6 +579,14 @@ impl MixSource for AudioCapture {
 
     fn opened(&self) -> Opened {
         AudioCapture::opened(self)
+    }
+
+    fn cancel_mic(&mut self, was_opened: bool) {
+        AudioCapture::cancel_mic(self, was_opened)
+    }
+
+    fn cancel_computer(&mut self) {
+        AudioCapture::cancel_computer(self)
     }
 
     fn set_mic_muted(&mut self, muted: bool) {
@@ -837,6 +849,34 @@ impl<T: TakeSink, A: MixSource, S: SidecarSink + Send> Writer<T, A, S> {
         a.add_computer()
     }
 
+    /// `add_mic`, answering on `reply`. When the asker has gone (it timed out) and the mic did
+    /// turn on, it is closed again: a turn-on the session was told failed must not record.
+    fn answer_add_mic(&mut self, id: &str, reply: Sender<anyhow::Result<()>>) {
+        let was = self.audio.as_ref().is_some_and(|a| a.opened().mic);
+        let result = self.add_mic(id);
+        let on = result.is_ok();
+        if reply.send(result).is_err() && on {
+            eprintln!("recording: the microphone opened too late; closing it");
+            if let Some(a) = self.audio.as_mut() {
+                a.cancel_mic(was);
+            }
+            self.mic_reported = true;
+        }
+    }
+
+    /// As `answer_add_mic`, for computer audio.
+    fn answer_add_computer(&mut self, reply: Sender<anyhow::Result<()>>) {
+        let was = self.audio.as_ref().is_some_and(|a| a.opened().computer);
+        let result = self.add_computer();
+        let on = result.is_ok();
+        if reply.send(result).is_err() && on && !was {
+            eprintln!("recording: computer audio opened too late; closing it");
+            if let Some(a) = self.audio.as_mut() {
+                a.cancel_computer();
+            }
+        }
+    }
+
     fn set_mic_muted(&mut self, muted: bool) {
         if let Some(a) = self.audio.as_mut() {
             a.set_mic_muted(muted);
@@ -944,10 +984,10 @@ fn spawn_writer(
                     Recv::Msg(WriterMsg::Pause(t)) => w.pause(t),
                     Recv::Msg(WriterMsg::DropMic) => w.drop_mic(),
                     Recv::Msg(WriterMsg::AddMic(id, reply)) => {
-                        let _ = reply.send(w.add_mic(&id));
+                        w.answer_add_mic(&id, reply);
                     }
                     Recv::Msg(WriterMsg::AddComputer(reply)) => {
-                        let _ = reply.send(w.add_computer());
+                        w.answer_add_computer(reply);
                     }
                     Recv::Msg(WriterMsg::MuteMic(muted)) => w.set_mic_muted(muted),
                     Recv::Msg(WriterMsg::MuteComputer(muted)) => w.set_computer_audio_muted(muted),
@@ -1374,6 +1414,8 @@ mod writer_tests {
         lost: bool,
         /// A mic turned on fails.
         fail_mic: bool,
+        mic_open: bool,
+        computer_open: bool,
         /// Which sources are open: what the take began with and what was added.
         opened: Opened,
     }
@@ -1386,6 +1428,8 @@ mod writer_tests {
                 dropped: false,
                 lost: false,
                 fail_mic: false,
+                mic_open: false,
+                computer_open: false,
                 opened,
             }
         }
@@ -1409,17 +1453,29 @@ mod writer_tests {
         fn add_mic(&mut self, _id: &str) -> anyhow::Result<()> {
             anyhow::ensure!(!self.fail_mic, "no such microphone");
             self.opened.mic = true;
+            self.mic_open = true;
             self.lost = false;
             Ok(())
         }
 
         fn add_computer(&mut self) -> anyhow::Result<()> {
             self.opened.computer = true;
+            self.computer_open = true;
             Ok(())
         }
 
         fn opened(&self) -> Opened {
             self.opened
+        }
+
+        fn cancel_mic(&mut self, was_opened: bool) {
+            self.mic_open = false;
+            self.opened.mic = was_opened;
+        }
+
+        fn cancel_computer(&mut self) {
+            self.computer_open = false;
+            self.opened.computer = false;
         }
 
         fn drop_mic(&mut self) {
@@ -1719,6 +1775,47 @@ mod writer_tests {
         let (mut w, _, _, _) = writer_events(None::<FakeAudio>, false, true, fake_sidecars(dir.path(), None).0);
         assert_eq!(w.add_mic("vmic").unwrap_err().to_string(), "this take has no audio track");
         assert!(w.add_computer().is_err());
+    }
+
+    /// A turn-on that finishes after its asker gave up (the session was told it failed) is
+    /// closed again and not counted as on; a source that was on before stays counted.
+    #[test]
+    fn a_turn_on_nobody_waits_for_is_rolled_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (make, _) = fake_sidecars(dir.path(), None);
+        let audio = FakeAudio::new(2, Opened::default());
+        let (mut w, _, shared) = writer_with(Some(audio), false, make);
+        lock(&shared.clock).frame_time(10.0, true);
+        w.frame(0, frame(1));
+        let gone = || mpsc::channel::<anyhow::Result<()>>().0;
+        w.answer_add_mic("vmic", gone());
+        w.answer_add_computer(gone());
+        let a = w.audio.as_ref().unwrap();
+        assert!(!a.mic_open && !a.computer_open);
+        assert_eq!(a.opened, Opened::default());
+        let written = w.finish(120).unwrap();
+        assert_eq!(written.opened, Opened::default());
+
+        // Answered in time, the same turn-ons stay on.
+        let (make, _) = fake_sidecars(dir.path(), None);
+        let (mut w, _, _) = writer_with(Some(FakeAudio::new(2, Opened::default())), false, make);
+        let (tx, rx) = mpsc::channel();
+        w.answer_add_mic("vmic", tx);
+        assert!(rx.recv().unwrap().is_ok());
+        assert!(w.audio.as_ref().unwrap().mic_open);
+
+        // A mic that was on before, dropped and turned on again too late: closed, still counted.
+        w.drop_mic();
+        w.answer_add_mic("vmic", gone());
+        let a = w.audio.as_ref().unwrap();
+        assert!(!a.mic_open);
+        assert!(a.opened.mic);
+        // Computer audio already on is left running by a late answer to a second turn-on.
+        let (tx, rx) = mpsc::channel();
+        w.answer_add_computer(tx);
+        assert!(rx.recv().unwrap().is_ok());
+        w.answer_add_computer(gone());
+        assert!(w.audio.as_ref().unwrap().computer_open);
     }
 
     /// A mic lost, dropped, turned on again and lost again is reported both times.

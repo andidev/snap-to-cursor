@@ -362,6 +362,20 @@ impl AudioCapture {
         self.mic.is_some()
     }
 
+    /// Closes a mic whose turn-on nobody is waiting for any more; `was_opened` is whether the
+    /// mic had been on before this open, so `opened()` keeps saying so.
+    pub fn cancel_mic(&mut self, was_opened: bool) {
+        self.drop_mic();
+        self.opened.mic = was_opened;
+    }
+
+    /// Stops computer audio turned on by an open nobody is waiting for any more.
+    pub fn cancel_computer(&mut self) {
+        self._computer = None;
+        self.mixer.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.opened.computer = false;
+    }
+
     /// Each source opened at any point of the capture (a mic lost later still counts).
     pub fn opened(&self) -> Opened {
         self.opened
