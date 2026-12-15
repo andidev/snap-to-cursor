@@ -14,8 +14,36 @@ All notable changes to SnapToCursor are listed here. The format follows
   bug.
 - **Request a feature…** in the SnapToCursor menu, and **Request a feature** at the bottom of
   Settings, open a feature request on GitHub. Ideas decide what gets built next.
+- **Step tool (N)** in the screenshot editor: click to place numbered badges, 1, 2, 3…, or
+  lettered ones, A, B, C… (its menu switches, and remembers it for the next screenshot).
+- **Marker tool (M)**: a highlighter with its own remembered colour, painted under the other marks
+  and blended with what's under it so text stays readable; ⇧ draws a straight line. Rectangles can
+  be tinted with their colour, or filled solid.
+- **Mute the mic or computer audio after recording**: the video editor shows a lane for each, and
+  its mute silences that sound in the export.
+- **Mute computer audio while recording**, from the pill, as the mic already could be.
+- **Paired phones in Settings**: under the QR code, each phone with when it was paired and last
+  seen, a Remove button for each, and Unpair all. A notification says when a new phone pairs.
+- **Edit from the card**: the card after a screenshot has Edit, and so do phone photos and videos.
+  Hold Alt (⌘ on the Mac) as you pick to skip the editor; Edit is still there on the card.
 
 ### Changed
+
+- **The default shortcuts swapped: screenshots are ⌘⇧1 (Alt+Shift+1), screen recording ⌘⇧2
+  (Alt+Shift+2).** A shortcut still on its old default moves to the new one once; one you chose
+  yourself stays.
+- **Each phone pairs for its own key**: scanning the QR code, opening an old link (old links and
+  Home Screen icons keep working for a year and move over to their own key by themselves), or
+  Ask to pair. Removing one phone no longer unpairs the others.
+- Photos, videos and files from the phone go up in 4 MiB pieces that resume after a dropped
+  connection ("Waiting for the network…").
+- Mic and Computer audio are one toggle each, the same on every screen, and can be set before a
+  take; with the speakers on, a warning says the mic may pick them up. Discard is a trash can that
+  always asks first.
+- The card fades out over a second, stays while the pointer is on it and a second after it
+  leaves, and a new capture closes cards that are done.
+- In the video editor, double-click the filmstrip to keep the whole clip; dragging a range is
+  smoother.
 
 - In the screenshot and video editors, hovering a button on the bar shows its name right away,
   under the bar, with its key where the button doesn't already show it. The bar sits higher, and
@@ -31,8 +59,21 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 - A file sent from the phone with a name like `. .zshrc` kept a leading dot in its saved name;
   leading dots and spaces are now all removed.
+- Windows and Linux: after clicking a button in the video editor (a lane's mute, GIF), Enter
+  clicked that button again instead of Done. The picker and the countdown had the same trap.
+- When another app held the screen recording shortcut, Settings now says so, as it already did
+  for the screenshot shortcut. Before, the shortcut silently did nothing.
+- Windows: recording computer audio could corrupt memory and crash SnapToCursor.
+- macOS: recording a window keeps every app's computer audio, and an MP4 exported after switching
+  the source has one audio track.
+- In the picker, a drag to the screen's edge reaches the edge.
 
 ### Security
+
+- Everything between the phone and your computer is encrypted with the phone's own key
+  (X25519 and XChaCha20-Poly1305), on top of the pairing check, so someone on the same network
+  can't read or change what's sent. A page from before this version gets nothing until it pairs.
+- Every SnapToCursor window on Windows has a Content-Security-Policy.
 
 - A file sent from the phone is saved under a name a terminal reads as plain text: `$ ( ) ; | &`,
   backticks, `< >`, quotes, `! * ?` and brackets become `-` (so `Invoice (final).pdf` is saved as
