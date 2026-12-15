@@ -200,7 +200,9 @@ struct Take {
     /// The take has had the mic on at some point.
     had_mic: bool,
     /// The mic is being turned on, off the session lock (see [`RecSession::turn_on`]).
-    mic_opening: bool,
+    mic_opening: Option<u64>,
+    /// The mic was lost while it was being turned on: when (take time).
+    mic_lost_opening: Option<u64>,
     /// The take's mic device (`"default"` the system's), while it has one.
     mic_device: Option<String>,
     /// The mic is muted (the pill's Mic button): the take goes on with silence.
@@ -210,7 +212,7 @@ struct Take {
     /// The take has had computer audio on at some point.
     had_computer: bool,
     /// Computer audio is being turned on, off the session lock.
-    computer_opening: bool,
+    computer_opening: Option<u64>,
     /// Computer audio is muted (the pill's Speaker button): the take goes on with silence.
     computer_audio_muted: bool,
     /// The tap's writer, under its own lock: a frame is converted and written without the
@@ -664,15 +666,19 @@ impl RecSession {
         let gen = st.gen;
         let now = self.clock.now_ms();
         let t = st.take.as_mut().ok_or_else(|| anyhow::anyhow!("Nothing is recording"))?;
+        let at = t.elapsed(now);
         let opening = match sound {
             Sound::Mic => &mut t.mic_opening,
             Sound::Computer => &mut t.computer_opening,
         };
-        if *opening {
+        if opening.is_some() {
             return Ok(Pressed::Opening);
         }
-        *opening = true;
-        let at = t.elapsed(now);
+        // Kept on the take while it opens: a stop that wins the race dates the source from it.
+        *opening = Some(at);
+        if matches!(sound, Sound::Mic) {
+            t.mic_lost_opening = None;
+        }
         drop(st);
         let opened = match sound {
             Sound::Mic => {
@@ -688,9 +694,10 @@ impl RecSession {
             _ => anyhow::bail!("The recording ended"),
         };
         match sound {
-            Sound::Mic => t.mic_opening = false,
-            Sound::Computer => t.computer_opening = false,
+            Sound::Mic => t.mic_opening = None,
+            Sound::Computer => t.computer_opening = None,
         }
+        let lost = t.mic_lost_opening.take();
         let device = opened?;
         match sound {
             Sound::Mic => {
@@ -712,6 +719,18 @@ impl RecSession {
                 t.had_computer = true;
                 if first {
                     t.media().computer_started_ms = Some(at);
+                }
+            }
+        }
+        // The stream died while it was opening (the event came before this lock): it is
+        // lost now, as a MicLost on a mic that was on.
+        if let (Sound::Mic, Some(lost)) = (sound, lost) {
+            t.mic = false;
+            t.media().mic_stopped_ms = Some(lost);
+            if let Err(e) = self.recorder.drop_mic() {
+                eprintln!("going on without the mic failed: {e:#}");
+                if let Err(e) = self.stop_locked(&mut st) {
+                    eprintln!("stopping after a lost mic failed: {e:#}");
                 }
             }
         }
@@ -900,12 +919,13 @@ impl RecSession {
             bounds: None,
             mic,
             had_mic: mic,
-            mic_opening: false,
+            mic_opening: None,
+            mic_lost_opening: None,
             mic_device,
             mic_muted: false,
             computer_audio,
             had_computer: computer_audio,
-            computer_opening: false,
+            computer_opening: None,
             computer_audio_muted: false,
             tap: None,
             reopened: false,
@@ -1034,6 +1054,12 @@ impl RecSession {
             }
         }
         let audio = info.audio;
+        // A source whose turn-on the stop overtook: the recorder has it, the session never saw
+        // it open. It counts from the press.
+        let mic_pressed = take.mic_opening.filter(|_| audio.has_mic() && !take.had_mic);
+        let computer_pressed = take
+            .computer_opening
+            .filter(|_| audio.has_computer() && !take.had_computer);
         let bytes = std::fs::metadata(&info.path).map_or(0, |m| m.len());
         take.record.mime = crate::recording::take_mime(&info.path).into();
         take.record.path = info.path.clone();
@@ -1044,6 +1070,12 @@ impl RecSession {
         m.height = info.height;
         m.fps = info.fps;
         m.audio = audio;
+        if mic_pressed.is_some() {
+            m.mic_started_ms = mic_pressed;
+        }
+        if computer_pressed.is_some() {
+            m.computer_started_ms = computer_pressed;
+        }
         m.trim = Trim {
             start_ms: 0,
             end_ms: info.duration_ms,
@@ -1285,6 +1317,12 @@ impl RecSession {
             RecorderEvent::Bounds { rect, scale } => take.bounds = Some((rect, scale)),
             RecorderEvent::MicLost => {
                 // The recording goes on without the mic, in a new segment.
+                if take.mic_opening.is_some() && !take.mic {
+                    // Lost while it opens: [`RecSession::turn_on`] applies it.
+                    let at = take.elapsed(self.clock.now_ms());
+                    take.mic_lost_opening = Some(at);
+                    return;
+                }
                 if !take.mic {
                     return;
                 }
@@ -1863,12 +1901,13 @@ impl RecSession {
             bounds: None,
             mic: false,
             had_mic: false,
-            mic_opening: false,
+            mic_opening: None,
+            mic_lost_opening: None,
             mic_device: None,
             mic_muted: false,
             computer_audio: false,
             had_computer: false,
-            computer_opening: false,
+            computer_opening: None,
             computer_audio_muted: false,
             tap: None,
             reopened: true,
@@ -1913,12 +1952,13 @@ impl RecSession {
             bounds: None,
             mic: false,
             had_mic: false,
-            mic_opening: false,
+            mic_opening: None,
+            mic_lost_opening: None,
             mic_device: None,
             mic_muted: false,
             computer_audio: false,
             had_computer: false,
-            computer_opening: false,
+            computer_opening: None,
             computer_audio_muted: false,
             tap: None,
             reopened: true,
@@ -2131,15 +2171,19 @@ mod tests {
     }
 
     impl Recorder for FakeRecorder {
+        /// A turn-on counts as done once the recorder is entered (a stop meanwhile has it),
+        /// unless it is set to fail.
         fn add_mic(&self, device: &str) -> anyhow::Result<()> {
-            self.adding()?;
-            self.added_mic.lock().unwrap().push(device.to_string());
-            Ok(())
+            if self.fail_add.lock().unwrap().is_none() {
+                self.added_mic.lock().unwrap().push(device.to_string());
+            }
+            self.adding()
         }
         fn add_computer_audio(&self) -> anyhow::Result<()> {
-            self.adding()?;
-            self.added_computer.fetch_add(1, Ordering::SeqCst);
-            Ok(())
+            if self.fail_add.lock().unwrap().is_none() {
+                self.added_computer.fetch_add(1, Ordering::SeqCst);
+            }
+            self.adding()
         }
         fn opened(&self) -> Option<Opened> {
             *self.opened.lock().unwrap()
@@ -2878,6 +2922,39 @@ mod tests {
         assert_eq!(r.s.recording_mic(), None);
     }
 
+
+    #[test]
+    fn a_mic_lost_while_it_opens_is_lost_once_it_is_on() {
+        let r = rig();
+        let dir = start(&r);
+        r.clock.advance(1_000);
+        let (t, go) = press_held(&r, RecSession::toggle_mic);
+        r.clock.advance(500);
+        r.s.on_event(RecorderEvent::MicLost);
+        go.send(()).unwrap();
+        assert_eq!(t.join().unwrap().unwrap(), Pressed::On);
+        // The pill shows it off, the recorder went on without it.
+        assert_eq!(r.s.recording_mic(), Some(false));
+        assert_eq!(r.s.metered_mic(), None);
+        assert_eq!(r.rec.dropped_mic.load(Ordering::SeqCst), 1);
+        r.s.stop().unwrap();
+        let m = record(&dir).media.unwrap();
+        assert_eq!((m.mic_started_ms, m.mic_stopped_ms), (Some(1_000), Some(1_500)));
+    }
+
+    #[test]
+    fn a_stop_that_wins_over_a_turn_on_still_dates_the_source() {
+        let r = rig();
+        let dir = start(&r);
+        r.clock.advance(2_000);
+        let (t, go) = press_held(&r, RecSession::toggle_mic);
+        r.clock.advance(1_000);
+        r.s.stop().unwrap();
+        go.send(()).unwrap();
+        assert!(t.join().unwrap().is_err());
+        let m = record(&dir).media.unwrap();
+        assert_eq!((m.audio, m.mic_started_ms), (Audio::Mic, Some(2_000)));
+    }
     #[test]
     fn turning_on_while_paused_counts_from_the_pause() {
         let r = rig();
