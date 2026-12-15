@@ -79,6 +79,13 @@ const BIG_STEP_MS = 1000;
 const FRAME_MS = 1000 / 30;
 /** The play head's time shows unless it sits this near a handle, whose own time shows. */
 const AT_HANDLE_MS = 50;
+/** A click's play or pause sign, grown and faded (`--animate-play-flash`). */
+const PLAY_FLASH_MS = 500;
+/** While playing, the pause sign under a pointer that has rested this long goes. */
+const PAUSE_IDLE_MS = 2000;
+
+/** The OS asks for less motion: a click's sign doesn't flash. */
+const lessMotion = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
 /**
  * The editor in video mode, after a recording stops: the take plays on the stage (click it or
@@ -94,8 +101,26 @@ export default function VideoEditor() {
   trimRef.current = trim;
   const [format, setFormat] = useState<Format>("mp4");
   const [playing, setPlaying] = useState(false);
-  /** It has played once: the big play sign has done its job and stays away after. */
-  const [played, setPlayed] = useState(false);
+  /**
+   * The sign of what a click or Space just did ("play" or "pause"), flashed over the stage;
+   * `n` restarts its animation on a quick second toggle.
+   */
+  const [flash, setFlash] = useState<{ icon: "play" | "pause"; n: number } | null>(null);
+  const flashTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  /** The pointer moves over the stage while it plays: the pause sign shows until it rests. */
+  const [hoverPause, setHoverPause] = useState(false);
+  const idleTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  /** The pointer is over the filmstrip: the play sign keeps off the frame it shows. */
+  const [onStrip, setOnStrip] = useState(false);
+  /** A handle or the frames are pressed: the play sign stays away until let go, wherever the pointer goes. */
+  const [stripHeld, setStripHeld] = useState(false);
+  useEffect(
+    () => () => {
+      clearTimeout(flashTimer.current);
+      clearTimeout(idleTimer.current);
+    },
+    [],
+  );
   const [playhead, setPlayhead] = useState(0);
   const playheadRef = useRef(0);
   playheadRef.current = playhead;
@@ -178,13 +203,23 @@ export default function VideoEditor() {
     stopAtEnd.current = ms < trim.end - 50;
   };
 
+  /** Flashes the sign of what a click or Space just did. */
+  const flashSign = (icon: "play" | "pause") => {
+    if (lessMotion()) return;
+    clearTimeout(flashTimer.current);
+    setFlash((f) => ({ icon, n: (f?.n ?? 0) + 1 }));
+    flashTimer.current = setTimeout(() => setFlash(null), PLAY_FLASH_MS);
+  };
+
   const togglePlay = useCallback(() => {
     const v = video.current;
     if (!v) return;
     if (!v.paused) {
       v.pause();
+      flashSign("pause");
       return;
     }
+    flashSign("play");
     // Plays from the play head, wherever it is; stopped at the kept range's end (or the
     // take's), it starts over from the kept range's start.
     let at = v.currentTime * 1000;
@@ -486,6 +521,9 @@ export default function VideoEditor() {
   const k = Math.min(availW / pxW, availH / pxH, 1 / (window.devicePixelRatio || 1));
   const vw = pxW * k;
   const vh = pxH * k;
+  // Shown no bigger than its own pixels, the take may leave height over (a maximized window):
+  // the video and the strip under it sit in the middle of the room between title and bar.
+  const videoTop = TOP_PT + Math.max(0, (availH - vh) / 2);
   const stripW = Math.min(STRIP_MAX_W, view.w - 2 * SIDE_PT - (lanes ? 2 * LANE_BTN_PT : 0));
   const label = formatRange(trim.start, trim.end, total, t);
   const [times, keptText] = label.range.split(" · ");
@@ -499,8 +537,20 @@ export default function VideoEditor() {
       <div
         data-testid="video-box"
         className="absolute cursor-pointer overflow-hidden bg-black shadow-[0_0_0_.5px_rgba(255,255,255,.12),0_6px_24px_rgba(0,0,0,.35)]"
-        style={{ left: (view.w - vw) / 2, top: TOP_PT, width: vw, height: vh }}
+        style={{ left: (view.w - vw) / 2, top: videoTop, width: vw, height: vh }}
+        role="button"
+        aria-label={playing ? t("rec-pause") : t("rec-play")}
         onClick={togglePlay}
+        onPointerMove={() => {
+          if (!playing) return;
+          setHoverPause(true);
+          clearTimeout(idleTimer.current);
+          idleTimer.current = setTimeout(() => setHoverPause(false), PAUSE_IDLE_MS);
+        }}
+        onPointerLeave={() => {
+          clearTimeout(idleTimer.current);
+          setHoverPause(false);
+        }}
       >
         <video
           ref={video}
@@ -509,32 +559,28 @@ export default function VideoEditor() {
           preload="auto"
           playsInline
           className="block h-full w-full"
-          onPlay={() => {
-            setPlaying(true);
-            setPlayed(true);
+          onPlay={() => setPlaying(true)}
+          onPause={() => {
+            setPlaying(false);
+            clearTimeout(idleTimer.current);
+            setHoverPause(false);
           }}
-          onPause={() => setPlaying(false)}
           onLoadedMetadata={(e) => {
             e.currentTarget.currentTime = trim.start / 1000;
             setPlayhead(trim.start);
           }}
         />
-        {!playing && !played && (
-          <div
-            data-testid="play-big"
-            aria-hidden="true"
-            className="pointer-events-none absolute left-1/2 top-1/2 -ml-[29px] -mt-[29px] flex h-[58px] w-[58px] items-center justify-center rounded-full bg-[rgba(21,23,28,.62)] text-white backdrop-blur-[6px]"
-          >
-            <svg width={26} height={26} viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M8.5 5.5v13l10.5-6.5z" fill="currentColor" />
-            </svg>
-          </div>
-        )}
+        {/* Paused: the play sign stays (not over a frame the strip shows). Playing: the pause
+            sign under a moving pointer. A click's own sign flashes first, then these. Both
+            stay in the page and fade in and out. */}
+        <StageSign testId="play-big" icon="play" shown={!playing && !flash && !onStrip && !stripHeld} />
+        <StageSign testId="pause-big" icon="pause" shown={playing && hoverPause && !flash} />
+        {flash && <StageSign key={flash.n} testId="play-flash" icon={flash.icon} flash />}
       </div>
       <Filmstrip
         url={init.video_url}
         left={(view.w - stripW) / 2}
-        top={TOP_PT + vh + FILM_GAP_PT}
+        top={videoTop + vh + FILM_GAP_PT}
         width={stripW}
         aspect={pxW / pxH}
         total={total}
@@ -555,6 +601,8 @@ export default function VideoEditor() {
           } else seek(ms);
         }}
         onSkim={skim}
+        onOver={setOnStrip}
+        onHold={setStripHeld}
         onSelect={(a, b, final) => {
           trimSeq.current += 1;
           dragFrom.current ??= trimRef.current;
@@ -661,6 +709,33 @@ export default function VideoEditor() {
  * play head there, press-and-drag picks a new kept range, and a double-click on a cut-off part
  * keeps the whole take again.
  */
+/**
+ * A round play or pause sign in the middle of the stage; the stage itself takes the click.
+ * `shown` fades it in or out (150 ms, none with less motion); `flash` grows and fades it once.
+ */
+function StageSign(p: { testId: string; icon: "play" | "pause"; shown?: boolean; flash?: boolean }) {
+  const look = p.flash
+    ? "animate-play-flash"
+    : `transition-opacity duration-150 ease-out motion-reduce:transition-none ${p.shown ? "opacity-100" : "opacity-0"}`;
+  return (
+    <div
+      data-testid={p.testId}
+      data-icon={p.icon}
+      data-shown={p.flash || p.shown ? "true" : "false"}
+      aria-hidden="true"
+      className={`pointer-events-none absolute left-1/2 top-1/2 -ml-[29px] -mt-[29px] flex h-[58px] w-[58px] items-center justify-center rounded-full bg-[rgba(21,23,28,.62)] text-white backdrop-blur-[6px] ${look}`}
+    >
+      <svg width={26} height={26} viewBox="0 0 24 24" aria-hidden="true">
+        {p.icon === "play" ? (
+          <path d="M8.5 5.5v13l10.5-6.5z" fill="currentColor" />
+        ) : (
+          <path d="M7 5.5h3.5v13H7zM13.5 5.5H17v13h-3.5z" fill="currentColor" />
+        )}
+      </svg>
+    </div>
+  );
+}
+
 function Filmstrip(p: {
   url: string | null;
   left: number;
@@ -677,6 +752,10 @@ function Filmstrip(p: {
   hint: boolean;
   onScrub: (ms: number) => void;
   onSkim: (ms: number | null) => void;
+  /** The pointer came over the frames (true) or left them. */
+  onOver: (over: boolean) => void;
+  /** A press on a handle or the frames is held (true) or let go: a drag may leave the strip. */
+  onHold: (held: boolean) => void;
   /** Press and drag on the strip: the range from `a` to `b` is the kept range (`final` on release). */
   onSelect: (a: number, b: number, final: boolean) => void;
   /** A double-click at `ms`: outside the kept range, the whole take is kept again. */
@@ -704,8 +783,10 @@ function Filmstrip(p: {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
+      p.onHold(false);
       onUp(ev);
     };
+    p.onHold(true);
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
@@ -748,7 +829,13 @@ function Filmstrip(p: {
   const atHandle = Math.abs(p.playhead - p.trim.start) < AT_HANDLE_MS || Math.abs(p.playhead - p.trim.end) < AT_HANDLE_MS;
   const bubble = "pointer-events-none absolute -translate-x-1/2 whitespace-nowrap rounded-[5px] px-1.5 py-0.5 text-[11px] text-page-fg tabular-nums";
   return (
-    <div className="absolute" style={{ left: p.left, top: p.top, width: p.width, height: trackH + LABELS_H }}>
+    <div
+      className="absolute"
+      style={{ left: p.left, top: p.top, width: p.width, height: trackH + LABELS_H }}
+      // Over any of it, handles included (they stick out past the frames).
+      onPointerMove={() => p.onOver(true)}
+      onPointerLeave={() => p.onOver(false)}
+    >
       <div
         data-testid="track"
         className="absolute inset-x-0 top-0 cursor-pointer touch-none"

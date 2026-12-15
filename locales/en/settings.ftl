@@ -387,6 +387,7 @@ rec-mute = Mute microphone
 rec-unmute = Unmute microphone
 rec-mute-computer-audio = Mute computer audio
 rec-unmute-computer-audio = Unmute computer audio
+rec-play = Play
 rec-pause = Pause
 rec-resume = Resume
 # $error is the system's own error text, in English.

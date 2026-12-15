@@ -378,6 +378,7 @@ rec-mute = 麦克风静音
 rec-unmute = 取消麦克风静音
 rec-mute-computer-audio = 电脑音频静音
 rec-unmute-computer-audio = 取消电脑音频静音
+rec-play = 播放
 rec-pause = 暂停
 rec-resume = 继续
 # $error is the system's own error text, in English.
