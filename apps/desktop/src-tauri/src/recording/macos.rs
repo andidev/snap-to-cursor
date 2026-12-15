@@ -690,7 +690,7 @@ impl Recorder for MacRecorder {
         eprintln!("recording: resuming with the sources turned on while paused: {e:#}");
         let undone = undo_paused_turn_ons(a);
         if undone.has_mic() {
-            a.shared.send(RecorderEvent::MicLost);
+            a.shared.send(RecorderEvent::MicTurnOnUndone);
         }
         if undone.has_computer() {
             a.shared.send(RecorderEvent::ComputerAudioLost);
@@ -970,6 +970,7 @@ mod tests {
                 }
                 RecorderEvent::SourceLost => other.push("source lost".into()),
                 RecorderEvent::MicLost => other.push("mic lost".into()),
+                RecorderEvent::MicTurnOnUndone => other.push("mic turn-on undone".into()),
                 RecorderEvent::ComputerAudioLost => other.push("computer audio lost".into()),
                 RecorderEvent::Failed(why) => other.push(format!("failed: {why}")),
             }
@@ -1710,7 +1711,7 @@ mod tests {
     }
 
     /// A mic turned on while paused whose segment can't start: the resume goes on without it
-    /// (the session hears `MicLost`, and its drop is nothing), and the take keeps its computer
+    /// (the session hears `MicTurnOnUndone`, and a drop is nothing), and the take keeps its computer
     /// audio and doesn't name the mic.
     #[test]
     #[ignore = "plays a tone and records the Mac's audio output"]
@@ -1741,7 +1742,7 @@ mod tests {
             info.path.display(),
             info.duration_ms
         );
-        assert_eq!(other, vec!["mic lost".to_string()]);
+        assert_eq!(other, vec!["mic turn-on undone".to_string()]);
         assert_eq!(info.audio, Audio::Computer);
         assert_eq!(spans.len(), 1, "audio tracks {spans:?}");
         assert!(

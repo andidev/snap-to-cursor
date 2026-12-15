@@ -119,6 +119,7 @@ fn drain_into(rx: &Receiver<RecorderEvent>, s: &mut Seen) {
             RecorderEvent::Click { at, t_ms } => s.clicks.push((at, t_ms)),
             RecorderEvent::SourceLost => s.other.push("source lost".into()),
             RecorderEvent::MicLost => s.other.push("mic lost".into()),
+            RecorderEvent::MicTurnOnUndone => s.other.push("mic turn-on undone".into()),
             RecorderEvent::ComputerAudioLost => s.other.push("computer audio lost".into()),
             RecorderEvent::Failed(why) => s.other.push(format!("failed: {why}")),
         }
