@@ -623,6 +623,21 @@ describe("picker overlay", () => {
       expect(screen.queryByTitle(/Mic isn't connected/)).toBeNull();
     });
 
+    it("a_missing_mic_is_said_in_a_note_under_the_video_bar", async () => {
+      await mount();
+      await showVideo(1, "video");
+      await send("recording://state", { ...REC, mic_wanted: true, mic_missing: true });
+      await hoverHint(screen.getByTestId("picker"));
+      const note = screen.getByTestId("mic-missing-note");
+      expect(note.textContent).toBe("Mic isn't connected · recording starts without it");
+      await send("recording://state", { ...REC, mic_wanted: true, mic_permission: "denied", mic_missing: true });
+      expect(screen.queryByTestId("mic-missing-note")).toBeNull();
+      await send("recording://state", { ...REC, mic_wanted: false, mic_missing: true });
+      expect(screen.queryByTestId("mic-missing-note")).toBeNull();
+      await send("recording://state", { ...REC, mic_wanted: true });
+      expect(screen.queryByTestId("mic-missing-note")).toBeNull();
+    });
+
     it("no_level_when_mic_is_off_denied_or_not_asked", async () => {
       await mount();
       await showVideo(1, "video");

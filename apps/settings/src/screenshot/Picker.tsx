@@ -840,6 +840,17 @@ function Toolbar({
         </>,
       )}
       {video && mode === "video" && rec && bar("toolbar-options", soundRows(dock).toggles, recToggles(rec))}
+      {/* A mic that is on but not connected, said up front (a native title draws behind the
+          overlay on macOS): in the note row under the options, which has room below it. */}
+      {video && mode === "video" && rec?.mic_wanted && rec.mic_permission !== "denied" && rec.mic_missing && (
+        <div
+          data-testid="mic-missing-note"
+          className="pointer-events-none absolute z-10 -translate-x-1/2 whitespace-nowrap rounded-md bg-hud px-2 py-1 text-[11.5px] text-white shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,0.25)]"
+          style={{ left: "50%", bottom: soundRows(dock).note }}
+        >
+          {t("picker-mic-missing")}
+        </div>
+      )}
     </>
   );
 }
