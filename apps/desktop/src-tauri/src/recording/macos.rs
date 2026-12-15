@@ -875,6 +875,111 @@ mod tests {
         eprintln!("take {} ({} ms)", info.path.display(), info.duration_ms);
     }
 
+    /// Plays a ping with `afplay` every 700 ms until `stop` is set.
+    fn pings(stop: Arc<std::sync::atomic::AtomicBool>) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = std::process::Command::new("afplay")
+                    .arg("/System/Library/Sounds/Ping.aiff")
+                    .status();
+            }
+        })
+    }
+
+    /// A take with both sources whose mic is muted at 2 s and unmuted at 4 s has one audio
+    /// track per sound format; its MP4 has one, mixed, over the whole kept range. The files
+    /// are kept and their paths printed, to check the pings after the switch with
+    /// `ffmpeg -i video.mp4 -map 0:a -af astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level -f null -`.
+    #[test]
+    #[ignore = "uses the mic, plays pings and records the Mac's audio output"]
+    fn mac_export_mixes_a_switched_take_into_one_track() {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let player = pings(stop.clone());
+        let r = MacRecorder::new();
+        let (tx, rx) = mpsc::channel();
+        let mut opts = main_display();
+        opts.mic_device = Some("default".into());
+        opts.computer_audio = true;
+        r.start(&dir, opts, tx).expect("start");
+        std::thread::sleep(Duration::from_millis(2000));
+        r.set_mic_muted(true).expect("mute");
+        std::thread::sleep(Duration::from_millis(2000));
+        r.set_mic_muted(false).expect("unmute");
+        std::thread::sleep(Duration::from_millis(2000));
+        let info = r.stop().expect("stop");
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = player.join();
+        let (_, _, other) = drain(&rx);
+        assert!(other.is_empty(), "unexpected events: {other:?}");
+        let take_tracks = export::audio_track_spans(&info.path);
+        eprintln!(
+            "take {} ({} ms): audio {take_tracks:?}",
+            info.path.display(),
+            info.duration_ms
+        );
+        assert!(
+            take_tracks.len() > 1,
+            "the take has one audio track: nothing to mix"
+        );
+
+        let trim = Trim {
+            start_ms: 500,
+            end_ms: info.duration_ms - 300,
+        };
+        let out = dir.join("video.mp4");
+        let seen = std::sync::Mutex::new(Vec::new());
+        r.export_mp4(&info.path, trim, &ExportAudio::Take, &out, &|p| {
+            seen.lock().unwrap().push(p)
+        })
+        .expect("export");
+        let video = export::duration_ms(&out).expect("an mp4");
+        let tracks = export::audio_track_spans(&out);
+        eprintln!("export {} ({video} ms): audio {tracks:?}", out.display());
+        assert_eq!(tracks.len(), 1, "audio tracks {tracks:?}");
+        let (_, start, end) = tracks[0];
+        let kept = trim.end_ms - trim.start_ms;
+        assert!(start <= 100, "the sound starts at {start} ms");
+        assert!(
+            end + 150 >= kept && end <= kept + 150,
+            "the sound ends at {end} of {kept} ms"
+        );
+        assert!(video.abs_diff(kept) <= 150, "exported {video} of {kept} ms");
+        assert_eq!(seen.lock().unwrap().last(), Some(&100));
+        // The mixed sound beside the export is gone.
+        assert!(!out.with_extension("mix.m4a").exists());
+        assert!(!out.with_extension("mix.m4a.part").exists());
+    }
+
+    /// A take that kept both sources throughout has one audio track, copied as it is.
+    #[test]
+    #[ignore = "uses the mic and records the Mac's audio output"]
+    fn mac_export_passes_an_untouched_take_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = MacRecorder::new();
+        let (tx, _rx) = mpsc::channel();
+        let mut opts = main_display();
+        opts.mic_device = Some("default".into());
+        opts.computer_audio = true;
+        r.start(dir.path(), opts, tx).expect("start");
+        std::thread::sleep(Duration::from_millis(2000));
+        let info = r.stop().expect("stop");
+        let take_tracks = export::audio_track_spans(&info.path);
+        assert_eq!(take_tracks.len(), 1, "take audio {take_tracks:?}");
+        let out = dir.path().join("video.mp4");
+        let trim = Trim {
+            start_ms: 0,
+            end_ms: info.duration_ms,
+        };
+        r.export_mp4(&info.path, trim, &ExportAudio::Take, &out, &|_| {})
+            .expect("export");
+        let tracks = export::audio_track_spans(&out);
+        eprintln!("take audio {take_tracks:?}, export audio {tracks:?}");
+        // Passthrough: the very same samples, not re-encoded.
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].0, take_tracks[0].0, "the sound was re-encoded");
+    }
+
     #[test]
     #[ignore]
     fn mac_export_trims_to_range() {

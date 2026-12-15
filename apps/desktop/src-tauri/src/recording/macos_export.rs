@@ -61,6 +61,30 @@ pub(super) fn audio_tracks(path: &Path) -> usize {
     tracks.count()
 }
 
+/// Each audio track of the movie as (its samples' bytes, start ms, end ms), for tests.
+#[cfg(test)]
+pub(super) fn audio_track_spans(path: &Path) -> Vec<(i64, u64, u64)> {
+    let Some(audio) = (unsafe { AVMediaTypeAudio }) else {
+        return Vec::new();
+    };
+    #[allow(deprecated)]
+    let tracks = unsafe { asset(path).tracksWithMediaType(audio) };
+    let ms = |t: CMTime| (unsafe { t.seconds() } * 1000.0).round().max(0.0) as u64;
+    tracks
+        .iter()
+        .map(|t| {
+            #[allow(deprecated)]
+            let r = unsafe { t.timeRange() };
+            let start = ms(r.start);
+            (
+                unsafe { t.totalSampleDataLength() },
+                start,
+                start + ms(r.duration),
+            )
+        })
+        .collect()
+}
+
 /// Whether the movie has an audio track.
 pub(super) fn has_audio(path: &Path) -> bool {
     audio_tracks(path) > 0
@@ -388,8 +412,9 @@ fn compose(
     export(&composition, None, out, file_type, progress)
 }
 
-/// The trimmed MP4: `trim` of `take` with the take's own sound (a passthrough copy, as
-/// always), one sidecar's sound alone, or no sound.
+/// The trimmed MP4: `trim` of `take` with the take's own sound, one sidecar's sound alone, or
+/// no sound. The take's own sound is a passthrough copy, unless the take has more than one
+/// audio track: then they are mixed into one first, so the MP4 has a single track.
 pub(super) fn export_mp4(
     take: &Path,
     trim: Trim,
@@ -403,6 +428,9 @@ pub(super) fn export_mp4(
     let range = unsafe { CMTimeRange::new(ms(trim.start_ms), ms(trim.end_ms - trim.start_ms)) };
     let mp4 = unsafe { AVFileTypeMPEG4 }.ok_or_else(|| anyhow!("MP4 isn't available"))?;
     match audio {
+        ExportAudio::Take if audio_tracks(take) > 1 => mixed_sound(take, out, |mix| {
+            compose(take, Some(mix), Some(range), out, mp4, progress)
+        }),
         ExportAudio::Take => export(&asset(take), Some(range), out, mp4, progress),
         ExportAudio::Only(sound) => {
             anyhow::ensure!(sound.is_file(), "the recording's kept sound is missing");
@@ -410,6 +438,25 @@ pub(super) fn export_mp4(
         }
         ExportAudio::Silent => compose(take, None, Some(range), out, mp4, progress),
     }
+}
+
+/// Runs `with` on the take's sound mixed into one track: an M4A beside `out`, removed after.
+///
+/// The join at stop gives a take one audio track per sound format its segments had, and a
+/// take that switched a source on or off mid-take has two: mic alone and mic with computer
+/// audio are encoded differently. Players and browsers play only the first audio track of an
+/// MP4, so the export mixes them, the way the editor's `audio.m4a` is made.
+fn mixed_sound(
+    take: &Path,
+    out: &Path,
+    with: impl FnOnce(&Path) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mix = out.with_extension("mix.m4a");
+    let result = audio_m4a(take, &mix)
+        .map_err(|e| e.context("mixing the recording's sound"))
+        .and_then(|()| with(&mix));
+    let _ = std::fs::remove_file(&mix);
+    result
 }
 
 pub(super) fn mic_permission() -> Permission {
