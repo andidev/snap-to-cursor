@@ -424,7 +424,7 @@ mod platform {
         /// `device`: "default" the default input, else the platform's device id.
         pub fn open(device: &str) -> anyhow::Result<Meter> {
             let capture = AudioCapture::start(Some(device), false)?;
-            if !capture.mic_ok() {
+            if !capture.opened().mic {
                 anyhow::bail!("the microphone didn't open");
             }
             Ok(Meter {

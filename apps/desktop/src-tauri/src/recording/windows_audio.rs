@@ -11,7 +11,8 @@ use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -42,7 +43,7 @@ use windows::Win32::System::Variant::{VT_BLOB, VT_UI4};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
 
 use crate::platform::Com;
-use crate::recording::recorder::Permission;
+use crate::recording::recorder::{Opened, Permission};
 use crate::recording::capture_rules::{frames_due, Mixer, Split, MIX_RATE};
 use crate::recording::windows_rules::consent;
 
@@ -422,6 +423,19 @@ struct Shared {
     stop: AtomicBool,
     drop_mic: AtomicBool,
     mic_lost: AtomicBool,
+    /// The mic was on at some point (a mic lost later still counts).
+    had_mic: AtomicBool,
+    /// Computer audio was on at some point.
+    had_computer: AtomicBool,
+}
+
+/// What the capture thread is told, between polls. Each command carries its reply, which the
+/// capture thread answers itself once the source has opened or failed to.
+pub enum AudioCmd {
+    /// Turns the mic on from this device ("default" or an endpoint id).
+    OpenMic(String, Sender<anyhow::Result<()>>),
+    /// Turns computer audio on.
+    OpenComputer(Sender<anyhow::Result<()>>),
 }
 
 /// Captures the mic and/or computer audio on its own thread (COM MTA, polled every 10 ms) and
@@ -429,7 +443,8 @@ struct Shared {
 pub struct AudioCapture {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
-    mic_ok: bool,
+    /// Commands for the capture thread.
+    cmds: Sender<AudioCmd>,
     /// Frames handed out so far; follows take time, so it stands still while paused.
     emitted: u64,
 }
@@ -437,8 +452,11 @@ pub struct AudioCapture {
 impl AudioCapture {
     /// `mic`: None off, "default" the default capture endpoint, else an endpoint id. Shared
     /// mode with AUTOCONVERTPCM to float 48 kHz stereo. `loopback`: computer audio, every app
-    /// but this one, or before Windows 11 every output device. A mic that can't open (E_ACCESSDENIED from privacy settings, a missing id) is
-    /// not an error: `mic_ok()` is false and the rest records.
+    /// but this one, or before Windows 11 every output device. Fails only when the capture
+    /// thread can't run (COM, the device enumerator): a source that can't open (E_ACCESSDENIED
+    /// from privacy settings, a missing id, no output device to loop back) is logged and left
+    /// off (`opened()` says which did), and the rest records. A source left off can be turned
+    /// on later with `add_mic` / `add_computer`.
     pub fn start(mic: Option<&str>, loopback: bool) -> anyhow::Result<AudioCapture> {
         Self::start_with(mic, loopback, true)
     }
@@ -458,16 +476,19 @@ impl AudioCapture {
             stop: AtomicBool::new(false),
             drop_mic: AtomicBool::new(false),
             mic_lost: AtomicBool::new(false),
+            had_mic: AtomicBool::new(false),
+            had_computer: AtomicBool::new(false),
         });
         let (tx, rx) = mpsc::channel();
+        let (cmds, cmd_rx) = mpsc::channel();
         let mic = mic.map(str::to_owned);
         let thread_shared = shared.clone();
         let thread = std::thread::Builder::new()
             .name("audio-capture".into())
-            .spawn(move || capture_thread(mic, loopback, apps, thread_shared, tx))
+            .spawn(move || capture_thread(mic, loopback, apps, thread_shared, tx, cmd_rx))
             .context("audio capture thread")?;
-        let mic_ok = match rx.recv() {
-            Ok(Ok(mic_ok)) => mic_ok,
+        match rx.recv() {
+            Ok(Ok(())) => {}
             Ok(Err(e)) => {
                 let _ = thread.join();
                 return Err(e);
@@ -480,13 +501,39 @@ impl AudioCapture {
         Ok(AudioCapture {
             shared,
             thread: Some(thread),
-            mic_ok,
+            cmds,
             emitted: 0,
         })
     }
 
-    pub fn mic_ok(&self) -> bool {
-        self.mic_ok
+    /// Each source that was on at any point of the capture (a mic lost later still counts).
+    pub fn opened(&self) -> Opened {
+        Opened {
+            mic: self.shared.had_mic.load(Ordering::Relaxed),
+            computer: self.shared.had_computer.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Turns the mic on from `id` ("default" or an endpoint id) from now on; the capture
+    /// thread answers on `reply` once it has opened or failed to (without waiting here). A lost
+    /// mic is no longer lost from now: one turned on is reported anew if it goes away.
+    pub fn add_mic(&mut self, id: &str, reply: Sender<anyhow::Result<()>>) {
+        // Cleared here, not only once it opens: the writer reports a loss again from now on,
+        // and an earlier loss must not be taken for this mic's.
+        self.shared.mic_lost.store(false, Ordering::Relaxed);
+        self.command(AudioCmd::OpenMic(id.to_string(), reply));
+    }
+
+    /// Turns computer audio on from now on, answered on `reply` as `add_mic` is.
+    pub fn add_computer(&mut self, reply: Sender<anyhow::Result<()>>) {
+        self.command(AudioCmd::OpenComputer(reply));
+    }
+
+    fn command(&self, cmd: AudioCmd) {
+        if let Err(mpsc::SendError(cmd)) = self.cmds.send(cmd) {
+            let (AudioCmd::OpenMic(_, reply) | AudioCmd::OpenComputer(reply)) = cmd;
+            let _ = reply.send(Err(anyhow!("the audio capture ended")));
+        }
     }
 
     /// The mixed PCM due by take time `t_ms`, with the mic and computer audio apart
@@ -539,21 +586,82 @@ impl Drop for AudioCapture {
     }
 }
 
+/// Every app's sound but this process tree's (`apps`), or an error: the device loopback is
+/// to be used.
+unsafe fn open_apps(apps: bool) -> windows::core::Result<Stream> {
+    if apps {
+        Stream::open_apps()
+    } else {
+        Err(windows::core::Error::new(E_FAIL, "device loopback asked for"))
+    }
+}
+
+/// Computer audio: every app but this one where Windows has it (`apps`), else every active
+/// output device's loopback. None when no stream opened.
+unsafe fn open_computer(
+    enumerator: &IMMDeviceEnumerator,
+    apps: bool,
+    device_sources: &mut HashMap<String, usize>,
+    shared: &Shared,
+) -> Option<Computer> {
+    match open_apps(apps) {
+        Ok(s) => Some(Computer::Apps(s)),
+        Err(e) => {
+            eprintln!(
+                "snaptocursor: computer audio from every app not available ({e}); \
+                 recording every output device instead"
+            );
+            let mut open = HashMap::new();
+            follow_devices(enumerator, &mut open, device_sources, shared);
+            if open.is_empty() {
+                eprintln!("snaptocursor: computer audio (loopback): no output device could be opened");
+                return None;
+            }
+            Some(Computer::Devices(open))
+        }
+    }
+}
+
+/// The mic `id`: "default" the default capture endpoint, else an endpoint id.
+unsafe fn open_mic(enumerator: &IMMDeviceEnumerator, id: &str) -> windows::core::Result<Stream> {
+    let device = if id == "default" {
+        enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)
+    } else {
+        enumerator.GetDevice(PCWSTR(HSTRING::from(id).as_ptr()))
+    }?;
+    Stream::open(&device, false)
+}
+
+/// Answers a command with what its open gave. An opened source is counted as on (`had`)
+/// before the answer goes, so a stop right after it sees it; when nobody waits for the answer
+/// any more (the asker timed out and was told it failed), the source is dropped (closed) and
+/// `had` is put back as it was: a source on earlier stays counted. The source has read
+/// nothing yet, so the mix has nothing of it to drop.
+fn answer<T>(reply: Sender<anyhow::Result<()>>, opened: anyhow::Result<T>, had: &AtomicBool) -> Option<T> {
+    let source = match opened {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = reply.send(Err(e));
+            return None;
+        }
+    };
+    let was = had.swap(true, Ordering::Relaxed);
+    if reply.send(Ok(())).is_err() {
+        eprintln!("snaptocursor: an audio source opened after its turn-on gave up; closing it");
+        had.store(was, Ordering::Relaxed);
+        return None;
+    }
+    Some(source)
+}
+
 fn capture_thread(
     mic: Option<String>,
     loopback: bool,
     apps: bool,
     shared: Arc<Shared>,
-    started: mpsc::Sender<anyhow::Result<bool>>,
+    started: mpsc::Sender<anyhow::Result<()>>,
+    cmds: mpsc::Receiver<AudioCmd>,
 ) {
-    let open_apps = || {
-        if apps {
-            // SAFETY: called on this thread, after COM is initialised.
-            unsafe { Stream::open_apps() }
-        } else {
-            Err(windows::core::Error::new(E_FAIL, "device loopback asked for"))
-        }
-    };
     let _com = match Com::init() {
         Ok(c) => c,
         Err(e) => {
@@ -571,45 +679,24 @@ fn capture_thread(
                 return;
             }
         };
-        let want_loopback = loopback;
         let mut device_sources = HashMap::new();
-        let mut loopback = if want_loopback {
-            match open_apps() {
-                Ok(s) => Some(Computer::Apps(s)),
-                Err(e) => {
-                    eprintln!(
-                        "snaptocursor: computer audio from every app not available ({e}); \
-                         recording every output device instead"
-                    );
-                    let mut open = HashMap::new();
-                    follow_devices(&enumerator, &mut open, &mut device_sources, &shared);
-                    if open.is_empty() {
-                        let _ = started.send(Err(anyhow!(
-                            "computer audio (loopback): no output device could be opened"
-                        )));
-                        return;
-                    }
-                    Some(Computer::Devices(open))
-                }
-            }
+        let mut loopback = if loopback {
+            open_computer(&enumerator, apps, &mut device_sources, &shared)
         } else {
             None
         };
-        let mut mic = mic.and_then(|id| {
-            let device = if id == "default" {
-                enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)
-            } else {
-                enumerator.GetDevice(PCWSTR(HSTRING::from(id.as_str()).as_ptr()))
-            };
-            match device.and_then(|d| Stream::open(&d, false)) {
-                Ok(s) => Some(s),
-                Err(e) => {
-                    eprintln!("snaptocursor: microphone {id} not opened: {e}");
-                    None
-                }
+        // Computer audio is on: followed and re-opened once a second from now on.
+        let mut want_loopback = loopback.is_some();
+        shared.had_computer.store(want_loopback, Ordering::Relaxed);
+        let mut mic = mic.and_then(|id| match open_mic(&enumerator, &id) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("snaptocursor: microphone {id} not opened: {e}");
+                None
             }
         });
-        if started.send(Ok(mic.is_some())).is_err() {
+        shared.had_mic.store(mic.is_some(), Ordering::Relaxed);
+        if started.send(Ok(())).is_err() {
             return;
         }
 
@@ -617,6 +704,42 @@ fn capture_thread(
         let mut mic_failures = 0u32;
         let mut checked = Instant::now();
         while !shared.stop.load(Ordering::Relaxed) {
+            // Sources turned on mid-take, each answered as soon as it opened or failed.
+            while let Ok(cmd) = cmds.try_recv() {
+                match cmd {
+                    AudioCmd::OpenMic(id, reply) => {
+                        // A drop asked for before this command still applies to the old mic.
+                        if shared.drop_mic.swap(false, Ordering::Relaxed) && mic.take().is_some() {
+                            shared.mixer.lock().unwrap_or_else(|e| e.into_inner()).clear_source(MIC);
+                        }
+                        let opened = open_mic(&enumerator, &id)
+                            .map_err(|e| anyhow!("microphone {id} not opened: {e}"));
+                        if opened.is_ok() {
+                            // A new mic: not lost, not failing, not muted.
+                            shared.mic_lost.store(false, Ordering::Relaxed);
+                            mic_failures = 0;
+                            shared.mixer.lock().unwrap_or_else(|e| e.into_inner()).set_muted(MIC, false);
+                        }
+                        if let Some(s) = answer(reply, opened, &shared.had_mic) {
+                            mic = Some(s);
+                        }
+                    }
+                    AudioCmd::OpenComputer(reply) => {
+                        if want_loopback {
+                            // Already on (a lost loopback re-opens at the next check).
+                            let _ = reply.send(Ok(()));
+                            continue;
+                        }
+                        let opened = open_computer(&enumerator, apps, &mut device_sources, &shared)
+                            .ok_or_else(|| anyhow!("computer audio could not be opened"));
+                        if let Some(c) = answer(reply, opened, &shared.had_computer) {
+                            loopback = Some(c);
+                            want_loopback = true;
+                            checked = Instant::now();
+                        }
+                    }
+                }
+            }
             if shared.drop_mic.load(Ordering::Relaxed) && mic.take().is_some() {
                 shared.mixer.lock().unwrap_or_else(|e| e.into_inner()).clear_source(MIC);
             }
@@ -629,7 +752,7 @@ fn capture_thread(
                     Some(Computer::Devices(open)) => {
                         follow_devices(&enumerator, open, &mut device_sources, &shared)
                     }
-                    None => match open_apps() {
+                    None => match open_apps(apps) {
                         Ok(s) => {
                             eprintln!("snaptocursor: computer audio re-opened");
                             loopback = Some(Computer::Apps(s));
@@ -714,6 +837,49 @@ unsafe fn open_loopback(
 mod tests {
     use super::*;
 
+    /// Dropped: the source closed.
+    struct Probe(Arc<AtomicBool>);
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// A source that opened after its asker gave up (the session was told it failed) is closed
+    /// again and not counted as on; one that was on before stays counted. Answered in time it
+    /// is kept; a failure is answered with its error.
+    #[test]
+    fn a_source_opened_after_its_asker_gave_up_is_closed_and_not_counted() {
+        let had = AtomicBool::new(false);
+        let closed = Arc::new(AtomicBool::new(false));
+        let gone = || mpsc::channel::<anyhow::Result<()>>().0;
+        assert!(answer(gone(), Ok(Probe(closed.clone())), &had).is_none());
+        assert!(closed.load(Ordering::Relaxed), "the late source is closed");
+        assert!(!had.load(Ordering::Relaxed));
+
+        let closed = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let kept = answer(tx, Ok(Probe(closed.clone())), &had);
+        assert!(kept.is_some());
+        assert!(rx.recv().unwrap().is_ok());
+        assert!(had.load(Ordering::Relaxed));
+        assert!(!closed.load(Ordering::Relaxed));
+
+        // On before, then dropped and turned on again too late: closed, still counted.
+        let late = Arc::new(AtomicBool::new(false));
+        assert!(answer(gone(), Ok(Probe(late.clone())), &had).is_none());
+        assert!(late.load(Ordering::Relaxed));
+        assert!(had.load(Ordering::Relaxed));
+
+        let had = AtomicBool::new(false);
+        let (tx, rx) = mpsc::channel();
+        assert!(answer::<Probe>(tx, Err(anyhow!("no such microphone")), &had).is_none());
+        assert_eq!(rx.recv().unwrap().unwrap_err().to_string(), "no such microphone");
+        assert!(!had.load(Ordering::Relaxed));
+        drop(kept);
+    }
+
     #[test]
     #[ignore = "needs Windows audio endpoints"]
     fn win_lists_mic_devices() {
@@ -735,7 +901,7 @@ mod tests {
     #[ignore = "needs a Windows microphone and render endpoint"]
     fn win_mic_and_loopback_mix() {
         let mut cap = AudioCapture::start(Some("default"), true).unwrap();
-        eprintln!("mic_ok {}", cap.mic_ok());
+        eprintln!("opened {:?}", cap.opened());
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(cap.pull(300, false).mix.len(), 300 * 96);
         // Paused: drained, nothing out, and take time doesn't advance.
@@ -746,7 +912,36 @@ mod tests {
         assert!(!cap.mic_lost());
 
         let cap = AudioCapture::start(Some("no such endpoint"), false).unwrap();
-        assert!(!cap.mic_ok());
+        assert!(!cap.opened().mic);
+    }
+
+    /// The mic turned on after a start without it: answered, counted, and its sound comes.
+    #[test]
+    #[ignore = "needs a Windows microphone"]
+    fn win_mic_opens_after_the_start() {
+        let mut cap = AudioCapture::start(None, false).unwrap();
+        assert_eq!(cap.opened(), Opened::default());
+        let (tx, rx) = mpsc::channel();
+        cap.add_mic("default", tx);
+        match rx.recv_timeout(Duration::from_secs(7)).expect("an answer") {
+            Ok(()) => {}
+            Err(e) => {
+                eprintln!("SKIPPED win_mic_opens_after_the_start: no mic here ({e:#})");
+                return;
+            }
+        }
+        assert_eq!(cap.opened(), Opened { mic: true, computer: false });
+        assert!(!cap.mic_lost());
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(cap.pull(300, false).mix.len(), 300 * 96);
+
+        // A mic that isn't there: answered with the error, not counted, not lost.
+        let mut cap = AudioCapture::start(None, false).unwrap();
+        let (tx, rx) = mpsc::channel();
+        cap.add_mic("no such endpoint", tx);
+        assert!(rx.recv_timeout(Duration::from_secs(7)).expect("an answer").is_err());
+        assert!(!cap.opened().mic);
+        assert!(!cap.mic_lost());
     }
 }
 
