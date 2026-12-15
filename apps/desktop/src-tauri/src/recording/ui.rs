@@ -2121,6 +2121,8 @@ fn open_editor(app: &AppHandle, layout: &Layout) {
     .build();
     match built {
         Ok(w) => {
+            // Where the screenshot editor goes: clear of the taskbar, title bar included.
+            crate::screenshot::ui::place_editor(&w, frame);
             // The close button (and ⌘W) count as Esc.
             let handle = app.clone();
             w.on_window_event(move |e| {

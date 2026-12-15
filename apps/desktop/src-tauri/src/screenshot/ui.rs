@@ -1197,8 +1197,27 @@ fn build_editor(app: &AppHandle, frame: Rect, title: &str) -> tauri::Result<taur
         .position(frame.x, frame.y)
         .inner_size(frame.w, frame.h)
         .build()?;
-    // Tauri places a window in the logical pixels of whichever display it starts on; the
-    // frame's points belong to the capture's display, so place it in physical pixels there.
+    place_editor(&w, frame);
+    *CURRENT_EDITOR.lock().unwrap() = label;
+    // The close button (and ⌘W) count as Esc.
+    let handle = app.clone();
+    w.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            discard_editor(&handle);
+        }
+    });
+    Ok(w)
+}
+
+/// Puts an editor (the screenshot's or the video's) at `frame`, its whole window. Windows:
+/// Tauri places a window in the logical pixels of whichever display it starts on; the frame's
+/// points belong to the capture's display, so it is placed in physical pixels there, and its
+/// title bar and borders come out of the content, so it stays clear of the taskbar. Main
+/// thread only.
+pub fn place_editor(w: &tauri::WebviewWindow, frame: Rect) {
+    #[cfg(not(target_os = "windows"))]
+    let _ = (w, frame);
     #[cfg(target_os = "windows")]
     if let Some(p) = super::windows_grab::to_physical(frame) {
         // Moved first: a move to a display of another scale resizes the window.
@@ -1217,16 +1236,6 @@ fn build_editor(app: &AppHandle, frame: Rect, title: &str) -> tauri::Result<taur
             (p.h - deco.1).max(1) as u32,
         ));
     }
-    *CURRENT_EDITOR.lock().unwrap() = label;
-    // The close button (and ⌘W) count as Esc.
-    let handle = app.clone();
-    w.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
-            api.prevent_close();
-            discard_editor(&handle);
-        }
-    });
-    Ok(w)
 }
 
 /// Opens the editor on the capture's display, in front. Any thread.
