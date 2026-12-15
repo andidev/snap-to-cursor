@@ -23,6 +23,33 @@ pub enum Audio {
 }
 
 impl Audio {
+    /// The audio of a take that had the mic and/or computer audio on.
+    pub fn of(mic: bool, computer: bool) -> Audio {
+        match (mic, computer) {
+            (true, true) => Audio::Both,
+            (true, false) => Audio::Mic,
+            (false, true) => Audio::Computer,
+            (false, false) => Audio::None,
+        }
+    }
+
+    pub fn has_mic(self) -> bool {
+        matches!(self, Audio::Mic | Audio::Both)
+    }
+
+    pub fn has_computer(self) -> bool {
+        matches!(self, Audio::Computer | Audio::Both)
+    }
+
+    /// The same audio with computer audio left out.
+    pub fn without_computer(self) -> Audio {
+        match self {
+            Audio::Computer => Audio::None,
+            Audio::Both => Audio::Mic,
+            a => a,
+        }
+    }
+
     /// The same audio with the mic left out.
     pub fn without_mic(self) -> Audio {
         match self {
@@ -80,6 +107,13 @@ pub struct Media {
     /// When the mic was lost (take time): the recording went on without it from there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mic_stopped_ms: Option<u64>,
+    /// Take time the mic first came on during the take; `None` = from the start (or never:
+    /// `audio` says which). Old records read as from the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mic_started_ms: Option<u64>,
+    /// Take time computer audio first came on during the take; as `mic_started_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_started_ms: Option<u64>,
     pub format: Format,
     pub trim: Trim,
     pub export: Export,
@@ -145,6 +179,8 @@ mod muted_tests {
             fps: 30,
             audio: Audio::Both,
             mic_stopped_ms: None,
+            mic_started_ms: None,
+            computer_started_ms: None,
             format: Format::Mp4,
             trim: Trim {
                 start_ms: 0,
@@ -159,6 +195,25 @@ mod muted_tests {
             scratch: false,
             skipped_editor: false,
         }
+    }
+
+    #[test]
+    fn media_without_started_times_reads_as_from_the_start() {
+        let json = serde_json::to_value(media()).unwrap();
+        assert!(json.get("mic_started_ms").is_none() && json.get("computer_started_ms").is_none());
+        let mut m = media();
+        m.mic_started_ms = Some(2_000);
+        let back: Media = serde_json::from_value(serde_json::to_value(&m).unwrap()).unwrap();
+        assert_eq!(back.mic_started_ms, Some(2_000));
+    }
+
+    #[test]
+    fn audio_of_names_both_sources() {
+        assert_eq!(Audio::of(true, true), Audio::Both);
+        assert_eq!(Audio::of(false, true), Audio::Computer);
+        assert!(Audio::Both.has_mic() && !Audio::Computer.has_mic());
+        assert!(Audio::Both.has_computer() && !Audio::Mic.has_computer());
+        assert_eq!(Audio::Both.without_computer(), Audio::Mic);
     }
 
     #[test]

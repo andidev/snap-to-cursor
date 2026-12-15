@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::recording::model::Muted;
+use crate::recording::model::{Audio, Muted};
 
 /// One of a take's two sound sources.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,8 +46,12 @@ pub fn both(dir: &Path) -> bool {
 }
 
 /// The sound an export of the take in `dir` uses, given what is muted. Muting one source keeps
-/// the other's sidecar; that sidecar missing is an error.
-pub fn export_audio(dir: &Path, muted: Muted) -> anyhow::Result<ExportAudio> {
+/// the other's sidecar; that sidecar missing is an error. A take that never had a source on
+/// exports silent (its video may carry a silent audio track).
+pub fn export_audio(dir: &Path, audio: Audio, muted: Muted) -> anyhow::Result<ExportAudio> {
+    if audio == Audio::None {
+        return Ok(ExportAudio::Silent);
+    }
     let keep = match (muted.mic, muted.computer) {
         (false, false) => return Ok(ExportAudio::Take),
         (true, true) => return Ok(ExportAudio::Silent),
@@ -80,23 +84,37 @@ mod tests {
     fn export_audio_picks_by_mutes() {
         let d = dir_with(&["mic.m4a", "computer.m4a"]);
         let p = d.path();
-        assert_eq!(export_audio(p, m(false, false)).unwrap(), ExportAudio::Take);
+        assert_eq!(export_audio(p, Audio::Both, m(false, false)).unwrap(), ExportAudio::Take);
         assert_eq!(
-            export_audio(p, m(true, false)).unwrap(),
+            export_audio(p, Audio::Both, m(true, false)).unwrap(),
             ExportAudio::Only(p.join("computer.m4a"))
         );
         assert_eq!(
-            export_audio(p, m(false, true)).unwrap(),
+            export_audio(p, Audio::Both, m(false, true)).unwrap(),
             ExportAudio::Only(p.join("mic.m4a"))
         );
-        assert_eq!(export_audio(p, m(true, true)).unwrap(), ExportAudio::Silent);
+        assert_eq!(export_audio(p, Audio::Both, m(true, true)).unwrap(), ExportAudio::Silent);
+    }
+
+    #[test]
+    fn export_audio_of_a_take_without_sound_is_silent() {
+        let d = dir_with(&[]);
+        let p = d.path();
+        assert_eq!(
+            export_audio(p, Audio::None, m(false, false)).unwrap(),
+            ExportAudio::Silent
+        );
+        assert_eq!(
+            export_audio(p, Audio::Both, m(false, false)).unwrap(),
+            ExportAudio::Take
+        );
     }
 
     #[test]
     fn export_audio_errors_without_the_kept_sidecar() {
         let d = dir_with(&["mic.m4a"]);
-        assert!(export_audio(d.path(), m(false, true)).is_ok());
-        assert!(export_audio(d.path(), m(true, false)).is_err());
+        assert!(export_audio(d.path(), Audio::Both, m(false, true)).is_ok());
+        assert!(export_audio(d.path(), Audio::Both, m(true, false)).is_err());
     }
 
     #[test]

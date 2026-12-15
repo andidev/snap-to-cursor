@@ -30,7 +30,10 @@ use super::*;
 use crate::media::{MediaBackend, PlatformMedia};
 use crate::recording::model::{Audio, Source};
 use crate::recording::recorder::RECORDING_CONTROLS_TITLE;
+use crate::recording::sidecar::{path as sidecar_path, ExportAudio, Track};
+use crate::recording::test_tone::{rms_by_second, tone_wav};
 use crate::recording::windows_encode::file_names;
+use crate::recording::windows_encode::tests::{audio_streams, decoded_audio};
 use crate::screenshot::{windows_grab, Rect};
 
 static HARDWARE: Mutex<()> = Mutex::new(());
@@ -92,6 +95,8 @@ fn drain(rx: &Receiver<RecorderEvent>) -> Seen {
             RecorderEvent::Click { at, t_ms } => s.clicks.push((at, t_ms)),
             RecorderEvent::SourceLost => s.other.push("source lost".into()),
             RecorderEvent::MicLost => s.other.push("mic lost".into()),
+            RecorderEvent::MicTurnOnUndone => s.other.push("mic turn-on undone".into()),
+            RecorderEvent::ComputerAudioLost => s.other.push("computer audio lost".into()),
             RecorderEvent::Failed(why) => s.other.push(format!("failed: {why}")),
         }
     }
@@ -549,7 +554,8 @@ fn win_click_ring_shows_on_a_still_window() {
     assert!(!ring(&frames.next().unwrap()), "the ring is still there after 500 ms");
 }
 
-/// Only meaningful with Settings → Privacy → Microphone off for desktop apps.
+/// Only meaningful with Settings → Privacy → Microphone off for desktop apps: the take records
+/// with its (silent) audio track, and no `MicLost` (the session reads `opened()`).
 #[test]
 #[ignore]
 fn win_mic_denied_records_without_audio() {
@@ -567,20 +573,20 @@ fn win_mic_denied_records_without_audio() {
     opts.mic_device = Some("default".into());
     let (tx, rx) = mpsc::channel();
     r.start(dir.path(), opts, tx).expect("start with the mic blocked");
-    std::thread::sleep(Duration::from_millis(500));
-    // The session answers MicLost so.
-    r.drop_mic().expect("drop_mic");
-    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(r.opened(), Some(Opened { mic: false, computer: false }));
+    std::thread::sleep(Duration::from_millis(1500));
     let info = r.stop().expect("stop");
     let seen = drain(&rx);
-    assert_eq!(seen.other, vec!["mic lost".to_string()]);
+    assert!(seen.other.is_empty(), "unexpected events: {:?}", seen.other);
     assert!(info.path.is_file());
     assert!(info.duration_ms >= 1200, "duration {} ms", info.duration_ms);
+    assert_eq!(audio_streams(&info.path), 1, "the take has its audio track");
     assert_eq!(info.audio, Audio::None);
 }
 
 /// A mic that can't open (here a missing one; the privacy switch acts the same) leaves the
-/// take recording with the computer audio: one `MicLost`, and the audio says so.
+/// take recording with the computer audio: no `MicLost` (the session reads `opened()`), and
+/// the audio says so.
 #[test]
 #[ignore]
 fn win_missing_mic_records_computer_audio() {
@@ -592,12 +598,11 @@ fn win_missing_mic_records_computer_audio() {
     opts.computer_audio = true;
     let (tx, rx) = mpsc::channel();
     r.start(dir.path(), opts, tx).expect("start without the mic");
-    std::thread::sleep(Duration::from_millis(500));
-    r.drop_mic().expect("drop_mic");
-    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(r.opened(), Some(Opened { mic: false, computer: true }));
+    std::thread::sleep(Duration::from_millis(1500));
     let info = r.stop().expect("stop");
     let seen = drain(&rx);
-    assert_eq!(seen.other, vec!["mic lost".to_string()]);
+    assert!(seen.other.is_empty(), "unexpected events: {:?}", seen.other);
     assert_eq!(info.audio, Audio::Computer);
     let ms = file_ms(&info.path);
     assert!((1200..=2000).contains(&ms), "the file holds {ms} ms");
@@ -637,7 +642,7 @@ fn win_instant_stop_and_discard() {
 #[test]
 #[ignore]
 fn win_both_sources_write_sidecars() {
-    use crate::recording::sidecar::{both, path, ExportAudio, Track};
+    use crate::recording::sidecar::{both, path};
     let _hw = hardware();
     let dir = tempfile::tempdir().unwrap();
     let r = WinRecorder::new();
@@ -672,4 +677,102 @@ fn win_both_sources_write_sidecars() {
     std::thread::sleep(Duration::from_millis(600));
     r.discard();
     assert!(file_names(dir.path()).is_empty(), "{:?}", file_names(dir.path()));
+}
+
+/// Plays `wav` from a process outside this one's tree (process loopback leaves this process
+/// tree's sound out): a PowerShell `SoundPlayer` that WMI starts.
+fn play_apart(wav: &Path) {
+    let inner = format!(
+        "powershell -NoProfile -Command (New-Object Media.SoundPlayer '{}').PlaySync()",
+        wav.display()
+    );
+    let outer = format!(
+        "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{CommandLine=\"{inner}\"}} | Out-Null"
+    );
+    let status = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", &outer])
+        .status()
+        .expect("powershell");
+    assert!(status.success(), "the tone didn't start");
+}
+
+/// A take started with no sound; the mic turned on at 2 s and computer audio at 4 s while a
+/// tone plays: both are in the take from when they came on (silent before), the sources apart
+/// last as the take, and the export has one audio track. Needs a mic and a render endpoint.
+#[test]
+#[ignore]
+fn win_sources_turned_on_mid_take_are_in_the_take() {
+    let _hw = hardware();
+    let tone_dir = tempfile::tempdir().unwrap();
+    let wav = tone_dir.path().join("tone.wav");
+    tone_wav(&wav, 9);
+    let dir = tempfile::tempdir().unwrap();
+    let r = WinRecorder::new();
+    play_apart(&wav);
+    // The tone has begun before the take does.
+    std::thread::sleep(Duration::from_millis(700));
+    let (tx, rx) = mpsc::channel();
+    r.start(dir.path(), main_display(), tx).expect("start");
+    assert_eq!(r.opened(), Some(Opened::default()));
+    // By take time, which starts at the first frame.
+    let take_ms = || r.lock().as_ref().expect("recording").now_ms();
+    let at = |ms: u64| {
+        while take_ms() < ms {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    at(2000);
+    let mic = r.add_mic("default");
+    eprintln!("mic turned on: {mic:?}, at {} ms", take_ms());
+    at(4000);
+    r.add_computer_audio().expect("computer audio turns on");
+    eprintln!("computer audio turned on at {} ms", take_ms());
+    at(7000);
+    let info = r.stop().expect("stop");
+    let seen = drain(&rx);
+    assert!(seen.other.is_empty(), "unexpected events: {:?}", seen.other);
+    if mic.is_err() {
+        eprintln!("SKIPPED win_sources_turned_on_mid_take_are_in_the_take: no mic here");
+        assert_eq!(info.audio, Audio::Computer);
+        return;
+    }
+    assert_eq!(info.audio, Audio::Both);
+    let pcm = decoded_audio(&info.path);
+    let levels = rms_by_second(&pcm, 48_000, 2);
+    eprintln!("take {} ms; level by second {levels:?}", info.duration_ms);
+    assert!(levels.len() >= 7, "{} s of sound", levels.len());
+    for s in [0, 1] {
+        assert!(levels[s] < 0.001, "second {s} has sound before any source was on: {}", levels[s]);
+    }
+    for s in [5, 6] {
+        assert!(levels[s] > 0.01, "second {s} lacks the tone: {}", levels[s]);
+    }
+    for t in [Track::Mic, Track::Computer] {
+        let p = sidecar_path(dir.path(), t).expect("both sidecars");
+        let ms = decoded_audio(&p).len() as u64 / 96;
+        assert!(ms.abs_diff(info.duration_ms) <= 100, "{t:?} holds {ms} ms, the take {}", info.duration_ms);
+    }
+    let out = dir.path().join("out.mp4");
+    let trim = Trim { start_ms: 0, end_ms: info.duration_ms };
+    r.export_mp4(&info.path, trim, &ExportAudio::Take, &out, &|_| {}).expect("export");
+    assert_eq!(audio_streams(&out), 1);
+}
+
+/// A take with no sound on has a silent audio track; exported silent, it has none; no
+/// sidecars are left.
+#[test]
+#[ignore]
+fn win_take_without_sound_exports_silent() {
+    let _hw = hardware();
+    let dir = tempfile::tempdir().unwrap();
+    let r = WinRecorder::new();
+    let (info, seen) = record(&r, dir.path(), main_display(), &[(1500, false)]);
+    assert!(seen.other.is_empty(), "unexpected events: {:?}", seen.other);
+    assert_eq!(info.audio, Audio::None);
+    assert_eq!(audio_streams(&info.path), 1, "the take has its audio track");
+    assert_eq!(file_names(dir.path()), ["take.mp4"]);
+    let out = dir.path().join("out.mp4");
+    let trim = Trim { start_ms: 0, end_ms: info.duration_ms };
+    r.export_mp4(&info.path, trim, &ExportAudio::Silent, &out, &|_| {}).expect("export");
+    assert_eq!(audio_streams(&out), 0);
 }

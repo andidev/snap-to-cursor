@@ -1160,6 +1160,8 @@ fn recording_in(e: &Env, export: Export) -> PathBuf {
             fps: 30,
             audio: Audio::None,
             mic_stopped_ms: None,
+            mic_started_ms: None,
+            computer_started_ms: None,
             format: Format::Mp4,
             trim: Trim {
                 start_ms: 1_000,

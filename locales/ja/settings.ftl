@@ -370,6 +370,20 @@ rec-mute = マイクをミュート
 rec-unmute = マイクのミュートを解除
 rec-mute-computer-audio = コンピュータの音声をミュート
 rec-unmute-computer-audio = コンピュータの音声のミュートを解除
+# The pill's Mic button while the take has no mic; pressing it turns the mic on.
+rec-mic-off = マイクはオフ · クリックでオン
+rec-computer-audio-off = コンピュータの音声はオフ · クリックでオン
+# Shown for a few seconds when a recording starts with a source off.
+rec-start-hint-mic = マイクはオフ · クリックでオン
+rec-start-hint-computer-audio = コンピュータの音声はオフ · クリックでオン
+rec-start-hint-both = マイクとコンピュータの音声はオフ
+rec-mic-failed = マイクをオンにできませんでした
+rec-computer-audio-failed = コンピュータの音声をオンにできませんでした
+# $platform is "mac" (System Settings) or "pc" (Windows Settings).
+rec-mic-denied-tip = マイクへのアクセスがオフです：{ $platform ->
+        [mac] システム設定
+       *[pc] Windowsの設定
+    }
 rec-play = 再生
 rec-pause = 一時停止
 rec-resume = 再開

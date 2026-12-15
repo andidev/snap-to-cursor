@@ -913,16 +913,125 @@ describe("recording pill", () => {
     expect(calls("recording_toggle_computer_audio_mute")).toHaveLength(2);
   });
 
-  it("pill_without_computer_audio_has_no_speaker_button", async () => {
-    current = state({ phase: "recording", elapsed_ms: 5000, computer_audio: false });
+  it("pill_shows_an_off_mic_crossed_out_and_turns_it_on", async () => {
+    current = state({ phase: "recording", elapsed_ms: 5000, mic: false, mic_wanted: false });
     await mount(<RecPill />);
-    expect(screen.queryByRole("button", { name: /computer audio/ })).toBeNull();
+    const off = screen.getByRole("button", { name: "Mic off · click to turn on" });
+    expect(off.className).toContain("!text-hud-warn");
+    expect(off.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByTestId("mic-level")).toBeNull();
+    fireEvent.click(off);
+    expect(calls("recording_toggle_mic_mute")).toHaveLength(1);
+    await push(state({ phase: "recording", elapsed_ms: 5000, mic: true }));
+    expect(screen.getByRole("button", { name: "Mute microphone" })).toBeTruthy();
   });
 
-  it("pill_without_the_mic_has_no_mic_button", async () => {
-    current = state({ phase: "recording", elapsed_ms: 5000, mic: false, mic_wanted: true });
+  it("pill_shows_off_computer_audio_and_turns_it_on", async () => {
+    current = state({ phase: "recording", elapsed_ms: 5000, mic: true, mic_wanted: true, computer_audio: false });
     await mount(<RecPill />);
-    expect(screen.queryByRole("button", { name: /microphone/ })).toBeNull();
+    const off = screen.getByRole("button", { name: "Computer audio off · click to turn on" });
+    expect(off.className).toContain("!text-hud-warn");
+    fireEvent.click(off);
+    expect(calls("recording_toggle_computer_audio_mute")).toHaveLength(1);
+    expect(calls("recording_toggle_mic_mute")).toHaveLength(0);
+    await push(state({ phase: "recording", elapsed_ms: 5000, mic: true, computer_audio: true }));
+    expect(screen.getByRole("button", { name: "Mute computer audio" })).toBeTruthy();
+  });
+
+  it("pill_start_hint_names_what_is_off", async () => {
+    const hint = async (over: object) => {
+      await push(state({ phase: "recording", elapsed_ms: 9_000, pill_tip: "below" }));
+      await push(state({ phase: "recording", elapsed_ms: 4_000, pill_tip: "below", ...over }));
+    };
+    current = state({ phase: "recording", elapsed_ms: 4_000, pill_tip: "below", mic: false, computer_audio: true });
+    await mount(<RecPill />);
+    const h = screen.getByTestId("start-hint");
+    expect(h.getAttribute("role")).toBe("tooltip");
+    expect(h.textContent).toBe("Mic off · click to turn on");
+    expect(screen.queryByTestId("esc-note")).toBeNull();
+    await hint({ mic: true, computer_audio: false });
+    expect(screen.getByTestId("start-hint").textContent).toBe("Computer audio off · click to turn on");
+    await hint({ mic: false, computer_audio: false });
+    expect(screen.getByTestId("start-hint").textContent).toBe("Mic and computer audio off");
+    // Turned on while the hint shows: it goes.
+    await push(state({ phase: "recording", elapsed_ms: 4_500, pill_tip: "below", mic: true, computer_audio: true }));
+    expect(screen.queryByTestId("start-hint")).toBeNull();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("pill_shows_the_esc_note_then_the_start_hint_one_after_the_other", async () => {
+    const at = (elapsed_ms: number, over: object = {}) =>
+      push(state({ phase: "recording", elapsed_ms, pill_tip: "below", ...over }));
+    // A default take (mic and computer audio off): the Esc note for its 3 s, then the hint for 4 s.
+    current = state({ phase: "recording", elapsed_ms: 0, pill_tip: "below" });
+    await mount(<RecPill />);
+    expect(screen.getByTestId("esc-note")).toBeTruthy();
+    expect(screen.queryByTestId("start-hint")).toBeNull();
+    await at(2_999);
+    expect(screen.getByTestId("esc-note")).toBeTruthy();
+    expect(screen.queryByTestId("start-hint")).toBeNull();
+    await at(3_000);
+    expect(screen.queryByTestId("esc-note")).toBeNull();
+    expect(screen.getByTestId("start-hint").textContent).toBe("Mic and computer audio off");
+    await at(6_999);
+    expect(screen.getByTestId("start-hint")).toBeTruthy();
+    await at(7_000);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    // Both on: only the Esc note.
+    await at(0, { mic: true, computer_audio: true });
+    expect(screen.getByTestId("esc-note")).toBeTruthy();
+    await at(3_000, { mic: true, computer_audio: true });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    await at(5_000, { mic: true, computer_audio: true });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("pill_start_hint_goes_on_its_own_and_yields_to_a_hover_tip", async () => {
+    current = state({ phase: "recording", elapsed_ms: 4_000, pill_tip: "below", mic: false, computer_audio: true });
+    await mount(<RecPill />);
+    expect(screen.getByTestId("start-hint")).toBeTruthy();
+    expect(screen.queryByTestId("esc-note")).toBeNull();
+    fireEvent.mouseOver(screen.getByRole("button", { name: "Pause" }));
+    expect(screen.queryByTestId("start-hint")).toBeNull();
+    expect(screen.getByRole("tooltip").firstChild?.textContent).toBe("Pause");
+    fireEvent.mouseLeave(screen.getByTestId("recpill"));
+    expect(screen.getByTestId("start-hint")).toBeTruthy();
+    await push(state({ phase: "recording", elapsed_ms: 7_000, pill_tip: "below", mic: false, computer_audio: true }));
+    expect(screen.queryByTestId("start-hint")).toBeNull();
+    await push(state({ phase: "paused", elapsed_ms: 4_000, pill_tip: "below", mic: false, computer_audio: true }));
+    expect(screen.queryByTestId("start-hint")).toBeNull();
+  });
+
+  it("pill_shows_the_audio_note_in_the_tip_slot", async () => {
+    const base = { phase: "recording", elapsed_ms: 4_000, pill_tip: "below", mic: false, computer_audio: true };
+    current = state({ ...base, elapsed_ms: 1_200, audio_note: "mic_failed" });
+    await mount(<RecPill />);
+    // Over the Esc note.
+    expect(screen.getByTestId("audio-note").textContent).toBe("Couldn't turn on the mic");
+    expect(screen.queryByTestId("esc-note")).toBeNull();
+    await push(state({ ...base, audio_note: "mic_failed" }));
+    // Over the start hint.
+    expect(screen.getByTestId("audio-note").textContent).toBe("Couldn't turn on the mic");
+    expect(screen.getByTestId("audio-note").getAttribute("role")).toBe("tooltip");
+    expect(screen.queryByTestId("start-hint")).toBeNull();
+    await push(state({ ...base, audio_note: "computer_failed" }));
+    expect(screen.getByTestId("audio-note").textContent).toBe("Couldn't turn on computer audio");
+    await push(state({ ...base, audio_note: "mic_denied" }));
+    expect(screen.getByTestId("audio-note").textContent).toBe("Mic access is off in System Settings");
+    await push(state({ ...base, audio_note: null }));
+    expect(screen.queryByTestId("audio-note")).toBeNull();
+    expect(screen.getByTestId("start-hint")).toBeTruthy();
+  });
+
+  it("pill_names_windows_settings_for_a_denied_mic_on_a_pc", async () => {
+    const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+    try {
+      current = state({ phase: "recording", elapsed_ms: 9_000, pill_tip: "below", mic: false, audio_note: "mic_denied" });
+      await mount(<RecPill />);
+      expect(screen.getByTestId("audio-note").textContent).toBe("Mic access is off in Windows Settings");
+    } finally {
+      ua.mockRestore();
+    }
   });
 
 });

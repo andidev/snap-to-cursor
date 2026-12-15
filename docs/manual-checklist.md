@@ -434,3 +434,34 @@ Steps:
 5. **Each language once.** Switch through Español, Português (Brasil), Français, 日本語, 简体中文 and Svenska with Settings open: each one changes Settings and the tray menu at once, and Japanese and Chinese show no missing-glyph boxes.
 
 - [ ] German windows  - [ ] German tray and notification  - [ ] System (Deutsch) from the OS  - [ ] German mic prompt  - [ ] phone in Swedish  - [ ] every language switches
+
+## 20. Turning sound on during a take
+
+A take can start with the mic or computer audio off and turn either on while it runs. The pill shows what is off, and a click on the button turns the source on from that moment. The editor and the agent tools know when each source began. Results go in `checklist-results-<date>-sound-mid-take.md`. Do this with a debug build run from a terminal (log lines show there), and on macOS also the release install for step 9.
+
+Before you start:
+- Settings → Screen recordings: Microphone Off, Record computer audio off, Format MP4 (WebM on Linux), Countdown Off.
+- Something that plays sound on demand (a music or video page), and a few seconds of speech.
+- Steps 3 and 7 need a mic. Step 7 needs a USB or Bluetooth one.
+- Windows and Linux: `ffprobe` on the path, for step 8.
+
+Steps:
+1. **Off on the pill.** Record a screen. The Mic and Speaker buttons show crossed out, in the warning colour. Their tips read "Mic off · click to turn on" and "Computer audio off · click to turn on".
+2. **Start hint, after the Esc note.** With the default settings (both off), the tip slot reads "Esc back to picking the area" for about 3 s, then "Mic and computer audio off" for about 4 s, then nothing. Hover a button: its tip replaces either at once. Pause and resume: the hint doesn't come back. With only one source off, the hint (after the Esc note) names that one ("Mic off · click to turn on" or "Computer audio off · click to turn on"). With both on, only the Esc note shows. Turn a source on while the hint shows: the hint changes to the other one, or goes.
+3. **Turn on mid-take.** At about 5 s click Mic and speak. At about 10 s click Speaker with sound playing. Each button switches to on (the mic level fills) only once it records. Mute and unmute each once. Stop. In the editor the clip plays silence, then your voice, then the sound; the mic waveform starts at about 5 s. Muting one source in the editor works. The exported file has one audio track and the sound. `get_latest_capture` says "microphone from 0:05…, and computer from 0:10…" (or the times as kept after a trim).
+4. **Hotkey.** With the mic off, press the mic hotkey shown on the Mic button's key cap. The mic turns on.
+5. **Paused.** Pause, click Speaker, resume. The sound comes in with the resume, not before.
+6. **Restart.** Turn the mic on mid-take and press Restart. The new take has the mic on. Stop, then Record again: Mic is off again (the setting in Settings is untouched).
+7. **Unplug.** With a USB or Bluetooth mic on, unplug it. The Mic button shows off. Plug it back in and click Mic: it records again.
+8. **A take with no sound.** Record with both off and never turn either on. The export has no audio track. On Windows and Linux check with `ffprobe`.
+9. **macOS: permission.** With the release install, run `tccutil reset Microphone dev.andidev.snaptocursor`. Start with Mic off and click Mic. The system prompt shows while the time keeps running. Allow: the mic comes on within a second. Repeat with Don't Allow: the tip reads "Mic access is off in System Settings" for a few seconds and the take goes on. Also record a window, click Speaker with another app playing: its sound is in the take.
+10. **Windows: denied.** Turn the Microphone privacy switch off and click Mic. The tip reads "Mic access is off in Windows Settings" and the take goes on. With no mic connected, the tip reads "Couldn't turn on the mic".
+11. **German.** In Deutsch, the off tips, the three start hints and the three notes ("Couldn't turn on the mic", "Couldn't turn on computer audio", "Mic access is off in …") fit the pill's tip room and aren't cut off.
+12. **macOS: paused turn-on that can't start.** Pick a USB mic in Settings, unplug it, start with Mic off. Pause, click Mic, resume. The tip reads "Couldn't turn on the mic" (at the click or at the resume), the Mic button is off, and the take goes on recording. Plug the mic back in, pause, click Mic, resume: the resume works and the mic records from it. In the editor and in `get_latest_capture` the mic starts at that second resume, not at the first pause.
+13. **Windows: no dropout.** With the mic on, keep talking and click Speaker (computer audio on) mid-sentence. Listen to the export at that moment: the voice has no gap or click. Then the reverse: computer audio on with sound playing, click Mic: the sound has no gap.
+14. **Windows: time to the first frame.** Press Record (Countdown Off): the pill's time starts and the take's first frame shows what was on screen at the press, at once. Note it in the results if it takes over 1 s.
+15. **Windows: denied mic, real run.** Turn the Microphone privacy switch off, then run `cargo test -j 4 --lib -- --ignored win_mic_denied_records_without_audio --test-threads=1`. It runs (not skipped) and passes. Turn the switch back on.
+
+- macOS: [ ] off on the pill  - [ ] start hint  - [ ] turn on mid-take  - [ ] hotkey  - [ ] paused  - [ ] restart  - [ ] unplug  - [ ] no sound, no track  - [ ] permission  - [ ] German  - [ ] paused turn-on that can't start
+- Windows: [ ] off on the pill  - [ ] start hint  - [ ] turn on mid-take  - [ ] hotkey  - [ ] paused  - [ ] restart  - [ ] unplug  - [ ] no sound, no track  - [ ] denied  - [ ] German  - [ ] no dropout  - [ ] time to the first frame  - [ ] denied mic, real run
+- Linux (GNOME Wayland): [ ] off on the pill  - [ ] start hint  - [ ] turn on mid-take  - [ ] hotkey  - [ ] paused  - [ ] restart  - [ ] unplug  - [ ] no sound, no track  - [ ] German

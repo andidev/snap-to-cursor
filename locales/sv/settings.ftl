@@ -370,6 +370,20 @@ rec-mute = Stäng av mikrofonen
 rec-unmute = Slå på mikrofonen
 rec-mute-computer-audio = Stäng av datorljudet
 rec-unmute-computer-audio = Slå på datorljudet
+# The pill's Mic button while the take has no mic; pressing it turns the mic on.
+rec-mic-off = Mikrofon av · klicka för att slå på
+rec-computer-audio-off = Datorljud av · klicka för att slå på
+# Shown for a few seconds when a recording starts with a source off.
+rec-start-hint-mic = Mikrofon av · klicka för att slå på
+rec-start-hint-computer-audio = Datorljud av · klicka för att slå på
+rec-start-hint-both = Mikrofon och datorljud av
+rec-mic-failed = Det gick inte att slå på mikrofonen
+rec-computer-audio-failed = Det gick inte att slå på datorljudet
+# $platform is "mac" (System Settings) or "pc" (Windows Settings).
+rec-mic-denied-tip = Mikrofonåtkomst är av i { $platform ->
+        [mac] Systeminställningar
+       *[pc] Windows-inställningar
+    }
 rec-play = Spela upp
 rec-pause = Pausa
 rec-resume = Fortsätt

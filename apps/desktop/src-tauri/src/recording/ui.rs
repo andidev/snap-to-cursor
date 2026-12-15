@@ -36,7 +36,8 @@ use crate::recording::recorder::{
     RECORDING_CONTROLS_TITLE,
 };
 use crate::recording::session::{
-    Ask, EditorInit, ExportEnd, ExportStatus, JobEnd, JobId, Phase, RecSession, StopOutcome,
+    Ask, AudioNote, EditorInit, ExportEnd, ExportStatus, JobEnd, JobId, Phase, Pressed, RecSession,
+    StopOutcome,
 };
 use crate::recording::settings::{RecordingConfig, RecordingSettings, StartMode};
 use crate::recording::sidecar;
@@ -94,6 +95,8 @@ pub struct StatePayload {
     /// The take's computer audio is muted (the pill's Speaker button); false with no take
     /// recording.
     pub computer_audio_muted: bool,
+    /// Why a source the owner pressed stayed off, for a few seconds (the pill's tip).
+    pub audio_note: Option<AudioNote>,
     /// Mic and computer audio are both on and the output is speakers: the call may echo.
     pub speakers: bool,
     pub show_clicks: bool,
@@ -324,6 +327,7 @@ impl Recording {
             mic_permission: self.mic_permission_name(),
             computer_audio: self.session.recording_computer_audio().unwrap_or(cfg.computer_audio),
             computer_audio_muted: self.session.recording_computer_audio_muted(),
+            audio_note: self.session.audio_note(),
             // Asked only when it matters: off the recording, with both sources on. The countdown
             // too: a key start waits in it, with the same Mic and Computer audio buttons.
             speakers: cfg.computer_audio
@@ -1171,13 +1175,13 @@ fn on_key(app: &AppHandle, rec: &Recording, key: Key) {
         Key::Pause if s.phase() == Phase::Paused => s.resume(),
         Key::Pause => s.pause(),
         Key::Mic => {
-            if s.toggle_mic_mute().is_ok() {
-                crate::recording::meter::kick();
-                // The pill and the menu show it now, not at the next tick.
-                let st = rec.state(&crate::screenshot::display_frames());
-                let _ = app.emit(STATE_EVENT, &st);
-                rec.refresh_tray(app, st.phase, st.elapsed_ms);
-            }
+            // Worked or not (a failure leaves a note): the pill and the menu show it now, not at
+            // the next tick.
+            let _ = s.toggle_mic();
+            crate::recording::meter::kick();
+            let st = rec.state(&crate::screenshot::display_frames());
+            let _ = app.emit(STATE_EVENT, &st);
+            rec.refresh_tray(app, st.phase, st.elapsed_ms);
         }
         Key::Restart | Key::Discard if TRAY_DIALOG.load(Ordering::SeqCst) => {}
         Key::Restart if again(Ask::ConfirmRestart) => {}
@@ -2532,34 +2536,34 @@ pub async fn recording_toggle_mic(app: AppHandle) -> Result<MicState, String> {
     .await?
 }
 
-/// The pill's Mic button: mutes or unmutes the take's mic. The pages get the state at once
-/// (the tick would take up to 250 ms), and the level meter follows.
+/// The pill's Mic button: mutes or unmutes the take's mic, or turns it on. The pages get the
+/// state at once (the tick would take up to 250 ms), and the level meter follows.
 #[tauri::command]
-pub async fn recording_toggle_mic_mute(app: AppHandle) -> Result<bool, String> {
+pub async fn recording_toggle_mic_mute(app: AppHandle) -> Result<Pressed, String> {
     let emit_to = app.clone();
-    let muted = blocking(&app, |r| r.session.toggle_mic_mute().map_err(|e| format!("{e:#}"))).await??;
+    let pressed = blocking(&app, |r| r.session.toggle_mic().map_err(|e| format!("{e:#}"))).await?;
     crate::recording::meter::kick();
     if let Some(r) = state(&emit_to) {
         let st = r.state(&crate::screenshot::display_frames());
         let _ = emit_to.emit(STATE_EVENT, &st);
     }
-    Ok(muted)
+    pressed
 }
 
-/// The pill's Speaker button: mutes or unmutes the take's computer audio. The pages get the
-/// state at once (the tick would take up to 250 ms).
+/// The pill's Speaker button: mutes or unmutes the take's computer audio, or turns it on.
+/// The pages get the state at once (the tick would take up to 250 ms).
 #[tauri::command]
-pub async fn recording_toggle_computer_audio_mute(app: AppHandle) -> Result<bool, String> {
+pub async fn recording_toggle_computer_audio_mute(app: AppHandle) -> Result<Pressed, String> {
     let emit_to = app.clone();
-    let muted = blocking(&app, |r| {
-        r.session.toggle_computer_audio_mute().map_err(|e| format!("{e:#}"))
+    let pressed = blocking(&app, |r| {
+        r.session.toggle_computer_audio().map_err(|e| format!("{e:#}"))
     })
-    .await??;
+    .await?;
     if let Some(r) = state(&emit_to) {
         let st = r.state(&crate::screenshot::display_frames());
         let _ = emit_to.emit(STATE_EVENT, &st);
     }
-    Ok(muted)
+    pressed
 }
 
 /// The pointer over the pill, in the pill window's points, or `None` once it left.
@@ -4104,6 +4108,7 @@ mod tests {
             mic_permission: "allowed",
             computer_audio: false,
             computer_audio_muted: false,
+            audio_note: None,
             speakers: false,
             show_clicks: true,
             clicks: true,
@@ -4132,6 +4137,7 @@ mod tests {
             "mic_permission",
             "computer_audio",
             "computer_audio_muted",
+            "audio_note",
             "speakers",
         ] {
             assert!(v.get(k).is_some(), "{k}");

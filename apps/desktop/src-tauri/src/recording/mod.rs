@@ -5,6 +5,8 @@ pub mod model;
 pub mod motion;
 pub mod settings;
 pub mod tap;
+#[cfg(test)]
+pub(crate) mod test_tone;
 // Used by the Mac, Windows and Linux recorders.
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows", target_os = "linux")), allow(dead_code))]
 mod capture_rules;
