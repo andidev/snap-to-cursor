@@ -54,7 +54,7 @@ const VIDEO_QUEUE: usize = 4;
 /// How often the writer hands the mix to the encoder.
 const AUDIO_EVERY: Duration = Duration::from_millis(20);
 /// The GStreamer elements a take needs.
-const ELEMENTS: [&str; 4] = ["pipewiresrc", "vp8enc", "webmmux", "vp8dec"];
+const ELEMENTS: [&str; 5] = ["pipewiresrc", "vp8enc", "webmmux", "vp8dec", "opusenc"];
 /// How long a start waits for the ScreenCast portal's first answer.
 const PORTAL_WAIT: Duration = Duration::from_secs(10);
 /// How long a source turned on mid-take may take to open.
@@ -1765,6 +1765,8 @@ mod writer_tests {
         let (make, _) = fake_sidecars(dir.path(), None);
         let mut audio = FakeAudio::new(2, Opened::default());
         audio.fail_mic = true;
+        // The source reads as lost: a MicLost could go out if the failed add counted as on.
+        audio.lost = true;
         let (mut w, _, _shared, rx) = writer_events(Some(audio), false, true, make);
         assert!(w.add_mic("no such source").is_err());
         w.tick();
