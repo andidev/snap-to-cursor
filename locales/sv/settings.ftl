@@ -221,8 +221,7 @@ settings-request-feature = Föreslå en funktion
 editor-shortcut-label = Kortkommando { $keys }
 editor-type-shortcut = Tryck på ett kortkommando…
 editor-done = Klar
-editor-done-hint = Klar (Enter)
-editor-done-saves-to = Klar (Enter): kopierar den och sparar den i { $folder }
+editor-done-saves-to = Kopierar den och sparar den i { $folder }
 # $status is an HTTP status number.
 editor-load-failed = Skärmbilden lästes inte in ({ $status }).
 # Keep <b> and </b> around the gestures: they show in bold.
@@ -264,26 +263,19 @@ editor-marks = { $count } markeringar
 editor-delete = Radera
 editor-delete-all = Radera alla
 editor-discard = Släng
-editor-discard-hint = Släng (Esc)
 editor-discard-ask = Släng?
 editor-undo = Ångra
-editor-undo-hint = Ångra ({ $keys })
 editor-redo = Gör om
-editor-redo-hint = Gör om ({ $keys })
 editor-tool-arrow = Pil
 editor-tool-rectangle = Rektangel
 editor-tool-text = Text
 editor-tool-step = Steg
-# (N) is the tool's key: keep it.
-editor-tool-step-hint = Steg (N): varje klick lägger till nästa nummer. Välj 1 eller A på ett markerat steg
+editor-tool-step-hint = Steg: varje klick lägger till nästa nummer. Välj 1 eller A på ett markerat steg
 editor-tool-pencil = Penna
 editor-tool-marker = Överstrykningspenna
-editor-tool-marker-hint = Överstrykningspenna (M): dra för att markera. Håll ned ⇧ för en rak linje
+editor-tool-marker-hint = Överstrykningspenna: dra för att markera. Håll ned ⇧ för en rak linje
 editor-tool-hide = Dölj
-# (H) is the tool's key: keep it.
-editor-tool-hide-hint = Dölj (H): täcker över för gott. Inget under sparas, så det kan inte göras skarpt igen
-# $tool is a tool's name, $key its key, like A.
-editor-tool-hint = { $tool } ({ $key })
+editor-tool-hide-hint = Dölj: täcker över för gott. Inget under sparas, så det kan inte göras skarpt igen
 
 ## Områdesväljare (skärmbilder och inspelningar)
 

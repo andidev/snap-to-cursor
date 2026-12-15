@@ -221,8 +221,7 @@ settings-request-feature = 機能をリクエスト
 editor-shortcut-label = ショートカット { $keys }
 editor-type-shortcut = ショートカットを入力…
 editor-done = 完了
-editor-done-hint = 完了（Enter）
-editor-done-saves-to = 完了（Enter）：コピーして { $folder } に保存します
+editor-done-saves-to = コピーして { $folder } に保存します
 # $status is an HTTP status number.
 editor-load-failed = スクリーンショットを読み込めませんでした（{ $status }）。
 # Keep <b> and </b> around the gestures: they show in bold.
@@ -264,26 +263,19 @@ editor-marks = { $count } 個のマーク
 editor-delete = 削除
 editor-delete-all = すべて削除
 editor-discard = 破棄
-editor-discard-hint = 破棄 (Esc)
 editor-discard-ask = 破棄しますか？
 editor-undo = 取り消す
-editor-undo-hint = 取り消す ({ $keys })
 editor-redo = やり直す
-editor-redo-hint = やり直す ({ $keys })
 editor-tool-arrow = 矢印
 editor-tool-rectangle = 四角形
 editor-tool-text = テキスト
 editor-tool-step = ステップ
-# (N) is the tool's key: keep it.
-editor-tool-step-hint = ステップ（N）: クリックするたびに次の番号を追加します。選択したステップで 1 か A を選べます
+editor-tool-step-hint = ステップ: クリックするたびに次の番号を追加します。選択したステップで 1 か A を選べます
 editor-tool-pencil = 鉛筆
 editor-tool-marker = マーカー
-editor-tool-marker-hint = マーカー (M)：ドラッグで強調。⇧ を押しながらで直線
+editor-tool-marker-hint = マーカー：ドラッグで強調。⇧ を押しながらで直線
 editor-tool-hide = 隠す
-# (H) is the tool's key: keep it.
-editor-tool-hide-hint = 隠す（H）：完全に覆います。下の内容は残らないため、元に戻せません
-# $tool is a tool's name, $key its key, like A.
-editor-tool-hint = { $tool }（{ $key }）
+editor-tool-hide-hint = 隠す：完全に覆います。下の内容は残らないため、元に戻せません
 
 ## Area picker (screenshots and recordings)
 

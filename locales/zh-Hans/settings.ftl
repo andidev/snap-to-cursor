@@ -221,8 +221,7 @@ settings-request-feature = 请求新功能
 editor-shortcut-label = 快捷键 { $keys }
 editor-type-shortcut = 输入快捷键…
 editor-done = 完成
-editor-done-hint = 完成（Enter）
-editor-done-saves-to = 完成（Enter）：复制并保存到 { $folder }
+editor-done-saves-to = 复制并保存到 { $folder }
 # $status is an HTTP status number.
 editor-load-failed = 截图未能加载（{ $status }）。
 # Keep <b> and </b> around the gestures: they show in bold.
@@ -264,26 +263,19 @@ editor-marks = { $count } 个标注
 editor-delete = 删除
 editor-delete-all = 全部删除
 editor-discard = 丢弃
-editor-discard-hint = 丢弃（Esc）
 editor-discard-ask = 丢弃？
 editor-undo = 撤销
-editor-undo-hint = 撤销（{ $keys }）
 editor-redo = 重做
-editor-redo-hint = 重做（{ $keys }）
 editor-tool-arrow = 箭头
 editor-tool-rectangle = 矩形
 editor-tool-text = 文字
 editor-tool-step = 步骤
-# (N) is the tool's key: keep it.
-editor-tool-step-hint = 步骤（N）：每次点击添加下一个编号。选中步骤后可选择 1 或 A
+editor-tool-step-hint = 步骤：每次点击添加下一个编号。选中步骤后可选择 1 或 A
 editor-tool-pencil = 铅笔
 editor-tool-marker = 荧光笔
-editor-tool-marker-hint = 荧光笔 (M)：拖动以高亮。按住 ⇧ 画直线
+editor-tool-marker-hint = 荧光笔：拖动以高亮。按住 ⇧ 画直线
 editor-tool-hide = 隐藏
-# (H) is the tool's key: keep it.
-editor-tool-hide-hint = 隐藏（H）：永久遮盖。下方内容不会保留，因此无法被还原
-# $tool is a tool's name, $key its key, like A.
-editor-tool-hint = { $tool }（{ $key }）
+editor-tool-hide-hint = 隐藏：永久遮盖。下方内容不会保留，因此无法被还原
 
 ## Area picker (screenshots and recordings)
 

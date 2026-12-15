@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { BarDivider, DARK_PILL, DoneButton, EDITOR_BACKDROP, EditorChrome, FrostedBar, TITLE_PT, TOOL_GROUP, toolButton } from "../screenshot/FrostedBar";
+import { BAR_ROOM_PT, BarDivider, barTip, DARK_PILL, DoneButton, EDITOR_BACKDROP, EditorChrome, FrostedBar, TITLE_PT, TOOL_GROUP, toolButton } from "../screenshot/FrostedBar";
 import { modPrefix } from "../screenshot/platform";
 import { useSeparateSound, useSidecarSound } from "./sound";
 import { I } from "./state";
@@ -59,7 +59,6 @@ const FINISH_REQUEST_EVENT = "recording://finish-request";
 const TOP_PT = 22 + TITLE_PT;
 /** Room for the play head's time and the kept length's tag above the frames. */
 const FILM_GAP_PT = 40;
-const BAR_ROOM_PT = 64;
 const SIDE_PT = 24;
 /** The filmstrip: its thumbnails' height, the labels' row under it, and its widest. */
 const THUMB_H = 52;
@@ -661,7 +660,7 @@ export default function VideoEditor() {
         <button
           type="button"
           aria-label={t("editor-discard")}
-          title={t("editor-discard-hint")}
+          {...barTip(t("editor-discard"), "Esc")}
           onClick={() => void discardClick()}
           className={discardAsked ? `${toolButton(false)} !bg-danger font-semibold !text-white` : toolButton(false)}
         >
@@ -679,13 +678,13 @@ export default function VideoEditor() {
               type="button"
               aria-pressed={fmt === f}
               disabled={f === "gif" && gifOff}
-              title={
+              {...barTip(
                 f === "gif"
                   ? gifOff
                     ? gifWhy
                     : t("rec-gif-hint")
-                  : t("rec-video-hint", { format: videoLabel })
-              }
+                  : t("rec-video-hint", { format: videoLabel }),
+              )}
               onClick={() => setFormat(f)}
               className={toolButton(fmt === f)}
             >

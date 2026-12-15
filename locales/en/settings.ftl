@@ -226,8 +226,7 @@ settings-request-feature = Request a feature
 editor-shortcut-label = Shortcut { $keys }
 editor-type-shortcut = Type a shortcut…
 editor-done = Done
-editor-done-hint = Done (Enter)
-editor-done-saves-to = Done (Enter): copies it and saves it to { $folder }
+editor-done-saves-to = Copies it and saves it to { $folder }
 # $status is an HTTP status number.
 editor-load-failed = The screenshot didn't load ({ $status }).
 # Keep <b> and </b> around the gestures: they show in bold.
@@ -272,27 +271,19 @@ editor-delete-all = Delete all
 # The editor bar's first button: throws the screenshot and its marks away. With marks drawn, the
 # first click asks (editor-discard-ask, on the button), the second discards.
 editor-discard = Discard
-editor-discard-hint = Discard (Esc)
 editor-discard-ask = Discard?
-# $keys is the shortcut, like ⌘Z or Ctrl+Z.
 editor-undo = Undo
-editor-undo-hint = Undo ({ $keys })
 editor-redo = Redo
-editor-redo-hint = Redo ({ $keys })
 editor-tool-arrow = Arrow
 editor-tool-rectangle = Rectangle
 editor-tool-text = Text
 editor-tool-step = Step
-# (N) is the tool's key: keep it.
-editor-tool-step-hint = Step (N): each click adds the next number. Pick 1 or A on a selected step
+editor-tool-step-hint = Step: each click adds the next number. Pick 1 or A on a selected step
 editor-tool-pencil = Pencil
 editor-tool-marker = Marker
-editor-tool-marker-hint = Marker (M): drag to highlight. Hold ⇧ for a straight line
+editor-tool-marker-hint = Marker: drag to highlight. Hold ⇧ for a straight line
 editor-tool-hide = Hide
-# (H) is the tool's key: keep it.
-editor-tool-hide-hint = Hide (H): covers it for good. Nothing under it is kept, so it can't be unblurred
-# $tool is a tool's name, $key its key, like A.
-editor-tool-hint = { $tool } ({ $key })
+editor-tool-hide-hint = Hide: covers it for good. Nothing under it is kept, so it can't be unblurred
 
 ## Area picker (screenshots and recordings)
 

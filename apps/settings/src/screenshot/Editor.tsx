@@ -47,7 +47,7 @@ import {
 } from "./marks";
 
 import { HIDE_LOOKS, type HideLook } from "./hide";
-import { BarDivider, DoneButton, EDITOR_BACKDROP, EditorChrome, FrostedBar, keyCap, TOOL_GROUP, toolButton } from "./FrostedBar";
+import { BAR_ROOM_PT, BarDivider, barTip, DoneButton, PILL_BOTTOM, EDITOR_BACKDROP, EditorChrome, FrostedBar, keyCap, TOOL_GROUP, toolButton } from "./FrostedBar";
 import VideoEditor from "../recording/VideoEditor";
 import { rich, type TFn } from "@snaptocursor/i18n";
 import { useT } from "../i18n";
@@ -345,16 +345,17 @@ function ScreenshotEditor() {
     0.01,
     Math.min(
       (view.w - 2 * MARGIN_PT) / width,
-      (view.h - 2 * MARGIN_PT) / height,
+      (view.h - MARGIN_PT - BAR_ROOM_PT) / height,
       1 / (window.devicePixelRatio || 1),
     ),
   );
-  // The image sits centred in the window; the canvas fills the window, in image pixels.
+  // The image sits centred in the window above the bar's room; the canvas fills the window, in
+  // image pixels.
   const stageW = width * scale;
   const stageH = height * scale;
   const frame = {
     x: (view.w - stageW) / 2 / scale,
-    y: (view.h - stageH) / 2 / scale,
+    y: (MARGIN_PT + (view.h - MARGIN_PT - BAR_ROOM_PT - stageH) / 2) / scale,
     w: width,
     h: height,
   };
@@ -968,7 +969,8 @@ function ScreenshotEditor() {
       {startHint && !escArmed && !edit && !doc.marks.length && !live.length && (
         <div
           data-testid="start-hint"
-          className="pointer-events-none fixed inset-x-0 bottom-[72px] mx-auto w-fit rounded-full bg-hud/90 px-3 py-1.5 text-[12px] text-hud-dim shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
+          style={{ bottom: PILL_BOTTOM }}
+          className="pointer-events-none fixed inset-x-0 mx-auto w-fit rounded-full bg-hud/90 px-3 py-1.5 text-[12px] leading-4 text-hud-dim shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
         >
           {rich(t("editor-start-hint"), { b: (c) => <b className="font-semibold text-hud-fg">{c}</b> })}
         </div>
@@ -976,7 +978,8 @@ function ScreenshotEditor() {
       {escArmed && (
         <div
           role="status"
-          className="pointer-events-none fixed inset-x-0 bottom-[72px] mx-auto w-fit rounded-full bg-hud/90 px-3 py-1.5 text-[12px] text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
+          style={{ bottom: PILL_BOTTOM }}
+          className="pointer-events-none fixed inset-x-0 mx-auto w-fit rounded-full bg-hud/90 px-3 py-1.5 text-[12px] leading-4 text-hud-fg shadow-[0_0_0_0.5px_var(--color-hud-edge),0_6px_18px_rgba(0,0,0,.25)]"
         >
           {rich(t("editor-esc-again"), { b: (c) => <b>{c}</b> })}
         </div>
@@ -1481,8 +1484,9 @@ const tools = (t: TFn): { tool: Tool; label: string; key: string; alias?: string
 
 /**
  * The floating bar: Discard, the tools, Undo and Redo, and Done. Drag it by its background. The
- * tools are icons with their keys; each name is in its tooltip, so the bar stays the same width
- * whichever tool is picked and has room for more.
+ * tools are icons with their keys; each name shows over it on hover (with the keys only where
+ * the button shows none), so the bar stays the same width whichever tool is picked and has room
+ * for more.
  */
 function EditorBar({
   tool,
@@ -1518,7 +1522,7 @@ function EditorBar({
       <button
         type="button"
         aria-label={t("editor-discard")}
-        title={t("editor-discard-hint")}
+        {...barTip(t("editor-discard"), "Esc")}
         onClick={onDiscard}
         className={armed ? `${toolButton(false)} !bg-danger font-semibold !text-white` : toolButton(false)}
       >
@@ -1534,7 +1538,8 @@ function EditorBar({
             aria-pressed={tool === b.tool}
             aria-label={b.label}
             aria-keyshortcuts={b.alias ? `${b.key} ${b.alias}` : b.key}
-            title={b.title ?? t("editor-tool-hint", { tool: b.label, key: b.key })}
+            aria-description={b.title}
+            {...barTip(b.title ?? b.label)}
             onClick={() => onTool(b.tool)}
             className={toolButton(tool === b.tool)}
           >
@@ -1546,10 +1551,10 @@ function EditorBar({
         ))}
       </div>
       <BarDivider />
-      <button type="button" aria-label={t("editor-undo")} title={t("editor-undo-hint", { keys: `${modPrefix()}Z` })} disabled={!canUndo} onClick={onUndo} className={toolButton(false)}>
+      <button type="button" aria-label={t("editor-undo")} {...barTip(t("editor-undo"), `${modPrefix()}Z`)} disabled={!canUndo} onClick={onUndo} className={toolButton(false)}>
         <ToolIcon d={UNDO_ICON} />
       </button>
-      <button type="button" aria-label={t("editor-redo")} title={t("editor-redo-hint", { keys: `${shiftPrefix()}${modPrefix()}Z` })} disabled={!canRedo} onClick={onRedo} className={toolButton(false)}>
+      <button type="button" aria-label={t("editor-redo")} {...barTip(t("editor-redo"), `${shiftPrefix()}${modPrefix()}Z`)} disabled={!canRedo} onClick={onRedo} className={toolButton(false)}>
         <ToolIcon d={REDO_ICON} />
       </button>
       <DoneButton busy={busy} onDone={onDone} folder={folderName} />
