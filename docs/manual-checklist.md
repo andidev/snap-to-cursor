@@ -456,7 +456,7 @@ Steps:
 8. **A take with no sound.** Record with both off and never turn either on. The export has no audio track. On Windows and Linux check with `ffprobe`.
 9. **macOS: permission.** With the release install, run `tccutil reset Microphone dev.andidev.snaptocursor`. Start with Mic off and click Mic. The system prompt shows while the time keeps running. Allow: the mic comes on within a second. Repeat with Don't Allow: the tip reads "Mic access is off in System Settings" for a few seconds and the take goes on. Also record a window, click Speaker with another app playing: its sound is in the take.
 10. **Windows: denied.** Turn the Microphone privacy switch off and click Mic. The tip reads "Mic access is off in Windows Settings" and the take goes on. With no mic connected, the tip reads "Couldn't turn on the mic".
-11. **German.** In Deutsch, the off tips, the three start hints and the pill's notes (the echo note, the Esc note and the denied tip) fit the pill's tip room and aren't cut off.
+11. **German.** In Deutsch, the off tips, the three start hints and the three notes ("Couldn't turn on the mic", "Couldn't turn on computer audio", "Mic access is off in …") fit the pill's tip room and aren't cut off.
 
 - macOS: [ ] off on the pill  - [ ] start hint  - [ ] turn on mid-take  - [ ] hotkey  - [ ] paused  - [ ] restart  - [ ] unplug  - [ ] no sound, no track  - [ ] permission  - [ ] German
 - Windows: [ ] off on the pill  - [ ] start hint  - [ ] turn on mid-take  - [ ] hotkey  - [ ] paused  - [ ] restart  - [ ] unplug  - [ ] no sound, no track  - [ ] denied  - [ ] German
