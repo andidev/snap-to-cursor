@@ -197,7 +197,9 @@ const TESTS = {
     await step("not-paired message", () => page.waitFor(NOT_PAIRED, "not-paired message", 30000));
     mark(`unpaired-at ${Date.now()}`);
     await step("badge Not paired", () => page.waitFor("Not paired", "badge Not paired", 5000, { exact: true, role: "status" }));
-    await step("tap Ask your Mac to pair", () => page.tap("Ask your Mac to pair", "Ask your Mac to pair", 5000, { exact: true }));
+    // The page names the computer: "Mac" on a Mac, "PC" on Windows and Linux.
+    const ask = `Ask your ${env.E2E_COMPUTER ?? (process.platform === "darwin" ? "Mac" : "PC")} to pair`;
+    await step(`tap ${ask}`, () => page.tap(ask, ask, 5000, { exact: true }));
     await step("pairing code shown", async () => {
       const end = Date.now() + 15000;
       for (;;) {
