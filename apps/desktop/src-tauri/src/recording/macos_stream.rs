@@ -176,6 +176,20 @@ pub(super) struct Capture {
     pub filter: Retained<SCContentFilter>,
     pub config: Retained<SCStreamConfiguration>,
     pub geometry: Geometry,
+    /// A window's computer audio, from a stream of its own: `None` for a display or an area,
+    /// whose stream has it.
+    pub sound: Option<SoundCapture>,
+}
+
+/// The filter and settings of a stream that only listens to the computer audio.
+///
+/// ScreenCaptureKit plays into a stream only the sound of the apps its filter takes in: a
+/// window's filter takes in the app that owns the window alone, so a window's own stream would
+/// miss every other app (a video playing in the browser beside an editor). A display's filter
+/// takes in every app, so a window's computer audio comes from one, apart from its picture.
+pub(super) struct SoundCapture {
+    pub filter: Retained<SCContentFilter>,
+    pub config: Retained<SCStreamConfiguration>,
 }
 
 /// All displays and windows, off-screen ones too (our hidden windows list our app).
@@ -245,6 +259,46 @@ fn display_filter(
     })
 }
 
+/// The display `near` (a window's frame, global points) is on the most of, else the first.
+fn display_near(content: &SCShareableContent, near: Rect) -> Option<u32> {
+    let overlap = |d: CGRect| {
+        let w = (near.x + near.w).min(d.origin.x + d.size.width) - near.x.max(d.origin.x);
+        let h = (near.y + near.h).min(d.origin.y + d.size.height) - near.y.max(d.origin.y);
+        w.max(0.0) * h.max(0.0)
+    };
+    let ids: Vec<u32> = unsafe { content.displays() }
+        .iter()
+        .map(|d| unsafe { d.displayID() })
+        .collect();
+    let best = ids
+        .iter()
+        .copied()
+        .max_by(|a, b| overlap(CGDisplayBounds(*a)).total_cmp(&overlap(CGDisplayBounds(*b))));
+    best
+}
+
+/// The sound stream of a window at `near`: its display's filter, every app's sound but ours,
+/// and as little picture as ScreenCaptureKit takes (none of it is used).
+fn sound_capture(
+    content: &SCShareableContent,
+    near: Rect,
+    exclude: &[String],
+) -> anyhow::Result<SoundCapture> {
+    let id = display_near(content, near).ok_or_else(|| anyhow!("no display is available"))?;
+    let filter = display_filter(content, id, exclude)?;
+    let config = unsafe { SCStreamConfiguration::new() };
+    unsafe {
+        config.setWidth(2);
+        config.setHeight(2);
+        config.setMinimumFrameInterval(CMTime::with_seconds(1.0, 600));
+        config.setQueueDepth(3);
+        config.setShowsCursor(false);
+        config.setCapturesAudio(true);
+        config.setExcludesCurrentProcessAudio(true);
+    }
+    Ok(SoundCapture { filter, config })
+}
+
 /// The filter, settings and geometry for `opts.source`.
 pub(super) fn capture_for(
     content: &SCShareableContent,
@@ -276,6 +330,12 @@ pub(super) fn capture_for(
         }
     };
     anyhow::ensure!(rect.w >= 1.0 && rect.h >= 1.0, "the source is empty");
+    // A take started without computer audio never has it (it can't be unmuted).
+    let sound = if follows_window && opts.computer_audio {
+        Some(sound_capture(content, rect, &opts.exclude_window_titles)?)
+    } else {
+        None
+    };
     let base_scale =
         (unsafe { SCShareableContent::infoForFilter(&filter).pointPixelScale() } as f64).max(1.0);
     let (size, scale) = recording_size((rect.w, rect.h), base_scale);
@@ -295,7 +355,8 @@ pub(super) fn capture_for(
         config.setQueueDepth(6);
         config.setShowsCursor(true);
         config.setShowMouseClicks(opts.show_clicks);
-        config.setCapturesAudio(opts.computer_audio);
+        // A window's computer audio comes from its sound stream instead.
+        config.setCapturesAudio(opts.computer_audio && sound.is_none());
         config.setExcludesCurrentProcessAudio(true);
         config.setCaptureMicrophone(opts.mic_device.is_some());
         if let Some(dev) = opts.mic_device.as_deref().filter(|d| *d != "default") {
@@ -305,6 +366,7 @@ pub(super) fn capture_for(
     Ok(Capture {
         filter,
         config,
+        sound,
         geometry: Geometry {
             rect,
             scale,
@@ -958,7 +1020,7 @@ pub(super) fn new_stream(
     };
     let output = ProtocolObject::<dyn SCStreamOutput>::from_ref(handler);
     let mut kinds = vec![SCStreamOutputType::Screen];
-    if opts.computer_audio {
+    if opts.computer_audio && capture.sound.is_none() {
         kinds.push(SCStreamOutputType::Audio);
     }
     if opts.mic_device.is_some() {
@@ -969,6 +1031,35 @@ pub(super) fn new_stream(
             .map_err(|e| anyhow!("adding a stream output: {}", e.localizedDescription()))
             .context("setting up the screen recording")?;
     }
+    Ok(stream)
+}
+
+/// A stream over `sound` with our handler as its audio output only: its samples go to the
+/// segment's computer sound file. It has no delegate: if it stops on its own, the take goes on
+/// without the computer audio from there.
+pub(super) fn new_sound_stream(
+    sound: &SoundCapture,
+    handler: &StreamHandler,
+    queue: &DispatchQueue,
+) -> anyhow::Result<Retained<SCStream>> {
+    let stream = unsafe {
+        SCStream::initWithFilter_configuration_delegate(
+            SCStream::alloc(),
+            &sound.filter,
+            &sound.config,
+            None,
+        )
+    };
+    let output = ProtocolObject::<dyn SCStreamOutput>::from_ref(handler);
+    unsafe {
+        stream.addStreamOutput_type_sampleHandlerQueue_error(
+            output,
+            SCStreamOutputType::Audio,
+            Some(queue),
+        )
+    }
+    .map_err(|e| anyhow!("adding a stream output: {}", e.localizedDescription()))
+    .context("setting up the computer audio")?;
     Ok(stream)
 }
 
