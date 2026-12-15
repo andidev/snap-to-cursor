@@ -61,6 +61,30 @@ pub(super) fn audio_tracks(path: &Path) -> usize {
     tracks.count()
 }
 
+/// Each audio track of the movie as (its samples' bytes, start ms, end ms), for tests.
+#[cfg(test)]
+pub(super) fn audio_track_spans(path: &Path) -> Vec<(i64, u64, u64)> {
+    let Some(audio) = (unsafe { AVMediaTypeAudio }) else {
+        return Vec::new();
+    };
+    #[allow(deprecated)]
+    let tracks = unsafe { asset(path).tracksWithMediaType(audio) };
+    let ms = |t: CMTime| (unsafe { t.seconds() } * 1000.0).round().max(0.0) as u64;
+    tracks
+        .iter()
+        .map(|t| {
+            #[allow(deprecated)]
+            let r = unsafe { t.timeRange() };
+            let start = ms(r.start);
+            (
+                unsafe { t.totalSampleDataLength() },
+                start,
+                start + ms(r.duration),
+            )
+        })
+        .collect()
+}
+
 /// Whether the movie has an audio track.
 pub(super) fn has_audio(path: &Path) -> bool {
     audio_tracks(path) > 0
@@ -177,11 +201,20 @@ fn export_with(
 
 /// Joins the segments, each with its length as [`duration_ms`] read it, into `take` (renaming
 /// a single one) and removes them. Returns the take's length in ms.
+///
+/// `sound`, when given, is a sound file as long as the take (a window's computer audio, written
+/// apart from its picture): its first audio track joins the take as one more audio track.
 pub(super) fn join_segments(
     listed: &[(std::path::PathBuf, Option<u64>)],
     take: &Path,
+    sound: Option<&Path>,
 ) -> anyhow::Result<u64> {
-    match join_plan(listed) {
+    let plan = match (join_plan(listed), sound) {
+        // A single segment is composed too when a sound is added to it.
+        (JoinPlan::Rename(one), Some(_)) => JoinPlan::Compose(vec![one]),
+        (plan, _) => plan,
+    };
+    match plan {
         JoinPlan::Empty => anyhow::bail!("nothing was recorded"),
         JoinPlan::Rename(one) => std::fs::rename(&one, take)?,
         JoinPlan::Compose(parts) => {
@@ -199,6 +232,9 @@ pub(super) fn join_segments(
                     })?;
                 at = unsafe { at.add(d) };
             }
+            if let Some(sound) = sound {
+                add_sound(&composition, sound, at)?;
+            }
             let mov = unsafe { AVFileTypeQuickTimeMovie }
                 .ok_or_else(|| anyhow!("QuickTime movies aren't available"))?;
             export(&composition, None, take, mov, &|_| {})?;
@@ -208,6 +244,25 @@ pub(super) fn join_segments(
         let _ = std::fs::remove_file(s);
     }
     duration_ms(take).ok_or_else(|| anyhow!("the joined recording can't be read"))
+}
+
+/// Adds `sound`'s first audio track to `composition` as a track of its own, from the start,
+/// cut to `length`.
+fn add_sound(
+    composition: &AVMutableComposition,
+    sound: &Path,
+    length: CMTime,
+) -> anyhow::Result<()> {
+    let audio = unsafe { AVMediaTypeAudio }.ok_or_else(|| anyhow!("audio isn't available"))?;
+    let s = asset(sound);
+    let from =
+        first_track(&s, Some(audio)).ok_or_else(|| anyhow!("{} has no sound", sound.display()))?;
+    #[allow(deprecated)]
+    let end = unsafe { s.duration().minimum(length) };
+    let track = add_track(composition, audio)?;
+    let range = unsafe { CMTimeRange::new(kCMTimeZero, end) };
+    unsafe { track.insertTimeRange_ofTrack_atTime_error(range, &from, kCMTimeZero) }
+        .map_err(|e| anyhow!("joining {}: {}", sound.display(), e.localizedDescription()))
 }
 
 /// The take's sound alone as an M4A (AAC), for the editor to play beside the muted video: a
@@ -388,8 +443,9 @@ fn compose(
     export(&composition, None, out, file_type, progress)
 }
 
-/// The trimmed MP4: `trim` of `take` with the take's own sound (a passthrough copy, as
-/// always), one sidecar's sound alone, or no sound.
+/// The trimmed MP4: `trim` of `take` with the take's own sound, one sidecar's sound alone, or
+/// no sound. The take's own sound is a passthrough copy, unless the take has more than one
+/// audio track: then they are mixed into one first, so the MP4 has a single track.
 pub(super) fn export_mp4(
     take: &Path,
     trim: Trim,
@@ -403,6 +459,9 @@ pub(super) fn export_mp4(
     let range = unsafe { CMTimeRange::new(ms(trim.start_ms), ms(trim.end_ms - trim.start_ms)) };
     let mp4 = unsafe { AVFileTypeMPEG4 }.ok_or_else(|| anyhow!("MP4 isn't available"))?;
     match audio {
+        ExportAudio::Take if audio_tracks(take) > 1 => mixed_sound(take, out, |mix| {
+            compose(take, Some(mix), Some(range), out, mp4, progress)
+        }),
         ExportAudio::Take => export(&asset(take), Some(range), out, mp4, progress),
         ExportAudio::Only(sound) => {
             anyhow::ensure!(sound.is_file(), "the recording's kept sound is missing");
@@ -410,6 +469,25 @@ pub(super) fn export_mp4(
         }
         ExportAudio::Silent => compose(take, None, Some(range), out, mp4, progress),
     }
+}
+
+/// Runs `with` on the take's sound mixed into one track: an M4A beside `out`, removed after.
+///
+/// The join at stop gives a take one audio track per sound format its segments had, and a
+/// take that switched a source on or off mid-take has two: mic alone and mic with computer
+/// audio are encoded differently. Players and browsers play only the first audio track of an
+/// MP4, so the export mixes them, the way the editor's `audio.m4a` is made.
+fn mixed_sound(
+    take: &Path,
+    out: &Path,
+    with: impl FnOnce(&Path) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mix = out.with_extension("mix.m4a");
+    let result = audio_m4a(take, &mix)
+        .map_err(|e| e.context("mixing the recording's sound"))
+        .and_then(|()| with(&mix));
+    let _ = std::fs::remove_file(&mix);
+    result
 }
 
 pub(super) fn mic_permission() -> Permission {

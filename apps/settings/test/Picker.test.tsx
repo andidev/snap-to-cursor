@@ -786,23 +786,23 @@ describe("picker overlay", () => {
       expect(finishCalls()).toEqual([["picker_finish", { display: 1, gesture: { kind: "enter", x: 200, y: 100, skipEditor: false } }]]);
     });
 
-    it("the_toolbar_full_screen_uses_the_clicks_alt", async () => {
+    it("the_toolbar_full_screen_uses_the_clicks_cmd", async () => {
       await mount();
       await showVideo(1, "photo");
       await hoverHint(screen.getByTestId("picker"));
-      // ⌥ seen earlier but let go where this overlay didn't hear it: the click decides.
-      await key("Alt", { altKey: true });
+      // ⌘ seen earlier but let go where this overlay didn't hear it: the click decides.
+      await key("Meta", { metaKey: true });
       const whole = screen.getByRole("button", { name: /Full screen/ });
-      fireEvent.click(whole, { altKey: false });
+      fireEvent.click(whole, { metaKey: false });
       expect(finishCalls()).toEqual([["picker_finish", { display: 1, gesture: expect.objectContaining({ kind: "enter", skipEditor: false }) }]]);
     });
 
-    it("the_toolbar_full_screen_with_alt_skips_the_editor", async () => {
+    it("the_toolbar_full_screen_with_cmd_skips_the_editor", async () => {
       await mount();
       await showVideo(1, "photo");
       await hoverHint(screen.getByTestId("picker"));
       const whole = screen.getByRole("button", { name: /Full screen/ });
-      fireEvent.click(whole, { altKey: true });
+      fireEvent.click(whole, { metaKey: true });
       expect(finishCalls()).toEqual([["picker_finish", { display: 1, gesture: expect.objectContaining({ kind: "enter", skipEditor: true }) }]]);
     });
 
@@ -1011,7 +1011,7 @@ describe("picker overlay", () => {
     });
   });
 
-  describe("skipping the editor with the option key", () => {
+  describe("skipping the editor with ⌘ on the Mac", () => {
     const drag = (el: HTMLElement, up: object) => {
       fireEvent.mouseDown(el, { clientX: 10, clientY: 20, button: 0 });
       fireEvent.mouseMove(el, { clientX: 110, clientY: 70 });
@@ -1019,31 +1019,31 @@ describe("picker overlay", () => {
     };
     const recordingReady = () => vi.mocked(invoke).mock.calls.filter(([c]) => c === "recording_ready");
 
-    it("sends_skipEditor_when_alt_is_down_at_release", async () => {
+    it("sends_skipEditor_when_cmd_is_down_at_release", async () => {
       const el = await renderPicker();
-      drag(el, { altKey: true });
+      drag(el, { metaKey: true });
       expect(finishCalls()).toEqual([
         ["picker_finish", { display: 1, gesture: expect.objectContaining({ kind: "drag", skipEditor: true }) }],
       ]);
     });
 
-    it("opens_the_editor_when_alt_is_released_before_the_mouse", async () => {
+    it("opens_the_editor_when_cmd_is_released_before_the_mouse", async () => {
       const el = await renderPicker();
       fireEvent.mouseDown(el, { clientX: 10, clientY: 20, button: 0 });
-      await key("Alt", { altKey: true });
+      await key("Meta", { metaKey: true });
       await act(async () => {
-        fireEvent.keyUp(window, { key: "Alt", altKey: false });
+        fireEvent.keyUp(window, { key: "Meta", metaKey: false });
       });
-      fireEvent.mouseUp(el, { clientX: 110, clientY: 70, button: 0, altKey: false });
+      fireEvent.mouseUp(el, { clientX: 110, clientY: 70, button: 0, metaKey: false });
       expect(finishCalls()).toEqual([
         ["picker_finish", { display: 1, gesture: expect.objectContaining({ skipEditor: false }) }],
       ]);
     });
 
-    it("enter_with_alt_skips_the_editor", async () => {
+    it("enter_with_cmd_skips_the_editor", async () => {
       const el = await renderPicker();
       fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
-      await key("Enter", { altKey: true });
+      await key("Enter", { metaKey: true });
       expect(finishCalls()).toEqual([
         ["picker_finish", { display: 1, gesture: { kind: "enter", x: 30, y: 40, skipEditor: true } }],
       ]);
@@ -1057,34 +1057,34 @@ describe("picker overlay", () => {
       await send("picker:show", {
         display: 1, session: 1, frame: FRAME, image: "frozen://1?s=1", style: "glow", mode: "video", video: true,
       });
-      drag(screen.getByTestId("picker"), { altKey: true });
+      drag(screen.getByTestId("picker"), { metaKey: true });
       expect(finishCalls()).toHaveLength(0);
       expect(recordingReady()).toEqual([
         ["recording_ready", expect.objectContaining({ skipEditor: true })],
       ]);
     });
 
-    it("shows_the_held_hint_while_alt_is_down", async () => {
+    it("shows_the_held_hint_while_cmd_is_down", async () => {
       const el = await renderPicker();
       fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
       const hint = () => screen.getByTestId("hint").textContent ?? "";
       expect(hint()).toContain("skip the editor");
       expect(hint()).not.toContain("Release to");
-      await key("Alt", { altKey: true });
+      await key("Meta", { metaKey: true });
       expect(hint()).toContain("Release to copy, no editor");
       expect(hint()).not.toContain("skip the editor");
       await act(async () => {
-        fireEvent.keyUp(window, { key: "Alt", altKey: false });
+        fireEvent.keyUp(window, { key: "Meta", metaKey: false });
       });
       expect(hint()).toContain("skip the editor");
     });
 
     it("a_blur_resets_the_held_hint", async () => {
-      // The window lost the keyboard with ⌥ down: its key-up never comes.
+      // The window lost the keyboard with ⌘ down: its key-up never comes.
       const el = await renderPicker();
       fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
       const hint = () => screen.getByTestId("hint").textContent ?? "";
-      await key("Alt", { altKey: true });
+      await key("Meta", { metaKey: true });
       expect(hint()).toContain("Release to copy, no editor");
       await act(async () => {
         fireEvent.blur(window);
@@ -1093,7 +1093,7 @@ describe("picker overlay", () => {
       expect(hint()).not.toContain("Release to");
     });
 
-    it("video_mode_says_release_to_record_with_alt_down", async () => {
+    it("video_mode_says_release_to_record_with_cmd_down", async () => {
       render(<Picker display={1} />);
       await act(async () => {
         await Promise.resolve();
@@ -1102,14 +1102,14 @@ describe("picker overlay", () => {
         display: 1, session: 1, frame: FRAME, image: "frozen://1?s=1", style: "glow", mode: "video", video: true,
       });
       fireEvent.mouseMove(screen.getByTestId("picker"), { clientX: 30, clientY: 40 });
-      await key("Alt", { altKey: true });
+      await key("Meta", { metaKey: true });
       expect(screen.getByTestId("hint").textContent).toContain("Release to record, no editor after");
     });
 
-    it("a_key_forwarded_from_another_overlay_keeps_alt", async () => {
+    it("a_key_forwarded_from_another_overlay_keeps_cmd", async () => {
       const el = await renderPicker();
       fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
-      // This overlay never saw the key press: ⌥ comes in the event.
+      // This overlay never saw the key press: ⌘ comes in the event.
       await send("picker:key", { key: "Enter", alt: true });
       expect(finishCalls()).toEqual([
         ["picker_finish", { display: 1, gesture: { kind: "enter", x: 30, y: 40, skipEditor: true } }],
@@ -1119,7 +1119,7 @@ describe("picker overlay", () => {
     it("alt_is_sent_with_a_key_handed_to_another_overlay", async () => {
       vi.mocked(invoke).mockImplementation(async (cmd: string) => (cmd === "picker_key_elsewhere" ? true : null));
       await renderPicker();
-      await key("Enter", { altKey: true });
+      await key("Enter", { metaKey: true });
       expect(vi.mocked(invoke)).toHaveBeenCalledWith("picker_key_elsewhere", { display: 1, key: "Enter", alt: true });
     });
 
@@ -1137,18 +1137,83 @@ describe("picker overlay", () => {
       ]);
     });
 
-    it("the_hint_follows_alt_from_mouse_moves", async () => {
-      // ⌥ pressed while another overlay had the keyboard: only the mouse move tells this one.
+    it("the_hint_follows_cmd_from_mouse_moves", async () => {
+      // ⌘ pressed while another overlay had the keyboard: only the mouse move tells this one.
       const el = await renderPicker();
       const hint = () => screen.getByTestId("hint").textContent ?? "";
       await act(async () => {
-        fireEvent.mouseMove(el, { clientX: 30, clientY: 40, altKey: true });
+        fireEvent.mouseMove(el, { clientX: 30, clientY: 40, metaKey: true });
       });
       expect(hint()).toContain("Release to copy, no editor");
       await act(async () => {
-        fireEvent.mouseMove(el, { clientX: 31, clientY: 40, altKey: false });
+        fireEvent.mouseMove(el, { clientX: 31, clientY: 40, metaKey: false });
       });
       expect(hint()).toContain("skip the editor");
+    });
+
+    it("the_hint_names_cmd", async () => {
+      const el = await renderPicker();
+      fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
+      expect(screen.getByTestId("hint").textContent).toContain("⌘: skip the editor");
+    });
+
+    it("option_no_longer_skips_the_editor", async () => {
+      const el = await renderPicker();
+      fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
+      await key("Alt", { altKey: true });
+      expect(screen.getByTestId("hint").textContent).toContain("skip the editor");
+      drag(el, { altKey: true });
+      expect(finishCalls()).toEqual([
+        ["picker_finish", { display: 1, gesture: expect.objectContaining({ kind: "drag", skipEditor: false }) }],
+      ]);
+    });
+  });
+
+  describe("skipping the editor with Alt on Windows", () => {
+    // Alt is where ⌘ is on the Mac: the screenshot shortcut is Alt+Shift+2 there.
+    beforeEach(() => {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
+      );
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    const drag = (el: HTMLElement, up: object) => {
+      fireEvent.mouseDown(el, { clientX: 10, clientY: 20, button: 0 });
+      fireEvent.mouseMove(el, { clientX: 110, clientY: 70 });
+      fireEvent.mouseUp(el, { clientX: 110, clientY: 70, button: 0, ...up });
+    };
+
+    it("alt_at_release_skips_the_editor", async () => {
+      const el = await renderPicker();
+      drag(el, { altKey: true });
+      expect(finishCalls()).toEqual([
+        ["picker_finish", { display: 1, gesture: expect.objectContaining({ kind: "drag", skipEditor: true }) }],
+      ]);
+    });
+
+    it("the_windows_key_does_not_skip_the_editor", async () => {
+      const el = await renderPicker();
+      drag(el, { metaKey: true });
+      expect(finishCalls()).toEqual([
+        ["picker_finish", { display: 1, gesture: expect.objectContaining({ kind: "drag", skipEditor: false }) }],
+      ]);
+    });
+
+    it("the_hint_names_alt_and_follows_it", async () => {
+      const el = await renderPicker();
+      fireEvent.mouseMove(el, { clientX: 30, clientY: 40 });
+      const hint = () => screen.getByTestId("hint").textContent ?? "";
+      expect(hint()).toContain("Alt: skip the editor");
+      await key("Alt", { altKey: true });
+      expect(hint()).toContain("Release to copy, no editor");
+    });
+
+    it("enter_with_alt_is_sent_on", async () => {
+      vi.mocked(invoke).mockImplementation(async (cmd: string) => (cmd === "picker_key_elsewhere" ? true : null));
+      await renderPicker();
+      await key("Enter", { altKey: true });
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith("picker_key_elsewhere", { display: 1, key: "Enter", alt: true });
     });
   });
 });

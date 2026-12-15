@@ -221,8 +221,7 @@ settings-request-feature = Sugerir um recurso
 editor-shortcut-label = Atalho { $keys }
 editor-type-shortcut = Digite um atalho…
 editor-done = OK
-editor-done-hint = OK (Enter)
-editor-done-saves-to = OK (Enter): copia e salva em { $folder }
+editor-done-saves-to = Copia e salva em { $folder }
 # $status is an HTTP status number.
 editor-load-failed = A captura de tela não carregou ({ $status }).
 # Keep <b> and </b> around the gestures: they show in bold.
@@ -264,26 +263,19 @@ editor-marks = { $count } marcações
 editor-delete = Excluir
 editor-delete-all = Excluir tudo
 editor-discard = Descartar
-editor-discard-hint = Descartar (Esc)
 editor-discard-ask = Descartar?
 editor-undo = Desfazer
-editor-undo-hint = Desfazer ({ $keys })
 editor-redo = Refazer
-editor-redo-hint = Refazer ({ $keys })
 editor-tool-arrow = Seta
 editor-tool-rectangle = Retângulo
 editor-tool-text = Texto
 editor-tool-step = Passo
-# (N) is the tool's key: keep it.
-editor-tool-step-hint = Passo (N): cada clique adiciona o próximo número. Escolha 1 ou A em um passo selecionado
+editor-tool-step-hint = Passo: cada clique adiciona o próximo número. Escolha 1 ou A em um passo selecionado
 editor-tool-pencil = Lápis
 editor-tool-marker = Marca-texto
-editor-tool-marker-hint = Marca-texto (M): arraste para destacar. Segure ⇧ para uma linha reta
+editor-tool-marker-hint = Marca-texto: arraste para destacar. Segure ⇧ para uma linha reta
 editor-tool-hide = Ocultar
-# (H) is the tool's key: keep it.
-editor-tool-hide-hint = Ocultar (H): cobre de vez. Nada embaixo é mantido, então não pode ser revelado
-# $tool is a tool's name, $key its key, like A.
-editor-tool-hint = { $tool } ({ $key })
+editor-tool-hide-hint = Ocultar: cobre de vez. Nada embaixo é mantido, então não pode ser revelado
 
 ## Area picker (screenshots and recordings)
 
@@ -296,7 +288,7 @@ picker-hint = <b>Clique:</b> { $target ->
         [records] {" "}· depois grava
        *[nothing] {""}
     }
-# Under the hint. $key is the Option key as this OS writes it (⌥ or Alt). Keep <b> and </b> around it.
+# Under the hint. $key is the skip-editor key as this OS writes it (⌘ on the Mac, Alt elsewhere). Keep <b> and </b> around it.
 picker-skip-hint = <b>{ $key }:</b> pular o editor
 picker-window-only-hint = <b>{ $key }+clique:</b> só esta janela, sem o que estiver por cima
 picker-window-only-held = Clique para gravar só esta janela, sem o que estiver por cima

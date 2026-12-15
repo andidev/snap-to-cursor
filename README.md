@@ -77,7 +77,7 @@ Press **⌘⇧1** on the Mac or **Alt+Shift+1** on Windows and Linux (changeable
 - drag an area (hold Space while dragging to move it),
 - or click the empty desktop (or press F or Enter) for the whole screen. Esc cancels.
 
-A hint next to the pointer says what a click or a drag will take.
+A hint next to the pointer says what a click or a drag will take. Hold **⌘** on the Mac, or **Alt** on Windows and Linux, as you let go to skip the editor: the same key as in the shortcut, so you can keep it down from the shortcut through the pick.
 
 A small editor opens to mark it up (going to the clipboard, the screenshot is already on it):
 

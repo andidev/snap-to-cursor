@@ -27,3 +27,15 @@ export function modPrefix(pc = isPc()): string {
 export function shiftPrefix(pc = isPc()): string {
   return pc ? "Shift+" : "⇧";
 }
+
+/** The key that, held when the pick is let go, skips the editor: the one standing for ⌘ in the
+ *  screenshot shortcut (⌘⇧2 on the Mac, Alt+Shift+2 on a PC), so it can stay down from the
+ *  shortcut through the pick. As an accelerator modifier, for `shortcutSymbols`. */
+export function skipKey(pc = isPc()): "Cmd" | "Alt" {
+  return pc ? "Alt" : "Cmd";
+}
+
+/** Whether an event has the skip-editor key (see `skipKey`) down. */
+export function skipHeld(e: { altKey: boolean; metaKey: boolean }, pc = isPc()): boolean {
+  return pc ? e.altKey : e.metaKey;
+}

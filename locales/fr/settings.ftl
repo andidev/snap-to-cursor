@@ -221,8 +221,7 @@ settings-request-feature = Suggérer une fonctionnalité
 editor-shortcut-label = Raccourci { $keys }
 editor-type-shortcut = Saisissez un raccourci…
 editor-done = Terminé
-editor-done-hint = Terminé (Enter)
-editor-done-saves-to = Terminé (Enter) : la copie et l’enregistre dans { $folder }
+editor-done-saves-to = La copie et l’enregistre dans { $folder }
 # $status is an HTTP status number.
 editor-load-failed = La capture d’écran ne s’est pas chargée ({ $status }).
 # Keep <b> and </b> around the gestures: they show in bold.
@@ -264,26 +263,19 @@ editor-marks = { $count } annotations
 editor-delete = Supprimer
 editor-delete-all = Tout supprimer
 editor-discard = Supprimer
-editor-discard-hint = Supprimer (Esc)
 editor-discard-ask = Supprimer ?
 editor-undo = Annuler
-editor-undo-hint = Annuler ({ $keys })
 editor-redo = Rétablir
-editor-redo-hint = Rétablir ({ $keys })
 editor-tool-arrow = Flèche
 editor-tool-rectangle = Rectangle
 editor-tool-text = Texte
 editor-tool-step = Étape
-# (N) is the tool's key: keep it.
-editor-tool-step-hint = Étape (N) : chaque clic ajoute le numéro suivant. Choisissez 1 ou A sur une étape sélectionnée
+editor-tool-step-hint = Étape : chaque clic ajoute le numéro suivant. Choisissez 1 ou A sur une étape sélectionnée
 editor-tool-pencil = Crayon
 editor-tool-marker = Surligneur
-editor-tool-marker-hint = Surligneur (M) : faites glisser pour surligner. Maintenez ⇧ pour une ligne droite
+editor-tool-marker-hint = Surligneur : faites glisser pour surligner. Maintenez ⇧ pour une ligne droite
 editor-tool-hide = Masquer
-# (H) is the tool's key: keep it.
-editor-tool-hide-hint = Masquer (H) : le cache définitivement. Rien de ce qui est dessous n’est conservé, donc impossible à déflouter
-# $tool is a tool's name, $key its key, like A.
-editor-tool-hint = { $tool } ({ $key })
+editor-tool-hide-hint = Masquer : le cache définitivement. Rien de ce qui est dessous n’est conservé, donc impossible à déflouter
 
 ## Sélecteur de zone (captures d’écran et enregistrements)
 
@@ -296,7 +288,7 @@ picker-hint = <b>Clic :</b> { $target ->
         [records] {" "}· puis l’enregistrement démarre
        *[nothing] {""}
     }
-# Under the hint. $key is the Option key as this OS writes it (⌥ or Alt). Keep <b> and </b> around it.
+# Under the hint. $key is the skip-editor key as this OS writes it (⌘ on the Mac, Alt elsewhere). Keep <b> and </b> around it.
 picker-skip-hint = <b>{ $key } :</b> passer l’éditeur
 picker-window-only-hint = <b>{ $key }-clic :</b> cette fenêtre seule, sans ce qui la recouvre
 picker-window-only-held = Cliquez pour n’enregistrer que cette fenêtre, sans ce qui la recouvre

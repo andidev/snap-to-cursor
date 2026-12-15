@@ -72,6 +72,9 @@ const EDITOR_SHARE: f64 = 0.9;
 /// Room around the capture in the editor (points per side), to draw outside it. The editor
 /// page uses the same margin.
 const EDITOR_MARGIN: f64 = 64.;
+/// Room under the capture instead, for the pill above the bar, the bar and its labels below
+/// it, a gap between each (the page's `BAR_ROOM_PT`).
+const EDITOR_BAR_ROOM: f64 = 134.;
 
 /// What a press of the shortcut did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1144,15 +1147,15 @@ fn short_reason(reason: &str) -> String {
 }
 
 /// The editor window's frame: the capture at its size in points with [`EDITOR_MARGIN`] around
-/// it, shrunk to fit within 90% of its display (never below [`EDITOR_MIN`] unless the display is
-/// that small), centred on the display.
+/// it ([`EDITOR_BAR_ROOM`] under it), shrunk to fit within 90% of its display (never below
+/// [`EDITOR_MIN`] unless the display is that small), centred on the display.
 pub fn fit_editor(display: Rect, scale: f64, width: u32, height: u32) -> Rect {
     let (max_w, max_h) = (display.w * EDITOR_SHARE, display.h * EDITOR_SHARE);
     let (w, h) = (width as f64 / scale, height as f64 / scale);
-    let room = 2. * EDITOR_MARGIN;
-    let f = ((max_w - room) / w).min((max_h - room) / h).min(1.0);
-    let w = (w * f + room).max(EDITOR_MIN.0).min(max_w);
-    let h = (h * f + room).max(EDITOR_MIN.1).min(max_h);
+    let (room_w, room_h) = (2. * EDITOR_MARGIN, EDITOR_MARGIN + EDITOR_BAR_ROOM);
+    let f = ((max_w - room_w) / w).min((max_h - room_h) / h).min(1.0);
+    let w = (w * f + room_w).max(EDITOR_MIN.0).min(max_w);
+    let h = (h * f + room_h).max(EDITOR_MIN.1).min(max_h);
     Rect {
         x: display.x + (display.w - w) / 2.,
         y: display.y + (display.h - h) / 2.,
@@ -1933,14 +1936,15 @@ mod tests {
     fn editor_fits_within_ninety_percent_of_its_display_centred() {
         let display = r(-1920., -200., 1920., 1080.);
         // A whole Retina display, 3840×2160 px = 1920×1080 pt: shrunk to fit 90% with the
-        // margin (the height limits it: 972 pt, of which 128 are margin).
+        // margin (the height limits it: 972 pt, of which 198 are margin and the bar's room).
         let f = fit_editor(display, 2., 3840, 2160);
         assert_eq!((f.h, f.y), (972., -146.));
-        assert!((f.w - (844. * 16. / 9. + 128.)).abs() < 0.01);
-        // A mid-size capture keeps its size in points, plus 64 pt of room on each side.
+        assert!((f.w - (774. * 16. / 9. + 128.)).abs() < 0.01);
+        // A mid-size capture keeps its size in points, plus 64 pt of room on each side but
+        // the bottom, which keeps 134 for the bar.
         assert_eq!(
             fit_editor(display, 2., 1600, 1000),
-            r(-1424., 26., 928., 628.)
+            r(-1424., -9., 928., 698.)
         );
         // A tiny one gets room for the bar on one line.
         assert_eq!(fit_editor(display, 1., 20, 10), r(-1380., 140., 840., 400.));

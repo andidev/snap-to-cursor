@@ -38,13 +38,15 @@ pub const HIDE_EVENT: &str = "picker:hide";
 /// shortcut); every overlay shows it.
 pub const MODE_EVENT: &str = "picker:mode";
 /// Rust → overlay: Enter or F for this overlay (a [`KeyPayload`]); the page takes the whole
-/// display, with ⌥'s state as it was when the key was pressed. On Linux the
+/// display, with the skip-editor key's state (⌘ on the Mac, Alt elsewhere) as it was when the
+/// key was pressed. On Linux the
 /// window takes them from the page (see `linux_overlay::handle_keys`); everywhere, another
 /// overlay that had the keyboard hands them over (`picker_key_elsewhere`).
 pub const KEY_EVENT: &str = "picker:key";
 
-/// The `picker:key` event's payload: `{"key":"Enter","alt":true}`. ⌥ rides along because the
-/// overlay that gets the event never saw the key press.
+/// The `picker:key` event's payload: `{"key":"Enter","alt":true}`. `alt` is the skip-editor key
+/// (⌘ on the Mac, Alt elsewhere); it rides along because the overlay that gets the event never
+/// saw the key press.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct KeyPayload {
     pub key: String,
@@ -1436,7 +1438,8 @@ fn key_receiver(own: u32, under: Option<u32>, shown: impl Fn(u32) -> bool) -> u3
 /// Enter or F in an overlay the mouse isn't known to be over: the overlay holding the keyboard
 /// can be on another display than the mouse. Sends the key to the overlay under the mouse
 /// (`picker:key`, which takes the whole display there) and says whether it did; when not, the
-/// asking overlay acts itself. `alt`: ⌥ was held, which the other overlay never saw.
+/// asking overlay acts itself. `alt`: the skip-editor key (⌘ on the Mac, Alt elsewhere) was
+/// held, which the other overlay never saw.
 #[tauri::command]
 pub async fn picker_key_elsewhere(app: AppHandle, display: u32, key: String, alt: bool) -> bool {
     if key != "Enter" && key != "f" {

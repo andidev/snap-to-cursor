@@ -221,8 +221,7 @@ settings-request-feature = Funktion vorschlagen
 editor-shortcut-label = Kürzel { $keys }
 editor-type-shortcut = Kürzel drücken…
 editor-done = Fertig
-editor-done-hint = Fertig (Enter)
-editor-done-saves-to = Fertig (Enter): kopiert es und speichert es in { $folder }
+editor-done-saves-to = Kopiert es und speichert es in { $folder }
 # $status is an HTTP status number.
 editor-load-failed = Der Screenshot wurde nicht geladen ({ $status }).
 # Keep <b> and </b> around the gestures: they show in bold.
@@ -264,26 +263,19 @@ editor-marks = { $count } Markierungen
 editor-delete = Löschen
 editor-delete-all = Alle löschen
 editor-discard = Verwerfen
-editor-discard-hint = Verwerfen (Esc)
 editor-discard-ask = Verwerfen?
 editor-undo = Widerrufen
-editor-undo-hint = Widerrufen ({ $keys })
 editor-redo = Wiederholen
-editor-redo-hint = Wiederholen ({ $keys })
 editor-tool-arrow = Pfeil
 editor-tool-rectangle = Rechteck
 editor-tool-text = Text
 editor-tool-step = Schritt
-# (N) is the tool's key: keep it.
-editor-tool-step-hint = Schritt (N): Jeder Klick fügt die nächste Nummer hinzu. Bei einem markierten Schritt 1 oder A wählen
+editor-tool-step-hint = Schritt: Jeder Klick fügt die nächste Nummer hinzu. Bei einem markierten Schritt 1 oder A wählen
 editor-tool-pencil = Stift
 editor-tool-marker = Textmarker
-editor-tool-marker-hint = Textmarker (M): Ziehen zum Markieren. ⇧ halten für eine gerade Linie
+editor-tool-marker-hint = Textmarker: Ziehen zum Markieren. ⇧ halten für eine gerade Linie
 editor-tool-hide = Verdecken
-# (H) is the tool's key: keep it.
-editor-tool-hide-hint = Verdecken (H): deckt es dauerhaft ab. Darunter bleibt nichts erhalten, daher nicht wiederherstellbar
-# $tool is a tool's name, $key its key, like A.
-editor-tool-hint = { $tool } ({ $key })
+editor-tool-hide-hint = Verdecken: deckt es dauerhaft ab. Darunter bleibt nichts erhalten, daher nicht wiederherstellbar
 
 ## Bereichsauswahl (Screenshots und Aufzeichnungen)
 
@@ -296,7 +288,7 @@ picker-hint = <b>Klick:</b> { $target ->
         [records] {" "}· dann wird aufgezeichnet
        *[nothing] {""}
     }
-# Under the hint. $key is the Option key as this OS writes it (⌥ or Alt). Keep <b> and </b> around it.
+# Under the hint. $key is the skip-editor key as this OS writes it (⌘ on the Mac, Alt elsewhere). Keep <b> and </b> around it.
 picker-skip-hint = <b>{ $key }:</b> Editor überspringen
 picker-window-only-hint = <b>{ $key }-Klick:</b> nur dieses Fenster, nichts darüber
 picker-window-only-held = Klicken, um nur dieses Fenster aufzunehmen, nichts darüber
