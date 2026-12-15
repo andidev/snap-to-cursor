@@ -455,9 +455,12 @@ export default function Ready() {
           ) : (
             <div
               data-testid="count"
-              className="flex h-[120px] w-[120px] items-center justify-center rounded-full bg-hud/70 text-[64px] font-semibold tabular-nums text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
+              className="flex h-[120px] w-[120px] items-center justify-center rounded-full bg-hud/70 text-[64px] font-semibold text-white shadow-[0_6px_18px_rgba(0,0,0,0.25)]"
             >
-              {count ?? countdownS}
+              {/* Trimmed to the digit's own height, so it is the digit that sits in the middle and
+                  not its line, whose room for descenders pushed it ~4px low. Proportional digits:
+                  a tabular "1" sits left in its slot. */}
+              <span className="[text-box:trim-both_cap_alphabetic]">{count ?? countdownS}</span>
             </div>
           )}
           <div className="whitespace-nowrap rounded-md bg-black/75 px-2 py-1 text-[12px] text-white/90">
