@@ -71,6 +71,14 @@ impl RecordingConfig {
         }
     }
 
+    /// The mic a take would use: `mic_device`, else `last_mic_device`, else `"default"`.
+    pub fn mic_for_take(&self) -> String {
+        self.mic_device
+            .clone()
+            .or_else(|| self.last_mic_device.clone())
+            .unwrap_or_else(|| "default".to_string())
+    }
+
     /// Whether the pick waits before recording (a countdown, or a key).
     pub fn waits(&self) -> bool {
         self.start != StartMode::Now
@@ -366,6 +374,16 @@ mod tests {
         assert!(s.update(|c| c.computer_audio = !c.computer_audio).unwrap().computer_audio);
         assert!(RecordingSettings::load(&f).get().computer_audio);
         assert!(!s.update(|c| c.computer_audio = !c.computer_audio).unwrap().computer_audio);
+    }
+
+    #[test]
+    fn mic_for_take_follows_the_settings() {
+        let mut c = RecordingConfig::default();
+        assert_eq!(c.mic_for_take(), "default");
+        c.last_mic_device = Some("AirPods".into());
+        assert_eq!(c.mic_for_take(), "AirPods");
+        c.mic_device = Some("usb-1".into());
+        assert_eq!(c.mic_for_take(), "usb-1");
     }
 
     #[test]

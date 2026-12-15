@@ -36,7 +36,8 @@ use crate::recording::recorder::{
     RECORDING_CONTROLS_TITLE,
 };
 use crate::recording::session::{
-    Ask, EditorInit, ExportEnd, ExportStatus, JobEnd, JobId, Phase, RecSession, StopOutcome,
+    Ask, EditorInit, ExportEnd, ExportStatus, JobEnd, JobId, Phase, Pressed, RecSession,
+    StopOutcome,
 };
 use crate::recording::settings::{RecordingConfig, RecordingSettings, StartMode};
 use crate::recording::sidecar;
@@ -1164,7 +1165,7 @@ fn on_key(app: &AppHandle, rec: &Recording, key: Key) {
         Key::Pause if s.phase() == Phase::Paused => s.resume(),
         Key::Pause => s.pause(),
         Key::Mic => {
-            if s.toggle_mic_mute().is_ok() {
+            if s.toggle_mic().is_ok() {
                 crate::recording::meter::kick();
                 // The pill and the menu show it now, not at the next tick.
                 let st = rec.state(&crate::screenshot::display_frames());
@@ -2525,34 +2526,34 @@ pub async fn recording_toggle_mic(app: AppHandle) -> Result<MicState, String> {
     .await?
 }
 
-/// The pill's Mic button: mutes or unmutes the take's mic. The pages get the state at once
-/// (the tick would take up to 250 ms), and the level meter follows.
+/// The pill's Mic button: mutes or unmutes the take's mic, or turns it on. The pages get the
+/// state at once (the tick would take up to 250 ms), and the level meter follows.
 #[tauri::command]
-pub async fn recording_toggle_mic_mute(app: AppHandle) -> Result<bool, String> {
+pub async fn recording_toggle_mic_mute(app: AppHandle) -> Result<Pressed, String> {
     let emit_to = app.clone();
-    let muted = blocking(&app, |r| r.session.toggle_mic_mute().map_err(|e| format!("{e:#}"))).await??;
+    let pressed = blocking(&app, |r| r.session.toggle_mic().map_err(|e| format!("{e:#}"))).await??;
     crate::recording::meter::kick();
     if let Some(r) = state(&emit_to) {
         let st = r.state(&crate::screenshot::display_frames());
         let _ = emit_to.emit(STATE_EVENT, &st);
     }
-    Ok(muted)
+    Ok(pressed)
 }
 
-/// The pill's Speaker button: mutes or unmutes the take's computer audio. The pages get the
-/// state at once (the tick would take up to 250 ms).
+/// The pill's Speaker button: mutes or unmutes the take's computer audio, or turns it on.
+/// The pages get the state at once (the tick would take up to 250 ms).
 #[tauri::command]
-pub async fn recording_toggle_computer_audio_mute(app: AppHandle) -> Result<bool, String> {
+pub async fn recording_toggle_computer_audio_mute(app: AppHandle) -> Result<Pressed, String> {
     let emit_to = app.clone();
-    let muted = blocking(&app, |r| {
-        r.session.toggle_computer_audio_mute().map_err(|e| format!("{e:#}"))
+    let pressed = blocking(&app, |r| {
+        r.session.toggle_computer_audio().map_err(|e| format!("{e:#}"))
     })
     .await??;
     if let Some(r) = state(&emit_to) {
         let st = r.state(&crate::screenshot::display_frames());
         let _ = emit_to.emit(STATE_EVENT, &st);
     }
-    Ok(muted)
+    Ok(pressed)
 }
 
 /// The pointer over the pill, in the pill window's points, or `None` once it left.

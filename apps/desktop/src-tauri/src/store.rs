@@ -261,6 +261,8 @@ impl Store {
                 fps: 0,
                 audio: Audio::None,
                 mic_stopped_ms: None,
+                mic_started_ms: None,
+                computer_started_ms: None,
                 format: Format::Mp4,
                 trim: Trim {
                     start_ms: 0,
@@ -797,6 +799,8 @@ pub(crate) mod tests {
                 fps: 30,
                 audio: Audio::Both,
                 mic_stopped_ms: None,
+                mic_started_ms: None,
+                computer_started_ms: None,
                 format: Format::Gif,
                 trim: Trim {
                     start_ms: 500,
