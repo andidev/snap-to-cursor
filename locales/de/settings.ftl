@@ -380,10 +380,10 @@ rec-start-hint-both = Mikrofon und Computer-Audio aus
 rec-mic-failed = Mikrofon ließ sich nicht einschalten
 rec-computer-audio-failed = Computer-Audio ließ sich nicht einschalten
 # $platform is "mac" (System Settings) or "pc" (Windows Settings).
-rec-mic-denied-tip = Mikrofonzugriff ist aus in den { $platform ->
+rec-mic-denied-tip = Mikrofonzugriff ist in den { $platform ->
         [mac] Systemeinstellungen
        *[pc] Windows-Einstellungen
-    }
+    } aus
 rec-play = Abspielen
 rec-pause = Pause
 rec-resume = Fortsetzen

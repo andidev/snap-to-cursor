@@ -380,7 +380,7 @@ rec-start-hint-both = マイクとコンピュータの音声はオフ
 rec-mic-failed = マイクをオンにできませんでした
 rec-computer-audio-failed = コンピュータの音声をオンにできませんでした
 # $platform is "mac" (System Settings) or "pc" (Windows Settings).
-rec-mic-denied-tip = マイクへのアクセスがオフです:{ $platform ->
+rec-mic-denied-tip = マイクへのアクセスがオフです：{ $platform ->
         [mac] システム設定
        *[pc] Windowsの設定
     }
