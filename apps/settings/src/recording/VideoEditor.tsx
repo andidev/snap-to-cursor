@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useClickKeepsFocus } from "../clickFocus";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { BAR_ROOM_PT, BarDivider, barTip, DARK_PILL, DoneButton, EDITOR_BACKDROP, EditorChrome, FrostedBar, TITLE_PT, TOOL_GROUP, toolButton } from "../screenshot/FrostedBar";
@@ -476,6 +477,7 @@ export default function VideoEditor() {
       void esc();
     }
   };
+  useClickKeepsFocus();
   useEffect(() => {
     const key = (e: KeyboardEvent) => keys.current(e);
     window.addEventListener("keydown", key);
