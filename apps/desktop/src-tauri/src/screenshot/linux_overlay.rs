@@ -77,7 +77,7 @@ pub fn display_under_pointer(app: &tauri::AppHandle) -> Option<u32> {
 /// A picker key the window took from the page.
 pub enum Key {
     Escape,
-    /// Sent to the page as an event: `"Enter"` or `"f"`, and whether ⌥ was held.
+    /// Sent to the page as an event: `"Enter"` or `"f"`, and whether Alt (Linux's skip-editor key) was held.
     Page(&'static str, bool),
 }
 

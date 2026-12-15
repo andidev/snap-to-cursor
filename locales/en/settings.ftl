@@ -305,7 +305,7 @@ picker-hint = <b>Click:</b> { $target ->
         [records] {" "}· then it records
        *[nothing] {""}
     }
-# Under the hint. $key is the Option key as this OS writes it (⌥ or Alt). Keep <b> and </b> around it.
+# Under the hint. $key is the skip-editor key as this OS writes it (⌘ on the Mac, Alt elsewhere). Keep <b> and </b> around it.
 picker-skip-hint = <b>{ $key }:</b> skip the editor
 # Shown instead while that key is down. $then: "records" when the pick starts a recording, else "nothing".
 picker-skip-held = { $then ->

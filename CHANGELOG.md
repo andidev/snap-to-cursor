@@ -17,6 +17,8 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ### Changed
 
+- On the Mac, hold **⌘** instead of ⌥ when you let go of a pick to skip the editor: the same key
+  as in the screenshot shortcut, as Alt already is on Windows and Linux.
 - SnapToCursor opens no network port until you connect a phone, so Windows no longer asks about the firewall at first launch.
 - On Windows and Linux, a portrait or upside-down video from the phone now offers Edit too, and
   its `<name> edited` copy plays the right way up. On Linux, Edit on a phone video needs

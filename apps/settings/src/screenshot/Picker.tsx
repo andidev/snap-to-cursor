@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { PickerHighlight } from "./PickerHighlight";
 import { EchoNote, HudToggle, soundRows, I, Icon, KEYBOARD, MIN_RECORD_PT, micIcon, nextStart, useRecordingState, type Source, type StatePayload } from "../recording/state";
 import { shortcutSymbols } from "./shortcut";
+import { skipHeld, skipKey } from "./platform";
 import { rich, type TFn } from "@snaptocursor/i18n";
 import { useT } from "../i18n";
 
@@ -108,8 +109,8 @@ export default function Picker({ display }: { display: number }) {
   const [at, setAt] = useState<Pt | null>(null);
   /** Space held while dragging: the whole area follows the mouse. */
   const [moving, setMoving] = useState(false);
-  /** ⌥ (Alt) down: letting go of the pick skips the editor. Read at the release, this only
-   *  drives the hint. */
+  /** The skip key down (`skipKey`: ⌘ on the Mac, Alt elsewhere): letting go of the pick skips
+   *  the editor. Read at the release, this only drives the hint. */
   const [alt, setAlt] = useState(false);
   const altRef = useRef(false);
   /** Keys reach only the overlay with the keyboard; mouse moves tell the one under the mouse. */
@@ -281,12 +282,12 @@ export default function Picker({ display }: { display: number }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      syncAlt(e.altKey);
+      syncAlt(skipHeld(e));
       const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
       if (e.key === "Escape") {
         cancel();
       } else if (e.key === "Enter" || (plain && e.key.toLowerCase() === "f" && !down.current)) {
-        wholeDisplayKey(e.key === "Enter" ? "Enter" : "f", e.altKey);
+        wholeDisplayKey(e.key === "Enter" ? "Enter" : "f", skipHeld(e));
       } else if (plain && (e.key.toLowerCase() === "p" || e.key.toLowerCase() === "v")) {
         // Either key flips the mode: the segment shows the global shortcuts, these are the
         // quick way to switch. A held key flips once.
@@ -305,7 +306,7 @@ export default function Picker({ display }: { display: number }) {
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      syncAlt(e.altKey);
+      syncAlt(skipHeld(e));
       if (e.code === "Space" || e.key === " ") setMoving(false);
     };
     window.addEventListener("keydown", onKey);
@@ -314,7 +315,7 @@ export default function Picker({ display }: { display: number }) {
     window.addEventListener("blur", onBlur);
     // Linux: the window takes Enter and F from the page (WebKitGTK may drop them) and sends them.
     // Also an Enter or F that another overlay had the keyboard for (`picker_key_elsewhere`).
-    // ⌥ comes with it: this overlay never saw the key press.
+    // The skip key comes with it (`alt`): this overlay never saw the key press.
     const unlisten = listen<{ key: string; alt: boolean }>("picker:key", (e) => {
       const { key, alt } = e.payload;
       if (key === "Enter" || (key === "f" && !down.current)) wholeDisplay(alt === true);
@@ -363,7 +364,7 @@ export default function Picker({ display }: { display: number }) {
     mouse.current = p;
     setAt(p);
     setHere(true);
-    syncAlt(e.altKey);
+    syncAlt(skipHeld(e));
     if (down.current && moving && before) {
       // Space held: the start moves with the mouse, so the whole area slides.
       down.current = { x: down.current.x + p.x - before.x, y: down.current.y + p.y - before.y };
@@ -389,8 +390,8 @@ export default function Picker({ display }: { display: number }) {
     const end = point(e);
     down.current = null;
     setMoving(false);
-    if (isDrag(start, end)) finish({ kind: "drag", x: start.x, y: start.y, x2: end.x, y2: end.y }, e.altKey);
-    else finish({ kind: "click", x: end.x, y: end.y }, e.altKey);
+    if (isDrag(start, end)) finish({ kind: "drag", x: start.x, y: start.y, x2: end.x, y2: end.y }, skipHeld(e));
+    else finish({ kind: "click", x: end.x, y: end.y }, skipHeld(e));
   };
 
   // Moves and the release are followed on the whole window, not just the picker: once a drag
@@ -549,7 +550,7 @@ function Hint({ at, window: overWindow, video, alt }: { at: Pt; window: boolean;
       <div>
         {alt
           ? t("picker-skip-held", { then: video ? "records" : "nothing" })
-          : rich(t("picker-skip-hint", { key: shortcutSymbols("Alt") }), HINT_BOLD)}
+          : rich(t("picker-skip-hint", { key: shortcutSymbols(skipKey()) }), HINT_BOLD)}
       </div>
     </div>
   );
@@ -670,7 +671,7 @@ function Toolbar({
   shortcuts: Shortcuts | null;
   rec: StatePayload | null;
   onMode: (m: Mode) => void;
-  /** With ⌥ held at the click: skip the editor. */
+  /** With the skip key held at the click: skip the editor. */
   onWhole: (skipEditor: boolean) => void;
   onCancel: () => void;
   onOver: (over: boolean) => void;
@@ -791,7 +792,7 @@ function Toolbar({
               <span className="mx-1 h-4 w-px bg-hud-sep" />
             </>
           )}
-          {action("F", t("picker-full-screen"), t("picker-full-screen-hint"), (e) => onWhole(e.altKey))}
+          {action("F", t("picker-full-screen"), t("picker-full-screen-hint"), (e) => onWhole(skipHeld(e)))}
           {action("Esc", t("picker-cancel"), t("picker-cancel-hint"), onCancel)}
         </>,
       )}
