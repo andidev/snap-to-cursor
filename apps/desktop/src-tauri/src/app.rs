@@ -429,6 +429,7 @@ pub fn run() {
             commands::set_cleanup_days,
             commands::set_saved_days,
             commands::set_capture_card,
+            commands::set_auto_update,
             commands::set_phone_name,
             commands::set_delivery_mode,
             commands::choose_delivery_folder,
@@ -628,6 +629,7 @@ pub fn run() {
                 paths.update_notified_file.clone(),
                 crate::notify::app_notifier(app.handle()),
                 updates::self_update_supported(),
+                paths.update_file.clone(),
             );
             settings_state.updates = app_updates.clone();
             let tray_queue = queue.clone();

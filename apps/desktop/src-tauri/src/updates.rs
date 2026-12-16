@@ -2,14 +2,14 @@
 //! install only when they click.
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use futures_util::future::BoxFuture;
 use crate::i18n::t;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use tokio::sync::watch;
 use url::Url;
@@ -172,6 +172,35 @@ pub fn announcement(version: &str, self_update: bool) -> (String, String) {
     (t("update-available-title", &args), text)
 }
 
+/// The update settings, saved as `updates.json`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct UpdateConfig {
+    /// Download a new version in the background and install it at a quiet moment.
+    pub auto_install: bool,
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        UpdateConfig { auto_install: true }
+    }
+}
+
+impl UpdateConfig {
+    /// A missing or broken file gives the default.
+    pub fn load(path: &Path) -> UpdateConfig {
+        std::fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        crate::delivery::write_atomic(path, &bytes).map_err(|e| e.to_string())
+    }
+}
+
 /// What Settings shows.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct UpdateView {
@@ -180,6 +209,8 @@ pub struct UpdateView {
     pub downloading: bool,
     /// False for a Linux package install: Settings offers the download page, not an install.
     pub self_update: bool,
+    /// "Install updates automatically": always false for a package install.
+    pub auto_install: bool,
     /// A check is running.
     pub checking: bool,
     /// When the last check ran, in unix seconds; none before the first.
@@ -200,6 +231,8 @@ pub struct Updates {
     installing: AtomicBool,
     /// See `self_update_supported`.
     self_update: bool,
+    config_file: PathBuf,
+    config: Mutex<UpdateConfig>,
     /// Held while a check runs, so the menu, Settings and the schedule never check at once.
     check: tokio::sync::Mutex<()>,
     schedule: Mutex<Schedule>,
@@ -220,7 +253,9 @@ impl Updates {
         notified_file: PathBuf,
         notifier: Arc<dyn Notifier>,
         self_update: bool,
+        config_file: PathBuf,
     ) -> Arc<Updates> {
+        let config = Mutex::new(UpdateConfig::load(&config_file));
         Arc::new(Updates {
             current: current.to_string(),
             notified_file,
@@ -229,6 +264,8 @@ impl Updates {
             announce: Mutex::new(()),
             installing: AtomicBool::new(false),
             self_update,
+            config_file,
+            config,
             check: tokio::sync::Mutex::new(()),
             schedule: Mutex::new(Schedule {
                 due: SystemTime::UNIX_EPOCH,
@@ -240,6 +277,19 @@ impl Updates {
 
     pub fn self_update(&self) -> bool {
         self.self_update
+    }
+
+    /// The setting, false where the app can't update itself.
+    pub fn auto_install(&self) -> bool {
+        self.self_update && self.config.lock().unwrap().auto_install
+    }
+
+    pub fn set_auto_install(&self, on: bool) -> Result<(), String> {
+        let mut config = self.config.lock().unwrap();
+        let next = UpdateConfig { auto_install: on };
+        next.save(&self.config_file)?;
+        *config = next;
+        Ok(())
     }
 
     /// None while another install runs.
@@ -274,6 +324,7 @@ impl Updates {
             available,
             downloading,
             self_update: self.self_update,
+            auto_install: self.auto_install(),
             checking: self.checking(),
             checked_at: schedule
                 .checked_at
@@ -705,7 +756,7 @@ mod tests {
     }
 
     fn updates(dir: &tempfile::TempDir, notifier: &Arc<FakeNotifier>) -> Arc<Updates> {
-        Updates::new("0.1.0", dir.path().join("update-notified"), notifier.clone(), true)
+        Updates::new("0.1.0", dir.path().join("update-notified"), notifier.clone(), true, dir.path().join("updates.json"))
     }
 
     #[test]
@@ -736,8 +787,39 @@ mod tests {
         );
         let dir = tempfile::tempdir().unwrap();
         let notifier = Arc::new(FakeNotifier::default());
-        let u = Updates::new("0.1.0", dir.path().join("n"), notifier.clone(), false);
+        let u = Updates::new("0.1.0", dir.path().join("n"), notifier.clone(), false, dir.path().join("updates.json"));
         assert!(!u.view().self_update);
+    }
+
+    #[test]
+    fn update_config_defaults_on_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("updates.json");
+        assert!(UpdateConfig::load(&path).auto_install);
+        UpdateConfig { auto_install: false }.save(&path).unwrap();
+        assert!(!UpdateConfig::load(&path).auto_install);
+        std::fs::write(&path, "not json").unwrap();
+        assert!(UpdateConfig::load(&path).auto_install);
+    }
+
+    #[test]
+    fn the_setting_is_saved_and_read_back_by_a_new_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let notifier = Arc::new(FakeNotifier::default());
+        let u = updates(&dir, &notifier);
+        assert!(u.auto_install() && u.view().auto_install);
+        u.set_auto_install(false).unwrap();
+        assert!(!u.view().auto_install);
+        assert!(!updates(&dir, &notifier).auto_install());
+    }
+
+    #[test]
+    fn auto_install_is_off_for_a_package_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let notifier = Arc::new(FakeNotifier::default());
+        let u = Updates::new("0.1.0", dir.path().join("n"), notifier, false, dir.path().join("updates.json"));
+        assert!(!u.auto_install());
+        assert!(!u.view().auto_install);
     }
 
     #[test]
@@ -827,6 +909,7 @@ mod tests {
                 available: None,
                 downloading: false,
                 self_update: true,
+                auto_install: true,
                 checking: false,
                 checked_at: None,
                 check_failed: false,
@@ -840,6 +923,7 @@ mod tests {
                 available: Some("0.2.0".into()),
                 downloading: false,
                 self_update: true,
+                auto_install: true,
                 checking: false,
                 checked_at: None,
                 check_failed: false,

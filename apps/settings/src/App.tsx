@@ -71,6 +71,8 @@ interface Status {
     available: string | null;
     downloading: boolean;
     self_update?: boolean;
+    /** "Install updates automatically"; on by default. */
+    auto_install?: boolean;
     /** A check is running. */
     checking?: boolean;
     /** When the last check ran, in unix seconds; null before the first. */
@@ -561,6 +563,8 @@ export default function App() {
   const setMode = (next: DeliveryMode) => act(() => invoke("set_delivery_mode", { mode: next }));
   const captureCard = status.capture_card ?? true;
   const setCaptureCard = (on: boolean) => act(() => invoke("set_capture_card", { on }));
+  const autoUpdate = status.update.auto_install ?? true;
+  const setAutoUpdate = (on: boolean) => act(() => invoke("set_auto_update", { on }));
   const setPhoneName = (name: string) => act(() => invoke("set_phone_name", { name }));
   const shots = status.screenshots;
   const screenRecordingOk = shots?.permission === "granted";
@@ -773,6 +777,24 @@ export default function App() {
             </>
           )}
         </Row>
+        {status.update.self_update && (
+          <Row>
+            <div className="flex-1">
+              <label htmlFor="auto-update" className="cursor-pointer">
+                {t("settings-update-auto")}
+              </label>
+              <div className="mt-0.5 text-xs text-muted">{t("settings-update-auto-help")}</div>
+            </div>
+            <input
+              id="auto-update"
+              type="checkbox"
+              role="switch"
+              checked={autoUpdate}
+              onChange={(e) => setAutoUpdate(e.target.checked)}
+              className={SWITCH}
+            />
+          </Row>
+        )}
       </Group>
   );
 
