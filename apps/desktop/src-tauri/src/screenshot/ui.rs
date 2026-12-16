@@ -225,6 +225,11 @@ pub fn picking_video() -> bool {
     SHOWN.lock().unwrap().video()
 }
 
+/// Whether a picker is open, in Photo or Video mode.
+pub fn picker_open() -> bool {
+    SHOWN.lock().unwrap().any_open()
+}
+
 /// An overlay's reach past its display on each side, in points.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct Margin {
@@ -618,6 +623,11 @@ impl Shown {
         self.closed = self.closed.max(session);
         let closed = self.closed;
         self.open.retain(|_, k| k.session > closed);
+    }
+
+    /// Some overlay of an open session shows.
+    fn any_open(&self) -> bool {
+        self.open.values().any(|k| k.session > self.closed)
     }
 
     /// Some overlay of an open session shows Video mode.

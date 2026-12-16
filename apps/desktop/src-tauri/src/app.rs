@@ -142,6 +142,20 @@ pub fn sync_dock(app: &AppHandle) {
     let _ = app;
 }
 
+/// Whether a screenshot or video editor is open. Any thread.
+pub fn editor_open() -> bool {
+    EDITOR_OPEN.load(Ordering::SeqCst) || VIDEO_EDITOR_OPEN.load(Ordering::SeqCst)
+}
+
+/// Whether Settings or Connect a Phone shows (a closed one is hidden before it is destroyed).
+pub fn settings_or_pair_open(app: &AppHandle) -> bool {
+    [SETTINGS_LABEL, PAIR_LABEL].into_iter().any(|label| {
+        app.get_webview_window(label)
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false)
+    })
+}
+
 /// A screenshot editor opened or closed. Main thread only.
 pub fn set_editor_open(app: &AppHandle, open: bool) {
     EDITOR_OPEN.store(open, Ordering::SeqCst);

@@ -291,6 +291,24 @@ impl Uploads {
         true
     }
 
+    /// A phone is uploading: an upload touched within the idle time, or one being saved and
+    /// delivered.
+    pub fn busy(&self) -> bool {
+        let uploading = self
+            .open
+            .lock()
+            .unwrap()
+            .values()
+            .any(|u| u.touched.elapsed() < self.idle);
+        uploading || {
+            let mut list = self.finished.lock().unwrap();
+            list.forget_expired(self.finished_keep);
+            list.by_id
+                .values()
+                .any(|f| f.state == FinishState::Finishing)
+        }
+    }
+
     /// Removes the uploads untouched for the idle time, with their `.part` files.
     pub fn sweep(&self) {
         let idle: Vec<String> = {
@@ -702,6 +720,34 @@ mod tests {
             uploads.remember_finished(&format!("u{i}"), "p", 200, serde_json::json!(i));
         }
         assert_eq!(uploads.finished_answer(&id, "p"), None);
+    }
+
+    #[test]
+    fn busy_while_an_upload_is_open_or_finishing() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = Uploads::new(dir.path().to_path_buf());
+        assert!(!uploads.busy());
+        let id = uploads.create("p", meta(), 3).unwrap();
+        assert!(uploads.busy());
+        uploads.with(&id, "p", |u| {
+            u.received.insert(0);
+        });
+        assert!(uploads.finish(&id, "p").is_ok());
+        assert!(uploads.busy(), "finishing");
+        uploads.remember_finished(&id, "p", 200, serde_json::json!({ "id": "x" }));
+        assert!(!uploads.busy(), "answered");
+    }
+
+    #[test]
+    fn an_upload_idle_past_the_limit_is_not_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = Uploads::new(dir.path().to_path_buf());
+        let id = uploads.create("p", meta(), 3).unwrap();
+        let long_ago = Instant::now()
+            .checked_sub(UPLOAD_IDLE + Duration::from_secs(1))
+            .expect("the clock reaches back past the idle limit");
+        uploads.open.lock().unwrap().get_mut(&id).unwrap().touched = long_ago;
+        assert!(!uploads.busy());
     }
 
     #[test]
