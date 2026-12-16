@@ -1021,9 +1021,34 @@ describe("recording pill", () => {
     // The shortcut, the tray or a lost source stopped it.
     await stopping(true);
     expect(screen.getByTestId("saving")).toBeTruthy();
-    // The stop failed and the take is gone: nothing left to show (the phase leaves recording).
+    // The file is closed, but the pill hears that before it hears the take has ended: it
+    // keeps saying so rather than showing the take's buttons again.
     await stopping(false);
+    expect(screen.getByTestId("saving")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+    // A stop always ends the take: the phase leaves recording and the pill goes.
+    await act(async () => void (await push(state({ phase: "editing", elapsed_ms: 5000 }))));
     expect(screen.queryByTestId("saving")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+  });
+
+  it("pill_shows_the_take_again_if_its_stop_is_refused", async () => {
+    current = state({ phase: "recording", elapsed_ms: 5000, mic: true });
+    let refuse = (_: string) => {};
+    vi.mocked(invoke).mockImplementation((cmd: string) =>
+      cmd === "recording_state"
+        ? Promise.resolve(current)
+        : cmd === "recording_stop"
+          ? new Promise((_, no) => (refuse = no))
+          : Promise.resolve(null),
+    );
+    await mount(<RecPill />);
+    fireEvent.click(screen.getByRole("button", { name: /Stop/ }));
+    expect(screen.getByTestId("saving")).toBeTruthy();
+    // The take is still recording and the stop was refused: its buttons come back.
+    await act(async () => refuse("no"));
+    expect(screen.queryByTestId("saving")).toBeNull();
+    expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy();
   });
 
   it("pill_shows_an_off_mic_crossed_out_and_turns_it_on", async () => {

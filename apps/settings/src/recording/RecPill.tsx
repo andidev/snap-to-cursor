@@ -90,12 +90,14 @@ function useMuteGuess() {
 /**
  * True from a stop until the editor opens: finishing the take's file takes a moment. Set by
  * this pill's Stop at once, and by the app for any other stop (the shortcut, the tray, a lost
- * source).
+ * source). A stop always ends the take, so it holds until the take is no longer live: the app
+ * says the file is closed a moment before the pill hears the take has ended, and showing the
+ * take's buttons in between looks like the take came back.
  */
 function useStopping(live: boolean) {
   const [stopping, setStopping] = useState(false);
   useEffect(() => {
-    const un = listen<boolean>("recording://stopping", (e) => setStopping(e.payload));
+    const un = listen<boolean>("recording://stopping", (e) => e.payload && setStopping(true));
     return () => void un.then((f) => f());
   }, []);
   useEffect(() => {
@@ -215,7 +217,8 @@ export default function RecPill() {
   const stop = () => {
     setStopping(true);
     setAsking(null);
-    run("recording_stop");
+    // Refused (the take goes on): its buttons come back.
+    void invoke("recording_stop").catch(() => setStopping(false));
   };
   const micMuted = guess.mic ?? !!s.mic_muted;
   const computerMuted = guess.computer ?? !!s.computer_audio_muted;
