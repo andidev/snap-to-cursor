@@ -34,6 +34,34 @@ fn remove_folder(dir: &Path) {
     }
 }
 
+type Work = Box<dyn FnOnce(&AtomicBool) -> anyhow::Result<()> + Send>;
+
+/// Runs the job's `work` and ends the job: a panic counts as a failure; the
+/// result is stored, the folder removed if asked, waiters woken, the counter
+/// bumped.
+fn run(slot: &Mutex<Option<(Arc<Job>, PathBuf, Work)>>, done: &watch::Sender<u64>) {
+    let Some((job, dir, work)) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+        return;
+    };
+    let r = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&job.cancel))) {
+        Ok(r) => r.map_err(|e| format!("{e:#}")),
+        Err(_) => Err("the sidecar job panicked".to_string()),
+    };
+    // Store the result and read `remove` under one lock, so a `remove_dir`
+    // racing the end either sees the job running (and we see its flag) or
+    // sees it ended (and removes the folder itself).
+    let remove = {
+        let mut res = job.result.lock().unwrap_or_else(|e| e.into_inner());
+        *res = Some(r);
+        job.remove.load(Ordering::SeqCst)
+    };
+    if remove {
+        remove_folder(&dir);
+    }
+    job.ended.notify_all();
+    done.send_modify(|n| *n += 1);
+}
+
 impl SidecarJobs {
     pub fn new() -> Self {
         Self {
@@ -54,6 +82,7 @@ impl SidecarJobs {
         dir: PathBuf,
         work: impl FnOnce(&AtomicBool) -> anyhow::Result<()> + Send + 'static,
     ) {
+        let work: Work = Box::new(work);
         let job = Arc::new(Job {
             cancel: AtomicBool::new(false),
             remove: AtomicBool::new(false),
@@ -62,26 +91,16 @@ impl SidecarJobs {
         });
         self.lock().insert(dir.clone(), job.clone());
         let done = self.done.clone();
+        // One ending path (`run`) for every case. If the thread can't be
+        // spawned, `run` happens inline: `work` still runs and the job ends.
+        let slot = Arc::new(Mutex::new(Some((job, dir, work))));
+        let (slot2, done2) = (slot.clone(), done.clone());
         let spawned = std::thread::Builder::new()
             .name("rec-sidecars".into())
-            .spawn(move || {
-                let r = work(&job.cancel).map_err(|e| format!("{e:#}"));
-                // Store the result and read `remove` under one lock, so a
-                // `remove_dir` racing the end either sees the job running
-                // (and we see its flag) or sees it ended (and removes itself).
-                let remove = {
-                    let mut res = job.result.lock().unwrap_or_else(|e| e.into_inner());
-                    *res = Some(r);
-                    job.remove.load(Ordering::SeqCst)
-                };
-                if remove {
-                    remove_folder(&dir);
-                }
-                job.ended.notify_all();
-                done.send_modify(|n| *n += 1);
-            });
+            .spawn(move || run(&slot2, &done2));
         if let Err(e) = spawned {
             eprintln!("starting the sidecar job failed: {e}");
+            run(&slot, &done);
         }
     }
 
@@ -211,5 +230,28 @@ mod tests {
             }
             assert_eq!(*rx.borrow(), n);
         }
+    }
+
+    #[test]
+    fn a_panicking_job_still_ends_with_an_error_and_removes_the_folder() {
+        let jobs = SidecarJobs::new();
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("take");
+        std::fs::create_dir(&dir).unwrap();
+        let rx = jobs.subscribe();
+        let (go, gate) = mpsc::channel::<()>();
+        jobs.start(dir.clone(), move |_| {
+            gate.recv().unwrap();
+            panic!("boom");
+        });
+        jobs.remove_dir(&dir);
+        go.send(()).unwrap();
+        let err = jobs.wait(&dir).unwrap_err();
+        assert!(err.contains("panicked"));
+        while *rx.borrow() == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!jobs.running(&dir));
+        assert!(!dir.exists());
     }
 }
