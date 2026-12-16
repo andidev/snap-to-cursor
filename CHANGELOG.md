@@ -6,6 +6,15 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Marks land under the cursor again** in the screenshot editor. Since 0.6.0, arrows, shapes,
+  pencil lines and text were drawn about 35 points above where you drew them.
+- **Typing text past the editor's edge** no longer shifts the caret, the mark's menu and the next
+  marks away from the text you see.
+- **The caret stays at the end of long text** in the screenshot editor; it used to drift past the
+  last letter the longer the text got.
+
 ## [0.6.0] - 2026-12-15
 
 ### Added

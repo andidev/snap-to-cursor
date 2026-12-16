@@ -127,6 +127,19 @@ describe("screenshot editor", () => {
     expect(screen.getAllByRole("button").some((b) => b.getAttribute("aria-label")?.startsWith("⟦"))).toBe(true);
   });
 
+  it("the_box_the_pointer_maps_through_sits_where_the_image_is_drawn", async () => {
+    // The image is drawn above the bar's room, not centred in the window; the box over it (which
+    // the pointer and the selection handles go by) must be at the same spot, or marks land off
+    // the cursor.
+    await renderEditor();
+    const frame = vi.mocked(drawDoc).mock.calls.at(-1)![3] as { x: number; y: number };
+    const box = screen.getByTestId("editor-image");
+    // Shown 1:1, so the frame's image pixels are points.
+    expect(box.style.left).toBe(`${frame.x}px`);
+    expect(box.style.top).toBe(`${frame.y}px`);
+    expect(getComputedStyle(box).position).toBe("absolute");
+  });
+
   it("drag_draws_an_arrow_and_opens_its_menu", async () => {
     const stage = await renderEditor();
     expect(menu()).toBeNull();
@@ -650,6 +663,27 @@ describe("screenshot editor", () => {
     key("z", { metaKey: true });
     expect(painted()).toHaveLength(1);
     expect(painted()[0]).not.toHaveProperty("size");
+  });
+
+  // The system font spaces its letters tighter the bigger it is, so a field laid out at the
+  // shrunk on-screen size runs wider than the canvas's letters and the caret drifts past the
+  // text. The field uses the canvas's own letter size and is shrunk as the image is, on any
+  // screen: a capture bigger than the window is shrunk on a 1× display too.
+  it.each([
+    { screen: "Retina", scale: 2, fontPx: 56 },
+    { screen: "non-Retina", scale: 1, fontPx: 28 },
+  ])("the_text_field_lays_out_at_the_canvas_letter_size_on_$screen", async ({ scale, fontPx }) => {
+    vi.stubGlobal("devicePixelRatio", scale);
+    // 1600×1200 px in the 1024×800 window: shown at half size.
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 1600, height: 1200, close() {} })));
+    const stage = await renderEditor({ width: 1600, height: 1200, scale });
+    fireEvent.doubleClick(stage, { clientX: 50, clientY: 60 });
+    const input = screen.getByRole("textbox", { name: "Text" });
+    fireEvent.change(input, { target: { value: "askjdhlkjashdljkahsdkjhaslkjdhaslkjdhalskjdhalks" } });
+    expect(input.style.fontSize).toBe(`${fontPx}px`);
+    expect(input.style.lineHeight).toBe(`${fontPx * 1.25}px`);
+    expect(parseFloat(input.style.transform.replace("scale(", ""))).toBeCloseTo(0.5, 2);
+    expect(input.style.transformOrigin).toBe("0px 0px");
   });
 
   it("text_size_changes_while_typing_and_the_field_follows", async () => {

@@ -893,10 +893,13 @@ function ScreenshotEditor() {
 
   return (
     // The whole window is for drawing: marks may go past the image's edges, and the finished
-    // image grows to fit them (transparent outside the capture).
+    // image grows to fit them (transparent outside the capture). Clipped, never scrolled: with
+    // `overflow: hidden` the webview scrolled it to keep a text field's caret in view past the
+    // window's edge, moving the field and the image box but not the fixed canvases, so the caret,
+    // the menus and every later mark landed off from what is painted.
     <div
       data-testid="editor-stage"
-      className={`fixed inset-0 flex select-none items-center justify-center overflow-hidden ${EDITOR_BACKDROP}`}
+      className={`fixed inset-0 flex select-none items-center justify-center overflow-clip ${EDITOR_BACKDROP}`}
       style={{ cursor }}
       onMouseDown={onMouseDown}
       onMouseLeave={() => setHover(null)}
@@ -922,7 +925,14 @@ function ScreenshotEditor() {
         />
       )}
       {init && (
-        <div ref={stage} data-testid="editor-image" className="relative shrink-0" style={{ width: stageW, height: stageH }}>
+        // Exactly over the image as the canvas draws it (`frame`, above the bar's room, not centred
+        // in the window): the pointer and the selection go by this box.
+        <div
+          ref={stage}
+          data-testid="editor-image"
+          className="shrink-0"
+          style={{ position: "absolute", left: frame.x * scale, top: frame.y * scale, width: stageW, height: stageH }}
+        >
           {live.length === 1 && live[0].kind === "text" && (
             // The text box being dragged out: its width, one line tall.
             <DashedOutline box={measure(live[0])} scale={scale} />
@@ -1129,7 +1139,6 @@ function TextField({
     // Editing a text that is already there starts at its end.
     el.setSelectionRange(el.value.length, el.value.length);
   }, []);
-  const size = fontPx * scale;
   const fixed = edit.mark.width !== undefined;
   return (
     <textarea
@@ -1166,12 +1175,17 @@ function TextField({
       style={{
         left: box.x * scale,
         top: box.y * scale,
+        // Laid out in image pixels at the canvas's own letter size, then shrunk as the image is:
+        // the system font spaces its letters tighter the bigger it is, so a field laid out at
+        // the shrunk size ran wider than the painted text and its caret drifted past it.
+        transform: `scale(${scale})`,
+        transformOrigin: "0 0",
         // Auto width: room for the next letter, so the field never wraps on its own.
-        width: fixed ? box.w * scale : box.w * scale + size,
-        height: Math.max(box.h * scale, size * LINE_HEIGHT),
+        width: fixed ? box.w : box.w + fontPx,
+        height: Math.max(box.h, fontPx * LINE_HEIGHT),
         // After `font`, which as a shorthand would reset the line height.
-        font: font.replace(/[\d.]+px/, `${size}px`),
-        lineHeight: `${size * LINE_HEIGHT}px`,
+        font,
+        lineHeight: `${fontPx * LINE_HEIGHT}px`,
         whiteSpace: fixed ? "pre-wrap" : "pre",
         overflowWrap: fixed ? "anywhere" : "normal",
         caretColor: COLORS[edit.mark.color],
