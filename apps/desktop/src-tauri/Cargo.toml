@@ -85,11 +85,12 @@ rmcp = { version = "3.12", features = ["client", "transport-streamable-http-clie
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 block2 = "0.6"
-objc2 = "0.6"
+objc2 = { version = "0.6", features = ["exception"] }
 objc2-app-kit = "0.3"
 objc2-av-foundation = { version = "0.3", features = ["objc2-core-media", "AVAsset", "AVAssetExportSession", "AVComposition", "AVCaptureDevice", "AVMediaFormat", "AVAssetTrack", "AVCompositionTrack", "AVAssetWriter", "AVAssetWriterInput", "AVAssetReader", "AVAssetReaderOutput", "objc2-core-video"] }
 objc2-core-foundation = "0.3"
 objc2-core-graphics = "0.3"
+objc2-core-audio-types = "0.3"
 objc2-core-media = "0.3"
 objc2-core-video = "0.3"
 dispatch2 = "0.3"

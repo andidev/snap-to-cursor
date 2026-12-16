@@ -23,11 +23,17 @@ use objc2_app_kit::{NSCursor, NSEvent, NSEventMask};
 use objc2_av_foundation::{
     AVAssetWriter, AVAssetWriterInput, AVAssetWriterStatus, AVFileTypeAppleM4A, AVMediaTypeAudio,
 };
+use objc2_core_audio_types::AudioStreamBasicDescription;
+use objc2_core_foundation::CFRetained;
 use objc2_core_foundation::{CFDictionary, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     kCGColorSpaceSRGB, CGDisplayBounds, CGMainDisplayID, CGRectMakeWithDictionaryRepresentation,
 };
-use objc2_core_media::{CMSampleBuffer, CMTime};
+use objc2_core_media::{
+    CMAudioFormatDescription, CMAudioFormatDescriptionCreate,
+    CMAudioFormatDescriptionGetStreamBasicDescription,
+    CMAudioSampleBufferCreateReadyWithPacketDescriptions, CMSampleBuffer, CMTime,
+};
 use objc2_core_video::{
     kCVPixelFormatType_32BGRA, CVPixelBuffer, CVPixelBufferGetBaseAddress,
     CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight, CVPixelBufferGetWidth,
@@ -44,8 +50,8 @@ use objc2_screen_capture_kit::{
 
 use super::macos_export::{file_url, finish_writer};
 use super::macos_rules::{
-    audio_part_name, cursor_box, downscale_bgra, flip_cocoa, recording_size, stream_loss,
-    windows_to_exclude, StreamLoss, TakeClock, TAP_MAX_EDGE,
+    audio_part_name, cursor_box, downscale_bgra, flip_cocoa, formatless_pcm, recording_size,
+    stream_loss, windows_to_exclude, SoundSampleFormat, StreamLoss, TakeClock, TAP_MAX_EDGE,
 };
 use crate::recording::model::Source;
 use crate::recording::recorder::{RecorderEvent, StartOptions};
@@ -782,6 +788,19 @@ pub(super) struct SegmentAudio {
     failed: Option<String>,
     /// Samples dropped because the encoder wasn't ready for them: mic, computer.
     dropped: [u64; 2],
+    /// Samples skipped because they weren't uncompressed sound, which the AAC writer can't
+    /// take (ScreenCaptureKit now and then hands the mic one): mic, computer.
+    skipped: [u64; 2],
+    /// Samples that came without a format description and were written as the mono float PCM
+    /// their sizes showed: mic, computer.
+    rebuilt: [u64; 2],
+    /// The first skipped sample's format, per source (`None` inside: it had none).
+    skipped_format: [Option<Option<SoundSampleFormat>>; 2],
+    /// The format last seen per source, to log when it changes.
+    seen_format: [Option<Option<SoundSampleFormat>>; 2],
+    /// Tests: append without checking the format first, to reach the writer's exception.
+    #[cfg(test)]
+    unchecked: bool,
     /// Tests: the encoder of each source says it isn't ready (mic, computer).
     #[cfg(test)]
     busy: [bool; 2],
@@ -795,6 +814,120 @@ fn dropped_note(dropped: [u64; 2]) -> Option<String> {
             dropped[0], dropped[1]
         )
     })
+}
+
+/// What is logged at a segment's finish when samples were skipped (`None` when none).
+fn skipped_note(
+    skipped: [u64; 2],
+    formats: &[Option<Option<SoundSampleFormat>>; 2],
+) -> Option<String> {
+    let part = |i: usize, name: &str| -> Option<String> {
+        (skipped[i] > 0).then(|| {
+            let format = match formats[i] {
+                Some(Some(f)) => f.to_string(),
+                _ => "no format".to_string(),
+            };
+            format!("{} {name} ({format})", skipped[i])
+        })
+    };
+    let parts: Vec<String> = [part(0, "mic"), part(1, "computer")]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!parts.is_empty()).then(|| {
+        format!(
+            "recording: a segment's sound skipped samples that weren't uncompressed: {}",
+            parts.join(", ")
+        )
+    })
+}
+
+/// The format of a sound sample, `None` when it has no audio format description.
+fn sample_format(sample: &CMSampleBuffer) -> Option<SoundSampleFormat> {
+    let desc = unsafe { sample.format_description() }?;
+    // SAFETY: a sample buffer's format description; the call returns null for one that isn't
+    // audio, and otherwise a pointer valid while `desc` lives.
+    let asbd = unsafe { CMAudioFormatDescriptionGetStreamBasicDescription(&desc).as_ref() }?;
+    Some(SoundSampleFormat {
+        id: asbd.mFormatID,
+        rate: asbd.mSampleRate,
+        channels: asbd.mChannelsPerFrame,
+        flags: asbd.mFormatFlags,
+    })
+}
+
+/// What is logged at a segment's finish when samples came without a format description and
+/// were written as the format their sizes showed (`None` when none).
+fn rebuilt_note(rebuilt: [u64; 2]) -> Option<String> {
+    (rebuilt != [0, 0]).then(|| {
+        format!(
+            "recording: a segment's sound came without a format: {} mic and {} computer samples written as mono float PCM",
+            rebuilt[0], rebuilt[1]
+        )
+    })
+}
+
+/// `sample` with a format description for `format`, for a sample that came without one.
+fn with_format(
+    sample: &CMSampleBuffer,
+    format: SoundSampleFormat,
+) -> Option<CFRetained<CMSampleBuffer>> {
+    let bytes_per_frame = 4 * format.channels;
+    let asbd = AudioStreamBasicDescription {
+        mSampleRate: format.rate,
+        mFormatID: format.id,
+        mFormatFlags: format.flags,
+        mBytesPerPacket: bytes_per_frame,
+        mFramesPerPacket: 1,
+        mBytesPerFrame: bytes_per_frame,
+        mChannelsPerFrame: format.channels,
+        mBitsPerChannel: 32,
+        mReserved: 0,
+    };
+    unsafe {
+        let data = sample.data_buffer()?;
+        let mut desc: *const CMAudioFormatDescription = std::ptr::null();
+        let status = CMAudioFormatDescriptionCreate(
+            None,
+            NonNull::from(&asbd),
+            0,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            None,
+            NonNull::from(&mut desc),
+        );
+        let desc = CFRetained::from_raw(NonNull::new(desc as *mut CMAudioFormatDescription)?);
+        if status != 0 {
+            return None;
+        }
+        let mut out: *mut CMSampleBuffer = std::ptr::null_mut();
+        let status = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            None,
+            &data,
+            &desc,
+            sample.num_samples(),
+            sample.presentation_time_stamp(),
+            std::ptr::null(),
+            NonNull::from(&mut out),
+        );
+        let out = CFRetained::from_raw(NonNull::new(out)?);
+        (status == 0).then_some(out)
+    }
+}
+
+/// The sample as the writer can take it: as it came when it has a format, rebuilt with the
+/// format its sizes show when it has none (`None`: it can't be told).
+fn described(sample: &CMSampleBuffer) -> Option<CFRetained<CMSampleBuffer>> {
+    let format = unsafe {
+        let duration = sample.duration();
+        formatless_pcm(
+            sample.num_samples() as i64,
+            sample.total_sample_size(),
+            (duration.value, duration.timescale),
+        )
+    }?;
+    with_format(sample, format)
 }
 
 // SAFETY: AVAssetWriter and its input may be used from any thread; the segment audio is only
@@ -869,6 +1002,12 @@ impl SegmentAudio {
             started: false,
             failed: None,
             dropped: [0, 0],
+            skipped: [0, 0],
+            rebuilt: [0, 0],
+            skipped_format: [None, None],
+            seen_format: [None, None],
+            #[cfg(test)]
+            unchecked: false,
             #[cfg(test)]
             busy: [false, false],
         })
@@ -889,15 +1028,46 @@ impl SegmentAudio {
     }
 
     /// Adds a sample of `track`'s sound; dropped before the start, or when the encoder is
-    /// behind.
+    /// behind, and skipped when it isn't uncompressed sound. An Objective-C exception from the
+    /// writer gives up that source's file for the segment, never the app or the take.
     pub fn append(&mut self, track: Track, sample: &CMSampleBuffer) {
         if !self.started || self.failed.is_some() {
             return;
         }
-        let Some(w) = self.writers[slot(track)].as_mut() else {
+        let i = slot(track);
+        let Some(w) = self.writers[i].as_mut() else {
             return;
         };
         if unsafe { w.writer.status() } != AVAssetWriterStatus::Writing {
+            return;
+        }
+        let format = sample_format(sample);
+        if self.seen_format[i] != Some(format) {
+            self.seen_format[i] = Some(format);
+            eprintln!(
+                "recording: {track:?} sound is {}",
+                format.map_or_else(|| "without a format".to_string(), |f| f.to_string())
+            );
+        }
+        let rebuilt = if format.is_none() {
+            described(sample)
+        } else {
+            None
+        };
+        let (sample, format) = match &rebuilt {
+            Some(s) => {
+                self.rebuilt[i] += 1;
+                (&**s, sample_format(s))
+            }
+            None => (sample, format),
+        };
+        #[cfg(test)]
+        let unchecked = self.unchecked;
+        #[cfg(not(test))]
+        let unchecked = false;
+        if !unchecked && !format.is_some_and(|f| f.is_pcm()) {
+            self.skipped[i] += 1;
+            self.skipped_format[i].get_or_insert(format);
             return;
         }
         #[cfg(test)]
@@ -905,13 +1075,31 @@ impl SegmentAudio {
         #[cfg(not(test))]
         let busy = false;
         if busy || !unsafe { w.input.isReadyForMoreMediaData() } {
-            self.dropped[slot(track)] += 1;
+            self.dropped[i] += 1;
             return;
         }
-        if unsafe { w.input.appendSampleBuffer(sample) } {
-            w.wrote = true;
-        } else {
-            self.failed = Some(writer_error(&w.writer, &w.path));
+        let input = &w.input;
+        // AVFoundation throws (NSInvalidArgumentException) for a sample it can't take, and an
+        // Objective-C exception unwinding into Rust aborts the app.
+        match objc2::exception::catch(AssertUnwindSafe(|| unsafe {
+            input.appendSampleBuffer(sample)
+        })) {
+            Ok(true) => w.wrote = true,
+            Ok(false) => self.failed = Some(writer_error(&w.writer, &w.path)),
+            Err(e) => {
+                let why = e.map_or_else(|| "no reason given".to_string(), |e| e.to_string());
+                let format =
+                    format.map_or_else(|| "without a format".to_string(), |f| f.to_string());
+                eprintln!(
+                    "recording: the {track:?} sound of a segment is given up, its writer threw on a sample {format}: {why}"
+                );
+                if let Some(w) = self.writers[i].take() {
+                    let _ = objc2::exception::catch(AssertUnwindSafe(|| unsafe {
+                        w.writer.cancelWriting()
+                    }));
+                    let _ = std::fs::remove_file(&w.path);
+                }
+            }
         }
     }
 
@@ -932,6 +1120,12 @@ impl SegmentAudio {
     /// segment (its file removed). An error when a file couldn't be written.
     pub fn finish(mut self) -> anyhow::Result<[Option<PathBuf>; 2]> {
         if let Some(note) = dropped_note(self.dropped) {
+            eprintln!("{note}");
+        }
+        if let Some(note) = skipped_note(self.skipped, &self.skipped_format) {
+            eprintln!("{note}");
+        }
+        if let Some(note) = rebuilt_note(self.rebuilt) {
             eprintln!("{note}");
         }
         let mut out: [Option<PathBuf>; 2] = [None, None];
@@ -1125,8 +1319,71 @@ mod tests {
     use super::*;
     use crate::recording::macos_export::fixtures::{audio_track, tone_wav};
 
-    /// The WAV's sound as the stream hands it out: uncompressed sample buffers.
+    /// The file's sound as stored: for a WAV, uncompressed sample buffers, as the stream hands
+    /// them out; for an M4A, AAC ones.
     fn sample_buffers(wav: &Path) -> Vec<Retained<CMSampleBuffer>> {
+        read_samples(wav, None)
+    }
+
+    /// The file's sound as 32-bit float PCM, as the mic's stream hands it out.
+    fn float_samples(wav: &Path) -> Vec<Retained<CMSampleBuffer>> {
+        let keys = [
+            NSString::from_str("AVFormatIDKey"),
+            NSString::from_str("AVLinearPCMIsFloatKey"),
+            NSString::from_str("AVLinearPCMBitDepthKey"),
+            NSString::from_str("AVLinearPCMIsNonInterleaved"),
+            NSString::from_str("AVLinearPCMIsBigEndianKey"),
+        ];
+        let keys: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
+        let lpcm = NSNumber::new_u32(u32::from_be_bytes(*b"lpcm"));
+        let yes = NSNumber::new_bool(true);
+        let no = NSNumber::new_bool(false);
+        let bits = NSNumber::new_u32(32);
+        let values: [&AnyObject; 5] = [&lpcm, &yes, &bits, &no, &no];
+        read_samples(wav, Some(&NSDictionary::from_slices(&keys, &values)))
+    }
+
+    /// `sample` without its format description, as ScreenCaptureKit now and then hands the mic's.
+    fn formatless(sample: &CMSampleBuffer) -> CFRetained<CMSampleBuffer> {
+        use objc2_core_media::CMSampleTimingInfo;
+        unsafe {
+            let data = sample.data_buffer().expect("data");
+            let timing = CMSampleTimingInfo {
+                duration: CMTime {
+                    value: 1,
+                    timescale: 48_000,
+                    ..sample.duration()
+                },
+                presentationTimeStamp: sample.presentation_time_stamp(),
+                decodeTimeStamp: sample.decode_time_stamp(),
+            };
+            let size = 4usize;
+            let mut out: *mut CMSampleBuffer = std::ptr::null_mut();
+            let status = CMSampleBuffer::create(
+                None,
+                Some(&data),
+                true,
+                None,
+                std::ptr::null_mut(),
+                None,
+                sample.num_samples(),
+                1,
+                &timing,
+                1,
+                &size,
+                NonNull::from(&mut out),
+            );
+            assert_eq!(status, 0, "a sample without a format");
+            let out = CFRetained::from_raw(NonNull::new(out).unwrap());
+            assert!(sample_format(&out).is_none());
+            out
+        }
+    }
+
+    fn read_samples(
+        wav: &Path,
+        settings: Option<&NSDictionary<NSString, AnyObject>>,
+    ) -> Vec<Retained<CMSampleBuffer>> {
         unsafe {
             let url = NSURL::fileURLWithPath(&NSString::from_str(&wav.to_string_lossy()));
             let asset = AVURLAsset::URLAssetWithURL_options(&url, None);
@@ -1140,7 +1397,7 @@ mod tests {
             let output = AVAssetReaderTrackOutput::initWithTrack_outputSettings(
                 AVAssetReaderTrackOutput::alloc(),
                 &track,
-                None,
+                settings,
             );
             reader.addOutput(&output);
             assert!(reader.startReading());
@@ -1206,6 +1463,110 @@ mod tests {
         let [mic, computer] = audio.finish().expect("finished");
         assert_eq!(mic, None);
         assert_eq!(computer, Some(d.path().join("computer_3.m4a")));
+    }
+
+    /// Writes a second of tone as `mic_<n>.m4a` in `dir`, for AAC sample buffers.
+    fn aac_part(dir: &Path, n: u32) -> PathBuf {
+        let wav = dir.join("tone.wav");
+        tone_wav(&wav, 1000, 48_000, 1);
+        let mut audio = SegmentAudio::new(dir, n, 48_000.0, 2).expect("writers");
+        audio.start(unsafe { kCMTimeZero });
+        for s in &sample_buffers(&wav) {
+            audio.wait_ready(Track::Mic);
+            audio.append(Track::Mic, s);
+        }
+        let [mic, _] = audio.finish().expect("finished");
+        mic.expect("the AAC part")
+    }
+
+    /// Compressed sound (as ScreenCaptureKit now and then hands the mic) is skipped and counted,
+    /// and the source's file still takes the uncompressed samples around it.
+    #[test]
+    fn compressed_samples_are_skipped() {
+        let d = tempfile::tempdir().unwrap();
+        let aac = sample_buffers(&aac_part(d.path(), 9));
+        let format = sample_format(&aac[0]).expect("a format");
+        assert_eq!(format.id, u32::from_be_bytes(*b"aac "));
+        assert!(!format.is_pcm());
+        let wav = d.path().join("tone.wav");
+        let pcm = sample_buffers(&wav);
+        assert!(sample_format(&pcm[0]).expect("a format").is_pcm());
+
+        let mut audio = SegmentAudio::new(d.path(), 1, 48_000.0, 2).expect("writers");
+        audio.start(unsafe { kCMTimeZero });
+        audio.append(Track::Mic, &aac[0]);
+        audio.append(Track::Mic, &aac[1]);
+        assert_eq!(audio.skipped, [2, 0]);
+        assert!(audio.failed.is_none());
+        assert_eq!(
+            skipped_note(audio.skipped, &audio.skipped_format).as_deref(),
+            Some("recording: a segment's sound skipped samples that weren't uncompressed: 2 mic ('aac ' 48000 Hz 2 ch flags 0x0)")
+        );
+        for s in &pcm {
+            audio.wait_ready(Track::Mic);
+            audio.append(Track::Mic, s);
+        }
+        let [mic, computer] = audio.finish().expect("finished");
+        assert_eq!(mic, Some(d.path().join("mic_1.m4a")));
+        assert_eq!(computer, None);
+        let (secs, _) = audio_track(&d.path().join("mic_1.m4a")).expect("the mic part");
+        assert!((secs - 1.0).abs() < 0.05, "mic part of {secs} s");
+    }
+
+    /// Mic samples that come without a format description, holding mono float PCM, are written
+    /// as that: the mic's file is whole.
+    #[test]
+    fn formatless_mono_float_samples_are_written() {
+        let d = tempfile::tempdir().unwrap();
+        let wav = d.path().join("tone.wav");
+        tone_wav(&wav, 1000, 48_000, 1);
+        let bare: Vec<_> = float_samples(&wav).iter().map(|s| formatless(s)).collect();
+        assert!(!bare.is_empty());
+        let mut audio = SegmentAudio::new(d.path(), 1, 48_000.0, 2).expect("writers");
+        audio.start(unsafe { kCMTimeZero });
+        for s in &bare {
+            audio.wait_ready(Track::Mic);
+            audio.append(Track::Mic, s);
+        }
+        assert_eq!(audio.skipped, [0, 0]);
+        assert_eq!(audio.rebuilt, [bare.len() as u64, 0]);
+        assert_eq!(
+            rebuilt_note(audio.rebuilt),
+            Some(format!(
+                "recording: a segment's sound came without a format: {} mic and 0 computer samples written as mono float PCM",
+                bare.len()
+            ))
+        );
+        let [mic, _] = audio.finish().expect("finished");
+        assert_eq!(mic, Some(d.path().join("mic_1.m4a")));
+        let (secs, rate) = audio_track(&d.path().join("mic_1.m4a")).expect("the mic part");
+        assert!((secs - 1.0).abs() < 0.05, "mic part of {secs} s");
+        assert_eq!(rate, 48_000);
+    }
+
+    /// When the writer throws all the same, the exception is caught: that source's file is
+    /// given up for the segment, the other source's is kept, and nothing aborts.
+    #[test]
+    fn a_writer_exception_gives_up_that_source_only() {
+        let d = tempfile::tempdir().unwrap();
+        let aac = sample_buffers(&aac_part(d.path(), 9));
+        let pcm = sample_buffers(&d.path().join("tone.wav"));
+        let mut audio = SegmentAudio::new(d.path(), 1, 48_000.0, 2).expect("writers");
+        audio.unchecked = true;
+        audio.start(unsafe { kCMTimeZero });
+        audio.append(Track::Mic, &aac[0]);
+        assert!(audio.writers[0].is_none(), "the mic's writer is given up");
+        assert!(audio.failed.is_none());
+        // Later mic samples are ignored; the computer's are written.
+        audio.append(Track::Mic, &pcm[0]);
+        for s in &pcm {
+            audio.wait_ready(Track::Computer);
+            audio.append(Track::Computer, s);
+        }
+        let [mic, computer] = audio.finish().expect("finished");
+        assert_eq!(mic, None);
+        assert!(!d.path().join("mic_1.m4a").exists());
+        assert_eq!(computer, Some(d.path().join("computer_1.m4a")));
     }
 
     #[test]
