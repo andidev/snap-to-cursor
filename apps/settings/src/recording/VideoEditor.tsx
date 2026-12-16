@@ -58,6 +58,8 @@ const ESC_AGAIN_MS = 3000;
 /** How long the Discard button waits, red, for the click that confirms. */
 const DISCARD_ASK_MS = 3000;
 const FINISH_REQUEST_EVENT = "recording://finish-request";
+/** The app wrote the take's per-source sound files (after Stop, in the background). */
+const SIDECARS_EVENT = "recording://sidecars";
 /** Room above the video, under it before the filmstrip, and kept clear for the bar, in points. */
 const TOP_PT = 22 + TITLE_PT;
 /** Room for the play head's time and the kept length's tag above the frames. */
@@ -181,12 +183,21 @@ export default function VideoEditor() {
       .catch((e) => setError(String(e)));
     const un = listen(ESC_AGAIN_EVENT, armEsc);
     const finish = listen(FINISH_REQUEST_EVENT, () => void doneRef.current(true));
+    // The files came after the editor opened: pick them up, touching nothing else.
+    const files = listen(SIDECARS_EVENT, () => {
+      invoke<Muted<string> | null>("recording_editor_sidecars")
+        .then((sidecars) => {
+          if (live && sidecars) setInit((i) => i && { ...i, sidecars });
+        })
+        .catch(() => {});
+    });
     const resize = () => setView({ w: window.innerWidth, h: window.innerHeight });
     window.addEventListener("resize", resize);
     return () => {
       live = false;
       void un.then((f) => f());
       void finish.then((f) => f());
+      void files.then((f) => f());
       window.removeEventListener("resize", resize);
     };
   }, []);

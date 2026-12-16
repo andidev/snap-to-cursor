@@ -995,6 +995,7 @@ fn set_up_controls(app: &AppHandle, rec: Arc<Recording>) {
     follow_phases(app.clone(), rec.clone());
     follow_settings(app.clone(), rec.clone());
     follow_stopping(app.clone(), rec.clone());
+    follow_sidecars(app.clone(), rec.clone());
     follow_exports(app.clone(), rec.clone());
     #[cfg(not(target_os = "linux"))]
     follow_pill_pointer(app.clone(), rec.clone());
@@ -1565,6 +1566,21 @@ fn follow_stopping(app: AppHandle, rec: Arc<Recording>) {
             while tauri::async_runtime::block_on(rx.changed()).is_ok() {
                 let stopping = *rx.borrow_and_update();
                 let _ = app.emit(STOPPING_EVENT, stopping);
+            }
+        });
+}
+
+/// A take's per-source sound files were written (or their job ended): the editor looks again.
+pub const SIDECARS_EVENT: &str = "recording://sidecars";
+
+fn follow_sidecars(app: AppHandle, rec: Arc<Recording>) {
+    let mut rx = rec.session.subscribe_sidecars();
+    let _ = std::thread::Builder::new()
+        .name("rec-sidecars".into())
+        .spawn(move || {
+            while tauri::async_runtime::block_on(rx.changed()).is_ok() {
+                rx.borrow_and_update();
+                let _ = app.emit(SIDECARS_EVENT, ());
             }
         });
 }
@@ -2498,15 +2514,7 @@ pub fn editor_view(
         .parent()
         .and_then(|d| std::fs::read(d.join(crate::recording::session::LEVELS_FILE)).ok())
         .unwrap_or_default();
-    let dir = init.take.parent();
-    let sidecars = dir.zip(captures).and_then(|(dir, captures)| {
-        let url =
-            |t| sidecar::path(dir, t).and_then(|p| crate::recording::serve::file_url(captures, &p));
-        Some(SidecarUrls {
-            mic: url(sidecar::Track::Mic)?,
-            computer: url(sidecar::Track::Computer)?,
-        })
-    });
+    let sidecars = sidecar_urls(&init.take);
     EditorView {
         init,
         sidecars,
@@ -2522,6 +2530,29 @@ pub fn editor_view(
         video_label,
         failed,
     }
+}
+
+/// Where the editor plays `take`'s two sources from: both files must be beside it.
+fn sidecar_urls(take: &Path) -> Option<SidecarUrls> {
+    let dir = take.parent()?;
+    let captures = dir.parent()?;
+    let url = |t| sidecar::path(dir, t).and_then(|p| crate::recording::serve::file_url(captures, &p));
+    Some(SidecarUrls {
+        mic: url(sidecar::Track::Mic)?,
+        computer: url(sidecar::Track::Computer)?,
+    })
+}
+
+/// The editing take's per-source files, once both are written (the editor asks after
+/// [`SIDECARS_EVENT`]); `None` while they aren't, or when no take is being edited.
+#[tauri::command]
+pub async fn recording_editor_sidecars(app: AppHandle) -> Result<Option<SidecarUrls>, String> {
+    blocking(&app, move |r| {
+        r.session
+            .editor_init()
+            .and_then(|init| sidecar_urls(&init.take))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -4467,6 +4498,15 @@ mod tests {
             std::fs::write(dir.join(f), b"x").unwrap();
         }
         (d, recorder, s)
+    }
+
+    #[test]
+    fn sidecar_urls_need_both_files() {
+        let (_d, _rec, s) = take_with_sidecars(&["mic.m4a"]);
+        let take = s.editor_init().unwrap().take;
+        assert_eq!(sidecar_urls(&take), None);
+        std::fs::write(take.parent().unwrap().join("computer.m4a"), b"x").unwrap();
+        assert!(sidecar_urls(&take).is_some());
     }
 
     #[test]
