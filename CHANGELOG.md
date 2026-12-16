@@ -6,6 +6,8 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-16
+
 ### Added
 
 - **Updates install themselves.** A new version downloads in the background, with no notification,
