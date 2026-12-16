@@ -202,6 +202,8 @@ X** until the next update *(builder's call whether this item stays for every ver
 - Where the busy signals come from (recording session state, picker and editor windows, export
   jobs, `queue`, phone upload state, `pair_requests`, window visibility) and how they're gathered
   into one check.
-- How the wake moment is detected (the update loop's wall-clock tick gap already detects a wake).
+- How the wake moment is detected. *(As built: from the time the computer has spent asleep — a
+  sleep-inclusive minus a sleep-exclusive monotonic clock — never the wall clock, so a clock change
+  or a stalled timer can't look like a wake.)*
 - Whether the Windows installer runs in passive mode (today's default) or quiet mode; quiet is
   preferred if the app reopens by itself after it.
