@@ -107,7 +107,7 @@ settings-update-get = Get { $version }
 settings-update-to = Update to { $version }
 settings-update-restart = Restart to update
 settings-update-auto = Install updates automatically
-settings-update-auto-help = Updates download in the background and install when you're not using SnapToCursor.
+settings-update-auto-help = Updates download in the background and install when you're away from the computer, after you log in, or when it wakes.
 settings-footer-version = SnapToCursor { $version }
 
 settings-hide = Hide

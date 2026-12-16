@@ -105,7 +105,7 @@ settings-update-get = 获取 { $version }
 settings-update-to = 更新到 { $version }
 settings-update-restart = 重新启动以更新
 settings-update-auto = 自动安装更新
-settings-update-auto-help = 更新会在后台下载，并在你不使用 SnapToCursor 时安装。
+settings-update-auto-help = 更新会在后台下载，并在你离开电脑时、登录后或电脑唤醒时安装。
 settings-footer-version = SnapToCursor { $version }
 
 settings-hide = 隐藏
