@@ -108,7 +108,7 @@ Scan a QR code from the menu bar (or the Windows or Linux system tray) and you'r
 
 ### Stays up to date
 
-When a new version is out, SnapToCursor tells you once and adds **Update** to its menu (the Linux `.deb`: **Get**, which opens the download page). Nothing installs until you click it.
+When a new version is out, SnapToCursor downloads it in the background and restarts into it at a quiet moment: right after you log in, after 10 minutes away from the keyboard, or when the computer wakes. Never while you record or have an editor open. The menu shows **Restart to Update** if you want it now. **Settings → Install updates automatically** turns this off; then it tells you once and installs when you click **Update** in the menu. The Linux `.deb` opens the download page (**Get**) instead.
 
 ### Works with the phone you have
 
@@ -132,7 +132,7 @@ SnapToCursor is free and open source, and it isn't notarized by Apple yet (notar
 2. Open **System Settings → Privacy & Security** and scroll down to **Security**.
 3. Next to *was blocked to protect your Mac*, click **Open Anyway**, then confirm with your password or Touch ID.
 
-After that, SnapToCursor opens normally, and updates from the menu bar don't ask again.
+After that, SnapToCursor opens normally, and updates don't ask again.
 
 <details>
 <summary>Prefer the Terminal?</summary>
@@ -166,7 +166,7 @@ You can check what you're running: every release is built from this repository's
 ### Linux
 
 1. Download `SnapToCursor_…_amd64.AppImage` or `SnapToCursor_…_amd64.deb` from the [latest release](https://github.com/andidev/snap-to-cursor/releases/latest).
-   * **AppImage:** run `chmod +x SnapToCursor_*.AppImage`, then run it. It updates itself. On Ubuntu 24.04 it needs `sudo apt install libfuse2t64` first (22.04: `libfuse2`); without it, it won't start.
+   * **AppImage:** run `chmod +x SnapToCursor_*.AppImage`, then run it. It updates itself, like the other apps. On Ubuntu 24.04 it needs `sudo apt install libfuse2t64` first (22.04: `libfuse2`); without it, it won't start.
    * **.deb:** run `sudo apt install ./SnapToCursor_*.deb`. For a new version its menu shows **Get …**, which opens the releases page: it can't install updates by itself. If apt notes that the file couldn't be accessed by user `_apt`, that's harmless: it installs anyway.
 2. SnapToCursor lives in the **system tray**. Stock GNOME (not Ubuntu) shows no tray icons: install the *AppIndicator and KStatusNotifierItem Support* extension. Ubuntu has it built in. Settings shows a note when it can't find a tray.
 3. Optional, for video thumbnails and HEIC photos: `sudo apt install ffmpeg libheif-examples`. The `.deb` recommends them.
@@ -292,7 +292,9 @@ macOS sometimes forgets the Accessibility permission when an app that isn't nota
 
 ### How do I update?
 
-When a new version is out, you get a notification and SnapToCursor's menu shows **Update to …**. (The Linux `.deb` can't update itself: its menu shows **Get …**, which opens the releases page.) Click it: SnapToCursor installs the update and restarts. Settings shows which version you have.
+Nothing to do. A new version downloads in the background and SnapToCursor restarts into it at a quiet moment: right after you log in, after 10 minutes with no keyboard or mouse, or just after the computer wakes. It never restarts while you record, with an editor or picker open, during an export, while an agent waits for a capture, or while a phone is sending. Want it now? The menu shows **Restart to Update to …**. Afterwards you get one "Updated to …" notification (on the Mac, click it for the release notes; on Windows and Linux the menu shows **What's New in …**).
+
+To stay in control, turn off **Settings → Install updates automatically**: you then get a notification and **Update to …** in the menu, and it installs when you click. The Linux `.deb` can't update itself: its menu shows **Get …**, which opens the releases page. Updating from 0.6.0 or earlier needs one click on the menu item; after that, updates install themselves. Settings shows which version you have.
 
 ### Does it work away from home?
 
