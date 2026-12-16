@@ -49,6 +49,17 @@ update-announce-get = Elige “Obtener { $version }…” en { $menu ->
         [linux] el menú de SnapToCursor
        *[menubar] el menú de la barra de menús
     } para descargarla.
+# Notification on the first launch after an update. $version is like 0.7.0.
+update-updated-title = Actualizado a { $version }
+# Notification text on macOS; clicking it opens the release notes.
+update-updated-text-mac = Mira las novedades
+# Notification text on Windows and Linux. $menu is "linux" (SnapToCursor's own menu) or "menubar".
+update-updated-text-menu = Mira las novedades en { $menu ->
+        [linux] el menú de SnapToCursor
+       *[menubar] el menú de la barra de menús
+    }.
+# Menu item (Windows and Linux) after an update; opens the release notes.
+update-whats-new = Novedades de { $version }
 update-failed-title = SnapToCursor no pudo actualizarse
 update-gone = La actualización ya no está disponible.
 update-installed-title = SnapToCursor { $version } está instalado

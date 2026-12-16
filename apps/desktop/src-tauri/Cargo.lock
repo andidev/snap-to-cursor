@@ -4939,6 +4939,7 @@ dependencies = [
  "rmcp",
  "rust-embed",
  "scap-direct3d",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",

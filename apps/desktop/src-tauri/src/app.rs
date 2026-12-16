@@ -507,6 +507,12 @@ pub fn run() {
             crate::perf_pids::start(app.handle());
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            // Before anything posts: notification clicks open their link, and banners show
+            // while a SnapToCursor window is in front.
+            #[cfg(target_os = "macos")]
+            if let Some(mtm) = objc2::MainThreadMarker::new() {
+                crate::notify_macos::install_delegate(mtm);
+            }
             let paths = Paths::default_root().expect("no per-user data folder");
             // Before anything writes there: no data folder means a new install.
             let new_install = !paths.data_dir.exists();
@@ -646,6 +652,12 @@ pub fn run() {
                 crate::notify::app_notifier(app.handle()),
                 updates::self_update_supported(),
                 paths.update_file.clone(),
+            );
+            // "Updated to X", once, on the first launch of a newer version.
+            let updated_to = updates::note_launch(
+                &paths.last_version_file,
+                env!("CARGO_PKG_VERSION"),
+                &*crate::notify::app_notifier(app.handle()),
             );
             settings_state.updates = app_updates.clone();
             let tray_queue = queue.clone();
@@ -869,6 +881,13 @@ pub fn run() {
             updates::manage_installer(app.handle(), install_queue.clone());
             app.manage(settings_state);
             let menu = menu.separator().item(&quit).build()?;
+            // The Mac's notification opens the release notes; elsewhere the menu does.
+            #[cfg(not(target_os = "macos"))]
+            if let Some(version) = updated_to {
+                show_whats_new_until_next_update(app.handle(), &menu, &app_updates, version)?;
+            }
+            #[cfg(target_os = "macos")]
+            let _ = updated_to;
             keep_update_item_in_step(app.handle(), &menu, &app_updates)?;
             if let Some(item) = take_screenshot {
                 crate::recording::ui::install_menu(app.handle(), &menu);
@@ -914,6 +933,9 @@ pub fn run() {
                         tray_updates.clone(),
                         install_queue.clone(),
                     ),
+                    "whats-new" => crate::platform::open_url(&updates::release_notes_url(
+                        env!("CARGO_PKG_VERSION"),
+                    )),
                     "check-updates" => updates::check_from_menu(
                         app.clone(),
                         tray_updates.clone(),
@@ -1144,6 +1166,41 @@ fn keep_update_item_in_step(
                     shown = false;
                 }
                 None => {}
+            }
+            if phases.changed().await.is_err() {
+                break;
+            }
+        }
+    });
+    Ok(())
+}
+
+/// "What's New in X" after "Check for Updates…", from a launch that said "Updated to X" until
+/// the next update is ready or installing (Windows and Linux).
+#[cfg(not(target_os = "macos"))]
+fn show_whats_new_until_next_update(
+    app: &AppHandle,
+    menu: &Menu<tauri::Wry>,
+    updates: &Arc<Updates>,
+    version: String,
+) -> tauri::Result<()> {
+    let label_version = version.clone();
+    let item: MenuItem<tauri::Wry> =
+        MenuItemBuilder::with_id("whats-new", updates::whats_new_text(&version)).build(app)?;
+    let item = labelled(item, move || updates::whats_new_text(&label_version));
+    let after_check = menu
+        .items()?
+        .iter()
+        .position(|i| i.id() == "check-updates")
+        .map_or(0, |i| i + 1);
+    menu.insert(&item, after_check)?;
+    let menu = menu.clone();
+    let mut phases = updates.subscribe();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            if !updates::keeps_whats_new(&phases.borrow_and_update()) {
+                let _ = menu.remove(&item);
+                break;
             }
             if phases.changed().await.is_err() {
                 break;

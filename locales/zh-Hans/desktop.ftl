@@ -49,6 +49,17 @@ update-announce-get = 在{ $menu ->
         [linux] SnapToCursor 的菜单
        *[menubar] 菜单栏菜单
     }中选择“获取 { $version }…”即可下载。
+# Notification on the first launch after an update. $version is like 0.7.0.
+update-updated-title = 已更新到 { $version }
+# Notification text on macOS; clicking it opens the release notes.
+update-updated-text-mac = 查看新功能
+# Notification text on Windows and Linux. $menu is "linux" (SnapToCursor's own menu) or "menubar".
+update-updated-text-menu = 在{ $menu ->
+        [linux] SnapToCursor 的菜单
+       *[menubar] 菜单栏菜单
+    }中查看新功能。
+# Menu item (Windows and Linux) after an update; opens the release notes.
+update-whats-new = { $version } 的新功能
 update-failed-title = SnapToCursor 无法更新
 update-gone = 该更新已不再可用。
 update-installed-title = SnapToCursor { $version } 已安装

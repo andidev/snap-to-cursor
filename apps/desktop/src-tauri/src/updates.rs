@@ -184,6 +184,62 @@ pub fn announcement(version: &str, self_update: bool) -> (String, String) {
     (t("update-available-title", &args), text)
 }
 
+/// Whether `current` is newer than `last`, the version that ran before. No `last` (a first
+/// install) or one that isn't a version: no.
+pub fn updated_from(last: Option<&str>, current: &str) -> bool {
+    let (Some(last), Ok(current)) = (last, semver::Version::parse(current.trim())) else {
+        return false;
+    };
+    semver::Version::parse(last.trim()).is_ok_and(|last| current > last)
+}
+
+/// The release page for `version`, with its notes.
+pub fn release_notes_url(version: &str) -> String {
+    format!("https://github.com/andidev/snap-to-cursor/releases/tag/v{version}")
+}
+
+/// The "Updated to X" notification: its title and text. The Mac's is clicked to open the
+/// release notes; elsewhere the text points to the menu's "What's New" item.
+pub fn updated_notice(version: &str) -> (String, String) {
+    let args = [("version", version.into()), ("menu", MENU.into())];
+    let text = if cfg!(target_os = "macos") {
+        t("update-updated-text-mac", &args)
+    } else {
+        t("update-updated-text-menu", &args)
+    };
+    (t("update-updated-title", &args), text)
+}
+
+/// The "What's New in X" menu item's text (Windows and Linux).
+pub fn whats_new_text(version: &str) -> String {
+    t("update-whats-new", &[("version", version.into())])
+}
+
+/// Whether the "What's New" item stays in the menu in `phase`: until the next update is
+/// ready or installing.
+pub fn keeps_whats_new(phase: &Phase) -> bool {
+    matches!(phase, Phase::Idle | Phase::Available { .. })
+}
+
+/// At launch: say "Updated to X" once if this version is newer than the one that ran last,
+/// and remember this one. Returns the version announced.
+pub fn note_launch(last_version_file: &Path, current: &str, notifier: &dyn Notifier) -> Option<String> {
+    let last = std::fs::read_to_string(last_version_file).ok();
+    let updated = updated_from(last.as_deref(), current);
+    if updated {
+        let (title, text) = updated_notice(current);
+        notifier.notify_link(&title, &text, &release_notes_url(current));
+    }
+    let written = last_version_file
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(last_version_file, current));
+    if let Err(e) = written {
+        eprintln!("couldn't remember the version that ran: {e}");
+    }
+    updated.then(|| current.to_string())
+}
+
 /// The update settings, saved as `updates.json`.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(default)]
@@ -1164,6 +1220,62 @@ mod tests {
         let config = dir.path().join("updates.json");
         UpdateConfig { auto_install: on }.save(&config).unwrap();
         Updates::new("0.1.0", dir.path().join("update-notified"), notifier.clone(), true, config)
+    }
+
+    #[test]
+    fn updated_only_when_newer() {
+        assert!(!updated_from(None, "0.7.0"));
+        assert!(updated_from(Some("0.6.0"), "0.7.0"));
+        assert!(!updated_from(Some("0.7.0"), "0.7.0"));
+        assert!(!updated_from(Some("0.8.0"), "0.7.0"));
+        assert!(!updated_from(Some("junk"), "0.7.0"));
+    }
+
+    #[test]
+    fn note_launch_announces_once_and_remembers() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("last-version");
+        let notifier = FakeNotifier::default();
+        // A first install: nothing to announce, but the version is remembered.
+        assert_eq!(note_launch(&file, "0.7.0", &notifier), None);
+        assert!(notifier.sent().is_empty());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "0.7.0");
+        std::fs::write(&file, "0.6.0").unwrap();
+        assert_eq!(note_launch(&file, "0.7.0", &notifier).as_deref(), Some("0.7.0"));
+        let sent = notifier.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "Updated to 0.7.0");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "0.7.0");
+        assert_eq!(note_launch(&file, "0.7.0", &notifier), None);
+        assert_eq!(notifier.sent().len(), 1);
+    }
+
+    #[test]
+    fn release_notes_link() {
+        assert_eq!(
+            release_notes_url("0.7.0"),
+            "https://github.com/andidev/snap-to-cursor/releases/tag/v0.7.0"
+        );
+    }
+
+    #[test]
+    fn whats_new_stays_until_the_next_update() {
+        assert!(keeps_whats_new(&Phase::Idle));
+        assert!(keeps_whats_new(&Phase::Available { version: "0.8.0".into() }));
+        assert!(!keeps_whats_new(&Phase::Downloading { version: "0.8.0".into() }));
+        assert!(!keeps_whats_new(&Phase::Ready { version: "0.8.0".into() }));
+    }
+
+    #[test]
+    fn updated_notice_names_the_version() {
+        let (title, text) = updated_notice("0.7.0");
+        assert_eq!(title, "Updated to 0.7.0");
+        if cfg!(target_os = "macos") {
+            assert_eq!(text, "See what's new");
+        } else {
+            assert_eq!(text, format!("See what's new from {MENU_NAME}."));
+        }
+        assert_eq!(whats_new_text("0.7.0"), "What's New in 0.7.0");
     }
 
     #[test]
