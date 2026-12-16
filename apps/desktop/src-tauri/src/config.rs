@@ -36,6 +36,12 @@ pub struct Paths {
     pub phone_seen_file: PathBuf,
     /// The last update version announced with a notification.
     pub update_notified_file: PathBuf,
+    /// The update settings (`Install updates automatically`).
+    pub update_file: PathBuf,
+    /// The version that ran last, to say "Updated to X" once after an update.
+    pub last_version_file: PathBuf,
+    /// Windows and Linux: the version the menu's "What's New" item is for, until the next update.
+    pub whats_new_file: PathBuf,
     /// Linux Wayland: the RemoteDesktop portal's restore token (mode 0600).
     pub portal_token_file: PathBuf,
     /// Linux: the ScreenCast portal's restore token for recording (mode 0600).
@@ -58,6 +64,9 @@ impl Paths {
             phone_name_file: root.join("phone-name.json"),
             phone_seen_file: root.join("phone-seen"),
             update_notified_file: root.join("update-notified"),
+            update_file: root.join("updates.json"),
+            last_version_file: root.join("last-version"),
+            whats_new_file: root.join("whats-new"),
             portal_token_file: root.join("portal-token"),
             screencast_token_file: root.join("screencast-token"),
         }
@@ -159,6 +168,9 @@ mod tests {
         assert_eq!(p.phones_file, Path::new("/tmp/x/phones.json"));
         assert_eq!(p.legacy_file, Path::new("/tmp/x/legacy.json"));
         assert_eq!(p.settings_file, Path::new("/tmp/x/settings.json"));
+        assert_eq!(p.update_file, Path::new("/tmp/x/updates.json"));
+        assert_eq!(p.last_version_file, Path::new("/tmp/x/last-version"));
+        assert_eq!(p.whats_new_file, Path::new("/tmp/x/whats-new"));
         assert_eq!(p.portal_token_file, Path::new("/tmp/x/portal-token"));
         assert_eq!(p.screencast_token_file, Path::new("/tmp/x/screencast-token"));
     }

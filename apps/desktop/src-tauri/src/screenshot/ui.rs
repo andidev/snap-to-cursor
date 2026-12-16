@@ -28,7 +28,6 @@ use super::Rect;
 use crate::commands::ShortcutRegistrar;
 #[cfg(not(target_os = "linux"))]
 use crate::delivery::{PermissionPane, Permissions, PlatformPermissions};
-use crate::notify::{Notifier, TauriNotifier};
 
 /// Rust → overlay: show this display's overlay, with its frozen image once it is ready.
 pub const SHOW_EVENT: &str = "picker:show";
@@ -224,6 +223,11 @@ fn emit_mode(app: &AppHandle, session: u64, mode: PickerMode) {
 /// Whether a picker shows in Video mode now (the Mic button's level meter follows it).
 pub fn picking_video() -> bool {
     SHOWN.lock().unwrap().video()
+}
+
+/// Whether a picker is open, in Photo or Video mode.
+pub fn picker_open() -> bool {
+    SHOWN.lock().unwrap().any_open()
 }
 
 /// An overlay's reach past its display on each side, in points.
@@ -621,6 +625,11 @@ impl Shown {
         self.open.retain(|_, k| k.session > closed);
     }
 
+    /// Some overlay of an open session shows.
+    fn any_open(&self) -> bool {
+        self.open.values().any(|k| k.session > self.closed)
+    }
+
     /// Some overlay of an open session shows Video mode.
     fn video(&self) -> bool {
         self.open.values().any(|k| k.session > self.closed && k.mode == PickerMode::Video)
@@ -747,7 +756,7 @@ pub fn open_image(app: &AppHandle, path: std::path::PathBuf, beside: bool) {
             }
             OpenOutcome::Busy => eprintln!("screenshot: picking; ignored {}", path.display()),
             OpenOutcome::Failed(reason) => {
-                TauriNotifier(app.clone()).notify(&t("shot-open-failed-title", &[]), &reason)
+                crate::notify::app_notifier(&app).notify(&t("shot-open-failed-title", &[]), &reason)
             }
         }
     });
@@ -760,7 +769,7 @@ pub fn edit_last_screenshot(app: &AppHandle) {
     };
     match session.latest_screenshot() {
         Some(path) => open_image(app, path, false),
-        None => TauriNotifier(app.clone()).notify(&t("shot-nothing-to-edit-title", &[]), &t("shot-nothing-to-edit-text", &[])),
+        None => crate::notify::app_notifier(app).notify(&t("shot-nothing-to-edit-title", &[]), &t("shot-nothing-to-edit-text", &[])),
     }
 }
 
@@ -811,7 +820,7 @@ fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant, mode: Picker
             #[cfg(not(target_os = "linux"))]
             PlatformPermissions.open_settings(PermissionPane::ScreenRecording);
             let (title, text) = permission_note();
-            TauriNotifier(app.clone()).notify(&title, &text);
+            crate::notify::app_notifier(app).notify(&title, &text);
         }
         StartOutcome::Unsupported => eprintln!("screenshot: not supported here"),
         StartOutcome::FinishingEditor => {

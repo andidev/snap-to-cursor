@@ -14,7 +14,6 @@ use crate::i18n::t;
 use crate::delivery::{DeliverySettings, LatestCapture, PlatformDelivery, PlatformPermissions};
 use crate::mcp_server::{self, McpDeps};
 use crate::media::PlatformMedia;
-use crate::notify::{Notifier, TauriNotifier};
 use crate::pair_requests::PairRequests;
 use crate::phone_name::PhoneName;
 use crate::phone_server::{DeliveryDeps, PhoneState, Presence};
@@ -141,6 +140,20 @@ pub fn sync_dock(app: &AppHandle) {
     }
     #[cfg(not(target_os = "macos"))]
     let _ = app;
+}
+
+/// Whether a screenshot or video editor is open. Any thread.
+pub fn editor_open() -> bool {
+    EDITOR_OPEN.load(Ordering::SeqCst) || VIDEO_EDITOR_OPEN.load(Ordering::SeqCst)
+}
+
+/// Whether Settings or Connect a Phone shows (a closed one is hidden before it is destroyed).
+pub fn settings_or_pair_open(app: &AppHandle) -> bool {
+    [SETTINGS_LABEL, PAIR_LABEL].into_iter().any(|label| {
+        app.get_webview_window(label)
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false)
+    })
 }
 
 /// A screenshot editor opened or closed. Main thread only.
@@ -430,6 +443,7 @@ pub fn run() {
             commands::set_cleanup_days,
             commands::set_saved_days,
             commands::set_capture_card,
+            commands::set_auto_update,
             commands::set_phone_name,
             commands::set_delivery_mode,
             commands::choose_delivery_folder,
@@ -493,6 +507,12 @@ pub fn run() {
             crate::perf_pids::start(app.handle());
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            // Before anything posts: notification clicks open their link, and banners show
+            // while a SnapToCursor window is in front.
+            #[cfg(target_os = "macos")]
+            if let Some(mtm) = objc2::MainThreadMarker::new() {
+                crate::notify_macos::install_delegate(mtm);
+            }
             let paths = Paths::default_root().expect("no per-user data folder");
             // Before anything writes there: no data folder means a new install.
             let new_install = !paths.data_dir.exists();
@@ -624,15 +644,29 @@ pub fn run() {
             );
             settings_state.phone_name = phone_name.clone();
             settings_state.queue = queue.clone();
+            // When the app started, for the update's launch moment (`updates::run`).
+            let started = std::time::Instant::now();
             let app_updates = Updates::new(
                 env!("CARGO_PKG_VERSION"),
                 paths.update_notified_file.clone(),
-                Arc::new(TauriNotifier(app.handle().clone())),
+                crate::notify::app_notifier(app.handle()),
                 updates::self_update_supported(),
+                paths.update_file.clone(),
             );
+            // "Updated to X", once, on the first launch of a newer version. Release builds
+            // only: debug and e2e builds neither announce nor rewrite `last-version`.
+            let updated_to = if updates::should_check(cfg!(debug_assertions)) {
+                updates::note_launch(
+                    &paths.last_version_file,
+                    env!("CARGO_PKG_VERSION"),
+                    &*crate::notify::app_notifier(app.handle()),
+                )
+            } else {
+                None
+            };
             settings_state.updates = app_updates.clone();
             let tray_queue = queue.clone();
-            let notifier = Arc::new(TauriNotifier(app.handle().clone()));
+            let notifier = crate::notify::app_notifier(app.handle());
             // One latest-capture slot: the phone server sets it, the MCP tool reads it.
             let latest = Arc::new(LatestCapture::default());
             // ⌘⇧1 (macOS 14+ and Windows): pick, mark up, then copy or save. Screenshots become the
@@ -656,7 +690,7 @@ pub fn run() {
                     latest.clone(),
                     downloads_dir(),
                 )
-                .with_notifier(Arc::new(TauriNotifier(app.handle().clone())))
+                .with_notifier(crate::notify::app_notifier(app.handle()))
                 .with_reporter(Arc::new(crate::card::ui::AppReporter(app.handle().clone()))),
             );
             // A system prompt (screen capture's Allow, Microphone) closing over one of our
@@ -741,7 +775,7 @@ pub fn run() {
             let cards = crate::card::ui::CardReporter::new(
                 app.handle().clone(),
                 delivery.clone(),
-                Arc::new(TauriNotifier(app.handle().clone())),
+                crate::notify::app_notifier(app.handle()),
                 mac_delivery.clone(),
             );
             if let Some(actions) = crate::recording::ui::card_actions(app.handle()) {
@@ -771,7 +805,7 @@ pub fn run() {
             // A phone asking to pair: bring the window that shows the request forward.
             phone_state.on_pair_request = show_pairing_hook(app.handle());
             // Every new pairing tells the owner, so one they didn't make shows at once.
-            let pair_notifier = TauriNotifier(app.handle().clone());
+            let pair_notifier = crate::notify::app_notifier(app.handle());
             phone_state.on_phone_paired = Arc::new(move |label: &str| {
                 let (title, body) = crate::notify::phone_paired(label);
                 pair_notifier.notify(&title, &body);
@@ -849,8 +883,28 @@ pub fn run() {
             let tray_delivery = settings_state.delivery.clone();
             let tray_updates = app_updates.clone();
             let install_queue = settings_state.queue.clone();
+            updates::manage_installer(app.handle(), install_queue.clone());
             app.manage(settings_state);
             let menu = menu.separator().item(&quit).build()?;
+            // The Mac's notification opens the release notes; elsewhere the menu does.
+            #[cfg(not(target_os = "macos"))]
+            if updates::should_check(cfg!(debug_assertions)) {
+                if let Some(version) = updates::whats_new_at_launch(
+                    &paths.whats_new_file,
+                    updated_to.as_deref(),
+                    env!("CARGO_PKG_VERSION"),
+                ) {
+                    show_whats_new_until_next_update(
+                        app.handle(),
+                        &menu,
+                        &app_updates,
+                        version,
+                        paths.whats_new_file.clone(),
+                    )?;
+                }
+            }
+            #[cfg(target_os = "macos")]
+            let _ = updated_to;
             keep_update_item_in_step(app.handle(), &menu, &app_updates)?;
             if let Some(item) = take_screenshot {
                 crate::recording::ui::install_menu(app.handle(), &menu);
@@ -866,7 +920,7 @@ pub fn run() {
                 });
             }
             if updates::should_check(cfg!(debug_assertions)) {
-                tauri::async_runtime::spawn(updates::run(app.handle().clone(), app_updates));
+                tauri::async_runtime::spawn(updates::run(app.handle().clone(), app_updates, started));
             }
 
             let mut tray = TrayIconBuilder::with_id(crate::recording::ui::TRAY_ID)
@@ -896,6 +950,9 @@ pub fn run() {
                         tray_updates.clone(),
                         install_queue.clone(),
                     ),
+                    "whats-new" => crate::platform::open_url(&updates::release_notes_url(
+                        env!("CARGO_PKG_VERSION"),
+                    )),
                     "check-updates" => updates::check_from_menu(
                         app.clone(),
                         tray_updates.clone(),
@@ -1126,6 +1183,44 @@ fn keep_update_item_in_step(
                     shown = false;
                 }
                 None => {}
+            }
+            if phases.changed().await.is_err() {
+                break;
+            }
+        }
+    });
+    Ok(())
+}
+
+/// "What's New in X" after "Check for Updates…", from the launch that said "Updated to X"
+/// (and every launch of X after it) until the next update is ready or installing; then
+/// `marker` goes too (Windows and Linux).
+#[cfg(not(target_os = "macos"))]
+fn show_whats_new_until_next_update(
+    app: &AppHandle,
+    menu: &Menu<tauri::Wry>,
+    updates: &Arc<Updates>,
+    version: String,
+    marker: std::path::PathBuf,
+) -> tauri::Result<()> {
+    let label_version = version.clone();
+    let item: MenuItem<tauri::Wry> =
+        MenuItemBuilder::with_id("whats-new", updates::whats_new_text(&version)).build(app)?;
+    let item = labelled(item, move || updates::whats_new_text(&label_version));
+    let after_check = menu
+        .items()?
+        .iter()
+        .position(|i| i.id() == "check-updates")
+        .map_or(0, |i| i + 1);
+    menu.insert(&item, after_check)?;
+    let menu = menu.clone();
+    let mut phases = updates.subscribe();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            if !updates::keeps_whats_new(&phases.borrow_and_update()) {
+                let _ = menu.remove(&item);
+                updates::forget_whats_new(&marker);
+                break;
             }
             if phases.changed().await.is_err() {
                 break;

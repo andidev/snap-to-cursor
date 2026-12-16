@@ -38,6 +38,7 @@ tray-agent-port-in-use = Agentporten { $port } används redan – ändra den i s
 update-menu-install = Uppdatera till { $version }… (startar om SnapToCursor)
 update-menu-get = Hämta { $version }… (öppnar nedladdningssidan)
 update-menu-downloading = Laddar ned uppdatering…
+update-menu-restart = Starta om för att uppdatera till { $version }
 update-available-title = SnapToCursor { $version } finns
 # Notification text. $menu is "linux" (SnapToCursor's own menu) or "menubar".
 update-announce-install = Välj ”Uppdatera till { $version }…” i { $menu ->
@@ -48,6 +49,17 @@ update-announce-get = Välj ”Hämta { $version }…” i { $menu ->
         [linux] SnapToCursors meny
        *[menubar] menyn i menyraden
     } för att ladda ned den.
+# Notification on the first launch after an update. $version is like 0.7.0.
+update-updated-title = Uppdaterad till { $version }
+# Notification text on macOS; clicking it opens the release notes.
+update-updated-text-mac = Se vad som är nytt
+# Notification text on Windows and Linux. $menu is "linux" (SnapToCursor's own menu) or "menubar".
+update-updated-text-menu = Se vad som är nytt i { $menu ->
+        [linux] SnapToCursors meny
+       *[menubar] menyn i menyraden
+    }.
+# Menu item (Windows and Linux) after an update; opens the release notes.
+update-whats-new = Nytt i { $version }
 update-failed-title = SnapToCursor kunde inte uppdateras
 update-gone = Uppdateringen finns inte längre.
 update-installed-title = SnapToCursor { $version } är installerad

@@ -38,6 +38,7 @@ tray-agent-port-in-use = 智能体端口 { $port } 已被占用 — 请在 setti
 update-menu-install = 更新到 { $version }…（将重启 SnapToCursor）
 update-menu-get = 获取 { $version }…（将打开下载页面）
 update-menu-downloading = 正在下载更新…
+update-menu-restart = 重新启动以更新到 { $version }
 update-available-title = SnapToCursor { $version } 已推出
 # Notification text. $menu is "linux" (SnapToCursor's own menu) or "menubar".
 update-announce-install = 在{ $menu ->
@@ -48,6 +49,17 @@ update-announce-get = 在{ $menu ->
         [linux] SnapToCursor 的菜单
        *[menubar] 菜单栏菜单
     }中选择“获取 { $version }…”即可下载。
+# Notification on the first launch after an update. $version is like 0.7.0.
+update-updated-title = 已更新到 { $version }
+# Notification text on macOS; clicking it opens the release notes.
+update-updated-text-mac = 查看新功能
+# Notification text on Windows and Linux. $menu is "linux" (SnapToCursor's own menu) or "menubar".
+update-updated-text-menu = 在{ $menu ->
+        [linux] SnapToCursor 的菜单
+       *[menubar] 菜单栏菜单
+    }中查看新功能。
+# Menu item (Windows and Linux) after an update; opens the release notes.
+update-whats-new = { $version } 的新功能
 update-failed-title = SnapToCursor 无法更新
 update-gone = 该更新已不再可用。
 update-installed-title = SnapToCursor { $version } 已安装

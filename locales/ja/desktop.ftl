@@ -38,6 +38,7 @@ tray-agent-port-in-use = エージェントポート { $port } は使用中で�
 update-menu-install = { $version } にアップデート…（SnapToCursorを再起動）
 update-menu-get = { $version } を入手…（ダウンロードページを開く）
 update-menu-downloading = アップデートをダウンロード中…
+update-menu-restart = 再起動して { $version } にアップデート
 update-available-title = SnapToCursor { $version } が利用可能です
 # Notification text. $menu is "linux" (SnapToCursor's own menu) or "menubar".
 update-announce-install = { $menu ->
@@ -48,6 +49,17 @@ update-announce-get = { $menu ->
         [linux] SnapToCursorのメニュー
        *[menubar] メニューバーのメニュー
     }で「{ $version } を入手…」を選ぶとダウンロードできます。
+# Notification on the first launch after an update. $version is like 0.7.0.
+update-updated-title = { $version } にアップデートしました
+# Notification text on macOS; clicking it opens the release notes.
+update-updated-text-mac = 新機能を見る
+# Notification text on Windows and Linux. $menu is "linux" (SnapToCursor's own menu) or "menubar".
+update-updated-text-menu = { $menu ->
+        [linux] SnapToCursorのメニュー
+       *[menubar] メニューバーのメニュー
+    }で新機能を確認できます。
+# Menu item (Windows and Linux) after an update; opens the release notes.
+update-whats-new = { $version } の新機能
 update-failed-title = SnapToCursorをアップデートできませんでした
 update-gone = このアップデートは利用できなくなりました。
 update-installed-title = SnapToCursor { $version } がインストールされました

@@ -6,6 +6,28 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Updates install themselves.** A new version downloads in the background, with no notification,
+  and SnapToCursor restarts into it at a quiet moment: right after you log in, before you've
+  touched the keyboard or mouse; after 10 minutes with no input; or just after the computer wakes,
+  before you touch anything. It never restarts while you record (including the countdown and
+  pauses), with a screenshot or video editor or picker open, during an export, while an agent waits
+  for a capture, while a phone is sending, or while a pairing request waits. With Settings or
+  Connect a Phone open it waits for 10 idle minutes. The menu item reads **Restart to Update to X**
+  meanwhile, for when you want it now. **Settings → Install updates automatically** turns this off
+  (on by default); then you get a notification and the menu item, and it installs when you click.
+  The Linux `.deb` still opens the download page. A Mac install SnapToCursor can't write to
+  tells you about the update and you click to install, as before. Updating from 0.6.0 or
+  earlier still needs one click on the menu item; after that, updates install themselves.
+- **"Updated to X" notification** after an update. On the Mac, click it to read the release notes;
+  on Windows and Linux the menu shows **What's New in X** until the next update.
+
+### Fixed
+
+- **Mac notifications went missing** (an agent asking for a capture, a phone paired, a failed
+  export, an update) once Settings or Connect a Phone had been opened.
+
 ## [0.6.0] - 2026-12-15
 
 ### Added

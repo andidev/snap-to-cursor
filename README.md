@@ -108,7 +108,7 @@ Scan a QR code from the menu bar (or the Windows or Linux system tray) and you'r
 
 ### Stays up to date
 
-When a new version is out, SnapToCursor tells you once and adds **Update** to its menu (the Linux `.deb`: **Get**, which opens the download page). Nothing installs until you click it.
+When a new version is out, SnapToCursor downloads it in the background and restarts into it at a quiet moment: after you log in or when the computer wakes (before you touch the keyboard or mouse), or after 10 minutes away. Never while you record, have an editor or picker open, export, wait on a phone, agent or pairing request, or have Settings or Connect a Phone open (then it waits for 10 idle minutes). The menu shows **Restart to Update to X** if you want it now. **Settings → Install updates automatically** turns this off. The Linux `.deb` opens the download page (**Get**) instead.
 
 ### Works with the phone you have
 
@@ -132,7 +132,7 @@ SnapToCursor is free and open source, and it isn't notarized by Apple yet (notar
 2. Open **System Settings → Privacy & Security** and scroll down to **Security**.
 3. Next to *was blocked to protect your Mac*, click **Open Anyway**, then confirm with your password or Touch ID.
 
-After that, SnapToCursor opens normally, and updates from the menu bar don't ask again.
+After that, SnapToCursor opens normally, and updates don't ask again.
 
 <details>
 <summary>Prefer the Terminal?</summary>
@@ -292,7 +292,9 @@ macOS sometimes forgets the Accessibility permission when an app that isn't nota
 
 ### How do I update?
 
-When a new version is out, you get a notification and SnapToCursor's menu shows **Update to …**. (The Linux `.deb` can't update itself: its menu shows **Get …**, which opens the releases page.) Click it: SnapToCursor installs the update and restarts. Settings shows which version you have.
+Nothing to do. A new version downloads in the background and SnapToCursor restarts into it at a quiet moment: right after you log in, after 10 minutes with no keyboard or mouse, or just after the computer wakes. It never restarts while you record, with an editor or picker open, during an export, while an agent waits for a capture, while a phone is sending, or while a pairing request waits (including the countdown and pauses of a recording). With Settings or Connect a Phone open it waits for 10 idle minutes. Want it now? The menu shows **Restart to Update to …**. Afterwards you get one "Updated to …" notification (on the Mac, click it for the release notes; on Windows and Linux the menu shows **What's New in …**).
+
+To stay in control, turn off **Settings → Install updates automatically**: you then get a notification and **Update to …** in the menu, and it installs when you click. The Linux `.deb` can't update itself: its menu shows **Get …**, which opens the releases page. If SnapToCursor can't write to where it's installed (the Mac app or its folder), it tells you about the update and you click to install, as before. Updating from 0.6.0 or earlier needs one click on the menu item; after that, updates install themselves. Settings shows which version you have.
 
 ### Does it work away from home?
 

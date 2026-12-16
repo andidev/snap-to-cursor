@@ -103,6 +103,9 @@ settings-update-opens-download-page = Ouvre la page de téléchargement.
 settings-update-restarts = L’installation redémarre SnapToCursor.
 settings-update-get = Obtenir { $version }
 settings-update-to = Mettre à jour vers { $version }
+settings-update-restart = Redémarrer pour mettre à jour
+settings-update-auto = Installer les mises à jour automatiquement
+settings-update-auto-help = Les mises à jour se téléchargent en arrière-plan et s’installent quand vous vous éloignez de l’ordinateur, après l’ouverture de session ou à sa sortie de veille.
 settings-footer-version = SnapToCursor { $version }
 
 settings-hide = Masquer

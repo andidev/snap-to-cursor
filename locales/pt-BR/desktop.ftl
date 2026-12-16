@@ -38,6 +38,7 @@ tray-agent-port-in-use = A porta de agente { $port } está em uso — altere-a e
 update-menu-install = Atualizar para { $version }… (reinicia o SnapToCursor)
 update-menu-get = Baixar { $version }… (abre a página de download)
 update-menu-downloading = Baixando atualização…
+update-menu-restart = Reiniciar para atualizar para { $version }
 update-available-title = O SnapToCursor { $version } está disponível
 # Notification text. $menu is "linux" (SnapToCursor's own menu) or "menubar".
 update-announce-install = Escolha “Atualizar para { $version }…” { $menu ->
@@ -48,6 +49,17 @@ update-announce-get = Escolha “Baixar { $version }…” { $menu ->
         [linux] no menu do SnapToCursor
        *[menubar] no menu da barra de menus
     } para baixar.
+# Notification on the first launch after an update. $version is like 0.7.0.
+update-updated-title = Atualizado para { $version }
+# Notification text on macOS; clicking it opens the release notes.
+update-updated-text-mac = Veja as novidades
+# Notification text on Windows and Linux. $menu is "linux" (SnapToCursor's own menu) or "menubar".
+update-updated-text-menu = Veja as novidades { $menu ->
+        [linux] no menu do SnapToCursor
+       *[menubar] no menu da barra de menus
+    }.
+# Menu item (Windows and Linux) after an update; opens the release notes.
+update-whats-new = Novidades da { $version }
 update-failed-title = Não foi possível atualizar o SnapToCursor
 update-gone = A atualização não está mais disponível.
 update-installed-title = O SnapToCursor { $version } está instalado

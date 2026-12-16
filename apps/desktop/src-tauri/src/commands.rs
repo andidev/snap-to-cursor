@@ -68,6 +68,7 @@ impl SettingsState {
             paths.update_notified_file.clone(),
             Arc::new(NoNotifier),
             true,
+            paths.update_file.clone(),
         );
         SettingsState {
             paths,
@@ -759,6 +760,16 @@ pub fn set_capture_card(
         crate::card::ui::turned_off(&app);
     }
     Ok(on)
+}
+
+/// "Install updates automatically".
+#[tauri::command]
+pub fn set_auto_update(state: State<'_, Arc<SettingsState>>, on: bool) -> Result<bool, String> {
+    state
+        .updates
+        .set_auto_install(on)
+        .map_err(|e| t("error-save-setting", &[("error", e.into())]))?;
+    Ok(state.updates.auto_install())
 }
 
 /// "Delete old captures" from the save folder: `None` turns it off, otherwise 1 to 365 days.

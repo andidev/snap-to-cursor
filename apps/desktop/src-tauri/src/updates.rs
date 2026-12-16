@@ -1,21 +1,24 @@
-//! Updates: check GitHub for a newer release, tell the owner once per version, and
-//! install only when they click.
+//! Updates: check GitHub for a newer release. With "Install updates automatically" on, fetch
+//! it in the background and hold it ready to restart into; otherwise tell the owner once per
+//! version and install only when they click.
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::future::BoxFuture;
 use crate::i18n::t;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use tokio::sync::watch;
 use url::Url;
 
+use crate::busy::{blocks, Busy, Moment};
 use crate::notify::Notifier;
 use crate::queue::Queue;
+use crate::quiet::{is_quiet, slept, wake_still_on, WAKE_WINDOW};
 
 /// `latest` only resolves to published releases, so drafts never reach users.
 pub const DEFAULT_ENDPOINT: &str =
@@ -31,13 +34,19 @@ pub fn confirm_text() -> String {
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(10);
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
-/// How often the loop looks at the clock. Sleep timers stop while the Mac sleeps, so the
-/// schedule is kept in wall-clock time and only this short tick is a timer.
-const TICK: Duration = Duration::from_secs(10 * 60);
-/// A tick this much later than the last one means the computer slept in between.
-const WAKE_GAP: Duration = Duration::from_secs(15 * 60);
+/// How often the loop looks at the clock, and for a quiet moment to restart into a ready
+/// update. Sleep timers stop while the Mac sleeps, so the schedule is kept in wall-clock time
+/// and only this short tick is a timer.
+const TICK: Duration = Duration::from_secs(60);
+/// How often the loop reads the time asleep to see a wake (`quiet::slept`), and tries the
+/// wake moment while it lasts, while an update waits to restart by itself. Reads nothing else.
+const PROBE: Duration = Duration::from_secs(5);
+/// The same, with nothing waiting to restart: often enough to check on waking.
+const SLOW_PROBE: Duration = TICK;
 /// On waking, check only when the last check is older than this.
 const WAKE_STALE: Duration = Duration::from_secs(60 * 60);
+/// How long after the app starts an update that became ready can still restart as at launch.
+const LAUNCH_WINDOW: Duration = Duration::from_secs(5 * 60);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// A stalled download gives up, so the menu can't stay on "Downloading update…".
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -47,18 +56,17 @@ pub fn next_check(succeeded: bool, now: SystemTime) -> SystemTime {
     now + if succeeded { CHECK_EVERY } else { RETRY_AFTER }
 }
 
-/// Whether the loop should check on this tick: when the next check is due, or when the
-/// computer has just woken (the last tick is long past) and the last check is over an hour old.
+/// Whether the loop should check now: when the next check is due, or when the computer has
+/// just woken (`woke`, see `quiet::slept`) and the last check is over an hour old.
 pub fn should_check_now(
     now: SystemTime,
     due: SystemTime,
-    last_tick: SystemTime,
+    woke: bool,
     checked_at: Option<SystemTime>,
 ) -> bool {
     if now >= due {
         return true;
     }
-    let woke = now.duration_since(last_tick).unwrap_or_default() > WAKE_GAP;
     let stale = checked_at.is_none_or(|c| now.duration_since(c).unwrap_or_default() > WAKE_STALE);
     woke && stale
 }
@@ -125,6 +133,9 @@ pub enum Phase {
     Idle,
     Available { version: String },
     Downloading { version: String },
+    /// Fetched and waiting to restart into: on disk on the Mac and in an AppImage, the
+    /// installer's bytes in memory on Windows.
+    Ready { version: String },
 }
 
 /// Where the app's menu lives, as the update notification names it.
@@ -158,6 +169,9 @@ pub fn menu_label(phase: &Phase, self_update: bool) -> Option<(String, bool)> {
             Some((t("update-menu-get", &[("version", version.as_str().into())]), true))
         }
         Phase::Downloading { .. } => Some((t("update-menu-downloading", &[]), false)),
+        Phase::Ready { version } => {
+            Some((t("update-menu-restart", &[("version", version.as_str().into())]), true))
+        }
     }
 }
 
@@ -172,14 +186,126 @@ pub fn announcement(version: &str, self_update: bool) -> (String, String) {
     (t("update-available-title", &args), text)
 }
 
+/// Whether `current` is newer than `last`, the version that ran before. No `last` (a first
+/// install) or one that isn't a version: no.
+pub fn updated_from(last: Option<&str>, current: &str) -> bool {
+    let (Some(last), Ok(current)) = (last, semver::Version::parse(current.trim())) else {
+        return false;
+    };
+    semver::Version::parse(last.trim()).is_ok_and(|last| current > last)
+}
+
+/// The release page for `version`, with its notes.
+pub fn release_notes_url(version: &str) -> String {
+    format!("https://github.com/andidev/snap-to-cursor/releases/tag/v{version}")
+}
+
+/// The "Updated to X" notification: its title and text. The Mac's is clicked to open the
+/// release notes; elsewhere the text points to the menu's "What's New" item.
+pub fn updated_notice(version: &str) -> (String, String) {
+    let args = [("version", version.into()), ("menu", MENU.into())];
+    let text = if cfg!(target_os = "macos") {
+        t("update-updated-text-mac", &args)
+    } else {
+        t("update-updated-text-menu", &args)
+    };
+    (t("update-updated-title", &args), text)
+}
+
+/// The "What's New in X" menu item's text (Windows and Linux).
+pub fn whats_new_text(version: &str) -> String {
+    t("update-whats-new", &[("version", version.into())])
+}
+
+/// Whether the "What's New" item stays in the menu in `phase`: until the next update is
+/// ready or installing.
+pub fn keeps_whats_new(phase: &Phase) -> bool {
+    matches!(phase, Phase::Idle | Phase::Available { .. })
+}
+
+/// At launch (Windows and Linux): the version the "What's New" item is for, if any. A launch
+/// that just announced `announced` remembers it in `marker`, so the item survives restarts
+/// until [`forget_whats_new`].
+pub fn whats_new_at_launch(marker: &Path, announced: Option<&str>, current: &str) -> Option<String> {
+    if let Some(version) = announced {
+        if let Err(e) = std::fs::write(marker, version) {
+            eprintln!("couldn't remember the What's New version: {e}");
+        }
+    }
+    let remembered = std::fs::read_to_string(marker).ok()?;
+    (remembered.trim() == current).then(|| current.to_string())
+}
+
+/// The next update is on its way: the "What's New" item goes for good.
+pub fn forget_whats_new(marker: &Path) {
+    match std::fs::remove_file(marker) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            eprintln!("couldn't forget the What's New version: {e}")
+        }
+        _ => {}
+    }
+}
+
+/// At launch: say "Updated to X" once if this version is newer than the one that ran last,
+/// and remember this one. Returns the version announced.
+pub fn note_launch(last_version_file: &Path, current: &str, notifier: &dyn Notifier) -> Option<String> {
+    let last = std::fs::read_to_string(last_version_file).ok();
+    let updated = updated_from(last.as_deref(), current);
+    if updated {
+        let (title, text) = updated_notice(current);
+        notifier.notify_link(&title, &text, &release_notes_url(current));
+    }
+    let written = last_version_file
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(last_version_file, current));
+    if let Err(e) = written {
+        eprintln!("couldn't remember the version that ran: {e}");
+    }
+    updated.then(|| current.to_string())
+}
+
+/// The update settings, saved as `updates.json`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct UpdateConfig {
+    /// Download a new version in the background and install it at a quiet moment.
+    pub auto_install: bool,
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        UpdateConfig { auto_install: true }
+    }
+}
+
+impl UpdateConfig {
+    /// A missing or broken file gives the default.
+    pub fn load(path: &Path) -> UpdateConfig {
+        std::fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        crate::delivery::write_atomic(path, &bytes).map_err(|e| e.to_string())
+    }
+}
+
 /// What Settings shows.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct UpdateView {
     pub current: String,
     pub available: Option<String>,
     pub downloading: bool,
+    /// `available` is fetched and installs on a restart.
+    pub ready: bool,
     /// False for a Linux package install: Settings offers the download page, not an install.
     pub self_update: bool,
+    /// "Install updates automatically": always false for a package install.
+    pub auto_install: bool,
     /// A check is running.
     pub checking: bool,
     /// When the last check ran, in unix seconds; none before the first.
@@ -198,8 +324,13 @@ pub struct Updates {
     announce: Mutex<()>,
     /// Set while an install runs, so a second click (menu and Settings) can't start another.
     installing: AtomicBool,
+    /// True while `auto_fetch_with` runs (cleared after its install guard), so a click
+    /// meanwhile waits for it instead of being dropped.
+    auto_fetching: watch::Sender<bool>,
     /// See `self_update_supported`.
     self_update: bool,
+    config_file: PathBuf,
+    config: Mutex<UpdateConfig>,
     /// Held while a check runs, so the menu, Settings and the schedule never check at once.
     check: tokio::sync::Mutex<()>,
     schedule: Mutex<Schedule>,
@@ -220,7 +351,9 @@ impl Updates {
         notified_file: PathBuf,
         notifier: Arc<dyn Notifier>,
         self_update: bool,
+        config_file: PathBuf,
     ) -> Arc<Updates> {
+        let config = Mutex::new(UpdateConfig::load(&config_file));
         Arc::new(Updates {
             current: current.to_string(),
             notified_file,
@@ -228,7 +361,10 @@ impl Updates {
             phase: watch::Sender::new(Phase::Idle),
             announce: Mutex::new(()),
             installing: AtomicBool::new(false),
+            auto_fetching: watch::Sender::new(false),
             self_update,
+            config_file,
+            config,
             check: tokio::sync::Mutex::new(()),
             schedule: Mutex::new(Schedule {
                 due: SystemTime::UNIX_EPOCH,
@@ -240,6 +376,19 @@ impl Updates {
 
     pub fn self_update(&self) -> bool {
         self.self_update
+    }
+
+    /// The setting, false where the app can't update itself.
+    pub fn auto_install(&self) -> bool {
+        self.self_update && self.config.lock().unwrap().auto_install
+    }
+
+    pub fn set_auto_install(&self, on: bool) -> Result<(), String> {
+        let mut config = self.config.lock().unwrap();
+        let next = UpdateConfig { auto_install: on };
+        next.save(&self.config_file)?;
+        *config = next;
+        Ok(())
     }
 
     /// None while another install runs.
@@ -263,17 +412,20 @@ impl Updates {
     }
 
     pub fn view(&self) -> UpdateView {
-        let (available, downloading) = match self.phase() {
-            Phase::Idle => (None, false),
-            Phase::Available { version } => (Some(version), false),
-            Phase::Downloading { version } => (Some(version), true),
+        let (available, downloading, ready) = match self.phase() {
+            Phase::Idle => (None, false, false),
+            Phase::Available { version } => (Some(version), false, false),
+            Phase::Downloading { version } => (Some(version), true, false),
+            Phase::Ready { version } => (Some(version), false, true),
         };
         let schedule = self.schedule.lock().unwrap();
         UpdateView {
             current: self.current.clone(),
             available,
             downloading,
+            ready,
             self_update: self.self_update,
+            auto_install: self.auto_install(),
             checking: self.checking(),
             checked_at: schedule
                 .checked_at
@@ -337,12 +489,26 @@ impl Updates {
     }
 
     /// As `found`; `Announce::Quiet` offers it and marks it announced without notifying.
+    /// With "Install updates automatically" on it only offers it: `auto_fetch_with` then
+    /// marks it announced once fetched, or announces it when the app can't replace itself.
     pub fn found_with(&self, version: &str, announce: Announce) {
+        self.offer(version, (!self.auto_install()).then_some(announce));
+    }
+
+    /// Offer `version`; with `announce`, notify (or only mark it announced) once per version.
+    /// A version already ready stays ready; a different one is offered in its place.
+    fn offer(&self, version: &str, announce: Option<Announce>) {
         let _guard = self.announce.lock().unwrap();
-        if matches!(self.phase(), Phase::Downloading { .. }) {
-            return;
+        match self.phase() {
+            Phase::Downloading { .. } => return,
+            Phase::Ready { version: ready } if ready == version => {}
+            _ => {
+                self.phase.send_replace(Phase::Available { version: version.to_string() });
+            }
         }
-        self.phase.send_replace(Phase::Available { version: version.to_string() });
+        let Some(announce) = announce else {
+            return;
+        };
         let announced = std::fs::read_to_string(&self.notified_file).unwrap_or_default();
         if announced.trim() == version {
             return;
@@ -364,9 +530,22 @@ impl Updates {
     pub fn downloading(&self) {
         let version = match self.phase() {
             Phase::Available { version } | Phase::Downloading { version } => version,
-            Phase::Idle => return,
+            Phase::Idle | Phase::Ready { .. } => return,
         };
         self.phase.send_replace(Phase::Downloading { version });
+    }
+
+    /// `version` is fetched: hold it ready, marked announced so turning the setting off later
+    /// doesn't announce it.
+    fn fetched(&self, version: &str) {
+        self.phase.send_replace(Phase::Ready { version: version.to_string() });
+        self.offer(version, Some(Announce::Quiet));
+    }
+
+    /// An automatic fetch failed: offer `version` again, silently; the next check retries.
+    fn fetch_failed(&self, version: &str, err: &str) {
+        eprintln!("update download failed: {err}");
+        self.phase.send_replace(Phase::Available { version: version.to_string() });
     }
 
     /// A check found nothing newer: take back an offer, unless it's being installed.
@@ -397,6 +576,19 @@ impl Updates {
         );
     }
 
+    /// Restarting into the ready version failed (Windows: the installer, whose bytes are gone
+    /// now): offer it again, so the next check fetches it again and a click installs it. Tell
+    /// the owner only when they clicked.
+    fn apply_failed(&self, err: &str, tell_owner: bool) {
+        eprintln!("update failed: {err}");
+        if let Phase::Ready { version } = self.phase() {
+            self.phase.send_replace(Phase::Available { version });
+        }
+        if tell_owner {
+            self.notifier.notify(&t("update-failed-title", &[]), err);
+        }
+    }
+
     pub fn install_failed(&self, err: &str) {
         eprintln!("update failed: {err}");
         if let Phase::Downloading { version } = self.phase() {
@@ -424,25 +616,196 @@ async fn check_once(app: &AppHandle) -> Result<Option<tauri_plugin_updater::Upda
     .await
 }
 
-/// Check now: wait for any running check, ask the update server, and apply the result.
-pub async fn check_now(app: &AppHandle, updates: &Updates, announce: Announce) -> CheckOutcome {
+/// Wait for any running check, ask the update server, and apply the result.
+async fn check_and_record(app: &AppHandle, updates: &Updates, announce: Announce) -> CheckOutcome {
     let _checking = updates.lock_check().await;
     let result = check_once(app).await.map(|update| update.map(|u| u.version));
     updates.record(result, announce, SystemTime::now())
 }
 
+/// Whether a check's outcome starts an automatic fetch.
+fn fetches_after(outcome: &CheckOutcome, updates: &Updates) -> bool {
+    matches!(outcome, CheckOutcome::Found(_)) && updates.auto_install()
+}
+
+/// Check now: wait for any running check, ask the update server, and apply the result.
+/// With "Install updates automatically" on, a version found starts fetching in the background.
+pub async fn check_now(app: &AppHandle, updates: &Arc<Updates>, announce: Announce) -> CheckOutcome {
+    let outcome = check_and_record(app, updates, announce).await;
+    if fetches_after(&outcome, updates) {
+        if let Some(host) = installer(app) {
+            let updates = updates.clone();
+            tauri::async_runtime::spawn(async move { auto_fetch_with(&updates, &*host).await });
+        }
+    }
+    outcome
+}
+
+/// What the quiet-moment restart reads from the computer, so tests can stand in for it.
+pub trait QuietHost: Send + Sync {
+    /// Time since the last keyboard or mouse input; `None` when it can't be read. May block.
+    fn idle(&self) -> Option<Duration>;
+    /// What is under way now. May block for a few hundred ms.
+    fn busy(&self) -> Busy;
+    /// Monotonic time since the app started.
+    fn since_start(&self) -> Duration;
+}
+
+/// The quiet moment a tick tries: the launch, once, while the app is young; else idle. The
+/// wake moment is tried by the loop's probe instead.
+pub fn pick_moment(launch_tried: bool, since_start: Duration) -> Moment {
+    if !launch_tried && since_start < LAUNCH_WINDOW {
+        Moment::Launch
+    } else {
+        Moment::Idle
+    }
+}
+
+/// Whether there is a fetched update to restart into by itself.
+fn ready_to_restart(updates: &Updates) -> bool {
+    updates.auto_install() && matches!(updates.phase(), Phase::Ready { .. })
+}
+
+/// Restart into the ready update if `moment` is quiet and nothing is under way. Never asks:
+/// an agent waiting counts as busy. Busy is read right before the restart, then idle again, so
+/// a shortcut or a keypress a moment earlier wins. Blocks while it reads idle time and busy
+/// signals: call it off the main thread. True when it restarted (on Windows: started the installer).
+pub fn try_quiet_restart(
+    updates: &Updates,
+    quiet: &dyn QuietHost,
+    host: &dyn InstallHost,
+    moment: Moment,
+    since_wake: Option<Duration>,
+) -> bool {
+    ready_to_restart(updates) && restart_if_quiet(updates, quiet.idle(), quiet, host, moment, since_wake)
+}
+
+/// `try_quiet_restart` with the idle time already read.
+fn restart_if_quiet(
+    updates: &Updates,
+    idle: Option<Duration>,
+    quiet: &dyn QuietHost,
+    host: &dyn InstallHost,
+    moment: Moment,
+    since_wake: Option<Duration>,
+) -> bool {
+    if !is_quiet(moment, idle, quiet.since_start(), since_wake) {
+        return false;
+    }
+    // Taken after the idle read, so a click is kept out only while busy is read.
+    let Some(_installing) = updates.try_start_install() else {
+        return false;
+    };
+    if !ready_to_restart(updates) || blocks(&quiet.busy(), moment) {
+        return false;
+    }
+    // Reading busy can take a while: input meanwhile wins too.
+    if !is_quiet(moment, quiet.idle(), quiet.since_start(), since_wake) {
+        return false;
+    }
+    match host.apply_and_restart() {
+        Ok(()) => true,
+        Err(e) => {
+            updates.apply_failed(&e, false);
+            false
+        }
+    }
+}
+
+/// How long the loop sleeps between probes: [`PROBE`] while an update waits to restart by
+/// itself, else [`SLOW_PROBE`].
+fn probe_every(updates: &Updates) -> Duration {
+    if ready_to_restart(updates) {
+        PROBE
+    } else {
+        SLOW_PROBE
+    }
+}
+
+/// The app's [`QuietHost`]: the system's idle time and [`crate::busy::gather`].
+struct TauriQuietHost {
+    app: AppHandle,
+    started: Instant,
+}
+
+impl QuietHost for TauriQuietHost {
+    fn idle(&self) -> Option<Duration> {
+        crate::platform::idle_seconds().map(Duration::from_secs)
+    }
+
+    fn busy(&self) -> Busy {
+        crate::busy::gather(&self.app)
+    }
+
+    fn since_start(&self) -> Duration {
+        self.started.elapsed()
+    }
+}
+
 /// Check shortly after launch, then every 6 hours by the clock (an hour after a failure),
-/// and when the computer wakes if the last check is over an hour old.
-pub async fn run(app: AppHandle, updates: Arc<Updates>) {
+/// and when the computer wakes if the last check is over an hour old. With "Install updates
+/// automatically" on, fetch what a check finds, then restart into it at a quiet moment:
+/// launch or idle (tried each [`TICK`]), or wake (tried each [`PROBE`] while it lasts).
+/// `started` is when the app started.
+pub async fn run(app: AppHandle, updates: Arc<Updates>, started: Instant) {
+    let quiet: Arc<dyn QuietHost> = Arc::new(TauriQuietHost { app: app.clone(), started });
     tokio::time::sleep(FIRST_CHECK_DELAY).await;
-    let mut last_tick = SystemTime::now();
+    let mut asleep_before = crate::platform::time_asleep();
+    // `None` so the first pass is a tick.
+    let mut last_tick: Option<Instant> = None;
+    // When the last sleep was seen, while its wake moment may still come.
+    let mut woke_at: Option<Instant> = None;
+    let mut launch_tried = false;
     loop {
         let now = SystemTime::now();
-        if should_check_now(now, updates.due(), last_tick, updates.checked_at()) {
-            check_now(&app, &updates, Announce::Notify).await;
+        let asleep = crate::platform::time_asleep();
+        let woke = slept(asleep_before, asleep);
+        asleep_before = asleep;
+        if woke {
+            woke_at = Some(Instant::now());
         }
-        last_tick = SystemTime::now();
-        tokio::time::sleep(TICK).await;
+        let tick = woke || last_tick.is_none_or(|t| t.elapsed() >= TICK);
+        if tick {
+            last_tick = Some(Instant::now());
+            if should_check_now(now, updates.due(), woke, updates.checked_at()) {
+                let outcome = check_and_record(&app, &updates, Announce::Notify).await;
+                if fetches_after(&outcome, &updates) {
+                    if let Some(host) = installer(&app) {
+                        auto_fetch_with(&updates, &*host).await;
+                    }
+                }
+            }
+        }
+        woke_at = woke_at.filter(|at| at.elapsed() <= WAKE_WINDOW);
+        let host = installer(&app).filter(|_| ready_to_restart(&updates));
+        if let (Some(host), Some(at)) = (host.clone(), woke_at) {
+            let (updates, quiet) = (updates.clone(), quiet.clone());
+            // Off the async workers, since idle and busy reads block; awaited, so one idle read
+            // never starts while another is still out.
+            let still_on = tauri::async_runtime::spawn_blocking(move || {
+                let since_wake = at.elapsed();
+                let idle = quiet.idle();
+                if !wake_still_on(since_wake, idle) {
+                    return false;
+                }
+                restart_if_quiet(&updates, idle, &*quiet, &*host, Moment::Wake, Some(since_wake));
+                true
+            })
+            .await
+            .unwrap_or(false);
+            if !still_on {
+                woke_at = None;
+            }
+        } else if let (Some(host), true) = (host, tick) {
+            let moment = pick_moment(launch_tried, quiet.since_start());
+            launch_tried |= moment == Moment::Launch;
+            let (updates, quiet) = (updates.clone(), quiet.clone());
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                try_quiet_restart(&updates, &*quiet, &*host, moment, None)
+            })
+            .await;
+        }
+        tokio::time::sleep(probe_every(&updates)).await;
     }
 }
 
@@ -457,6 +820,113 @@ pub trait InstallHost: Send + Sync {
     /// Downloads and installs the version `check` returned.
     fn download(&self) -> BoxFuture<'_, Result<(), String>>;
     fn restart(&self);
+    /// Whether this install may be replaced without asking for a password.
+    fn can_replace_self(&self) -> bool;
+    /// Fetches the version `check` returned so a restart installs it.
+    fn fetch(&self) -> BoxFuture<'_, Result<(), String>>;
+    /// Restarts into the fetched version; returns only when that failed.
+    fn apply_and_restart(&self) -> Result<(), String>;
+}
+
+/// Fetch the offered version in the background and hold it `Ready`, without a word to the
+/// owner: a failure is logged and retried at the next check. An install the app can't replace
+/// by itself is announced instead, for today's click.
+pub async fn auto_fetch_with(updates: &Updates, host: &dyn InstallHost) {
+    let Some(installing) = updates.try_start_install() else {
+        return;
+    };
+    // Fields drop in order: the install guard first, then the flag a waiting click watches.
+    let _held = (installing, AutoFetching::start(updates));
+    let Phase::Available { version: offered } = updates.phase() else {
+        return;
+    };
+    if !updates.auto_install() {
+        // Turned off since the check: today's offer, announced once per version.
+        return updates.found_with(&offered, Announce::Notify);
+    }
+    if !host.can_replace_self() {
+        return updates.offer(&offered, Some(Announce::Notify));
+    }
+    updates.downloading();
+    let version = match host.check().await {
+        // Something newer than the offer: `check` kept it, so fetch that.
+        Ok(Some(latest)) => latest,
+        Ok(None) => return updates.stop_downloading(),
+        Err(e) => return updates.fetch_failed(&offered, &e),
+    };
+    match host.fetch().await {
+        Ok(()) => updates.fetched(&version),
+        Err(e) => updates.fetch_failed(&version, &e),
+    }
+}
+
+/// Marks an automatic fetch as running until dropped.
+struct AutoFetching<'a>(&'a Updates);
+
+impl<'a> AutoFetching<'a> {
+    fn start(updates: &'a Updates) -> AutoFetching<'a> {
+        updates.auto_fetching.send_replace(true);
+        AutoFetching(updates)
+    }
+}
+
+impl Drop for AutoFetching<'_> {
+    fn drop(&mut self) {
+        self.0.auto_fetching.send_replace(false);
+    }
+}
+
+/// The owner clicked the update (menu, Settings or the check's dialog). A click during an
+/// automatic fetch waits for it, then restarts into what it fetched, or installs as today
+/// when the fetch didn't finish.
+pub async fn install_clicked_with(updates: &Updates, host: &dyn InstallHost) {
+    let mut fetching = updates.auto_fetching.subscribe();
+    let _ = fetching.wait_for(|running| !*running).await;
+    if matches!(updates.phase(), Phase::Ready { .. }) {
+        restart_ready_with(updates, host).await;
+    } else {
+        install_with(updates, host).await;
+    }
+}
+
+/// Restart into the fetched version. Asks first when an agent is waiting.
+pub async fn restart_ready_with(updates: &Updates, host: &dyn InstallHost) {
+    let Some(_installing) = updates.try_start_install() else {
+        return;
+    };
+    if !matches!(updates.phase(), Phase::Ready { .. }) {
+        return;
+    }
+    if needs_confirm(host.waiting_requests().len()) && !host.confirm().await {
+        return;
+    }
+    if let Err(e) = host.apply_and_restart() {
+        updates.apply_failed(&e, true);
+    }
+}
+
+/// The `.app` a macOS binary runs from: `<bundle>.app/Contents/MacOS/<binary>`.
+pub fn bundle_of(exe: &Path) -> Option<PathBuf> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let app = contents.parent()?;
+    let shaped = macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && app.extension()? == "app";
+    shaped.then(|| app.to_path_buf())
+}
+
+/// Whether the bundle of `exe` can be swapped for a new one without an admin password: both
+/// the `.app` and the folder holding it are writable.
+#[cfg(target_os = "macos")]
+pub fn can_replace_bundle(exe: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let writable = |path: &Path| {
+        std::ffi::CString::new(path.as_os_str().as_bytes())
+            // SAFETY: a valid NUL-terminated path; `access` only reads it.
+            .is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0)
+    };
+    bundle_of(exe).is_some_and(|app| writable(&app) && app.parent().is_some_and(writable))
 }
 
 /// Install the offered update and restart. Asks first when an agent is waiting, and again
@@ -491,15 +961,52 @@ pub async fn install_with(updates: &Updates, host: &dyn InstallHost) {
     }
     let arrived = host.waiting_requests().into_iter().filter(|id| !agreed.contains(id)).count();
     if needs_confirm(arrived) && !host.confirm().await {
+        // Off Windows the new version is on disk now: with the setting on, hold it ready, so
+        // a quiet moment or the menu restarts into it.
+        if updates.auto_install() && !cfg!(windows) {
+            return updates.fetched(&offered);
+        }
         return updates.installed_for_next_launch(&offered);
     }
     host.restart();
 }
 
-struct TauriInstallHost {
+/// The app's one install host, kept in Tauri's state so a version fetched in the background
+/// is still there when the owner (or a quiet moment) restarts into it.
+pub struct TauriInstallHost {
     app: AppHandle,
     queue: Arc<Queue>,
     update: Mutex<Option<tauri_plugin_updater::Update>>,
+    /// Windows: the fetched update and its installer's bytes, installed on restart.
+    #[cfg(windows)]
+    ready: Mutex<Option<(tauri_plugin_updater::Update, Vec<u8>)>>,
+}
+
+impl TauriInstallHost {
+    fn new(app: AppHandle, queue: Arc<Queue>) -> TauriInstallHost {
+        TauriInstallHost {
+            app,
+            queue,
+            update: Mutex::new(None),
+            #[cfg(windows)]
+            ready: Mutex::new(None),
+        }
+    }
+
+    fn take_update(&self) -> Result<tauri_plugin_updater::Update, String> {
+        self.update.lock().unwrap().take().ok_or_else(|| t("update-not-checked", &[]))
+    }
+}
+
+/// Keep the app's install host, for `check_now` and the menu's install.
+pub fn manage_installer(app: &AppHandle, queue: Arc<Queue>) {
+    use tauri::Manager;
+    app.manage(Arc::new(TauriInstallHost::new(app.clone(), queue)));
+}
+
+fn installer(app: &AppHandle) -> Option<Arc<TauriInstallHost>> {
+    use tauri::Manager;
+    app.try_state::<Arc<TauriInstallHost>>().map(|s| s.inner().clone())
 }
 
 impl InstallHost for TauriInstallHost {
@@ -538,7 +1045,7 @@ impl InstallHost for TauriInstallHost {
 
     fn download(&self) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            let update = self.update.lock().unwrap().take().ok_or_else(|| t("update-not-checked", &[]))?;
+            let update = self.take_update()?;
             with_timeout(DOWNLOAD_TIMEOUT, t("update-download-timed-out", &[]), async {
                 update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())
             })
@@ -550,6 +1057,50 @@ impl InstallHost for TauriInstallHost {
         // On the main thread `restart` skips `RunEvent::Exit`: discard an open editor here.
         crate::screenshot::ui::discard_on_exit(&self.app);
         self.app.restart();
+    }
+
+    fn can_replace_self(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return std::env::current_exe().is_ok_and(|exe| can_replace_bundle(&exe));
+        #[cfg(not(target_os = "macos"))]
+        true
+    }
+
+    fn fetch(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let update = self.take_update()?;
+            with_timeout(DOWNLOAD_TIMEOUT, t("update-download-timed-out", &[]), async {
+                // Windows: keep the installer, since installing quits the app.
+                #[cfg(windows)]
+                {
+                    let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+                    *self.ready.lock().unwrap() = Some((update, bytes));
+                    Ok(())
+                }
+                // Mac and AppImage: put the new version in place; the restart starts it.
+                #[cfg(not(windows))]
+                update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())
+            })
+            .await
+        })
+    }
+
+    fn apply_and_restart(&self) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let Some((update, bytes)) = self.ready.lock().unwrap().take() else {
+                return Err(t("update-not-checked", &[]));
+            };
+            // Installing quits the app without `RunEvent::Exit`: discard an open editor here.
+            crate::screenshot::ui::discard_on_exit(&self.app);
+            // The installer reopens the app; `install` only returns on failure.
+            update.install(bytes).map_err(|e| e.to_string())
+        }
+        #[cfg(not(windows))]
+        {
+            self.restart();
+            Ok(())
+        }
     }
 }
 
@@ -658,9 +1209,9 @@ pub fn check_from_menu(
 #[cfg(target_os = "linux")]
 const RELEASES_PAGE: &str = "https://github.com/andidev/snap-to-cursor/releases/latest";
 
-/// Begin installing the offered update in the background. A `.deb` install can't replace
-/// itself (the package manager owns it), so on Linux outside an AppImage this opens the
-/// releases page instead and downloads nothing.
+/// Begin installing the offered update in the background, or restart into one already
+/// fetched. A `.deb` install can't replace itself (the package manager owns it), so on Linux
+/// outside an AppImage this opens the releases page instead and downloads nothing.
 pub fn start_install(app: AppHandle, updates: Arc<Updates>, queue: Arc<Queue>) {
     #[cfg(target_os = "linux")]
     if !updates.self_update() {
@@ -671,8 +1222,8 @@ pub fn start_install(app: AppHandle, updates: Arc<Updates>, queue: Arc<Queue>) {
 }
 
 pub async fn install(app: AppHandle, updates: Arc<Updates>, queue: Arc<Queue>) {
-    let host = TauriInstallHost { app, queue, update: Mutex::new(None) };
-    install_with(&updates, &host).await;
+    let host = installer(&app).unwrap_or_else(|| Arc::new(TauriInstallHost::new(app, queue)));
+    install_clicked_with(&updates, &*host).await;
 }
 
 #[cfg(test)]
@@ -704,8 +1255,88 @@ mod tests {
         }
     }
 
+    /// With "Install updates automatically" off: today's behaviour.
     fn updates(dir: &tempfile::TempDir, notifier: &Arc<FakeNotifier>) -> Arc<Updates> {
-        Updates::new("0.1.0", dir.path().join("update-notified"), notifier.clone(), true)
+        with_auto(dir, notifier, false)
+    }
+
+    fn with_auto(dir: &tempfile::TempDir, notifier: &Arc<FakeNotifier>, on: bool) -> Arc<Updates> {
+        let config = dir.path().join("updates.json");
+        UpdateConfig { auto_install: on }.save(&config).unwrap();
+        Updates::new("0.1.0", dir.path().join("update-notified"), notifier.clone(), true, config)
+    }
+
+    #[test]
+    fn updated_only_when_newer() {
+        assert!(!updated_from(None, "0.7.0"));
+        assert!(updated_from(Some("0.6.0"), "0.7.0"));
+        assert!(!updated_from(Some("0.7.0"), "0.7.0"));
+        assert!(!updated_from(Some("0.8.0"), "0.7.0"));
+        assert!(!updated_from(Some("junk"), "0.7.0"));
+    }
+
+    #[test]
+    fn note_launch_announces_once_and_remembers() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("last-version");
+        let notifier = FakeNotifier::default();
+        // A first install: nothing to announce, but the version is remembered.
+        assert_eq!(note_launch(&file, "0.7.0", &notifier), None);
+        assert!(notifier.sent().is_empty());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "0.7.0");
+        std::fs::write(&file, "0.6.0").unwrap();
+        assert_eq!(note_launch(&file, "0.7.0", &notifier).as_deref(), Some("0.7.0"));
+        let sent = notifier.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "Updated to 0.7.0");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "0.7.0");
+        assert_eq!(note_launch(&file, "0.7.0", &notifier), None);
+        assert_eq!(notifier.sent().len(), 1);
+    }
+
+    #[test]
+    fn whats_new_survives_a_restart_until_the_next_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("whats-new");
+        // Nothing announced, no marker: no item.
+        assert_eq!(whats_new_at_launch(&marker, None, "0.7.0"), None);
+        // The launch that announced 0.7.0, then a second launch of the same version.
+        assert_eq!(whats_new_at_launch(&marker, Some("0.7.0"), "0.7.0").as_deref(), Some("0.7.0"));
+        assert_eq!(whats_new_at_launch(&marker, None, "0.7.0").as_deref(), Some("0.7.0"));
+        // The next update reaches Ready: the item goes for good.
+        forget_whats_new(&marker);
+        assert_eq!(whats_new_at_launch(&marker, None, "0.7.0"), None);
+        // A marker for another version (a downgrade) shows nothing.
+        std::fs::write(&marker, "0.6.0").unwrap();
+        assert_eq!(whats_new_at_launch(&marker, None, "0.7.0"), None);
+    }
+
+    #[test]
+    fn release_notes_link() {
+        assert_eq!(
+            release_notes_url("0.7.0"),
+            "https://github.com/andidev/snap-to-cursor/releases/tag/v0.7.0"
+        );
+    }
+
+    #[test]
+    fn whats_new_stays_until_the_next_update() {
+        assert!(keeps_whats_new(&Phase::Idle));
+        assert!(keeps_whats_new(&Phase::Available { version: "0.8.0".into() }));
+        assert!(!keeps_whats_new(&Phase::Downloading { version: "0.8.0".into() }));
+        assert!(!keeps_whats_new(&Phase::Ready { version: "0.8.0".into() }));
+    }
+
+    #[test]
+    fn updated_notice_names_the_version() {
+        let (title, text) = updated_notice("0.7.0");
+        assert_eq!(title, "Updated to 0.7.0");
+        if cfg!(target_os = "macos") {
+            assert_eq!(text, "See what's new");
+        } else {
+            assert_eq!(text, format!("See what's new from {MENU_NAME}."));
+        }
+        assert_eq!(whats_new_text("0.7.0"), "What's New in 0.7.0");
     }
 
     #[test]
@@ -736,8 +1367,40 @@ mod tests {
         );
         let dir = tempfile::tempdir().unwrap();
         let notifier = Arc::new(FakeNotifier::default());
-        let u = Updates::new("0.1.0", dir.path().join("n"), notifier.clone(), false);
+        let u = Updates::new("0.1.0", dir.path().join("n"), notifier.clone(), false, dir.path().join("updates.json"));
         assert!(!u.view().self_update);
+    }
+
+    #[test]
+    fn update_config_defaults_on_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("updates.json");
+        assert!(UpdateConfig::load(&path).auto_install);
+        UpdateConfig { auto_install: false }.save(&path).unwrap();
+        assert!(!UpdateConfig::load(&path).auto_install);
+        std::fs::write(&path, "not json").unwrap();
+        assert!(UpdateConfig::load(&path).auto_install);
+    }
+
+    #[test]
+    fn the_setting_is_saved_and_read_back_by_a_new_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let notifier = Arc::new(FakeNotifier::default());
+        let new = || Updates::new("0.1.0", dir.path().join("n"), notifier.clone(), true, dir.path().join("updates.json"));
+        let u = new();
+        assert!(u.auto_install() && u.view().auto_install);
+        u.set_auto_install(false).unwrap();
+        assert!(!u.view().auto_install);
+        assert!(!new().auto_install());
+    }
+
+    #[test]
+    fn auto_install_is_off_for_a_package_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let notifier = Arc::new(FakeNotifier::default());
+        let u = Updates::new("0.1.0", dir.path().join("n"), notifier, false, dir.path().join("updates.json"));
+        assert!(!u.auto_install());
+        assert!(!u.view().auto_install);
     }
 
     #[test]
@@ -826,7 +1489,9 @@ mod tests {
                 current: "0.1.0".into(),
                 available: None,
                 downloading: false,
+                ready: false,
                 self_update: true,
+                auto_install: false,
                 checking: false,
                 checked_at: None,
                 check_failed: false,
@@ -839,7 +1504,9 @@ mod tests {
                 current: "0.1.0".into(),
                 available: Some("0.2.0".into()),
                 downloading: false,
+                ready: false,
                 self_update: true,
+                auto_install: false,
                 checking: false,
                 checked_at: None,
                 check_failed: false,
@@ -894,6 +1561,17 @@ mod tests {
         check: Result<Option<String>, String>,
         downloaded: AtomicBool,
         restarted: AtomicBool,
+        /// Whether the app may replace itself on disk.
+        replaceable: bool,
+        /// What each `fetch` returns, in order (the last repeats).
+        fetch_results: Mutex<Vec<Result<(), String>>>,
+        /// The version each `fetch` fetched.
+        fetched: Mutex<Vec<String>>,
+        applied: AtomicBool,
+        /// What `apply_and_restart` returns.
+        apply_result: Result<(), String>,
+        /// When set, `fetch` waits for it.
+        gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     }
 
     impl FakeHost {
@@ -907,7 +1585,22 @@ mod tests {
                 check: check.map(|v| v.map(String::from)).map_err(String::from),
                 downloaded: AtomicBool::new(false),
                 restarted: AtomicBool::new(false),
+                replaceable: true,
+                fetch_results: Mutex::new(vec![Ok(())]),
+                fetched: Mutex::new(vec![]),
+                applied: AtomicBool::new(false),
+                apply_result: Ok(()),
+                gate: Mutex::new(None),
             }
+        }
+
+        /// No agent waits, and the update server offers `version`.
+        fn offering(version: &str) -> FakeHost {
+            FakeHost::new(vec![vec![]], vec![], Ok(Some(version)))
+        }
+
+        fn fetched(&self) -> Vec<String> {
+            self.fetched.lock().unwrap().clone()
         }
     }
 
@@ -931,6 +1624,29 @@ mod tests {
         }
         fn restart(&self) {
             self.restarted.store(true, Ordering::SeqCst);
+        }
+        fn can_replace_self(&self) -> bool {
+            self.replaceable
+        }
+        fn fetch(&self) -> BoxFuture<'_, Result<(), String>> {
+            let mut results = self.fetch_results.lock().unwrap();
+            let result = if results.len() > 1 { results.remove(0) } else { results[0].clone() };
+            if result.is_ok() {
+                if let Ok(Some(v)) = &self.check {
+                    self.fetched.lock().unwrap().push(v.clone());
+                }
+            }
+            let gate = self.gate.lock().unwrap().take();
+            Box::pin(async move {
+                if let Some(gate) = gate {
+                    let _ = gate.await;
+                }
+                result
+            })
+        }
+        fn apply_and_restart(&self) -> Result<(), String> {
+            self.applied.store(true, Ordering::SeqCst);
+            self.apply_result.clone()
         }
     }
 
@@ -1054,6 +1770,39 @@ mod tests {
         assert!(!host.restarted.load(Ordering::SeqCst));
     }
 
+    #[tokio::test]
+    async fn a_declined_restart_after_the_download_waits_for_a_quiet_moment() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = with_auto(&dir, &n, true);
+        u.found("0.2.0");
+        let host = FakeHost::new(vec![vec!["a"], vec!["a", "b"]], vec![true, false], Ok(Some("0.2.0")));
+        install_with(&u, &host).await;
+        assert!(!host.restarted.load(Ordering::SeqCst));
+        if cfg!(windows) {
+            // The installer ran with the download: nothing is left to restart into.
+            assert_eq!(u.phase(), Phase::Idle);
+        } else {
+            // On disk already: the quiet moment, or the menu, restarts into it.
+            assert_eq!(u.phase(), Phase::Ready { version: "0.2.0".into() });
+            assert!(n.sent().is_empty());
+            let quiet = FakeQuiet::new(7200, Busy::default(), 3600);
+            assert_eq!(quiet_restart(&u, &quiet, Moment::Idle, None), (true, true));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_declined_restart_with_the_setting_off_installs_for_next_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = offered(&dir, &n);
+        let sent_before = n.sent().len();
+        let host = FakeHost::new(vec![vec!["a"], vec!["a", "b"]], vec![true, false], Ok(Some("0.2.0")));
+        install_with(&u, &host).await;
+        assert_eq!(u.phase(), Phase::Idle);
+        assert_eq!(n.sent().len(), sent_before + 1);
+    }
+
     #[test]
     fn record_sets_schedule_and_view() {
         let dir = tempfile::tempdir().unwrap();
@@ -1107,18 +1856,17 @@ mod tests {
     fn checks_on_wake_only_when_stale() {
         let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
         let h = |n: u64| Duration::from_secs(n * 3600);
-        let tick = Duration::from_secs(600);
         let due = t0 + h(6);
         // An ordinary tick, not yet due.
-        assert!(!should_check_now(t0 + h(1), due, t0 + h(1) - tick, Some(t0)));
+        assert!(!should_check_now(t0 + h(1), due, false, Some(t0)));
         // Due.
-        assert!(should_check_now(t0 + h(6), due, t0 + h(6) - tick, Some(t0)));
-        // Woke after 3 h asleep, the last check 3 h old.
-        assert!(should_check_now(t0 + h(3), due, t0, Some(t0)));
-        // Woke after 40 min asleep, the last check 40 min old.
-        assert!(!should_check_now(t0 + Duration::from_secs(2400), due, t0, Some(t0)));
+        assert!(should_check_now(t0 + h(6), due, false, Some(t0)));
+        // Woke with the last check 3 h old.
+        assert!(should_check_now(t0 + h(3), due, true, Some(t0)));
+        // Woke with the last check 40 min old.
+        assert!(!should_check_now(t0 + Duration::from_secs(2400), due, true, Some(t0)));
         // Woke before any check had run.
-        assert!(should_check_now(t0 + h(1), due, t0, None));
+        assert!(should_check_now(t0 + h(1), due, true, None));
     }
 
     #[tokio::test]
@@ -1166,5 +1914,490 @@ mod tests {
             result_dialog(&CheckOutcome::Failed("timed out".into()), "0.4.0", true),
             ("Couldn\u{2019}t check for updates".to_string(), "timed out".to_string(), None)
         );
+    }
+    #[tokio::test]
+    async fn auto_on_fetches_silently_and_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = with_auto(&dir, &n, true);
+        u.found("0.2.0");
+        let host = FakeHost::offering("0.2.0");
+        auto_fetch_with(&u, &host).await;
+        assert_eq!(u.phase(), Phase::Ready { version: "0.2.0".into() });
+        assert_eq!(host.fetched(), vec!["0.2.0".to_string()]);
+        assert!(n.sent().is_empty());
+        assert!(!host.restarted.load(Ordering::SeqCst));
+        assert!(!host.applied.load(Ordering::SeqCst));
+        let view = u.view();
+        assert_eq!((view.available.as_deref(), view.downloading, view.ready), (Some("0.2.0"), false, true));
+        // A later check that finds the same version keeps it ready and fetches nothing more.
+        u.found("0.2.0");
+        auto_fetch_with(&u, &host).await;
+        assert_eq!(u.phase(), Phase::Ready { version: "0.2.0".into() });
+        assert_eq!(host.fetched().len(), 1);
+        // Nothing newer: still ready.
+        u.none_available();
+        assert_eq!(u.phase(), Phase::Ready { version: "0.2.0".into() });
+        // Turning the setting off later doesn't announce what was fetched.
+        u.set_auto_install(false).unwrap();
+        u.found("0.2.0");
+        assert!(n.sent().is_empty());
+    }
+
+    #[tokio::test]
+    async fn auto_off_announces_as_today() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = updates(&dir, &n);
+        u.found("0.2.0");
+        let host = FakeHost::offering("0.2.0");
+        auto_fetch_with(&u, &host).await;
+        assert_eq!(n.sent().len(), 1);
+        assert_eq!(n.sent()[0].0, "SnapToCursor 0.2.0 is available");
+        assert_eq!(u.phase(), Phase::Available { version: "0.2.0".into() });
+        assert!(host.fetched().is_empty());
+        assert!(!host.downloaded.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn turning_auto_off_before_the_fetch_starts_announces_instead() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = with_auto(&dir, &n, true);
+        u.found("0.2.0");
+        assert!(n.sent().is_empty());
+        u.set_auto_install(false).unwrap();
+        let host = FakeHost::offering("0.2.0");
+        auto_fetch_with(&u, &host).await;
+        assert!(host.fetched().is_empty());
+        assert_eq!(u.phase(), Phase::Available { version: "0.2.0".into() });
+        assert_eq!(n.sent().len(), 1);
+        assert_eq!(n.sent()[0].0, "SnapToCursor 0.2.0 is available");
+    }
+
+    #[tokio::test]
+    async fn a_click_during_an_automatic_fetch_restarts_once_it_is_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = with_auto(&dir, &n, true);
+        u.found("0.2.0");
+        let host = Arc::new(FakeHost::offering("0.2.0"));
+        let (release, gate) = tokio::sync::oneshot::channel();
+        *host.gate.lock().unwrap() = Some(gate);
+        let fetch = tokio::spawn({
+            let (u, host) = (u.clone(), host.clone());
+            async move { auto_fetch_with(&u, &*host).await }
+        });
+        tokio::task::yield_now().await;
+        assert_eq!(u.phase(), Phase::Downloading { version: "0.2.0".into() });
+        let click = tokio::spawn({
+            let (u, host) = (u.clone(), host.clone());
+            async move { install_clicked_with(&u, &*host).await }
+        });
+        tokio::task::yield_now().await;
+        assert!(!host.applied.load(Ordering::SeqCst));
+        release.send(()).unwrap();
+        fetch.await.unwrap();
+        click.await.unwrap();
+        assert!(host.applied.load(Ordering::SeqCst));
+        assert!(!host.downloaded.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_click_during_a_failed_automatic_fetch_installs_as_today() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = with_auto(&dir, &n, true);
+        u.found("0.2.0");
+        let host = Arc::new(FakeHost::offering("0.2.0"));
+        *host.fetch_results.lock().unwrap() = vec![Err("network".into())];
+        let (release, gate) = tokio::sync::oneshot::channel();
+        *host.gate.lock().unwrap() = Some(gate);
+        let fetch = tokio::spawn({
+            let (u, host) = (u.clone(), host.clone());
+            async move { auto_fetch_with(&u, &*host).await }
+        });
+        tokio::task::yield_now().await;
+        let click = tokio::spawn({
+            let (u, host) = (u.clone(), host.clone());
+            async move { install_clicked_with(&u, &*host).await }
+        });
+        tokio::task::yield_now().await;
+        release.send(()).unwrap();
+        fetch.await.unwrap();
+        click.await.unwrap();
+        assert!(host.downloaded.load(Ordering::SeqCst));
+        assert!(host.restarted.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_failed_fetch_is_silent_and_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = with_auto(&dir, &n, true);
+        u.found("0.2.0");
+        let host = FakeHost::offering("0.2.0");
+        *host.fetch_results.lock().unwrap() = vec![Err("network".into()), Ok(())];
+        auto_fetch_with(&u, &host).await;
+        assert_eq!(u.phase(), Phase::Available { version: "0.2.0".into() });
+        assert!(n.sent().is_empty());
+        assert!(host.fetched().is_empty());
+        // The next check tries again.
+        u.found("0.2.0");
+        auto_fetch_with(&u, &host).await;
+        assert_eq!(host.fetched(), vec!["0.2.0".to_string()]);
+        assert_eq!(u.phase(), Phase::Ready { version: "0.2.0".into() });
+        assert!(n.sent().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_install_it_cant_write_falls_back_to_the_click() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = with_auto(&dir, &n, true);
+        u.found("0.2.0");
+        let mut host = FakeHost::offering("0.2.0");
+        host.replaceable = false;
+        auto_fetch_with(&u, &host).await;
+        assert_eq!(n.sent().len(), 1);
+        assert_eq!(n.sent()[0].0, "SnapToCursor 0.2.0 is available");
+        assert!(host.fetched().is_empty());
+        assert_eq!(u.phase(), Phase::Available { version: "0.2.0".into() });
+        // The next check doesn't announce it again.
+        u.found("0.2.0");
+        auto_fetch_with(&u, &host).await;
+        assert_eq!(n.sent().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_newer_release_replaces_the_ready_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = with_auto(&dir, &n, true);
+        u.found("0.2.0");
+        auto_fetch_with(&u, &FakeHost::offering("0.2.0")).await;
+        assert_eq!(u.phase(), Phase::Ready { version: "0.2.0".into() });
+        u.found("0.3.0");
+        assert_eq!(u.phase(), Phase::Available { version: "0.3.0".into() });
+        let host = FakeHost::offering("0.3.0");
+        auto_fetch_with(&u, &host).await;
+        assert_eq!(host.fetched(), vec!["0.3.0".to_string()]);
+        assert_eq!(u.phase(), Phase::Ready { version: "0.3.0".into() });
+        assert!(n.sent().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_release_newer_than_the_found_one_is_fetched_instead() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = with_auto(&dir, &n, true);
+        u.found("0.2.0");
+        let host = FakeHost::offering("0.3.0");
+        auto_fetch_with(&u, &host).await;
+        assert_eq!(host.fetched(), vec!["0.3.0".to_string()]);
+        assert_eq!(u.phase(), Phase::Ready { version: "0.3.0".into() });
+    }
+
+    #[test]
+    fn the_menu_offers_restart_when_ready() {
+        assert_eq!(
+            menu_label(&Phase::Ready { version: "0.2.0".into() }, true),
+            Some(("Restart to Update to 0.2.0".into(), true))
+        );
+    }
+
+    #[tokio::test]
+    async fn clicking_ready_restarts_after_confirming_a_waiting_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = with_auto(&dir, &n, true);
+        u.found("0.2.0");
+        auto_fetch_with(&u, &FakeHost::offering("0.2.0")).await;
+        let declined = FakeHost::new(vec![vec!["a"]], vec![false], Ok(Some("0.2.0")));
+        restart_ready_with(&u, &declined).await;
+        assert_eq!(declined.asked.load(Ordering::SeqCst), 1);
+        assert!(!declined.applied.load(Ordering::SeqCst));
+        assert_eq!(u.phase(), Phase::Ready { version: "0.2.0".into() });
+        let accepted = FakeHost::new(vec![vec!["a"]], vec![true], Ok(Some("0.2.0")));
+        restart_ready_with(&u, &accepted).await;
+        assert!(accepted.applied.load(Ordering::SeqCst));
+        assert!(!accepted.downloaded.load(Ordering::SeqCst));
+        let nobody = FakeHost::offering("0.2.0");
+        restart_ready_with(&u, &nobody).await;
+        assert_eq!(nobody.asked.load(Ordering::SeqCst), 0);
+        assert!(nobody.applied.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn finds_the_app_bundle_of_the_running_binary() {
+        let exe = Path::new("/Applications/SnapToCursor.app/Contents/MacOS/snap-to-cursor");
+        assert_eq!(bundle_of(exe), Some(PathBuf::from("/Applications/SnapToCursor.app")));
+        assert_eq!(bundle_of(Path::new("/usr/local/bin/snap-to-cursor")), None);
+        assert_eq!(bundle_of(Path::new("/tmp/X.app/Contents/Resources/bin")), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_bundle_in_a_folder_it_cant_write_cant_replace_itself() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Apps");
+        let macos = folder.join("SnapToCursor.app/Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        let exe = macos.join("snap-to-cursor");
+        std::fs::write(&exe, "").unwrap();
+        assert!(can_replace_bundle(&exe));
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(!can_replace_bundle(&exe));
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = folder.join("SnapToCursor.app");
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(!can_replace_bundle(&exe));
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!can_replace_bundle(Path::new("/usr/local/bin/snap-to-cursor")));
+    }
+
+    /// Stands in for the computer in `try_quiet_restart`: idle time, busy signals and uptime.
+    struct FakeQuiet {
+        /// What each `idle` read returns, in order (the last repeats).
+        idle: Mutex<Vec<Option<Duration>>>,
+        busy: Busy,
+        since_start: Duration,
+        /// How many times `busy` was read.
+        busy_reads: AtomicUsize,
+    }
+
+    impl FakeQuiet {
+        fn new(idle: u64, busy: Busy, since_start: u64) -> FakeQuiet {
+            FakeQuiet {
+                idle: Mutex::new(vec![Some(Duration::from_secs(idle))]),
+                busy,
+                since_start: Duration::from_secs(since_start),
+                busy_reads: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl QuietHost for FakeQuiet {
+        fn idle(&self) -> Option<Duration> {
+            let mut reads = self.idle.lock().unwrap();
+            if reads.len() > 1 { reads.remove(0) } else { reads[0] }
+        }
+        fn busy(&self) -> Busy {
+            self.busy_reads.fetch_add(1, Ordering::SeqCst);
+            self.busy
+        }
+        fn since_start(&self) -> Duration {
+            self.since_start
+        }
+    }
+
+    /// "Install updates automatically" on, with 0.2.0 fetched and ready.
+    fn ready(dir: &tempfile::TempDir, notifier: &Arc<FakeNotifier>) -> Arc<Updates> {
+        let u = with_auto(dir, notifier, true);
+        u.found("0.2.0");
+        u.fetched("0.2.0");
+        assert_eq!(u.phase(), Phase::Ready { version: "0.2.0".into() });
+        u
+    }
+
+    fn quiet_restart(u: &Updates, quiet: &FakeQuiet, moment: Moment, since_wake: Option<u64>) -> (bool, bool) {
+        let host = FakeHost::offering("0.2.0");
+        let restarted =
+            try_quiet_restart(u, quiet, &host, moment, since_wake.map(Duration::from_secs));
+        (restarted, host.applied.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn restarts_at_launch_before_any_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = ready(&dir, &n);
+        let quiet = FakeQuiet::new(40, Busy::default(), 40);
+        assert_eq!(quiet_restart(&u, &quiet, Moment::Launch, None), (true, true));
+        assert!(n.sent().is_empty());
+    }
+
+    #[test]
+    fn waits_when_typing_after_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = ready(&dir, &n);
+        let quiet = FakeQuiet::new(3, Busy::default(), 40);
+        assert_eq!(quiet_restart(&u, &quiet, Moment::Launch, None), (false, false));
+    }
+
+    #[test]
+    fn restarts_after_ten_idle_minutes_even_with_settings_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = ready(&dir, &n);
+        let busy = Busy { window: true, ..Busy::default() };
+        let quiet = FakeQuiet::new(601, busy, 3600);
+        assert_eq!(quiet_restart(&u, &quiet, Moment::Idle, None), (true, true));
+        // The same open window keeps a launch or a wake waiting.
+        let quiet = FakeQuiet::new(601, busy, 60);
+        assert_eq!(quiet_restart(&u, &quiet, Moment::Launch, None), (false, false));
+        assert_eq!(quiet_restart(&u, &quiet, Moment::Wake, Some(30)), (false, false));
+    }
+
+    #[test]
+    fn restarts_on_wake_before_any_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = ready(&dir, &n);
+        let quiet = FakeQuiet::new(31, Busy::default(), 3600);
+        assert_eq!(quiet_restart(&u, &quiet, Moment::Wake, Some(30)), (true, true));
+        let typed = FakeQuiet::new(3, Busy::default(), 3600);
+        assert_eq!(quiet_restart(&u, &typed, Moment::Wake, Some(30)), (false, false));
+    }
+
+    #[test]
+    fn never_restarts_while_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = ready(&dir, &n);
+        let each: [fn(&mut Busy); 8] = [
+            |b| b.recording = true,
+            |b| b.picker = true,
+            |b| b.editor = true,
+            |b| b.export = true,
+            |b| b.agent_waiting = true,
+            |b| b.phone_upload = true,
+            |b| b.pairing = true,
+            |b| b.window = true,
+        ];
+        for (i, set) in each.iter().enumerate() {
+            let mut busy = Busy::default();
+            set(&mut busy);
+            // Quiet by every moment's measure.
+            let quiet = FakeQuiet::new(7200, busy, 60);
+            assert_eq!(quiet_restart(&u, &quiet, Moment::Launch, None), (false, false), "field {i}");
+            assert_eq!(quiet_restart(&u, &quiet, Moment::Wake, Some(30)), (false, false), "field {i}");
+            // An open window is forgotten after a long idle; nothing else is.
+            let idle = quiet_restart(&u, &quiet, Moment::Idle, None);
+            assert_eq!(idle, if busy.window { (true, true) } else { (false, false) }, "field {i}");
+        }
+    }
+
+    #[test]
+    fn a_shortcut_in_the_last_second_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = ready(&dir, &n);
+        // Quiet until the owner presses a shortcut: busy is read right before the restart, and
+        // only once, so the picker it opened wins.
+        let quiet = FakeQuiet::new(7200, Busy { picker: true, ..Busy::default() }, 3600);
+        assert_eq!(quiet_restart(&u, &quiet, Moment::Idle, None), (false, false));
+        assert_eq!(quiet.busy_reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn input_while_busy_is_read_keeps_the_restart_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = ready(&dir, &n);
+        for (moment, since_wake) in [(Moment::Idle, None), (Moment::Launch, None), (Moment::Wake, Some(30))] {
+            // Quiet at the first read; a key pressed while busy was read.
+            let quiet = FakeQuiet::new(7200, Busy::default(), 60);
+            *quiet.idle.lock().unwrap() = vec![Some(Duration::from_secs(7200)), Some(Duration::ZERO)];
+            assert_eq!(quiet_restart(&u, &quiet, moment, since_wake), (false, false), "{moment:?}");
+            assert_eq!(quiet.busy_reads.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn probes_often_only_while_an_update_waits_to_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = with_auto(&dir, &n, true);
+        assert_eq!(probe_every(&u), SLOW_PROBE);
+        u.found("0.2.0");
+        assert_eq!(probe_every(&u), SLOW_PROBE);
+        u.fetched("0.2.0");
+        assert_eq!(probe_every(&u), PROBE);
+        u.set_auto_install(false).unwrap();
+        assert_eq!(probe_every(&u), SLOW_PROBE);
+    }
+
+    #[test]
+    fn turning_the_setting_off_stops_the_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = ready(&dir, &n);
+        u.set_auto_install(false).unwrap();
+        let quiet = FakeQuiet::new(7200, Busy::default(), 3600);
+        assert_eq!(quiet_restart(&u, &quiet, Moment::Idle, None), (false, false));
+        assert_eq!(quiet.busy_reads.load(Ordering::SeqCst), 0);
+        // The fetched version is still offered by a click.
+        assert_eq!(
+            menu_label(&u.phase(), true),
+            Some(("Restart to Update to 0.2.0".to_string(), true))
+        );
+    }
+
+    #[test]
+    fn nothing_ready_nothing_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = with_auto(&dir, &n, true);
+        let quiet = FakeQuiet::new(7200, Busy::default(), 3600);
+        assert_eq!(quiet_restart(&u, &quiet, Moment::Idle, None), (false, false));
+        u.found("0.2.0");
+        assert_eq!(u.phase(), Phase::Available { version: "0.2.0".into() });
+        assert_eq!(quiet_restart(&u, &quiet, Moment::Idle, None), (false, false));
+    }
+
+    #[test]
+    fn a_click_already_restarting_keeps_the_quiet_moment_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = ready(&dir, &n);
+        let click = u.try_start_install();
+        assert!(click.is_some());
+        let quiet = FakeQuiet::new(7200, Busy::default(), 3600);
+        assert_eq!(quiet_restart(&u, &quiet, Moment::Idle, None), (false, false));
+        drop(click);
+        assert_eq!(quiet_restart(&u, &quiet, Moment::Idle, None), (true, true));
+    }
+
+    #[tokio::test]
+    async fn a_failed_install_at_a_quiet_moment_fetches_again_silently() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = ready(&dir, &n);
+        let host = FakeHost { apply_result: Err("installer failed".into()), ..FakeHost::offering("0.2.0") };
+        let quiet = FakeQuiet::new(7200, Busy::default(), 3600);
+        assert!(!try_quiet_restart(&u, &quiet, &host, Moment::Idle, None));
+        assert!(host.applied.load(Ordering::SeqCst));
+        assert!(n.sent().is_empty());
+        // Offered again, so the next check's fetch gets the installer again.
+        assert_eq!(u.phase(), Phase::Available { version: "0.2.0".into() });
+        let again = FakeHost::offering("0.2.0");
+        auto_fetch_with(&u, &again).await;
+        assert_eq!(u.phase(), Phase::Ready { version: "0.2.0".into() });
+        assert!(try_quiet_restart(&u, &quiet, &again, Moment::Idle, None));
+    }
+
+    #[tokio::test]
+    async fn a_failed_install_on_a_click_says_so_and_offers_it_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = ready(&dir, &n);
+        let host = FakeHost { apply_result: Err("installer failed".into()), ..FakeHost::offering("0.2.0") };
+        restart_ready_with(&u, &host).await;
+        assert_eq!(u.phase(), Phase::Available { version: "0.2.0".into() });
+        assert_eq!(
+            n.sent(),
+            vec![("SnapToCursor couldn't update".to_string(), "installer failed".to_string())]
+        );
+    }
+
+    #[test]
+    fn picks_launch_once_then_idle() {
+        let min = |m: u64| Duration::from_secs(m * 60);
+        assert_eq!(pick_moment(false, min(1)), Moment::Launch);
+        assert_eq!(pick_moment(true, min(1)), Moment::Idle);
+        assert_eq!(pick_moment(false, min(5)), Moment::Idle);
     }
 }
