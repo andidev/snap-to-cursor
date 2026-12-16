@@ -2598,6 +2598,7 @@ mod tests {
                 height: 400,
                 fps: 30,
                 audio,
+                sidecars_pending: false,
             })
         }
         fn video_ext(&self) -> &'static str {

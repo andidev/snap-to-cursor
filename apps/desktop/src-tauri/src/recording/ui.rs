@@ -2956,6 +2956,7 @@ mod tests {
                 height: 400,
                 fps: 30,
                 audio: Audio::None,
+                sidecars_pending: false,
             })
         }
         fn discard(&self) {}

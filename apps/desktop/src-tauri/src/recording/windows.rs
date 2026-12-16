@@ -409,6 +409,7 @@ impl Recorder for WinRecorder {
             } else {
                 Audio::None
             },
+            sidecars_pending: false,
         })
     }
 
