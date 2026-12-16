@@ -777,6 +777,8 @@ impl RecSession {
         timing.step("recorder");
         if let Err(e) = done {
             let mut st = self.lock();
+            // `gen` doesn't change on Stop, so this may flip the flag on a stopped take; harmless:
+            // nothing reads it after Stop.
             if let (true, Some(t)) = (st.gen == gen, st.take.as_mut()) {
                 let flag = match sound {
                     Sound::Mic => &mut t.mic_muted,

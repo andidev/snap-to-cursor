@@ -1585,7 +1585,7 @@ pub const SIDECARS_EVENT: &str = "recording://sidecars";
 fn follow_sidecars(app: AppHandle, rec: Arc<Recording>) {
     let mut rx = rec.session.subscribe_sidecars();
     let _ = std::thread::Builder::new()
-        .name("rec-sidecars".into())
+        .name("rec-sidecars-ui".into())
         .spawn(move || {
             while tauri::async_runtime::block_on(rx.changed()).is_ok() {
                 rx.borrow_and_update();
@@ -2678,7 +2678,10 @@ pub async fn recording_toggle_mic(app: AppHandle) -> Result<MicState, String> {
 #[tauri::command]
 pub async fn recording_toggle_mic_mute(app: AppHandle) -> Result<Pressed, String> {
     let emit_to = app.clone();
-    let pressed = blocking(&app, |r| r.session.toggle_mic().map_err(|e| format!("{e:#}"))).await?;
+    // A refused press emits too: the pill drops its stale mute at once.
+    let pressed = blocking(&app, |r| r.session.toggle_mic().map_err(|e| format!("{e:#}")))
+        .await
+        .and_then(|p| p);
     crate::recording::meter::kick();
     if let Some(r) = state(&emit_to) {
         let st = r.state(&crate::screenshot::display_frames());
@@ -2692,10 +2695,12 @@ pub async fn recording_toggle_mic_mute(app: AppHandle) -> Result<Pressed, String
 #[tauri::command]
 pub async fn recording_toggle_computer_audio_mute(app: AppHandle) -> Result<Pressed, String> {
     let emit_to = app.clone();
+    // A refused press emits too: the pill drops its stale mute at once.
     let pressed = blocking(&app, |r| {
         r.session.toggle_computer_audio().map_err(|e| format!("{e:#}"))
     })
-    .await?;
+    .await
+    .and_then(|p| p);
     if let Some(r) = state(&emit_to) {
         let st = r.state(&crate::screenshot::display_frames());
         let _ = emit_to.emit(STATE_EVENT, &st);

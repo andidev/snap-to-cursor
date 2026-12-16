@@ -1056,7 +1056,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(ms));
         }
-        let info = stop_and_write(&r);
+        let info = stop_and_write(r);
         let (frames, bounds, other) = drain(&rx);
         assert!(other.is_empty(), "unexpected events: {other:?}");
         eprintln!(
