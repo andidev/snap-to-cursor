@@ -53,6 +53,8 @@ interface Trim {
 }
 
 const ESC_AGAIN_EVENT = "recording://esc-again";
+/** How long the "Press Esc again" warning shows: Rust's `ESC_AGAIN_MS`, after which Esc asks again. */
+const ESC_AGAIN_MS = 3000;
 /** How long the Discard button waits, red, for the click that confirms. */
 const DISCARD_ASK_MS = 3000;
 const FINISH_REQUEST_EVENT = "recording://finish-request";
@@ -131,6 +133,16 @@ export default function VideoEditor() {
   const dragFrom = useRef<Trim | null>(null);
 
   const [escArmed, setEscArmed] = useState(false);
+  const escTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Rust asked for a second Esc: the warning shows for as long as one counts. */
+  const armEsc = useCallback(() => {
+    setEscArmed(true);
+    if (escTimer.current) clearTimeout(escTimer.current);
+    escTimer.current = setTimeout(() => setEscArmed(false), ESC_AGAIN_MS);
+  }, []);
+  useEffect(() => () => {
+    if (escTimer.current) clearTimeout(escTimer.current);
+  }, []);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   /** Done or Esc closed the recording: the app is closing this window. */
@@ -167,7 +179,7 @@ export default function VideoEditor() {
         if (i.failed) setError(t("rec-save-failed", { error: i.failed }));
       })
       .catch((e) => setError(String(e)));
-    const un = listen(ESC_AGAIN_EVENT, () => setEscArmed(true));
+    const un = listen(ESC_AGAIN_EVENT, armEsc);
     const finish = listen(FINISH_REQUEST_EVENT, () => void doneRef.current(true));
     const resize = () => setView({ w: window.innerWidth, h: window.innerHeight });
     window.addEventListener("resize", resize);
@@ -402,13 +414,13 @@ export default function VideoEditor() {
       // The app decides on the trim it has: the last one sent must be saved first.
       await saving.current.catch(() => {});
       const ask = await invoke<string>("recording_esc");
-      if (ask === "esc_again") setEscArmed(true);
+      if (ask === "esc_again") armEsc();
       // Discarded, or a reopened recording closed: the app closes the window.
       else setGone(true);
     } catch (e) {
       setError(String(e));
     }
-  }, [busy, gone, init]);
+  }, [busy, gone, init, armEsc]);
 
   /** The Discard button was clicked once: it says "Discard?" and the next click discards. */
   const [discardAsked, setDiscardAsked] = useState(false);
