@@ -653,12 +653,17 @@ pub fn run() {
                 updates::self_update_supported(),
                 paths.update_file.clone(),
             );
-            // "Updated to X", once, on the first launch of a newer version.
-            let updated_to = updates::note_launch(
-                &paths.last_version_file,
-                env!("CARGO_PKG_VERSION"),
-                &*crate::notify::app_notifier(app.handle()),
-            );
+            // "Updated to X", once, on the first launch of a newer version. Release builds
+            // only: debug and e2e builds neither announce nor rewrite `last-version`.
+            let updated_to = if updates::should_check(cfg!(debug_assertions)) {
+                updates::note_launch(
+                    &paths.last_version_file,
+                    env!("CARGO_PKG_VERSION"),
+                    &*crate::notify::app_notifier(app.handle()),
+                )
+            } else {
+                None
+            };
             settings_state.updates = app_updates.clone();
             let tray_queue = queue.clone();
             let notifier = crate::notify::app_notifier(app.handle());
