@@ -923,6 +923,10 @@ pub fn setup(
         "recording: {} interrupted recording(s) marked failed",
         recovered.len()
     );
+    let removed = crate::recording::sidecar::remove_leftovers(&store.captures_dir());
+    if removed > 0 {
+        eprintln!("recording: removed {removed} leftover sound file(s)");
+    }
     let settings = RecordingSettings::load(&data_dir.join(RECORDING_FILE));
     let recorder = platform_recorder(&crate::config::Paths::under(data_dir).screencast_token_file);
     let session = RecSession::new(
