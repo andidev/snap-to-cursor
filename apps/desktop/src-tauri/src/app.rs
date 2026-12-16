@@ -638,6 +638,8 @@ pub fn run() {
             );
             settings_state.phone_name = phone_name.clone();
             settings_state.queue = queue.clone();
+            // When the app started, for the update's launch moment (`updates::run`).
+            let started = std::time::Instant::now();
             let app_updates = Updates::new(
                 env!("CARGO_PKG_VERSION"),
                 paths.update_notified_file.clone(),
@@ -882,7 +884,7 @@ pub fn run() {
                 });
             }
             if updates::should_check(cfg!(debug_assertions)) {
-                tauri::async_runtime::spawn(updates::run(app.handle().clone(), app_updates));
+                tauri::async_runtime::spawn(updates::run(app.handle().clone(), app_updates, started));
             }
 
             let mut tray = TrayIconBuilder::with_id(crate::recording::ui::TRAY_ID)
