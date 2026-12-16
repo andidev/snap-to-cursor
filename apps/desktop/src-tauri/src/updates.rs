@@ -238,6 +238,9 @@ pub struct Updates {
     announce: Mutex<()>,
     /// Set while an install runs, so a second click (menu and Settings) can't start another.
     installing: AtomicBool,
+    /// True while `auto_fetch_with` runs (cleared after its install guard), so a click
+    /// meanwhile waits for it instead of being dropped.
+    auto_fetching: watch::Sender<bool>,
     /// See `self_update_supported`.
     self_update: bool,
     config_file: PathBuf,
@@ -272,6 +275,7 @@ impl Updates {
             phase: watch::Sender::new(Phase::Idle),
             announce: Mutex::new(()),
             installing: AtomicBool::new(false),
+            auto_fetching: watch::Sender::new(false),
             self_update,
             config_file,
             config,
@@ -568,12 +572,18 @@ pub trait InstallHost: Send + Sync {
 /// owner: a failure is logged and retried at the next check. An install the app can't replace
 /// by itself is announced instead, for today's click.
 pub async fn auto_fetch_with(updates: &Updates, host: &dyn InstallHost) {
-    let Some(_installing) = updates.try_start_install() else {
+    let Some(installing) = updates.try_start_install() else {
         return;
     };
+    // Fields drop in order: the install guard first, then the flag a waiting click watches.
+    let _held = (installing, AutoFetching::start(updates));
     let Phase::Available { version: offered } = updates.phase() else {
         return;
     };
+    if !updates.auto_install() {
+        // Turned off since the check: today's offer, announced once per version.
+        return updates.found_with(&offered, Announce::Notify);
+    }
     if !host.can_replace_self() {
         return updates.offer(&offered, Some(Announce::Notify));
     }
@@ -587,6 +597,35 @@ pub async fn auto_fetch_with(updates: &Updates, host: &dyn InstallHost) {
     match host.fetch().await {
         Ok(()) => updates.fetched(&version),
         Err(e) => updates.fetch_failed(&version, &e),
+    }
+}
+
+/// Marks an automatic fetch as running until dropped.
+struct AutoFetching<'a>(&'a Updates);
+
+impl<'a> AutoFetching<'a> {
+    fn start(updates: &'a Updates) -> AutoFetching<'a> {
+        updates.auto_fetching.send_replace(true);
+        AutoFetching(updates)
+    }
+}
+
+impl Drop for AutoFetching<'_> {
+    fn drop(&mut self) {
+        self.0.auto_fetching.send_replace(false);
+    }
+}
+
+/// The owner clicked the update (menu, Settings or the check's dialog). A click during an
+/// automatic fetch waits for it, then restarts into what it fetched, or installs as today
+/// when the fetch didn't finish.
+pub async fn install_clicked_with(updates: &Updates, host: &dyn InstallHost) {
+    let mut fetching = updates.auto_fetching.subscribe();
+    let _ = fetching.wait_for(|running| !*running).await;
+    if matches!(updates.phase(), Phase::Ready { .. }) {
+        restart_ready_with(updates, host).await;
+    } else {
+        install_with(updates, host).await;
     }
 }
 
@@ -916,11 +955,7 @@ pub fn start_install(app: AppHandle, updates: Arc<Updates>, queue: Arc<Queue>) {
 
 pub async fn install(app: AppHandle, updates: Arc<Updates>, queue: Arc<Queue>) {
     let host = installer(&app).unwrap_or_else(|| Arc::new(TauriInstallHost::new(app, queue)));
-    if matches!(updates.phase(), Phase::Ready { .. }) {
-        restart_ready_with(&updates, &*host).await;
-    } else {
-        install_with(&updates, &*host).await;
-    }
+    install_clicked_with(&updates, &*host).await;
 }
 
 #[cfg(test)]
@@ -1192,6 +1227,8 @@ mod tests {
         /// The version each `fetch` fetched.
         fetched: Mutex<Vec<String>>,
         applied: AtomicBool,
+        /// When set, `fetch` waits for it.
+        gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     }
 
     impl FakeHost {
@@ -1209,6 +1246,7 @@ mod tests {
                 fetch_results: Mutex::new(vec![Ok(())]),
                 fetched: Mutex::new(vec![]),
                 applied: AtomicBool::new(false),
+                gate: Mutex::new(None),
             }
         }
 
@@ -1254,7 +1292,13 @@ mod tests {
                     self.fetched.lock().unwrap().push(v.clone());
                 }
             }
-            Box::pin(async move { result })
+            let gate = self.gate.lock().unwrap().take();
+            Box::pin(async move {
+                if let Some(gate) = gate {
+                    let _ = gate.await;
+                }
+                result
+            })
         }
         fn apply_and_restart(&self) {
             self.applied.store(true, Ordering::SeqCst);
@@ -1530,10 +1574,83 @@ mod tests {
         let u = updates(&dir, &n);
         u.found("0.2.0");
         let host = FakeHost::offering("0.2.0");
+        auto_fetch_with(&u, &host).await;
         assert_eq!(n.sent().len(), 1);
         assert_eq!(n.sent()[0].0, "SnapToCursor 0.2.0 is available");
         assert_eq!(u.phase(), Phase::Available { version: "0.2.0".into() });
         assert!(host.fetched().is_empty());
+        assert!(!host.downloaded.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn turning_auto_off_before_the_fetch_starts_announces_instead() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = with_auto(&dir, &n, true);
+        u.found("0.2.0");
+        assert!(n.sent().is_empty());
+        u.set_auto_install(false).unwrap();
+        let host = FakeHost::offering("0.2.0");
+        auto_fetch_with(&u, &host).await;
+        assert!(host.fetched().is_empty());
+        assert_eq!(u.phase(), Phase::Available { version: "0.2.0".into() });
+        assert_eq!(n.sent().len(), 1);
+        assert_eq!(n.sent()[0].0, "SnapToCursor 0.2.0 is available");
+    }
+
+    #[tokio::test]
+    async fn a_click_during_an_automatic_fetch_restarts_once_it_is_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = with_auto(&dir, &n, true);
+        u.found("0.2.0");
+        let host = Arc::new(FakeHost::offering("0.2.0"));
+        let (release, gate) = tokio::sync::oneshot::channel();
+        *host.gate.lock().unwrap() = Some(gate);
+        let fetch = tokio::spawn({
+            let (u, host) = (u.clone(), host.clone());
+            async move { auto_fetch_with(&u, &*host).await }
+        });
+        tokio::task::yield_now().await;
+        assert_eq!(u.phase(), Phase::Downloading { version: "0.2.0".into() });
+        let click = tokio::spawn({
+            let (u, host) = (u.clone(), host.clone());
+            async move { install_clicked_with(&u, &*host).await }
+        });
+        tokio::task::yield_now().await;
+        assert!(!host.applied.load(Ordering::SeqCst));
+        release.send(()).unwrap();
+        fetch.await.unwrap();
+        click.await.unwrap();
+        assert!(host.applied.load(Ordering::SeqCst));
+        assert!(!host.downloaded.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_click_during_a_failed_automatic_fetch_installs_as_today() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = with_auto(&dir, &n, true);
+        u.found("0.2.0");
+        let host = Arc::new(FakeHost::offering("0.2.0"));
+        *host.fetch_results.lock().unwrap() = vec![Err("network".into())];
+        let (release, gate) = tokio::sync::oneshot::channel();
+        *host.gate.lock().unwrap() = Some(gate);
+        let fetch = tokio::spawn({
+            let (u, host) = (u.clone(), host.clone());
+            async move { auto_fetch_with(&u, &*host).await }
+        });
+        tokio::task::yield_now().await;
+        let click = tokio::spawn({
+            let (u, host) = (u.clone(), host.clone());
+            async move { install_clicked_with(&u, &*host).await }
+        });
+        tokio::task::yield_now().await;
+        release.send(()).unwrap();
+        fetch.await.unwrap();
+        click.await.unwrap();
+        assert!(host.downloaded.load(Ordering::SeqCst));
+        assert!(host.restarted.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
