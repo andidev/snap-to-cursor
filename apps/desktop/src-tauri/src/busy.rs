@@ -77,11 +77,15 @@ pub fn gather(app: &AppHandle) -> Busy {
     Busy {
         recording: crate::recording::ui::holds_paste(app),
         picker: crate::screenshot::ui::picker_open(),
-        // A stopped take is Editing a moment before its editor window is built: it counts.
+        // A stopped take is Editing, and a screenshot pick is under way, a moment before the
+        // editor window is built (the picker's overlays are already hidden): both count.
         editor: crate::app::editor_open()
             || rec
                 .as_ref()
-                .is_some_and(|s| s.current_phase() == Phase::Editing),
+                .is_some_and(|s| s.current_phase() == Phase::Editing)
+            || app
+                .try_state::<Arc<crate::screenshot::session::Session>>()
+                .is_some_and(|s| s.active()),
         export: rec.as_ref().is_some_and(|s| s.exports_running()),
         agent_waiting: settings
             .as_ref()
