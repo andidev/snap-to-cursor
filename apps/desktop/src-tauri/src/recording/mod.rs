@@ -5,6 +5,7 @@ pub mod model;
 pub mod motion;
 pub mod settings;
 pub mod tap;
+pub mod timing;
 #[cfg(test)]
 pub(crate) mod test_tone;
 // Used by the Mac, Windows and Linux recorders.

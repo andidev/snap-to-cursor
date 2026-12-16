@@ -447,6 +447,20 @@ pub struct RecSession {
     jobs_running: AtomicUsize,
     /// Every end goes to every subscriber, none dropped (two jobs can end close together).
     export_subs: Mutex<EndSubscribers>,
+    /// Held through a mute or unmute, taken before the state: presses reach the recorder in
+    /// the order they changed the state, while the state itself is free meanwhile.
+    muting: Mutex<()>,
+    /// True while a stop finishes the take's file (before the editor opens), for the pill.
+    stopping_tx: watch::Sender<bool>,
+}
+
+/// Says the stop is over when dropped, however it ended.
+struct Stopping<'a>(&'a watch::Sender<bool>);
+
+impl Drop for Stopping<'_> {
+    fn drop(&mut self) {
+        self.0.send_replace(false);
+    }
 }
 
 impl RecSession {
@@ -511,6 +525,8 @@ impl RecSession {
             phase_tx: watch::channel(Phase::Idle).0,
             jobs_running: AtomicUsize::new(0),
             export_subs: Mutex::new(EndSubscribers::default()),
+            muting: Mutex::new(()),
+            stopping_tx: watch::channel(false).0,
         })
     }
 
@@ -589,6 +605,12 @@ impl RecSession {
     /// Every phase change, for the UI.
     pub fn subscribe(&self) -> watch::Receiver<Phase> {
         self.phase_tx.subscribe()
+    }
+
+    /// Whether a stop is finishing the take's file: true from the stop's start until the
+    /// session has moved on (the editor, an export or Idle).
+    pub fn subscribe_stopping(&self) -> watch::Receiver<bool> {
+        self.stopping_tx.subscribe()
     }
 
     /// Recorded time so far, paused time left out.
@@ -706,6 +728,7 @@ impl RecSession {
     /// The pill's Mic button (and hotkey), while recording or paused: mutes the take's mic or
     /// unmutes it, or, with the mic off (or lost), turns it on from the settings' mic.
     pub fn toggle_mic(&self) -> anyhow::Result<Pressed> {
+        let muting = self.muting.lock().unwrap_or_else(|e| e.into_inner());
         let mut st = self.lock();
         anyhow::ensure!(
             matches!(st.phase, Phase::Recording | Phase::Paused),
@@ -713,11 +736,51 @@ impl RecSession {
         );
         let t = st.take.as_mut().ok_or_else(|| anyhow::anyhow!("Nothing is recording"))?;
         if !t.mic {
+            drop(muting);
             return self.press_mic_on(st);
         }
-        let muted = !t.mic_muted;
-        self.recorder.set_mic_muted(muted)?;
-        t.mic_muted = muted;
+        self.mute(st, Sound::Mic)
+    }
+
+    /// Mutes or unmutes `sound`, which the take has. The state says so at once and the
+    /// recorder follows without the session held (on macOS a mute ends the file's segment and
+    /// starts the next, which takes a moment): the pill, the meter and the ticker go on
+    /// meanwhile. If the recorder refuses, the state goes back. The caller holds `muting`.
+    fn mute(&self, mut st: MutexGuard<'_, State>, sound: Sound) -> anyhow::Result<Pressed> {
+        let gen = st.gen;
+        let t = st.take.as_mut().ok_or_else(|| anyhow::anyhow!("Nothing is recording"))?;
+        let flag = match sound {
+            Sound::Mic => &mut t.mic_muted,
+            Sound::Computer => &mut t.computer_audio_muted,
+        };
+        let muted = !*flag;
+        *flag = muted;
+        drop(st);
+        let mut timing = super::timing::Timing::new(match (sound, muted) {
+            (Sound::Mic, true) => "mute mic",
+            (Sound::Mic, false) => "unmute mic",
+            (Sound::Computer, true) => "mute computer audio",
+            (Sound::Computer, false) => "unmute computer audio",
+        });
+        let done = match sound {
+            Sound::Mic => self.recorder.set_mic_muted(muted),
+            Sound::Computer => self.recorder.set_computer_audio_muted(muted),
+        };
+        timing.step("recorder");
+        if let Err(e) = done {
+            let mut st = self.lock();
+            if let (true, Some(t)) = (st.gen == gen, st.take.as_mut()) {
+                let flag = match sound {
+                    Sound::Mic => &mut t.mic_muted,
+                    Sound::Computer => &mut t.computer_audio_muted,
+                };
+                // Unless something else set it since (a lost source unmutes).
+                if *flag == muted {
+                    *flag = !muted;
+                }
+            }
+            return Err(e);
+        }
         Ok(if muted { Pressed::Muted } else { Pressed::Unmuted })
     }
 
@@ -918,6 +981,7 @@ impl RecSession {
     /// The pill's Speaker button, while recording or paused: mutes the take's computer audio
     /// or unmutes it, or, with it off, turns it on.
     pub fn toggle_computer_audio(&self) -> anyhow::Result<Pressed> {
+        let muting = self.muting.lock().unwrap_or_else(|e| e.into_inner());
         let mut st = self.lock();
         anyhow::ensure!(
             matches!(st.phase, Phase::Recording | Phase::Paused),
@@ -925,12 +989,10 @@ impl RecSession {
         );
         let t = st.take.as_mut().ok_or_else(|| anyhow::anyhow!("Nothing is recording"))?;
         if !t.computer_audio {
+            drop(muting);
             return self.turn_on(st, Sound::Computer);
         }
-        let muted = !t.computer_audio_muted;
-        self.recorder.set_computer_audio_muted(muted)?;
-        t.computer_audio_muted = muted;
-        Ok(if muted { Pressed::Muted } else { Pressed::Unmuted })
+        self.mute(st, Sound::Computer)
     }
 
     /// The ready state's area resized (Ready or Countdown only).
@@ -1181,8 +1243,13 @@ impl RecSession {
             matches!(st.phase, Phase::Recording | Phase::Paused),
             "Nothing is recording"
         );
+        self.stopping_tx.send_replace(true);
+        let _stopping = Stopping(&self.stopping_tx);
         let mut take = st.take.take().expect("a take while recording");
-        let info = match self.recorder.stop() {
+        let mut timing = super::timing::Timing::new("stop");
+        let stopped = self.recorder.stop();
+        timing.step("recorder");
+        let info = match stopped {
             Ok(info) => info,
             Err(e) => {
                 // Never silent: the record, the toast and the tray all say it failed.
@@ -1223,6 +1290,7 @@ impl RecSession {
                 eprintln!("writing the tap index failed: {e}");
             }
         }
+        timing.step("tap");
         let audio = info.audio;
         // A source whose turn-on the stop overtook: the recorder has it, the session never saw
         // it open. It counts from the press.
@@ -1260,6 +1328,7 @@ impl RecSession {
                 eprintln!("writing {LEVELS_FILE} failed: {e}");
             }
         }
+        timing.step("record");
         st.disk_warning = false;
         if take.skip_editor {
             let mut format = self.settings.get().format;
@@ -1297,9 +1366,11 @@ impl RecSession {
         if let Err(e) = self.deliver.clipboard_file(&info.path) {
             eprintln!("copying the take failed: {e:#}");
         }
+        timing.step("clipboard");
         let init = take.init();
         st.take = Some(take);
         self.set_phase(st, Phase::Editing);
+        timing.step("editing");
         Ok(StopOutcome::Editing(init))
     }
 
@@ -2400,9 +2471,26 @@ mod tests {
         opened: Mutex<Option<Opened>>,
         /// `add_mic` and `add_computer_audio` first say so on the first, then wait on the second.
         add_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+        /// A mute or unmute first says so on the first, then waits on the second.
+        mute_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+        /// `set_mic_muted` and `set_computer_audio_muted` fail with this.
+        fail_mute: Mutex<Option<String>>,
     }
 
     impl FakeRecorder {
+        /// A mute's wait (see `mute_gate`), then its failure if set.
+        fn muting(&self) -> anyhow::Result<()> {
+            let gate = self.mute_gate.lock().unwrap().take();
+            if let Some((entered, go)) = gate {
+                let _ = entered.send(());
+                let _ = go.recv();
+            }
+            if let Some(why) = self.fail_mute.lock().unwrap().clone() {
+                anyhow::bail!("{why}");
+            }
+            Ok(())
+        }
+
         /// A turn-on's wait (see `add_gate`), then its failure if set.
         fn adding(&self) -> anyhow::Result<()> {
             let gate = self.add_gate.lock().unwrap().take();
@@ -2474,10 +2562,12 @@ mod tests {
             Ok(())
         }
         fn set_mic_muted(&self, muted: bool) -> anyhow::Result<()> {
+            self.muting()?;
             self.muted.lock().unwrap().push(muted);
             Ok(())
         }
         fn set_computer_audio_muted(&self, muted: bool) -> anyhow::Result<()> {
+            self.muting()?;
             self.computer_muted.lock().unwrap().push(muted);
             Ok(())
         }
@@ -3402,6 +3492,95 @@ mod tests {
         let t = std::thread::spawn(move || press(&s));
         entered.recv().unwrap();
         (t, go)
+    }
+
+    /// Starts `press` on another thread and waits until the recorder is muting (`mute_gate`);
+    /// returns the press and the sender that lets the mute finish.
+    fn mute_held(
+        r: &Rig,
+        press: fn(&RecSession) -> anyhow::Result<Pressed>,
+    ) -> (std::thread::JoinHandle<anyhow::Result<Pressed>>, mpsc::Sender<()>) {
+        let (entered_tx, entered) = mpsc::channel();
+        let (go, go_rx) = mpsc::channel();
+        *r.rec.mute_gate.lock().unwrap() = Some((entered_tx, go_rx));
+        let s = r.s.clone();
+        let t = std::thread::spawn(move || press(&s));
+        entered.recv().unwrap();
+        (t, go)
+    }
+
+    #[test]
+    fn the_session_is_not_held_while_a_source_mutes() {
+        let r = rig();
+        r.settings
+            .update(|c| {
+                c.mic_device = Some("usb-1".into());
+                c.computer_audio = true;
+            })
+            .unwrap();
+        start(&r);
+        let (t, go) = mute_held(&r, RecSession::toggle_mic);
+        // The state says muted at once, and reads don't wait on the recorder.
+        assert!(r.s.recording_mic_muted());
+        let _ = r.s.elapsed_ms();
+        go.send(()).unwrap();
+        assert_eq!(t.join().unwrap().unwrap(), Pressed::Muted);
+        assert!(r.s.recording_mic_muted());
+        let (t, go) = mute_held(&r, RecSession::toggle_computer_audio);
+        assert!(r.s.recording_computer_audio_muted());
+        go.send(()).unwrap();
+        assert_eq!(t.join().unwrap().unwrap(), Pressed::Muted);
+        assert_eq!(*r.rec.muted.lock().unwrap(), vec![true]);
+        assert_eq!(*r.rec.computer_muted.lock().unwrap(), vec![true]);
+    }
+
+    #[test]
+    fn a_stop_says_it_is_stopping_until_it_is_done() {
+        let r = rig();
+        let mut rx = r.s.subscribe_stopping();
+        start(&r);
+        assert!(!*rx.borrow_and_update());
+        r.s.stop().unwrap();
+        // It went true, then false again.
+        assert!(rx.has_changed().unwrap());
+        assert!(!*rx.borrow_and_update());
+        // A failed stop ends it too.
+        r.s.done(Format::Mp4).ok();
+        start(&r);
+        *r.rec.fail_stop.lock().unwrap() = Some("no".into());
+        assert!(r.s.stop().is_err());
+        assert!(!*rx.borrow());
+    }
+
+    #[test]
+    fn a_mute_the_recorder_refuses_is_undone() {
+        let r = rig();
+        r.settings
+            .update(|c| c.mic_device = Some("usb-1".into()))
+            .unwrap();
+        start(&r);
+        *r.rec.fail_mute.lock().unwrap() = Some("no".into());
+        assert!(r.s.toggle_mic().is_err());
+        assert!(!r.s.recording_mic_muted());
+    }
+
+    #[test]
+    fn presses_in_a_row_reach_the_recorder_in_order() {
+        let r = rig();
+        r.settings
+            .update(|c| c.mic_device = Some("usb-1".into()))
+            .unwrap();
+        start(&r);
+        let (first, go) = mute_held(&r, RecSession::toggle_mic);
+        let s = r.s.clone();
+        let second = std::thread::spawn(move || s.toggle_mic());
+        // The second waits for the first, so the recorder ends as the session says.
+        std::thread::sleep(Duration::from_millis(50));
+        go.send(()).unwrap();
+        assert_eq!(first.join().unwrap().unwrap(), Pressed::Muted);
+        assert_eq!(second.join().unwrap().unwrap(), Pressed::Unmuted);
+        assert_eq!(*r.rec.muted.lock().unwrap(), vec![true, false]);
+        assert!(!r.s.recording_mic_muted());
     }
 
     #[test]

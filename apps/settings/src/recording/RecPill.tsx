@@ -69,6 +69,41 @@ function usePillTips() {
   return { tip, hover };
 }
 
+/**
+ * Muted as pressed, before the app says so: switching a source in the take's file takes the
+ * app a moment, and the icon shouldn't wait for it. Each press holds its guess until its
+ * command ends; by then the app's state says how it went (back as it was when it failed).
+ */
+type Guess = { mic?: boolean; computer?: boolean };
+
+function useMuteGuess() {
+  const [guess, setGuess] = useState<Guess>({});
+  const press = (which: keyof Guess, muted: boolean, cmd: string) => {
+    setGuess((g) => ({ ...g, [which]: muted }));
+    void invoke(cmd)
+      .catch(() => {})
+      .finally(() => setGuess((g) => (g[which] === muted ? { ...g, [which]: undefined } : g)));
+  };
+  return { guess, press };
+}
+
+/**
+ * True from a stop until the editor opens: finishing the take's file takes a moment. Set by
+ * this pill's Stop at once, and by the app for any other stop (the shortcut, the tray, a lost
+ * source).
+ */
+function useStopping(live: boolean) {
+  const [stopping, setStopping] = useState(false);
+  useEffect(() => {
+    const un = listen<boolean>("recording://stopping", (e) => setStopping(e.payload));
+    return () => void un.then((f) => f());
+  }, []);
+  useEffect(() => {
+    if (!live) setStopping(false);
+  }, [live]);
+  return [stopping, setStopping] as const;
+}
+
 /** How far a press moves before it is a drag, not a click, in points. */
 const DRAG_SLOP = 4;
 
@@ -155,13 +190,15 @@ export default function RecPill() {
   const elapsed = useElapsed(s, phase === "recording");
   const tips = usePillTips();
   const drag = usePillDrag(!s?.pill, () => tips.hover(null));
+  const { guess, press } = useMuteGuess();
+  const [stopping, setStopping] = useStopping(live);
   // The question goes with the recording.
   useEffect(() => {
     if (!live) setAsking(null);
   }, [live]);
-  // A tip goes when its button does: the take ends or a question takes the pill.
+  // A tip goes when its button does: the take ends, a question or Saving takes the pill.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => tips.hover(null), [live, asking]);
+  useEffect(() => tips.hover(null), [live, asking, stopping]);
 
   if (!s || !live) return null;
   const onOver = (e: React.MouseEvent) => {
@@ -175,6 +212,13 @@ export default function RecPill() {
       .catch(() => {});
   };
   const run = (cmd: string) => void invoke(cmd).catch(() => {});
+  const stop = () => {
+    setStopping(true);
+    setAsking(null);
+    run("recording_stop");
+  };
+  const micMuted = guess.mic ?? !!s.mic_muted;
+  const computerMuted = guess.computer ?? !!s.computer_audio_muted;
   const pc = isPc();
   const tip = (name: string, k: Parameters<typeof takeKey>[0]) => ({ "data-tip": name, "data-keys": takeKey(k, pc) });
   // A take's first seconds: Esc alone goes back to the area (Rust holds Esc that long). It says
@@ -183,7 +227,7 @@ export default function RecPill() {
   // hover tip is up. The Esc note and the start hint (a source is off) come one after the other:
   // every take opens Rust's Esc window, so the Esc note has the first seconds and the hint the
   // seconds after.
-  const noTip = !asking && !tips.tip;
+  const noTip = !asking && !stopping && !tips.tip;
   const audioNote = noTip && s.audio_note
     ? s.audio_note === "mic_failed"
       ? t("rec-mic-failed")
@@ -252,7 +296,16 @@ export default function RecPill() {
             )}
           </span>
         )}
-        {asking ? (
+        {stopping ? (
+          <span
+            data-testid="saving"
+            role="status"
+            className="pointer-events-none flex h-[26px] items-center gap-2 px-[9px] font-semibold"
+          >
+            <span className="h-3 w-3 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+            {t("rec-saving")}
+          </span>
+        ) : asking ? (
           <>
             <span className="pointer-events-none flex h-[26px] items-center px-[7px] font-semibold tabular-nums">
               {asked(asking, time, t).text}
@@ -275,7 +328,7 @@ export default function RecPill() {
           </>
         ) : (
           <>
-            <button type="button" aria-label={t("rec-stop")} data-tip={t("rec-stop")} data-keys={s.shortcut ? shortcutSymbols(s.shortcut) : undefined} className={DARK_BTN} onClick={() => run("recording_stop")}>
+            <button type="button" aria-label={t("rec-stop")} data-tip={t("rec-stop")} data-keys={s.shortcut ? shortcutSymbols(s.shortcut) : undefined} className={DARK_BTN} onClick={stop}>
               <span className="h-2.5 w-2.5 rounded-[2px] bg-[#ff453a]" />
               <span
                 data-testid="rec-time"
@@ -295,36 +348,42 @@ export default function RecPill() {
             {/* Off (never on, didn't open, or lost): crossed out; a press turns it on. */}
             <button
               type="button"
-              aria-label={!s.mic ? t("rec-mic-off") : s.mic_muted ? t("rec-unmute") : t("rec-mute")}
-              aria-pressed={!s.mic || !!s.mic_muted}
-              {...tip(!s.mic ? t("rec-mic-off") : s.mic_muted ? t("rec-unmute") : t("rec-mute"), "mic")}
-              className={`${DARK_BTN} ${!s.mic || s.mic_muted ? "!text-hud-warn" : ""}`}
-              onClick={() => run("recording_toggle_mic_mute")}
+              aria-label={!s.mic ? t("rec-mic-off") : micMuted ? t("rec-unmute") : t("rec-mute")}
+              aria-pressed={!s.mic || micMuted}
+              {...tip(!s.mic ? t("rec-mic-off") : micMuted ? t("rec-unmute") : t("rec-mute"), "mic")}
+              className={`${DARK_BTN} ${!s.mic || micMuted ? "!text-hud-warn" : ""}`}
+              onClick={() =>
+                s.mic ? press("mic", !micMuted, "recording_toggle_mic_mute") : run("recording_toggle_mic_mute")
+              }
             >
               {/* Mute while recording: the live level fills the icon until it is muted. */}
-              {!s.mic || s.mic_muted ? I.micOff : <MicLevel />}
+              {!s.mic || micMuted ? I.micOff : <MicLevel />}
             </button>
             <button
               type="button"
               aria-label={
                 !s.computer_audio
                   ? t("rec-computer-audio-off")
-                  : s.computer_audio_muted
+                  : computerMuted
                     ? t("rec-unmute-computer-audio")
                     : t("rec-mute-computer-audio")
               }
-              aria-pressed={!s.computer_audio || !!s.computer_audio_muted}
+              aria-pressed={!s.computer_audio || computerMuted}
               data-tip={
                 !s.computer_audio
                   ? t("rec-computer-audio-off")
-                  : s.computer_audio_muted
+                  : computerMuted
                     ? t("rec-unmute-computer-audio")
                     : t("rec-mute-computer-audio")
               }
-              className={`${DARK_BTN} ${!s.computer_audio || s.computer_audio_muted ? "!text-hud-warn" : ""}`}
-              onClick={() => run("recording_toggle_computer_audio_mute")}
+              className={`${DARK_BTN} ${!s.computer_audio || computerMuted ? "!text-hud-warn" : ""}`}
+              onClick={() =>
+                s.computer_audio
+                  ? press("computer", !computerMuted, "recording_toggle_computer_audio_mute")
+                  : run("recording_toggle_computer_audio_mute")
+              }
             >
-              {!s.computer_audio || s.computer_audio_muted ? I.speakerOff : I.speaker}
+              {!s.computer_audio || computerMuted ? I.speakerOff : I.speaker}
             </button>
             <span className="mx-0.5 h-4 w-px bg-hud-sep" />
             <button

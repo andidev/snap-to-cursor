@@ -368,6 +368,7 @@ rec-keep-recording = Continuer l’enregistrement
 # Keep <key> and </key> around the key's name.
 rec-esc-goes-back = <key>Esc</key> pour rechoisir la zone
 rec-stop = Arrêter
+rec-saving = Enregistrement…
 rec-low-disk = Peu d’espace
 rec-low-disk-hint = Espace disque faible : s’arrête de lui-même sous 500 Mo
 rec-mute = Couper le micro

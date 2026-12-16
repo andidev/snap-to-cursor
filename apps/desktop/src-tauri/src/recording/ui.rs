@@ -994,6 +994,7 @@ fn set_up_controls(app: &AppHandle, rec: Arc<Recording>) {
     register_shortcut(app, &rec);
     follow_phases(app.clone(), rec.clone());
     follow_settings(app.clone(), rec.clone());
+    follow_stopping(app.clone(), rec.clone());
     follow_exports(app.clone(), rec.clone());
     #[cfg(not(target_os = "linux"))]
     follow_pill_pointer(app.clone(), rec.clone());
@@ -1552,6 +1553,22 @@ fn follow_settings(app: AppHandle, rec: Arc<Recording>) {
         });
 }
 
+/// True while a stop finishes the take's file, before the editor opens: the pill says
+/// Saving at once, whatever stopped the take (its Stop, the shortcut, the tray, a lost source).
+pub const STOPPING_EVENT: &str = "recording://stopping";
+
+fn follow_stopping(app: AppHandle, rec: Arc<Recording>) {
+    let mut rx = rec.session.subscribe_stopping();
+    let _ = std::thread::Builder::new()
+        .name("rec-stopping".into())
+        .spawn(move || {
+            while tauri::async_runtime::block_on(rx.changed()).is_ok() {
+                let stopping = *rx.borrow_and_update();
+                let _ = app.emit(STOPPING_EVENT, stopping);
+            }
+        });
+}
+
 /// Acts on every phase change: the pages, the tray, the windows.
 fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
     let mut rx = rec.session.subscribe();
@@ -2013,8 +2030,11 @@ fn apply(app: &AppHandle, rec: &Recording, layout: Layout) {
             }
         }
         Phase::Editing => {
+            let mut timing = crate::recording::timing::Timing::new("open editor");
             hide(&[READY_LABEL, PILL_LABEL, OUTLINE_LABEL]);
+            timing.step("hide controls");
             open_editor(app, &layout);
+            timing.step("show editor");
         }
         _ => {
             close_editors(app);
@@ -2369,7 +2389,10 @@ pub async fn recording_cancel_countdown(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn recording_stop(app: AppHandle) -> Result<StopOutcome, String> {
-    blocking(&app, |r| r.session.stop().map_err(|e| format!("{e:#}"))).await?
+    let timing = crate::recording::timing::Timing::new("stop command");
+    let stopped = blocking(&app, |r| r.session.stop().map_err(|e| format!("{e:#}"))).await?;
+    drop(timing);
+    stopped
 }
 
 #[tauri::command]

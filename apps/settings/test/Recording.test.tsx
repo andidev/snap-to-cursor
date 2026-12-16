@@ -965,6 +965,67 @@ describe("recording pill", () => {
     expect(calls("recording_toggle_computer_audio_mute")).toHaveLength(2);
   });
 
+  it("pill_mute_shows_at_once_and_goes_back_if_it_fails", async () => {
+    current = state({ phase: "recording", elapsed_ms: 5000, mic: true, mic_wanted: true, computer_audio: true });
+    let fail: (e: unknown) => void = () => {};
+    let done: (v: unknown) => void = () => {};
+    vi.mocked(invoke).mockImplementation((cmd: string) =>
+      cmd === "recording_state"
+        ? Promise.resolve(current)
+        : cmd === "recording_toggle_mic_mute"
+          ? new Promise((_, no) => (fail = no))
+          : cmd === "recording_toggle_computer_audio_mute"
+            ? new Promise((yes) => (done = yes))
+            : Promise.resolve(null),
+    );
+    await mount(<RecPill />);
+    // The app is still switching: the icons say the new state already.
+    fireEvent.click(screen.getByRole("button", { name: "Mute microphone" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mute computer audio" }));
+    expect(screen.getByRole("button", { name: "Unmute microphone" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByTestId("mic-level")).toBeNull();
+    expect(screen.getByRole("button", { name: "Unmute computer audio" })).toBeTruthy();
+    // A state from before the press doesn't flip it back.
+    await push(state({ phase: "recording", elapsed_ms: 5200, mic: true, mic_wanted: true, computer_audio: true }));
+    expect(screen.getByRole("button", { name: "Unmute microphone" })).toBeTruthy();
+    // The app refused the mic: back as it was. Computer audio went through: the app's state shows it.
+    await act(async () => {
+      fail("no");
+      await push(state({ phase: "recording", elapsed_ms: 5300, mic: true, mic_wanted: true, computer_audio: true, computer_audio_muted: true }));
+      done("muted");
+    });
+    expect(screen.getByRole("button", { name: "Mute microphone" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Unmute computer audio" })).toBeTruthy();
+  });
+
+  it("pill_says_saving_at_once_when_stopped", async () => {
+    current = state({ phase: "recording", elapsed_ms: 5000, mic: true });
+    vi.mocked(invoke).mockImplementation((cmd: string) =>
+      cmd === "recording_state" ? Promise.resolve(current) : cmd === "recording_stop" ? new Promise(() => {}) : Promise.resolve(null),
+    );
+    await mount(<RecPill />);
+    fireEvent.click(screen.getByRole("button", { name: /Stop/ }));
+    expect(screen.getByTestId("saving").textContent).toBe("Saving…");
+    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+    // A second press does nothing more.
+    expect(calls("recording_stop")).toHaveLength(1);
+  });
+
+  it("pill_says_saving_when_the_app_stops_the_take", async () => {
+    current = state({ phase: "recording", elapsed_ms: 5000 });
+    await mount(<RecPill />);
+    const stopping = async (on: boolean) =>
+      act(async () => {
+        for (const h of handlers["recording://stopping"] ?? []) h({ payload: on });
+      });
+    // The shortcut, the tray or a lost source stopped it.
+    await stopping(true);
+    expect(screen.getByTestId("saving")).toBeTruthy();
+    // The stop failed and the take is gone: nothing left to show (the phase leaves recording).
+    await stopping(false);
+    expect(screen.queryByTestId("saving")).toBeNull();
+  });
+
   it("pill_shows_an_off_mic_crossed_out_and_turns_it_on", async () => {
     current = state({ phase: "recording", elapsed_ms: 5000, mic: false, mic_wanted: false });
     await mount(<RecPill />);

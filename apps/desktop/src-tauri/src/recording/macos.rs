@@ -395,12 +395,15 @@ fn next_segment(a: &mut Active, why: &str) -> anyhow::Result<()> {
     let Some(running) = a.running.take() else {
         return Ok(());
     };
+    let mut timing = super::timing::Timing::new("next segment");
     a.clock().pause();
     let (done, error) = autoreleasepool(|_| running.finish(&a.shared));
+    timing.step("finish");
     if let Some(e) = error {
         eprintln!("recording: finishing the segment before {why}: {e:#}");
     }
     let ms = export::duration_ms(&done.video);
+    timing.step("length");
     a.clock().set_segment_length(ms.map(|m| m as f64));
     if ms.is_some() {
         a.done.push(done);
@@ -409,7 +412,9 @@ fn next_segment(a: &mut Active, why: &str) -> anyhow::Result<()> {
         done.remove_audio();
     }
     a.shared.clear_lost();
-    start_segment(a)
+    let started = start_segment(a);
+    timing.step("start");
+    started
 }
 
 /// Undoes the sources turned on while paused, latest first, and takes those the take hadn't
@@ -820,7 +825,9 @@ impl Recorder for MacRecorder {
             }
         }
         autoreleasepool(|_| {
+            let mut timing = super::timing::Timing::new("recorder stop");
             let (segments, error) = a.shut_down();
+            timing.step("finish");
             let take = a.dir.join("take.mov");
             // Each segment's length, read once before the join removes them: the join and the
             // sidecars both go by it.
@@ -828,6 +835,7 @@ impl Recorder for MacRecorder {
                 .iter()
                 .map(|d| (d.video.clone(), export::duration_ms(&d.video)))
                 .collect();
+            timing.step("lengths");
             let lengths: Vec<u64> = listed.iter().map(|(_, ms)| ms.unwrap_or(0)).collect();
             // A window's computer audio was written apart from its picture: its sidecar is
             // joined first and goes into the take (its sound stream is only made once the
@@ -835,10 +843,13 @@ impl Recorder for MacRecorder {
             let apart = a.capture.sound.is_some();
             if apart {
                 write_sidecars(&a.dir, &segments, &lengths, sound_format(&a.capture));
+                timing.step("window sound");
             }
             let computer = a.dir.join(format!("{}.m4a", stem(Track::Computer)));
             let sound = (apart && computer.is_file()).then_some(computer.as_path());
+            eprintln!("recording: joining {} segment(s)", listed.len());
             let joined = export::join_segments(&listed, &take, sound);
+            timing.step("join");
             let has_audio = joined.is_ok() && export::has_audio(&take);
             let keep = wants_sidecars(a.audio, joined.is_ok(), has_audio);
             if apart && !keep {
@@ -847,10 +858,12 @@ impl Recorder for MacRecorder {
                 }
             } else if !apart && keep {
                 write_sidecars(&a.dir, &segments, &lengths, sound_format(&a.capture));
+                timing.step("sidecars");
             }
             for d in &segments {
                 d.remove_audio();
             }
+            timing.step("clean up");
             let duration_ms = match joined {
                 Ok(ms) => ms,
                 Err(e) => return Err(error.map_or(e, |first| first.context("joining failed"))),

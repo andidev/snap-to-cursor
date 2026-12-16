@@ -380,6 +380,8 @@ rec-keep-recording = Keep recording
 # Keep <key> and </key> around the key's name.
 rec-esc-goes-back = <key>Esc</key> back to picking the area
 rec-stop = Stop
+# The pill while a stopped take's file is finished, before the editor opens.
+rec-saving = Saving…
 rec-low-disk = Low disk
 rec-low-disk-hint = Low disk space: stops on its own below 500 MB
 rec-mute = Mute microphone
