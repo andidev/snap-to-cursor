@@ -452,6 +452,8 @@ pub struct RecSession {
     muting: Mutex<()>,
     /// True while a stop finishes the take's file (before the editor opens), for the pill.
     stopping_tx: watch::Sender<bool>,
+    /// The per-source sound files each stopped take still has to write, off the lock.
+    sidecars: super::sidecar_jobs::SidecarJobs,
 }
 
 /// Says the stop is over when dropped, however it ended.
@@ -527,6 +529,7 @@ impl RecSession {
             export_subs: Mutex::new(EndSubscribers::default()),
             muting: Mutex::new(()),
             stopping_tx: watch::channel(false).0,
+            sidecars: super::sidecar_jobs::SidecarJobs::new(),
         })
     }
 
@@ -611,6 +614,11 @@ impl RecSession {
     /// session has moved on (the editor, an export or Idle).
     pub fn subscribe_stopping(&self) -> watch::Receiver<bool> {
         self.stopping_tx.subscribe()
+    }
+
+    /// Moves once each time a take's per-source files are written (or their job ends).
+    pub fn subscribe_sidecars(&self) -> watch::Receiver<u64> {
+        self.sidecars.subscribe()
     }
 
     /// Recorded time so far, paused time left out.
@@ -1280,6 +1288,16 @@ impl RecSession {
                 return Err(e);
             }
         };
+        // The per-source files are written off the stop (and off the session lock): the
+        // editor opens without them, a mute waits until they are there, Esc hands the folder
+        // over to the job. Every pending take gets its job, whatever happens next.
+        if info.sidecars_pending {
+            let recorder = self.recorder.clone();
+            let dir = take.dir.clone();
+            self.sidecars
+                .start(dir.clone(), move |cancel| recorder.write_sidecars(&dir, cancel));
+            timing.step("sidecars");
+        }
         // Waits for a frame being written, then no more go in.
         let writer = take
             .tap
@@ -1522,12 +1540,11 @@ impl RecSession {
         }
     }
 
-    /// Deletes the take's folder; Idle.
+    /// Deletes the take's folder (at once, or when its per-source files' job ends: never
+    /// waits for it); Idle.
     fn drop_take(&self, st: &mut State) {
         if let Some(t) = st.take.take() {
-            if let Err(e) = std::fs::remove_dir_all(&t.dir) {
-                eprintln!("removing {} failed: {e}", t.dir.display());
-            }
+            self.sidecars.remove_dir(&t.dir);
         }
         st.source = None;
         st.disk_warning = false;
@@ -1995,6 +2012,12 @@ impl RecSession {
                 } else {
                     media.audio
                 };
+                // A muted source must never reach the export: the per-source files it is
+                // made from must be whole first. Without a mute the take's own sound does.
+                // (On the export thread, outside the session lock.)
+                if media.muted.mic || media.muted.computer {
+                    self.sidecars.wait(dir).map_err(anyhow::Error::msg)?;
+                }
                 let audio = sidecar::export_audio(dir, audio, media.muted)?;
                 self.recorder.export_mp4(
                     &crate::recording::take_path(dir),
@@ -2475,6 +2498,10 @@ mod tests {
         mute_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
         /// `set_mic_muted` and `set_computer_audio_muted` fail with this.
         fail_mute: Mutex<Option<String>>,
+        /// `stop` says the per-source files are pending (the Mac recorder).
+        pending_sidecars: std::sync::atomic::AtomicBool,
+        /// `write_sidecars` first says so on the first, then waits on the second.
+        sidecar_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
     }
 
     impl FakeRecorder {
@@ -2598,8 +2625,24 @@ mod tests {
                 height: 400,
                 fps: 30,
                 audio,
-                sidecars_pending: false,
+                sidecars_pending: self.pending_sidecars.load(Ordering::SeqCst),
             })
+        }
+        /// Waits on `sidecar_gate`, then writes both files unless cancelled meanwhile.
+        fn write_sidecars(
+            &self,
+            dir: &Path,
+            cancel: &std::sync::atomic::AtomicBool,
+        ) -> anyhow::Result<()> {
+            let gate = self.sidecar_gate.lock().unwrap().take();
+            if let Some((entered, go)) = gate {
+                let _ = entered.send(());
+                let _ = go.recv();
+            }
+            anyhow::ensure!(!cancel.load(Ordering::SeqCst), "cancelled");
+            std::fs::write(dir.join("mic.m4a"), b"x")?;
+            std::fs::write(dir.join("computer.m4a"), b"x")?;
+            Ok(())
         }
         fn video_ext(&self) -> &'static str {
             if self.webm.load(Ordering::SeqCst) {
@@ -4936,6 +4979,130 @@ mod tests {
                 end_ms: 21_000
             }
         );
+    }
+
+    /// The next take's per-source files are pending, and their job waits until the returned
+    /// sender sends (or drops); the receiver says the job has begun.
+    fn sidecars_held(r: &Rig) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        r.rec.pending_sidecars.store(true, Ordering::SeqCst);
+        let (entered_tx, entered) = mpsc::channel();
+        let (go, go_rx) = mpsc::channel();
+        *r.rec.sidecar_gate.lock().unwrap() = Some((entered_tx, go_rx));
+        (entered, go)
+    }
+
+    /// Both sources on, so a take has both per-source files once written.
+    fn both_sources(r: &Rig) {
+        r.settings.update(|c| c.computer_audio = true).unwrap();
+        r.settings
+            .update(|c| c.mic_device = Some("usb-1".into()))
+            .unwrap();
+    }
+
+    /// The take's sidecar job has begun (bounded, so a job that never starts fails the test
+    /// rather than hanging it).
+    fn began(entered: &mpsc::Receiver<()>) {
+        entered
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the per-source files' job never began");
+    }
+
+    /// Waits until the sidecar counter moves past what `rx` has seen.
+    fn job_ended(rx: &mut watch::Receiver<u64>) {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(rx.changed())
+            .unwrap();
+    }
+
+    #[test]
+    fn stop_doesnt_wait_for_the_per_source_files() {
+        let r = rig();
+        both_sources(&r);
+        let (entered, go) = sidecars_held(&r);
+        let (dir, _) = take(&r, 5_000);
+        began(&entered);
+        assert!(r.s.sidecars.running(&dir));
+        assert!(r.s.editor_init().is_some());
+        assert!(!dir.join("mic.m4a").exists());
+        go.send(()).unwrap();
+        assert_eq!(r.s.sidecars.wait(&dir), Ok(()));
+        assert!(dir.join("mic.m4a").exists());
+        assert!(dir.join("computer.m4a").exists());
+    }
+
+    #[test]
+    fn mutes_are_refused_until_the_files_are_there() {
+        let r = rig();
+        both_sources(&r);
+        let (entered, go) = sidecars_held(&r);
+        let (dir, _) = take(&r, 5_000);
+        began(&entered);
+        let m = Muted {
+            mic: true,
+            computer: false,
+        };
+        assert!(r.s.set_muted(m).is_err());
+        go.send(()).unwrap();
+        assert_eq!(r.s.sidecars.wait(&dir), Ok(()));
+        assert_eq!(r.s.set_muted(m).unwrap(), m);
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert_eq!(
+            r.rec.exported_audio.lock().unwrap().clone(),
+            Some(ExportAudio::Only(dir.join("computer.m4a")))
+        );
+        assert_eq!(record(&dir).media.unwrap().export, Export::Ready);
+    }
+
+    #[test]
+    fn an_export_without_a_mute_doesnt_wait() {
+        let r = rig();
+        both_sources(&r);
+        let (entered, go) = sidecars_held(&r);
+        let (dir, _) = take(&r, 5_000);
+        began(&entered);
+        r.s.done(Format::Mp4).unwrap();
+        r.s.wait_export();
+        assert_eq!(record(&dir).media.unwrap().export, Export::Ready);
+        assert!(r.s.sidecars.running(&dir));
+        go.send(()).unwrap();
+        assert_eq!(r.s.sidecars.wait(&dir), Ok(()));
+    }
+
+    #[test]
+    fn esc_while_the_files_are_written_doesnt_wait_and_leaves_nothing() {
+        let r = rig();
+        both_sources(&r);
+        let (entered, go) = sidecars_held(&r);
+        let mut ended = r.s.subscribe_sidecars();
+        let (dir, _) = take(&r, 21_000);
+        began(&entered);
+        assert_eq!(r.s.esc(), Ask::EscAgain);
+        assert_eq!(r.s.esc(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Idle);
+        // The job still has the folder; it goes when the job ends.
+        assert!(r.s.sidecars.running(&dir));
+        go.send(()).unwrap();
+        job_ended(&mut ended);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_take_sent_straight_to_export_still_gets_its_files() {
+        let r = rig();
+        both_sources(&r);
+        let (entered, go) = sidecars_held(&r);
+        let (dir, _) = skipped_take(&r, 5_000);
+        began(&entered);
+        r.s.wait_export();
+        assert_eq!(record(&dir).media.unwrap().export, Export::Ready);
+        assert!(r.s.sidecars.running(&dir));
+        go.send(()).unwrap();
+        assert_eq!(r.s.sidecars.wait(&dir), Ok(()));
+        assert!(dir.join("mic.m4a").exists());
+        assert!(dir.join("computer.m4a").exists());
     }
 
     /// A stopped take of `ms` held with ⌥ at pick time: exported at once; the job's id.
