@@ -11,19 +11,28 @@ pub const IDLE_AFTER: Duration = Duration::from_secs(600);
 
 /// How long after a sleep is seen the wake moment lasts; after that, idle takes over.
 pub const WAKE_WINDOW: Duration = Duration::from_secs(2 * 60);
-/// A gap between two wall-clock probes (taken every few seconds) longer than this means the
-/// computer slept in between.
+/// More time asleep than this between two probes means the computer slept in between.
 const SLEPT_AFTER: Duration = Duration::from_secs(30);
 
-/// Whether a wall-clock `gap` since the previous probe means the computer slept.
-pub fn slept(gap: Duration) -> bool {
-    gap > SLEPT_AFTER
+/// Whether the computer slept between two probes, from the time it had spent asleep at each
+/// ([`crate::platform::time_asleep`]). Only time asleep counts, so a wall-clock change, a
+/// stalled runtime or a late timer is never a wake; unreadable on either side, neither is.
+pub fn slept(before: Option<Duration>, now: Option<Duration>) -> bool {
+    match (before, now) {
+        (Some(before), Some(now)) => now.saturating_sub(before) > SLEPT_AFTER,
+        _ => false,
+    }
 }
 
+/// At the wake moment, the least time without input that counts as quiet, however soon after
+/// the wake was seen: a reading taken right then can't tell the waking input from typing.
+const WAKE_FLOOR: Duration = Duration::from_secs(3);
+
 /// Whether the wake moment is still on, `since_wake` after the sleep was seen: within
-/// [`WAKE_WINDOW`] and no input since. Unknown idle time ends it.
+/// [`WAKE_WINDOW`] and no input since. Unknown idle time ends it. Unlike [`is_quiet`] it needs
+/// no [`WAKE_FLOOR`]: the input that woke the computer came before the wake was seen.
 pub fn wake_still_on(since_wake: Duration, idle: Option<Duration>) -> bool {
-    since_wake <= WAKE_WINDOW && is_quiet(Moment::Wake, idle, Duration::ZERO, Some(since_wake))
+    since_wake <= WAKE_WINDOW && idle.is_some_and(|idle| idle >= since_wake)
 }
 
 /// Whether `moment` is quiet. `idle` is the time since the last input (`None`: unknown),
@@ -33,7 +42,7 @@ pub fn wake_still_on(since_wake: Duration, idle: Option<Duration>) -> bool {
 ///
 /// - Launch: no input since the app started.
 /// - Idle: no input for [`IDLE_AFTER`].
-/// - Wake: no input since the computer woke.
+/// - Wake: no input since the computer woke, and none for at least [`WAKE_FLOOR`].
 pub fn is_quiet(
     moment: Moment,
     idle: Option<Duration>,
@@ -46,7 +55,7 @@ pub fn is_quiet(
     match moment {
         Moment::Launch => idle >= since_start,
         Moment::Idle => idle >= IDLE_AFTER,
-        Moment::Wake => since_wake.is_some_and(|w| idle >= w),
+        Moment::Wake => since_wake.is_some_and(|w| idle >= w.max(WAKE_FLOOR)),
     }
 }
 
@@ -88,11 +97,27 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_long_after_the_last_saw_the_computer_sleep() {
-        assert!(!slept(secs(5)));
-        assert!(!slept(secs(30)));
-        assert!(slept(secs(31)));
-        assert!(slept(secs(8 * 3600)));
+    fn only_time_asleep_between_probes_is_a_sleep() {
+        // A wall-clock step, a stalled runtime or a late timer adds no time asleep.
+        assert!(!slept(Some(secs(100)), Some(secs(100))));
+        assert!(!slept(Some(secs(100)), Some(secs(130))));
+        assert!(slept(Some(secs(100)), Some(secs(131))));
+        assert!(slept(Some(secs(0)), Some(secs(8 * 3600))));
+        // Readings that jitter backwards are no sleep.
+        assert!(!slept(Some(secs(100)), Some(secs(99))));
+        // Unreadable on either side: never a wake.
+        assert!(!slept(None, Some(secs(8 * 3600))));
+        assert!(!slept(Some(secs(0)), None));
+    }
+
+    #[test]
+    fn a_wake_needs_a_few_seconds_without_input() {
+        // Seen a moment ago with input a second before: the owner may be typing.
+        assert!(!is_quiet(Moment::Wake, Some(secs(1)), secs(3600), Some(Duration::ZERO)));
+        assert!(!is_quiet(Moment::Wake, Some(secs(2)), secs(3600), Some(Duration::from_millis(300))));
+        assert!(is_quiet(Moment::Wake, Some(secs(3)), secs(3600), Some(Duration::ZERO)));
+        // The moment stays on, though: the waking input came before it was seen.
+        assert!(wake_still_on(Duration::ZERO, Some(secs(1))));
     }
 
     #[test]

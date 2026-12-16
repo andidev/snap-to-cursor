@@ -38,9 +38,11 @@ const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 /// update. Sleep timers stop while the Mac sleeps, so the schedule is kept in wall-clock time
 /// and only this short tick is a timer.
 const TICK: Duration = Duration::from_secs(60);
-/// How often the loop reads the clock to see a sleep (`quiet::slept`), and tries the wake
-/// moment while it lasts. Reads nothing else.
+/// How often the loop reads the time asleep to see a wake (`quiet::slept`), and tries the
+/// wake moment while it lasts, while an update waits to restart by itself. Reads nothing else.
 const PROBE: Duration = Duration::from_secs(5);
+/// The same, with nothing waiting to restart: often enough to check on waking.
+const SLOW_PROBE: Duration = TICK;
 /// On waking, check only when the last check is older than this.
 const WAKE_STALE: Duration = Duration::from_secs(60 * 60);
 /// How long after the app starts an update that became ready can still restart as at launch.
@@ -665,9 +667,9 @@ fn ready_to_restart(updates: &Updates) -> bool {
 }
 
 /// Restart into the ready update if `moment` is quiet and nothing is under way. Never asks:
-/// an agent waiting counts as busy. Busy is read last, right before the restart, so a shortcut
-/// pressed a moment earlier wins. Blocks while it reads idle time and busy signals: call it
-/// off the main thread. True when it restarted (on Windows: started the installer).
+/// an agent waiting counts as busy. Busy is read right before the restart, then idle again, so
+/// a shortcut or a keypress a moment earlier wins. Blocks while it reads idle time and busy
+/// signals: call it off the main thread. True when it restarted (on Windows: started the installer).
 pub fn try_quiet_restart(
     updates: &Updates,
     quiet: &dyn QuietHost,
@@ -697,12 +699,26 @@ fn restart_if_quiet(
     if !ready_to_restart(updates) || blocks(&quiet.busy(), moment) {
         return false;
     }
+    // Reading busy can take a while: input meanwhile wins too.
+    if !is_quiet(moment, quiet.idle(), quiet.since_start(), since_wake) {
+        return false;
+    }
     match host.apply_and_restart() {
         Ok(()) => true,
         Err(e) => {
             updates.apply_failed(&e, false);
             false
         }
+    }
+}
+
+/// How long the loop sleeps between probes: [`PROBE`] while an update waits to restart by
+/// itself, else [`SLOW_PROBE`].
+fn probe_every(updates: &Updates) -> Duration {
+    if ready_to_restart(updates) {
+        PROBE
+    } else {
+        SLOW_PROBE
     }
 }
 
@@ -734,7 +750,7 @@ impl QuietHost for TauriQuietHost {
 pub async fn run(app: AppHandle, updates: Arc<Updates>, started: Instant) {
     let quiet: Arc<dyn QuietHost> = Arc::new(TauriQuietHost { app: app.clone(), started });
     tokio::time::sleep(FIRST_CHECK_DELAY).await;
-    let mut last_probe = SystemTime::now();
+    let mut asleep_before = crate::platform::time_asleep();
     // `None` so the first pass is a tick.
     let mut last_tick: Option<Instant> = None;
     // When the last sleep was seen, while its wake moment may still come.
@@ -742,7 +758,9 @@ pub async fn run(app: AppHandle, updates: Arc<Updates>, started: Instant) {
     let mut launch_tried = false;
     loop {
         let now = SystemTime::now();
-        let woke = slept(now.duration_since(last_probe).unwrap_or_default());
+        let asleep = crate::platform::time_asleep();
+        let woke = slept(asleep_before, asleep);
+        asleep_before = asleep;
         if woke {
             woke_at = Some(Instant::now());
         }
@@ -787,9 +805,7 @@ pub async fn run(app: AppHandle, updates: Arc<Updates>, started: Instant) {
             })
             .await;
         }
-        // After any check and fetch, so their time doesn't look like a sleep.
-        last_probe = SystemTime::now();
-        tokio::time::sleep(PROBE).await;
+        tokio::time::sleep(probe_every(&updates)).await;
     }
 }
 
@@ -945,6 +961,11 @@ pub async fn install_with(updates: &Updates, host: &dyn InstallHost) {
     }
     let arrived = host.waiting_requests().into_iter().filter(|id| !agreed.contains(id)).count();
     if needs_confirm(arrived) && !host.confirm().await {
+        // Off Windows the new version is on disk now: with the setting on, hold it ready, so
+        // a quiet moment or the menu restarts into it.
+        if updates.auto_install() && !cfg!(windows) {
+            return updates.fetched(&offered);
+        }
         return updates.installed_for_next_launch(&offered);
     }
     host.restart();
@@ -1749,6 +1770,39 @@ mod tests {
         assert!(!host.restarted.load(Ordering::SeqCst));
     }
 
+    #[tokio::test]
+    async fn a_declined_restart_after_the_download_waits_for_a_quiet_moment() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = with_auto(&dir, &n, true);
+        u.found("0.2.0");
+        let host = FakeHost::new(vec![vec!["a"], vec!["a", "b"]], vec![true, false], Ok(Some("0.2.0")));
+        install_with(&u, &host).await;
+        assert!(!host.restarted.load(Ordering::SeqCst));
+        if cfg!(windows) {
+            // The installer ran with the download: nothing is left to restart into.
+            assert_eq!(u.phase(), Phase::Idle);
+        } else {
+            // On disk already: the quiet moment, or the menu, restarts into it.
+            assert_eq!(u.phase(), Phase::Ready { version: "0.2.0".into() });
+            assert!(n.sent().is_empty());
+            let quiet = FakeQuiet::new(7200, Busy::default(), 3600);
+            assert_eq!(quiet_restart(&u, &quiet, Moment::Idle, None), (true, true));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_declined_restart_with_the_setting_off_installs_for_next_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = offered(&dir, &n);
+        let sent_before = n.sent().len();
+        let host = FakeHost::new(vec![vec!["a"], vec!["a", "b"]], vec![true, false], Ok(Some("0.2.0")));
+        install_with(&u, &host).await;
+        assert_eq!(u.phase(), Phase::Idle);
+        assert_eq!(n.sent().len(), sent_before + 1);
+    }
+
     #[test]
     fn record_sets_schedule_and_view() {
         let dir = tempfile::tempdir().unwrap();
@@ -2105,7 +2159,8 @@ mod tests {
 
     /// Stands in for the computer in `try_quiet_restart`: idle time, busy signals and uptime.
     struct FakeQuiet {
-        idle: Option<Duration>,
+        /// What each `idle` read returns, in order (the last repeats).
+        idle: Mutex<Vec<Option<Duration>>>,
         busy: Busy,
         since_start: Duration,
         /// How many times `busy` was read.
@@ -2115,7 +2170,7 @@ mod tests {
     impl FakeQuiet {
         fn new(idle: u64, busy: Busy, since_start: u64) -> FakeQuiet {
             FakeQuiet {
-                idle: Some(Duration::from_secs(idle)),
+                idle: Mutex::new(vec![Some(Duration::from_secs(idle))]),
                 busy,
                 since_start: Duration::from_secs(since_start),
                 busy_reads: AtomicUsize::new(0),
@@ -2125,7 +2180,8 @@ mod tests {
 
     impl QuietHost for FakeQuiet {
         fn idle(&self) -> Option<Duration> {
-            self.idle
+            let mut reads = self.idle.lock().unwrap();
+            if reads.len() > 1 { reads.remove(0) } else { reads[0] }
         }
         fn busy(&self) -> Busy {
             self.busy_reads.fetch_add(1, Ordering::SeqCst);
@@ -2229,11 +2285,39 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let n = Arc::new(FakeNotifier::default());
         let u = ready(&dir, &n);
-        // Quiet until the owner presses a shortcut: the busy read is the last thing before the
-        // restart, and the only one, so the picker it opened wins.
+        // Quiet until the owner presses a shortcut: busy is read right before the restart, and
+        // only once, so the picker it opened wins.
         let quiet = FakeQuiet::new(7200, Busy { picker: true, ..Busy::default() }, 3600);
         assert_eq!(quiet_restart(&u, &quiet, Moment::Idle, None), (false, false));
         assert_eq!(quiet.busy_reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn input_while_busy_is_read_keeps_the_restart_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = ready(&dir, &n);
+        for (moment, since_wake) in [(Moment::Idle, None), (Moment::Launch, None), (Moment::Wake, Some(30))] {
+            // Quiet at the first read; a key pressed while busy was read.
+            let quiet = FakeQuiet::new(7200, Busy::default(), 60);
+            *quiet.idle.lock().unwrap() = vec![Some(Duration::from_secs(7200)), Some(Duration::ZERO)];
+            assert_eq!(quiet_restart(&u, &quiet, moment, since_wake), (false, false), "{moment:?}");
+            assert_eq!(quiet.busy_reads.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn probes_often_only_while_an_update_waits_to_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = with_auto(&dir, &n, true);
+        assert_eq!(probe_every(&u), SLOW_PROBE);
+        u.found("0.2.0");
+        assert_eq!(probe_every(&u), SLOW_PROBE);
+        u.fetched("0.2.0");
+        assert_eq!(probe_every(&u), PROBE);
+        u.set_auto_install(false).unwrap();
+        assert_eq!(probe_every(&u), SLOW_PROBE);
     }
 
     #[test]
