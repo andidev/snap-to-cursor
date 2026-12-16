@@ -25,6 +25,9 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ### Fixed
 
+- **Recording with the mic and computer audio on no longer quits SnapToCursor on the Mac** a few
+  seconds into some takes. macOS now and then hands the mic's sound without saying its format;
+  SnapToCursor now reads it as the mic's usual sound, so the mic's own lane keeps it too.
 - **Mac notifications went missing** (an agent asking for a capture, a phone paired, a failed
   export, an update) once Settings or Connect a Phone had been opened.
 - **Marks land under the cursor again** in the screenshot editor. Since 0.6.0, arrows, shapes,
