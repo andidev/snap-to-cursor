@@ -759,7 +759,7 @@ pub fn edit_last_screenshot(app: &AppHandle) {
     };
     match session.latest_screenshot() {
         Some(path) => open_image(app, path, false),
-        None => crate::notify::app_notifier(&app).notify(&t("shot-nothing-to-edit-title", &[]), &t("shot-nothing-to-edit-text", &[])),
+        None => crate::notify::app_notifier(app).notify(&t("shot-nothing-to-edit-title", &[]), &t("shot-nothing-to-edit-text", &[])),
     }
 }
 
@@ -810,7 +810,7 @@ fn start(app: &AppHandle, session: &Arc<Session>, pressed: Instant, mode: Picker
             #[cfg(not(target_os = "linux"))]
             PlatformPermissions.open_settings(PermissionPane::ScreenRecording);
             let (title, text) = permission_note();
-            crate::notify::app_notifier(&app).notify(&title, &text);
+            crate::notify::app_notifier(app).notify(&title, &text);
         }
         StartOutcome::Unsupported => eprintln!("screenshot: not supported here"),
         StartOutcome::FinishingEditor => {

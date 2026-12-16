@@ -92,7 +92,7 @@ fn send_checked(id: &str, title: &str, body: &str) -> Result<bool, String> {
     let allowed = match post_decision(notification_status()) {
         Post::Drop => false,
         Post::Send => true,
-        Post::Ask => ask_permission(),
+        Post::Ask => ask_permission()?,
     };
     drop(_guard);
     if !allowed {
@@ -101,18 +101,23 @@ fn send_checked(id: &str, title: &str, body: &str) -> Result<bool, String> {
     add_request(id, title, body).map(|()| true)
 }
 
-fn ask_permission() -> bool {
+fn ask_permission() -> Result<bool, String> {
     autoreleasepool(|_| {
         let (tx, rx) = mpsc::channel();
-        let block = RcBlock::new(move |granted: Bool, _err: *mut NSError| {
-            let _ = tx.send(granted.as_bool());
+        let block = RcBlock::new(move |granted: Bool, err: *mut NSError| {
+            let result = match unsafe { err.as_ref() } {
+                Some(e) => Err(e.localizedDescription().to_string()),
+                None => Ok(granted.as_bool()),
+            };
+            let _ = tx.send(result);
         });
         UNUserNotificationCenter::currentNotificationCenter()
             .requestAuthorizationWithOptions_completionHandler(
                 UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
                 &block,
             );
-        rx.recv_timeout(ASK_TIMEOUT).unwrap_or(false)
+        rx.recv_timeout(ASK_TIMEOUT)
+            .unwrap_or_else(|_| Err(format!("no answer within {} s", ASK_TIMEOUT.as_secs())))
     })
 }
 

@@ -1465,7 +1465,7 @@ fn edit_last_capture(app: &AppHandle, rec: &Recording) {
     *rec.failed.lock().unwrap() = None;
     // The editor opens on the phase change.
     if let Err(e) = rec.session.reopen_last() {
-        crate::notify::app_notifier(&app).notify(&reopen_failed_title(), &format!("{e:#}"));
+        crate::notify::app_notifier(app).notify(&reopen_failed_title(), &format!("{e:#}"));
     }
 }
 
