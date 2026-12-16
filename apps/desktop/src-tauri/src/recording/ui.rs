@@ -27,7 +27,6 @@ use tauri_plugin_global_shortcut::Shortcut;
 use crate::card::ui::{CardActions, CardReporter, Reporter};
 use crate::card::{Card, CardAction, CardKind, CardStatus};
 use crate::delivery::{folder_display_name, DeliverySettings, LatestCapture};
-use crate::notify::{Notifier, TauriNotifier};
 use crate::recording::deliver::platform_deliver;
 use crate::recording::keys::{self, Key};
 use crate::recording::model::{Export, Format, Media, Muted, Source, Trim};
@@ -1298,7 +1297,7 @@ pub fn record_shortcut_pressed(app: &AppHandle) {
         #[cfg(target_os = "linux")]
         let _ = crate::recording::linux::wait_supported(Duration::from_secs(10));
         if let Some((title, body)) = unsupported_notice(&rec) {
-            TauriNotifier(app.clone()).notify(&title, &body);
+            crate::notify::app_notifier(&app).notify(&title, &body);
             return;
         }
         match on_record_shortcut(&rec.session) {
@@ -1404,7 +1403,7 @@ pub fn on_menu(app: &AppHandle, id: &str) {
                     Ok(dir) => expire_failed_cards(&app, &dir),
                     Err(e) => {
                         let body = format!("{e:#}");
-                        TauriNotifier(app.clone()).notify(&reopen_failed_title(), &body);
+                        crate::notify::app_notifier(&app).notify(&reopen_failed_title(), &body);
                         rec.refresh_tray(&app, s.current_phase(), s.elapsed_ms());
                     }
                 }
@@ -1466,7 +1465,7 @@ fn edit_last_capture(app: &AppHandle, rec: &Recording) {
     *rec.failed.lock().unwrap() = None;
     // The editor opens on the phase change.
     if let Err(e) = rec.session.reopen_last() {
-        TauriNotifier(app.clone()).notify(&reopen_failed_title(), &format!("{e:#}"));
+        crate::notify::app_notifier(&app).notify(&reopen_failed_title(), &format!("{e:#}"));
     }
 }
 

@@ -28,6 +28,7 @@ Expected:
 - A macOS notification appears within a few seconds, titled "An agent is asking for a photo", with the body "notification check".
 - The first time, macOS may ask to allow notifications for SnapToCursor. Allow it, then repeat. A debug build run from the terminal may not show notifications. If it doesn't, check with the release install.
 - Opening the phone bookmark shows the request card. Decline it.
+- Open Settings, close it, then ask for a photo from an agent with no phone connected: the banner shows.
 
 - [ ] Chrome  - [ ] Safari (the notification is on the Mac, so the browser only matters for the card that follows)
 

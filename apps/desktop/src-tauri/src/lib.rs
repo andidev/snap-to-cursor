@@ -16,6 +16,8 @@ pub mod mcp_server;
 pub mod mdns;
 pub mod media;
 pub mod notify;
+#[cfg(target_os = "macos")]
+pub mod notify_macos;
 pub mod pair_requests;
 pub mod pairing;
 pub mod perf_pids;

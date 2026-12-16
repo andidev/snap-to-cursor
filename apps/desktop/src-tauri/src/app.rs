@@ -14,7 +14,6 @@ use crate::i18n::t;
 use crate::delivery::{DeliverySettings, LatestCapture, PlatformDelivery, PlatformPermissions};
 use crate::mcp_server::{self, McpDeps};
 use crate::media::PlatformMedia;
-use crate::notify::{Notifier, TauriNotifier};
 use crate::pair_requests::PairRequests;
 use crate::phone_name::PhoneName;
 use crate::phone_server::{DeliveryDeps, PhoneState, Presence};
@@ -627,12 +626,12 @@ pub fn run() {
             let app_updates = Updates::new(
                 env!("CARGO_PKG_VERSION"),
                 paths.update_notified_file.clone(),
-                Arc::new(TauriNotifier(app.handle().clone())),
+                crate::notify::app_notifier(app.handle()),
                 updates::self_update_supported(),
             );
             settings_state.updates = app_updates.clone();
             let tray_queue = queue.clone();
-            let notifier = Arc::new(TauriNotifier(app.handle().clone()));
+            let notifier = crate::notify::app_notifier(app.handle());
             // One latest-capture slot: the phone server sets it, the MCP tool reads it.
             let latest = Arc::new(LatestCapture::default());
             // ⌘⇧1 (macOS 14+ and Windows): pick, mark up, then copy or save. Screenshots become the
@@ -656,7 +655,7 @@ pub fn run() {
                     latest.clone(),
                     downloads_dir(),
                 )
-                .with_notifier(Arc::new(TauriNotifier(app.handle().clone())))
+                .with_notifier(crate::notify::app_notifier(app.handle()))
                 .with_reporter(Arc::new(crate::card::ui::AppReporter(app.handle().clone()))),
             );
             // A system prompt (screen capture's Allow, Microphone) closing over one of our
@@ -741,7 +740,7 @@ pub fn run() {
             let cards = crate::card::ui::CardReporter::new(
                 app.handle().clone(),
                 delivery.clone(),
-                Arc::new(TauriNotifier(app.handle().clone())),
+                crate::notify::app_notifier(app.handle()),
                 mac_delivery.clone(),
             );
             if let Some(actions) = crate::recording::ui::card_actions(app.handle()) {
@@ -771,7 +770,7 @@ pub fn run() {
             // A phone asking to pair: bring the window that shows the request forward.
             phone_state.on_pair_request = show_pairing_hook(app.handle());
             // Every new pairing tells the owner, so one they didn't make shows at once.
-            let pair_notifier = TauriNotifier(app.handle().clone());
+            let pair_notifier = crate::notify::app_notifier(app.handle());
             phone_state.on_phone_paired = Arc::new(move |label: &str| {
                 let (title, body) = crate::notify::phone_paired(label);
                 pair_notifier.notify(&title, &body);
