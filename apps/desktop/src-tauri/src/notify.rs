@@ -5,10 +5,30 @@ use tauri_plugin_notification::NotificationExt;
 
 pub trait Notifier: Send + Sync {
     fn notify(&self, title: &str, body: &str);
+
+    /// A notification that opens `url` when clicked. Platforms without click handling show it
+    /// as a plain notification.
+    fn notify_link(&self, title: &str, body: &str, _url: &str) {
+        self.notify(title, body);
+    }
 }
 
-/// macOS notifications via `tauri-plugin-notification`; the OS asks for
-/// permission on first use.
+/// The app's notifier: `UNUserNotificationCenter` on macOS (the plugin posts through the
+/// deprecated center, which the system denies once the modern one is in use), the plugin
+/// elsewhere.
+pub fn app_notifier(app: &AppHandle) -> std::sync::Arc<dyn Notifier> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        std::sync::Arc::new(crate::notify_macos::MacNotifier::new())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::sync::Arc::new(TauriNotifier(app.clone()))
+    }
+}
+
+/// Notifications via `tauri-plugin-notification` (Windows and Linux).
 pub struct TauriNotifier(pub AppHandle);
 
 impl Notifier for TauriNotifier {

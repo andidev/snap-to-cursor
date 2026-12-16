@@ -28,6 +28,7 @@ Expected:
 - A macOS notification appears within a few seconds, titled "An agent is asking for a photo", with the body "notification check".
 - The first time, macOS may ask to allow notifications for SnapToCursor. Allow it, then repeat. A debug build run from the terminal may not show notifications. If it doesn't, check with the release install.
 - Opening the phone bookmark shows the request card. Decline it.
+- Open Settings, close it, then ask for a photo from an agent with no phone connected: the banner shows.
 
 - [ ] Chrome  - [ ] Safari (the notification is on the Mac, so the browser only matters for the card that follows)
 
@@ -467,3 +468,35 @@ Steps:
 - macOS: [ ] off on the pill  - [ ] start hint  - [ ] turn on mid-take  - [ ] hotkey  - [ ] paused  - [ ] restart  - [ ] unplug  - [ ] no sound, no track  - [ ] permission  - [ ] German  - [ ] paused turn-on that can't start
 - Windows: [ ] off on the pill  - [ ] start hint  - [ ] turn on mid-take  - [ ] hotkey  - [ ] paused  - [ ] restart  - [ ] unplug  - [ ] no sound, no track  - [ ] denied  - [ ] German  - [ ] no dropout  - [ ] time to the first frame  - [ ] denied mic, real run
 - Linux (GNOME Wayland): [ ] off on the pill  - [ ] start hint  - [ ] turn on mid-take  - [ ] hotkey  - [ ] paused  - [ ] restart  - [ ] unplug  - [ ] no sound, no track  - [ ] German
+
+## 21. "Updated to X" after an update
+
+Release installs only. Results go in `checklist-results-<date>-updates.md`.
+
+Steps:
+1. **macOS.** Install the previous release and launch it once. Let it update by itself while idle (or click "Restart to Update to X" in the menu bar menu). After the restart, one notification says "Updated to X", "See what's new". Click it: the release page `…/releases/tag/vX` opens in the browser. Quit and launch again: no second notification.
+2. **macOS: in front.** With Settings open and in front, post a notification (send a test request with no phone connected): the banner still shows.
+3. **Windows.** Same as step 1: the notification says "Updated to X" and points to the menu. The tray menu shows "What's New in X" after "Check for Updates…"; clicking it opens the release page. Quit and start the app again, then restart Windows: the item is still there (no second notification). It goes away once the next update is downloading or ready, and doesn't come back when the app starts again.
+4. **First install.** On a machine that never ran SnapToCursor, install the release: no "Updated to" notification.
+
+- [ ] macOS notification and link  - [ ] macOS banner while in front  - [ ] Windows notification and What's New item  - [ ] What's New survives a restart  - [ ] first install quiet
+
+## 22. Silent updates wait for a quiet moment
+
+Release installs only, with **Install updates automatically** on (Settings → General) unless a step says otherwise. Start from the previous release, or point `SNAPTOCURSOR_UPDATE_URL` at a draft's `latest.json`, so a newer version is found and fetched: the menu bar menu then reads "Restart to Update to X". "Restarts" below means the app quits and comes back on X (Windows: the installer runs and the app comes back). Results go in `checklist-results-<date>-updates.md`.
+
+Steps:
+1. **Editor open.** With the update ready, take a screenshot and leave its editor open. Don't touch the keyboard or mouse for 10 minutes: no restart. Close the editor without touching anything else, then wait 10 more idle minutes: it restarts, once.
+2. **Recording.** Start a video recording (or pause one) and leave it 10 idle minutes: no restart, and the take is intact. Stop it, close the editor, wait 10 idle minutes: it restarts, once.
+3. **Settings open.** Open Settings and leave it in front: no restart at launch or wake (steps 4 and 5). After 10 idle minutes it restarts.
+4. **Launch, untouched.** With the update ready, quit the app (or log out) and log in, then don't touch anything: within about a minute of the app starting it restarts.
+5. **Launch, typing.** Same, but start typing in another app right after logging in and keep using the computer for 5 minutes: no restart. It waits for 10 idle minutes or the next wake.
+6. **Wake, untouched.** With the update ready, sleep the computer for over a minute, wake it (open the lid or press a key), then don't touch anything: it restarts within about 2 minutes.
+7. **Wake, typing.** Sleep and wake again, and type at once: no restart. Note whether input on the lock screen (typing the password) counts as input on macOS and on Windows: write what you saw.
+8. **Clock change.** With the update ready and the computer in use, turn off automatic time and move the clock a few minutes forward, keep your hands off for 10 seconds, then move it back and do the same: no restart either time. Turn automatic time on again.
+9. **Mac, unwritable install.** As a standard user, put the previous release in a folder that user can't write (for example `/Applications` owned by an admin) and launch it: a "SnapToCursor X is available" notification shows and the app doesn't restart by itself. Click the menu item: it installs as before (asking for an administrator).
+10. **Setting off.** Turn **Install updates automatically** off and start from the previous release again: a "new version" notification shows once, nothing downloads or restarts by itself, and the menu item installs on click as before.
+11. **Windows installer.** Let a quiet moment run the installer (step 4 or 6). Note whether the installer window shows (passive `installMode`, today's default) and whether the app reopens by itself after it. Then try with `"plugins": { "updater": { "windows": { "installMode": "quiet" } } }` in a test build: if the app reopens by itself in quiet mode, write that down, since quiet mode is preferred.
+
+- macOS: [ ] editor blocks  - [ ] recording blocks  - [ ] Settings blocks until idle  - [ ] launch untouched  - [ ] launch typing  - [ ] wake untouched  - [ ] wake typing (lock screen: ___)  - [ ] clock change  - [ ] unwritable install  - [ ] setting off
+- Windows: [ ] editor blocks  - [ ] recording blocks  - [ ] Settings blocks until idle  - [ ] launch untouched  - [ ] launch typing  - [ ] wake untouched  - [ ] wake typing (lock screen: ___)  - [ ] clock change  - [ ] setting off  - [ ] installer: passive ___ / quiet ___, reopens ___

@@ -11,9 +11,16 @@
 //! - `own_ipv6_prefixes()`: the computer's IPv6 addresses and prefix lengths.
 //! - `drop_unacked_after(stream, secs)`: drop a connection whose data goes unacknowledged.
 //! - `quarantine(path)`: mark a received file as downloaded.
+//!
+//! `idle_seconds()` (time since the last keyboard or mouse input) lives in `idle.rs`, and
+//! `time_asleep()` (time spent asleep since boot) in `asleep.rs`, one body per system.
 
+mod asleep;
+mod idle;
 #[cfg(unix)]
 mod ifaddrs;
+pub use asleep::time_asleep;
+pub use idle::idle_seconds;
 pub mod linux_rules;
 
 #[cfg(target_os = "linux")]

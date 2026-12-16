@@ -38,6 +38,11 @@ impl PhoneService {
         })
     }
 
+    /// The phone uploads, under way or not (there are none before the server binds).
+    pub fn uploads(&self) -> Arc<crate::phone_uploads::Uploads> {
+        self.state.uploads.clone()
+    }
+
     /// Binds and serves on the first call; later calls return Ok at once. After a failure the
     /// next call tries again. Err carries the tray's "port in use" text.
     pub fn ensure_started(&self) -> Result<(), String> {

@@ -13,7 +13,7 @@
 use crate::i18n::t;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,7 +27,6 @@ use tauri_plugin_global_shortcut::Shortcut;
 use crate::card::ui::{CardActions, CardReporter, Reporter};
 use crate::card::{Card, CardAction, CardKind, CardStatus};
 use crate::delivery::{folder_display_name, DeliverySettings, LatestCapture};
-use crate::notify::{Notifier, TauriNotifier};
 use crate::recording::deliver::platform_deliver;
 use crate::recording::keys::{self, Key};
 use crate::recording::model::{Export, Format, Media, Muted, Source, Trim};
@@ -835,6 +834,41 @@ pub fn holds_paste(app: &AppHandle) -> bool {
     state(app).is_some_and(|r| busy(r.session.current_phase()))
 }
 
+/// Video picks being handed to the recording: the picker has ended, and the phase isn't
+/// published yet (see [`handover`]).
+static HANDING_OVER: AtomicUsize = AtomicUsize::new(0);
+
+/// A Video pick is on its way to becoming a recording: neither the picker nor the recording
+/// phase shows it. Lock-free.
+pub fn starting_from_pick() -> bool {
+    HANDING_OVER.load(Ordering::SeqCst) > 0
+}
+
+/// Counts one handover in [`HANDING_OVER`] while alive (also when its future is dropped).
+struct Handover;
+
+impl Handover {
+    fn begin() -> Handover {
+        HANDING_OVER.fetch_add(1, Ordering::SeqCst);
+        Handover
+    }
+}
+
+impl Drop for Handover {
+    fn drop(&mut self) {
+        HANDING_OVER.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Ends the pick (`end_pick`), then awaits `start`, which publishes the recording's phase, with
+/// [`starting_from_pick`] true from before the pick ends until `start` has ended, however it
+/// ends: something in progress never looks like nothing.
+async fn handover<T>(end_pick: impl FnOnce(), start: impl std::future::Future<Output = T>) -> T {
+    let _handing_over = Handover::begin();
+    end_pick();
+    start.await
+}
+
 /// A recording is set up, counting down, running or paused (see [`holds_paste`]).
 fn busy(phase: Phase) -> bool {
     matches!(
@@ -1298,7 +1332,7 @@ pub fn record_shortcut_pressed(app: &AppHandle) {
         #[cfg(target_os = "linux")]
         let _ = crate::recording::linux::wait_supported(Duration::from_secs(10));
         if let Some((title, body)) = unsupported_notice(&rec) {
-            TauriNotifier(app.clone()).notify(&title, &body);
+            crate::notify::app_notifier(&app).notify(&title, &body);
             return;
         }
         match on_record_shortcut(&rec.session) {
@@ -1404,7 +1438,7 @@ pub fn on_menu(app: &AppHandle, id: &str) {
                     Ok(dir) => expire_failed_cards(&app, &dir),
                     Err(e) => {
                         let body = format!("{e:#}");
-                        TauriNotifier(app.clone()).notify(&reopen_failed_title(), &body);
+                        crate::notify::app_notifier(&app).notify(&reopen_failed_title(), &body);
                         rec.refresh_tray(&app, s.current_phase(), s.elapsed_ms());
                     }
                 }
@@ -1466,7 +1500,7 @@ fn edit_last_capture(app: &AppHandle, rec: &Recording) {
     *rec.failed.lock().unwrap() = None;
     // The editor opens on the phase change.
     if let Err(e) = rec.session.reopen_last() {
-        TauriNotifier(app.clone()).notify(&reopen_failed_title(), &format!("{e:#}"));
+        crate::notify::app_notifier(app).notify(&reopen_failed_title(), &format!("{e:#}"));
     }
 }
 
@@ -2247,11 +2281,13 @@ pub async fn recording_ready(
     skip_editor: Option<bool>,
 ) -> Result<(), String> {
     blocking(&app, |r| can_take_pick(r.supported(), r.session.phase())).await??;
-    crate::screenshot::ui::end_pick_for_recording(&app);
-    let resized = blocking(&app, move |r| {
-        *r.picked_frame.lock().unwrap() = frame;
-        take_pick(&r.session, source, skip_editor).map_err(|e| format!("{e:#}"))
-    })
+    let resized = handover(
+        || crate::screenshot::ui::end_pick_for_recording(&app),
+        blocking(&app, move |r| {
+            *r.picked_frame.lock().unwrap() = frame;
+            take_pick(&r.session, source, skip_editor).map_err(|e| format!("{e:#}"))
+        }),
+    )
     .await??;
     // Only phase changes and the countdown's ticks send the state: a resize while ready (after
     // a failed start) sends it itself, so every page has the new source and frame.
@@ -2800,6 +2836,40 @@ pub fn recording_open_mic_settings() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pick_handed_to_the_recording_stays_busy_throughout() {
+        use std::cell::Cell;
+        // The only test that touches HANDING_OVER, so nothing else moves it meanwhile.
+        assert!(!starting_from_pick());
+        for fails in [false, true] {
+            let ended = Cell::new(false);
+            let result: Result<(), String> = tauri::async_runtime::block_on(handover(
+                || {
+                    assert!(starting_from_pick(), "already when the pick ends");
+                    ended.set(true);
+                },
+                async {
+                    assert!(ended.get());
+                    assert!(starting_from_pick(), "while the phase isn't published");
+                    if fails {
+                        Err("no".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+            ));
+            assert_eq!(result.is_err(), fails);
+            assert!(!starting_from_pick(), "after it ends (fails: {fails})");
+        }
+        // A handover dropped midway (the command's future cancelled) ends too.
+        let mut pending = Box::pin(handover(|| (), std::future::pending::<()>()));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(std::future::Future::poll(pending.as_mut(), &mut cx).is_pending());
+        assert!(starting_from_pick());
+        drop(pending);
+        assert!(!starting_from_pick());
+    }
+
     use super::*;
 
     use crate::recording::deliver::Deliver;
@@ -3477,7 +3547,7 @@ mod tests {
     fn tray_title_prefers_the_recording_time() {
         let gif37 = status(1, Format::Gif, 37);
         assert_eq!(
-            tray_title(Phase::Recording, 4_000, &[gif37.clone()], false).as_deref(),
+            tray_title(Phase::Recording, 4_000, std::slice::from_ref(&gif37), false).as_deref(),
             Some("● 0:04")
         );
         assert_eq!(
@@ -3485,7 +3555,7 @@ mod tests {
             Some("● 1:01")
         );
         assert_eq!(
-            tray_title(Phase::Idle, 0, &[gif37.clone()], false).as_deref(),
+            tray_title(Phase::Idle, 0, std::slice::from_ref(&gif37), false).as_deref(),
             Some("GIF 37%")
         );
         // Two exports: the newest wins.

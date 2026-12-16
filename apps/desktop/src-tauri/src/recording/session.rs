@@ -12,6 +12,7 @@
 
 use crate::i18n::t;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
@@ -335,6 +336,7 @@ struct State {
     esc_at: u64,
     disk_warning: bool,
     /// The exports running, oldest first. A job leaves the list when it ends or is cancelled.
+    /// Changed only through [`RecSession::change_jobs`], which keeps the count in step.
     jobs: Vec<Job>,
     /// The id the next export gets.
     next_job: JobId,
@@ -441,6 +443,8 @@ pub struct RecSession {
     state: Mutex<State>,
     starting: Mutex<Starting>,
     phase_tx: watch::Sender<Phase>,
+    /// How many jobs [`State::jobs`] holds, read without the lock ([`Self::exports_running`]).
+    jobs_running: AtomicUsize,
     /// Every end goes to every subscriber, none dropped (two jobs can end close together).
     export_subs: Mutex<EndSubscribers>,
 }
@@ -505,6 +509,7 @@ impl RecSession {
             }),
             starting: Mutex::new(Starting::default()),
             phase_tx: watch::channel(Phase::Idle).0,
+            jobs_running: AtomicUsize::new(0),
             export_subs: Mutex::new(EndSubscribers::default()),
         })
     }
@@ -635,6 +640,19 @@ impl RecSession {
                 display: j.display,
             })
             .collect()
+    }
+
+    /// Whether any export runs; never waits on the session.
+    pub fn exports_running(&self) -> bool {
+        self.jobs_running.load(Ordering::SeqCst) > 0
+    }
+
+    /// `f` on the jobs, under the session lock; the count [`Self::exports_running`] reads
+    /// follows. Every change to the list goes through here.
+    fn change_jobs<R>(&self, st: &mut State, f: impl FnOnce(&mut Vec<Job>) -> R) -> R {
+        let r = f(&mut st.jobs);
+        self.jobs_running.store(st.jobs.len(), Ordering::SeqCst);
+        r
     }
 
     /// False while a recording or its editor is open, or when unsupported. Exports running
@@ -1722,13 +1740,15 @@ impl RecSession {
         let display = source_display(&take.media().source);
         let skipped_editor = take.skip_editor;
         let save_as = take.save_as().map(Path::to_path_buf);
-        st.jobs.push(Job {
-            id,
-            dir: take.dir.clone(),
-            format,
-            pct: 0,
-            display,
-            skipped_editor,
+        self.change_jobs(st, |jobs| {
+            jobs.push(Job {
+                id,
+                dir: take.dir.clone(),
+                format,
+                pct: 0,
+                display,
+                skipped_editor,
+            })
         });
         st.last = Some(take.dir.clone());
         self.set_phase(st, Phase::Idle);
@@ -1762,7 +1782,7 @@ impl RecSession {
                 }
                 self.write_record(&dir, &record);
                 self.latest.set(record);
-                st.jobs.retain(|j| j.id != id);
+                self.change_jobs(st, |jobs| jobs.retain(|j| j.id != id));
                 self.export_ended(JobEnd {
                     id,
                     dir,
@@ -1785,7 +1805,7 @@ impl RecSession {
         let own = self
             .latest
             .get()
-            .map_or(true, |l| l.path.parent() == Some(dir));
+            .is_none_or(|l| l.path.parent() == Some(dir));
         if own {
             self.latest.set(rec.clone());
         }
@@ -1804,7 +1824,7 @@ impl RecSession {
         let Some(i) = st.jobs.iter().position(|j| j.id == id) else {
             return; // cancelled; Cancel wrote the record
         };
-        let job = st.jobs.remove(i);
+        let job = self.change_jobs(&mut st, |jobs| jobs.remove(i));
         let (note, file, partial) = match result {
             Ok((title, body, file, partial)) => {
                 rec.media.as_mut().expect("media").export = Export::Ready;
@@ -1994,7 +2014,7 @@ impl RecSession {
         let Some(i) = st.jobs.iter().position(|j| j.id == id) else {
             return;
         };
-        let job = st.jobs.remove(i);
+        let job = self.change_jobs(&mut st, |jobs| jobs.remove(i));
         let cancelled = Export::Failed {
             reason: "cancelled".into(),
         };
@@ -4579,6 +4599,36 @@ mod tests {
         assert!(job.partial);
         assert_eq!(job.note.unwrap().0, "Recording saved, not copied");
         assert_eq!(job.file, Some(dir.join("video.mp4")));
+    }
+
+    #[test]
+    fn exports_running_follows_the_jobs() {
+        let r = rig();
+        assert!(!r.s.exports_running());
+        // Runs until it ends.
+        let open = hold(&r);
+        take(&r, 2_000);
+        r.s.done(Format::Mp4).unwrap();
+        assert!(r.s.exports_running());
+        open.send(()).unwrap();
+        r.s.wait_export();
+        assert!(r.s.exports().is_empty());
+        assert!(!r.s.exports_running());
+        // Two at once: one cancelled leaves the other running.
+        let open_a = hold(&r);
+        let open_b = hold(&r);
+        take(&r, 2_000);
+        let a = r.s.done(Format::Mp4).unwrap();
+        take(&r, 2_000);
+        let b = r.s.done(Format::Mp4).unwrap();
+        r.s.cancel_export(a);
+        assert!(r.s.exports_running());
+        r.s.cancel_export(b);
+        assert!(!r.s.exports_running());
+        open_a.send(()).unwrap();
+        open_b.send(()).unwrap();
+        r.s.wait_export();
+        assert!(!r.s.exports_running());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 pub mod app;
 pub mod appearance;
+pub mod busy;
 pub mod card;
 pub mod cleanup;
 pub mod commands;
@@ -16,6 +17,8 @@ pub mod mcp_server;
 pub mod mdns;
 pub mod media;
 pub mod notify;
+#[cfg(target_os = "macos")]
+pub mod notify_macos;
 pub mod pair_requests;
 pub mod pairing;
 pub mod perf_pids;
@@ -28,6 +31,7 @@ pub mod phone_uploads;
 pub mod phones;
 pub mod platform;
 pub mod queue;
+pub mod quiet;
 pub mod recording;
 pub mod report_issue;
 pub mod screenshot;

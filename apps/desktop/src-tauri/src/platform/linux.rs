@@ -47,11 +47,11 @@ fn xdg_open(target: &std::ffi::OsStr) {
 }
 
 /// How long a D-Bus lookup may take before it counts as "no".
-const DBUS_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const DBUS_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Run `work` on its own thread and give up on it after `limit`: a stuck session bus must
 /// never hold up startup.
-fn within<T: Send + 'static>(
+pub(super) fn within<T: Send + 'static>(
     limit: Duration,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {

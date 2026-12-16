@@ -211,6 +211,8 @@ enum Source {
     File { original: PathBuf, beside: bool },
 }
 
+// One session at a time, held in place: the size difference costs nothing.
+#[allow(clippy::large_enum_variant)]
 enum Phase {
     Idle,
     Picking(Picking),
@@ -402,6 +404,12 @@ impl Session {
     /// The newest picking session's id (open or not); 0 before the first.
     pub fn last_id(&self) -> u64 {
         self.lock().last_id
+    }
+
+    /// A pick or its editor is under way (the editor window may not be built yet). Takes the
+    /// session lock, which a pick or Done holds across encoding, saving and the clipboard.
+    pub fn active(&self) -> bool {
+        !matches!(self.lock().phase, Phase::Idle)
     }
 
     /// Whether picking session `id` is still open.
@@ -1684,6 +1692,20 @@ mod tests {
         assert!(body.contains("Choose another"));
         // The phone's delivery settings are untouched.
         assert_eq!(f.delivery.get().mode, DeliveryMode::Paste);
+    }
+
+    #[test]
+    fn active_while_picking_and_editing() {
+        let f = fixture();
+        assert!(!f.session.active());
+        open(&f);
+        assert!(f.session.active(), "picking");
+        f.session.cancel_pick();
+        assert!(!f.session.active(), "cancelled");
+        pick(&f);
+        assert!(f.session.active(), "editing");
+        f.session.discard();
+        assert!(!f.session.active(), "discarded");
     }
 
     #[test]
