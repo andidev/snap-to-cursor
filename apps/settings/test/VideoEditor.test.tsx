@@ -1065,6 +1065,8 @@ describe("video editor", () => {
 
     it("sidecars_arriving_while_playing_switch_the_sound_once", async () => {
       const log: { tag: number; ev: "start" | "stop" }[] = [];
+      let release!: () => void;
+      const hold = new Promise<void>((r) => (release = r));
       class Ctx {
         destination = {};
         currentTime = 0;
@@ -1085,6 +1087,8 @@ describe("video editor", () => {
           };
         }
         async decodeAudioData(b: ArrayBuffer) {
+          // The sidecars' decode waits until the test lets it go.
+          if (b.byteLength > 1) await hold;
           return { tag: b.byteLength, duration: 21.4, length: 1, sampleRate: 48_000, numberOfChannels: 1, getChannelData: () => new Float32Array(1) };
         }
         async resume() {}
@@ -1115,6 +1119,16 @@ describe("video editor", () => {
         expect(log).toEqual([{ tag: 1, ev: "start" }]);
         await sidecarsArrive(SIDECARS);
         await settle();
+        // Still decoding: the take's sound plays on, the video stays muted, mutes wait.
+        expect(log).toEqual([{ tag: 1, ev: "start" }]);
+        expect(v.muted).toBe(true);
+        expect((screen.getByRole("button", { name: "Mute microphone" }) as HTMLButtonElement).disabled).toBe(true);
+        await act(async () => {
+          release();
+        });
+        await settle();
+        await settle();
+        expect((screen.getByRole("button", { name: "Mute microphone" }) as HTMLButtonElement).disabled).toBe(false);
         const count = (tag: number, ev: "start" | "stop") => log.filter((l) => l.tag === tag && l.ev === ev).length;
         expect(count(1, "start")).toBe(1);
         expect(count(1, "stop")).toBe(1);

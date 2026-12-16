@@ -160,9 +160,12 @@ export default function VideoEditor() {
   const sidecars = init?.video_url ? (init.sidecars ?? null) : null;
   // Both sources apart, each with its mute; else the take's sound as one.
   const side = useSidecarSound(video, sidecars, muted);
+  /** The files came after the editor opened: the take's sound plays on until they are decoded. */
+  const [late, setLate] = useState(false);
+  const holding = late && !!sidecars && !side.ready && !side.failed;
   // The take's sound beside the muted video, so its picture doesn't stop as the sound starts.
   // Only without sidecars, or when they fail: never made (nor its whole mix heard) beside them.
-  useSeparateSound(video, !!init?.mic && !!init?.video_url && (!sidecars || side.failed), init?.id);
+  useSeparateSound(video, !!init?.mic && !!init?.video_url && (!sidecars || side.failed || holding), init?.id);
   /** The trims sent to the app, in order; Done waits for the last. */
   const saving = useRef<Promise<unknown>>(Promise.resolve());
   const trimSeq = useRef(0);
@@ -187,7 +190,9 @@ export default function VideoEditor() {
     const files = listen(SIDECARS_EVENT, () => {
       invoke<Muted<string> | null>("recording_editor_sidecars")
         .then((sidecars) => {
-          if (live && sidecars) setInit((i) => i && { ...i, sidecars });
+          if (!live || !sidecars) return;
+          setLate(true);
+          setInit((i) => i && { ...i, sidecars });
         })
         .catch(() => {});
     });
@@ -369,6 +374,8 @@ export default function VideoEditor() {
   // ---- Mutes ------------------------------------------------------------------------------
 
   const toggleMute = (which: keyof Muted<boolean>) => {
+    // While the take's own sound plays on, a mute would be heard in no source of it.
+    if (holding) return;
     const from = mutedRef.current;
     const next = { ...from, [which]: !from[which] };
     mutedRef.current = next;
@@ -613,6 +620,7 @@ export default function VideoEditor() {
         levels={wave ? levels : null}
         lanes={lanes}
         onMute={toggleMute}
+        muteLocked={holding}
         // How to trim, while the whole take is still kept (any drag or trim changes that).
         hint={trim.start <= 0 && trim.end >= total}
         onScrub={(ms) => {
@@ -796,6 +804,8 @@ function Filmstrip(p: {
   /** Mic and computer audio apart, each with its mute (instead of `levels`). */
   lanes: Lane[] | null;
   onMute: (which: Lane["which"]) => void;
+  /** The sources aren't decoded yet: their mutes wait. */
+  muteLocked?: boolean;
   hint: boolean;
   onScrub: (ms: number) => void;
   onSkim: (ms: number | null) => void;
@@ -949,6 +959,7 @@ function Filmstrip(p: {
               l.muted ? "text-page-dim" : "text-page-fg"
             }`}
             style={{ left: -LANE_BTN_PT, top: laneTop(i) + (WAVE_H - 26) / 2 }}
+            disabled={p.muteLocked}
             onClick={() => p.onMute(l.which)}
           >
             {l.which === "mic" ? (l.muted ? I.micOff : I.mic) : l.muted ? I.speakerOff : I.speaker}
