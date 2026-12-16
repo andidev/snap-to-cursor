@@ -1,6 +1,7 @@
 //! One busy check: whether anything the owner started is under way, so an update installed
 //! by itself never restarts the app in the middle of it. Each signal is read lock-free or
-//! under a short lock; the rule itself ([`blocks`]) is pure.
+//! under its owner's lock (see [`gather`] for how long that can take); the rule itself
+//! ([`blocks`]) is pure.
 
 use std::sync::Arc;
 
@@ -67,6 +68,10 @@ pub fn blocks(b: &Busy, moment: Moment) -> bool {
 }
 
 /// Reads every signal now. A missing managed state counts as not busy for that signal.
+///
+/// It can block: the screenshot session's lock is held across a pick's PNG encode, disk write
+/// and clipboard work (a few hundred ms), and on macOS a window's `is_visible` waits on the main
+/// thread. Call it off the main thread, and off any thread the main thread waits on.
 pub fn gather(app: &AppHandle) -> Busy {
     let rec = app
         .try_state::<Arc<Recording>>()
@@ -75,7 +80,9 @@ pub fn gather(app: &AppHandle) -> Busy {
         .try_state::<Arc<SettingsState>>()
         .map(|s| s.inner().clone());
     Busy {
-        recording: crate::recording::ui::holds_paste(app),
+        // A Video pick on its way to the recording counts from before the picker ends.
+        recording: crate::recording::ui::holds_paste(app)
+            || crate::recording::ui::starting_from_pick(),
         picker: crate::screenshot::ui::picker_open(),
         // A stopped take is Editing, and a screenshot pick is under way, a moment before the
         // editor window is built (the picker's overlays are already hidden): both count.

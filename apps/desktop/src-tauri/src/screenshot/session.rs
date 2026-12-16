@@ -406,7 +406,8 @@ impl Session {
         self.lock().last_id
     }
 
-    /// A pick or its editor is under way (the editor window may not be built yet).
+    /// A pick or its editor is under way (the editor window may not be built yet). Takes the
+    /// session lock, which a pick or Done holds across encoding, saving and the clipboard.
     pub fn active(&self) -> bool {
         !matches!(self.lock().phase, Phase::Idle)
     }
