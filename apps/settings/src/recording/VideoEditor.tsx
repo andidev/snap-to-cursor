@@ -172,7 +172,7 @@ export default function VideoEditor() {
 
   useEffect(() => {
     let live = true;
-    invoke<EditorView | null>("recording_editor_init")
+    const ready = invoke<EditorView | null>("recording_editor_init")
       .then((i) => {
         if (!live || !i) return;
         setInit(i);
@@ -182,19 +182,31 @@ export default function VideoEditor() {
         setMutedState(i.muted ?? NONE_MUTED);
         confirmedMuted.current = i.muted ?? NONE_MUTED;
         if (i.failed) setError(t("rec-save-failed", { error: i.failed }));
+        return i;
       })
-      .catch((e) => setError(String(e)));
+      .catch((e) => {
+        setError(String(e));
+        return null;
+      });
     const un = listen(ESC_AGAIN_EVENT, armEsc);
     const finish = listen(FINISH_REQUEST_EVENT, () => void doneRef.current(true));
-    // The files came after the editor opened: pick them up, touching nothing else.
-    const files = listen(SIDECARS_EVENT, () => {
-      invoke<Muted<string> | null>("recording_editor_sidecars")
+    // The files came after the editor opened: pick them up, touching nothing else. Asked only
+    // once the init is in, so the answer lands on it (not on a null the init then replaces).
+    const pickUpSidecars = () => {
+      void ready
+        .then(() => invoke<Muted<string> | null>("recording_editor_sidecars"))
         .then((sidecars) => {
           if (!live || !sidecars) return;
           setLate(true);
           setInit((i) => i && { ...i, sidecars });
         })
         .catch(() => {});
+    };
+    const files = listen(SIDECARS_EVENT, pickUpSidecars);
+    // A job that ended after the init read but before the listener was set up sent its event
+    // to no one: a take that opened without the files asks once now.
+    void Promise.all([ready, files]).then(([i]) => {
+      if (live && i?.video_url && !i.sidecars) pickUpSidecars();
     });
     const resize = () => setView({ w: window.innerWidth, h: window.innerHeight });
     window.addEventListener("resize", resize);
