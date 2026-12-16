@@ -31,6 +31,7 @@ pub mod phone_uploads;
 pub mod phones;
 pub mod platform;
 pub mod queue;
+pub mod quiet;
 pub mod recording;
 pub mod report_issue;
 pub mod screenshot;
