@@ -95,6 +95,30 @@ pub fn remove_leftovers(captures: &Path) -> usize {
     removed
 }
 
+/// The marker a take discarded while its per-source job still ran leaves in its folder: the job
+/// removes the folder when it ends; a quit before that leaves it for launch to remove.
+pub const DISCARDED: &str = "discarded";
+
+/// Removes the take folders (`rec_*`) holding [`DISCARDED`]: takes discarded while their
+/// per-source job ran, left by a quit before it ended. Runs before the recordings are recovered,
+/// so a discarded take never comes back. Returns how many it removed.
+pub fn remove_discarded(captures: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(captures) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|dir| {
+            dir.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("rec_"))
+                && dir.join(DISCARDED).is_file()
+        })
+        .filter(|dir| std::fs::remove_dir_all(dir).is_ok())
+        .count()
+}
+
 fn is_leftover(name: &str) -> bool {
     if name.ends_with(".m4a.part") || name.ends_with(".silence.wav") {
         return true;
@@ -201,5 +225,26 @@ mod tests {
         assert_eq!(left, ["mic.m4a", "record.json", "take.mov"]);
         assert!(live.join("mic_1.m4a").exists());
         assert_eq!(remove_leftovers(&c.path().join("missing")), 0);
+    }
+
+    #[test]
+    fn remove_discarded_removes_only_marked_take_folders() {
+        let c = tempfile::tempdir().unwrap();
+        let marked = c.path().join("rec_1");
+        std::fs::create_dir(&marked).unwrap();
+        std::fs::write(marked.join("take.mov"), b"x").unwrap();
+        std::fs::write(marked.join(DISCARDED), b"").unwrap();
+        let kept = c.path().join("rec_2");
+        std::fs::create_dir(&kept).unwrap();
+        std::fs::write(kept.join("take.mov"), b"x").unwrap();
+        let other = c.path().join("shot_3");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join(DISCARDED), b"").unwrap();
+
+        assert_eq!(remove_discarded(c.path()), 1);
+        assert!(!marked.exists());
+        assert!(kept.join("take.mov").exists());
+        assert!(other.join(DISCARDED).exists());
+        assert_eq!(remove_discarded(&c.path().join("missing")), 0);
     }
 }

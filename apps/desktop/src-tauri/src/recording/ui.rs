@@ -918,12 +918,17 @@ pub fn setup(
     latest: Arc<LatestCapture>,
     delivery: Arc<DeliverySettings>,
 ) {
+    // Before recovering: a take discarded while its per-source job ran must not come back.
+    let discarded = crate::recording::sidecar::remove_discarded(store.captures_dir());
+    if discarded > 0 {
+        eprintln!("recording: removed {discarded} discarded take(s)");
+    }
     let recovered = store.recover_recordings();
     eprintln!(
         "recording: {} interrupted recording(s) marked failed",
         recovered.len()
     );
-    let removed = crate::recording::sidecar::remove_leftovers(&store.captures_dir());
+    let removed = crate::recording::sidecar::remove_leftovers(store.captures_dir());
     if removed > 0 {
         eprintln!("recording: removed {removed} leftover sound file(s)");
     }

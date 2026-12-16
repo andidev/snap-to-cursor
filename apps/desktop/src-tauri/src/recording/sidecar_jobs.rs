@@ -126,7 +126,9 @@ impl SidecarJobs {
     }
 
     /// Cancels the job and has its thread remove the folder when it ends;
-    /// with no running job, removes the folder now.
+    /// with no running job, removes the folder now. A deferred removal marks
+    /// the folder `discarded`, so a quit before the job ends doesn't bring
+    /// the take back: launch removes marked folders.
     pub fn remove_dir(&self, dir: &Path) {
         let mut jobs = self.lock();
         if let Some(job) = jobs.get(dir).cloned() {
@@ -134,6 +136,7 @@ impl SidecarJobs {
             if res.is_none() {
                 job.cancel.store(true, Ordering::SeqCst);
                 job.remove.store(true, Ordering::SeqCst);
+                let _ = std::fs::write(dir.join(crate::recording::sidecar::DISCARDED), b"");
                 return;
             }
             drop(res);
@@ -198,6 +201,8 @@ mod tests {
         assert!(jobs.running(&dir));
         jobs.remove_dir(&dir);
         assert!(dir.exists());
+        // A quit before the job ends leaves the folder marked for launch to remove.
+        assert!(dir.join(crate::recording::sidecar::DISCARDED).is_file());
         go.send(()).unwrap();
         assert!(saw_rx.recv().unwrap());
         let _ = jobs.wait(&dir);
