@@ -36,6 +36,9 @@ use crate::store::{CaptureKind, CaptureRecord, Origin, Store};
 
 /// Discard, Restart and Esc on a fresh take ask first past this.
 pub const CONFIRM_PAST_MS: u64 = 10_000;
+/// How long a second Esc in the editor discards; later, Esc asks again (as the screenshot
+/// editor's `ESC_AGAIN_MS`).
+pub const ESC_AGAIN_MS: u64 = 3_000;
 /// The pill warns below this much free space.
 pub const DISK_WARN_BYTES: u64 = 2_000_000_000;
 /// The recording stops on its own below this much free space.
@@ -328,6 +331,8 @@ struct State {
     source: Option<Source>,
     take: Option<Take>,
     ask: Ask,
+    /// When the editor's Esc last asked for a second Esc (session clock, ms).
+    esc_at: u64,
     disk_warning: bool,
     /// The exports running, oldest first. A job leaves the list when it ends or is cancelled.
     jobs: Vec<Job>,
@@ -488,6 +493,7 @@ impl RecSession {
                 source: None,
                 take: None,
                 ask: Ask::None,
+                esc_at: 0,
                 disk_warning: false,
                 jobs: Vec::new(),
                 next_job: 1,
@@ -1641,7 +1647,8 @@ impl RecSession {
 
     /// Esc (or the close button) in the editor. A video just opened from a card goes, with its
     /// folder (the file itself is left alone). A reopened recording just closes. A fresh
-    /// take is discarded at once when 10 s or shorter and untrimmed; otherwise on a second Esc.
+    /// take is discarded at once when 10 s or shorter and untrimmed; otherwise on a second Esc
+    /// within [`ESC_AGAIN_MS`].
     pub fn esc(&self) -> Ask {
         let mut st = self.lock();
         if st.phase != Phase::Editing {
@@ -1663,11 +1670,14 @@ impl RecSession {
             .as_ref()
             .expect("a recording record has media");
         let untrimmed = m.trim.start_ms == 0 && m.trim.end_ms == m.duration_ms;
-        if st.ask == Ask::EscAgain || (m.duration_ms <= CONFIRM_PAST_MS && untrimmed) {
+        let now = self.clock.now_ms();
+        let again = st.ask == Ask::EscAgain && now.saturating_sub(st.esc_at) < ESC_AGAIN_MS;
+        if again || (m.duration_ms <= CONFIRM_PAST_MS && untrimmed) {
             self.drop_take(&mut st);
             return Ask::None;
         }
         st.ask = Ask::EscAgain;
+        st.esc_at = now;
         Ask::EscAgain
     }
 
@@ -3970,6 +3980,22 @@ mod tests {
         // The second Esc asks again instead of discarding.
         assert_eq!(r.s.esc(), Ask::EscAgain);
         assert_eq!(r.s.phase(), Phase::Editing);
+    }
+
+    /// A second Esc counts only within [`ESC_AGAIN_MS`], as in the screenshot editor: a late
+    /// one asks again instead of discarding.
+    #[test]
+    fn esc_again_expires() {
+        let r = rig();
+        let (dir, _) = take(&r, 20_000);
+        assert_eq!(r.s.esc(), Ask::EscAgain);
+        r.clock.advance(ESC_AGAIN_MS);
+        assert_eq!(r.s.esc(), Ask::EscAgain);
+        assert_eq!(r.s.phase(), Phase::Editing);
+        r.clock.advance(ESC_AGAIN_MS - 1);
+        assert_eq!(r.s.esc(), Ask::None);
+        assert_eq!(r.s.phase(), Phase::Idle);
+        assert!(!dir.exists());
     }
 
     /// A kept sidecar that has gone missing by Done is a failed export, not a panic.

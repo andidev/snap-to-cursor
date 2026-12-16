@@ -383,6 +383,22 @@ describe("video editor", () => {
     expect(screen.queryByRole("button", { name: /Done/ })).toBeNull();
   });
 
+  it("the_esc_again_warning_goes_away_after_3_s_as_in_the_screenshot_editor", async () => {
+    await mount();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await key("Escape");
+      expect(screen.queryByRole("status")).not.toBeNull();
+      act(() => vi.advanceTimersByTime(2999));
+      expect(screen.queryByRole("status")).not.toBeNull();
+      act(() => vi.advanceTimersByTime(1));
+      // Gone, as Rust's second-Esc window is: the next Esc asks again.
+      expect(screen.queryByRole("status")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("the_discard_button_always_asks_then_discards_even_a_long_take", async () => {
     await mount();
     const button = () => screen.getByRole("button", { name: "Discard" });
