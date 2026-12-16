@@ -5,6 +5,7 @@ pub mod model;
 pub mod motion;
 pub mod settings;
 pub mod tap;
+pub mod timing;
 #[cfg(test)]
 pub(crate) mod test_tone;
 // Used by the Mac, Windows and Linux recorders.
@@ -40,6 +41,7 @@ pub mod recorder;
 pub mod serve;
 pub mod session;
 pub mod sidecar;
+pub mod sidecar_jobs;
 pub mod tray;
 pub mod ui;
 #[cfg(target_os = "windows")]

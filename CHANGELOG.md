@@ -23,6 +23,15 @@ All notable changes to SnapToCursor are listed here. The format follows
 - **"Updated to X" notification** after an update. On the Mac, click it to read the release notes;
   on Windows and Linux the menu shows **What's New in X** until the next update.
 
+### Changed
+
+- **Stopping a recording is faster.** The pill says **Saving…** the moment you press Stop, and the
+  editor opens sooner: the separate mic and computer-audio files are written after it opens (Mac).
+  Their mute buttons appear a moment later, and the take's sound plays on meanwhile. **Done** waits
+  for them only if you muted a source.
+- **The pill's mic and computer-audio buttons flip at once** while recording, and the timer no
+  longer stalls during a mute.
+
 ### Fixed
 
 - **Recording with the mic and computer audio on no longer quits SnapToCursor on the Mac** a few

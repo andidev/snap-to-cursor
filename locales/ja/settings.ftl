@@ -368,6 +368,7 @@ rec-keep-recording = 録画を続ける
 # Keep <key> and </key> around the key's name.
 rec-esc-goes-back = <key>Esc</key> で範囲の選択に戻る
 rec-stop = 停止
+rec-saving = 保存中…
 rec-low-disk = 容量不足
 rec-low-disk-hint = ディスクの空き容量が不足しています：500 MB を下回ると自動的に停止します
 rec-mute = マイクをミュート

@@ -918,11 +918,20 @@ pub fn setup(
     latest: Arc<LatestCapture>,
     delivery: Arc<DeliverySettings>,
 ) {
+    // Before recovering: a take discarded while its per-source job ran must not come back.
+    let discarded = crate::recording::sidecar::remove_discarded(store.captures_dir());
+    if discarded > 0 {
+        eprintln!("recording: removed {discarded} discarded take(s)");
+    }
     let recovered = store.recover_recordings();
     eprintln!(
         "recording: {} interrupted recording(s) marked failed",
         recovered.len()
     );
+    let removed = crate::recording::sidecar::remove_leftovers(store.captures_dir());
+    if removed > 0 {
+        eprintln!("recording: removed {removed} leftover sound file(s)");
+    }
     let settings = RecordingSettings::load(&data_dir.join(RECORDING_FILE));
     let recorder = platform_recorder(&crate::config::Paths::under(data_dir).screencast_token_file);
     let session = RecSession::new(
@@ -994,6 +1003,8 @@ fn set_up_controls(app: &AppHandle, rec: Arc<Recording>) {
     register_shortcut(app, &rec);
     follow_phases(app.clone(), rec.clone());
     follow_settings(app.clone(), rec.clone());
+    follow_stopping(app.clone(), rec.clone());
+    follow_sidecars(app.clone(), rec.clone());
     follow_exports(app.clone(), rec.clone());
     #[cfg(not(target_os = "linux"))]
     follow_pill_pointer(app.clone(), rec.clone());
@@ -1552,6 +1563,37 @@ fn follow_settings(app: AppHandle, rec: Arc<Recording>) {
         });
 }
 
+/// True while a stop finishes the take's file, before the editor opens: the pill says
+/// Saving at once, whatever stopped the take (its Stop, the shortcut, the tray, a lost source).
+pub const STOPPING_EVENT: &str = "recording://stopping";
+
+fn follow_stopping(app: AppHandle, rec: Arc<Recording>) {
+    let mut rx = rec.session.subscribe_stopping();
+    let _ = std::thread::Builder::new()
+        .name("rec-stopping".into())
+        .spawn(move || {
+            while tauri::async_runtime::block_on(rx.changed()).is_ok() {
+                let stopping = *rx.borrow_and_update();
+                let _ = app.emit(STOPPING_EVENT, stopping);
+            }
+        });
+}
+
+/// A take's per-source sound files were written (or their job ended): the editor looks again.
+pub const SIDECARS_EVENT: &str = "recording://sidecars";
+
+fn follow_sidecars(app: AppHandle, rec: Arc<Recording>) {
+    let mut rx = rec.session.subscribe_sidecars();
+    let _ = std::thread::Builder::new()
+        .name("rec-sidecars-ui".into())
+        .spawn(move || {
+            while tauri::async_runtime::block_on(rx.changed()).is_ok() {
+                rx.borrow_and_update();
+                let _ = app.emit(SIDECARS_EVENT, ());
+            }
+        });
+}
+
 /// Acts on every phase change: the pages, the tray, the windows.
 fn follow_phases(app: AppHandle, rec: Arc<Recording>) {
     let mut rx = rec.session.subscribe();
@@ -2013,8 +2055,11 @@ fn apply(app: &AppHandle, rec: &Recording, layout: Layout) {
             }
         }
         Phase::Editing => {
+            let mut timing = crate::recording::timing::Timing::new("open editor");
             hide(&[READY_LABEL, PILL_LABEL, OUTLINE_LABEL]);
+            timing.step("hide controls");
             open_editor(app, &layout);
+            timing.step("show editor");
         }
         _ => {
             close_editors(app);
@@ -2369,7 +2414,10 @@ pub async fn recording_cancel_countdown(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn recording_stop(app: AppHandle) -> Result<StopOutcome, String> {
-    blocking(&app, |r| r.session.stop().map_err(|e| format!("{e:#}"))).await?
+    let timing = crate::recording::timing::Timing::new("stop command");
+    let stopped = blocking(&app, |r| r.session.stop().map_err(|e| format!("{e:#}"))).await?;
+    drop(timing);
+    stopped
 }
 
 #[tauri::command]
@@ -2475,15 +2523,7 @@ pub fn editor_view(
         .parent()
         .and_then(|d| std::fs::read(d.join(crate::recording::session::LEVELS_FILE)).ok())
         .unwrap_or_default();
-    let dir = init.take.parent();
-    let sidecars = dir.zip(captures).and_then(|(dir, captures)| {
-        let url =
-            |t| sidecar::path(dir, t).and_then(|p| crate::recording::serve::file_url(captures, &p));
-        Some(SidecarUrls {
-            mic: url(sidecar::Track::Mic)?,
-            computer: url(sidecar::Track::Computer)?,
-        })
-    });
+    let sidecars = sidecar_urls(&init.take);
     EditorView {
         init,
         sidecars,
@@ -2499,6 +2539,29 @@ pub fn editor_view(
         video_label,
         failed,
     }
+}
+
+/// Where the editor plays `take`'s two sources from: both files must be beside it.
+fn sidecar_urls(take: &Path) -> Option<SidecarUrls> {
+    let dir = take.parent()?;
+    let captures = dir.parent()?;
+    let url = |t| sidecar::path(dir, t).and_then(|p| crate::recording::serve::file_url(captures, &p));
+    Some(SidecarUrls {
+        mic: url(sidecar::Track::Mic)?,
+        computer: url(sidecar::Track::Computer)?,
+    })
+}
+
+/// The editing take's per-source files, once both are written (the editor asks after
+/// [`SIDECARS_EVENT`]); `None` while they aren't, or when no take is being edited.
+#[tauri::command]
+pub async fn recording_editor_sidecars(app: AppHandle) -> Result<Option<SidecarUrls>, String> {
+    blocking(&app, move |r| {
+        r.session
+            .editor_init()
+            .and_then(|init| sidecar_urls(&init.take))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2615,7 +2678,10 @@ pub async fn recording_toggle_mic(app: AppHandle) -> Result<MicState, String> {
 #[tauri::command]
 pub async fn recording_toggle_mic_mute(app: AppHandle) -> Result<Pressed, String> {
     let emit_to = app.clone();
-    let pressed = blocking(&app, |r| r.session.toggle_mic().map_err(|e| format!("{e:#}"))).await?;
+    // A refused press emits too: the pill drops its stale mute at once.
+    let pressed = blocking(&app, |r| r.session.toggle_mic().map_err(|e| format!("{e:#}")))
+        .await
+        .and_then(|p| p);
     crate::recording::meter::kick();
     if let Some(r) = state(&emit_to) {
         let st = r.state(&crate::screenshot::display_frames());
@@ -2629,10 +2695,12 @@ pub async fn recording_toggle_mic_mute(app: AppHandle) -> Result<Pressed, String
 #[tauri::command]
 pub async fn recording_toggle_computer_audio_mute(app: AppHandle) -> Result<Pressed, String> {
     let emit_to = app.clone();
+    // A refused press emits too: the pill drops its stale mute at once.
     let pressed = blocking(&app, |r| {
         r.session.toggle_computer_audio().map_err(|e| format!("{e:#}"))
     })
-    .await?;
+    .await
+    .and_then(|p| p);
     if let Some(r) = state(&emit_to) {
         let st = r.state(&crate::screenshot::display_frames());
         let _ = emit_to.emit(STATE_EVENT, &st);
@@ -2933,6 +3001,7 @@ mod tests {
                 height: 400,
                 fps: 30,
                 audio: Audio::None,
+                sidecars_pending: false,
             })
         }
         fn discard(&self) {}
@@ -4443,6 +4512,15 @@ mod tests {
             std::fs::write(dir.join(f), b"x").unwrap();
         }
         (d, recorder, s)
+    }
+
+    #[test]
+    fn sidecar_urls_need_both_files() {
+        let (_d, _rec, s) = take_with_sidecars(&["mic.m4a"]);
+        let take = s.editor_init().unwrap().take;
+        assert_eq!(sidecar_urls(&take), None);
+        std::fs::write(take.parent().unwrap().join("computer.m4a"), b"x").unwrap();
+        assert!(sidecar_urls(&take).is_some());
     }
 
     #[test]

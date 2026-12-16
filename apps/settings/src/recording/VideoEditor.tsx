@@ -58,6 +58,8 @@ const ESC_AGAIN_MS = 3000;
 /** How long the Discard button waits, red, for the click that confirms. */
 const DISCARD_ASK_MS = 3000;
 const FINISH_REQUEST_EVENT = "recording://finish-request";
+/** The app wrote the take's per-source sound files (after Stop, in the background). */
+const SIDECARS_EVENT = "recording://sidecars";
 /** Room above the video, under it before the filmstrip, and kept clear for the bar, in points. */
 const TOP_PT = 22 + TITLE_PT;
 /** Room for the play head's time and the kept length's tag above the frames. */
@@ -158,16 +160,19 @@ export default function VideoEditor() {
   const sidecars = init?.video_url ? (init.sidecars ?? null) : null;
   // Both sources apart, each with its mute; else the take's sound as one.
   const side = useSidecarSound(video, sidecars, muted);
+  /** The files came after the editor opened: the take's sound plays on until they are decoded. */
+  const [late, setLate] = useState(false);
+  const holding = late && !!sidecars && !side.ready && !side.failed;
   // The take's sound beside the muted video, so its picture doesn't stop as the sound starts.
   // Only without sidecars, or when they fail: never made (nor its whole mix heard) beside them.
-  useSeparateSound(video, !!init?.mic && !!init?.video_url && (!sidecars || side.failed), init?.id);
+  useSeparateSound(video, !!init?.mic && !!init?.video_url && (!sidecars || side.failed || holding), init?.id);
   /** The trims sent to the app, in order; Done waits for the last. */
   const saving = useRef<Promise<unknown>>(Promise.resolve());
   const trimSeq = useRef(0);
 
   useEffect(() => {
     let live = true;
-    invoke<EditorView | null>("recording_editor_init")
+    const ready = invoke<EditorView | null>("recording_editor_init")
       .then((i) => {
         if (!live || !i) return;
         setInit(i);
@@ -177,16 +182,39 @@ export default function VideoEditor() {
         setMutedState(i.muted ?? NONE_MUTED);
         confirmedMuted.current = i.muted ?? NONE_MUTED;
         if (i.failed) setError(t("rec-save-failed", { error: i.failed }));
+        return i;
       })
-      .catch((e) => setError(String(e)));
+      .catch((e) => {
+        setError(String(e));
+        return null;
+      });
     const un = listen(ESC_AGAIN_EVENT, armEsc);
     const finish = listen(FINISH_REQUEST_EVENT, () => void doneRef.current(true));
+    // The files came after the editor opened: pick them up, touching nothing else. Asked only
+    // once the init is in, so the answer lands on it (not on a null the init then replaces).
+    const pickUpSidecars = () => {
+      void ready
+        .then(() => invoke<Muted<string> | null>("recording_editor_sidecars"))
+        .then((sidecars) => {
+          if (!live || !sidecars) return;
+          setLate(true);
+          setInit((i) => i && { ...i, sidecars });
+        })
+        .catch(() => {});
+    };
+    const files = listen(SIDECARS_EVENT, pickUpSidecars);
+    // A job that ended after the init read but before the listener was set up sent its event
+    // to no one: a take that opened without the files asks once now.
+    void Promise.all([ready, files]).then(([i]) => {
+      if (live && i?.video_url && !i.sidecars) pickUpSidecars();
+    });
     const resize = () => setView({ w: window.innerWidth, h: window.innerHeight });
     window.addEventListener("resize", resize);
     return () => {
       live = false;
       void un.then((f) => f());
       void finish.then((f) => f());
+      void files.then((f) => f());
       window.removeEventListener("resize", resize);
     };
   }, []);
@@ -358,6 +386,8 @@ export default function VideoEditor() {
   // ---- Mutes ------------------------------------------------------------------------------
 
   const toggleMute = (which: keyof Muted<boolean>) => {
+    // While the take's own sound plays on, a mute would be heard in no source of it.
+    if (holding) return;
     const from = mutedRef.current;
     const next = { ...from, [which]: !from[which] };
     mutedRef.current = next;
@@ -602,6 +632,7 @@ export default function VideoEditor() {
         levels={wave ? levels : null}
         lanes={lanes}
         onMute={toggleMute}
+        muteLocked={holding}
         // How to trim, while the whole take is still kept (any drag or trim changes that).
         hint={trim.start <= 0 && trim.end >= total}
         onScrub={(ms) => {
@@ -785,6 +816,8 @@ function Filmstrip(p: {
   /** Mic and computer audio apart, each with its mute (instead of `levels`). */
   lanes: Lane[] | null;
   onMute: (which: Lane["which"]) => void;
+  /** The sources aren't decoded yet: their mutes wait. */
+  muteLocked?: boolean;
   hint: boolean;
   onScrub: (ms: number) => void;
   onSkim: (ms: number | null) => void;
@@ -938,6 +971,7 @@ function Filmstrip(p: {
               l.muted ? "text-page-dim" : "text-page-fg"
             }`}
             style={{ left: -LANE_BTN_PT, top: laneTop(i) + (WAVE_H - 26) / 2 }}
+            disabled={p.muteLocked}
             onClick={() => p.onMute(l.which)}
           >
             {l.which === "mic" ? (l.muted ? I.micOff : I.mic) : l.muted ? I.speakerOff : I.speaker}

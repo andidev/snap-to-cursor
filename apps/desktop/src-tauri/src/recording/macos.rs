@@ -20,7 +20,9 @@
 //! Never calls back into the session (which holds its lock while calling in): results go
 //! back through the event channel only.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -256,14 +258,38 @@ fn write_sidecars(dir: &Path, segments: &[Done], lengths: &[u64], format: SoundF
     });
 }
 
-/// [`write_sidecars`], joining each source with `join`. Each is a whole-take re-encode that
-/// stop waits on: the two are joined at once, each on its own thread.
+/// [`write_sidecars`], joining each source with `join`. Each is a whole-take re-encode: the two
+/// are joined at once, each on its own thread. Failures are logged, not returned.
 fn write_sidecars_with(
     dir: &Path,
     segments: &[Done],
     lengths: &[u64],
     join: &(dyn Fn(&[JoinStep], &Path) -> anyhow::Result<()> + Sync),
 ) {
+    let never = AtomicBool::new(false);
+    if let Err(e) = try_write_sidecars(dir, segments, lengths, &never, join) {
+        eprintln!("recording: the sources apart weren't kept: {e:#}");
+        remove_sidecars(dir);
+    }
+}
+
+/// Removes `mic.m4a`, `computer.m4a` and their `.part`s from `dir`.
+fn remove_sidecars(dir: &Path) {
+    for t in [Track::Mic, Track::Computer] {
+        let _ = std::fs::remove_file(dir.join(format!("{}.m4a", stem(t))));
+        let _ = std::fs::remove_file(dir.join(format!("{}.m4a.part", stem(t))));
+    }
+}
+
+/// Joins both sources, giving up with an error when `cancel` is set (checked before each join
+/// starts and after both are done). What was written is left for the caller to remove.
+fn try_write_sidecars(
+    dir: &Path,
+    segments: &[Done],
+    lengths: &[u64],
+    cancel: &AtomicBool,
+    join: &(dyn Fn(&[JoinStep], &Path) -> anyhow::Result<()> + Sync),
+) -> anyhow::Result<()> {
     let plan = |i: usize| -> anyhow::Result<Vec<JoinStep>> {
         // A segment of no length (an empty pause, or one the video join couldn't read) is left
         // out of the take, so its sound is too, before its sound is asked for: such a segment
@@ -283,6 +309,7 @@ fn write_sidecars_with(
         Ok(sidecar_join_plan(&parts))
     };
     let write = |t: Track, steps: &[JoinStep]| -> anyhow::Result<()> {
+        anyhow::ensure!(!cancel.load(Ordering::SeqCst), "cancelled");
         let out = dir.join(format!("{}.m4a", stem(t)));
         let part = dir.join(format!("{}.m4a.part", stem(t)));
         autoreleasepool(|_| join(steps, &part))
@@ -290,30 +317,48 @@ fn write_sidecars_with(
         std::fs::rename(&part, &out)?;
         Ok(())
     };
-    let result = plan(0)
-        .and_then(|mic| Ok((mic, plan(1)?)))
-        .and_then(|(mic, computer)| {
-            std::thread::scope(|s| {
-                let joins = [(Track::Mic, mic), (Track::Computer, computer)]
-                    .map(|(t, steps)| s.spawn(move || write(t, &steps)));
-                // Both are waited for, whichever fails first.
-                let results: Vec<anyhow::Result<()>> = joins
-                    .into_iter()
-                    .map(|h| {
-                        h.join()
-                            .unwrap_or_else(|_| Err(anyhow!("a sidecar's join panicked")))
-                    })
-                    .collect();
-                results.into_iter().collect::<anyhow::Result<()>>()
+    let (mic, computer) = (plan(0)?, plan(1)?);
+    anyhow::ensure!(!cancel.load(Ordering::SeqCst), "cancelled");
+    std::thread::scope(|s| {
+        let joins = [(Track::Mic, mic), (Track::Computer, computer)]
+            .map(|(t, steps)| s.spawn(move || write(t, &steps)));
+        // Both are waited for, whichever fails first.
+        let results: Vec<anyhow::Result<()>> = joins
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err(anyhow!("a sidecar's join panicked")))
             })
-        });
-    if let Err(e) = result {
-        eprintln!("recording: the sources apart weren't kept: {e:#}");
-        for t in [Track::Mic, Track::Computer] {
-            let _ = std::fs::remove_file(dir.join(format!("{}.m4a", stem(t))));
-            let _ = std::fs::remove_file(dir.join(format!("{}.m4a.part", stem(t))));
-        }
+            .collect();
+        results.into_iter().collect::<anyhow::Result<()>>()
+    })?;
+    anyhow::ensure!(!cancel.load(Ordering::SeqCst), "cancelled");
+    Ok(())
+}
+
+/// What a stopped take's per-source files are made from, kept until [`Recorder::write_sidecars`].
+struct PendingSidecars {
+    segments: Vec<Done>,
+    lengths: Vec<u64>,
+    format: SoundFormat,
+}
+
+/// Writes a pending take's per-source files into `dir`, then removes the pieces' sound whatever
+/// happened. On error or cancel, neither file nor `.part` is left.
+fn finish_pending(
+    dir: &Path,
+    p: PendingSidecars,
+    cancel: &AtomicBool,
+    join: &(dyn Fn(&[JoinStep], &Path) -> anyhow::Result<()> + Sync),
+) -> anyhow::Result<()> {
+    let result = try_write_sidecars(dir, &p.segments, &p.lengths, cancel, join);
+    if result.is_err() {
+        remove_sidecars(dir);
     }
+    for d in &p.segments {
+        d.remove_audio();
+    }
+    result
 }
 
 /// Whether a stopped take gets its sources apart: it has had both, it joined, and its own
@@ -395,12 +440,15 @@ fn next_segment(a: &mut Active, why: &str) -> anyhow::Result<()> {
     let Some(running) = a.running.take() else {
         return Ok(());
     };
+    let mut timing = super::timing::Timing::new("next segment");
     a.clock().pause();
     let (done, error) = autoreleasepool(|_| running.finish(&a.shared));
+    timing.step("finish");
     if let Some(e) = error {
         eprintln!("recording: finishing the segment before {why}: {e:#}");
     }
     let ms = export::duration_ms(&done.video);
+    timing.step("length");
     a.clock().set_segment_length(ms.map(|m| m as f64));
     if ms.is_some() {
         a.done.push(done);
@@ -409,7 +457,9 @@ fn next_segment(a: &mut Active, why: &str) -> anyhow::Result<()> {
         done.remove_audio();
     }
     a.shared.clear_lost();
-    start_segment(a)
+    let started = start_segment(a);
+    timing.step("start");
+    started
 }
 
 /// Undoes the sources turned on while paused, latest first, and takes those the take hadn't
@@ -523,12 +573,15 @@ fn turn_on(
 
 pub struct MacRecorder {
     active: Mutex<Option<Active>>,
+    /// Stopped takes whose per-source files are yet to be written, by take folder.
+    pending: Mutex<HashMap<PathBuf, PendingSidecars>>,
 }
 
 impl MacRecorder {
     pub fn new() -> MacRecorder {
         MacRecorder {
             active: Mutex::new(None),
+            pending: Mutex::new(HashMap::new()),
         }
     }
 
@@ -820,7 +873,9 @@ impl Recorder for MacRecorder {
             }
         }
         autoreleasepool(|_| {
+            let mut timing = super::timing::Timing::new("recorder stop");
             let (segments, error) = a.shut_down();
+            timing.step("finish");
             let take = a.dir.join("take.mov");
             // Each segment's length, read once before the join removes them: the join and the
             // sidecars both go by it.
@@ -828,6 +883,7 @@ impl Recorder for MacRecorder {
                 .iter()
                 .map(|d| (d.video.clone(), export::duration_ms(&d.video)))
                 .collect();
+            timing.step("lengths");
             let lengths: Vec<u64> = listed.iter().map(|(_, ms)| ms.unwrap_or(0)).collect();
             // A window's computer audio was written apart from its picture: its sidecar is
             // joined first and goes into the take (its sound stream is only made once the
@@ -835,21 +891,38 @@ impl Recorder for MacRecorder {
             let apart = a.capture.sound.is_some();
             if apart {
                 write_sidecars(&a.dir, &segments, &lengths, sound_format(&a.capture));
+                timing.step("window sound");
             }
             let computer = a.dir.join(format!("{}.m4a", stem(Track::Computer)));
             let sound = (apart && computer.is_file()).then_some(computer.as_path());
+            eprintln!("recording: joining {} segment(s)", listed.len());
             let joined = export::join_segments(&listed, &take, sound);
+            timing.step("join");
             let has_audio = joined.is_ok() && export::has_audio(&take);
             let keep = wants_sidecars(a.audio, joined.is_ok(), has_audio);
             if apart && !keep {
                 for t in [Track::Mic, Track::Computer] {
                     let _ = std::fs::remove_file(a.dir.join(format!("{}.m4a", stem(t))));
                 }
-            } else if !apart && keep {
-                write_sidecars(&a.dir, &segments, &lengths, sound_format(&a.capture));
             }
-            for d in &segments {
-                d.remove_audio();
+            let deferred = !apart && keep;
+            if deferred {
+                // The pieces' sound stays for `write_sidecars`, which removes it.
+                let p = PendingSidecars {
+                    segments,
+                    lengths,
+                    format: sound_format(&a.capture),
+                };
+                self.pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(a.dir.clone(), p);
+                timing.step("sidecars deferred");
+            } else {
+                for d in &segments {
+                    d.remove_audio();
+                }
+                timing.step("clean up");
             }
             let duration_ms = match joined {
                 Ok(ms) => ms,
@@ -864,8 +937,30 @@ impl Recorder for MacRecorder {
                 height: size.1,
                 fps: a.opts.fps,
                 audio,
+                sidecars_pending: deferred,
             })
         })
+    }
+
+    fn write_sidecars(&self, dir: &Path, cancel: &AtomicBool) -> anyhow::Result<()> {
+        let Some(p) = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(dir)
+        else {
+            return Ok(());
+        };
+        let mut timing = super::timing::Timing::new("sidecars");
+        let format = p.format;
+        let result = autoreleasepool(|_| {
+            finish_pending(dir, p, cancel, &|steps, out| {
+                export::join_sidecar(steps, format, out)
+            })
+        });
+        timing.step("join");
+        timing.step("clean up");
+        result
     }
 
     fn discard(&self) {
@@ -961,7 +1056,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(ms));
         }
-        let info = r.stop().expect("stop");
+        let info = stop_and_write(r);
         let (frames, bounds, other) = drain(&rx);
         assert!(other.is_empty(), "unexpected events: {other:?}");
         eprintln!(
@@ -1084,7 +1179,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(2000));
         r.set_computer_audio_muted(false).expect("unmute");
         std::thread::sleep(Duration::from_millis(2000));
-        let info = r.stop().expect("stop");
+        let info = stop_and_write(&r);
         let _ = play.kill();
         let _ = play.wait();
         let (_, _, other) = drain(&rx);
@@ -1125,7 +1220,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(2000));
         r.set_mic_muted(false).expect("unmute");
         std::thread::sleep(Duration::from_millis(2000));
-        let info = r.stop().expect("stop");
+        let info = stop_and_write(&r);
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = player.join();
         let (_, _, other) = drain(&rx);
@@ -1181,7 +1276,7 @@ mod tests {
         opts.computer_audio = true;
         r.start(dir.path(), opts, tx).expect("start");
         std::thread::sleep(Duration::from_millis(2000));
-        let info = r.stop().expect("stop");
+        let info = stop_and_write(&r);
         let take_tracks = export::audio_track_spans(&info.path);
         assert_eq!(take_tracks.len(), 1, "take audio {take_tracks:?}");
         let out = dir.path().join("video.mp4");
@@ -1264,7 +1359,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         r.start(dir.path(), opts, tx).expect("start");
         std::thread::sleep(Duration::from_millis(1000));
-        let info = r.stop().expect("stop");
+        let info = stop_and_write(&r);
         let bounds: Vec<_> = rx
             .try_iter()
             .filter_map(|e| match e {
@@ -1337,7 +1432,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1500));
         r.set_computer_audio_muted(false).expect("unmute");
         std::thread::sleep(Duration::from_millis(1500));
-        let info = r.stop().expect("stop");
+        let info = stop_and_write(&r);
         let _ = play.kill();
         let _ = play.wait();
         let (_, _, other) = drain(&rx);
@@ -1394,7 +1489,7 @@ mod tests {
         opts.mic_device = Some("default".into());
         r.start(&dir, opts, tx).expect("start");
         std::thread::sleep(Duration::from_millis(3000));
-        let info = r.stop().expect("stop");
+        let info = stop_and_write(&r);
         let _ = play.kill();
         let _ = play.wait();
         let spans = export::audio_track_spans(&info.path);
@@ -1497,7 +1592,7 @@ mod tests {
         r.add_computer_audio().expect("computer audio on");
         r.add_computer_audio().expect("computer audio on again");
         std::thread::sleep(Duration::from_millis(3000));
-        let info = r.stop().expect("stop");
+        let info = stop_and_write(&r);
         let _ = play.kill();
         let _ = play.wait();
         let (_, _, other) = drain(&rx);
@@ -1587,7 +1682,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(2000));
         r.add_computer_audio().expect("computer audio on");
         std::thread::sleep(Duration::from_millis(3000));
-        let info = r.stop().expect("stop");
+        let info = stop_and_write(&r);
         let _ = play.kill();
         let _ = play.wait();
         let (_, _, other) = drain(&rx);
@@ -1640,7 +1735,7 @@ mod tests {
         r.add_mic("default").expect("mic on while paused");
         r.resume().expect("resume");
         std::thread::sleep(Duration::from_millis(2000));
-        let info = r.stop().expect("stop");
+        let info = stop_and_write(&r);
         let (_, _, other) = drain(&rx);
         assert!(other.is_empty(), "unexpected events: {other:?}");
         let spans = export::audio_track_spans(&info.path);
@@ -1703,7 +1798,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1500));
         r.drop_mic().expect("drop the lost mic");
         std::thread::sleep(Duration::from_millis(500));
-        let info = r.stop().expect("stop");
+        let info = stop_and_write(&r);
         let _ = play.kill();
         let _ = play.wait();
         let (_, _, other) = drain(&rx);
@@ -1752,7 +1847,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1000));
         r.add_computer_audio().expect("computer audio on again");
         std::thread::sleep(Duration::from_millis(2000));
-        let info = r.stop().expect("stop");
+        let info = stop_and_write(&r);
         let _ = play.kill();
         let _ = play.wait();
         let (_, _, other) = drain(&rx);
@@ -1786,7 +1881,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1500));
         r.pause().expect("pause");
         r.add_mic("default").expect("mic on while paused");
-        let info = r.stop().expect("stop");
+        let info = stop_and_write(&r);
         let _ = play.kill();
         let _ = play.wait();
         assert_eq!(info.audio, Audio::Computer);
@@ -1810,7 +1905,7 @@ mod tests {
             .expect_err("a mic that isn't there");
         assert!(e.to_string().contains("isn't connected"), "{e:#}");
         std::thread::sleep(Duration::from_millis(800));
-        let info = r.stop().expect("stop");
+        let info = stop_and_write(&r);
         let (_, _, other) = drain(&rx);
         assert!(other.is_empty(), "unexpected events: {other:?}");
         assert_eq!(info.audio, Audio::None);
@@ -1844,7 +1939,7 @@ mod tests {
         r.pause().expect("pause");
         r.resume().expect("resume");
         std::thread::sleep(Duration::from_millis(1000));
-        let info = r.stop().expect("stop");
+        let info = stop_and_write(&r);
         let (frames, _, other) = drain(&rx);
         eprintln!(
             "take {} ({} ms, {} frames): audio {:?}, events {other:?}",
@@ -1886,7 +1981,7 @@ mod tests {
         unplug_mic(&r);
         r.resume().expect("resume");
         std::thread::sleep(Duration::from_millis(800));
-        let info = r.stop().expect("stop");
+        let info = stop_and_write(&r);
         let (_, _, other) = drain(&rx);
         assert_eq!(other, vec!["mic turn-on undone".to_string()]);
         assert_eq!(info.audio, Audio::None);
@@ -1901,7 +1996,7 @@ mod tests {
         unplug_mic(&r);
         r.resume().expect("resume");
         std::thread::sleep(Duration::from_millis(800));
-        let info = r.stop().expect("stop");
+        let info = stop_and_write(&r);
         let (_, _, other) = drain(&rx);
         assert_eq!(other, vec!["mic lost".to_string()]);
         assert_eq!(info.audio, Audio::Mic);
@@ -1926,9 +2021,19 @@ mod tests {
             })
         );
         std::thread::sleep(Duration::from_millis(1000));
-        let info = r.stop().expect("stop");
+        let info = stop_and_write(&r);
         assert_eq!(info.audio, Audio::Both);
         assert_eq!(r.opened(), None);
+    }
+
+    /// Stops, then writes the per-source files stop left pending, as the session does.
+    fn stop_and_write(r: &MacRecorder) -> TakeInfo {
+        let info = r.stop().expect("stop");
+        if info.sidecars_pending {
+            let dir = info.path.parent().unwrap();
+            r.write_sidecars(dir, &AtomicBool::new(false)).expect("sidecars");
+        }
+        info
     }
 
     const FORMAT: SoundFormat = SoundFormat {
@@ -2018,6 +2123,88 @@ mod tests {
             Ok(())
         });
         assert!(crate::recording::sidecar::both(dir));
+    }
+
+    fn pending_two(dir: &Path) -> PendingSidecars {
+        PendingSidecars {
+            segments: vec![
+                done(
+                    "segment_1.mov",
+                    Some([Some(dir.join("mic_1.m4a")), Some(dir.join("computer_1.m4a"))]),
+                ),
+                done(
+                    "segment_2.mov",
+                    Some([Some(dir.join("mic_2.m4a")), Some(dir.join("computer_2.m4a"))]),
+                ),
+            ],
+            lengths: vec![1000, 500],
+            format: FORMAT,
+        }
+    }
+
+    fn write_pieces(dir: &Path) {
+        for n in ["mic_1", "computer_1", "mic_2", "computer_2"] {
+            std::fs::write(dir.join(format!("{n}.m4a")), b"piece").unwrap();
+        }
+    }
+
+    fn none_left(dir: &Path, names: &[&str]) {
+        for f in names {
+            assert!(!dir.join(f).exists(), "{f} is left");
+        }
+    }
+
+    #[test]
+    fn pending_files_are_written_and_the_pieces_removed() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        write_pieces(dir);
+        let cancel = AtomicBool::new(false);
+        finish_pending(dir, pending_two(dir), &cancel, &|_, part: &Path| {
+            std::fs::write(part, b"m4a")?;
+            Ok(())
+        })
+        .expect("written");
+        assert!(dir.join("mic.m4a").exists() && dir.join("computer.m4a").exists());
+        none_left(
+            dir,
+            &["mic_1.m4a", "computer_1.m4a", "mic_2.m4a", "computer_2.m4a", "mic.m4a.part", "computer.m4a.part"],
+        );
+    }
+
+    #[test]
+    fn a_cancelled_job_leaves_no_files() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        write_pieces(dir);
+        let cancel = AtomicBool::new(true);
+        let r = finish_pending(dir, pending_two(dir), &cancel, &|_, part: &Path| {
+            std::fs::write(part, b"m4a")?;
+            Ok(())
+        });
+        assert!(r.is_err());
+        none_left(
+            dir,
+            &[
+                "mic.m4a", "computer.m4a", "mic.m4a.part", "computer.m4a.part",
+                "mic_1.m4a", "computer_1.m4a", "mic_2.m4a", "computer_2.m4a",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_cancel_between_the_sources_removes_what_was_written() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        write_pieces(dir);
+        let cancel = AtomicBool::new(false);
+        let r = finish_pending(dir, pending_two(dir), &cancel, &|_, part: &Path| {
+            std::fs::write(part, b"m4a")?;
+            cancel.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        assert!(r.is_err());
+        none_left(dir, &["mic.m4a", "computer.m4a", "mic.m4a.part", "computer.m4a.part"]);
     }
 
     /// Waits up to 5 s for `n` callers in all; false when they didn't all come.

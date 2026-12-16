@@ -1329,6 +1329,7 @@ impl Recorder for LinuxRecorder {
             } else {
                 Audio::None
             },
+            sidecars_pending: false,
         })
     }
 

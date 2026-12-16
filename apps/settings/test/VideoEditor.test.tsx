@@ -552,7 +552,7 @@ describe("video editor", () => {
     expect(calls("recording_esc")).toHaveLength(0);
     await act(async () => answer());
     await settle();
-    const order = vi.mocked(invoke).mock.calls.map(([c]) => c).filter((c) => c !== "recording_editor_init");
+    const order = vi.mocked(invoke).mock.calls.map(([c]) => c).filter((c) => c !== "recording_editor_init" && c !== "recording_editor_sidecars");
     expect(order).toEqual(["recording_set_trim", "recording_esc"]);
   });
 
@@ -588,7 +588,7 @@ describe("video editor", () => {
     await mount();
     await key("ArrowRight", screen.getByRole("slider", { name: "Trim start" }));
     await key("Enter");
-    const order = vi.mocked(invoke).mock.calls.map(([c]) => c).filter((c) => c !== "recording_editor_init");
+    const order = vi.mocked(invoke).mock.calls.map(([c]) => c).filter((c) => c !== "recording_editor_init" && c !== "recording_editor_sidecars");
     expect(order).toEqual(["recording_set_trim", "recording_done"]);
   });
 
@@ -1026,6 +1026,133 @@ describe("video editor", () => {
         // A saved mute: the take's whole mix (the muted mic in it) is never heard meanwhile.
         expect((screen.getByTestId("video") as HTMLVideoElement).muted).toBe(true);
         expect(calls("recording_editor_audio")).toHaveLength(0);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    /** The page hears `recording://sidecars`; the app answers `recording_editor_sidecars` with `urls`. */
+    const sidecarsArrive = async (urls: typeof SIDECARS | null) => {
+      const base = vi.mocked(invoke).getMockImplementation()!;
+      vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
+        cmd === "recording_editor_sidecars" ? urls : base(cmd, args),
+      );
+      await act(async () => {
+        for (const h of handlers["recording://sidecars"] ?? []) h({ payload: null });
+      });
+      await settle();
+    };
+
+    it("the_mute_buttons_appear_when_the_files_are_ready", async () => {
+      init = { ...INIT, mic: true, levels: [...Array(20).fill(255), ...Array(408).fill(0)], sidecars: null, muted: { mic: false, computer: false } } as typeof INIT;
+      await mount();
+      expect(screen.queryByRole("button", { name: /Mute|Unmute/ })).toBeNull();
+      const track = (screen.getByTestId("track") as HTMLElement).style.height;
+      // Not yet there: nothing changes.
+      await sidecarsArrive(null);
+      expect(screen.queryByRole("button", { name: /Mute|Unmute/ })).toBeNull();
+      // Once after the listener is set up, once for the event.
+      expect(calls("recording_editor_sidecars")).toHaveLength(2);
+      await sidecarsArrive(SIDECARS);
+      expect(screen.getByRole("button", { name: "Mute microphone" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Mute computer audio" })).toBeTruthy();
+      expect(lane("Mic")).toBeTruthy();
+      expect(lane("Computer audio")).toBeTruthy();
+      expect(parseFloat((screen.getByTestId("track") as HTMLElement).style.height)).toBeGreaterThan(parseFloat(track));
+      // The trim and format are as they were.
+      expect(calls("recording_set_trim")).toHaveLength(0);
+      expect(calls("recording_editor_init")).toHaveLength(1);
+    });
+
+    it("files_ready_before_the_listener_was_set_up_still_bring_the_mute_buttons", async () => {
+      init = { ...INIT, mic: true, levels: [...Array(20).fill(255), ...Array(408).fill(0)], sidecars: null, muted: { mic: false, computer: false } } as typeof INIT;
+      // The job ended between the init read and the listener: no event ever comes.
+      const base = vi.mocked(invoke).getMockImplementation()!;
+      vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
+        cmd === "recording_editor_sidecars" ? SIDECARS : base(cmd, args),
+      );
+      await mount();
+      await settle();
+      expect(screen.getByRole("button", { name: "Mute microphone" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Mute computer audio" })).toBeTruthy();
+      expect(calls("recording_editor_init")).toHaveLength(1);
+    });
+
+    it("sidecars_arriving_while_playing_switch_the_sound_once", async () => {
+      const log: { tag: number; ev: "start" | "stop" }[] = [];
+      let release!: () => void;
+      const hold = new Promise<void>((r) => (release = r));
+      class Ctx {
+        destination = {};
+        currentTime = 0;
+        createGain() {
+          return { gain: { value: 1 }, connect() {}, disconnect() {} };
+        }
+        createBufferSource() {
+          return {
+            buffer: null as { tag: number } | null,
+            connect() {},
+            disconnect() {},
+            start() {
+              log.push({ tag: this.buffer!.tag, ev: "start" });
+            },
+            stop() {
+              log.push({ tag: this.buffer!.tag, ev: "stop" });
+            },
+          };
+        }
+        async decodeAudioData(b: ArrayBuffer) {
+          // The sidecars' decode waits until the test lets it go.
+          if (b.byteLength > 1) await hold;
+          return { tag: b.byteLength, duration: 21.4, length: 1, sampleRate: 48_000, numberOfChannels: 1, getChannelData: () => new Float32Array(1) };
+        }
+        async resume() {}
+        async close() {}
+      }
+      vi.stubGlobal("AudioContext", Ctx);
+      // 1: the take's own sound, 2: the mic, 3: the computer audio.
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => ({
+          ok: true,
+          arrayBuffer: async () => new ArrayBuffer(url.endsWith("/mic.m4a") ? 2 : url.endsWith("/computer.m4a") ? 3 : 1),
+        })),
+      );
+      const base = vi.mocked(invoke).getMockImplementation()!;
+      vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
+        cmd === "recording_editor_audio" ? "rec://localhost/rec_abc/audio.m4a" : base(cmd, args),
+      );
+      init = { ...INIT, mic: true, sidecars: null, muted: { mic: false, computer: false } } as typeof INIT;
+      try {
+        await mount();
+        await settle();
+        const v = screen.getByTestId("video") as HTMLVideoElement;
+        await act(async () => {
+          v.play();
+          v.dispatchEvent(new Event("playing"));
+        });
+        expect(log).toEqual([{ tag: 1, ev: "start" }]);
+        await sidecarsArrive(SIDECARS);
+        await settle();
+        // Still decoding: the take's sound plays on, the video stays muted, mutes wait.
+        expect(log).toEqual([{ tag: 1, ev: "start" }]);
+        expect(v.muted).toBe(true);
+        expect((screen.getByRole("button", { name: "Mute microphone" }) as HTMLButtonElement).disabled).toBe(true);
+        await act(async () => {
+          release();
+        });
+        await settle();
+        await settle();
+        expect((screen.getByRole("button", { name: "Mute microphone" }) as HTMLButtonElement).disabled).toBe(false);
+        const count = (tag: number, ev: "start" | "stop") => log.filter((l) => l.tag === tag && l.ev === ev).length;
+        expect(count(1, "start")).toBe(1);
+        expect(count(1, "stop")).toBe(1);
+        expect(count(2, "start")).toBe(1);
+        expect(count(3, "start")).toBe(1);
+        expect(count(2, "stop") + count(3, "stop")).toBe(0);
+        // The take's sound stopped before the sidecars began.
+        expect(log.findIndex((l) => l.tag === 1 && l.ev === "stop")).toBeLessThan(log.findIndex((l) => l.tag !== 1));
+        expect((v as HTMLVideoElement).muted).toBe(true);
       } finally {
         vi.unstubAllGlobals();
       }

@@ -1,6 +1,7 @@
 //! The per-OS screen recorder, behind a trait so the session can be tested with fakes.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
@@ -70,6 +71,9 @@ pub struct TakeInfo {
     pub height: u32,
     pub fps: u32,
     pub audio: Audio,
+    /// The per-source files (`mic.m4a`, `computer.m4a`) aren't written yet: the session runs
+    /// [`Recorder::write_sidecars`] for the take's folder.
+    pub sidecars_pending: bool,
 }
 
 /// Which sources asked for at start the recorder opened.
@@ -131,6 +135,13 @@ pub trait Recorder: Send + Sync {
     }
     /// Ends the take; segments are joined into the take (`dir/take.mov` on the Mac, `dir/take.mp4` on Windows).
     fn stop(&self) -> anyhow::Result<TakeInfo>;
+    /// Writes the per-source files a take's `stop` left pending (`sidecars_pending`) into `dir`.
+    /// Gives up, leaving no file, with an error once `cancel` is set. A folder with nothing
+    /// pending is `Ok`.
+    fn write_sidecars(&self, dir: &Path, cancel: &AtomicBool) -> anyhow::Result<()> {
+        let _ = (dir, cancel);
+        Ok(())
+    }
     fn discard(&self);
     /// The container of the export: `mp4` (H.264), or `webm` when the platform has no H.264 encoder.
     fn video_ext(&self) -> &'static str {

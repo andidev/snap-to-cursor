@@ -368,6 +368,7 @@ rec-keep-recording = 继续录制
 # Keep <key> and </key> around the key's name.
 rec-esc-goes-back = 按 <key>Esc</key> 返回选择区域
 rec-stop = 停止
+rec-saving = 正在保存…
 rec-low-disk = 空间不足
 rec-low-disk-hint = 磁盘空间不足：低于 500 MB 时会自动停止
 rec-mute = 麦克风静音

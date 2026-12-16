@@ -368,6 +368,7 @@ rec-keep-recording = Fortsätt spela in
 # Keep <key> and </key> around the key's name.
 rec-esc-goes-back = <key>Esc</key> tillbaka till att välja området
 rec-stop = Stoppa
+rec-saving = Sparar…
 rec-low-disk = Lite utrymme
 rec-low-disk-hint = Lite ledigt utrymme: stoppar av sig själv under 500 MB
 rec-mute = Stäng av mikrofonen
