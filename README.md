@@ -166,7 +166,7 @@ You can check what you're running: every release is built from this repository's
 ### Linux
 
 1. Download `SnapToCursor_…_amd64.AppImage` or `SnapToCursor_…_amd64.deb` from the [latest release](https://github.com/andidev/snap-to-cursor/releases/latest).
-   * **AppImage:** run `chmod +x SnapToCursor_*.AppImage`, then run it. It updates itself, like the other apps. On Ubuntu 24.04 it needs `sudo apt install libfuse2t64` first (22.04: `libfuse2`); without it, it won't start.
+   * **AppImage:** run `chmod +x SnapToCursor_*.AppImage`, then run it. It updates itself. On Ubuntu 24.04 it needs `sudo apt install libfuse2t64` first (22.04: `libfuse2`); without it, it won't start.
    * **.deb:** run `sudo apt install ./SnapToCursor_*.deb`. For a new version its menu shows **Get …**, which opens the releases page: it can't install updates by itself. If apt notes that the file couldn't be accessed by user `_apt`, that's harmless: it installs anyway.
 2. SnapToCursor lives in the **system tray**. Stock GNOME (not Ubuntu) shows no tray icons: install the *AppIndicator and KStatusNotifierItem Support* extension. Ubuntu has it built in. Settings shows a note when it can't find a tray.
 3. Optional, for video thumbnails and HEIC photos: `sudo apt install ffmpeg libheif-examples`. The `.deb` recommends them.
