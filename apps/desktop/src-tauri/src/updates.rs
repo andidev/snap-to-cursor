@@ -18,7 +18,7 @@ use url::Url;
 use crate::busy::{blocks, Busy, Moment};
 use crate::notify::Notifier;
 use crate::queue::Queue;
-use crate::quiet::is_quiet;
+use crate::quiet::{is_quiet, slept, wake_still_on, WAKE_WINDOW};
 
 /// `latest` only resolves to published releases, so drafts never reach users.
 pub const DEFAULT_ENDPOINT: &str =
@@ -38,8 +38,9 @@ const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 /// update. Sleep timers stop while the Mac sleeps, so the schedule is kept in wall-clock time
 /// and only this short tick is a timer.
 const TICK: Duration = Duration::from_secs(60);
-/// A tick this much later than the last one means the computer slept in between.
-const WAKE_GAP: Duration = Duration::from_secs(15 * 60);
+/// How often the loop reads the clock to see a sleep (`quiet::slept`), and tries the wake
+/// moment while it lasts. Reads nothing else.
+const PROBE: Duration = Duration::from_secs(5);
 /// On waking, check only when the last check is older than this.
 const WAKE_STALE: Duration = Duration::from_secs(60 * 60);
 /// How long after the app starts an update that became ready can still restart as at launch.
@@ -53,18 +54,17 @@ pub fn next_check(succeeded: bool, now: SystemTime) -> SystemTime {
     now + if succeeded { CHECK_EVERY } else { RETRY_AFTER }
 }
 
-/// Whether the loop should check on this tick: when the next check is due, or when the
-/// computer has just woken (the last tick is long past) and the last check is over an hour old.
+/// Whether the loop should check now: when the next check is due, or when the computer has
+/// just woken (`woke`, see `quiet::slept`) and the last check is over an hour old.
 pub fn should_check_now(
     now: SystemTime,
     due: SystemTime,
-    last_tick: SystemTime,
+    woke: bool,
     checked_at: Option<SystemTime>,
 ) -> bool {
     if now >= due {
         return true;
     }
-    let woke = now.duration_since(last_tick).unwrap_or_default() > WAKE_GAP;
     let stale = checked_at.is_none_or(|c| now.duration_since(c).unwrap_or_default() > WAKE_STALE);
     woke && stale
 }
@@ -495,6 +495,19 @@ impl Updates {
         );
     }
 
+    /// Restarting into the ready version failed (Windows: the installer, whose bytes are gone
+    /// now): offer it again, so the next check fetches it again and a click installs it. Tell
+    /// the owner only when they clicked.
+    fn apply_failed(&self, err: &str, tell_owner: bool) {
+        eprintln!("update failed: {err}");
+        if let Phase::Ready { version } = self.phase() {
+            self.phase.send_replace(Phase::Available { version });
+        }
+        if tell_owner {
+            self.notifier.notify(&t("update-failed-title", &[]), err);
+        }
+    }
+
     pub fn install_failed(&self, err: &str) {
         eprintln!("update failed: {err}");
         if let Phase::Downloading { version } = self.phase() {
@@ -557,13 +570,11 @@ pub trait QuietHost: Send + Sync {
     fn since_start(&self) -> Duration;
 }
 
-/// The quiet moment a tick tries: the launch, once, while the app is young; else a wake seen
-/// on this tick; else idle.
-pub fn pick_moment(woke: bool, launch_tried: bool, since_start: Duration) -> Moment {
+/// The quiet moment a tick tries: the launch, once, while the app is young; else idle. The
+/// wake moment is tried by the loop's probe instead.
+pub fn pick_moment(launch_tried: bool, since_start: Duration) -> Moment {
     if !launch_tried && since_start < LAUNCH_WINDOW {
         Moment::Launch
-    } else if woke {
-        Moment::Wake
     } else {
         Moment::Idle
     }
@@ -585,9 +596,19 @@ pub fn try_quiet_restart(
     moment: Moment,
     since_wake: Option<Duration>,
 ) -> bool {
-    if !ready_to_restart(updates)
-        || !is_quiet(moment, quiet.idle(), quiet.since_start(), since_wake)
-    {
+    ready_to_restart(updates) && restart_if_quiet(updates, quiet.idle(), quiet, host, moment, since_wake)
+}
+
+/// `try_quiet_restart` with the idle time already read.
+fn restart_if_quiet(
+    updates: &Updates,
+    idle: Option<Duration>,
+    quiet: &dyn QuietHost,
+    host: &dyn InstallHost,
+    moment: Moment,
+    since_wake: Option<Duration>,
+) -> bool {
+    if !is_quiet(moment, idle, quiet.since_start(), since_wake) {
         return false;
     }
     // Taken after the idle read, so a click is kept out only while busy is read.
@@ -597,8 +618,13 @@ pub fn try_quiet_restart(
     if !ready_to_restart(updates) || blocks(&quiet.busy(), moment) {
         return false;
     }
-    host.apply_and_restart();
-    true
+    match host.apply_and_restart() {
+        Ok(()) => true,
+        Err(e) => {
+            updates.apply_failed(&e, false);
+            false
+        }
+    }
 }
 
 /// The app's [`QuietHost`]: the system's idle time and [`crate::busy::gather`].
@@ -624,43 +650,67 @@ impl QuietHost for TauriQuietHost {
 /// Check shortly after launch, then every 6 hours by the clock (an hour after a failure),
 /// and when the computer wakes if the last check is over an hour old. With "Install updates
 /// automatically" on, fetch what a check finds, then restart into it at a quiet moment:
-/// launch, wake or idle. `started` is when the app started.
+/// launch or idle (tried each [`TICK`]), or wake (tried each [`PROBE`] while it lasts).
+/// `started` is when the app started.
 pub async fn run(app: AppHandle, updates: Arc<Updates>, started: Instant) {
     let quiet: Arc<dyn QuietHost> = Arc::new(TauriQuietHost { app: app.clone(), started });
     tokio::time::sleep(FIRST_CHECK_DELAY).await;
-    let mut last_tick = SystemTime::now();
-    // Monotonic: where the clock stops in sleep it counts only time awake.
-    let mut last_tick_awake = Instant::now();
+    let mut last_probe = SystemTime::now();
+    // `None` so the first pass is a tick.
+    let mut last_tick: Option<Instant> = None;
+    // When the last sleep was seen, while its wake moment may still come.
+    let mut woke_at: Option<Instant> = None;
     let mut launch_tried = false;
     loop {
         let now = SystemTime::now();
-        let woke = now.duration_since(last_tick).unwrap_or_default() > WAKE_GAP;
-        if should_check_now(now, updates.due(), last_tick, updates.checked_at()) {
-            let outcome = check_and_record(&app, &updates, Announce::Notify).await;
-            if fetches_after(&outcome, &updates) {
-                if let Some(host) = installer(&app) {
-                    auto_fetch_with(&updates, &*host).await;
+        let woke = slept(now.duration_since(last_probe).unwrap_or_default());
+        if woke {
+            woke_at = Some(Instant::now());
+        }
+        let tick = woke || last_tick.is_none_or(|t| t.elapsed() >= TICK);
+        if tick {
+            last_tick = Some(Instant::now());
+            if should_check_now(now, updates.due(), woke, updates.checked_at()) {
+                let outcome = check_and_record(&app, &updates, Announce::Notify).await;
+                if fetches_after(&outcome, &updates) {
+                    if let Some(host) = installer(&app) {
+                        auto_fetch_with(&updates, &*host).await;
+                    }
                 }
             }
         }
-        if ready_to_restart(&updates) {
-            let moment = pick_moment(woke, launch_tried, quiet.since_start());
-            launch_tried |= moment == Moment::Launch;
-            if let Some(host) = installer(&app) {
-                let (updates, quiet) = (updates.clone(), quiet.clone());
-                // Off the async workers, since idle and busy reads block; awaited, so one idle
-                // read never starts while another is still out.
-                let _ = tauri::async_runtime::spawn_blocking(move || {
-                    // The wake came after the last tick, so this is the most it can be.
-                    let since_wake = woke.then(|| last_tick_awake.elapsed());
-                    try_quiet_restart(&updates, &*quiet, &*host, moment, since_wake)
-                })
-                .await;
+        woke_at = woke_at.filter(|at| at.elapsed() <= WAKE_WINDOW);
+        let host = installer(&app).filter(|_| ready_to_restart(&updates));
+        if let (Some(host), Some(at)) = (host.clone(), woke_at) {
+            let (updates, quiet) = (updates.clone(), quiet.clone());
+            // Off the async workers, since idle and busy reads block; awaited, so one idle read
+            // never starts while another is still out.
+            let still_on = tauri::async_runtime::spawn_blocking(move || {
+                let since_wake = at.elapsed();
+                let idle = quiet.idle();
+                if !wake_still_on(since_wake, idle) {
+                    return false;
+                }
+                restart_if_quiet(&updates, idle, &*quiet, &*host, Moment::Wake, Some(since_wake));
+                true
+            })
+            .await
+            .unwrap_or(false);
+            if !still_on {
+                woke_at = None;
             }
+        } else if let (Some(host), true) = (host, tick) {
+            let moment = pick_moment(launch_tried, quiet.since_start());
+            launch_tried |= moment == Moment::Launch;
+            let (updates, quiet) = (updates.clone(), quiet.clone());
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                try_quiet_restart(&updates, &*quiet, &*host, moment, None)
+            })
+            .await;
         }
-        last_tick = SystemTime::now();
-        last_tick_awake = Instant::now();
-        tokio::time::sleep(TICK).await;
+        // After any check and fetch, so their time doesn't look like a sleep.
+        last_probe = SystemTime::now();
+        tokio::time::sleep(PROBE).await;
     }
 }
 
@@ -679,8 +729,8 @@ pub trait InstallHost: Send + Sync {
     fn can_replace_self(&self) -> bool;
     /// Fetches the version `check` returned so a restart installs it.
     fn fetch(&self) -> BoxFuture<'_, Result<(), String>>;
-    /// Restarts into the fetched version.
-    fn apply_and_restart(&self);
+    /// Restarts into the fetched version; returns only when that failed.
+    fn apply_and_restart(&self) -> Result<(), String>;
 }
 
 /// Fetch the offered version in the background and hold it `Ready`, without a word to the
@@ -755,7 +805,9 @@ pub async fn restart_ready_with(updates: &Updates, host: &dyn InstallHost) {
     if needs_confirm(host.waiting_requests().len()) && !host.confirm().await {
         return;
     }
-    host.apply_and_restart();
+    if let Err(e) = host.apply_and_restart() {
+        updates.apply_failed(&e, true);
+    }
 }
 
 /// The `.app` a macOS binary runs from: `<bundle>.app/Contents/MacOS/<binary>`.
@@ -933,21 +985,22 @@ impl InstallHost for TauriInstallHost {
         })
     }
 
-    fn apply_and_restart(&self) {
+    fn apply_and_restart(&self) -> Result<(), String> {
         #[cfg(windows)]
         {
             let Some((update, bytes)) = self.ready.lock().unwrap().take() else {
-                return eprintln!("update: nothing fetched to install");
+                return Err(t("update-not-checked", &[]));
             };
             // Installing quits the app without `RunEvent::Exit`: discard an open editor here.
             crate::screenshot::ui::discard_on_exit(&self.app);
             // The installer reopens the app; `install` only returns on failure.
-            if let Err(e) = update.install(bytes) {
-                eprintln!("update failed: {e}");
-            }
+            update.install(bytes).map_err(|e| e.to_string())
         }
         #[cfg(not(windows))]
-        self.restart();
+        {
+            self.restart();
+            Ok(())
+        }
     }
 }
 
@@ -1342,6 +1395,8 @@ mod tests {
         /// The version each `fetch` fetched.
         fetched: Mutex<Vec<String>>,
         applied: AtomicBool,
+        /// What `apply_and_restart` returns.
+        apply_result: Result<(), String>,
         /// When set, `fetch` waits for it.
         gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     }
@@ -1361,6 +1416,7 @@ mod tests {
                 fetch_results: Mutex::new(vec![Ok(())]),
                 fetched: Mutex::new(vec![]),
                 applied: AtomicBool::new(false),
+                apply_result: Ok(()),
                 gate: Mutex::new(None),
             }
         }
@@ -1415,8 +1471,9 @@ mod tests {
                 result
             })
         }
-        fn apply_and_restart(&self) {
+        fn apply_and_restart(&self) -> Result<(), String> {
             self.applied.store(true, Ordering::SeqCst);
+            self.apply_result.clone()
         }
     }
 
@@ -1593,18 +1650,17 @@ mod tests {
     fn checks_on_wake_only_when_stale() {
         let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
         let h = |n: u64| Duration::from_secs(n * 3600);
-        let tick = Duration::from_secs(600);
         let due = t0 + h(6);
         // An ordinary tick, not yet due.
-        assert!(!should_check_now(t0 + h(1), due, t0 + h(1) - tick, Some(t0)));
+        assert!(!should_check_now(t0 + h(1), due, false, Some(t0)));
         // Due.
-        assert!(should_check_now(t0 + h(6), due, t0 + h(6) - tick, Some(t0)));
-        // Woke after 3 h asleep, the last check 3 h old.
-        assert!(should_check_now(t0 + h(3), due, t0, Some(t0)));
-        // Woke after 40 min asleep, the last check 40 min old.
-        assert!(!should_check_now(t0 + Duration::from_secs(2400), due, t0, Some(t0)));
+        assert!(should_check_now(t0 + h(6), due, false, Some(t0)));
+        // Woke with the last check 3 h old.
+        assert!(should_check_now(t0 + h(3), due, true, Some(t0)));
+        // Woke with the last check 40 min old.
+        assert!(!should_check_now(t0 + Duration::from_secs(2400), due, true, Some(t0)));
         // Woke before any check had run.
-        assert!(should_check_now(t0 + h(1), due, t0, None));
+        assert!(should_check_now(t0 + h(1), due, true, None));
     }
 
     #[tokio::test]
@@ -2069,14 +2125,43 @@ mod tests {
         assert_eq!(quiet_restart(&u, &quiet, Moment::Idle, None), (true, true));
     }
 
+    #[tokio::test]
+    async fn a_failed_install_at_a_quiet_moment_fetches_again_silently() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = ready(&dir, &n);
+        let host = FakeHost { apply_result: Err("installer failed".into()), ..FakeHost::offering("0.2.0") };
+        let quiet = FakeQuiet::new(7200, Busy::default(), 3600);
+        assert!(!try_quiet_restart(&u, &quiet, &host, Moment::Idle, None));
+        assert!(host.applied.load(Ordering::SeqCst));
+        assert!(n.sent().is_empty());
+        // Offered again, so the next check's fetch gets the installer again.
+        assert_eq!(u.phase(), Phase::Available { version: "0.2.0".into() });
+        let again = FakeHost::offering("0.2.0");
+        auto_fetch_with(&u, &again).await;
+        assert_eq!(u.phase(), Phase::Ready { version: "0.2.0".into() });
+        assert!(try_quiet_restart(&u, &quiet, &again, Moment::Idle, None));
+    }
+
+    #[tokio::test]
+    async fn a_failed_install_on_a_click_says_so_and_offers_it_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(FakeNotifier::default());
+        let u = ready(&dir, &n);
+        let host = FakeHost { apply_result: Err("installer failed".into()), ..FakeHost::offering("0.2.0") };
+        restart_ready_with(&u, &host).await;
+        assert_eq!(u.phase(), Phase::Available { version: "0.2.0".into() });
+        assert_eq!(
+            n.sent(),
+            vec![("SnapToCursor couldn't update".to_string(), "installer failed".to_string())]
+        );
+    }
+
     #[test]
-    fn picks_launch_once_then_wake_or_idle() {
+    fn picks_launch_once_then_idle() {
         let min = |m: u64| Duration::from_secs(m * 60);
-        assert_eq!(pick_moment(false, false, min(1)), Moment::Launch);
-        assert_eq!(pick_moment(false, true, min(1)), Moment::Idle);
-        assert_eq!(pick_moment(false, false, min(5)), Moment::Idle);
-        assert_eq!(pick_moment(true, false, min(1)), Moment::Launch);
-        assert_eq!(pick_moment(true, true, min(1)), Moment::Wake);
-        assert_eq!(pick_moment(true, false, min(60)), Moment::Wake);
+        assert_eq!(pick_moment(false, min(1)), Moment::Launch);
+        assert_eq!(pick_moment(true, min(1)), Moment::Idle);
+        assert_eq!(pick_moment(false, min(5)), Moment::Idle);
     }
 }
