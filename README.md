@@ -108,7 +108,7 @@ Scan a QR code from the menu bar (or the Windows or Linux system tray) and you'r
 
 ### Stays up to date
 
-When a new version is out, SnapToCursor downloads it in the background and restarts into it at a quiet moment: after you log in or when the computer wakes (before you touch the keyboard or mouse), or after 10 minutes away. Never while you record, have an editor or picker open, export, or wait on a phone or agent. The menu shows **Restart to Update to X** if you want it now. **Settings → Install updates automatically** turns this off. The Linux `.deb` opens the download page (**Get**) instead.
+When a new version is out, SnapToCursor downloads it in the background and restarts into it at a quiet moment: after you log in or when the computer wakes (before you touch the keyboard or mouse), or after 10 minutes away. Never while you record, have an editor or picker open, export, wait on a phone, agent or pairing request, or have Settings or Connect a Phone open (then it waits for 10 idle minutes). The menu shows **Restart to Update to X** if you want it now. **Settings → Install updates automatically** turns this off. The Linux `.deb` opens the download page (**Get**) instead.
 
 ### Works with the phone you have
 

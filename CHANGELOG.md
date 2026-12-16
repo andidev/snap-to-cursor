@@ -17,8 +17,8 @@ All notable changes to SnapToCursor are listed here. The format follows
   Connect a Phone open it waits for 10 idle minutes. The menu item reads **Restart to Update to X**
   meanwhile, for when you want it now. **Settings → Install updates automatically** turns this off
   (on by default); then you get a notification and the menu item, and it installs when you click.
-  The Linux `.deb` still opens the download page, and so does a Mac install SnapToCursor can't write
-  to: it tells you about the update and you click to install, as before. Updating from 0.6.0 or
+  The Linux `.deb` still opens the download page. A Mac install SnapToCursor can't write to
+  tells you about the update and you click to install, as before. Updating from 0.6.0 or
   earlier still needs one click on the menu item; after that, updates install themselves.
 - **"Updated to X" notification** after an update. On the Mac, click it to read the release notes;
   on Windows and Linux the menu shows **What's New in X** until the next update.
