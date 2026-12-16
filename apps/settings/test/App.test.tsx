@@ -58,6 +58,7 @@ const status = {
     current: string;
     available: string | null;
     downloading: boolean;
+    ready?: boolean;
     self_update?: boolean;
     checking?: boolean;
     checked_at?: number | null;
@@ -822,6 +823,19 @@ describe("updates", () => {
       fireEvent.click(screen.getByRole("button", { name: "Update to 0.2.0" }));
     });
     expect(invoke).toHaveBeenCalledWith("install_update");
+  });
+
+  it("offers a restart for an update already downloaded", async () => {
+    current = {
+      ...status,
+      update: { current: "0.1.0", available: "0.2.0", downloading: false, ready: true, self_update: true },
+    };
+    await renderApp();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Restart to update" }));
+    });
+    expect(invoke).toHaveBeenCalledWith("install_update");
+    expect(screen.queryByRole("button", { name: "Update to 0.2.0" })).toBeNull();
   });
 
   it("shows a download in progress", async () => {

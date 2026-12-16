@@ -38,6 +38,7 @@ tray-agent-port-in-use = エージェントポート { $port } は使用中で�
 update-menu-install = { $version } にアップデート…（SnapToCursorを再起動）
 update-menu-get = { $version } を入手…（ダウンロードページを開く）
 update-menu-downloading = アップデートをダウンロード中…
+update-menu-restart = 再起動して { $version } にアップデート
 update-available-title = SnapToCursor { $version } が利用可能です
 # Notification text. $menu is "linux" (SnapToCursor's own menu) or "menubar".
 update-announce-install = { $menu ->

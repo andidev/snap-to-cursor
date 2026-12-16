@@ -38,6 +38,7 @@ tray-agent-port-in-use = El puerto de agentes { $port } está en uso: cámbialo 
 update-menu-install = Actualizar a { $version }… (reinicia SnapToCursor)
 update-menu-get = Obtener { $version }… (abre la página de descarga)
 update-menu-downloading = Descargando actualización…
+update-menu-restart = Reiniciar para actualizar a { $version }
 update-available-title = SnapToCursor { $version } está disponible
 # Notification text. $menu is "linux" (SnapToCursor's own menu) or "menubar".
 update-announce-install = Elige “Actualizar a { $version }…” en { $menu ->

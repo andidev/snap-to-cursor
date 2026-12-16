@@ -70,6 +70,8 @@ interface Status {
     current: string;
     available: string | null;
     downloading: boolean;
+    /** `available` is downloaded and installs on a restart. */
+    ready?: boolean;
     self_update?: boolean;
     /** "Install updates automatically"; on by default. */
     auto_install?: boolean;
@@ -772,7 +774,9 @@ export default function App() {
               <MacButton primary onClick={installUpdate}>
                 {status.update.self_update === false
                   ? t("settings-update-get", { version: status.update.available })
-                  : t("settings-update-to", { version: status.update.available })}
+                  : status.update.ready
+                    ? t("settings-update-restart")
+                    : t("settings-update-to", { version: status.update.available })}
               </MacButton>
             </>
           )}

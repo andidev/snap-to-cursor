@@ -38,6 +38,7 @@ tray-agent-port-in-use = 智能体端口 { $port } 已被占用 — 请在 setti
 update-menu-install = 更新到 { $version }…（将重启 SnapToCursor）
 update-menu-get = 获取 { $version }…（将打开下载页面）
 update-menu-downloading = 正在下载更新…
+update-menu-restart = 重新启动以更新到 { $version }
 update-available-title = SnapToCursor { $version } 已推出
 # Notification text. $menu is "linux" (SnapToCursor's own menu) or "menubar".
 update-announce-install = 在{ $menu ->

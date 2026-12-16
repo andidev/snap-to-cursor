@@ -864,6 +864,7 @@ pub fn run() {
             let tray_delivery = settings_state.delivery.clone();
             let tray_updates = app_updates.clone();
             let install_queue = settings_state.queue.clone();
+            updates::manage_installer(app.handle(), install_queue.clone());
             app.manage(settings_state);
             let menu = menu.separator().item(&quit).build()?;
             keep_update_item_in_step(app.handle(), &menu, &app_updates)?;

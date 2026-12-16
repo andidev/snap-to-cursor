@@ -103,6 +103,7 @@ settings-update-opens-download-page = ダウンロードページが開きます
 settings-update-restarts = インストールするとSnapToCursorが再起動します。
 settings-update-get = { $version } を入手
 settings-update-to = { $version } にアップデート
+settings-update-restart = 再起動してアップデート
 settings-update-auto = アップデートを自動でインストール
 settings-update-auto-help = アップデートはバックグラウンドでダウンロードされ、SnapToCursorを使っていないときにインストールされます。
 settings-footer-version = SnapToCursor { $version }

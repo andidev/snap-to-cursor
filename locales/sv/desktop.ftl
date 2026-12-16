@@ -38,6 +38,7 @@ tray-agent-port-in-use = Agentporten { $port } används redan – ändra den i s
 update-menu-install = Uppdatera till { $version }… (startar om SnapToCursor)
 update-menu-get = Hämta { $version }… (öppnar nedladdningssidan)
 update-menu-downloading = Laddar ned uppdatering…
+update-menu-restart = Starta om för att uppdatera till { $version }
 update-available-title = SnapToCursor { $version } finns
 # Notification text. $menu is "linux" (SnapToCursor's own menu) or "menubar".
 update-announce-install = Välj ”Uppdatera till { $version }…” i { $menu ->
