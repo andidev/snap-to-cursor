@@ -41,6 +41,7 @@ pub mod recorder;
 pub mod serve;
 pub mod session;
 pub mod sidecar;
+pub mod sidecar_jobs;
 pub mod tray;
 pub mod ui;
 #[cfg(target_os = "windows")]
