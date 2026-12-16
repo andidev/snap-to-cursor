@@ -474,7 +474,7 @@ Release installs only. Results go in `checklist-results-<date>-updates.md`.
 Steps:
 1. **macOS.** Install the previous release and launch it once. Let it update by itself while idle (or click "Restart to Update to X" in the menu bar menu). After the restart, one notification says "Updated to X", "See what's new". Click it: the release page `…/releases/tag/vX` opens in the browser. Quit and launch again: no second notification.
 2. **macOS: in front.** With Settings open and in front, post a notification (send a test request with no phone connected): the banner still shows.
-3. **Windows.** Same as step 1: the notification says "Updated to X" and points to the menu. The tray menu shows "What's New in X" after "Check for Updates…"; clicking it opens the release page. It goes away once the next update is ready, and doesn't come back when the app starts again.
+3. **Windows.** Same as step 1: the notification says "Updated to X" and points to the menu. The tray menu shows "What's New in X" after "Check for Updates…"; clicking it opens the release page. Quit and start the app again, then restart Windows: the item is still there (no second notification). It goes away once the next update is downloading or ready, and doesn't come back when the app starts again.
 4. **First install.** On a machine that never ran SnapToCursor, install the release: no "Updated to" notification.
 
-- [ ] macOS notification and link  - [ ] macOS banner while in front  - [ ] Windows notification and What's New item  - [ ] first install quiet
+- [ ] macOS notification and link  - [ ] macOS banner while in front  - [ ] Windows notification and What's New item  - [ ] What's New survives a restart  - [ ] first install quiet

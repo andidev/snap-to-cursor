@@ -221,6 +221,29 @@ pub fn keeps_whats_new(phase: &Phase) -> bool {
     matches!(phase, Phase::Idle | Phase::Available { .. })
 }
 
+/// At launch (Windows and Linux): the version the "What's New" item is for, if any. A launch
+/// that just announced `announced` remembers it in `marker`, so the item survives restarts
+/// until [`forget_whats_new`].
+pub fn whats_new_at_launch(marker: &Path, announced: Option<&str>, current: &str) -> Option<String> {
+    if let Some(version) = announced {
+        if let Err(e) = std::fs::write(marker, version) {
+            eprintln!("couldn't remember the What's New version: {e}");
+        }
+    }
+    let remembered = std::fs::read_to_string(marker).ok()?;
+    (remembered.trim() == current).then(|| current.to_string())
+}
+
+/// The next update is on its way: the "What's New" item goes for good.
+pub fn forget_whats_new(marker: &Path) {
+    match std::fs::remove_file(marker) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            eprintln!("couldn't forget the What's New version: {e}")
+        }
+        _ => {}
+    }
+}
+
 /// At launch: say "Updated to X" once if this version is newer than the one that ran last,
 /// and remember this one. Returns the version announced.
 pub fn note_launch(last_version_file: &Path, current: &str, notifier: &dyn Notifier) -> Option<String> {
@@ -1248,6 +1271,23 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "0.7.0");
         assert_eq!(note_launch(&file, "0.7.0", &notifier), None);
         assert_eq!(notifier.sent().len(), 1);
+    }
+
+    #[test]
+    fn whats_new_survives_a_restart_until_the_next_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("whats-new");
+        // Nothing announced, no marker: no item.
+        assert_eq!(whats_new_at_launch(&marker, None, "0.7.0"), None);
+        // The launch that announced 0.7.0, then a second launch of the same version.
+        assert_eq!(whats_new_at_launch(&marker, Some("0.7.0"), "0.7.0").as_deref(), Some("0.7.0"));
+        assert_eq!(whats_new_at_launch(&marker, None, "0.7.0").as_deref(), Some("0.7.0"));
+        // The next update reaches Ready: the item goes for good.
+        forget_whats_new(&marker);
+        assert_eq!(whats_new_at_launch(&marker, None, "0.7.0"), None);
+        // A marker for another version (a downgrade) shows nothing.
+        std::fs::write(&marker, "0.6.0").unwrap();
+        assert_eq!(whats_new_at_launch(&marker, None, "0.7.0"), None);
     }
 
     #[test]

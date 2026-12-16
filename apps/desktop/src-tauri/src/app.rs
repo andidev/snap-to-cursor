@@ -888,8 +888,20 @@ pub fn run() {
             let menu = menu.separator().item(&quit).build()?;
             // The Mac's notification opens the release notes; elsewhere the menu does.
             #[cfg(not(target_os = "macos"))]
-            if let Some(version) = updated_to {
-                show_whats_new_until_next_update(app.handle(), &menu, &app_updates, version)?;
+            if updates::should_check(cfg!(debug_assertions)) {
+                if let Some(version) = updates::whats_new_at_launch(
+                    &paths.whats_new_file,
+                    updated_to.as_deref(),
+                    env!("CARGO_PKG_VERSION"),
+                ) {
+                    show_whats_new_until_next_update(
+                        app.handle(),
+                        &menu,
+                        &app_updates,
+                        version,
+                        paths.whats_new_file.clone(),
+                    )?;
+                }
             }
             #[cfg(target_os = "macos")]
             let _ = updated_to;
@@ -1180,14 +1192,16 @@ fn keep_update_item_in_step(
     Ok(())
 }
 
-/// "What's New in X" after "Check for Updates…", from a launch that said "Updated to X" until
-/// the next update is ready or installing (Windows and Linux).
+/// "What's New in X" after "Check for Updates…", from the launch that said "Updated to X"
+/// (and every launch of X after it) until the next update is ready or installing; then
+/// `marker` goes too (Windows and Linux).
 #[cfg(not(target_os = "macos"))]
 fn show_whats_new_until_next_update(
     app: &AppHandle,
     menu: &Menu<tauri::Wry>,
     updates: &Arc<Updates>,
     version: String,
+    marker: std::path::PathBuf,
 ) -> tauri::Result<()> {
     let label_version = version.clone();
     let item: MenuItem<tauri::Wry> =
@@ -1205,6 +1219,7 @@ fn show_whats_new_until_next_update(
         loop {
             if !updates::keeps_whats_new(&phases.borrow_and_update()) {
                 let _ = menu.remove(&item);
+                updates::forget_whats_new(&marker);
                 break;
             }
             if phases.changed().await.is_err() {
