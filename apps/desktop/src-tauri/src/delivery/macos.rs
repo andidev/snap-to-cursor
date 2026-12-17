@@ -29,8 +29,8 @@ use objc2_user_notifications::{
 
 use super::paste_keys::{load_overrides, paste_key, PasteKey};
 use super::{
-    CopyReason, Delivery, DeliveryMode, DeliveryOutcome, DeliveryResult, NotificationStatus,
-    PasteInput, PermissionPane, Permissions,
+    CopyReason, Delivery, DeliveryMode, DeliveryOutcome, DeliveryResult, History,
+    NotificationStatus, PasteInput, PermissionPane, Permissions,
 };
 use crate::config::BUNDLE_ID;
 use crate::store::CaptureKind;
@@ -250,11 +250,15 @@ pub fn write_clipboard(input: &PasteInput) -> anyhow::Result<()> {
 
 /// The file [`write_file_clipboard`] put on the clipboard last, and the pasteboard's change
 /// count right after: an unchanged count means the clipboard still holds it.
+/// The nspasteboard.org marker clipboard history apps (Maccy, Raycast, Alfred, Paste) read to
+/// leave a write out.
+pub const TRANSIENT_TYPE: &str = "org.nspasteboard.TransientType";
+
 static LAST_FILE: Mutex<Option<(PathBuf, isize)>> = Mutex::new(None);
 
 /// A finished file for ⌘V: its file URL plus its absolute path as plain text, which Finder,
 /// Slack and terminals accept.
-pub fn write_file_clipboard(path: &Path) -> anyhow::Result<()> {
+pub fn write_file_clipboard(path: &Path, history: History) -> anyhow::Result<()> {
     autoreleasepool(|_| {
         let path = absolute(path);
         anyhow::ensure!(path.is_file(), "{} is not a file", path.display());
@@ -265,7 +269,12 @@ pub fn write_file_clipboard(path: &Path) -> anyhow::Result<()> {
         *last = None;
         pb.clearContents();
         let ok = pb.setString_forType(&url, unsafe { NSPasteboardTypeFileURL })
-            && pb.setString_forType(&text, unsafe { NSPasteboardTypeString });
+            && pb.setString_forType(&text, unsafe { NSPasteboardTypeString })
+            && (history == History::Record
+                || pb.setData_forType(
+                    Some(&NSData::new()),
+                    &NSString::from_str(TRANSIENT_TYPE),
+                ));
         anyhow::ensure!(ok, "could not write the file to the clipboard");
         *last = Some((path, pb.changeCount()));
         Ok(())
@@ -609,14 +618,22 @@ mod tests {
             pb.stringForType(unsafe { NSPasteboardTypeString })
                 .map(|s| s.to_string())
         };
-        write_file_clipboard(&take).unwrap();
+        write_file_clipboard(&take, History::Skip).unwrap();
+        let transient = || {
+            pb.dataForType(&NSString::from_str(
+                TRANSIENT_TYPE,
+            ))
+            .is_some()
+        };
+        assert!(transient());
         // Another file: left alone.
         clear_file_clipboard(&other).unwrap();
         assert!(text().is_some());
         clear_file_clipboard(&take).unwrap();
         assert_eq!(text(), None);
         // Something copied since: left alone.
-        write_file_clipboard(&take).unwrap();
+        write_file_clipboard(&take, History::Record).unwrap();
+        assert!(!transient());
         pb.clearContents();
         pb.setString_forType(&NSString::from_str("copied since"), unsafe {
             NSPasteboardTypeString

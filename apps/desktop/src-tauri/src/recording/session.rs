@@ -22,7 +22,7 @@ use chrono::Utc;
 use serde::Serialize;
 use tokio::sync::watch;
 
-use crate::delivery::{folder_display_name, LatestCapture};
+use crate::delivery::{folder_display_name, History, LatestCapture};
 use crate::recording::deliver::Deliver;
 use crate::recording::model::{Audio, Click, Export, Format, Media, Muted, Source, Trim};
 use crate::recording::recorder::{
@@ -1382,8 +1382,9 @@ impl RecSession {
                 },
             }
         }
-        // Ready to paste at once, as the take is; Done copies the trimmed export over it.
-        if let Err(e) = self.deliver.clipboard_file(&info.path) {
+        // Ready to paste at once, as the take is; Done copies the trimmed export over it. Only
+        // Done's copy goes to clipboard history: this one is transient.
+        if let Err(e) = self.deliver.clipboard_file(&info.path, History::Skip) {
             eprintln!("copying the take failed: {e:#}");
         }
         timing.step("clipboard");
@@ -2052,7 +2053,7 @@ impl RecSession {
         }
         // Both: copied as a file, ready to paste, and saved, ready to use. A failed half is said
         // in the note; only both failing fails the export.
-        let copied = self.deliver.clipboard_file(&out);
+        let copied = self.deliver.clipboard_file(&out, History::Record);
         if copied.is_err() {
             self.forget_muted_take(dir, rec.media.as_ref().expect("media"));
         }
@@ -2706,6 +2707,8 @@ mod tests {
     #[derive(Default)]
     struct FakeDeliver {
         clipboard: Mutex<Vec<PathBuf>>,
+        /// The files copied for clipboard history to keep (not marked transient).
+        remembered: Mutex<Vec<PathBuf>>,
         folder: Mutex<Vec<PathBuf>>,
         fail_copy: std::sync::atomic::AtomicBool,
         fail_save: std::sync::atomic::AtomicBool,
@@ -2717,9 +2720,12 @@ mod tests {
             self.cleared.lock().unwrap().push(path.to_path_buf());
             Ok(())
         }
-        fn clipboard_file(&self, path: &Path) -> anyhow::Result<()> {
+        fn clipboard_file(&self, path: &Path, history: History) -> anyhow::Result<()> {
             anyhow::ensure!(!self.fail_copy.load(Ordering::SeqCst), "no clipboard");
             self.clipboard.lock().unwrap().push(path.to_path_buf());
+            if history == History::Record {
+                self.remembered.lock().unwrap().push(path.to_path_buf());
+            }
             Ok(())
         }
         fn to_folder(&self, path: &Path) -> anyhow::Result<PathBuf> {
@@ -3904,6 +3910,8 @@ mod tests {
             *r.deliver.clipboard.lock().unwrap(),
             vec![dir.join("take.mov"), dir.join("video.mp4")]
         );
+        // Clipboard history keeps one entry, the export: the take's copy was transient.
+        assert_eq!(*r.deliver.remembered.lock().unwrap(), vec![dir.join("video.mp4")]);
         assert_eq!(*r.deliver.folder.lock().unwrap(), vec![dir.join("video.mp4")]);
     }
 

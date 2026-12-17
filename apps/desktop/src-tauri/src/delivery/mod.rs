@@ -34,6 +34,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
+/// Whether a clipboard write belongs in clipboard history (Maccy, Raycast, Spotlight, Win+V,
+/// Klipper). A capture is on the clipboard from the moment it is picked or stopped, so a paste
+/// works at once, but only Done's copy is the one to remember: the earlier ones are marked
+/// transient, and the history keeps one entry per capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum History {
+    Record,
+    Skip,
+}
+
 /// Shown when "Save to folder" has no custom folder and the Mac has no `~/Downloads`.
 pub const NO_DOWNLOADS_MESSAGE: &str =
     "No Downloads folder found. Choose a folder in SnapToCursor's Settings.";

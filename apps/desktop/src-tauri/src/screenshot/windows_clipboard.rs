@@ -1,8 +1,9 @@
 //! The Windows clipboard for screenshots: `PNG` + `CF_DIB`, and snapshot/restore of whatever
 //! the clipboard held before. The change count is the clipboard's sequence number.
 //!
-//! Every write here is kept out of clipboard history (Win+V) and cloud sync: a screenshot that
-//! is discarded must leave no trace there, and a restored clipboard is already in the history.
+//! Writes before Done are kept out of clipboard history (Win+V) and cloud sync: a screenshot
+//! that is discarded must leave no trace there, Done's copy is the one entry a screenshot gets,
+//! and a restored clipboard is already in the history.
 
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ use windows::Win32::System::Memory::{
 };
 use windows::Win32::System::Ole::CF_DIB;
 
-use super::{ClipboardSnapshot, ScreenshotClipboard};
+use super::{ClipboardSnapshot, History, ScreenshotClipboard};
 use crate::delivery::win_rules;
 
 pub struct WinClipboard;
@@ -200,7 +201,7 @@ impl ScreenshotClipboard for WinClipboard {
         }
     }
 
-    fn write_png(&self, png: &[u8]) -> anyhow::Result<i64> {
+    fn write_png(&self, png: &[u8], history: History) -> anyhow::Result<i64> {
         let rgb = image::load_from_memory_with_format(png, image::ImageFormat::Png)
             .context("could not convert the screenshot for the clipboard")?
             .to_rgb8();
@@ -212,7 +213,9 @@ impl ScreenshotClipboard for WinClipboard {
             open.set(png_format, png)
                 .and_then(|_| open.set(u32::from(CF_DIB.0), &dib))
                 .context("could not write the screenshot to the clipboard")?;
-            open.keep_out_of_history();
+            if history == History::Skip {
+                open.keep_out_of_history();
+            }
         }
         Ok(sequence())
     }
@@ -288,7 +291,7 @@ mod tests {
             .any(|(t, d)| t == "#13" && d.starts_with(&text("before the screenshot")[..10])));
 
         let png = tiny_png();
-        let after = clip.write_png(&png).unwrap();
+        let after = clip.write_png(&png, History::Skip).unwrap();
         assert_eq!(after, clip.change_count());
         assert_ne!(after, snap.change_count);
         let png_format = format_of("PNG").unwrap();

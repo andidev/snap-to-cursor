@@ -24,8 +24,8 @@ use super::linux_wayland::WaylandKeyboard;
 use super::linux_x11;
 use super::paste_keys::load_overrides;
 use super::{
-    CopyReason, Delivery, DeliveryMode, DeliveryOutcome, DeliveryResult, NotificationStatus,
-    PasteInput, PermissionPane, Permissions,
+    CopyReason, Delivery, DeliveryMode, DeliveryOutcome, DeliveryResult, History,
+    NotificationStatus, PasteInput, PermissionPane, Permissions,
 };
 use crate::store::CaptureKind;
 
@@ -182,9 +182,12 @@ static FILE_OWNER: Mutex<Option<(ClipboardOwner, Option<(PathBuf, i64)>)>> = Mut
 
 /// Puts `path` on the clipboard as a file: `text/uri-list`, `x-special/gnome-copied-files` and
 /// the path as text, so a file manager, a chat app or a terminal can paste it.
-pub fn write_file_clipboard(path: &Path) -> anyhow::Result<()> {
+pub fn write_file_clipboard(path: &Path, history: History) -> anyhow::Result<()> {
     let path = absolute(path);
-    let targets = super::linux_rules::file_clipboard_targets(&path);
+    let mut targets = super::linux_rules::file_clipboard_targets(&path);
+    if history == History::Skip {
+        targets.push(super::linux_rules::no_history_target());
+    }
     let mut owner = FILE_OWNER.lock().unwrap_or_else(|e| e.into_inner());
     if owner.is_none() {
         *owner = Some((
@@ -752,7 +755,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a b.webm");
         std::fs::write(&file, b"webm").unwrap();
-        write_file_clipboard(&file).unwrap();
+        write_file_clipboard(&file, History::Skip).unwrap();
         let (tool, types) = clipboard_read(None);
         println!("clipboard types ({tool}):\n{types}");
         let lines: Vec<&str> = types.lines().map(str::trim).collect();

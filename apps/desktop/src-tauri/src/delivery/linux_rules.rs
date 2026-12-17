@@ -114,6 +114,15 @@ pub fn gnome_copied_files(paths: &[&Path]) -> String {
     s
 }
 
+/// The type clipboard history (Klipper, and GNOME extensions that follow it) reads to leave a
+/// write out: a clipboard write offering it is not remembered.
+pub const NO_HISTORY_MIME: &str = "x-kde-passwordManagerHint";
+
+/// The target that keeps a write out of clipboard history.
+pub fn no_history_target() -> (&'static str, Vec<u8>) {
+    (NO_HISTORY_MIME, b"secret".to_vec())
+}
+
 /// What to offer on the clipboard, in order. `path` is the agent JPEG for a photo, otherwise
 /// the original file. The images come first (only for a photo), then the file formats, then
 /// the path as text.

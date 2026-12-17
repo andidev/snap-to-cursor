@@ -20,7 +20,8 @@ use super::encode::encode_png;
 use super::picker::{self, Gesture, GestureDto, GestureKind, Selection};
 use super::settings::ScreenshotSettings;
 use super::{
-    CapturePermission, ClipboardSnapshot, Frozen, Point, Rect, ScreenGrabber, ScreenshotClipboard,
+    CapturePermission, ClipboardSnapshot, Frozen, History, Point, Rect, ScreenGrabber,
+    ScreenshotClipboard,
 };
 use crate::card::ui::{NoReporter, Reporter};
 use crate::card::{Card, CardKind, CardStatus};
@@ -607,8 +608,9 @@ impl Session {
                 &png,
             )
             .map_err(|e| anyhow::anyhow!("saving the screenshot: {e:?}"))?;
-        // Ready to paste at once; the editor keeps the copy current, and Done copies again.
-        let clip = match self.copy(&png, self.clipboard.snapshot()) {
+        // Ready to paste at once; the editor keeps the copy current, and Done copies again. Only
+        // Done's copy goes to clipboard history: this one, and the editor's, are transient.
+        let clip = match self.copy(&png, self.clipboard.snapshot(), History::Skip) {
             Ok(clip) => Some(clip),
             Err(e) => {
                 eprintln!("screenshot: copying the pick failed: {e}");
@@ -630,8 +632,13 @@ impl Session {
 
     /// Puts `png` on the clipboard, which held `before`. A failed write can leave the clipboard
     /// half written, so it gets `before` back.
-    fn copy(&self, png: &[u8], before: ClipboardSnapshot) -> Result<Clip, String> {
-        match self.clipboard.write_png(png) {
+    fn copy(
+        &self,
+        png: &[u8],
+        before: ClipboardSnapshot,
+        history: History,
+    ) -> Result<Clip, String> {
+        match self.clipboard.write_png(png, history) {
             Ok(ours) => Ok(Clip { before, ours }),
             Err(e) => {
                 if let Err(r) = self.clipboard.restore(&before) {
@@ -666,7 +673,10 @@ impl Session {
         if !png.starts_with(PNG_SIGNATURE) || self.clipboard.change_count() != clip.ours {
             return Ok(());
         }
-        let ours = self.clipboard.write_png(png).map_err(|e| format!("{e:#}"))?;
+        let ours = self
+            .clipboard
+            .write_png(png, History::Skip)
+            .map_err(|e| format!("{e:#}"))?;
         clip.ours = ours;
         Ok(())
     }
@@ -736,7 +746,8 @@ impl Session {
             Some(c) if self.clipboard.change_count() == c.ours => c.before,
             _ => self.clipboard.snapshot(),
         };
-        let copied = self.copy(annotated_png, before);
+        // The copy clipboard history keeps: the screenshot's one entry there.
+        let copied = self.copy(annotated_png, before, History::Record);
         let beside = matches!(&ed.source, Source::File { beside: true, .. });
         let (saved, file) = match &ed.source {
             Source::File {
@@ -1286,6 +1297,8 @@ mod tests {
         items: Mutex<Items>,
         count: AtomicI64,
         pngs: Mutex<Vec<Vec<u8>>>,
+        /// The PNGs written for clipboard history to keep (not marked transient).
+        remembered: Mutex<Vec<Vec<u8>>>,
         restores: AtomicUsize,
         fail_writes: AtomicBool,
     }
@@ -1299,6 +1312,7 @@ mod tests {
                 )]]),
                 count: AtomicI64::new(10),
                 pngs: Mutex::default(),
+                remembered: Mutex::default(),
                 restores: AtomicUsize::new(0),
                 fail_writes: AtomicBool::new(false),
             }
@@ -1321,6 +1335,9 @@ mod tests {
         fn pngs(&self) -> Vec<Vec<u8>> {
             self.pngs.lock().unwrap().clone()
         }
+        fn remembered(&self) -> Vec<Vec<u8>> {
+            self.remembered.lock().unwrap().clone()
+        }
     }
 
     impl ScreenshotClipboard for FakeClipboard {
@@ -1330,12 +1347,15 @@ mod tests {
                 change_count: self.count.load(Ordering::SeqCst),
             }
         }
-        fn write_png(&self, png: &[u8]) -> anyhow::Result<i64> {
+        fn write_png(&self, png: &[u8], history: History) -> anyhow::Result<i64> {
             // Like the real one, a failing write has already cleared the clipboard.
             *self.items.lock().unwrap() = vec![vec![("public.png".into(), png.to_vec())]];
             let n = self.count.fetch_add(1, Ordering::SeqCst) + 1;
             anyhow::ensure!(!self.fail_writes.load(Ordering::SeqCst), "TIFF failed");
             self.pngs.lock().unwrap().push(png.to_vec());
+            if history == History::Record {
+                self.remembered.lock().unwrap().push(png.to_vec());
+            }
             Ok(n)
         }
         fn change_count(&self) -> i64 {
@@ -1886,6 +1906,38 @@ mod tests {
         // Done is asked for: it copies.
         assert!(matches!(f.session.done(&two), FinishOutcome::Saved { .. }));
         assert_eq!(f.clipboard.pngs().last(), Some(&two));
+    }
+
+    /// Clipboard history (Maccy, Raycast, Win+V) gets one entry per screenshot, Done's: the
+    /// pick's copy and the editor's live copies are transient.
+    #[test]
+    fn only_dones_copy_goes_to_clipboard_history() {
+        let f = fixture();
+        pick(&f);
+        f.session.copy_live(&annotated()).unwrap();
+        let mut done = annotated();
+        done.push(0);
+        assert!(matches!(f.session.done(&done), FinishOutcome::Saved { .. }));
+        assert_eq!(f.clipboard.pngs().len(), 3);
+        assert_eq!(f.clipboard.remembered(), vec![done]);
+    }
+
+    #[test]
+    fn an_unedited_done_also_leaves_one_history_entry() {
+        let f = fixture();
+        let rec = pick(&f);
+        let raw = std::fs::read(&rec.path).unwrap();
+        assert!(matches!(f.session.finish_unedited(), FinishOutcome::Saved { .. }));
+        assert_eq!(f.clipboard.remembered(), vec![raw]);
+    }
+
+    #[test]
+    fn a_discarded_screenshot_leaves_nothing_in_clipboard_history() {
+        let f = fixture();
+        pick(&f);
+        f.session.copy_live(&annotated()).unwrap();
+        f.session.discard();
+        assert!(f.clipboard.remembered().is_empty());
     }
 
     #[test]

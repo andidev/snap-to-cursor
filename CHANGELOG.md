@@ -6,6 +6,14 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **One clipboard history entry per screenshot or recording.** A capture is still ready to paste
+  the moment you pick it or press Stop, but that copy, and the ones the screenshot editor makes as
+  you mark it up, are now marked transient, so clipboard history (Maccy, Raycast, Win+V, Klipper)
+  keeps only the copy Done makes. On Windows a screenshot's Done copy now appears in Win+V, where
+  before it left none. A discarded capture still leaves nothing there.
+
 ## [0.7.0] - 2026-12-16
 
 ### Added

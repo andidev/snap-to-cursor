@@ -44,6 +44,8 @@ pub const OVERLAY_TITLE: &str = "SnapToCursor Picker";
 
 use std::sync::Arc;
 
+pub use crate::delivery::History;
+
 use serde::{Deserialize, Serialize};
 
 /// A global point in points: origin at the main display's top-left, y down. On Windows a
@@ -140,9 +142,11 @@ pub struct ClipboardSnapshot {
 pub trait ScreenshotClipboard: Send + Sync {
     /// Every readable type of every item.
     fn snapshot(&self) -> ClipboardSnapshot;
-    /// Writes `public.png` + `public.tiff`; returns the change count after the write.
-    fn write_png(&self, png: &[u8]) -> anyhow::Result<i64>;
+    /// Writes `public.png` + `public.tiff`; returns the change count after the write. With
+    /// [`History::Skip`] the write is marked so clipboard history leaves it out.
+    fn write_png(&self, png: &[u8], history: History) -> anyhow::Result<i64>;
     fn change_count(&self) -> i64;
+    /// Always left out of clipboard history: what it puts back is in the history already.
     fn restore(&self, snap: &ClipboardSnapshot) -> anyhow::Result<()>;
 }
 
