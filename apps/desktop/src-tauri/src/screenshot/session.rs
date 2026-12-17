@@ -661,8 +661,13 @@ impl Session {
 
     /// While editing: the screenshot as it is now, marks and all, replaces our copy on the
     /// clipboard, so a paste mid-edit gets the latest. Only while the clipboard still holds our
-    /// copy: something copied since is the owner's, and stays.
+    /// copy: something copied since is the owner's, and stays. Not where clipboard history
+    /// ignores the "don't record" marker.
     pub fn copy_live(&self, png: &[u8]) -> Result<(), String> {
+        // Where clipboard history records every copy, each would be an entry of its own.
+        if !self.clipboard.honors_no_history() {
+            return Ok(());
+        }
         let mut st = self.lock();
         let Phase::Editing(ed) = &mut st.phase else {
             return Ok(());
@@ -1301,6 +1306,8 @@ mod tests {
         remembered: Mutex<Vec<Vec<u8>>>,
         restores: AtomicUsize,
         fail_writes: AtomicBool,
+        /// Clipboard history here ignores the "don't record" marker (GNOME).
+        ignores_marker: AtomicBool,
     }
 
     impl Default for FakeClipboard {
@@ -1315,6 +1322,7 @@ mod tests {
                 remembered: Mutex::default(),
                 restores: AtomicUsize::new(0),
                 fail_writes: AtomicBool::new(false),
+                ignores_marker: AtomicBool::new(false),
             }
         }
     }
@@ -1360,6 +1368,9 @@ mod tests {
         }
         fn change_count(&self) -> i64 {
             self.count.load(Ordering::SeqCst)
+        }
+        fn honors_no_history(&self) -> bool {
+            !self.ignores_marker.load(Ordering::SeqCst)
         }
         fn restore(&self, snap: &ClipboardSnapshot) -> anyhow::Result<()> {
             *self.items.lock().unwrap() = snap.items.clone();
@@ -1938,6 +1949,32 @@ mod tests {
         f.session.copy_live(&annotated()).unwrap();
         f.session.discard();
         assert!(f.clipboard.remembered().is_empty());
+    }
+
+    /// GNOME's Clipboard Indicator records transient copies too: there the editor makes none.
+    #[test]
+    fn where_history_ignores_the_marker_marking_up_copies_nothing() {
+        let f = fixture();
+        f.clipboard.ignores_marker.store(true, Ordering::SeqCst);
+        let rec = pick(&f);
+        let raw = std::fs::read(&rec.path).unwrap();
+        f.session.copy_live(&annotated()).unwrap();
+        assert_eq!(f.clipboard.pngs(), vec![raw]);
+        let mut png = annotated();
+        png.push(1);
+        assert!(matches!(f.session.done(&png), FinishOutcome::Saved { .. }));
+        assert_eq!(f.clipboard.pngs().last(), Some(&png));
+        assert_eq!(f.clipboard.pngs().len(), 2);
+    }
+
+    #[test]
+    fn where_history_ignores_the_marker_esc_still_puts_the_clipboard_back() {
+        let f = fixture();
+        f.clipboard.ignores_marker.store(true, Ordering::SeqCst);
+        pick(&f);
+        f.session.copy_live(&annotated()).unwrap();
+        f.session.discard();
+        assert_eq!(f.clipboard.text().as_deref(), Some("before"));
     }
 
     #[test]

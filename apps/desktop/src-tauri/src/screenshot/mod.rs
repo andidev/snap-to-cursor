@@ -146,6 +146,11 @@ pub trait ScreenshotClipboard: Send + Sync {
     /// [`History::Skip`] the write is marked so clipboard history leaves it out.
     fn write_png(&self, png: &[u8], history: History) -> anyhow::Result<i64>;
     fn change_count(&self) -> i64;
+    /// Whether clipboard history here leaves out writes marked [`History::Skip`]. Where it
+    /// doesn't (GNOME's Clipboard Indicator), the editor makes no live copies.
+    fn honors_no_history(&self) -> bool {
+        true
+    }
     /// Always left out of clipboard history: what it puts back is in the history already.
     fn restore(&self, snap: &ClipboardSnapshot) -> anyhow::Result<()>;
 }
