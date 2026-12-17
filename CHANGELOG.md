@@ -12,7 +12,10 @@ All notable changes to SnapToCursor are listed here. The format follows
   the moment you pick it or press Stop, but that copy, and the ones the screenshot editor makes as
   you mark it up, are now marked transient, so clipboard history (Maccy, Raycast, Win+V, Klipper)
   keeps only the copy Done makes. On Windows a screenshot's Done copy now appears in Win+V, where
-  before it left none. A discarded capture still leaves nothing there.
+  before it left none. A discarded capture still leaves nothing there. GNOME's Clipboard
+  Indicator ignores the transient marking, so on GNOME the editor no longer re-copies as you mark
+  up, and Done with no marks copies the image exactly as picked: an unedited screenshot leaves one
+  entry there, an edited one two.
 
 ## [0.7.0] - 2026-12-16
 
