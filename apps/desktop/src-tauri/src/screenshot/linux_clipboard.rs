@@ -19,7 +19,7 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::{COPY_DEPTH_FROM_PARENT, CURRENT_TIME, NONE};
 
 use super::{ClipboardSnapshot, History, ScreenshotClipboard};
-use crate::delivery::linux_rules::{no_history_target, NO_HISTORY_MIME};
+use crate::delivery::linux_rules::{desktop_is_gnome, no_history_target, NO_HISTORY_MIME};
 use crate::delivery::linux_clipboard::ClipboardOwner;
 
 /// How long one type may take to arrive from the app that owns the clipboard.
@@ -101,6 +101,10 @@ impl ScreenshotClipboard for LinuxClipboard {
 
     fn change_count(&self) -> i64 {
         self.with_owner(ClipboardOwner::generation).unwrap_or(0)
+    }
+
+    fn honors_no_history(&self) -> bool {
+        !desktop_is_gnome(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref())
     }
 
     fn restore(&self, snap: &ClipboardSnapshot) -> anyhow::Result<()> {
