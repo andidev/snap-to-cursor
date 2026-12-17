@@ -17,7 +17,8 @@ use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
@@ -38,8 +39,8 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThre
 use super::paste_keys::{load_overrides, PasteKey};
 use super::win_rules::{self, decide_paste, PasteStep, Target};
 use super::{
-    CopyReason, Delivery, DeliveryMode, DeliveryOutcome, DeliveryResult, NotificationStatus,
-    PasteInput, PermissionPane, Permissions,
+    CopyReason, Delivery, DeliveryMode, DeliveryOutcome, DeliveryResult, History,
+    NotificationStatus, PasteInput, PermissionPane, Permissions,
 };
 use crate::store::CaptureKind;
 
@@ -434,7 +435,7 @@ static LAST_FILE: Mutex<Option<(String, u32)>> = Mutex::new(None);
 
 /// A finished file onto the clipboard: `CF_HDROP` (Explorer, chat apps) plus its absolute
 /// path as text.
-pub fn write_file_clipboard(path: &Path) -> anyhow::Result<()> {
+pub fn write_file_clipboard(path: &Path, history: History) -> anyhow::Result<()> {
     let path = absolute(path);
     let mut last = LAST_FILE.lock().unwrap_or_else(|e| e.into_inner());
     let cb = Clipboard::open()?;
@@ -447,6 +448,20 @@ pub fn write_file_clipboard(path: &Path) -> anyhow::Result<()> {
         .context("could not write the file to the clipboard")?;
     cb.set(u32::from(CF_UNICODETEXT.0), &win_rules::unicode_text(&path))
         .context("could not write the file to the clipboard")?;
+    if history == History::Skip {
+        // What clipboard history (Win+V) and cloud sync read to leave an entry out.
+        for (name, value) in [
+            (w!("CanIncludeInClipboardHistory"), &0u32.to_le_bytes()[..]),
+            (w!("CanUploadToCloudClipboard"), &0u32.to_le_bytes()[..]),
+            (w!("ExcludeClipboardContentFromMonitorProcessing"), &[0u8][..]),
+        ] {
+            // SAFETY: a NUL-terminated UTF-16 string.
+            let format = unsafe { RegisterClipboardFormatW(name) };
+            if format != 0 {
+                let _ = cb.set(format, value);
+            }
+        }
+    }
     drop(cb);
     // SAFETY: no preconditions.
     *last = Some((path, unsafe { GetClipboardSequenceNumber() }));
@@ -546,7 +561,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("take.mp4");
         std::fs::write(&f, b"x").unwrap();
-        write_file_clipboard(&f).unwrap();
+        write_file_clipboard(&f, History::Skip).unwrap();
         assert_eq!(read_text().as_deref(), Some(absolute(&f).as_str()));
         unsafe {
             assert!(IsClipboardFormatAvailable(u32::from(CF_HDROP.0)).is_ok());

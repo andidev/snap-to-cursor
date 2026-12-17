@@ -10,7 +10,8 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSData, NSString};
 
-use super::{ClipboardSnapshot, ScreenshotClipboard};
+use super::{ClipboardSnapshot, History, ScreenshotClipboard};
+use crate::delivery::macos::TRANSIENT_TYPE;
 
 pub struct MacClipboard {
     /// `None` is the general pasteboard.
@@ -69,7 +70,7 @@ impl ScreenshotClipboard for MacClipboard {
         })
     }
 
-    fn write_png(&self, png: &[u8]) -> anyhow::Result<i64> {
+    fn write_png(&self, png: &[u8], history: History) -> anyhow::Result<i64> {
         autoreleasepool(|_| {
             let data = NSData::with_bytes(png);
             let tiff = NSBitmapImageRep::imageRepWithData(&data)
@@ -78,7 +79,12 @@ impl ScreenshotClipboard for MacClipboard {
             let pb = self.pasteboard();
             pb.clearContents();
             let ok = pb.setData_forType(Some(&data), unsafe { NSPasteboardTypePNG })
-                && pb.setData_forType(Some(&tiff), unsafe { NSPasteboardTypeTIFF });
+                && pb.setData_forType(Some(&tiff), unsafe { NSPasteboardTypeTIFF })
+                && (history == History::Record
+                    || pb.setData_forType(
+                        Some(&NSData::new()),
+                        &NSString::from_str(TRANSIENT_TYPE),
+                    ));
             anyhow::ensure!(ok, "could not write the screenshot to the clipboard");
             Ok(pb.changeCount() as i64)
         })
@@ -98,11 +104,15 @@ impl ScreenshotClipboard for MacClipboard {
             let items: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = snap
                 .items
                 .iter()
-                .map(|types| {
+                .enumerate()
+                .map(|(i, types)| {
                     let item = NSPasteboardItem::new();
                     for (t, data) in types {
                         // A type the pasteboard refuses is skipped; the rest still go back.
                         item.setData_forType(&NSData::with_bytes(data), &NSString::from_str(t));
+                    }
+                    if i == 0 {
+                        item.setData_forType(&NSData::new(), &NSString::from_str(TRANSIENT_TYPE));
                     }
                     ProtocolObject::from_retained(item)
                 })
@@ -153,7 +163,7 @@ mod tests {
             .any(|(t, d)| t == "public.utf8-plain-text" && d == b"before the screenshot"));
 
         let png = tiny_png();
-        let after = clip.write_png(&png).unwrap();
+        let after = clip.write_png(&png, History::Skip).unwrap();
         assert_eq!(after, clip.change_count());
         assert_ne!(after, snap.change_count);
         let has = |t: &str| pb.dataForType(&NSString::from_str(t)).is_some();
@@ -164,6 +174,7 @@ mod tests {
             png
         );
         assert!(has("public.tiff"));
+        assert!(has(TRANSIENT_TYPE));
         assert!(!has("public.file-url"));
         assert!(!has("public.utf8-plain-text"));
 
@@ -175,6 +186,13 @@ mod tests {
             Some("before the screenshot")
         );
         assert!(!has("public.png"));
+        // What is put back is in the history already.
+        assert!(has(TRANSIENT_TYPE));
+
+        // Done's copy is the one clipboard history keeps.
+        clip.write_png(&png, History::Record).unwrap();
+        assert!(has("public.png"));
+        assert!(!has(TRANSIENT_TYPE));
 
         let _: () = unsafe { msg_send![&*pb, releaseGlobally] };
     }

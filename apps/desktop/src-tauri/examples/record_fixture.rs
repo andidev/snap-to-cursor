@@ -52,7 +52,11 @@ mod mac {
     struct NoDeliver;
 
     impl Deliver for NoDeliver {
-        fn clipboard_file(&self, _path: &Path) -> anyhow::Result<()> {
+        fn clipboard_file(
+            &self,
+            _path: &Path,
+            _history: snaptocursor::delivery::History,
+        ) -> anyhow::Result<()> {
             Ok(())
         }
         fn clear_clipboard_file(&self, _path: &Path) -> anyhow::Result<()> {

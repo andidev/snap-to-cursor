@@ -18,7 +18,8 @@ use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 use x11rb::{COPY_DEPTH_FROM_PARENT, CURRENT_TIME, NONE};
 
-use super::{ClipboardSnapshot, ScreenshotClipboard};
+use super::{ClipboardSnapshot, History, ScreenshotClipboard};
+use crate::delivery::linux_rules::{desktop_is_gnome, no_history_target, NO_HISTORY_MIME};
 use crate::delivery::linux_clipboard::ClipboardOwner;
 
 /// How long one type may take to arrive from the app that owns the clipboard.
@@ -86,9 +87,13 @@ impl ScreenshotClipboard for LinuxClipboard {
         }
     }
 
-    fn write_png(&self, png: &[u8]) -> anyhow::Result<i64> {
+    fn write_png(&self, png: &[u8], history: History) -> anyhow::Result<i64> {
+        let mut targets = vec![("image/png", png.to_vec())];
+        if history == History::Skip {
+            targets.push(no_history_target());
+        }
         self.with_owner(|o| {
-            o.set(vec![("image/png", png.to_vec())])
+            o.set(targets)
                 .context("could not write the screenshot to the clipboard")?;
             Ok(o.generation())
         })?
@@ -98,13 +103,23 @@ impl ScreenshotClipboard for LinuxClipboard {
         self.with_owner(ClipboardOwner::generation).unwrap_or(0)
     }
 
+    fn honors_no_history(&self) -> bool {
+        !desktop_is_gnome(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref())
+    }
+
     fn restore(&self, snap: &ClipboardSnapshot) -> anyhow::Result<()> {
-        let targets = snap
+        let mut targets: Vec<_> = snap
             .items
             .iter()
             .flatten()
+            .filter(|(name, _)| name != NO_HISTORY_MIME)
             .map(|(name, data)| (Cow::Owned(name.clone()), data.clone()))
             .collect();
+        // What is put back is in clipboard history already.
+        if !targets.is_empty() {
+            let (name, data) = no_history_target();
+            targets.push((Cow::Borrowed(name), data));
+        }
         self.with_owner(|o| o.set_targets(targets))?
     }
 }
@@ -340,7 +355,7 @@ mod tests {
         assert_eq!(snap.change_count, clip.change_count());
 
         let png = tiny_png();
-        let after = clip.write_png(&png).unwrap();
+        let after = clip.write_png(&png, History::Skip).unwrap();
         assert_eq!(after, clip.change_count());
         assert_ne!(after, snap.change_count);
         std::thread::sleep(Duration::from_millis(200));

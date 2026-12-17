@@ -20,7 +20,8 @@ use super::encode::encode_png;
 use super::picker::{self, Gesture, GestureDto, GestureKind, Selection};
 use super::settings::ScreenshotSettings;
 use super::{
-    CapturePermission, ClipboardSnapshot, Frozen, Point, Rect, ScreenGrabber, ScreenshotClipboard,
+    CapturePermission, ClipboardSnapshot, Frozen, History, Point, Rect, ScreenGrabber,
+    ScreenshotClipboard,
 };
 use crate::card::ui::{NoReporter, Reporter};
 use crate::card::{Card, CardKind, CardStatus};
@@ -607,8 +608,9 @@ impl Session {
                 &png,
             )
             .map_err(|e| anyhow::anyhow!("saving the screenshot: {e:?}"))?;
-        // Ready to paste at once; the editor keeps the copy current, and Done copies again.
-        let clip = match self.copy(&png, self.clipboard.snapshot()) {
+        // Ready to paste at once; the editor keeps the copy current, and Done copies again. Only
+        // Done's copy goes to clipboard history: this one, and the editor's, are transient.
+        let clip = match self.copy(&png, self.clipboard.snapshot(), History::Skip) {
             Ok(clip) => Some(clip),
             Err(e) => {
                 eprintln!("screenshot: copying the pick failed: {e}");
@@ -630,8 +632,13 @@ impl Session {
 
     /// Puts `png` on the clipboard, which held `before`. A failed write can leave the clipboard
     /// half written, so it gets `before` back.
-    fn copy(&self, png: &[u8], before: ClipboardSnapshot) -> Result<Clip, String> {
-        match self.clipboard.write_png(png) {
+    fn copy(
+        &self,
+        png: &[u8],
+        before: ClipboardSnapshot,
+        history: History,
+    ) -> Result<Clip, String> {
+        match self.clipboard.write_png(png, history) {
             Ok(ours) => Ok(Clip { before, ours }),
             Err(e) => {
                 if let Err(r) = self.clipboard.restore(&before) {
@@ -654,8 +661,13 @@ impl Session {
 
     /// While editing: the screenshot as it is now, marks and all, replaces our copy on the
     /// clipboard, so a paste mid-edit gets the latest. Only while the clipboard still holds our
-    /// copy: something copied since is the owner's, and stays.
+    /// copy: something copied since is the owner's, and stays. Not where clipboard history
+    /// ignores the "don't record" marker.
     pub fn copy_live(&self, png: &[u8]) -> Result<(), String> {
+        // Where clipboard history records every copy, each would be an entry of its own.
+        if !self.clipboard.honors_no_history() {
+            return Ok(());
+        }
         let mut st = self.lock();
         let Phase::Editing(ed) = &mut st.phase else {
             return Ok(());
@@ -666,7 +678,10 @@ impl Session {
         if !png.starts_with(PNG_SIGNATURE) || self.clipboard.change_count() != clip.ours {
             return Ok(());
         }
-        let ours = self.clipboard.write_png(png).map_err(|e| format!("{e:#}"))?;
+        let ours = self
+            .clipboard
+            .write_png(png, History::Skip)
+            .map_err(|e| format!("{e:#}"))?;
         clip.ours = ours;
         Ok(())
     }
@@ -686,23 +701,34 @@ impl Session {
         self.finish(annotated_png, false)
     }
 
+    /// The editor's Done with no marks: the image as saved, byte for byte, rather than the
+    /// canvas's re-encode, so a clipboard history that compares bytes sees the pick's copy again.
+    pub fn done_unmarked(&self) -> FinishOutcome {
+        self.finish_as_saved(false, false)
+    }
+
     /// ⌥ at the pick: Done at once with no marks, on the capture as saved. Its card offers Edit.
     pub fn finish_unedited(&self) -> FinishOutcome {
+        self.finish_as_saved(true, true)
+    }
+
+    /// Done on the editing record's file as it is. `capture_only`: an opened image fails.
+    fn finish_as_saved(&self, capture_only: bool, editable: bool) -> FinishOutcome {
         // The lock is dropped at the end of this block: `finish` takes it again, and the file
         // read in between needs no lock. A change in between only makes `finish` fail.
         let path = {
             let st = self.lock();
             match &st.phase {
-                Phase::Editing(Editing {
-                    record,
-                    source: Source::Capture { .. },
-                    ..
-                }) => record.path.clone(),
+                Phase::Editing(Editing { record, source, .. })
+                    if !capture_only || matches!(source, Source::Capture { .. }) =>
+                {
+                    record.path.clone()
+                }
                 _ => return FinishOutcome::Failed(t("shot-not-editing", &[])),
             }
         };
         match std::fs::read(&path) {
-            Ok(png) => self.finish(&png, true),
+            Ok(png) => self.finish(&png, editable),
             Err(e) => FinishOutcome::Failed(t(
                 "shot-save-failed-because",
                 &[("error", e.to_string().into())],
@@ -736,7 +762,8 @@ impl Session {
             Some(c) if self.clipboard.change_count() == c.ours => c.before,
             _ => self.clipboard.snapshot(),
         };
-        let copied = self.copy(annotated_png, before);
+        // The copy clipboard history keeps: the screenshot's one entry there.
+        let copied = self.copy(annotated_png, before, History::Record);
         let beside = matches!(&ed.source, Source::File { beside: true, .. });
         let (saved, file) = match &ed.source {
             Source::File {
@@ -1286,8 +1313,12 @@ mod tests {
         items: Mutex<Items>,
         count: AtomicI64,
         pngs: Mutex<Vec<Vec<u8>>>,
+        /// The PNGs written for clipboard history to keep (not marked transient).
+        remembered: Mutex<Vec<Vec<u8>>>,
         restores: AtomicUsize,
         fail_writes: AtomicBool,
+        /// Clipboard history here ignores the "don't record" marker (GNOME).
+        ignores_marker: AtomicBool,
     }
 
     impl Default for FakeClipboard {
@@ -1299,8 +1330,10 @@ mod tests {
                 )]]),
                 count: AtomicI64::new(10),
                 pngs: Mutex::default(),
+                remembered: Mutex::default(),
                 restores: AtomicUsize::new(0),
                 fail_writes: AtomicBool::new(false),
+                ignores_marker: AtomicBool::new(false),
             }
         }
     }
@@ -1321,6 +1354,9 @@ mod tests {
         fn pngs(&self) -> Vec<Vec<u8>> {
             self.pngs.lock().unwrap().clone()
         }
+        fn remembered(&self) -> Vec<Vec<u8>> {
+            self.remembered.lock().unwrap().clone()
+        }
     }
 
     impl ScreenshotClipboard for FakeClipboard {
@@ -1330,16 +1366,22 @@ mod tests {
                 change_count: self.count.load(Ordering::SeqCst),
             }
         }
-        fn write_png(&self, png: &[u8]) -> anyhow::Result<i64> {
+        fn write_png(&self, png: &[u8], history: History) -> anyhow::Result<i64> {
             // Like the real one, a failing write has already cleared the clipboard.
             *self.items.lock().unwrap() = vec![vec![("public.png".into(), png.to_vec())]];
             let n = self.count.fetch_add(1, Ordering::SeqCst) + 1;
             anyhow::ensure!(!self.fail_writes.load(Ordering::SeqCst), "TIFF failed");
             self.pngs.lock().unwrap().push(png.to_vec());
+            if history == History::Record {
+                self.remembered.lock().unwrap().push(png.to_vec());
+            }
             Ok(n)
         }
         fn change_count(&self) -> i64 {
             self.count.load(Ordering::SeqCst)
+        }
+        fn honors_no_history(&self) -> bool {
+            !self.ignores_marker.load(Ordering::SeqCst)
         }
         fn restore(&self, snap: &ClipboardSnapshot) -> anyhow::Result<()> {
             *self.items.lock().unwrap() = snap.items.clone();
@@ -1533,6 +1575,44 @@ mod tests {
             cards[0].0.actions,
             vec![crate::card::CardAction::Edit { file: saved }]
         );
+    }
+
+    /// Done with no marks copies the capture's own bytes: the canvas's re-encode would differ, and
+    /// a clipboard history that compares bytes (GNOME's Clipboard Indicator) would keep both.
+    #[test]
+    fn done_unmarked_copies_the_saved_bytes() {
+        let f = fixture();
+        let rec = pick(&f);
+        let raw = std::fs::read(&rec.path).unwrap();
+        assert_eq!(
+            f.session.done_unmarked(),
+            FinishOutcome::Saved { folder: "Downloads".into(), message: None }
+        );
+        assert_eq!(f.clipboard.pngs(), vec![raw.clone(), raw.clone()]);
+        assert_eq!(f.clipboard.remembered(), vec![raw.clone()]);
+        let saved = f.downloads.join("Screenshot 2026-12-01 at 23.20.03.png");
+        assert_eq!(std::fs::read(&saved).unwrap(), raw);
+        assert_eq!(f.session.current(), None);
+        // As any Done from the editor: no Edit on its card.
+        let cards = f.reporter.all();
+        assert_eq!(cards.len(), 1);
+        assert!(cards[0].0.actions.is_empty(), "{:?}", cards[0].0.actions);
+    }
+
+    #[test]
+    fn done_unmarked_of_an_opened_file_copies_it_as_opened() {
+        let f = fixture();
+        let original = image_file(f.dir.path(), "Shot.png", 10, 10, false);
+        f.session.open_image(&original, true, screen(), 2.);
+        assert!(matches!(f.session.done_unmarked(), FinishOutcome::Saved { .. }));
+        let latest = latest_path(&f).unwrap();
+        assert_eq!(f.clipboard.pngs(), vec![std::fs::read(&latest).unwrap()]);
+    }
+
+    #[test]
+    fn done_unmarked_without_an_editor_fails() {
+        let f = fixture();
+        assert!(matches!(f.session.done_unmarked(), FinishOutcome::Failed(_)));
     }
 
     #[test]
@@ -1886,6 +1966,64 @@ mod tests {
         // Done is asked for: it copies.
         assert!(matches!(f.session.done(&two), FinishOutcome::Saved { .. }));
         assert_eq!(f.clipboard.pngs().last(), Some(&two));
+    }
+
+    /// Clipboard history (Maccy, Raycast, Win+V) gets one entry per screenshot, Done's: the
+    /// pick's copy and the editor's live copies are transient.
+    #[test]
+    fn only_dones_copy_goes_to_clipboard_history() {
+        let f = fixture();
+        pick(&f);
+        f.session.copy_live(&annotated()).unwrap();
+        let mut done = annotated();
+        done.push(0);
+        assert!(matches!(f.session.done(&done), FinishOutcome::Saved { .. }));
+        assert_eq!(f.clipboard.pngs().len(), 3);
+        assert_eq!(f.clipboard.remembered(), vec![done]);
+    }
+
+    #[test]
+    fn an_unedited_done_also_leaves_one_history_entry() {
+        let f = fixture();
+        let rec = pick(&f);
+        let raw = std::fs::read(&rec.path).unwrap();
+        assert!(matches!(f.session.finish_unedited(), FinishOutcome::Saved { .. }));
+        assert_eq!(f.clipboard.remembered(), vec![raw]);
+    }
+
+    #[test]
+    fn a_discarded_screenshot_leaves_nothing_in_clipboard_history() {
+        let f = fixture();
+        pick(&f);
+        f.session.copy_live(&annotated()).unwrap();
+        f.session.discard();
+        assert!(f.clipboard.remembered().is_empty());
+    }
+
+    /// GNOME's Clipboard Indicator records transient copies too: there the editor makes none.
+    #[test]
+    fn where_history_ignores_the_marker_marking_up_copies_nothing() {
+        let f = fixture();
+        f.clipboard.ignores_marker.store(true, Ordering::SeqCst);
+        let rec = pick(&f);
+        let raw = std::fs::read(&rec.path).unwrap();
+        f.session.copy_live(&annotated()).unwrap();
+        assert_eq!(f.clipboard.pngs(), vec![raw]);
+        let mut png = annotated();
+        png.push(1);
+        assert!(matches!(f.session.done(&png), FinishOutcome::Saved { .. }));
+        assert_eq!(f.clipboard.pngs().last(), Some(&png));
+        assert_eq!(f.clipboard.pngs().len(), 2);
+    }
+
+    #[test]
+    fn where_history_ignores_the_marker_esc_still_puts_the_clipboard_back() {
+        let f = fixture();
+        f.clipboard.ignores_marker.store(true, Ordering::SeqCst);
+        pick(&f);
+        f.session.copy_live(&annotated()).unwrap();
+        f.session.discard();
+        assert_eq!(f.clipboard.text().as_deref(), Some("before"));
     }
 
     #[test]

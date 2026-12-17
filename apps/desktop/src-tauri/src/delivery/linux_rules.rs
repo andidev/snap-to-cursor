@@ -114,6 +114,24 @@ pub fn gnome_copied_files(paths: &[&Path]) -> String {
     s
 }
 
+/// The type clipboard history (Klipper, and GNOME extensions that follow it) reads to leave a
+/// write out: a clipboard write offering it is not remembered.
+pub const NO_HISTORY_MIME: &str = "x-kde-passwordManagerHint";
+
+/// The target that keeps a write out of clipboard history.
+pub fn no_history_target() -> (&'static str, Vec<u8>) {
+    (NO_HISTORY_MIME, b"secret".to_vec())
+}
+
+/// Whether `XDG_CURRENT_DESKTOP` (a `:`-separated list, as `ubuntu:GNOME`) names GNOME, whose
+/// clipboard history extensions record every copy, `x-kde-passwordManagerHint` or not.
+pub fn desktop_is_gnome(xdg_current_desktop: Option<&str>) -> bool {
+    xdg_current_desktop
+        .unwrap_or("")
+        .split(':')
+        .any(|d| d.eq_ignore_ascii_case("GNOME"))
+}
+
 /// What to offer on the clipboard, in order. `path` is the agent JPEG for a photo, otherwise
 /// the original file. The images come first (only for a photo), then the file formats, then
 /// the path as text.
@@ -843,6 +861,23 @@ mod tests {
             uri_list(&[a.as_path(), b.as_path()]),
             "file:///tmp/a.jpg\r\nfile:///tmp/b.jpg\r\n"
         );
+    }
+
+    #[test]
+    fn desktop_is_gnome_reads_xdg_current_desktop() {
+        for gnome in [
+            "GNOME",
+            "ubuntu:GNOME",
+            "GNOME-Classic:GNOME",
+            "GNOME-Flashback:GNOME",
+            "gnome",
+        ] {
+            assert!(desktop_is_gnome(Some(gnome)), "{gnome}");
+        }
+        for other in ["KDE", "X-Cinnamon", "XFCE", "GNOME-Flashback", ""] {
+            assert!(!desktop_is_gnome(Some(other)), "{other}");
+        }
+        assert!(!desktop_is_gnome(None));
     }
 
     #[cfg(unix)]

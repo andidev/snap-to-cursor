@@ -3072,7 +3072,7 @@ mod tests {
 
     struct NoDeliver;
     impl Deliver for NoDeliver {
-        fn clipboard_file(&self, _: &Path) -> anyhow::Result<()> {
+        fn clipboard_file(&self, _: &Path, _: crate::delivery::History) -> anyhow::Result<()> {
             Ok(())
         }
         fn clear_clipboard_file(&self, _: &Path) -> anyhow::Result<()> {

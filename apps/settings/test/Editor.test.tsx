@@ -79,7 +79,7 @@ async function flush() {
 async function renderEditor(init: Partial<typeof INIT> = {}, wrap: (e: ReactElement) => ReactElement = (e) => e) {
   vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
     if (cmd === "screenshot_current") return { ...INIT, ...init };
-    if (cmd === "screenshot_done") return doneResult;
+    if (cmd === "screenshot_done" || cmd === "screenshot_done_unmarked") return doneResult;
     return null;
   });
   render(wrap(<Editor />));
@@ -1162,6 +1162,28 @@ describe("screenshot editor", () => {
     expect(calls("screenshot_discard")).toEqual([]);
   });
 
+  it("done_with_no_marks_finishes_unmarked", async () => {
+    await renderEditor();
+    key("Enter");
+    await flush();
+    // The image as saved, not the canvas's re-encode: clipboard history sees the pick's bytes.
+    expect(flatten).not.toHaveBeenCalled();
+    expect(calls("screenshot_done_unmarked")).toEqual([["screenshot_done_unmarked"]]);
+    expect(calls("screenshot_done")).toEqual([]);
+  });
+
+  it("done_after_deleting_every_mark_finishes_unmarked", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 200]);
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(painted()).toEqual([]);
+    vi.mocked(flatten).mockClear();
+    key("Enter");
+    await flush();
+    expect(calls("screenshot_done_unmarked")).toHaveLength(1);
+    expect(calls("screenshot_done")).toEqual([]);
+  });
+
   it("undo_and_redo_buttons_step_through_the_marks", async () => {
     const stage = await renderEditor();
     const undo = () => screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement;
@@ -1422,7 +1444,7 @@ describe("screenshot editor", () => {
     expect(screen.getByRole("alert").textContent).toBe("screenshots are not available");
     key("Enter");
     await flush();
-    expect(calls("screenshot_done")).toHaveLength(1);
+    expect(calls("screenshot_done_unmarked")).toHaveLength(1);
   });
 
   it("has_no_goes_to_and_done_says_it_copies_and_saves", async () => {
@@ -1447,8 +1469,9 @@ describe("screenshot editor", () => {
     await renderEditor({ finish_requested: true });
     await flush();
     expect(fetch).toHaveBeenCalledWith("frozen://capture");
-    expect(flatten).toHaveBeenCalledWith(BITMAP, [], 2);
-    expect(calls("screenshot_done")).toEqual([["screenshot_done", PNG]]);
+    // No marks: the image as saved.
+    expect(flatten).not.toHaveBeenCalled();
+    expect(calls("screenshot_done_unmarked")).toEqual([["screenshot_done_unmarked"]]);
   });
 });
 

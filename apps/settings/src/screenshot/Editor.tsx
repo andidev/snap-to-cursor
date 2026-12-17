@@ -492,8 +492,14 @@ function ScreenshotEditor() {
     setLive([]);
     const marks = history.current.doc.marks;
     try {
-      const png = await flatten(await ready.promise, marks, densityRef.current);
-      const out = await invoke<FinishOutcome>("screenshot_done", png);
+      // No marks: the image as saved, byte for byte. The canvas's PNG would differ from the
+      // pick's copy, and a clipboard history that compares bytes would keep both.
+      const out = marks.length
+        ? await invoke<FinishOutcome>(
+            "screenshot_done",
+            await flatten(await ready.promise, marks, densityRef.current),
+          )
+        : await invoke<FinishOutcome>("screenshot_done_unmarked");
       if (typeof out === "object" && "failed" in out) throw new Error(out.failed);
       // Copied or saved: the app closes this window.
     } catch (err) {

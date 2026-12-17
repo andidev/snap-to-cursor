@@ -5,12 +5,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::delivery::{
-    copy_to_folder, copy_to_folder_as, io_failure, DeliveryMode, DeliverySettings,
+    copy_to_folder, copy_to_folder_as, io_failure, DeliveryMode, DeliverySettings, History,
     NO_DOWNLOADS_MESSAGE,
 };
 
 pub trait Deliver: Send + Sync {
-    fn clipboard_file(&self, path: &Path) -> anyhow::Result<()>;
+    /// Puts `path` on the clipboard as a file; [`History::Skip`] keeps it out of clipboard
+    /// history (the take copied at Stop, before Done copies the export).
+    fn clipboard_file(&self, path: &Path, history: History) -> anyhow::Result<()>;
     /// Empties the clipboard if it still holds `path` as [`Self::clipboard_file`] put it there
     /// (nothing copied since); else leaves it alone.
     fn clear_clipboard_file(&self, path: &Path) -> anyhow::Result<()>;
@@ -38,22 +40,22 @@ fn with_downloads(settings: Arc<DeliverySettings>, downloads: Option<PathBuf>) -
 
 impl Deliver for PlatformDeliver {
     #[cfg(target_os = "macos")]
-    fn clipboard_file(&self, path: &Path) -> anyhow::Result<()> {
-        crate::delivery::macos::write_file_clipboard(path)
+    fn clipboard_file(&self, path: &Path, history: History) -> anyhow::Result<()> {
+        crate::delivery::macos::write_file_clipboard(path, history)
     }
 
     #[cfg(target_os = "windows")]
-    fn clipboard_file(&self, path: &Path) -> anyhow::Result<()> {
-        crate::delivery::windows::write_file_clipboard(path)
+    fn clipboard_file(&self, path: &Path, history: History) -> anyhow::Result<()> {
+        crate::delivery::windows::write_file_clipboard(path, history)
     }
 
     #[cfg(target_os = "linux")]
-    fn clipboard_file(&self, path: &Path) -> anyhow::Result<()> {
-        crate::delivery::linux::write_file_clipboard(path)
+    fn clipboard_file(&self, path: &Path, history: History) -> anyhow::Result<()> {
+        crate::delivery::linux::write_file_clipboard(path, history)
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-    fn clipboard_file(&self, _path: &Path) -> anyhow::Result<()> {
+    fn clipboard_file(&self, _path: &Path, _history: History) -> anyhow::Result<()> {
         anyhow::bail!("Copying a file to the clipboard is not supported yet on this system")
     }
 
