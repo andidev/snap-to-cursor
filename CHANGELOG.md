@@ -6,6 +6,8 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-17
+
 ### Fixed
 
 - **One clipboard history entry per screenshot or recording.** A capture is still ready to paste

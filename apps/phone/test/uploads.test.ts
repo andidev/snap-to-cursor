@@ -114,6 +114,7 @@ describe("uploads in pieces", () => {
     expect(IN_FLIGHT).toBe(2);
   });
 
+  // Seals three real 4 MiB pieces: well under 5 s here, sometimes over it on CI runners.
   it("sends_pieces_two_at_a_time_and_finishes", async () => {
     holdPieces = true;
     const f = file(2 * PIECE_BYTES + 1000);
@@ -146,7 +147,7 @@ describe("uploads in pieces", () => {
     }
     expect((puts[0].body as Uint8Array).subarray(24, 64)).not.toEqual((await bytesOf(f)).subarray(0, 40));
     expect(computer.uploads.size).toBe(0);
-  });
+  }, 30_000);
 
   it("answers an agent's request with its id", async () => {
     const f = file(1000, "a.jpg", "image/jpeg");
