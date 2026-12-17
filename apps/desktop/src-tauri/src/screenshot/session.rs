@@ -701,23 +701,34 @@ impl Session {
         self.finish(annotated_png, false)
     }
 
+    /// The editor's Done with no marks: the image as saved, byte for byte, rather than the
+    /// canvas's re-encode, so a clipboard history that compares bytes sees the pick's copy again.
+    pub fn done_unmarked(&self) -> FinishOutcome {
+        self.finish_as_saved(false, false)
+    }
+
     /// ⌥ at the pick: Done at once with no marks, on the capture as saved. Its card offers Edit.
     pub fn finish_unedited(&self) -> FinishOutcome {
+        self.finish_as_saved(true, true)
+    }
+
+    /// Done on the editing record's file as it is. `capture_only`: an opened image fails.
+    fn finish_as_saved(&self, capture_only: bool, editable: bool) -> FinishOutcome {
         // The lock is dropped at the end of this block: `finish` takes it again, and the file
         // read in between needs no lock. A change in between only makes `finish` fail.
         let path = {
             let st = self.lock();
             match &st.phase {
-                Phase::Editing(Editing {
-                    record,
-                    source: Source::Capture { .. },
-                    ..
-                }) => record.path.clone(),
+                Phase::Editing(Editing { record, source, .. })
+                    if !capture_only || matches!(source, Source::Capture { .. }) =>
+                {
+                    record.path.clone()
+                }
                 _ => return FinishOutcome::Failed(t("shot-not-editing", &[])),
             }
         };
         match std::fs::read(&path) {
-            Ok(png) => self.finish(&png, true),
+            Ok(png) => self.finish(&png, editable),
             Err(e) => FinishOutcome::Failed(t(
                 "shot-save-failed-because",
                 &[("error", e.to_string().into())],
@@ -1564,6 +1575,44 @@ mod tests {
             cards[0].0.actions,
             vec![crate::card::CardAction::Edit { file: saved }]
         );
+    }
+
+    /// Done with no marks copies the capture's own bytes: the canvas's re-encode would differ, and
+    /// a clipboard history that compares bytes (GNOME's Clipboard Indicator) would keep both.
+    #[test]
+    fn done_unmarked_copies_the_saved_bytes() {
+        let f = fixture();
+        let rec = pick(&f);
+        let raw = std::fs::read(&rec.path).unwrap();
+        assert_eq!(
+            f.session.done_unmarked(),
+            FinishOutcome::Saved { folder: "Downloads".into(), message: None }
+        );
+        assert_eq!(f.clipboard.pngs(), vec![raw.clone(), raw.clone()]);
+        assert_eq!(f.clipboard.remembered(), vec![raw.clone()]);
+        let saved = f.downloads.join("Screenshot 2026-12-01 at 23.20.03.png");
+        assert_eq!(std::fs::read(&saved).unwrap(), raw);
+        assert_eq!(f.session.current(), None);
+        // As any Done from the editor: no Edit on its card.
+        let cards = f.reporter.all();
+        assert_eq!(cards.len(), 1);
+        assert!(cards[0].0.actions.is_empty(), "{:?}", cards[0].0.actions);
+    }
+
+    #[test]
+    fn done_unmarked_of_an_opened_file_copies_it_as_opened() {
+        let f = fixture();
+        let original = image_file(f.dir.path(), "Shot.png", 10, 10, false);
+        f.session.open_image(&original, true, screen(), 2.);
+        assert!(matches!(f.session.done_unmarked(), FinishOutcome::Saved { .. }));
+        let latest = latest_path(&f).unwrap();
+        assert_eq!(f.clipboard.pngs(), vec![std::fs::read(&latest).unwrap()]);
+    }
+
+    #[test]
+    fn done_unmarked_without_an_editor_fails() {
+        let f = fixture();
+        assert!(matches!(f.session.done_unmarked(), FinishOutcome::Failed(_)));
     }
 
     #[test]

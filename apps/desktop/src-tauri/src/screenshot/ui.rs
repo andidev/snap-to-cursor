@@ -1630,6 +1630,21 @@ pub async fn screenshot_done(
     Ok(outcome)
 }
 
+/// Done with no marks: the screenshot as saved, so the clipboard gets the pick's own bytes.
+#[tauri::command]
+pub async fn screenshot_done_unmarked(app: AppHandle) -> Result<FinishOutcome, String> {
+    let session = session_state(&app).ok_or_else(|| t("error-screenshots-unavailable", &[]))?;
+    let s = session.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || s.done_unmarked())
+        .await
+        .map_err(|e| e.to_string())?;
+    if !matches!(outcome, FinishOutcome::Failed(_)) {
+        // A shortcut's pick closes the editor itself, after grabbing it.
+        run_pending(&app, session, true);
+    }
+    Ok(outcome)
+}
+
 /// After a finish: what a shortcut or a card asked for meanwhile (the picker, or a file to open).
 /// `editor`: the finished editor is still open; it closes here, or after the pick's grab.
 fn run_pending(app: &AppHandle, session: Arc<Session>, editor: bool) {
