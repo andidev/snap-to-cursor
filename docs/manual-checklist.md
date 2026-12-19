@@ -262,6 +262,7 @@ Steps:
 13. **No permission.** Turn Screen Recording off for SnapToCursor, quit and reopen it, then press ⌘⇧1. Then use Settings' **Open Settings** button.
 14. **Small swatches.** On a 1× display, select a mark and look at its menu.
 15. **Text and the cursor.** On a Retina and on a 1× display, take a screenshot bigger than half the screen. Draw an arrow. Type a long line of text at each size, then one that runs past the right edge, then press Enter until the lines go past the bottom. Draw another arrow.
+16. **Windows that hide when they lose focus.** Open iTerm2's hotkey window (or Spotlight, or a menu bar popover), then press ⌘⇧1 and take the whole screen. Then press ⌘⇧1, and Esc as soon as the picker shows.
 
 Expected:
 - 1: A picker on each display. Each pick opens the editor on its own display. A drag across stops at the edge of the display it started on, and still opens the editor.
@@ -279,8 +280,9 @@ Expected:
 - 13: ⌘⇧1 shows SnapToCursor's own message about the permission, not a broken picker; Settings warns that Screen Recording is off; Open Settings opens the right pane, with SnapToCursor listed.
 - 14: Each colour dot sits in the middle of its ring.
 - 15: Each arrow starts and ends where the pointer went down and up. While typing, the caret sits right after the last letter; text past an edge is cut off, and nothing else moves: the caret stays off with the text, the mark's menu stays by it, and the arrow after lands under the pointer.
+- 16: The window is in the image whole, not half faded or slid away; the log has "shortcut→overlay focused" after "shortcut→frozen ready". Esc closes the picker.
 
-- [ ] two displays  - [ ] Retina and 1×  - [ ] Settings in the image  - [ ] full screen  - [ ] colours  - [ ] paste in each app  - [ ] folder and fallback  - [ ] Esc  - [ ] shortcut again  - [ ] agent  - [ ] display added  - [ ] quit  - [ ] no permission  - [ ] swatches  - [ ] text and the cursor
+- [ ] two displays  - [ ] Retina and 1×  - [ ] Settings in the image  - [ ] full screen  - [ ] colours  - [ ] paste in each app  - [ ] folder and fallback  - [ ] Esc  - [ ] shortcut again  - [ ] agent  - [ ] display added  - [ ] quit  - [ ] no permission  - [ ] swatches  - [ ] text and the cursor  - [ ] windows that hide
 
 ## 15. Mac screen recording
 
