@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { snapBox, snapPoint, type Edges } from "../src/screenshot/cropSnap";
+import { edgesFromLuma, snapBox, snapPoint, type Edges } from "../src/screenshot/cropSnap";
 
 // A 1000×800 image with a card from (100, 200) to (600, 500).
 const edges: Edges = {
@@ -44,5 +44,37 @@ describe("cropSnap", () => {
     const r = snapPoint({ x: 96, y: 196 }, edges, 6);
     expect(r.p).toEqual({ x: 100, y: 200 });
     expect(r.guides).toHaveLength(2);
+  });
+});
+
+describe("edgesFromLuma", () => {
+  /** A w×h brightness image: `fill(x, y)` gives each pixel. */
+  const image = (w: number, h: number, fill: (x: number, y: number) => number) => {
+    const lum = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) lum[y * w + x] = fill(x, y);
+    return lum;
+  };
+
+  it("finds_a_border_that_runs_to_the_far_edge_of_the_image", () => {
+    // A dark sidebar (x < 40) beside a lighter pane, top to bottom, and a line under a header
+    // (y = 30) from the sidebar to the right edge: both reach the image's edges.
+    const lum = image(200, 120, (x, y) => (x < 40 ? 40 : y < 30 ? 120 : 70));
+    const e = edgesFromLuma(lum, 200, 120);
+    expect(e.v).toContainEqual({ at: 40, from: 0, to: 120 });
+    expect(e.h).toContainEqual({ at: 30, from: 40, to: 200 });
+  });
+
+  it("a_two_pixel_line_counts_once", () => {
+    // A 2 px line across the image at y 60–61: its top and bottom are both steps, 2 px apart.
+    const lum = image(200, 120, (_x, y) => (y === 60 || y === 61 ? 200 : 100));
+    const e = edgesFromLuma(lum, 200, 120);
+    expect(e.h.filter((x) => x.at >= 58 && x.at <= 64)).toHaveLength(1);
+  });
+
+  it("ignores_short_edges_like_text", () => {
+    // A 20 px tall mark: shorter than a border must be.
+    const lum = image(200, 120, (x, y) => (x >= 100 && x < 102 && y >= 50 && y < 70 ? 255 : 0));
+    const e = edgesFromLuma(lum, 200, 120);
+    expect(e.v.filter((x) => x.at === 100 || x.at === 102)).toEqual([]);
   });
 });

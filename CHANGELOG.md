@@ -6,6 +6,13 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Crop snaps to a window's main borders.** A border that ran to the edge of the screenshot, such
+  as a sidebar's edge or the line under a toolbar, was never found, so in a captured window the
+  frame missed most of the borders worth snapping to. A thin separator now also counts as one
+  border instead of two a pixel apart.
+
 ## [0.8.0] - 2026-12-19
 
 ### Added

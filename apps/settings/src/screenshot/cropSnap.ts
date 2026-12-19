@@ -23,22 +23,30 @@ const MIN_RUN_PX = 48;
 const MIN_RUN_SHARE = 0.05;
 /** Gaps a border may have and still count as one, in pixels (antialiasing, dotted lines). */
 const GAP_PX = 2;
+/** Borders this close side by side are one line's two edges (a 1–2 px separator, antialiasing):
+ *  only one of them counts. */
+const SAME_LINE_PX = 3;
 
 /** The long borders in `img`, plus its own four sides. */
 export function findEdges(img: ImageBitmap): Edges {
   const w = img.width;
   const h = img.height;
-  const sides: Edges = { v: [{ at: 0, from: 0, to: h }, { at: w, from: 0, to: h }], h: [{ at: 0, from: 0, to: w }, { at: h, from: 0, to: w }] };
   // No canvas to read pixels with (tests): the image's own sides only.
-  if (typeof OffscreenCanvas === "undefined") return sides;
+  if (typeof OffscreenCanvas === "undefined") return edgesFromLuma(null, w, h);
   const c = new OffscreenCanvas(w, h);
   const ctx = c.getContext("2d");
-  if (!ctx) return sides;
+  if (!ctx) return edgesFromLuma(null, w, h);
   ctx.drawImage(img, 0, 0);
   const px = ctx.getImageData(0, 0, w, h).data;
   const lum = new Uint8Array(w * h);
   for (let i = 0, j = 0; i < lum.length; i++, j += 4) lum[i] = (px[j] * 54 + px[j + 1] * 183 + px[j + 2] * 19) >> 8;
+  return edgesFromLuma(lum, w, h);
+}
 
+/** The long borders in a `w`×`h` brightness image (row by row, 0–255), plus its own four sides. */
+export function edgesFromLuma(lum: Uint8Array | null, w: number, h: number): Edges {
+  const sides: Edges = { v: [{ at: 0, from: 0, to: h }, { at: w, from: 0, to: h }], h: [{ at: 0, from: 0, to: w }, { at: h, from: 0, to: w }] };
+  if (!lum) return sides;
   const scan = (lines: number, len: number, diff: (line: number, k: number) => number, min: number): Edge[] => {
     const out: (Edge & { len: number })[] = [];
     for (let a = 1; a < lines; a++) {
@@ -49,7 +57,9 @@ export function findEdges(img: ImageBitmap): Edges {
         if (on) {
           if (start < 0) start = k;
           gap = 0;
-        } else if (start >= 0 && ++gap > GAP_PX) {
+        } else if (start >= 0 && (++gap > GAP_PX || k === len)) {
+          // The run ends at a gap, or at the image's far edge: a border that reaches it still
+          // counts (a sidebar's edge runs to the bottom of a window).
           const end = k - gap + 1;
           if (end - start >= min) out.push({ at: a, from: start, to: end, len: end - start });
           start = -1;
@@ -57,8 +67,13 @@ export function findEdges(img: ImageBitmap): Edges {
         }
       }
     }
-    // A soft (antialiased) border shows on two neighbouring lines: keep the longer.
-    return out.filter((e) => !out.some((o) => Math.abs(o.at - e.at) === 1 && o.len > e.len && o.from < e.to && e.from < o.to));
+    // A thin line or a soft (antialiased) border shows as steps a pixel or few apart: keep the
+    // longer, or the first of two as long.
+    const wins = (o: Edge & { len: number }, e: Edge & { len: number }) =>
+      o.len > e.len || (o.len === e.len && o.at < e.at);
+    return out
+      .filter((e) => !out.some((o) => o !== e && Math.abs(o.at - e.at) <= SAME_LINE_PX && wins(o, e) && o.from < e.to && e.from < o.to))
+      .map(({ at, from, to }) => ({ at, from, to }));
   };
   const v = scan(w, h, (x, y) => Math.abs(lum[y * w + x] - lum[y * w + x - 1]), Math.max(MIN_RUN_PX, h * MIN_RUN_SHARE));
   const hz = scan(h, w, (y, x) => Math.abs(lum[y * w + x] - lum[(y - 1) * w + x]), Math.max(MIN_RUN_PX, w * MIN_RUN_SHARE));
