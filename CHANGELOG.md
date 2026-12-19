@@ -6,6 +6,15 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Crop in the screenshot editor.** Press C (or the crop button after Hide) to trim a screenshot
+  to what matters: drag the frame's handles, move it, or draw a new one, then Enter or ✓ Crop.
+  The frame snaps to the borders it finds in the screenshot (panels, cards, windows), shown as
+  blue guides; hold ⌘ (Ctrl on Windows and Linux) to drag freely, or turn snapping off with the
+  magnet. Cropping is one undo step and keeps the pixels, so you can widen it again until Done;
+  the copy and the saved file are exactly the crop.
+
 ## [0.7.1] - 2026-12-17
 
 ### Fixed

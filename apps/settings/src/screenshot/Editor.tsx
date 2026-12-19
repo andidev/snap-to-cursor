@@ -50,6 +50,7 @@ import {
 import { HIDE_LOOKS, type HideLook } from "./hide";
 import { BAR_ROOM_PT, BarDivider, barTip, DoneButton, PILL_BOTTOM, EDITOR_BACKDROP, EditorChrome, FrostedBar, keyCap, TOOL_GROUP, toolButton } from "./FrostedBar";
 import VideoEditor from "../recording/VideoEditor";
+import { CROP_ICON, CroppedMask, CropOverlay, type CropControl } from "./crop";
 import { rich, type TFn } from "@snaptocursor/i18n";
 import { useT } from "../i18n";
 
@@ -292,6 +293,12 @@ function ScreenshotEditor() {
   const history = useRef(new History({ marks: [], selected: [], lastColor: "red", lastSize: "m", lastHide: rememberedHide(), lastStep: rememberedStep(), lastMarker: rememberedMarker(), lastFill: rememberedFill() }));
   const [doc, setDoc] = useState<Doc>(history.current.doc);
   const [tool, setTool] = useState<Tool>("arrow");
+  /** Crop is open: a mode over the tools, which come back as they were when it closes. */
+  const [cropping, setCropping] = useState(false);
+  const croppingRef = useRef(false);
+  croppingRef.current = cropping;
+  /** The open crop frame's Apply and Cancel. */
+  const cropControl = useRef<CropControl | null>(null);
   /** Where the pointer rests over empty image with the Step tool: the preview badge goes there. */
   const [hover, setHover] = useState<Pt | null>(null);
   /** `select`: the unselected mark a draw started on, selected instead if the press stays a click. */
@@ -405,6 +412,12 @@ function ScreenshotEditor() {
     // Not worth an error: the next screenshot would just start in the older colour.
     invoke("set_screenshot_mark_style", { color: doc.lastColor, size }).catch(() => {});
   }, [doc.lastColor, doc.lastSize]);
+  /** Opens Crop: the selection and any typing end first. */
+  const openCrop = () => {
+    endEdit();
+    if (history.current.doc.selected.length) apply({ type: "select", ids: [] });
+    setCropping(true);
+  };
   const setEdit = (e: TextEdit | null) => {
     editRef.current = e;
     setEditState(e);
@@ -484,20 +497,22 @@ function ScreenshotEditor() {
 
   const done = useCallback(async () => {
     if (finishing.current) return;
+    // An open crop frame is what Done keeps.
+    cropControl.current?.apply();
     finishing.current = true;
     setBusy(true);
     setError(null);
     endEdit();
     gesture.current = null;
     setLive([]);
-    const marks = history.current.doc.marks;
+    const { marks, crop } = history.current.doc;
     try {
-      // No marks: the image as saved, byte for byte. The canvas's PNG would differ from the
-      // pick's copy, and a clipboard history that compares bytes would keep both.
-      const out = marks.length
+      // No marks and no crop: the image as saved, byte for byte. The canvas's PNG would differ
+      // from the pick's copy, and a clipboard history that compares bytes would keep both.
+      const out = marks.length || crop
         ? await invoke<FinishOutcome>(
             "screenshot_done",
-            await flatten(await ready.promise, marks, densityRef.current),
+            await flatten(await ready.promise, marks, densityRef.current, crop),
           )
         : await invoke<FinishOutcome>("screenshot_done_unmarked");
       if (typeof out === "object" && "failed" in out) throw new Error(out.failed);
@@ -511,31 +526,32 @@ function ScreenshotEditor() {
   const doneRef = useRef(done);
   doneRef.current = done;
 
-  // The clipboard's copy follows the marks: a moment after each change, the screenshot as it
-  // is now replaces it (only while the clipboard still holds ours; the app checks).
-  const copiedMarks = useRef<Mark[] | null>(null);
+  // The clipboard's copy follows the marks and the crop: a moment after each change, the
+  // screenshot as it is now replaces it (only while the clipboard still holds ours; the app
+  // checks).
+  const copiedMarks = useRef<{ marks: Mark[]; crop?: Box } | null>(null);
   useEffect(() => {
     if (!init) return;
+    const now = { marks: doc.marks, crop: doc.crop };
     if (copiedMarks.current === null) {
       // The pick's own copy is already there.
-      copiedMarks.current = doc.marks;
+      copiedMarks.current = now;
       return;
     }
-    if (copiedMarks.current === doc.marks) return;
-    const marks = doc.marks;
+    if (copiedMarks.current.marks === now.marks && copiedMarks.current.crop === now.crop) return;
     const t = setTimeout(() => {
       if (finishing.current) return;
       ready.promise
-        .then((img) => flatten(img, marks, densityRef.current))
+        .then((img) => flatten(img, now.marks, densityRef.current, now.crop))
         .then((png) => {
           if (finishing.current) return;
-          copiedMarks.current = marks;
+          copiedMarks.current = now;
           return invoke("screenshot_copy_live", png);
         })
         .catch(() => {});
     }, LIVE_COPY_MS);
     return () => clearTimeout(t);
-  }, [doc.marks, init, ready]);
+  }, [doc.marks, doc.crop, init, ready]);
 
   const discard = () => {
     finishing.current = true;
@@ -795,6 +811,31 @@ function ScreenshotEditor() {
     // While typing, the text field has the keys (it ends the edit on Esc itself).
     if (editRef.current || finishing.current) return;
     const mod = e.metaKey || e.ctrlKey;
+    if (croppingRef.current) {
+      // While cropping: Enter applies, Esc cancels, C or another tool's key leaves Crop. ⌘Z
+      // leaves it and undoes, ⌘W discards as ever; other keys wait.
+      const key = e.key.toLowerCase();
+      if (mod && (key === "z" || key === "w")) {
+        if (key === "z") setCropping(false);
+      } else {
+        e.preventDefault();
+        if (e.key === "Enter") cropControl.current?.apply();
+        else if (e.key === "Escape") cropControl.current?.cancel();
+        else if (!mod && !e.altKey && key === "c") setCropping(false);
+        else if (!mod && !e.altKey) {
+          const picked = tools(t).find((b) => b.key === e.key.toUpperCase() || b.alias === e.key.toUpperCase());
+          if (picked) {
+            setCropping(false);
+            setTool(picked.tool);
+          }
+        }
+        return;
+      }
+    } else if (!mod && !e.altKey && e.key.toLowerCase() === "c") {
+      e.preventDefault();
+      openCrop();
+      return;
+    }
     const k = e.key.toLowerCase();
     const d0 = history.current.doc;
     const sel = d0.marks.filter((m) => d0.selected.includes(m.id));
@@ -939,6 +980,7 @@ function ScreenshotEditor() {
           className="shrink-0"
           style={{ position: "absolute", left: frame.x * scale, top: frame.y * scale, width: stageW, height: stageH }}
         >
+          {doc.crop && !cropping && <CroppedMask box={doc.crop} scale={scale} />}
           {live.length === 1 && live[0].kind === "text" && (
             // The text box being dragged out: its width, one line tall.
             <DashedOutline box={measure(live[0])} scale={scale} />
@@ -982,9 +1024,23 @@ function ScreenshotEditor() {
               }}
             />
           )}
+          {cropping && (
+            <CropOverlay
+              img={{ w: width, h: height }}
+              bitmap={bitmap}
+              scale={scale}
+              initial={doc.crop ?? null}
+              onApply={(b) => {
+                apply({ type: "crop", box: b });
+                setCropping(false);
+              }}
+              onCancel={() => setCropping(false)}
+              control={cropControl}
+            />
+          )}
         </div>
       )}
-      {startHint && !escArmed && !edit && !doc.marks.length && !live.length && (
+      {startHint && !cropping && !escArmed && !edit && !doc.marks.length && !live.length && (
         <div
           data-testid="start-hint"
           style={{ bottom: PILL_BOTTOM }}
@@ -1004,11 +1060,22 @@ function ScreenshotEditor() {
       )}
       <EditorBar
         tool={tool}
-        onTool={setTool}
+        onTool={(t) => {
+          setCropping(false);
+          setTool(t);
+        }}
+        cropping={cropping}
+        onCrop={() => (cropping ? setCropping(false) : openCrop())}
         canUndo={history.current.canUndo && !edit}
         canRedo={history.current.canRedo && !edit}
-        onUndo={() => setDoc(history.current.undo())}
-        onRedo={() => setDoc(history.current.redo())}
+        onUndo={() => {
+          setCropping(false);
+          setDoc(history.current.undo());
+        }}
+        onRedo={() => {
+          setCropping(false);
+          setDoc(history.current.redo());
+        }}
         armed={discardAsked}
         onDiscard={() => {
           // A click always asks first (the button turns red and says "Discard?"); the second,
@@ -1488,6 +1555,9 @@ const TOOL_ICONS: Record<Tool, ReactNode> = {
   ),
 };
 
+/** Crop's key, as the tools have theirs. */
+const CROP_KEY = "C";
+
 const UNDO_ICON = <path d="M9 14L4.5 9.5 9 5M4.5 9.5H14a5.5 5.5 0 0 1 0 11h-3" />;
 const REDO_ICON = <path d="M15 14l4.5-4.5L15 5M19.5 9.5H10a5.5 5.5 0 0 0 0 11h3" />;
 /** A trash can, as on the recording pill and the mark menu: Discard deletes the capture. */
@@ -1513,6 +1583,8 @@ const tools = (t: TFn): { tool: Tool; label: string; key: string; alias?: string
 function EditorBar({
   tool,
   onTool,
+  cropping,
+  onCrop,
   canUndo,
   canRedo,
   onUndo,
@@ -1526,6 +1598,8 @@ function EditorBar({
 }: {
   tool: Tool;
   onTool: (t: Tool) => void;
+  cropping: boolean;
+  onCrop: () => void;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -1557,20 +1631,36 @@ function EditorBar({
           <button
             key={b.tool}
             type="button"
-            aria-pressed={tool === b.tool}
+            aria-pressed={!cropping && tool === b.tool}
             aria-label={b.label}
             aria-keyshortcuts={b.alias ? `${b.key} ${b.alias}` : b.key}
             aria-description={b.title}
             {...barTip(b.title ?? b.label)}
             onClick={() => onTool(b.tool)}
-            className={toolButton(tool === b.tool)}
+            className={toolButton(!cropping && tool === b.tool)}
           >
             <ToolIcon d={TOOL_ICONS[b.tool]} />
-            <kbd aria-hidden="true" className={keyCap(tool === b.tool)}>
+            <kbd aria-hidden="true" className={keyCap(!cropping && tool === b.tool)}>
               {b.key}
             </kbd>
           </button>
         ))}
+        {/* Crop is a mode over the tools, not one of them: they come back as they were. */}
+        <button
+          type="button"
+          aria-pressed={cropping}
+          aria-label={t("editor-tool-crop")}
+          aria-keyshortcuts="C"
+          aria-description={t("editor-tool-crop-hint")}
+          {...barTip(t("editor-tool-crop-hint"))}
+          onClick={onCrop}
+          className={toolButton(cropping)}
+        >
+          <ToolIcon d={CROP_ICON} />
+          <kbd aria-hidden="true" className={keyCap(cropping)}>
+            {CROP_KEY}
+          </kbd>
+        </button>
       </div>
       <BarDivider />
       <button type="button" aria-label={t("editor-undo")} {...barTip(t("editor-undo"), `${modPrefix()}Z`)} disabled={!canUndo} onClick={onUndo} className={toolButton(false)}>

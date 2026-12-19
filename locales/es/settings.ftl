@@ -279,6 +279,15 @@ editor-tool-marker = Marcador
 editor-tool-marker-hint = Marcador: arrastra para resaltar. Mantén ⇧ para una línea recta
 editor-tool-hide = Ocultar
 editor-tool-hide-hint = Ocultar: lo cubre para siempre. No se conserva nada debajo, así que no se puede revertir
+editor-tool-crop = Recortar
+editor-tool-crop-hint = Recortar: deja la captura en lo que importa. No se pierde nada hasta que terminas, así que puedes volver a ampliarla
+editor-crop-reset = Restablecer
+editor-crop-cancel = Cancelar
+editor-crop-apply = Recortar
+editor-crop-snap = Ajustar a los bordes
+editor-crop-snap-on-hint = Ajustar a los bordes: activado. Mantén { $keys } para arrastrar libremente
+editor-crop-snap-off-hint = Ajustar a los bordes: desactivado
+editor-crop-size = { $w } × { $h }
 
 ## Selector de área (capturas de pantalla y grabaciones)
 

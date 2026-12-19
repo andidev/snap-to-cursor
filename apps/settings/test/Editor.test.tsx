@@ -1150,7 +1150,8 @@ describe("screenshot editor", () => {
     doneResult = { failed: "Couldn't copy the screenshot: busy" };
     key("Enter");
     await flush();
-    expect(flatten).toHaveBeenCalledWith(BITMAP, marks, 2);
+    // No crop: the whole capture, grown to fit the marks.
+    expect(flatten).toHaveBeenCalledWith(BITMAP, marks, 2, undefined);
     expect(calls("screenshot_done")).toEqual([["screenshot_done", PNG]]);
     // A failure keeps the editor open with the message in the bar.
     expect(screen.getByRole("alert").textContent).toBe("Couldn't copy the screenshot: busy");
@@ -1554,5 +1555,121 @@ describe("marker", () => {
     expect(swatchNames()).toContain("Black");
     fireEvent.click(screen.getByRole("button", { name: "Black" }));
     expect(painted()).toMatchObject([{ highlighter: true, color: "yellow" }, { kind: "arrow", color: "black" }]);
+  });
+});
+
+describe("crop", () => {
+  const handles = () => screen.queryAllByTestId("crop-handle");
+  const mask = () => screen.queryByTestId("crop-mask");
+  /** Drags one of the frame's handles (0 top-left … 4 bottom-right, clockwise) to an image point. */
+  function dragHandle(i: number, to: [number, number], mods: { metaKey?: boolean } = {}) {
+    fireEvent.mouseDown(handles()[i], { clientX: 0, clientY: 0, button: 0, ...mods });
+    fireEvent.mouseMove(window, { clientX: to[0], clientY: to[1], ...mods });
+    fireEvent.mouseUp(window, { clientX: to[0], clientY: to[1], button: 0, ...mods });
+  }
+
+  it("C_opens_crop_with_eight_handles_and_hides_the_start_hint", async () => {
+    await renderEditor();
+    expect(screen.getByTestId("start-hint")).toBeTruthy();
+    key("c");
+    await flush();
+    expect(handles()).toHaveLength(8);
+    expect(screen.queryByTestId("start-hint")).toBeNull();
+    expect(screen.getByRole("button", { name: "Crop", pressed: true })).toBeTruthy();
+    key("c");
+    await flush();
+    expect(handles()).toHaveLength(0);
+  });
+
+  it("crop_strings_come_from_the_locale", async () => {
+    await renderEditor();
+    key("c");
+    await flush();
+    const bar = screen.getByRole("toolbar", { name: "Crop" });
+    for (const name of ["Snap to borders", "Reset", "Cancel Esc", "✓ Crop ↵"]) expect(within(bar).getByRole("button", { name })).toBeTruthy();
+    expect(screen.getByText("800 × 600")).toBeTruthy();
+  });
+
+  it("dragging_a_corner_then_enter_applies_one_undo_step", async () => {
+    await renderEditor();
+    key("c");
+    await flush();
+    dragHandle(4, [400, 300], { metaKey: true });
+    expect(screen.getByText("400 × 300")).toBeTruthy();
+    key("Enter");
+    await flush();
+    expect(handles()).toHaveLength(0);
+    expect(mask()).toBeTruthy();
+    key("z", { metaKey: true });
+    await flush();
+    expect(mask()).toBeNull();
+    key("z", { metaKey: true, shiftKey: true });
+    await flush();
+    expect(mask()).toBeTruthy();
+  });
+
+  it("reopening_starts_from_the_applied_crop_and_reset_brings_back_the_whole_image", async () => {
+    await renderEditor();
+    key("c");
+    await flush();
+    dragHandle(4, [400, 300], { metaKey: true });
+    key("Enter");
+    await flush();
+    key("c");
+    await flush();
+    expect(screen.getByText("400 × 300")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    key("Enter");
+    await flush();
+    expect(mask()).toBeNull();
+  });
+
+  it("esc_while_cropping_cancels_without_arming_discard", async () => {
+    const stage = await renderEditor();
+    drag(stage, [100, 100], [300, 200]);
+    key("Escape"); // lets go of the new arrow
+    key("c");
+    await flush();
+    dragHandle(4, [400, 300], { metaKey: true });
+    key("Escape");
+    await flush();
+    expect(handles()).toHaveLength(0);
+    expect(mask()).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(calls("screenshot_discard")).toEqual([]);
+  });
+
+  it("done_with_only_a_crop_flattens_with_it", async () => {
+    await renderEditor();
+    key("c");
+    await flush();
+    dragHandle(4, [400, 300], { metaKey: true });
+    key("Enter");
+    await flush();
+    key("Enter");
+    await flush();
+    expect(flatten).toHaveBeenCalledWith(BITMAP, [], 2, { x: 0, y: 0, w: 400, h: 300 });
+    expect(calls("screenshot_done")).toHaveLength(1);
+    expect(calls("screenshot_done_unmarked")).toEqual([]);
+  });
+
+  it("done_while_cropping_applies_the_frame_first", async () => {
+    await renderEditor();
+    key("c");
+    await flush();
+    dragHandle(4, [400, 300], { metaKey: true });
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await flush();
+    expect(flatten).toHaveBeenCalledWith(BITMAP, [], 2, { x: 0, y: 0, w: 400, h: 300 });
+  });
+
+  it("another_tools_key_leaves_crop_and_picks_it", async () => {
+    await renderEditor();
+    key("c");
+    await flush();
+    key("r");
+    await flush();
+    expect(handles()).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Rectangle", pressed: true })).toBeTruthy();
   });
 });

@@ -287,6 +287,17 @@ editor-tool-marker = Marker
 editor-tool-marker-hint = Marker: drag to highlight. Hold ⇧ for a straight line
 editor-tool-hide = Hide
 editor-tool-hide-hint = Hide: covers it for good. Nothing under it is kept, so it can't be unblurred
+editor-tool-crop = Crop
+editor-tool-crop-hint = Crop: trim the screenshot to what matters. Nothing is lost until you finish, so you can widen it again
+editor-crop-reset = Reset
+editor-crop-cancel = Cancel
+editor-crop-apply = Crop
+editor-crop-snap = Snap to borders
+# $keys is the modifier key that turns snapping off while held, like ⌘.
+editor-crop-snap-on-hint = Snap to borders: on. Hold { $keys } to drag freely
+editor-crop-snap-off-hint = Snap to borders: off
+# The crop's size in image pixels: $w wide, $h high.
+editor-crop-size = { $w } × { $h }
 
 ## Area picker (screenshots and recordings)
 

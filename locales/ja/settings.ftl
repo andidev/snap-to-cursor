@@ -279,6 +279,15 @@ editor-tool-marker = マーカー
 editor-tool-marker-hint = マーカー：ドラッグで強調。⇧ を押しながらで直線
 editor-tool-hide = 隠す
 editor-tool-hide-hint = 隠す：完全に覆います。下の内容は残らないため、元に戻せません
+editor-tool-crop = 切り抜き
+editor-tool-crop-hint = 切り抜き：スクリーンショットを必要な部分だけにします。完了するまで何も失われないので、あとで広げ直せます
+editor-crop-reset = リセット
+editor-crop-cancel = キャンセル
+editor-crop-apply = 切り抜く
+editor-crop-snap = 境界にスナップ
+editor-crop-snap-on-hint = 境界にスナップ：オン。{ $keys } を押しながらドラッグすると自由に動かせます
+editor-crop-snap-off-hint = 境界にスナップ：オフ
+editor-crop-size = { $w } × { $h }
 
 ## Area picker (screenshots and recordings)
 

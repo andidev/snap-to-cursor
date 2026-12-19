@@ -279,6 +279,15 @@ editor-tool-marker = 荧光笔
 editor-tool-marker-hint = 荧光笔：拖动以高亮。按住 ⇧ 画直线
 editor-tool-hide = 隐藏
 editor-tool-hide-hint = 隐藏：永久遮盖。下方内容不会保留，因此无法被还原
+editor-tool-crop = 裁剪
+editor-tool-crop-hint = 裁剪：只保留截图中重要的部分。完成之前不会丢失任何内容，因此可以再次放大范围
+editor-crop-reset = 重置
+editor-crop-cancel = 取消
+editor-crop-apply = 裁剪
+editor-crop-snap = 吸附到边界
+editor-crop-snap-on-hint = 吸附到边界：开。按住 { $keys } 可自由拖动
+editor-crop-snap-off-hint = 吸附到边界：关
+editor-crop-size = { $w } × { $h }
 
 ## Area picker (screenshots and recordings)
 

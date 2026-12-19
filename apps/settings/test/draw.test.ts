@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arrowGeometry, clampToCanvas, drawDoc, exportRect, fontSize, stepBox, stepFont, strokeWidth, textFont, drawPreview } from "../src/screenshot/draw";
+import { arrowGeometry, clampToCanvas, drawDoc, exportRect, outputRect, fontSize, stepBox, stepFont, strokeWidth, textFont, drawPreview } from "../src/screenshot/draw";
 import { HIDE_BOX } from "../src/screenshot/hide";
 import type { Mark, StepMark } from "../src/screenshot/marks";
 
@@ -211,6 +211,13 @@ describe("drawing outside the image", () => {
   it("the_export_is_the_capture_when_every_mark_is_inside", () => {
     const marks: Mark[] = [{ id: "a", kind: "arrow", from: { x: 100, y: 100 }, to: { x: 500, y: 400 }, heads: "end", color: "red" }];
     expect(exportRect(marks, 3000, 2000, measure)).toEqual({ x: 0, y: 0, w: 3000, h: 2000 });
+  });
+
+  it("outputRect_is_the_crop_even_with_marks_past_the_edges", () => {
+    const marks: Mark[] = [{ id: "b", kind: "box", rect: { x: -200, y: 10, w: 400, h: 100 }, color: "red" }];
+    const crop = { x: 100, y: 50, w: 300, h: 200 };
+    expect(outputRect(marks, 3000, 2000, measure, 1, crop)).toEqual(crop);
+    expect(outputRect(marks, 3000, 2000, measure, 1)).toEqual(exportRect(marks, 3000, 2000, measure, 1));
   });
 
   it("the_export_grows_to_fit_marks_past_the_edges", () => {

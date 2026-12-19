@@ -279,6 +279,15 @@ editor-tool-marker = Surligneur
 editor-tool-marker-hint = Surligneur : faites glisser pour surligner. Maintenez ⇧ pour une ligne droite
 editor-tool-hide = Masquer
 editor-tool-hide-hint = Masquer : le cache définitivement. Rien de ce qui est dessous n’est conservé, donc impossible à déflouter
+editor-tool-crop = Recadrer
+editor-tool-crop-hint = Recadrer : réduire la capture à l’essentiel. Rien n’est perdu avant de terminer, vous pouvez donc l’élargir à nouveau
+editor-crop-reset = Réinitialiser
+editor-crop-cancel = Annuler
+editor-crop-apply = Recadrer
+editor-crop-snap = Aimanter aux bords
+editor-crop-snap-on-hint = Aimanter aux bords : activé. Maintenez { $keys } pour déplacer librement
+editor-crop-snap-off-hint = Aimanter aux bords : désactivé
+editor-crop-size = { $w } × { $h }
 
 ## Sélecteur de zone (captures d’écran et enregistrements)
 
