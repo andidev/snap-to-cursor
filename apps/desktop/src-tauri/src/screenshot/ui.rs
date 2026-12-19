@@ -947,6 +947,15 @@ fn show_overlays(
     // The overlay under the mouse takes the keyboard (Esc, Enter), and keeps it through ⌘Tab.
     #[cfg(target_os = "macos")]
     crate::macos_prompts::PICKER.set(true);
+    // macOS: not before the grab. Making the app active deactivates the app in front, and
+    // windows that hide when it does (iTerm2's hotkey window, Spotlight, popovers, menus) were
+    // caught half gone. Showing the overlays doesn't activate the app; the grab focuses this
+    // one once it is done (see `focus_after_grab`).
+    #[cfg(target_os = "macos")]
+    {
+        *PENDING_FOCUS.lock().unwrap() = key.map(|w| (session, w.label().to_string()));
+    }
+    #[cfg(not(target_os = "macos"))]
     if let Some(w) = key {
         bring_to_front(&w);
     }
@@ -986,6 +995,8 @@ fn grab_and_publish(
         }
     };
     eprintln!("screenshot: shortcut→frozen ready {} ms", ms(pressed));
+    #[cfg(target_os = "macos")]
+    focus_after_grab(app, id, pressed);
     // Kept out of captures only for the grab: a recording running meanwhile shows the picker.
     // Queued after the show (which keeps them out), on the main thread.
     #[cfg(target_os = "windows")]
@@ -1120,6 +1131,32 @@ fn hide_overlays(app: &AppHandle, session: u64, release: bool) {
 /// draws once without the image (see [`hide_overlays`]).
 #[cfg(target_os = "macos")]
 const HIDE_AFTER_DRAW: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// The overlay that takes the keyboard once the grab is done: its session and window label.
+/// Set by [`show_overlays`], taken by [`focus_after_grab`].
+#[cfg(target_os = "macos")]
+static PENDING_FOCUS: std::sync::Mutex<Option<(u64, String)>> = std::sync::Mutex::new(None);
+
+/// macOS: brings session `id`'s keyboard overlay to the front, making the app active, now that
+/// the screen is grabbed. Queued on the main thread after the show, so it runs after it even
+/// when the grab beat the show there. Nothing if the session ended meanwhile.
+#[cfg(target_os = "macos")]
+fn focus_after_grab(app: &AppHandle, id: u64, pressed: Instant) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let pending = PENDING_FOCUS.lock().unwrap().take();
+        let Some((session, label)) = pending else {
+            return;
+        };
+        if session != id || !session_state(&handle).is_some_and(|s| s.is_picking(id)) {
+            return;
+        }
+        if let Some(w) = handle.get_webview_window(&label) {
+            bring_to_front(&w);
+            eprintln!("screenshot: shortcut→overlay focused {} ms", ms(pressed));
+        }
+    });
+}
 
 /// Counts the overlays' shows, so a late hide leaves a newer show alone.
 #[cfg(target_os = "macos")]
