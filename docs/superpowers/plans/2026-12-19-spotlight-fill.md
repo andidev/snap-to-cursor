@@ -1,6 +1,6 @@
 # Spotlight Fill Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** A fourth Rectangle fill, Spotlight, that dims the image outside every spotlighted rectangle, live and in the saved PNG.
 
@@ -38,16 +38,16 @@
 **Interfaces:**
 - Produces: `BoxFill = "none" | "tint" | "solid" | "spotlight"`; `BoxMark.fill?: "tint" | "solid" | "spotlight"`; `export const SPOTLIGHT_DIM = "rgba(0, 0, 0, 0.55)"` in `draw.ts`.
 
-- [ ] **Step 1: Failing tests** in a `describe("spotlight")` in `draw.test.ts`, using `fakeCtx`:
+- [x] **Step 1: Failing tests** in a `describe("spotlight")` in `draw.test.ts`, using `fakeCtx`:
   - `the_outside_of_a_spotlight_is_dimmed_once_over_the_image_before_other_marks`: one spotlight `{x:10,y:20,w:-8,h:30}` plus an arrow; exactly one `fillRect` with fill `SPOTLIGHT_DIM`, args `[0, 0, 3000, 2000]` (the canvas); it comes after `image` and before the arrow's `stroke`; a `clip` with `"evenodd"` precedes it, and the `rect` calls before that clip include `[0,0,3000,2000]` and `[2,20,8,30]`.
   - `several_spotlights_share_one_dim`: two overlapping spotlights → one dim `fillRect`, two `evenodd` clips before it.
   - `a_spotlight_keeps_its_outline_on_both_sides_and_fills_nothing_inside`: no `fillRect` with a box colour; two `strokeRect` (halo `#ffffff`, then the colour).
   - `no_spotlight_no_dim`: a tint box only → no `fillRect` with `SPOTLIGHT_DIM`.
   - In `marks.test.ts`: `a_spotlight_is_hit_on_its_outline_not_inside` (hitTest at the centre → null; at the edge → its id).
-- [ ] **Step 2:** Run `node_modules/.bin/vitest run test/draw.test.ts test/marks.test.ts`; expect the new tests to fail.
-- [ ] **Step 3:** Implement. In `drawDoc`, after the Hide loop: if any spotlight, `save`; per spotlight `beginPath; rect(0,0,frame.w,frame.h); rect(normalized); clip("evenodd")`; `fillStyle = SPOTLIGHT_DIM; fillRect(0,0,frame.w,frame.h)`; `restore`. In the box loop, `tinted` becomes `m.fill === "tint" || m.fill === "solid"`. In `hits`, only tint/solid count as filled.
-- [ ] **Step 4:** Rerun; all pass, plus `tsc --noEmit`.
-- [ ] **Step 5:** Commit.
+- [x] **Step 2:** Run `node_modules/.bin/vitest run test/draw.test.ts test/marks.test.ts`; expect the new tests to fail.
+- [x] **Step 3:** Implement. In `drawDoc`, after the Hide loop: if any spotlight, `save`; per spotlight `beginPath; rect(0,0,frame.w,frame.h); rect(normalized); clip("evenodd")`; `fillStyle = SPOTLIGHT_DIM; fillRect(0,0,frame.w,frame.h)`; `restore`. In the box loop, `tinted` becomes `m.fill === "tint" || m.fill === "solid"`. In `hits`, only tint/solid count as filled.
+- [x] **Step 4:** Rerun; all pass, plus `tsc --noEmit`.
+- [x] **Step 5:** Commit.
 
 ### Task 2: Menu, memory and strings
 
@@ -59,10 +59,10 @@
 **Interfaces:**
 - Consumes: `BoxFill` with `"spotlight"`, `BOX_FILLS` from Task 1.
 
-- [ ] **Step 1: Failing tests** next to `solid_is_the_third_fill_choice`:
+- [x] **Step 1: Failing tests** next to `solid_is_the_third_fill_choice`:
   - `spotlight_is_the_fourth_fill_choice`: draw a rectangle; the button named "Spotlight" has a title containing "outside"; clicking it gives `painted()[0]` `{kind:"box", fill:"spotlight"}`, `aria-pressed="true"`, localStorage `box-fill` = `"spotlight"`; the next rectangle drawn is a spotlight too.
   - `a_new_screenshot_starts_rectangles_in_spotlight_when_it_was_last_picked`: localStorage `spotlight` → first rectangle has `fill: "spotlight"`.
-- [ ] **Step 2:** Run `node_modules/.bin/vitest run test/Editor.test.tsx`; expect failures.
-- [ ] **Step 3:** Implement: `fillNames.spotlight`; swatch for spotlight `{ border: 1.5px solid COLORS[boxColor], boxShadow: "0 0 0 2px rgba(0, 0, 0, 0.55)" }`. en strings: `Spotlight` / `Spotlight: dims everything outside the rectangle, so what is inside stands out`; translate into each locale.
-- [ ] **Step 4:** Full `vitest run` and `tsc --noEmit` pass.
-- [ ] **Step 5:** Commit.
+- [x] **Step 2:** Run `node_modules/.bin/vitest run test/Editor.test.tsx`; expect failures.
+- [x] **Step 3:** Implement: `fillNames.spotlight`; swatch for spotlight `{ border: 1.5px solid COLORS[boxColor], boxShadow: "0 0 0 2px rgba(0, 0, 0, 0.55)" }`. en strings: `Spotlight` / `Spotlight: dims everything outside the rectangle, so what is inside stands out`; translate into each locale.
+- [x] **Step 4:** Full `vitest run` and `tsc --noEmit` pass.
+- [x] **Step 5:** Commit.
