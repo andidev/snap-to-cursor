@@ -122,6 +122,7 @@ const fillNames = (t: TFn): Record<BoxFill, { label: string; title: string }> =>
   none: { label: t("editor-fill-none"), title: t("editor-fill-none-hint") },
   tint: { label: t("editor-fill-tint"), title: t("editor-fill-tint-hint") },
   solid: { label: t("editor-fill-solid"), title: t("editor-fill-solid-hint") },
+  spotlight: { label: t("editor-fill-spotlight"), title: t("editor-fill-spotlight-hint") },
 });
 const hideNames = (t: TFn): Record<HideLook, { label: string; title: string }> => ({
   blur: { label: t("editor-hide-blur"), title: t("editor-hide-blur-hint") },
@@ -1366,7 +1367,10 @@ function MarkMenu({
                     ? { background: tintOf(boxColor), border: `1.5px solid ${COLORS[boxColor]}` }
                     : fill === "solid"
                       ? { background: COLORS[boxColor], border: `1.5px solid ${COLORS[boxColor]}` }
-                      : { border: "1.5px solid currentColor" }
+                      : fill === "spotlight"
+                        ? // Clear inside, the dim around it.
+                          { border: `1.5px solid ${COLORS[boxColor]}`, boxShadow: "0 0 0 2px rgba(0, 0, 0, 0.55)" }
+                        : { border: "1.5px solid currentColor" }
                 }
               />
               {fillNames(t)[fill].label}
