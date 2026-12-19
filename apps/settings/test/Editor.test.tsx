@@ -1628,6 +1628,25 @@ describe("crop", () => {
     expect(localStorage.getItem("snaptocursor.editor.crop-free-known")).toBe("1");
   });
 
+  it("a_side_can_be_dragged_anywhere_along_it_not_only_at_its_handle", async () => {
+    await renderEditor();
+    key("c");
+    await flush();
+    // Top, right, bottom, left: each a strip the length of its side, with a resize pointer.
+    const sides = screen.getAllByTestId("crop-side");
+    expect(sides.map((el) => el.style.cursor)).toEqual(["ns-resize", "ew-resize", "ns-resize", "ew-resize"]);
+    // The top side, grabbed near its left end, far from its handle in the middle.
+    fireEvent.mouseDown(sides[0], { clientX: 60, clientY: 0, button: 0, metaKey: true });
+    fireEvent.mouseMove(window, { clientX: 70, clientY: 100, metaKey: true });
+    fireEvent.mouseUp(window, { clientX: 70, clientY: 100, button: 0, metaKey: true });
+    expect(screen.getByText("800 × 500")).toBeTruthy();
+    // The left side, grabbed near its bottom.
+    fireEvent.mouseDown(sides[3], { clientX: 0, clientY: 550, button: 0, metaKey: true });
+    fireEvent.mouseMove(window, { clientX: 200, clientY: 540, metaKey: true });
+    fireEvent.mouseUp(window, { clientX: 200, clientY: 540, button: 0, metaKey: true });
+    expect(screen.getByText("600 × 500")).toBeTruthy();
+  });
+
   it("backspace_resets_the_frame_to_the_whole_image", async () => {
     await renderEditor();
     key("c");

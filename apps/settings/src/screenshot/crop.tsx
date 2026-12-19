@@ -36,6 +36,9 @@ const snapRemembered = () => {
   }
 };
 
+/** How thick, in points, the strip along each side that a drag can take hold of. */
+const SIDE_PX = 10;
+
 /** Which part of the frame a drag holds: a corner or side (x/y: -1 left/top, 1 right/bottom, 0 neither), the inside, or a new rectangle. */
 type Grip = { kind: "edge"; x: -1 | 0 | 1; y: -1 | 0 | 1 } | { kind: "move" } | { kind: "new"; from: Pt };
 
@@ -49,6 +52,8 @@ const GRIPS: { x: -1 | 0 | 1; y: -1 | 0 | 1; cursor: string }[] = [
   { x: -1, y: 1, cursor: "nesw-resize" },
   { x: -1, y: 0, cursor: "ew-resize" },
 ];
+/** The sides, in order: top, right, bottom, left. */
+const SIDES = GRIPS.filter((g) => g.x === 0 || g.y === 0);
 
 /** The smallest crop, in image pixels. */
 const MIN_PX = 16;
@@ -303,6 +308,25 @@ export function CropOverlay({
           />
         </>
       )}
+      {/* Each side, its whole length: a drag anywhere on it moves that side. Under the handles. */}
+      {SIDES.map((g) => {
+        const across = g.x === 0;
+        return (
+          <div
+            key={`side ${g.x},${g.y}`}
+            data-testid="crop-side"
+            onMouseDown={start({ kind: "edge", x: g.x, y: g.y })}
+            className="absolute"
+            style={{
+              cursor: g.cursor,
+              left: across ? px.left : px.left + ((g.x + 1) / 2) * px.width - SIDE_PX / 2,
+              top: across ? px.top + ((g.y + 1) / 2) * px.height - SIDE_PX / 2 : px.top,
+              width: across ? px.width : SIDE_PX,
+              height: across ? SIDE_PX : px.height,
+            }}
+          />
+        );
+      })}
       {GRIPS.map((g) => {
         const corner = g.x !== 0 && g.y !== 0;
         const cx = px.left + ((g.x + 1) / 2) * px.width;

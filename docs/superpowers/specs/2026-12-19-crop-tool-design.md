@@ -27,6 +27,8 @@ screenshot to what matters, after marks are already drawn, without starting over
   first corner snaps too, and before pressing a blue dot and faint guides show where it would
   start. ⌘ (Ctrl on Windows/Linux) held: no snapping for that drag. The magnet toggle in the menu is
   remembered on this machine (local storage `snaptocursor.editor.crop-snap`).
+- **Sides are grabbable along their whole length:** a 10 pt strip on each side, under the
+  handles, with the side's resize pointer.
 - **A dragged corner snaps near the pointer.** Dragging a corner, or a new frame's far corner, a
   side only takes a border that passes within 40 pt of the pointer; dragging a side's middle
   handle, any border along the side counts.
