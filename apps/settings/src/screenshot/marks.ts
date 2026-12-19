@@ -59,10 +59,13 @@ export const STEP_STYLES: StepStyle[] = ["number", "letter"];
 export type StepMark = { id: string; kind: "step"; at: Pt; style: StepStyle; color: Color; size?: Size };
 /** Measures the marks whose size depends on the canvas: text, and step badges. */
 export type Measure = (m: TextMark | StepMark) => Box;
-/** A rectangle's inside: nothing (left out of the mark) or its colour, seen through. */
-export type BoxFill = "none" | "tint" | "solid";
-export const BOX_FILLS: BoxFill[] = ["none", "tint", "solid"];
-export type BoxMark = { id: string; kind: "box"; rect: Box; color: Color; size?: Size; fill?: "tint" | "solid" };
+/**
+ * A rectangle's inside: nothing (left out of the mark), its colour seen through or opaque, or a
+ * spotlight (the image outside it dimmed).
+ */
+export type BoxFill = "none" | "tint" | "solid" | "spotlight";
+export const BOX_FILLS: BoxFill[] = ["none", "tint", "solid", "spotlight"];
+export type BoxMark = { id: string; kind: "box"; rect: Box; color: Color; size?: Size; fill?: Exclude<BoxFill, "none"> };
 export type Mark =
   | ArrowMark
   | StepMark
@@ -341,10 +344,11 @@ function hits(m: Mark, p: Pt, tolerance: number, measureText: Measure, density: 
       break;
     case "box": {
       const r = normalizeBox(m.rect);
-      // A filled one is hit anywhere on its colour; a plain one only near its line.
+      // A filled one is hit anywhere on its colour; a plain one or a spotlight (clear inside) only
+      // near its line.
       hit =
         inBox(p, r, tolerance) &&
-        (m.fill !== undefined || !inBox(p, { x: r.x + tolerance, y: r.y + tolerance, w: r.w - 2 * tolerance, h: r.h - 2 * tolerance }, 0));
+        (m.fill === "tint" || m.fill === "solid" || !inBox(p, { x: r.x + tolerance, y: r.y + tolerance, w: r.w - 2 * tolerance, h: r.h - 2 * tolerance }, 0));
       break;
     }
     case "blur":
