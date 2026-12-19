@@ -6,6 +6,14 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Crop: a dragged corner snaps to borders near the pointer.** Dragging a corner, the frame no
+  longer jumps to a border that only runs along the far end of a side.
+- **Crop: ⌫ resets the frame** to the whole image, shown in the menu next to Reset.
+- **Crop: the size label says ⌘ drags freely** (Ctrl on Windows and Linux) while you drag with
+  snapping on, until you've used it once.
+
 ### Fixed
 
 - **Crop snaps to a window's main borders.** A border that ran to the edge of the screenshot, such

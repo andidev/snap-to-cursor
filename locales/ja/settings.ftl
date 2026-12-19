@@ -289,6 +289,7 @@ editor-crop-apply = 切り抜く
 editor-crop-snap = 境界にスナップ
 editor-crop-snap-on-hint = 境界にスナップ：オン。{ $keys } を押しながらドラッグすると自由に動かせます
 editor-crop-snap-off-hint = 境界にスナップ：オフ
+editor-crop-snap-free = { $key } で自由に
 editor-crop-size = { $w } × { $h }
 
 ## Area picker (screenshots and recordings)

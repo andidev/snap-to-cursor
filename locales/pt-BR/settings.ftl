@@ -289,6 +289,7 @@ editor-crop-apply = Recortar
 editor-crop-snap = Ajustar às bordas
 editor-crop-snap-on-hint = Ajustar às bordas: ativado. Segure { $keys } para arrastar livremente
 editor-crop-snap-off-hint = Ajustar às bordas: desativado
+editor-crop-snap-free = { $key } livre
 editor-crop-size = { $w } × { $h }
 
 ## Area picker (screenshots and recordings)

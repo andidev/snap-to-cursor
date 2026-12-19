@@ -18,7 +18,8 @@ screenshot to what matters, after marks are already drawn, without starting over
   (⇧ keeps it square). A frame that fills the image can't move, so a drag inside it draws a new
   frame; the pointer shows which a drag will do (crosshair draws, move cursor moves). Thirds
   guides show while dragging.
-- A small menu under the frame: **Snap toggle · Reset · Cancel (Esc) · ✓ Crop (↵)**.
+- A small menu under the frame: **Snap toggle · Reset (⌫) · Cancel (Esc) · ✓ Crop (↵)**. ⌫ or
+  Delete resets (R is Rectangle).
   Enter or a double-click on the frame applies too; Esc cancels; C or another tool leaves Crop
   (same as Cancel).
 - **Snap to borders, on by default.** Sides snap to long straight borders found in the image (and
@@ -26,6 +27,12 @@ screenshot to what matters, after marks are already drawn, without starting over
   first corner snaps too, and before pressing a blue dot and faint guides show where it would
   start. ⌘ (Ctrl on Windows/Linux) held: no snapping for that drag. The magnet toggle in the menu is
   remembered on this machine (local storage `snaptocursor.editor.crop-snap`).
+- **A dragged corner snaps near the pointer.** Dragging a corner, or a new frame's far corner, a
+  side only takes a border that passes within 40 pt of the pointer; dragging a side's middle
+  handle, any border along the side counts.
+- **The ⌘ hint.** While dragging with snapping on, the size label adds "· ⌘ free" (Ctrl on a
+  PC) for the whole drag, so it never blinks as snaps come and go. Once ⌘ has been used in a drag
+  it stops showing (local storage `snaptocursor.editor.crop-free-known`).
 - The crop is **one undo step** and never deletes pixels: picking Crop again shows the whole
   capture with the current frame, so it can be widened again. Reset goes back to the whole image.
 - **Applied:** outside the crop is covered by a near-opaque mask in the editor; Done, the live

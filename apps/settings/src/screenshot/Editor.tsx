@@ -813,7 +813,7 @@ function ScreenshotEditor() {
     if (editRef.current || finishing.current) return;
     const mod = e.metaKey || e.ctrlKey;
     if (croppingRef.current) {
-      // While cropping: Enter applies, Esc cancels, C or another tool's key leaves Crop. ⌘Z
+      // While cropping: Enter applies, Esc cancels, ⌫ resets, C or another tool's key leaves Crop. ⌘Z
       // leaves it and undoes, ⌘W discards as ever; other keys wait.
       const key = e.key.toLowerCase();
       if (mod && (key === "z" || key === "w")) {
@@ -822,6 +822,7 @@ function ScreenshotEditor() {
         e.preventDefault();
         if (e.key === "Enter") cropControl.current?.apply();
         else if (e.key === "Escape") cropControl.current?.cancel();
+        else if (!mod && (e.key === "Backspace" || e.key === "Delete")) cropControl.current?.reset();
         else if (!mod && !e.altKey && key === "c") setCropping(false);
         else if (!mod && !e.altKey) {
           const picked = tools(t).find((b) => b.key === e.key.toUpperCase() || b.alias === e.key.toUpperCase());

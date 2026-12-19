@@ -99,7 +99,9 @@ function nearest(edges: Edge[], pos: number, lo: number, hi: number, tol: number
 
 /**
  * `box` with the sides that `moving` names pulled onto nearby borders. With `whole`, the box
- * moves as one: whichever side is nearest a border, on each axis, takes it there.
+ * moves as one: whichever side is nearest a border, on each axis, takes it there. With
+ * `pointer` (a dragged corner), a side only takes a border that passes within `reach` of the
+ * pointer, so a border far along the side, away from where you are looking, doesn't pull it.
  */
 export function snapBox(
   box: Box,
@@ -108,6 +110,7 @@ export function snapBox(
   tol: number,
   whole: boolean,
   img: { w: number; h: number },
+  pointer?: { x: number; y: number; reach: number },
 ): { box: Box; guides: Guide[] } {
   let l = box.x;
   let t = box.y;
@@ -141,10 +144,13 @@ export function snapBox(
     return e.at;
   };
   const MIN = 16;
-  l = side(moving.l, l, "v", t, b, (at) => at <= r - MIN);
-  r = side(moving.r, r, "v", t, b, (at) => at >= l + MIN);
-  t = side(moving.t, t, "h", l, r, (at) => at <= b - MIN);
-  b = side(moving.b, b, "h", l, r, (at) => at >= t + MIN);
+  // Where along a side a border must pass: the whole side, or the stretch near the pointer.
+  const [vLo, vHi] = pointer ? [pointer.y - pointer.reach, pointer.y + pointer.reach] : [t, b];
+  const [hLo, hHi] = pointer ? [pointer.x - pointer.reach, pointer.x + pointer.reach] : [l, r];
+  l = side(moving.l, l, "v", vLo, vHi, (at) => at <= r - MIN);
+  r = side(moving.r, r, "v", vLo, vHi, (at) => at >= l + MIN);
+  t = side(moving.t, t, "h", hLo, hHi, (at) => at <= b - MIN);
+  b = side(moving.b, b, "h", hLo, hHi, (at) => at >= t + MIN);
   return { box: { x: l, y: t, w: r - l, h: b - t }, guides };
 }
 

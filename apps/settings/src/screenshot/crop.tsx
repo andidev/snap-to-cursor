@@ -3,17 +3,29 @@
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import type { Box, Pt } from "./marks";
 import { findEdges, snapBox, snapPoint, type Guide } from "./cropSnap";
-import { modPrefix } from "./platform";
+import { isPc, modPrefix } from "./platform";
 import { useT } from "../i18n";
 
 /** Key names are the same in every language. */
 const ESC_KEY = "Esc";
+const RESET_KEY = "⌫";
 
 /** What the editor's keys and Done call on the open frame. */
-export type CropControl = { apply: () => void; cancel: () => void };
+export type CropControl = { apply: () => void; cancel: () => void; reset: () => void };
 
 /** How near, in points, a side must come to a border to snap to it. */
 const SNAP_PT = 6;
+/** A dragged corner snaps only to borders that pass this near the pointer, in points. */
+const REACH_PT = 40;
+/** Whether ⌘ (Ctrl) has been used to drag freely: then the size label stops saying so. */
+const FREE_KEY = "snaptocursor.editor.crop-free-known";
+const freeKnown = () => {
+  try {
+    return localStorage.getItem(FREE_KEY) === "1";
+  } catch {
+    return false;
+  }
+};
 /** Snapping on or off, for the next screenshot too. */
 const SNAP_KEY = "snaptocursor.editor.crop-snap";
 const snapRemembered = () => {
@@ -102,6 +114,16 @@ export function CropOverlay({
   const root = useRef<HTMLDivElement>(null);
   const edges = useMemo(() => (bitmap ? findEdges(bitmap) : null), [bitmap]);
   const [snapOn, setSnapOn] = useState(snapRemembered);
+  const [knowsFree, setKnowsFree] = useState(freeKnown);
+  const learnFree = () => {
+    if (knowsFree) return;
+    setKnowsFree(true);
+    try {
+      localStorage.setItem(FREE_KEY, "1");
+    } catch {
+      // Shown again next time; harmless.
+    }
+  };
   const [guides, setGuides] = useState<Guide[]>([]);
   /** Before a press on the dimmed area: where a new frame would start, and the borders it would start on. */
   const [hover, setHover] = useState<{ p: Pt; guides: Guide[] } | null>(null);
@@ -132,6 +154,7 @@ export function CropOverlay({
       if (!d) return;
       const p = toImage(e);
       const raw = dragged(d.start, d.grip, d.down, p, img, e.shiftKey);
+      if (snapOn && (e.metaKey || e.ctrlKey)) learnFree();
       // ⌘ (Ctrl on Windows) held: no snapping for this move. ⇧ keeps a new frame square instead.
       const skip = !snapOn || !edges || e.metaKey || e.ctrlKey || (d.grip.kind === "new" && e.shiftKey);
       if (skip) {
@@ -146,7 +169,10 @@ export function CropOverlay({
           : g.kind === "new"
             ? { l: p.x < g.from.x, r: p.x >= g.from.x, t: p.y < g.from.y, b: p.y >= g.from.y }
             : { l: false, r: false, t: false, b: false };
-      const snapped = snapBox(raw, moving, edges, SNAP_PT / scale, g.kind === "move", img);
+      // A corner (or a new frame's far corner) follows the pointer: only borders near it count.
+      const corner = g.kind === "new" || (g.kind === "edge" && g.x !== 0 && g.y !== 0);
+      const pointer = corner ? { ...p, reach: REACH_PT / scale } : undefined;
+      const snapped = snapBox(raw, moving, edges, SNAP_PT / scale, g.kind === "move", img, pointer);
       setBox(snapped.box);
       setGuides([...(d.anchor ?? []), ...snapped.guides]);
     };
@@ -195,7 +221,7 @@ export function CropOverlay({
 
   // The whole image is no crop.
   const apply = () => onApply(box.w >= img.w && box.h >= img.h ? null : box);
-  control.current = { apply, cancel: onCancel };
+  control.current = { apply, cancel: onCancel, reset: () => setBox(whole) };
   useEffect(
     () => () => {
       control.current = null;
@@ -301,6 +327,13 @@ export function CropOverlay({
         style={{ left: px.left + px.width / 2, top: px.top + 8 }}
       >
         {t("editor-crop-size", { w: String(Math.round(box.w)), h: String(Math.round(box.h)) })}
+        {/* Steady for the whole drag, not only while snapped, so it never blinks. */}
+        {dragging && snapOn && !knowsFree && (
+          <>
+            <span className="opacity-60"> · </span>
+            <span className="opacity-80">{t("editor-crop-snap-free", { key: isPc() ? "Ctrl" : "⌘" })}</span>
+          </>
+        )}
       </div>
       {!dragging && (
         <div
@@ -330,7 +363,7 @@ export function CropOverlay({
           </button>
           <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-hud-sep" />
           <button type="button" onClick={() => setBox(whole)} className="h-[26px] rounded-md px-2 hover:bg-hud-hover">
-            {t("editor-crop-reset")}
+            {t("editor-crop-reset")} <kbd className="ml-1 text-hud-dim">{RESET_KEY}</kbd>
           </button>
           <button type="button" onClick={onCancel} className="h-[26px] rounded-md px-2 hover:bg-hud-hover">
             {t("editor-crop-cancel")} <kbd className="ml-1 text-hud-dim">{ESC_KEY}</kbd>

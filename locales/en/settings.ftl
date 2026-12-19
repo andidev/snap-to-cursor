@@ -298,6 +298,8 @@ editor-crop-snap = Snap to borders
 # $keys is the modifier key that turns snapping off while held, like ⌘.
 editor-crop-snap-on-hint = Snap to borders: on. Hold { $keys } to drag freely
 editor-crop-snap-off-hint = Snap to borders: off
+# While dragging with snapping on, after the size: the key that drags without snapping, until it has been used once.
+editor-crop-snap-free = { $key } free
 # The crop's size in image pixels: $w wide, $h high.
 editor-crop-size = { $w } × { $h }
 

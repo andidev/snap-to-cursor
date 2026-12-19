@@ -1607,12 +1607,45 @@ describe("crop", () => {
     expect(handles()).toHaveLength(0);
   });
 
+  it("while_dragging_with_snap_on_the_size_label_says_cmd_drags_freely_until_it_was_used", async () => {
+    localStorage.removeItem("snaptocursor.editor.crop-free-known");
+    localStorage.removeItem("snaptocursor.editor.crop-snap");
+    await renderEditor();
+    key("c");
+    await flush();
+    expect(screen.queryByText("⌘ free")).toBeNull();
+    fireEvent.mouseDown(handles()[4], { clientX: 0, clientY: 0, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 500, clientY: 400 });
+    expect(screen.getByText("⌘ free")).toBeTruthy();
+    // Using ⌘ once teaches it: the hint stays away after that.
+    fireEvent.mouseMove(window, { clientX: 450, clientY: 350, metaKey: true });
+    fireEvent.mouseUp(window, { clientX: 450, clientY: 350, button: 0, metaKey: true });
+    expect(screen.queryByText("⌘ free")).toBeNull();
+    fireEvent.mouseDown(handles()[4], { clientX: 0, clientY: 0, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 400, clientY: 300 });
+    expect(screen.queryByText("⌘ free")).toBeNull();
+    fireEvent.mouseUp(window, { clientX: 400, clientY: 300, button: 0 });
+    expect(localStorage.getItem("snaptocursor.editor.crop-free-known")).toBe("1");
+  });
+
+  it("backspace_resets_the_frame_to_the_whole_image", async () => {
+    await renderEditor();
+    key("c");
+    await flush();
+    dragHandle(4, [400, 300], { metaKey: true });
+    expect(screen.getByText("400 × 300")).toBeTruthy();
+    key("Backspace");
+    await flush();
+    expect(screen.getByText("800 × 600")).toBeTruthy();
+    expect(handles()).toHaveLength(8);
+  });
+
   it("crop_strings_come_from_the_locale", async () => {
     await renderEditor();
     key("c");
     await flush();
     const bar = screen.getByRole("toolbar", { name: "Crop" });
-    for (const name of ["Snap to borders", "Reset", "Cancel Esc", "✓ Crop ↵"]) expect(within(bar).getByRole("button", { name })).toBeTruthy();
+    for (const name of ["Snap to borders", "Reset ⌫", "Cancel Esc", "✓ Crop ↵"]) expect(within(bar).getByRole("button", { name })).toBeTruthy();
     expect(screen.getByText("800 × 600")).toBeTruthy();
   });
 
@@ -1644,7 +1677,7 @@ describe("crop", () => {
     key("c");
     await flush();
     expect(screen.getByText("400 × 300")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reset ⌫" }));
     key("Enter");
     await flush();
     expect(mask()).toBeNull();

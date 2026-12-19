@@ -289,6 +289,7 @@ editor-crop-apply = Recadrer
 editor-crop-snap = Aimanter aux bords
 editor-crop-snap-on-hint = Aimanter aux bords : activé. Maintenez { $keys } pour déplacer librement
 editor-crop-snap-off-hint = Aimanter aux bords : désactivé
+editor-crop-snap-free = { $key } libre
 editor-crop-size = { $w } × { $h }
 
 ## Sélecteur de zone (captures d’écran et enregistrements)
