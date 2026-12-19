@@ -86,6 +86,8 @@ export type Doc = {
   lastHide?: HideLook;
   lastStep?: StepStyle;
   lastFill?: BoxFill;
+  /** What the finished image keeps, in whole image pixels; left out for the whole capture. */
+  crop?: Box;
 };
 
 export type Action =
@@ -103,11 +105,26 @@ export type Action =
   | { type: "style"; id: string; style: StepStyle }
   /** A rectangle's fill; the next rectangle gets it too. */
   | { type: "fill"; id: string; fill: BoxFill }
+  /** The crop (null: the whole capture again), its edges rounded to whole pixels. */
+  | { type: "crop"; box: Box | null }
   /** Several actions as one undo step: an edit to every selected mark. */
   | { type: "all"; actions: Action[] };
 
 /** Only changes the selection, so not an undo step. */
 const selectsOnly = (a: Action): boolean => a.type === "select" || (a.type === "all" && a.actions.every(selectsOnly));
+
+/** `b` with each edge on a whole pixel. */
+export function wholePixels(b: Box): Box {
+  const x = Math.round(b.x);
+  const y = Math.round(b.y);
+  return { x, y, w: Math.round(b.x + b.w) - x, h: Math.round(b.y + b.h) - y };
+}
+
+const sameBox = (a: Box | undefined, b: Box | undefined): boolean =>
+  a === b || (!!a && !!b && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h);
+
+/** Sets the crop it already has: no change, so not an undo step. */
+const cropsToSame = (doc: Doc, a: Action): boolean => a.type === "crop" && sameBox(doc.crop, a.box ? wholePixels(a.box) : undefined);
 
 function mapMark(doc: Doc, id: string, f: (m: Mark) => Mark): Doc {
   return { ...doc, marks: doc.marks.map((m) => (m.id === id ? f(m) : m)) };
@@ -204,6 +221,10 @@ export function reduce(doc: Doc, a: Action): Doc {
       const next = mapMark(doc, a.id, (m) => (m.kind === "box" ? withFill(m, a.fill) : m));
       return { ...next, lastFill: a.fill };
     }
+    case "crop": {
+      const { crop: _old, ...rest } = doc;
+      return a.box ? { ...rest, crop: wholePixels(a.box) } : rest;
+    }
     case "all":
       return a.actions.reduce(reduce, doc);
   }
@@ -233,6 +254,7 @@ export class History {
   }
 
   apply(a: Action): Doc {
+    if (cropsToSame(this.current, a)) return this.current;
     const next = reduce(this.current, a);
     if (!selectsOnly(a)) {
       this.past.push(this.current);
