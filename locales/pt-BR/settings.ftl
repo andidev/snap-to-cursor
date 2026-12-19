@@ -281,6 +281,15 @@ editor-tool-marker = Marca-texto
 editor-tool-marker-hint = Marca-texto: arraste para destacar. Segure ⇧ para uma linha reta
 editor-tool-hide = Ocultar
 editor-tool-hide-hint = Ocultar: cobre de vez. Nada embaixo é mantido, então não pode ser revelado
+editor-tool-crop = Recortar
+editor-tool-crop-hint = Recortar: deixa a captura só com o que importa. Nada se perde até você concluir, então dá para ampliar de novo
+editor-crop-reset = Redefinir
+editor-crop-cancel = Cancelar
+editor-crop-apply = Recortar
+editor-crop-snap = Ajustar às bordas
+editor-crop-snap-on-hint = Ajustar às bordas: ativado. Segure { $keys } para arrastar livremente
+editor-crop-snap-off-hint = Ajustar às bordas: desativado
+editor-crop-size = { $w } × { $h }
 
 ## Area picker (screenshots and recordings)
 

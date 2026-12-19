@@ -281,6 +281,15 @@ editor-tool-marker = Textmarker
 editor-tool-marker-hint = Textmarker: Ziehen zum Markieren. ⇧ halten für eine gerade Linie
 editor-tool-hide = Verdecken
 editor-tool-hide-hint = Verdecken: deckt es dauerhaft ab. Darunter bleibt nichts erhalten, daher nicht wiederherstellbar
+editor-tool-crop = Zuschneiden
+editor-tool-crop-hint = Zuschneiden: den Screenshot auf das Wesentliche kürzen. Bis zum Fertigstellen geht nichts verloren, du kannst ihn wieder erweitern
+editor-crop-reset = Zurücksetzen
+editor-crop-cancel = Abbrechen
+editor-crop-apply = Zuschneiden
+editor-crop-snap = An Kanten einrasten
+editor-crop-snap-on-hint = An Kanten einrasten: an. Halte { $keys } gedrückt, um frei zu ziehen
+editor-crop-snap-off-hint = An Kanten einrasten: aus
+editor-crop-size = { $w } × { $h }
 
 ## Bereichsauswahl (Screenshots und Aufzeichnungen)
 

@@ -280,3 +280,30 @@ describe("box fill", () => {
     expect(hitTest(d.marks, { x: 50, y: 50 }, 4, measure)).toBe("b");
   });
 });
+
+describe("crop", () => {
+  it("crop_action_sets_whole_pixel_crop_and_is_an_undo_step", () => {
+    const h = new History(empty);
+    const d = h.apply({ type: "crop", box: { x: 10.4, y: 20.6, w: 100.2, h: 50.5 } });
+    // Each edge rounded: left 10, top 21, right 110.6 → 111, bottom 71.1 → 71.
+    expect(d.crop).toEqual({ x: 10, y: 21, w: 101, h: 50 });
+    expect(h.canUndo).toBe(true);
+    expect(h.undo().crop).toBeUndefined();
+    expect(h.redo().crop).toEqual({ x: 10, y: 21, w: 101, h: 50 });
+  });
+
+  it("crop_null_clears_it", () => {
+    const d = reduce(reduce(empty, { type: "crop", box: { x: 0, y: 0, w: 50, h: 50 } }), { type: "crop", box: null });
+    expect("crop" in d).toBe(false);
+  });
+
+  it("crop_to_same_box_is_not_an_undo_step", () => {
+    const h = new History(empty);
+    h.apply({ type: "crop", box: { x: 0, y: 0, w: 50, h: 50 } });
+    h.apply({ type: "crop", box: { x: 0, y: 0, w: 50, h: 50 } });
+    h.undo();
+    expect(h.canUndo).toBe(false);
+    h.apply({ type: "crop", box: null });
+    expect(h.canUndo).toBe(false);
+  });
+});

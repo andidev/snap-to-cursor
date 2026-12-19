@@ -281,6 +281,15 @@ editor-tool-marker = Överstrykningspenna
 editor-tool-marker-hint = Överstrykningspenna: dra för att markera. Håll ned ⇧ för en rak linje
 editor-tool-hide = Dölj
 editor-tool-hide-hint = Dölj: täcker över för gott. Inget under sparas, så det kan inte göras skarpt igen
+editor-tool-crop = Beskär
+editor-tool-crop-hint = Beskär: korta skärmbilden till det som är viktigt. Inget försvinner förrän du är klar, så du kan vidga den igen
+editor-crop-reset = Återställ
+editor-crop-cancel = Avbryt
+editor-crop-apply = Beskär
+editor-crop-snap = Fäst mot kanter
+editor-crop-snap-on-hint = Fäst mot kanter: på. Håll ned { $keys } för att dra fritt
+editor-crop-snap-off-hint = Fäst mot kanter: av
+editor-crop-size = { $w } × { $h }
 
 ## Områdesväljare (skärmbilder och inspelningar)
 

@@ -387,10 +387,19 @@ export function exportRect(
 }
 
 /**
- * Paints image + marks on an offscreen canvas and returns PNG bytes. The canvas grows past the
- * capture to fit marks drawn outside it; that extra area is transparent.
+ * The area the finished image covers: exactly the crop when there is one (marks outside it are
+ * cut off), else the capture grown to fit the marks (`exportRect`).
  */
-export async function flatten(img: ImageBitmap, marks: Mark[], density = 1): Promise<Uint8Array> {
+export function outputRect(marks: Mark[], width: number, height: number, measureText: Measure, density = 1, crop?: Box): Box {
+  return crop ?? exportRect(marks, width, height, measureText, density);
+}
+
+/**
+ * Paints image + marks on an offscreen canvas and returns PNG bytes. Cropped, it is the crop's
+ * pixels; else the canvas grows past the capture to fit marks drawn outside it, and that extra
+ * area is transparent.
+ */
+export async function flatten(img: ImageBitmap, marks: Mark[], density = 1, crop?: Box): Promise<Uint8Array> {
   const make = (w: number, h: number) => {
     if (typeof OffscreenCanvas !== "undefined") {
       const c = new OffscreenCanvas(w, h);
@@ -421,7 +430,7 @@ export async function flatten(img: ImageBitmap, marks: Mark[], density = 1): Pro
     if (probe) probe.font = textFont(density, m.size);
     return layoutText(m, fontPx, (s) => (probe ? probe.measureText(s).width : s.length * fontPx * 0.6)).box;
   };
-  const r = exportRect(marks, img.width, img.height, measure, density);
+  const r = outputRect(marks, img.width, img.height, measure, density, crop);
   const { ctx, toBlob } = make(r.w, r.h);
   if (!ctx) throw new Error("no 2d context");
   drawDoc(ctx, img, marks, { x: -r.x, y: -r.y, w: img.width, h: img.height }, density);
