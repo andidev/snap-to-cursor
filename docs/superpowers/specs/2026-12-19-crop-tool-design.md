@@ -15,7 +15,9 @@ screenshot to what matters, after marks are already drawn, without starting over
 - Picking it puts a frame on the image's edges with 8 handles (4 corners, 4 sides). Outside the
   frame is dimmed; a size label (image pixels, "1280 × 640") sits at the top of the frame.
 - Drag a handle to resize, drag inside to move, drag on the dimmed area to draw a new frame
-  (⇧ keeps it square). Thirds guides show while dragging.
+  (⇧ keeps it square). A frame that fills the image can't move, so a drag inside it draws a new
+  frame; the pointer shows which a drag will do (crosshair draws, move cursor moves). Thirds
+  guides show while dragging.
 - A small menu under the frame: **Snap toggle · Reset · Cancel (Esc) · ✓ Crop (↵)**.
   Enter or a double-click on the frame applies too; Esc cancels; C or another tool leaves Crop
   (same as Cancel).

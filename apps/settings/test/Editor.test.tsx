@@ -1689,6 +1689,39 @@ describe("crop", () => {
     expect(flatten).toHaveBeenCalledWith(BITMAP, [], 2, { x: 0, y: 0, w: 400, h: 300 });
   });
 
+  it("dragging_inside_a_full_image_frame_draws_a_new_one", async () => {
+    await renderEditor();
+    key("c");
+    await flush();
+    const frame = screen.getByTestId("crop-frame");
+    // A frame that fills the image can't move: the pointer says a drag draws instead.
+    expect(frame.style.cursor).toBe("crosshair");
+    fireEvent.mouseDown(frame, { clientX: 100, clientY: 100, button: 0, metaKey: true });
+    fireEvent.mouseMove(window, { clientX: 300, clientY: 250, metaKey: true });
+    fireEvent.mouseUp(window, { clientX: 300, clientY: 250, button: 0, metaKey: true });
+    expect(screen.getByText("200 × 150")).toBeTruthy();
+    // Smaller than the image, the frame moves when dragged from inside.
+    expect(screen.getByTestId("crop-frame").style.cursor).toBe("move");
+    fireEvent.mouseDown(screen.getByTestId("crop-frame"), { clientX: 150, clientY: 150, button: 0, metaKey: true });
+    fireEvent.mouseMove(window, { clientX: 200, clientY: 170, metaKey: true });
+    fireEvent.mouseUp(window, { clientX: 200, clientY: 170, button: 0, metaKey: true });
+    expect(screen.getByText("200 × 150")).toBeTruthy();
+    key("Enter");
+    await flush();
+    key("Enter");
+    await flush();
+    expect(flatten).toHaveBeenCalledWith(BITMAP, [], 2, { x: 150, y: 120, w: 200, h: 150 });
+  });
+
+  it("a_click_inside_a_full_image_frame_keeps_it", async () => {
+    await renderEditor();
+    key("c");
+    await flush();
+    fireEvent.mouseDown(screen.getByTestId("crop-frame"), { clientX: 100, clientY: 100, button: 0 });
+    fireEvent.mouseUp(window, { clientX: 100, clientY: 100, button: 0 });
+    expect(screen.getByText("800 × 600")).toBeTruthy();
+  });
+
   it("another_tools_key_leaves_crop_and_picks_it", async () => {
     await renderEditor();
     key("c");

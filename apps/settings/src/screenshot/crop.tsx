@@ -175,6 +175,24 @@ export function CropOverlay({
     setDragging(true);
   };
 
+  /** A press that draws a new frame, from the borders near it. */
+  const startNew = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    const s0 = startPoint(e);
+    start({ kind: "new", from: s0.p })(e);
+    if (drag.current) drag.current.anchor = s0.guides;
+    setGuides(s0.guides);
+    setHover(null);
+  };
+  /** Before a press that would draw: where the new frame would start. */
+  const hoverNew = (e: React.MouseEvent) => {
+    if (drag.current) return;
+    const s0 = startPoint(e);
+    setHover(s0.guides.length ? s0 : null);
+  };
+  // A frame that fills the image can't move: a drag inside it draws a new one instead.
+  const full = box.w >= img.w && box.h >= img.h;
+
   // The whole image is no crop.
   const apply = () => onApply(box.w >= img.w && box.h >= img.h ? null : box);
   control.current = { apply, cancel: onCancel };
@@ -193,28 +211,20 @@ export function CropOverlay({
       <div
         className="fixed inset-0"
         style={{ cursor: "crosshair" }}
-        onMouseDown={(e) => {
-          if (e.button !== 0) return;
-          const s0 = startPoint(e);
-          start({ kind: "new", from: s0.p })(e);
-          if (drag.current) drag.current.anchor = s0.guides;
-          setGuides(s0.guides);
-          setHover(null);
-        }}
-        onMouseMove={(e) => {
-          if (drag.current) return;
-          const s0 = startPoint(e);
-          setHover(s0.guides.length ? s0 : null);
-        }}
+        onMouseDown={startNew}
+        onMouseMove={hoverNew}
         onMouseLeave={() => setHover(null)}
         onDoubleClick={(e) => e.stopPropagation()}
       />
       {/* The frame: everything outside it dimmed by its shadow. */}
       <div
+        data-testid="crop-frame"
         className="absolute border border-white/90"
-        style={{ ...px, boxShadow: "0 0 0 100vmax rgba(0,0,0,.55)", cursor: "move" }}
+        style={{ ...px, boxShadow: "0 0 0 100vmax rgba(0,0,0,.55)", cursor: full ? "crosshair" : "move" }}
         onMouseEnter={() => setHover(null)}
-        onMouseDown={start({ kind: "move" })}
+        onMouseMove={full ? hoverNew : undefined}
+        onMouseLeave={() => setHover(null)}
+        onMouseDown={full ? startNew : start({ kind: "move" })}
         onDoubleClick={(e) => {
           e.stopPropagation();
           apply();
