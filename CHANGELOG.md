@@ -6,6 +6,8 @@ All notable changes to SnapToCursor are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-19
+
 ### Added
 
 - **Crop in the screenshot editor.** Press C (or the crop button after Hide) to trim a screenshot
@@ -14,6 +16,10 @@ All notable changes to SnapToCursor are listed here. The format follows
   blue guides; hold ⌘ (Ctrl on Windows and Linux) to drag freely, or turn snapping off with the
   magnet. Cropping is one undo step and keeps the pixels, so you can widen it again until Done;
   the copy and the saved file are exactly the crop.
+- **Spotlight, a fourth rectangle fill.** Pick Spotlight in a rectangle's menu (after No fill,
+  Tint and Solid) to keep that part of the screenshot as it is and dim everything around it, so
+  attention goes there while the rest stays as context. Several spotlights share one dim, and
+  arrows, text and other marks are never dimmed. It is remembered like the other fills.
 
 ### Fixed
 
