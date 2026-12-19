@@ -95,6 +95,12 @@ describe("several marks", () => {
 });
 
 describe("hitTest", () => {
+  it("a_spotlight_is_hit_on_its_outline_not_inside", () => {
+    const spot = { id: "s", kind: "box", rect: { x: 0, y: 0, w: 100, h: 60 }, color: "red", fill: "spotlight" } as Mark;
+    expect(hitTest([spot], { x: 50, y: 30 }, 4, measure)).toBeNull();
+    expect(hitTest([spot], { x: 0, y: 30 }, 4, measure)).toBe("s");
+  });
+
   it("hit_test_prefers_the_topmost", () => {
     const inner: Mark = { id: "i", kind: "blur", rect: { x: 10, y: 10, w: 20, h: 20 } };
     expect(hitTest([box, inner], { x: 15, y: 15 }, 4, measure)).toBe("i");

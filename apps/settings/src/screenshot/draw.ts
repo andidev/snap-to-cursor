@@ -67,6 +67,9 @@ export function tintOf(c: Color): string {
   return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${TINT_ALPHA[c]})`;
 }
 
+/** What a spotlight lays over the image outside it. */
+export const SPOTLIGHT_DIM = "rgba(0, 0, 0, 0.55)";
+
 const HEAD_ANGLE = Math.PI / 7;
 
 function head(tip: Pt, from: Pt, len: number): Pt[] {
@@ -148,6 +151,25 @@ export function drawDoc(
     if (r) paintHide(ctx, img, m.id, m.look ?? "blur", r, frame.w, frame.h, density);
   }
 
+  // Spotlights: one dim over the image, with a hole for each. Each clip keeps the image minus one
+  // spotlight; clips intersect, so together they keep the image minus all of them, and overlaps
+  // are lit once, never dimmed twice. Under every other mark, so no mark is dimmed.
+  const spots = marks.filter((m) => m.kind === "box" && m.fill === "spotlight");
+  if (spots.length) {
+    ctx.save();
+    for (const m of spots) {
+      if (m.kind !== "box") continue;
+      const r = normalizeBox(m.rect);
+      ctx.beginPath();
+      ctx.rect(0, 0, frame.w, frame.h);
+      ctx.rect(r.x, r.y, r.w, r.h);
+      ctx.clip("evenodd");
+    }
+    ctx.fillStyle = SPOTLIGHT_DIM;
+    ctx.fillRect(0, 0, frame.w, frame.h);
+    ctx.restore();
+  }
+
   // Highlights: right after Hide, under every other mark. Each picks its blend from the image and
   // Hide under it, all before any is painted, so one highlight never sways another.
   // The ground they read is kept apart from this canvas (see marker.ts), so a redraw reads nothing
@@ -187,7 +209,8 @@ export function drawDoc(
     if (m.kind !== "box") continue;
     const mw = widthOf(m, w);
     // Filled (tint or solid): the outline stays outside, and the fill goes between it and the line.
-    const tinted = m.fill !== undefined;
+    // A spotlight is clear inside, so it keeps its outline on both sides like a plain one.
+    const tinted = m.fill === "tint" || m.fill === "solid";
     const r = normalizeBox(m.rect);
     passes(m.color, mw).forEach((p, i) => {
       // A tinted box's outline stays outside it: the tint is see-through, so an outline under it
