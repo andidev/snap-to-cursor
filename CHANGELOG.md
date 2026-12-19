@@ -15,6 +15,13 @@ All notable changes to SnapToCursor are listed here. The format follows
   magnet. Cropping is one undo step and keeps the pixels, so you can widen it again until Done;
   the copy and the saved file are exactly the crop.
 
+### Fixed
+
+- **Screenshots on the Mac catch windows that hide when they lose focus.** Windows such as iTerm2's
+  hotkey window showed up half gone, as SnapToCursor took the keyboard before grabbing the screen.
+  It now grabs first, then takes the keyboard, so they are in the image whole. The picker still
+  shows at once.
+
 ## [0.7.1] - 2026-12-17
 
 ### Fixed

@@ -813,6 +813,32 @@ describe("screenshot editor", () => {
     localStorage.removeItem("snaptocursor.editor.box-fill");
   });
 
+  it("spotlight_is_the_fourth_fill_choice", async () => {
+    localStorage.removeItem("snaptocursor.editor.box-fill");
+    const stage = await renderEditor();
+    key("r");
+    drag(stage, [100, 100], [300, 200]);
+    const spot = screen.getByRole("button", { name: "Spotlight" });
+    expect(spot.getAttribute("title")).toContain("outside");
+    fireEvent.click(spot);
+    expect(painted()[0]).toMatchObject({ kind: "box", fill: "spotlight" });
+    expect(spot.getAttribute("aria-pressed")).toBe("true");
+    expect(localStorage.getItem("snaptocursor.editor.box-fill")).toBe("spotlight");
+    // The next rectangle is a spotlight too.
+    drag(stage, [400, 300], [500, 360]);
+    expect(painted()[1]).toMatchObject({ kind: "box", fill: "spotlight" });
+    localStorage.removeItem("snaptocursor.editor.box-fill");
+  });
+
+  it("a_new_screenshot_starts_rectangles_in_spotlight_when_it_was_last_picked", async () => {
+    localStorage.setItem("snaptocursor.editor.box-fill", "spotlight");
+    const stage = await renderEditor();
+    key("r");
+    drag(stage, [100, 100], [300, 200]);
+    expect(painted()[0]).toMatchObject({ kind: "box", fill: "spotlight" });
+    localStorage.removeItem("snaptocursor.editor.box-fill");
+  });
+
   it("a_new_screenshot_starts_rectangles_in_the_last_fill_picked", async () => {
     localStorage.setItem("snaptocursor.editor.box-fill", "tint");
     const stage = await renderEditor();

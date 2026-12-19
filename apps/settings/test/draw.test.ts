@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arrowGeometry, clampToCanvas, drawDoc, exportRect, outputRect, fontSize, stepBox, stepFont, strokeWidth, textFont, drawPreview } from "../src/screenshot/draw";
+import { SPOTLIGHT_DIM, arrowGeometry, clampToCanvas, drawDoc, exportRect, outputRect, fontSize, stepBox, stepFont, strokeWidth, textFont, drawPreview } from "../src/screenshot/draw";
 import { HIDE_BOX } from "../src/screenshot/hide";
 import type { Mark, StepMark } from "../src/screenshot/marks";
 
@@ -428,5 +428,57 @@ describe("box tint", () => {
     const { ctx, calls } = fakeCtx();
     drawDoc(ctx, img, [{ id: "b", kind: "box", rect: { x: 1, y: 1, w: 10, h: 10 }, color: "red" }]);
     expect(calls.some((c) => c.k === "fillRect")).toBe(false);
+  });
+});
+
+describe("spotlight", () => {
+  const spot = (rect: { x: number; y: number; w: number; h: number }, id = "s"): Mark =>
+    ({ id, kind: "box", rect, color: "red", fill: "spotlight" }) as Mark;
+  const arrow: Mark = { id: "a", kind: "arrow", from: { x: 0, y: 0 }, to: { x: 50, y: 50 }, color: "blue", heads: "end" } as Mark;
+  const dims = (calls: { k: string }[], states: { fill: unknown }[]) =>
+    calls.map((c, i) => ({ ...c, i })).filter((c) => c.k === "fillRect" && states[c.i].fill === SPOTLIGHT_DIM);
+
+  it("the_outside_of_a_spotlight_is_dimmed_once_over_the_image_before_other_marks", () => {
+    const { ctx, calls, states } = fakeCtx();
+    drawDoc(ctx, img, [spot({ x: 10, y: 20, w: -8, h: 30 }), arrow]);
+    expect(SPOTLIGHT_DIM).toBe("rgba(0, 0, 0, 0.55)");
+    const dim = dims(calls, states);
+    expect(dim).toHaveLength(1);
+    expect(dim[0].args).toEqual([0, 0, 3000, 2000]);
+    expect(dim[0].i).toBeGreaterThan(calls.findIndex((c) => c.k === "drawImage"));
+    expect(dim[0].i).toBeLessThan(calls.findIndex((c) => c.k === "stroke"));
+    const clip = calls.findIndex((c) => c.k === "clip");
+    expect(clip).toBeLessThan(dim[0].i);
+    expect(calls[clip].args).toContain("evenodd");
+    const rects = calls.slice(0, clip).filter((c) => c.k === "rect").map((c) => c.args);
+    expect(rects).toContainEqual([0, 0, 3000, 2000]);
+    // Reverse drags included: the hole is the rectangle itself.
+    expect(rects).toContainEqual([2, 20, 8, 30]);
+  });
+
+  it("several_spotlights_share_one_dim", () => {
+    const { ctx, calls, states } = fakeCtx();
+    drawDoc(ctx, img, [spot({ x: 10, y: 10, w: 100, h: 100 }), spot({ x: 50, y: 50, w: 100, h: 100 }, "t")]);
+    const dim = dims(calls, states);
+    expect(dim).toHaveLength(1);
+    // Clips intersect: one per spotlight leaves the image minus all of them, overlaps lit once.
+    expect(calls.slice(0, dim[0].i).filter((c) => c.k === "clip" && c.args.includes("evenodd"))).toHaveLength(2);
+  });
+
+  it("a_spotlight_keeps_its_outline_on_both_sides_and_fills_nothing_inside", () => {
+    const { ctx, calls, states } = fakeCtx();
+    drawDoc(ctx, img, [spot({ x: 10, y: 20, w: 40, h: 30 })]);
+    const fills = calls.map((c, i) => ({ ...c, i })).filter((c) => c.k === "fillRect");
+    expect(fills.map((c) => states[c.i].fill)).toEqual([SPOTLIGHT_DIM]);
+    const strokes = calls.map((c, i) => ({ ...c, i })).filter((c) => c.k === "strokeRect");
+    expect(strokes.map((c) => states[c.i].stroke)).toEqual(["#ffffff", "#e5484d"]);
+    // Only the dim's clips: the halo is not kept outside.
+    expect(calls.filter((c) => c.k === "clip")).toHaveLength(1);
+  });
+
+  it("no_spotlight_no_dim", () => {
+    const { ctx, calls, states } = fakeCtx();
+    drawDoc(ctx, img, [{ id: "b", kind: "box", rect: { x: 1, y: 1, w: 10, h: 10 }, color: "red", fill: "tint" } as Mark]);
+    expect(dims(calls, states)).toHaveLength(0);
   });
 });
