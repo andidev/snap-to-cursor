@@ -1359,20 +1359,28 @@ function MarkMenu({
                 boxFill === fill ? "bg-hud-on font-semibold text-hud-on-fg" : "hover:bg-hud-hover"
               }`}
             >
-              <span
-                aria-hidden="true"
-                className="block h-3 w-3 rounded-[2px]"
-                style={
-                  fill === "tint"
-                    ? { background: tintOf(boxColor), border: `1.5px solid ${COLORS[boxColor]}` }
-                    : fill === "solid"
-                      ? { background: COLORS[boxColor], border: `1.5px solid ${COLORS[boxColor]}` }
-                      : fill === "spotlight"
-                        ? // Clear inside, the dim around it.
-                          { border: `1.5px solid ${COLORS[boxColor]}`, boxShadow: "0 0 0 2px rgba(0, 0, 0, 0.55)" }
+              {fill === "spotlight" ? (
+                // A lit square in the mark's colour inside a dimmed one: grey, not black, so it
+                // shows on the dark bar as well as on the pressed (light) button.
+                <span aria-hidden="true" className="flex h-3 w-3 items-center justify-center rounded-[2px]" style={{ background: "#6b717c" }}>
+                  <span
+                    className="block h-[6px] w-[6px] rounded-[1px]"
+                    style={{ background: "#fff", boxShadow: `0 0 0 1.5px ${COLORS[boxColor]}` }}
+                  />
+                </span>
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className="block h-3 w-3 rounded-[2px]"
+                  style={
+                    fill === "tint"
+                      ? { background: tintOf(boxColor), border: `1.5px solid ${COLORS[boxColor]}` }
+                      : fill === "solid"
+                        ? { background: COLORS[boxColor], border: `1.5px solid ${COLORS[boxColor]}` }
                         : { border: "1.5px solid currentColor" }
-                }
-              />
+                  }
+                />
+              )}
               {fillNames(t)[fill].label}
             </button>
           ))}
