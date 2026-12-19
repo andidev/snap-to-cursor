@@ -289,6 +289,7 @@ editor-crop-apply = Zuschneiden
 editor-crop-snap = An Kanten einrasten
 editor-crop-snap-on-hint = An Kanten einrasten: an. Halte { $keys } gedrückt, um frei zu ziehen
 editor-crop-snap-off-hint = An Kanten einrasten: aus
+editor-crop-snap-free = { $key } frei
 editor-crop-size = { $w } × { $h }
 
 ## Bereichsauswahl (Screenshots und Aufzeichnungen)

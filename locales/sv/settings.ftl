@@ -289,6 +289,7 @@ editor-crop-apply = Beskär
 editor-crop-snap = Fäst mot kanter
 editor-crop-snap-on-hint = Fäst mot kanter: på. Håll ned { $keys } för att dra fritt
 editor-crop-snap-off-hint = Fäst mot kanter: av
+editor-crop-snap-free = { $key } fritt
 editor-crop-size = { $w } × { $h }
 
 ## Områdesväljare (skärmbilder och inspelningar)

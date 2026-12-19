@@ -289,6 +289,7 @@ editor-crop-apply = 裁剪
 editor-crop-snap = 吸附到边界
 editor-crop-snap-on-hint = 吸附到边界：开。按住 { $keys } 可自由拖动
 editor-crop-snap-off-hint = 吸附到边界：关
+editor-crop-snap-free = { $key } 自由拖动
 editor-crop-size = { $w } × { $h }
 
 ## Area picker (screenshots and recordings)
