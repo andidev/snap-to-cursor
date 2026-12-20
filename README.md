@@ -315,6 +315,8 @@ pnpm test
 pnpm dev        # runs the app in development
 ```
 
+On the Mac, `pnpm dev` runs a bare program that macOS doesn't give its own Screen Recording permission, so screenshots don't work there. To try a branch for real next to an installed SnapToCursor, run `scripts/build-mac-dev.sh`: it builds **SnapToCursor Dev**, a copy with its own app id, permissions and settings, installs it in `~/Applications` and opens it. Signed with your Apple Development certificate, it keeps its permissions across rebuilds. The first time, add it under System Settings › Privacy & Security › Screen & System Audio Recording with **+**, then open it again. Run one of the two apps at a time: they share the shortcuts.
+
 ## Ideas and contributing
 
 SnapToCursor grows from what its users need, while keeping a minimal interface and quick flows. [Ask for a feature](https://github.com/andidev/snap-to-cursor/issues/new?template=feature_request.yml) or [report a bug](https://github.com/andidev/snap-to-cursor/issues/new?template=bug_report.yml): those decide what gets built next. See [CONTRIBUTING.md](CONTRIBUTING.md) for how pull requests work.
