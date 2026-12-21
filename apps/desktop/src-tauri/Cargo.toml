@@ -52,7 +52,7 @@ socket2 = { version = "0.6", features = ["all"] }
 # keyboard shortcut instead).
 tauri-plugin-global-shortcut = "2"
 fluent-bundle = "0.16.0"
-fluent-langneg = "0.13"
+fluent-langneg = "0.14"
 unic-langid = { version = "0.9.6", features = ["likelysubtags"] }
 sys-locale = "0.3.2"
 
